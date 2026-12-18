@@ -10,7 +10,9 @@
 # read anything else (a job's output among them) would be unresolved here and fail. Broken copies of ci.yaml are the
 # negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, ci-ok's
 # refusal of a merge group's re-run attempt (the queue's or the merge bot's) is evaluated over
-# every case, and every job of ci.yaml is in ci-ok's needs or exempt by name, with why. The same
+# every case, ci-ok's own `if:` and each leg's evidence, upload and verdict steps run after a
+# failure and on no cancelled run, and every job of ci.yaml is in ci-ok's needs or exempt by name,
+# with why. The same
 # fixtures prove exactly one graph-check invocation per admitted route with targets: test-arm64
 # leg 1 on pull_request, group, full and named test-arm64, and targets on release and other named
 # jobs. Drafts and refused routes invoke none. Each test job's matrix is the legs targets writes
@@ -864,11 +866,43 @@ class Shape(unittest.TestCase):
         readers = set()
         for name, job in document["jobs"].items():
             for key, value in job.items():
-                if "needs.targets.outputs" in json.dumps(value):
+                if key == "steps":
+                    for step in value:
+                        for step_key, step_value in step.items():
+                            if "needs.targets.outputs" in json.dumps(step_value):
+                                self.assertEqual(step_key, "timeout-minutes", f"job {name}'s step {step.get('name')}")
+                                readers.add((name, f"step {step.get('name')}"))
+                elif "needs.targets.outputs" in json.dumps(value):
                     self.assertIn(key, ("timeout-minutes", "strategy"), f"job {name}'s {key} reads targets' outputs")
                     readers.add((name, key))
-        self.assertEqual(readers, {(job, key) for job in TEST_JOBS for key in ("timeout-minutes", "strategy")})
-        self.assertEqual(set(document["jobs"]["targets"]["outputs"]), {"legs", "timeouts"})
+        self.assertEqual(readers, {(job, key) for job in TEST_JOBS for key in
+                                   ("timeout-minutes", "strategy", "step Run this leg's ordinary bazel test",
+                                    "step Run the daily pair from nothing and compare it")})
+        self.assertEqual(set(document["jobs"]["targets"]["outputs"]),
+                         {"legs", "timeouts", "ordinary-timeouts", "daily-timeouts"})
+
+    def test_each_test_step_reads_its_own_legs_limit(self):
+        # The test step's timeout-minutes is the ordinary-timeouts value of its own job and leg, and
+        # the daily step's the daily-timeouts value, each a number below the job's own limit, so a
+        # stalled run ends `failure` before the job is cut.
+        document = load(CI_TEXT)
+        limits = {f"{job}-{leg}": 40 + leg for job in TEST_JOBS for leg in (1, 2)}
+        steps = {key: value - 20 for key, value in limits.items()}
+        dailies = {key: value - 30 for key, value in limits.items()}
+        needs = {"targets": {"result": "success", "outputs": {
+            "legs": json.dumps({job: [1, 2] for job in TEST_JOBS}), "timeouts": json.dumps(limits),
+            "ordinary-timeouts": json.dumps(steps), "daily-timeouts": json.dumps(dailies)}}}
+        for job in TEST_JOBS:
+            for leg in (1, 2):
+                evaluator = Evaluator({"github": {"job": job}, "matrix": {"leg": leg}, "needs": needs})
+                own = interpolate(document["jobs"][job]["timeout-minutes"], evaluator)
+                named = {step.get("name"): step for step in document["jobs"][job]["steps"]}
+                step = named["Run this leg's ordinary bazel test"]
+                daily = named["Run the daily pair from nothing and compare it"]
+                with self.subTest(job=job, leg=leg):
+                    self.assertEqual((own, interpolate(step["timeout-minutes"], evaluator),
+                                      interpolate(daily["timeout-minutes"], evaluator)),
+                                     (limits[f"{job}-{leg}"], steps[f"{job}-{leg}"], dailies[f"{job}-{leg}"]))
 
     def image_faults(self, document):
         """What builds, ships or waits for the listener image outside the image leg's prepare step
@@ -1149,9 +1183,9 @@ class DailyPair(unittest.TestCase):
                 want = case.event == "schedule" or bool(case.inputs.get("daily-comparison"))
                 self.assertEqual(self.spellings(document, case), dict.fromkeys(
                     ("CI_DAILY_PAIR", "the daily step", "daily-report"), want))
-        broken = mutate(("        if: always() && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' "
-                         "|| inputs.daily-comparison == true)",
-                         "        if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'"))
+        broken = mutate(("        if: ${{ !cancelled() && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' "
+                         "|| inputs.daily-comparison == true) }}",
+                         "        if: ${{ !cancelled() && github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}"))
         case = next(case for case in CASES if case.name == "train with daily-comparison")
         self.assertEqual(self.spellings(broken, case),
                          {"CI_DAILY_PAIR": True, "the daily step": False, "daily-report": True})
@@ -1217,6 +1251,113 @@ class Verdict(unittest.TestCase):
         text = self.script()
         self.assertIn(old, text)
         return text.replace(old, new)
+
+    @staticmethod
+    def verdict_starts(document, case, **status):
+        """Whether ci-ok's own `if:` starts it on a run in that status: failure=True, a job it needs
+        failed; cancelled=True, the run was cancelled."""
+        return runs(document["jobs"]["ci-ok"], Evaluator(case.context(document), **status), f"ci-ok {case.name}")
+
+    @staticmethod
+    def judge_starts(document, case, **status):
+        """Whether ci-ok's step "Judge every job of this run" runs after earlier steps in that status."""
+        step = next(step for step in document["jobs"]["ci-ok"]["steps"]
+                    if step.get("name") == "Judge every job of this run")
+        return runs(step, Evaluator(case.context(document), **status), f"ci-ok judge {case.name}")
+
+    JOB_IF = "${{ (github.event_name == 'merge_group' && always() || !cancelled()) && (github.event_name != 'workflow_dispatch'"
+    JUDGE_IF = "- name: Judge every job of this run\n        if: ${{ github.event_name == 'merge_group' && always() || !cancelled() }}\n"
+
+    def test_a_cancelled_run_starts_no_verdict_and_a_failed_one_does(self):
+        # A cancelled run starts no ci-ok on a runner, which held the next run of its group until it
+        # ended; a run whose job failed or was skipped still starts it, so a failed router or test
+        # fails the verdict. A merge group is the exception: main's queue builds one entry at a time
+        # and waits up to 180 minutes for ci-ok, so a merge group cancelled by hand still starts
+        # ci-ok and its judge step, which fail it within minutes.
+        document = load(CI_TEXT)
+        admitted = [case for case in CASES if started(document, case, case.refusal is not None)["ci-ok"] != "skipped"]
+        self.assertTrue(any(case.event == "pull_request" for case in admitted))
+        self.assertTrue(any(case.event == "merge_group" for case in admitted))
+        for case in admitted:
+            with self.subTest(case=case.name):
+                self.assertTrue(self.verdict_starts(document, case, failure=True))
+                self.assertTrue(self.judge_starts(document, case, failure=True))
+                merge_group = case.event == "merge_group"
+                self.assertEqual(self.verdict_starts(document, case, cancelled=True), merge_group)
+                self.assertEqual(self.judge_starts(document, case, cancelled=True), merge_group)
+        merge_groups = [case for case in admitted if case.event == "merge_group"]
+        others = [case for case in admitted if case.event != "merge_group"]
+        # Every other admitted route is held to no start on a cancelled run above, the merge bot's
+        # dispatch on a merge group's ref among them: the bot starts a cancelled dispatch again.
+        self.assertLessEqual({"merge bot staging on its staging ref", "merge bot staging on a merge group's ref",
+                              "pull request", "train by sjawhar", "schedule"}, {case.name for case in others})
+        # The controls. The job under always(), as #9174 left it, starts on every cancelled run.
+        broken = mutate((self.JOB_IF, "${{ always() && (github.event_name != 'workflow_dispatch'"))
+        self.assertTrue(all(self.verdict_starts(broken, case, cancelled=True) for case in others))
+        # The job without its merge_group term starts on no cancelled merge group.
+        broken = mutate((self.JOB_IF, "${{ !cancelled() && (github.event_name != 'workflow_dispatch'"))
+        self.assertFalse(any(self.verdict_starts(broken, case, cancelled=True) for case in merge_groups))
+        # The judge step: without its merge_group term it skips on a cancelled merge group; under
+        # success() it skips after a failed job; under always() it runs on every cancelled run.
+        for replacement, status, cases, expect in (
+                ("${{ !cancelled() }}", {"cancelled": True}, merge_groups, False),
+                ("success()", {"failure": True}, admitted, False),
+                ("always()", {"cancelled": True}, others, True)):
+            with self.subTest(judge=replacement):
+                broken = mutate((self.JUDGE_IF, self.JUDGE_IF.replace(
+                    "${{ github.event_name == 'merge_group' && always() || !cancelled() }}", replacement)))
+                self.assertTrue(all(self.judge_starts(broken, case, **status) == expect for case in cases))
+
+    LEG_STEPS = ("Keep the ordinary run's evidence", "Keep this leg's evidence", "Judge this leg",
+                 "Warn that this leg's evidence was not kept")
+    # The warning step is the host legs' alone; test-browser's upload fails its leg, so it needs none.
+    WARNING = "Warn that this leg's evidence was not kept"
+    WARNING_JOBS = ("test-arm64", "test-x86_64")
+
+    @staticmethod
+    def leg_steps_run(document, upload="failure", **status):
+        """Whether each test job's evidence, upload, verdict and warning steps run in a pull
+        request's leg after earlier steps in that status, by (job, step); the warning reads the
+        upload step's outcome, `upload`."""
+        case = next(case for case in CASES if case.name == "pull request")
+        context = case.context(document)
+        evaluator = Evaluator({**context, "steps": {**context.get("steps", {}), "upload": {"outcome": upload}}},
+                              **status)
+        return {(job, step["name"]): runs(step, evaluator, f"{job} {step['name']}")
+                for job in TEST_JOBS for step in document["jobs"][job]["steps"]
+                if step.get("name") in Verdict.LEG_STEPS}
+
+    def test_a_cancelled_leg_keeps_no_evidence_and_a_failed_one_does(self):
+        # They keep a failed test's evidence and verdict, but a cancelled leg runs none of them: each
+        # would hold the newer run of the group until it ended.
+        document = load(CI_TEXT)
+        after_failure = self.leg_steps_run(document, failure=True)
+        self.assertEqual(len(after_failure),
+                         len(TEST_JOBS) * (len(self.LEG_STEPS) - 1) + len(self.WARNING_JOBS), after_failure)
+        self.assertTrue(all(after_failure.values()), after_failure)
+        self.assertFalse(any(self.leg_steps_run(document, cancelled=True).values()))
+        # The warning is the host legs' alone, and it names no artifact that the upload kept.
+        self.assertEqual({job for (job, name) in after_failure if name == self.WARNING}, set(self.WARNING_JOBS))
+        after_upload = self.leg_steps_run(document, upload="success")
+        self.assertEqual({key for key, go in after_upload.items() if not go},
+                         {(job, self.WARNING) for job in self.WARNING_JOBS})
+        # The controls: each step back under always() runs on a cancelled run, in every test job.
+        # The upload carries `id: upload` on the host legs, and test-browser has an upload step of
+        # its own, so both of its places go back.
+        cancelled_if, always_if = "        if: ${{ !cancelled() }}\n", "        if: always()\n"
+        places = {name: [(f"        name: {name}\n", cancelled_if, always_if)] for name in self.LEG_STEPS}
+        places["Keep this leg's evidence"] = [
+            ("        name: Keep this leg's evidence\n        id: upload\n", cancelled_if, always_if),
+            ("      - name: Keep this leg's evidence\n", cancelled_if, always_if)]
+        places[self.WARNING] = [(f"        name: {self.WARNING}\n",
+                                 "        if: ${{ !cancelled() && steps.upload.outcome != 'success' }}\n",
+                                 "        if: always() && steps.upload.outcome != 'success'\n")]
+        for name in self.LEG_STEPS:
+            with self.subTest(step=name):
+                broken = mutate(*[(head + old, head + new) for head, old, new in places[name]])
+                ran = self.leg_steps_run(broken, cancelled=True)
+                jobs = self.WARNING_JOBS if name == self.WARNING else TEST_JOBS
+                self.assertEqual({key for key, go in ran.items() if go}, {(job, name) for job in jobs})
 
     def test_a_staging_dispatch_requires_private_names_and_no_other_run_reads_it(self):
         every = {name: "success" for name in EVERY_JOB - {"ci-ok"}} | {"private-names": "success"}
