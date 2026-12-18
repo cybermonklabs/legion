@@ -28,6 +28,7 @@ CONTAINERS = [
     "TestADispatchRowOfNoProjectCarriesItsOwnerAndParties",
     "TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID",
     "TestAPrivateProjectsRowsReachNoViewLegionReaderReads",
+    "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
     "TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic",
     "TestOneRecord",
     "TestTheBusWriterReachesEveryTypedTableThroughBusIn",
