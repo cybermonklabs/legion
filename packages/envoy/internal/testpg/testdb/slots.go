@@ -352,7 +352,8 @@ func slotsOverride() (int, error) {
 }
 
 // serverSlots reads the slot count of server and its system identifier, which names its slot
-// directory, in one statement on one connection to its postgres database, closed before any wait.
+// directory (slotDirName), in one statement on one connection to its postgres database, closed
+// before any wait.
 // The count is slotCount of the server's max_connections, superuser_reserved_connections and
 // reserved_connections. reserved_connections is PostgreSQL 16's; current_setting's missing_ok
 // answers null for it on a server before 16, which reserves none. pg_control_system() needs no
@@ -382,7 +383,23 @@ func serverSlots(server url.URL) (int, string, error) {
 	if err := conn.QueryRow(ctx, read).Scan(&connections, &superuser, &reserved, &id); err != nil {
 		return 0, "", fmt.Errorf("testdb: read the connection settings and system identifier of %s: %w", server.Host, err)
 	}
-	return slotCount(connections, superuser, reserved), id, nil
+	name, err := slotDirName(id)
+	if err != nil {
+		return 0, "", fmt.Errorf("testdb: the Postgres server at %s answered a %w", server.Host, err)
+	}
+	return slotCount(connections, superuser, reserved), name, nil
+}
+
+// slotDirName is the name of the slot directory of a server whose pg_control_system() answered
+// systemIdentifier: that number, written again in base 10. It refuses any other text, since the
+// name is a path under the budget's root, and whatever answers on the server's port must not
+// choose where the take makes directories and sets their mode.
+func slotDirName(systemIdentifier string) (string, error) {
+	n, err := strconv.ParseInt(systemIdentifier, 10, 64)
+	if err != nil {
+		return "", fmt.Errorf("system_identifier %q that is no 64-bit integer, so it names no slot directory", systemIdentifier)
+	}
+	return strconv.FormatInt(n, 10), nil
 }
 
 // slotCount is the slot count of a server whose settings are maxConnections,

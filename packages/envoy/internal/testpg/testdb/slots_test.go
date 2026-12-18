@@ -475,6 +475,33 @@ func TestTheSlotCountLeavesTheReservesAndOtherClientsOut(t *testing.T) {
 	}
 }
 
+// slotDirName keeps a system_identifier that is a 64-bit integer, written in base 10, and refuses
+// any other text, since it names a directory under the budget's root: a path, an empty answer or a
+// number with more text after it never names one.
+func TestTheSlotDirectoryIsNamedOnlyByASystemIdentifierThatIsANumber(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		answer, want string
+		refused      bool
+	}{
+		{answer: "7716873524863668286", want: "7716873524863668286"},
+		{answer: "-42", want: "-42"},
+		{answer: "0042", want: "42"},
+		{answer: "../x", refused: true},
+		{answer: "", refused: true},
+		{answer: "7716873524863668286/../../x", refused: true},
+		{answer: "1e3", refused: true},
+	} {
+		got, err := slotDirName(row.answer)
+		switch {
+		case row.refused && err == nil:
+			t.Errorf("slotDirName(%q) = %q, want it refused", row.answer, got)
+		case !row.refused && (err != nil || got != row.want):
+			t.Errorf("slotDirName(%q) = %q, %v, want %q", row.answer, got, err, row.want)
+		}
+	}
+}
+
 // TakeSlots reads the slot count from the server's max_connections, superuser reserve and
 // reserved_connections (slotCount), and names the slot directory by the server's
 // system_identifier under SlotsDirEnv, or os.TempDir()/dispatch-test-slots when unset or empty.
