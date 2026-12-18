@@ -206,7 +206,9 @@ go_test(
 # The tree walk of HEAD_CUTS, on refs_test's binary (shared) with refs_test's data, and
 # //packages/envoy/internal/dispatch:tree beside them, which only this test reads. The walk opens no
 # database, so the part starts no Postgres: with DISPATCH_TEST_DATABASE_URL unset, TestMain's
-# storetest.Main makes nothing before the tests.
+# storetest.Main makes nothing before the tests. refs_test has no deadline, so the part takes one of
+# its own: its wrapper then runs the inner by its $(rootpath) with the inner in its data, as every
+# shared part's does, and the test inventory reads which tests it runs.
 # keep
 go_test_part(
     name = "refs_head_cuts_test",
@@ -216,6 +218,7 @@ go_test_part(
         anchored(HEAD_CUTS),
     ],
     data = ["//packages/envoy/internal/dispatch:tree"],
+    deadline = 300,
     services = [],
     shared = True,
 )
