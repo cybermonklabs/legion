@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // A read that GitHub answers not at all, a timeout or a dropped connection, is a GitHub fault as a

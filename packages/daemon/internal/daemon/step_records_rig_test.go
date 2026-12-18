@@ -31,12 +31,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/githubrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -2232,7 +2233,7 @@ func countingHello(bootToken string) shimwire.Hello2 {
 // out, the reviews of each pull request the daemon lists and submits (githubReviews), the person
 // of the reviews with write access, and a GraphQL root that knows no pull request.
 // Every other route is a 404, so nothing reaches github.com. Where the walk serves liveRepo as a
-// real bare repository (serveRepository), that repository's githubtest.GitRepo.Handler answers
+// real bare repository (serveRepository), that repository's githubrepo.GitRepo.Handler answers
 // first each call it serves (the repository's read, the read and create of a branch's ref, a merge,
 // a compare, and the open and read of a pull request), so the daemon's branch rows write real refs;
 // a read of a pull request that repository opened answers it as the walk's own pull requests are
@@ -2248,7 +2249,7 @@ type stepRecordsGitHub struct {
 	pulls []stepRecordsPull
 	// repository is liveRepo as a real bare repository, nil where the walk serves none
 	// (serveRepository). It is read under mu.
-	repository *githubtest.GitRepo
+	repository *githubrepo.GitRepo
 	// servedMerges is the commit GitHub's merge left on main of each pull request repository opened
 	// that the walk merged (mergedServed), by number. It is read under mu.
 	servedMerges map[int]string
@@ -2341,14 +2342,14 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 
 // serveRepository makes repository, liveRepo as a real bare repository, answer first every call
 // its Handler serves (stepRecordsGitHub). The walk calls it before the daemon boots.
-func (g *stepRecordsGitHub) serveRepository(repository *githubtest.GitRepo) {
+func (g *stepRecordsGitHub) serveRepository(repository *githubrepo.GitRepo) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.repository = repository
 }
 
 // servedRepository is the repository serveRepository set, nil where it set none.
-func (g *stepRecordsGitHub) servedRepository() *githubtest.GitRepo {
+func (g *stepRecordsGitHub) servedRepository() *githubrepo.GitRepo {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.repository
@@ -2360,7 +2361,7 @@ func (g *stepRecordsGitHub) servedRepository() *githubtest.GitRepo {
 // walk merged it (mergedServed), closed and merged at the commit that merge left, which the list
 // of state open leaves out. It answers whether r was such a read; a read of a number repository
 // never gave is repository's own 404. Their reviews are githubReviews', which answer first.
-func (g *stepRecordsGitHub) servedPullRead(w http.ResponseWriter, r *http.Request, repository *githubtest.GitRepo) bool {
+func (g *stepRecordsGitHub) servedPullRead(w http.ResponseWriter, r *http.Request, repository *githubrepo.GitRepo) bool {
 	rest, ok := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo+"/pulls")
 	if !ok || r.Method != http.MethodGet || rest != "" && !strings.HasPrefix(rest, "/") {
 		return false
@@ -2441,7 +2442,7 @@ func (g *stepRecordsGitHub) mergedServed(branch string) (int, string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	pulls := g.repository.PullRequests()
-	at := slices.IndexFunc(pulls, func(pull githubtest.PullRequest) bool {
+	at := slices.IndexFunc(pulls, func(pull githubrepo.PullRequest) bool {
 		_, merged := g.servedMerges[pull.Number]
 		return pull.Head == branch && pull.State == "open" && !merged
 	})

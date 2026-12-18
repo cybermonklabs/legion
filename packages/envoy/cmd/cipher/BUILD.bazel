@@ -563,11 +563,11 @@ go_test(
             "//packages/envoy/internal/cipher/podperson",
         ],
         "@rules_go//go/platform:android": [
+            "//packages/envoy/githubtest",
             "//packages/envoy/internal/cipher/enroll",
             "//packages/envoy/internal/cipher/enroll/enrolltest",
             "//packages/envoy/internal/cipher/podperson",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
-            "//packages/envoy/internal/githubtest",
             "@com_github_jackc_pgx_v5//:pgx",
         ],
         "@rules_go//go/platform:darwin": [
@@ -586,11 +586,11 @@ go_test(
             "//packages/envoy/internal/cipher/podperson",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/githubtest",
             "//packages/envoy/internal/cipher/enroll",
             "//packages/envoy/internal/cipher/enroll/enrolltest",
             "//packages/envoy/internal/cipher/podperson",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
-            "//packages/envoy/internal/githubtest",
             "@com_github_jackc_pgx_v5//:pgx",
         ],
         "@rules_go//go/platform:netbsd": [

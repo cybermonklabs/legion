@@ -34,10 +34,11 @@ go_test(
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/githubrepo",
         "//packages/daemon/internal/githubrest",
-        "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/testport",
+        "//packages/envoy/githubtest",
     ],
 )

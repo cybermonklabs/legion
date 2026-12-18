@@ -7,7 +7,7 @@
 //
 // What this file adds to the rig:
 //
-//   - Scratch repositories (githubtest.GitRepository) behind
+//   - Scratch repositories (githubrepo.GitRepository) behind
 //     one GitHub stand-in, which the daemon calls as its GitHub (overrides.githubAPI) and which
 //     also serves a file's bytes at a commit (`GET /repos/<o>/<r>/contents/<path>?ref=<sha>`), the
 //     read the daemon makes of a repository's `.legion/roles/<role>.md`. Every pane's git reads
@@ -45,8 +45,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/githubrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
@@ -90,7 +91,7 @@ type archOptions struct {
 // archRepo is one scratch repository.
 type archRepo struct {
 	name string
-	git  *githubtest.GitRepo
+	git  *githubrepo.GitRepo
 }
 
 // full is the repository's owner/name.
@@ -165,7 +166,7 @@ func (w *archWorld) setupRepositories() {
 	var config strings.Builder
 	config.WriteString("[user]\n\tname = Scratch agent\n\temail = agent@scratch.invalid\n")
 	for _, spec := range w.opts.repos {
-		repo := &archRepo{name: spec.name, git: githubtest.GitRepository(t, archOwner, spec.name, "main")}
+		repo := &archRepo{name: spec.name, git: githubrepo.GitRepository(t, archOwner, spec.name, "main")}
 		repo.git.Commit(t, "main", spec.files, "The repository's first state")
 		w.repos = append(w.repos, repo)
 		bare := "file://" + repo.git.Dir()

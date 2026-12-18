@@ -13,7 +13,7 @@
 // this checkout builds (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's
 // server. The daemon is the whole daemon (run, through startDaemonLogging) with dispatch_url at that
 // server, booted on the owner's rig (seededOwnerStepsRig) over four issues of one project. GitHub's
-// acme/widgets is a real bare git repository (githubtest.GitRepo): the daemon's branch rows read and
+// acme/widgets is a real bare git repository (githubrepo.GitRepo): the daemon's branch rows read and
 // write its refs through GitHub's REST routes, which the GitHub stand-in answers through that
 // repository's own Handler (stepRecordsGitHub.serveRepository). Each implementer's workspace is a
 // colocated clone of that repository, made with the real jj and git. Each completion is one run of
@@ -49,7 +49,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/githubrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -72,7 +72,7 @@ const afterMergeRequestEnv = "ISSUE_BRANCH_AFTER_MERGE_REQUEST"
 type issueBranchAfterMergeLive struct {
 	*ownerStepsRig
 	root    string
-	origin  *githubtest.GitRepo
+	origin  *githubrepo.GitRepo
 	fixture fixturegit.Runner
 	shell   string
 	merges  map[string]priorMerge
@@ -121,7 +121,7 @@ func newIssueBranchAfterMergeLive(t *testing.T) *issueBranchAfterMergeLive {
 	proof := newLiveProof(t, "scripts/e2e/issue-branch-after-merge.sh")
 	root := liveCLICheckout(t)
 	owner, name, _ := strings.Cut(liveRepo, "/")
-	l := &issueBranchAfterMergeLive{root: root, origin: githubtest.GitRepository(t, owner, name, "main"),
+	l := &issueBranchAfterMergeLive{root: root, origin: githubrepo.GitRepository(t, owner, name, "main"),
 		fixture: fixturegit.Isolated(t, t.TempDir()), shell: t.TempDir(), merges: map[string]priorMerge{}}
 	r := seededOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 4, config.Project{}, newStepRecordsGitHub(t))
 	l.seedHistory(r)

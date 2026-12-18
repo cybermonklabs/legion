@@ -75,7 +75,9 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `packages/envoy` has no Go git or jj fixture runner, so this one is the daemon module's alone.
   `fixturegit` exports no helper that lists a directory, so each site that lists one keeps its own loop and its own answer to an error from `os.ReadDir`.
 
-- A fake GitHub server is the module's `internal/githubtest`: `Server` for a fake its caller reaches by URL, `Serve` where the caller needs the server itself, and `Unexpected` as the default arm of a fake for which an unplanned request is a failure.
+- A fake GitHub server is `packages/envoy/githubtest`, the one copy both modules' tests share: `Server` for a fake its caller reaches by URL, `Serve` where the caller needs the server itself, and `Unexpected` as the default arm of a fake for which an unplanned request is a failure.
+  Each fake's URL has a random path of its own, so a request from another process that dialled a port its own server freed is a stranger's: the fake answers it 404 and neither records it nor fails the test.
+  A handler that writes one of the fake's URLs into an answer builds it with `URL`, and `LinkNextPage` writes a next-page link that way.
   `Spec` carries the opt-in bearer gate and the opt-in request recorder.
   `Webhook` serves the GitHub App delivery log and redelivery endpoint.
   `Key` generates an App signing key, and `RequestDeadlineAtTheGiveUp` keeps a test's GitHub requests open until the test's own wait ends.
@@ -84,10 +86,10 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The `switch`, its `default:` arm and the fake's own state stay the caller's, because they are what each test proves: a fake that reads the per-owner token the daemon minted must answer a request it then reads, and a `default:` that logs, that answers 400 or that is the happy path says something a shared arm would take away.
   A server that is no fake GitHub keeps its body, whatever it mentions: the daemon's own API, the issue-sandbox API, a fake Dispatch, a fake secrets broker, a reverse proxy in front of another fake, and a real `git http-backend` CGI behind a TLS proxy.
   A fake a test builds inline, in its own body rather than in a function of its own, is the same skeleton and takes the helper the same way; it is no shared copy, though, so nothing counts it, and most of the two modules' inline fakes still write it out.
-  `GitRepository` is a fake repository whose refs and commits are a real bare git repository's, for a test that reads with git what the code under test made on GitHub.
+  `GitRepository` (the daemon's `internal/githubrepo`) is a fake repository whose refs and commits are a real bare git repository's, for a test that reads with git what the code under test made on GitHub.
   Its `Handler` is one arm of the test's switch: it answers the read of the repository, the read and create of a branch, a merge of one branch into another (201 with a merge commit, 204 where the base holds the head, 409 on a conflict) and the compare of two commits (`ahead_by`, `behind_by`, and a `status` of `ahead`, `behind`, `identical` or `diverged`) as GitHub's REST does, and it answers false for any other request.
   `Commit` adds a commit on a branch, `Head` reads one, and `Dir` is the repository a test clones or fetches as its origin.
-  `internal/githubtest/testdata/captured` holds GitHub's own answers to the create and read of a branch, to merges and to compares, and `TestTheFakeAnswersEachShapeAsGitHubAnswered` holds the fake to them.
+  `internal/githubrepo/testdata/captured` holds GitHub's own answers to the create and read of a branch, to merges and to compares, and `TestTheFakeAnswersEachShapeAsGitHubAnswered` holds the fake to them.
 
 - Redelivery response-bound tests use one authenticated `githubtest.Webhook` per harness.
   `newHarness` builds the ordinary client.

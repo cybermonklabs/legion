@@ -16,8 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -129,7 +129,7 @@ func newMergeReadGitHub(t *testing.T) *mergeReadGitHub {
 		case failing > 0:
 			http.Error(w, `{"message":"Server Error"}`, http.StatusBadGateway)
 		case moved != "":
-			http.Redirect(w, r, moved, http.StatusMovedPermanently)
+			http.Redirect(w, r, githubtest.URL(r, moved), http.StatusMovedPermanently)
 		default:
 			g.answer(t, w, r)
 		}

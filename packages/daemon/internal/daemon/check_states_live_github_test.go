@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/envoy/githubtest"
 )
 
 // The stand-in of GitHub's REST API that every process of the check states proof calls: the run's

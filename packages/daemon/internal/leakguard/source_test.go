@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/testport"
@@ -615,6 +615,9 @@ func TestTheReadFollowsGitHubsRedirectAndHandsTheDownloadHostNoToken(t *testing.
 		downloadAuth.Store(r.Header.Get("Authorization"))
 		_, _ = w.Write(raw)
 	}})
+	// The download fake answers only under its own path, which its URL holds after the host the
+	// transport below dials for the download host's name.
+	downloadPath := strings.TrimPrefix(download.URL, "http://"+download.Listener.Addr().String())
 	var asked atomic.Value
 	api := githubtest.Server(t, githubtest.Spec{Token: sourceToken,
 		Record: func(r *http.Request) { asked.Store(r.Header.Clone()) },
@@ -623,7 +626,7 @@ func TestTheReadFollowsGitHubsRedirectAndHandsTheDownloadHostNoToken(t *testing.
 				githubtest.Unexpected(t, w, r)
 				return
 			}
-			http.Redirect(w, r, "http://"+downloads+"/example-org/deployment/legacy.tar.gz/refs/tags/"+theTag, http.StatusFound)
+			http.Redirect(w, r, "http://"+downloads+downloadPath+"/example-org/deployment/legacy.tar.gz/refs/tags/"+theTag, http.StatusFound)
 		}})
 	dialer := &net.Dialer{}
 	transport := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {

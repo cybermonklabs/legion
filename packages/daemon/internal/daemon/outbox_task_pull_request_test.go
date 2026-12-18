@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/githubrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -19,7 +19,7 @@ import (
 // Legion opens for task of taskBranchIssue against base: "" where it is that one, on the task's
 // branch head, against base, titled `<issue>: <task>`, its body holding the line
 // `Dispatch: <issue>`, opened with the implement App's token.
-func legionPullRequest(pull githubtest.PullRequest, task, head, base string) string {
+func legionPullRequest(pull githubrepo.PullRequest, task, head, base string) string {
 	switch {
 	case pull.Head != head || pull.Base != base:
 		return "it is of " + pull.Head + " against " + pull.Base + ", want of " + head + " against " + base

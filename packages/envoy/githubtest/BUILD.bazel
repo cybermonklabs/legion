@@ -40,8 +40,11 @@ go_library(
         "testdata/statuses-example.json",
         "testdata/statuses-recorded.json",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/githubtest",
-    visibility = ["//packages/envoy:__subpackages__"],
+    importpath = "github.com/sjawhar/envoy/githubtest",
+    visibility = [
+        "//packages/daemon:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/testwait",

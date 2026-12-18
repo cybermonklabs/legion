@@ -50,7 +50,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/githubrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -404,7 +404,7 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, project 
 	root := liveCLICheckout(t)
 	owner, name, _ := strings.Cut(liveRepo, "/")
 	home := t.TempDir()
-	origin := githubtest.GitRepository(t, owner, name, "main")
+	origin := githubrepo.GitRepository(t, owner, name, "main")
 	l := &ownerStepsClientLive{
 		root: root, home: home, fixture: fixturegit.Isolated(t, home),
 		workspaces: map[string]string{},

@@ -2130,7 +2130,7 @@ packages/contracts/README.md	no
 packages/contracts/fixtures/approval-readers/README.md	no
 packages/contracts/fixtures/classification/README.md	no
 packages/daemon/internal/dispatch/testdata/links/README.md	no
-packages/daemon/internal/githubtest/testdata/captured/README.md	no
+packages/daemon/internal/githubrepo/testdata/captured/README.md	no
 packages/daemon/internal/notify/testdata/publish/README.md	no
 packages/daemon/internal/repocache/fakegcs/testdata/README.md	no
 packages/dispatch/README.md	no

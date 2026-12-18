@@ -69,6 +69,7 @@ go_test(
     embed = [":core"],
     race = "on",  # keep
     deps = [
+        "//packages/envoy/githubtest",
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -79,7 +80,6 @@ go_test(
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg",

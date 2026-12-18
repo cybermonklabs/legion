@@ -112,7 +112,7 @@ var ErrCompareNotFound = errors.New("GitHub cannot compare the pair")
 // every page carries status.
 //
 // GitHub's 422 whose errors name the Comparison `not_available` ("Sorry, this diff is taking too
-// long to generate", internal/githubtest/testdata/compare-not-available.json) means the branch
+// long to generate", githubtest/testdata/compare-not-available.json) means the branch
 // does not contain sha too, and answers false with no error, as "ahead" does. The compare is
 // three-dot: GitHub builds its diff from the merge base of branch and sha to sha. Where branch
 // contains sha, that merge base is sha itself, so the diff is empty, and an empty diff is never
@@ -169,7 +169,7 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 // compareNotAvailable reports whether body is GitHub's answer that it cannot build a comparison's
 // diff: a JSON object whose `errors` hold one with resource `Comparison` and code `not_available`.
 // GitHub sends it with a 422 and the message "Server Error: Sorry, this diff is taking too long to
-// generate." (internal/githubtest/testdata/compare-not-available.json). A body that is not JSON,
+// generate." (githubtest/testdata/compare-not-available.json). A body that is not JSON,
 // or whose errors name no such comparison, is not it.
 func compareNotAvailable(body []byte) bool {
 	var answer struct {

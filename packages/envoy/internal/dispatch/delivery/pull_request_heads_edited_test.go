@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/githubtest"
 )
 
 // TestTheHeadCommitMemoHoldsItsBound: each read of 1 MiB of messages counts 1 MiB and 1 KiB, so

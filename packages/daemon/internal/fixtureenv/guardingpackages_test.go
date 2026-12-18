@@ -36,7 +36,7 @@ var guardingPackages = []string{
 	"internal/fixtureenv",
 	"internal/ghbranch",
 	"internal/ghroute",
-	"internal/githubtest",
+	"internal/githubrepo",
 	"internal/launcher",
 	"internal/leakguard",
 	"internal/repocache",

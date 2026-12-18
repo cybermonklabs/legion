@@ -10,9 +10,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
@@ -20,7 +21,7 @@ import (
 // commenting is a fake GitHub over g's real repository that also takes a comment on a pull request,
 // the one call g leaves to its caller: it keeps each comment's body, in order, and each request's
 // method and path.
-func commenting(t *testing.T, g *githubtest.GitRepo) (api string, comments, requests func() []string) {
+func commenting(t *testing.T, g *githubrepo.GitRepo) (api string, comments, requests func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var bodies, seen []string
@@ -65,7 +66,7 @@ func commenting(t *testing.T, g *githubtest.GitRepo) (api string, comments, requ
 // close made again writes nothing, and a pull request GitHub lacks is an error naming it, wrapping
 // GitHub's answer.
 func TestClosePullRequestCommentsThenClosesAndLeavesAClosedOneAlone(t *testing.T) {
-	g := githubtest.GitRepository(t, "acme", "widgets", "main")
+	g := githubrepo.GitRepository(t, "acme", "widgets", "main")
 	api, comments, requests := commenting(t, g)
 	repo := ghrepo.MustParse("acme/widgets")
 	g.Commit(t, "legion/ACME-1.e", map[string]string{"e.txt": "e\n"}, "e")
@@ -113,7 +114,7 @@ func TestClosePullRequestRefusesACommentTheRulesMatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compile the fixture rules: %v", err)
 	}
-	g := githubtest.GitRepository(t, "acme", "widgets", "main")
+	g := githubrepo.GitRepository(t, "acme", "widgets", "main")
 	api, _, requests := commenting(t, g)
 	comment := "Merged in " + leakguardtest.RulesHost
 
@@ -142,7 +143,7 @@ func TestClosePullRequestRefusesACommentTheRulesMatch(t *testing.T) {
 // branch with no work turns into the number of some other pull request (its control:
 // OpenPullRequest answering every 422 as an error, under which the second open answers no number).
 func TestOpenPullRequestAnswersTheOneThatIsOpen(t *testing.T) {
-	g := githubtest.GitRepository(t, "acme", "widgets", "main")
+	g := githubrepo.GitRepository(t, "acme", "widgets", "main")
 	api, _ := serveRepo(t, g)
 	repo := ghrepo.MustParse("acme/widgets")
 	g.Commit(t, "legion/ACME-1.e", map[string]string{"e.txt": "e\n"}, "e")
@@ -183,7 +184,7 @@ func TestOpenPullRequestRefusesATextTheRulesMatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compile the fixture rules: %v", err)
 	}
-	g := githubtest.GitRepository(t, "acme", "widgets", "main")
+	g := githubrepo.GitRepository(t, "acme", "widgets", "main")
 	api, paths := serveRepo(t, g)
 	g.Commit(t, "legion/ACME-1.e", map[string]string{"e.txt": "e\n"}, "e")
 	body := "Built on " + leakguardtest.RulesHost

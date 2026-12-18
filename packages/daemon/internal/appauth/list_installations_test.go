@@ -15,8 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
 // ListInstallations reads every page GitHub lists an App's installations on, a hundred to a page,

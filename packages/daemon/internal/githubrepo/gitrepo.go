@@ -1,4 +1,9 @@
-package githubtest
+// Package githubrepo holds GitRepo, a fake GitHub repository whose refs and commits are a real bare
+// git repository's, for a test that reads with git what the code under test made on GitHub. Its
+// Handler is the arm of a fake GitHub's switch (github.com/sjawhar/envoy/githubtest, the fake both
+// modules' tests share) that answers the reads and writes of that repository's branches, merges
+// included, the compare of two commits, and its pull requests.
+package githubrepo
 
 import (
 	"encoding/json"

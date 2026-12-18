@@ -18,8 +18,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/githubrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
@@ -39,7 +40,7 @@ var taskBranchIssue = record.Issue{Key: "LEGION-208", Repo: "acme/widgets", Defa
 type taskBranchRig struct {
 	pool    *store.Pool
 	records *record.Postgres
-	github  *githubtest.GitRepo
+	github  *githubrepo.GitRepo
 	runner  *outbox
 	// nextRow numbers the rows rowOf makes, so the facts two rows apply carry two ids.
 	nextRow int64
@@ -83,7 +84,7 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 	t.Helper()
 	ctx := context.Background()
-	rig := &taskBranchRig{pool: isolatedOutboxPool(t), records: record.NewStore(), github: githubtest.GitRepository(t, "acme", "widgets", "main")}
+	rig := &taskBranchRig{pool: isolatedOutboxPool(t), records: record.NewStore(), github: githubrepo.GitRepository(t, "acme", "widgets", "main")}
 	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if !rig.github.Handler(w, r) {
 			githubtest.Unexpected(t, w, r)

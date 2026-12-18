@@ -11,7 +11,7 @@
 # handed to Legion as a person's todo through Dispatch's API; its owner writes `plan.md` with the
 # real `dispatch` CLI (packages/envoy-client/bin/dispatch.ts under bun) and gives it with
 # register_plan through the daemon's API; the operator reads the groups with the `legion` this
-# checkout builds. The GitHub API is the stand-in of internal/githubtest, and every wait is
+# checkout builds. The GitHub API is the stand-in of packages/envoy/githubtest, and every wait is
 # internal/testwait's. Each check prints `== <name>`, what it observed and `ok <name>`; the first
 # that fails ends the run non-zero, naming it:
 #   - group-recorded: two issues handed to Legion with the arm `a` in force; `legion state` prints

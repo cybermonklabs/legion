@@ -373,7 +373,7 @@ func exemptBoundaryPackage(path string) bool {
 			return true
 		}
 	}
-	for _, name := range []string{"internal/apifixture", "internal/githubtest", "internal/fault"} {
+	for _, name := range []string{"internal/apifixture", "internal/githubrepo", "internal/fault"} {
 		full := daemonModule + "/" + name
 		if path == full || strings.HasPrefix(path, full+"/") {
 			return true

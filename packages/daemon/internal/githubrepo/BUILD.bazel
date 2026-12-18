@@ -1,12 +1,9 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
-    name = "githubtest",
-    srcs = [
-        "githubtest.go",
-        "gitrepo.go",
-    ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/githubtest",
+    name = "githubrepo",
+    srcs = ["gitrepo.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/githubrepo",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/fixtureenv",
@@ -15,17 +12,18 @@ go_library(
 )
 
 go_test(
-    name = "githubtest_test",
+    name = "githubrepo_test",
     srcs = [
         "gitrepo_test.go",
         "main_test.go",
     ],
     data = glob(["testdata/**"]),
     deadline = 900,  # keep
-    embed = [":githubtest"],
+    embed = [":githubrepo"],
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
+        "//packages/envoy/githubtest",
     ],
 )

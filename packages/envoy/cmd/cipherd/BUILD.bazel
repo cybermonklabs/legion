@@ -279,6 +279,7 @@ go_test(
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/cipherclient",
+        "//packages/envoy/githubtest",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -331,7 +332,6 @@ go_test(
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dpopproof",
-        "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",

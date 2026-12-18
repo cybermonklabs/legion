@@ -746,12 +746,12 @@
       "uncached_seconds": 0.6,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/daemon/internal/githubrest:githubrest_test": {
-      "uncached_seconds": 0.2,
+    "//packages/daemon/internal/githubrepo:githubrepo_test": {
+      "uncached_seconds": 0.5,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/daemon/internal/githubtest:githubtest_test": {
-      "uncached_seconds": 0.5,
+    "//packages/daemon/internal/githubrest:githubrest_test": {
+      "uncached_seconds": 0.2,
       "uncached_runs": ["49384059347"]
     },
     "//packages/daemon/internal/intake:intake_test": {

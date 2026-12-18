@@ -1,10 +1,10 @@
-// Package githubtest holds the fake GitHub server Envoy's tests share. A test that drives
-// code which reads GitHub stands one up: an httptest server answering the handful of paths that
-// code asks for, closed when the test ends. What every such fake does the same way — the server
-// itself, the record it keeps of each request, the bearer gate, the JSON content type and the
-// close — is Server's; what the test proves stays in the test's own handler: its switch, its
-// default arm, and the state it keeps and reads. Unexpected is the default arm of a fake for
-// which any request it did not plan for is a failure.
+// Package githubtest holds the fake GitHub server the tests of Envoy and of the Legion daemon
+// share. A test that drives code which reads GitHub stands one up: an httptest server answering
+// the handful of paths that code asks for, closed when the test ends. What every such fake does
+// the same way — the server itself, the record it keeps of each request, the bearer gate, the
+// JSON content type and the close — is Server's; what the test proves stays in the test's own
+// handler: its switch, its default arm, and the state it keeps and reads. Unexpected is the
+// default arm of a fake for which any request it did not plan for is a failure.
 //
 // A fake's URL has a path of its own, as GitHub Enterprise's API sits under /api/v3: a request
 // outside it is a stranger's, from another process on the machine that dialled a port its own

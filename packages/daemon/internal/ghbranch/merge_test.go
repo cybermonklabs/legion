@@ -9,15 +9,16 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/githubrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
 // serveRepo is a fake GitHub over g's real repository, which records the path of each request and
 // fails the test on any request g does not answer.
-func serveRepo(t *testing.T, g *githubtest.GitRepo) (api string, paths func() []string) {
+func serveRepo(t *testing.T, g *githubrepo.GitRepo) (api string, paths func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var seen []string
@@ -45,7 +46,7 @@ func serveRepo(t *testing.T, g *githubtest.GitRepo) (api string, paths func() []
 // error but its own answer, with the base left where it was. A head GitHub does not have is an
 // error that names it.
 func TestMergeReadsTheThreeAnswers(t *testing.T) {
-	g := githubtest.GitRepository(t, "acme", "widgets", "main")
+	g := githubrepo.GitRepository(t, "acme", "widgets", "main")
 	api, _ := serveRepo(t, g)
 	repo := ghrepo.MustParse("acme/widgets")
 	ctx := context.Background()
@@ -74,7 +75,7 @@ func TestMergeReadsTheThreeAnswers(t *testing.T) {
 // Head is the commit a branch stands at, the head a merge that may be sent again sends, and a
 // branch GitHub does not have is an error that names it.
 func TestHeadReadsTheCommitABranchStandsAt(t *testing.T) {
-	g := githubtest.GitRepository(t, "acme", "widgets", "main")
+	g := githubrepo.GitRepository(t, "acme", "widgets", "main")
 	api, _ := serveRepo(t, g)
 	repo := ghrepo.MustParse("acme/widgets")
 	ctx := context.Background()
@@ -96,7 +97,7 @@ func TestMergeRefusesAMessageTheRulesMatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compile the fixture rules: %v", err)
 	}
-	g := githubtest.GitRepository(t, "acme", "widgets", "main")
+	g := githubrepo.GitRepository(t, "acme", "widgets", "main")
 	api, paths := serveRepo(t, g)
 	g.Commit(t, "c", map[string]string{"c.txt": "c\n"}, "c")
 	message := "join the work on " + leakguardtest.RulesHost

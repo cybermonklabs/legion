@@ -52,7 +52,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/githubrepo"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -310,7 +310,7 @@ func (s *roleProfileScratch) add(files map[string]string) string {
 	return sha
 }
 
-// listing is the tree sha as GitHub's /git/trees/<sha> lists it, and as githubtest.GitRepo lists
+// listing is the tree sha as GitHub's /git/trees/<sha> lists it, and as githubrepo.GitRepo lists
 // it from `git ls-tree`: each entry's path, mode, type and sha, and with recursive every entry
 // below it, a tree before what it holds (`ls-tree -r -t`). It is false for a sha the store holds
 // no tree of.
@@ -1000,7 +1000,7 @@ func TestLegionsOwnRoleFilesMapKindsOfIssueToSkills(t *testing.T) {
 }
 
 // The scratch repository's trees and blobs are git's own: the same files committed to a real git
-// repository (githubtest.GitRepo) list as the same entries under the same ids through the routes
+// repository (githubrepo.GitRepo) list as the same entries under the same ids through the routes
 // the daemon reads, a tree's and a commit's, recursive or not, and each blob answers the same bytes.
 func TestTheRoleProfileScratchRepositoryHoldsGitsOwnTreesAndBlobs(t *testing.T) {
 	t.Parallel()
@@ -1016,7 +1016,7 @@ func TestTheRoleProfileScratchRepositoryHoldsGitsOwnTreesAndBlobs(t *testing.T) 
 		".claude/settings.local.json":         "{}\n",
 		"docs/a/b/c.md":                       "deep\n",
 	}
-	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	repo := githubrepo.GitRepository(t, "acme", "widgets", "main")
 	commit := repo.Commit(t, "main", files, "The scratch repository's files")
 	store := &roleProfileScratch{trees: map[string][]roleProfileTreeEntry{}, blobs: map[string][]byte{}}
 	root := store.add(files)

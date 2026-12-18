@@ -1,7 +1,7 @@
 // The rig of the whole-daemon tests of an owner's plan of several tasks (tasks_test.go and the
 // tests of tasks_*_test.go): the owner's rig (ownerStepsRig, owner_steps_rig_test.go), with its
 // issue at admitted and its architect the owner, booted under `runtime: kubernetes` over a runtime
-// of its own (tasksPod), with a real git repository behind the fake GitHub (githubtest.GitRepo).
+// of its own (tasksPod), with a real git repository behind the fake GitHub (githubrepo.GitRepo).
 // The architect gives a plan through register_plan (giveTasksPlan's registerPlan) and opens the
 // gate (openGate), and the rig then plays every agent the daemon launches (agentOf), each over the
 // worker stream as the step records' rig plays one (stepClaimant), whatever its name:
@@ -67,12 +67,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/githubrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -92,7 +93,7 @@ const tasksMainLine = "the line main holds\n"
 // Kubernetes runtime's fake, the repository behind its GitHub, and what the walk saw.
 type tasksRig struct {
 	*ownerStepsRig
-	repo *githubtest.GitRepo
+	repo *githubrepo.GitRepo
 	// githubURL is the fake GitHub the daemon and the rig's agents call (serveGitHub).
 	githubURL string
 	// root holds the simulated pods' disks: local maps a path within an issue's pod to its own
@@ -243,7 +244,7 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 		RepositoryCache: config.DefaultRepositoryCache(),
 	}}
 	root := t.TempDir()
-	r := &tasksRig{repo: githubtest.GitRepository(t, "acme", "widgets", "main"), root: root,
+	r := &tasksRig{repo: githubrepo.GitRepository(t, "acme", "widgets", "main"), root: root,
 		git: fixturegit.Isolated(t, filepath.Join(root, "home")), conflicting: conflicting,
 		merged: map[int]string{}, told: map[string]toldCopy{}, firstRunning: map[string]map[string]record.TaskState{},
 		conflictsAtStart: map[string][]string{}, lasts: map[string]string{}, tested: map[string]string{},
@@ -571,7 +572,7 @@ func (r *tasksRig) podLaunches() ([]tasksPodLaunch, []string) {
 }
 
 // serveGitHub is GitHub's API as the daemon and the rig's agents call it: the repository's own
-// routes (githubtest.GitRepo), a pull request answered with its merge state (pullAnswers), the open
+// routes (githubrepo.GitRepo), a pull request answered with its merge state (pullAnswers), the open
 // of a pull request with the opened event GitHub sends of it (openPull), the person of the reviews
 // with write access, no review of the reviewer's own, and a GraphQL root that knows no pull
 // request, as the step records' GitHub answers them; and the need a test leaves out of a join
@@ -660,7 +661,7 @@ func (r *tasksRig) pullAnswers(w http.ResponseWriter, req *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// openPull is GitHub's open of a pull request: the repository's own answer (githubtest.GitRepo),
+// openPull is GitHub's open of a pull request: the repository's own answer (githubrepo.GitRepo),
 // and, where it opened one (201), the `opened` event GitHub sends of it, put on the run's broker as
 // Envoy relays it (announceOpened) before the answer reaches whoever opened it. GitHub announces
 // every pull request so, an agent's and the one Legion opens for a task no step of which implements

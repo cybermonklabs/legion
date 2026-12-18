@@ -22,12 +22,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -948,7 +948,7 @@ func TestAGitHubRedirectOfAPairsOldNameShowsItsTransfer(t *testing.T) {
 		Handle: func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/repos/" + renameFrom + "/installation":
-				http.Redirect(w, r, moved, http.StatusMovedPermanently)
+				http.Redirect(w, r, githubtest.URL(r, moved), http.StatusMovedPermanently)
 			case moved, "/repos/" + renameTo + "/installation":
 				fmt.Fprint(w, `{"id":77}`)
 			case "/repos/" + renameTo:

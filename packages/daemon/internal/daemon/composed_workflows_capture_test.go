@@ -21,8 +21,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/githubrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -47,7 +48,7 @@ func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 			log: evidenceFile(t, filepath.Join(composedEvidence(t), "dispatch.log"))})
 	}
 	rig := newProjectRigOn(t, board, nats, "ACME", "acme/widgets", 4)
-	repository := githubtest.GitRepository(t, "acme", "widgets", "main")
+	repository := githubrepo.GitRepository(t, "acme", "widgets", "main")
 	rig.github = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if repository.Handler(w, r) {
 			return
