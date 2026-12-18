@@ -432,9 +432,10 @@ func (w *window) queued(i int) bool {
 	return queuedAndRead(w.prs[i])
 }
 
-// holder is whether pull request i holds lower ones: ready, and landing on the default branch.
+// holder is whether pull request i holds lower ones: ready, landing on the default branch, and,
+// for a layer of a stack, on a run its stack shows now (stackRun), as the merge bot takes it.
 func (w *window) holder(i int) bool {
-	return w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch
+	return w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && (len(w.chain[i]) <= 1 || w.stackRun(i) != nil)
 }
 
 // unread is whether pull request i may hold lower ones but a fact that says so was not read:
