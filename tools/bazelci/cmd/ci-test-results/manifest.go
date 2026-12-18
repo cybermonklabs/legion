@@ -146,7 +146,8 @@ type suiteInput struct {
 	Slow  bool   `json:"slow"`
 }
 
-// inputException names reports whose base and head runs may differ in the named dispatch inputs.
+// inputException names reports whose base and head runs may differ in the named dispatch inputs:
+// migration-base, and job where the report's baseline is a one-job dispatch of its suite.
 type inputException struct {
 	Reports []string `json:"reports"`
 	Keys    []string `json:"keys"`
@@ -333,7 +334,7 @@ func (m *proofManifest) validate() error {
 				return fmt.Errorf("an input exception names its reports and input keys")
 			}
 			for _, k := range e.Keys {
-				if k != "as-pull-request-labels" && k != "migration-base" {
+				if k != "migration-base" && k != "job" {
 					return fmt.Errorf("input %q may not differ between base and head", k)
 				}
 			}
