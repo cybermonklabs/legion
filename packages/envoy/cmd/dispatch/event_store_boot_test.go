@@ -63,7 +63,7 @@ const eventStoreQuietAfter = 10 * time.Second
 //  4. A second boot on the same store applies nothing and changes no version row, and writes each
 //     project's visibility as Postgres holds it into the store (telemetry.SnapshotLine): a project
 //     whose stored event says public and that was made private with no event reaching the store
-//     is then in no public view, even once the table's rows are merged; a project the store holds
+//     is then in no public view, read as the rows stand, with no merge; a project the store holds
 //     no visibility of is in no public view before the snapshot and in them after it.
 //  5. A boot whose ClickHouse refuses every connection writes one ERROR line and serves.
 //  6. The reader's failed connects of its CI input while the stream was absent are counted, and
@@ -117,7 +117,7 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	awaitEveryEventPublished(t, database)
 	store.Settle(t)
 	requireOneRowPerEvent(t, store, database, project)
-	sender := &dispatchSender{process: first, database: database, issue: issue, sent: map[string][]telemetrytest.Message{}}
+	sender := &dispatchSender{process: first, database: database, issue: issue, sent: map[string][]telemetrytest.Message{}, ids: map[string][]string{}}
 	moves := sender.statusCase(t, project, "in_progress", model.IssueStatusTriage, "in_progress")
 	moves.DeliverTwice(t, store, sender.send)
 	inProgress := "FROM events.dispatch_events FINAL WHERE " + inProgressEvents(project, issue)
@@ -195,6 +195,11 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	if unstatedRows == 0 || unstatedBefore != 0 {
 		t.Errorf("step 4: before the snapshot %s is %d rows of events.dispatch_events and %d of the public views, want some and none: a project the store holds no visibility of is no reader's", unstated, unstatedRows, unstatedBefore)
 	}
+	// The views must read the snapshot right as the rows stand: no merge runs between its insert
+	// and the reads below, so a view that needs one to pick the newest row fails here.
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM STOP MERGES events.project_visibility"); err != nil {
+		t.Fatalf("step 4: stop events.project_visibility's merges: %v", err)
+	}
 	recorded := store.Query(t, telemetrytest.Admin, "SELECT version, checksum, applied_at FROM events.legion_schema_versions FINAL ORDER BY version")
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
@@ -206,11 +211,8 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	t.Logf("step 4: the second boot logged %s applied=[], and the version rows are as they were:\n%s", eventStoreAppliedLine, recorded)
 	snapshotLine := "msg=" + strconv.Quote(telemetry.SnapshotLine)
 	second.awaitLog(t, snapshotLine)
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "OPTIMIZE TABLE events.project_visibility FINAL"); err != nil {
-		t.Fatalf("step 4: merge events.project_visibility: %v", err)
-	}
-	t.Logf("step 4: the second boot logged %s; events.project_visibility, merged, holds (project, visibility, event id, snapshot):\n%s", second.logLines(snapshotLine)[0],
-		store.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot FROM events.project_visibility FINAL WHERE project_key IN ('"+stale+"', '"+unstated+"') ORDER BY project_key"))
+	t.Logf("step 4: the second boot logged %s; events.project_visibility holds, unmerged (project, visibility, event id, snapshot, written at):\n%s", second.logLines(snapshotLine)[0],
+		store.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot, written_at FROM events.project_visibility WHERE project_key IN ('"+stale+"', '"+unstated+"') ORDER BY project_key, event_id, is_snapshot, written_at"))
 	staleAfter, unstatedAfter := publicRows(t, store, stale), publicRows(t, store, unstated)
 	t.Logf("step 4: after the snapshot legion_reader reads %d rows of %s and %d of %s in the public views", staleAfter, stale, unstatedAfter, unstated)
 	if staleAfter != 0 {
@@ -218,6 +220,9 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	}
 	if unstatedAfter != unstatedRows {
 		t.Errorf("step 4: legion_reader reads %d rows of %s in the public views after the boot's snapshot, want its %d rows: Postgres holds it public", unstatedAfter, unstated, unstatedRows)
+	}
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM START MERGES events.project_visibility"); err != nil {
+		t.Fatalf("step 4: start events.project_visibility's merges again: %v", err)
 	}
 
 	// Step 5.
@@ -378,8 +383,10 @@ type dispatchSender struct {
 	// status is the status each publish of the case moves the issue to, by its path.
 	status map[string]string
 	// sent is the copies the outbox published for each publish, which its second send publishes
-	// again.
+	// again, and ids the message id the stream stored each of them under, in the same order: read
+	// at the first send, since a later move's copy is then the last message on the same subject.
 	sent map[string][]telemetrytest.Message
+	ids  map[string][]string
 }
 
 // statusCase is a case of the issue's moves to each of statuses in turn, each a publish of
@@ -432,12 +439,8 @@ func (d *dispatchSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 	before := subjectCounts(t, s.JS, subjects)
 	if copies, again := d.sent[publish.Path]; again {
 		duplicates := 0
-		for _, copy := range copies {
-			stored, err := s.JS.GetLastMsg(bus.Stream, copy.Subject)
-			if err != nil {
-				t.Fatalf("%s: read back the copy on %s: %v", publish.Path, copy.Subject, err)
-			}
-			msgID := stored.Header.Get(natsgo.MsgIdHdr)
+		for i, copy := range copies {
+			msgID := d.ids[publish.Path][i]
 			if msgID == "" {
 				t.Fatalf("%s: the outbox's copy on %s carries no Nats-Msg-Id", publish.Path, copy.Subject)
 			}
@@ -479,6 +482,7 @@ func (d *dispatchSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 		t.Fatalf("%s: the move to %s made %d issue.updated events (%v), want one", publish.Path, status, made, err)
 	}
 	var copies []telemetrytest.Message
+	var ids []string
 	for _, subject := range subjects {
 		stored, err := s.JS.GetLastMsg(bus.Stream, subject)
 		if err != nil {
@@ -489,8 +493,9 @@ func (d *dispatchSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 			t.Fatalf("%s: the last message on %s is event %q (%v), want the move's event %d", publish.Path, subject, envelope.SourceEventID, err, id)
 		}
 		copies = append(copies, telemetrytest.Message{Subject: subject, Data: stored.Data})
+		ids = append(ids, stored.Header.Get(natsgo.MsgIdHdr))
 	}
-	d.sent[publish.Path] = copies
+	d.sent[publish.Path], d.ids[publish.Path] = copies, ids
 	after := subjectCounts(t, s.JS, subjects)
 	t.Logf("%s: the move to %s is event %d, which the outbox published on %v", publish.Path, status, id, subjects)
 	return telemetrytest.Sent{Messages: copies, Stored: gained(before, after)}
