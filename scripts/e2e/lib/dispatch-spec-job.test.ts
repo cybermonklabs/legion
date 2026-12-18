@@ -272,12 +272,18 @@ interface Result {
 interface ReportRow {
   title: string;
   line: number;
-  outcome: string;
+  /** Playwright's outcome of the test, its `status`; undefined writes a test with none. */
+  outcome: string | undefined;
   results: Result[];
 }
 const failedAt = (text: string): Result[] => [{ status: "failed", errors: [{ message: text }] }];
 const passed: Result[] = [{ status: "passed", errors: [] }];
-const row = (title: string, line: number, outcome: string, results: Result[]): ReportRow => ({
+const row = (
+  title: string,
+  line: number,
+  outcome: string | undefined,
+  results: Result[]
+): ReportRow => ({
   title,
   line,
   outcome,
@@ -442,7 +448,7 @@ const ok = (why: string) => `ok      ${verdictOf(why)}`;
  *  the script's exit and that row's verdict line. */
 function control(
   id: string,
-  outcome: string,
+  outcome: string | undefined,
   results: Result[]
 ): { exit: number | null; line: string | undefined } {
   const run = runScript(id, ["--expect-fail", held], {
@@ -703,6 +709,28 @@ host.test(
     expect(control("w5", "unexpected", softThenTimeout)).toEqual({
       exit: 1,
       line: against("failed, and its last result ended timedOut, not failed"),
+    });
+  }
+);
+
+host.test(
+  "w6: --expect-fail does not hold where a failed row's last result failed with no error at all: exit 1",
+  () => {
+    expect(control("w6", "unexpected", [{ status: "failed", errors: [] }])).toEqual({
+      exit: 1,
+      line: against("failed with no error in the report"),
+    });
+  }
+);
+
+host.test(
+  "w7: --expect-fail does not hold where a row's test carries no outcome, though its result failed at an assertion the regex matches: exit 1",
+  () => {
+    // The report is the tested tree's own Playwright's, which may write a test with no outcome or
+    // one other than the four Playwright 1.64 writes; the script reads a missing one as `none`.
+    expect(control("w7", undefined, failedAt(asserted))).toEqual({
+      exit: 1,
+      line: against("has the outcome none"),
     });
   }
 );
