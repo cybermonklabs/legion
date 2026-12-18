@@ -5,6 +5,8 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +18,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 type identifierNATSProxy struct {
@@ -29,6 +33,11 @@ type identifierNATSProxy struct {
 	rule     *r4NativeNATSCutRule
 	landing  *r4NativeNATSCutLanding
 	replied  []string
+	// wakes is each wake report publish a client sent through the proxy, in order, with the reply
+	// that answered it once one came (identifierWakePublish); wakeChange is closed and replaced at
+	// each change, so a wait for one wakes on the change itself.
+	wakes      []identifierWakePublish
+	wakeChange chan struct{}
 }
 
 type r4NativeNATSCutRule struct {
@@ -42,6 +51,8 @@ type r4NativeNATSRequest struct {
 	body    []byte
 	rule    *r4NativeNATSCutRule
 	matched bool
+	// wake is the request's place in wakes plus one, zero for a request of no wake subject.
+	wake int
 }
 
 // r4NativeNATSCutLanding is the proxy's record of where an armed cut fell among the client's
@@ -77,7 +88,7 @@ func newIdentifierNATSProxy(t testing.TB, target string) *identifierNATSProxy {
 	if err != nil {
 		t.Fatalf("listen for NATS cut proxy: %v", err)
 	}
-	p := &identifierNATSProxy{listener: ln, target: u.Host, conns: make(map[net.Conn]struct{}), pending: make(map[*sync.Map]struct{})}
+	p := &identifierNATSProxy{listener: ln, target: u.Host, conns: make(map[net.Conn]struct{}), pending: make(map[*sync.Map]struct{}), wakeChange: make(chan struct{})}
 	t.Cleanup(p.Close)
 	go p.serve()
 	return p
@@ -111,6 +122,93 @@ func (p *identifierNATSProxy) RepliedSubjects() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]string(nil), p.replied...)
+}
+
+// WakeMark is how many wake report publishes the proxy has relayed.
+func (p *identifierNATSProxy) WakeMark() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.wakes)
+}
+
+// WakePublishes is each wake report publish the proxy relayed from the mark'th on, as it stands,
+// and a channel closed at the next publish or reply.
+func (p *identifierNATSProxy) WakePublishes(mark int) ([]identifierWakePublish, <-chan struct{}) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.wakes[min(mark, len(p.wakes)):]), p.wakeChange
+}
+
+func (p *identifierNATSProxy) wakeChangedLocked() {
+	close(p.wakeChange)
+	p.wakeChange = make(chan struct{})
+}
+
+// identifierWakePublishOf is a wake report publish on subject as its PUB or HPUB frame carries it:
+// the Nats-Msg-Id of its header block, and the kind and session of the report its envelope's
+// payload holds as JSON text (wakeReport, cmd/listener/wake.go:174-180 at B).
+func identifierWakePublishOf(subject string, header, body []byte) identifierWakePublish {
+	out := identifierWakePublish{Subject: subject, MsgID: identifierNATSHeaderValue(header, "Nats-Msg-Id")}
+	var envelope struct {
+		Payload string `json:"payload"`
+	}
+	var report struct {
+		Kind    string `json:"kind"`
+		Session string `json:"session"`
+	}
+	if json.Unmarshal(body, &envelope) == nil && json.Unmarshal([]byte(envelope.Payload), &report) == nil {
+		out.Kind, out.Session = report.Kind, report.Session
+	}
+	return out
+}
+
+// identifierWakeReplied records on publish the stream's reply to it: the acknowledgement's stream,
+// sequence and duplicate verdict, or the error or status the reply carries instead.
+func identifierWakeReplied(publish *identifierWakePublish, frame r4NativeNATSFrame) {
+	publish.Replied = true
+	body := frame.payload[:len(frame.payload)-2]
+	if frame.fields[0] == "HMSG" {
+		headerBytes, err := strconv.Atoi(frame.fields[len(frame.fields)-2])
+		if err != nil || headerBytes < 0 || headerBytes > len(body) {
+			publish.Error = "unreadable reply header"
+			return
+		}
+		status, _, _ := strings.Cut(string(body[:headerBytes]), "\r\n")
+		if fields := strings.Fields(status); len(fields) > 1 {
+			publish.Error = "status " + strings.Join(fields[1:], " ")
+			return
+		}
+		body = body[headerBytes:]
+	}
+	var ack struct {
+		Stream    string `json:"stream"`
+		Seq       uint64 `json:"seq"`
+		Duplicate bool   `json:"duplicate"`
+		Error     *struct {
+			Description string `json:"description"`
+		} `json:"error"`
+	}
+	switch {
+	case json.Unmarshal(body, &ack) != nil:
+		publish.Error = "unreadable reply"
+	case ack.Error != nil:
+		publish.Error = cmp.Or(ack.Error.Description, "refused")
+	default:
+		publish.Stream, publish.Seq, publish.Duplicate = ack.Stream, ack.Seq, ack.Duplicate
+	}
+}
+
+// identifierNATSHeaderValue is the first value of name in a NATS header block (a status line, then
+// one "Name: value" line each, CRLF-ended), "" where the block holds none.
+func identifierNATSHeaderValue(block []byte, name string) string {
+	lines := strings.Split(string(block), "\r\n")
+	for _, line := range lines[min(1, len(lines)):] {
+		key, value, ok := strings.Cut(line, ":")
+		if ok && strings.EqualFold(strings.TrimSpace(key), name) {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
 }
 
 func (p *identifierNATSProxy) Restore() {
@@ -242,18 +340,25 @@ func (p *identifierNATSProxy) relay(src, dst net.Conn, clientToServer bool, requ
 		fields := frame.fields
 		if clientToServer && ((fields[0] == "PUB" && len(fields) == 4) || (fields[0] == "HPUB" && len(fields) == 5)) {
 			body := frame.payload[:len(frame.payload)-2]
+			var header []byte
 			if fields[0] == "HPUB" {
 				headerBytes, err := strconv.Atoi(fields[3])
 				if err != nil || headerBytes < 0 || headerBytes > len(body) {
 					return
 				}
-				body = body[headerBytes:]
+				header, body = body[:headerBytes], body[headerBytes:]
 			}
 			// Stored under the lock the cut takes, so a request the proxy read before the cut is
 			// in the landing's InFlight and none read after it is.
 			p.mu.Lock()
 			rule := p.rule
-			requests.Store(fields[2], r4NativeNATSRequest{subject: fields[1], body: body, rule: rule, matched: rule != nil && rule.match(fields[1], body)})
+			wake := 0
+			if bus.IsLegionWakeSubject(fields[1]) {
+				p.wakes = append(p.wakes, identifierWakePublishOf(fields[1], header, body))
+				wake = len(p.wakes)
+				p.wakeChangedLocked()
+			}
+			requests.Store(fields[2], r4NativeNATSRequest{subject: fields[1], body: body, rule: rule, matched: rule != nil && rule.match(fields[1], body), wake: wake})
 			p.mu.Unlock()
 		}
 		var cutRule *r4NativeNATSCutRule
@@ -262,6 +367,10 @@ func (p *identifierNATSProxy) relay(src, dst net.Conn, clientToServer bool, requ
 				req := stored.(r4NativeNATSRequest)
 				p.mu.Lock()
 				p.replied = append(p.replied, req.subject)
+				if req.wake > 0 {
+					identifierWakeReplied(&p.wakes[req.wake-1], frame)
+					p.wakeChangedLocked()
+				}
 				rule := p.rule
 				if rule != nil && p.landing != nil {
 					p.landing.Answered = append(p.landing.Answered, r4NativeNATSSeen{Subject: req.subject, Body: req.body})

@@ -791,6 +791,35 @@ type identifierListenerProxy struct {
 	totalRequests  atomic.Int64
 	sendRequests   atomic.Int64
 	cutRule        *listenerCutRule
+	// sends is each send the listener answered (POST /v1/messages/send), in order
+	// (identifierListenerSend); sendChange is closed and replaced at each, so a wait for one wakes
+	// on the send itself.
+	sends      []identifierListenerSend
+	sendChange chan struct{}
+}
+
+// identifierListenerSend is a send the listener answered: the session its body targets, and the
+// status and body of the listener's answer, by which a wake it owes is judged
+// (identifierSendOwesWake).
+type identifierListenerSend struct {
+	Target string
+	Status int
+	Answer []byte
+}
+
+// SendMark is how many sends the listener has answered through the proxy.
+func (lp *identifierListenerProxy) SendMark() int {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	return len(lp.sends)
+}
+
+// Sends is each send the listener answered from the mark'th on, as it stands, and a channel closed
+// at the next.
+func (lp *identifierListenerProxy) Sends(mark int) ([]identifierListenerSend, <-chan struct{}) {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	return slices.Clone(lp.sends[min(mark, len(lp.sends)):]), lp.sendChange
 }
 
 func startIdentifierListenerProxy(t *testing.T, targetURL string) *identifierListenerProxy {
@@ -814,7 +843,7 @@ func startIdentifierProxy(t *testing.T, targetURL string, dateless bool) *identi
 	if err != nil {
 		t.Fatalf("parse listener target %s: %v", targetURL, err)
 	}
-	lp := &identifierListenerProxy{}
+	lp := &identifierListenerProxy{sendChange: make(chan struct{})}
 	rp := httputil.NewSingleHostReverseProxy(parsed)
 	if dateless {
 		rp.ModifyResponse = func(resp *http.Response) error {
@@ -832,6 +861,17 @@ func startIdentifierProxy(t *testing.T, targetURL string, dateless bool) *identi
 			request = captureIdentifierHTTPRequest(r)
 		}
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		var send *identifierListenerSend
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var in struct {
+				TargetSession string `json:"target_session"`
+			}
+			_ = json.Unmarshal(body, &in)
+			send = &identifierListenerSend{Target: in.TargetSession}
+			rec.body = &bytes.Buffer{}
+		}
 		defer func() {
 			if request == nil {
 				return
@@ -858,6 +898,12 @@ func startIdentifierProxy(t *testing.T, targetURL string, dateless bool) *identi
 		rp.ServeHTTP(rec, r)
 		lp.mu.Lock()
 		lp.calls = append(lp.calls, listenerProxyCall{Method: r.Method, Path: r.URL.Path, Status: rec.status})
+		if send != nil {
+			send.Status, send.Answer = rec.status, rec.body.Bytes()
+			lp.sends = append(lp.sends, *send)
+			close(lp.sendChange)
+			lp.sendChange = make(chan struct{})
+		}
 		lp.mu.Unlock()
 	}))
 	t.Cleanup(lp.server.Close)
@@ -1190,12 +1236,20 @@ var identifierWToBEventTables = map[string][]string{
 // deliveries, a document's reviews, versions and retirement). Elsewhere it is the tables of each
 // event type the entry's effects name (identifierWToBEventTables), and all of them for an events
 // effect that names no type, which may be any of them, an ask rewrite's ask.rewriting among them.
+// POST /api/v2/comments/{id}/deliveries alone also reads comment_mentions.
 func identifierWToBCaptureTables(entry identifierInventoryEntry) []string {
 	route := identifierWToBRouteKey{entry.Method, entry.Pattern}
 	if slices.Contains(identifierWB11aRoutes, route) || slices.Contains(identifierWB14aRoutes, route) {
 		return identifierWToBAfterTables
 	}
 	var tables []string
+	if route == (identifierWToBRouteKey{http.MethodPost, "/api/v2/comments/{id}/deliveries"}) {
+		// WB-15 keys the delivery's wake by the mode the comment recorded on its mention
+		// (wtobWB15DeliveryKey), which that mention's comment_mentions row alone holds; only the
+		// comment's create writes the table (api/comment_create.go:1134 at B), so the delivery
+		// leaves it as read.
+		tables = []string{"comment_mentions"}
+	}
 	for _, effect := range entry.Effects {
 		if effect == "events" {
 			return identifierWithTables(tables, []string{"messages", "user_threads", "ask_followers", "asks", "projects"})
@@ -1252,6 +1306,12 @@ func TestIdentifierWToBCapturingBuildersReadTheAfterTables(t *testing.T) {
 		"review":   {Method: http.MethodPost, Pattern: "/api/v1/artifacts/{id}/reviews", Field: "actor.id", Effects: []string{"artifact_reviews", "events"}},
 		"asked-of": {Method: http.MethodPut, Pattern: "/api/v1/asks/{id}/asked-of", Field: "?session", Effects: []string{"asks", "events:ask.asked_of"}},
 		"settings": {Method: http.MethodPut, Pattern: "/api/v1/issues/{key}/settings", Field: "actor.id", Effects: []string{"issues", "events:issue.updated"}},
+		"comment-delivery-v1": {Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/deliveries", Field: "actor.id",
+			Effects: []string{"comment_deliveries", "events:comment.delivery"}},
+		"comment-delivery-v2": {Method: http.MethodPost, Pattern: "/api/v2/comments/{id}/deliveries", Field: "actor.id",
+			Effects: []string{"comment_deliveries", "events:comment.delivery"}},
+		"message-delivery-v2": {Method: http.MethodPost, Pattern: "/api/v2/messages/{id}/deliveries", Field: "actor.id",
+			Effects: []string{"message_deliveries", "events:message.delivery"}},
 	}
 	registered := map[string]registeredEntryBuilder{}
 	own := map[string]identifierBuiltRequest{
@@ -1286,6 +1346,10 @@ func TestIdentifierWToBCapturingBuildersReadTheAfterTables(t *testing.T) {
 		"review":   {"user_threads", "messages", "ask_followers", "asks", "projects"},
 		"asked-of": {"asks", "projects"},
 		"settings": nil,
+		// Only the v2 comment delivery reads its mention's row (wtobWB15DeliveryKey).
+		"comment-delivery-v1": nil,
+		"comment-delivery-v2": {"comment_mentions"},
+		"message-delivery-v2": nil,
 	} {
 		req := requestOf(capturing, id)
 		if !slices.Equal(req.ReadTables, want) {
@@ -3420,6 +3484,127 @@ func (s *identifierRoleStack) sessionBucket(t *testing.T) natsgo.KeyValue {
 		t.Fatalf("open %s's session bucket: %v", s.Role, err)
 	}
 	return kv
+}
+
+// lapseListenerSession has the stack's listener reap sessionID as it reaps a session left
+// unrenewed past its gone horizon, and answers how long the reap took from the rewrite below. It
+// rewrites the session's record at its current revision with only updated_at changed, moved a
+// minute past the gone horizon the listener runs with (listenerSessionWindows), and reads that
+// revision back. The listener's own reaper then deletes the record (internal/session/reaper.go:239
+// at W 6cece6d2, :245 at B b8d58194), and that delete records the consumer's resume floor and
+// deletes the consumer (cmd/listener/main.go:2292-2294 at W, :2443-2445 at B), at the reaper's own
+// interval. The wait ends once the record's delete, the floor's publish and the consumer delete's
+// advisory have each come, for at most reapBound, and then reads each state back. It fails t,
+// naming the stack, where the session holds no record or no consumer, its revision moved before
+// the rewrite, the rewrite reads back other than written, or the reap does not end in time.
+func (s *identifierRoleStack) lapseListenerSession(t *testing.T, sessionID string) time.Duration {
+	t.Helper()
+	windows := s.listenerSessionWindows(t)
+	kv := s.sessionBucket(t)
+	consumer, named := bus.SessionConsumerName(sessionID)
+	if kv == nil || !named {
+		t.Fatalf("%s: the session to lapse has no session bucket or no consumer name", s.Role)
+	}
+	if reading := s.readSessionReap(t, kv, sessionID); !reading.record || !reading.consumer {
+		t.Fatalf("%s: the session to lapse holds record=%t consumer=%t, want both", s.Role, reading.record, reading.consumer)
+	}
+	nc := s.Probes.NATSConn
+	floors := make(chan *natsgo.Msg, 8)
+	floorSub, err := nc.ChanSubscribe(bus.SessionResumeSubject(sessionID), floors)
+	if err != nil {
+		t.Fatalf("%s: subscribe to the session's resume floor: %v", s.Role, err)
+	}
+	defer func() { _ = floorSub.Unsubscribe() }()
+	deletes := make(chan *natsgo.Msg, 8)
+	deleteSub, err := nc.ChanSubscribe("$JS.EVENT.ADVISORY.CONSUMER.DELETED."+bus.Stream+"."+consumer, deletes)
+	if err != nil {
+		t.Fatalf("%s: subscribe to the session consumer's delete advisory: %v", s.Role, err)
+	}
+	defer func() { _ = deleteSub.Unsubscribe() }()
+	if err := nc.Flush(); err != nil {
+		t.Fatalf("%s: flush the reap's subscriptions: %v", s.Role, err)
+	}
+	watcher, err := kv.Watch(sessionID, natsgo.UpdatesOnly())
+	if err != nil {
+		t.Fatalf("%s: watch the session record: %v", s.Role, err)
+	}
+	defer func() { _ = watcher.Stop() }()
+	info, err := s.Probes.NATSJetStream.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("%s: read the notification stream: %v", s.Role, err)
+	}
+	current, err := kv.Get(sessionID)
+	if err != nil {
+		t.Fatalf("%s: read the session record to lapse: %v", s.Role, err)
+	}
+	raw := current.Value()
+	start, end, err := identifierUpdatedAtSpan(raw)
+	if err != nil {
+		t.Fatalf("%s: %v", s.Role, err)
+	}
+	lapsed := strconv.FormatInt(time.Now().Add(-windows.horizon-time.Minute).UnixMilli(), 10)
+	value := slices.Concat(raw[:start], []byte(lapsed), raw[end:])
+	revision, err := kv.Update(sessionID, value, current.Revision())
+	if err != nil {
+		t.Fatalf("%s: rewrite the session record at its revision %d: %v", s.Role, current.Revision(), err)
+	}
+	began := time.Now()
+	written, err := kv.GetRevision(sessionID, revision)
+	if err != nil {
+		t.Fatalf("%s: read the rewritten session record back: %v", s.Role, err)
+	}
+	if got := written.Value(); !bytes.Equal(got, value) || !bytes.Equal(got[:start], raw[:start]) || !bytes.Equal(got[len(got)-(len(raw)-end):], raw[end:]) {
+		t.Fatalf("%s: the rewritten session record reads back other than its record with updated_at alone moved", s.Role)
+	}
+	timer := time.NewTimer(windows.reapBound())
+	defer timer.Stop()
+	var deleted, floored, removed bool
+	for !deleted || !floored || !removed {
+		select {
+		case entry := <-watcher.Updates():
+			if entry == nil || entry.Revision() <= revision {
+				continue
+			}
+			if entry.Operation() == natsgo.KeyValuePut {
+				t.Fatalf("%s: the lapsed session's record was written again before its reap", s.Role)
+			}
+			deleted = true
+		case <-floors:
+			floored = true
+		case <-deletes:
+			removed = true
+		case <-timer.C:
+			t.Fatalf("%s's listener did not reap the lapsed session within %s (record deleted %t, resume floor written %t, consumer deleted %t)",
+				s.Role, windows.reapBound(), deleted, floored, removed)
+		}
+	}
+	waited := time.Since(began)
+	if reading := s.readSessionReap(t, kv, sessionID); reading.record || reading.consumer {
+		t.Fatalf("%s: the reaped session still holds record=%t consumer=%t", s.Role, reading.record, reading.consumer)
+	}
+	floor, err := s.Probes.NATSJetStream.GetLastMsg(bus.Stream, bus.SessionResumeSubject(sessionID))
+	if err != nil || floor.Sequence <= info.State.LastSeq {
+		t.Fatalf("%s: the stream holds no resume floor of the reaped session written after its rewrite (%v)", s.Role, err)
+	}
+	return waited
+}
+
+// identifierUpdatedAtSpan is where the digits of a session record's one updated_at member stand in
+// its bytes, as the listener writes it: `"updated_at":` and a non-negative integer.
+func identifierUpdatedAtSpan(raw []byte) (start, end int, err error) {
+	key := []byte(`"updated_at":`)
+	if n := bytes.Count(raw, key); n != 1 {
+		return 0, 0, fmt.Errorf("the session record holds %d updated_at members, want one", n)
+	}
+	start = bytes.Index(raw, key) + len(key)
+	end = start
+	for end < len(raw) && raw[end] >= '0' && raw[end] <= '9' {
+		end++
+	}
+	if end == start {
+		return 0, 0, errors.New("the session record's updated_at is no integer")
+	}
+	return start, end, nil
 }
 
 // identifierSessionConsumerPrefix is what bus.SessionConsumerName puts before a session id.
@@ -8552,11 +8737,23 @@ type identifierInventoryEffectCapture struct {
 	// waits is how long the capture's settle held for each kind of work (identifierSettleWaits),
 	// which its send-phases line notes beside capture-settle.
 	waits identifierSettleWaits
+	// wakes is where the window opened among the listener's sends and wake publishes, from which
+	// the wakes its sends owe are awaited (awaitOwedWakes).
+	wakes identifierWakeMark
 }
 
 // identifierWakeSettle is how long the notification stream and the listener's wake report lines
 // stand still before an after snapshot is read (settleListenerWakes).
 const identifierWakeSettle = 300 * time.Millisecond
+
+// identifierOwedWakeBound bounds a wait for the agent wakes a stretch of a stack's sends owes
+// (awaitOwedWakes). The listener reports each off its send route's answer, on a goroutine of its
+// own, giving each publish attempt 2 s for the stream's acknowledgement and waiting 250 ms, then
+// 500 ms, between attempts (wakeReportAttempt, wakeReportRetry: cmd/listener/wake.go:78-79 at W
+// 6cece6d2, :101-102 at B b8d58194), so the bound covers three attempts with the waits between
+// them (6.75 s) and leaves the rest for B's read of the session's Legion entry before its first
+// (agentWakeProject). A window's wait takes no more than what is left of its span's bound.
+const identifierOwedWakeBound = 10 * time.Second
 
 // beginInventoryEffectCapture gives every project its meaning vector partition (settlePartitions),
 // failing the case naming each project still without one, and readies a window bounded at bound
@@ -8620,6 +8817,7 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 	if s.Probes != nil && s.Probes.BrokerFront != nil {
 		s.Probes.BrokerFront.awaitAnswerCaches(introspects)
 	}
+	capture.wakes = s.wakeMark()
 	ready := s.listenerReadyReports()
 	snap, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true, readTables...)
 	if err != nil {
@@ -8650,6 +8848,10 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 // (identifierQuietBackground). It also answers when the after snapshot, which closes the window,
 // began, zero where none was read. It releases the hold the capture took right after that snapshot,
 // or as it gives up before it. The after snapshot reads tables and readTables as the before one did.
+// Before the wakes settle, the window waits for each agent wake its sends owe to be published and
+// acknowledged (awaitOwedWakes), for no longer than the span's bound leaves, and fails, named,
+// where one is not; the delta then carries the window's wake publishes and the stored copies of
+// each owed wake (identifierRequestEffectDelta.StoredWakes).
 func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, caseTables, tables, readTables []string) (*identifierRequestEffectDelta, []string, time.Time) {
 	if c.failure != nil {
 		identifierReleaseSweepHold(c.t, c.hold)
@@ -8662,9 +8864,23 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 		identifierReleaseSweepHold(c.t, c.hold)
 		return identifierFailedEffects("after-quiesce", err), nil, time.Time{}
 	}
+	spanFrom := c.before.At
+	if !c.readyAt.IsZero() {
+		spanFrom = c.readyAt
+	}
+	owed, err := s.awaitOwedWakes(ctx, c.wakes, "", min(identifierOwedWakeBound, time.Until(spanFrom.Add(c.bound))))
+	if err != nil {
+		c.t.Errorf("%v", err)
+		identifierReleaseSweepHold(c.t, c.hold)
+		return identifierFailedEffects("owed-wake", err), nil, time.Time{}
+	}
 	if err := s.settleListenerWakes(ctx); err != nil {
 		identifierReleaseSweepHold(c.t, c.hold)
 		return identifierFailedEffects("wake-settle", err), nil, time.Time{}
+	}
+	var wakes []identifierWakePublish
+	if s.wakesObserved() {
+		wakes, _ = s.Probes.ListenerNATS.WakePublishes(c.wakes.wakes)
 	}
 	after, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true, readTables...)
 	identifierReleaseSweepHold(c.t, c.hold)
@@ -8672,6 +8888,12 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 		return identifierFailedEffects("after-snapshot", err), nil, time.Time{}
 	}
 	closedAt := after.At
+	var stored []identifierStoredWake
+	if len(owed) > 0 {
+		if stored, err = s.storedAgentWakes(ctx, slices.Sorted(maps.Keys(owed)), uint64(max(after.Probes["nats_stream_head"], 0))); err != nil {
+			return identifierFailedEffects("stored-wakes", err), nil, closedAt
+		}
+	}
 	guard := identifierTableGuard(c.before, after)
 	window := identifierTimeWindow{Start: c.before.At, End: time.Now()}
 	opened := c.before.At
@@ -8706,6 +8928,7 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 		return identifierFailedEffects("delta", err), guard, closedAt
 	}
 	delta.Endpoints, delta.SignInRefreshes = s.effectEndpoints(), refreshes
+	delta.StoredWakes, delta.WakePublishes = stored, wakes
 	delta.Settings = map[string]string{}
 	for _, name := range identifierWindowSettings {
 		if value, ok := s.dispatchEnv[name]; ok {
@@ -8769,6 +8992,150 @@ func (s *identifierRoleStack) settleListenerWakes(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// identifierWakeMark is where a stretch of a stack's work begins among the sends its listener
+// answered and the wake report publishes its NATS proxy relayed.
+type identifierWakeMark struct{ sends, wakes int }
+
+// wakesObserved reports whether the stack runs a listener whose sends and wake publishes the
+// harness's proxies record.
+func (s *identifierRoleStack) wakesObserved() bool {
+	return s.runsListener() && s.Probes != nil && s.Probes.ListenerProxy != nil && s.Probes.ListenerNATS != nil
+}
+
+func (s *identifierRoleStack) wakeMark() identifierWakeMark {
+	if !s.wakesObserved() {
+		return identifierWakeMark{}
+	}
+	return identifierWakeMark{sends: s.Probes.ListenerProxy.SendMark(), wakes: s.Probes.ListenerNATS.WakeMark()}
+}
+
+// awaitOwedWakes waits until each send the stack's listener answered since mark to a target session
+// that owes the target's agent wake (identifierSendOwesWake) has that wake published on the shared
+// wake subject and acknowledged by the stream's reply, as stored or as a duplicate of a copy stored
+// before, and, where want names a session, until a send to want that owes its wake is among them. A
+// send that names no target session, a role's, owes no agent wake. It answers how many wakes each
+// target was owed. The wait wakes on each send the listener answers and each publish and reply the
+// NATS proxy relays, for at most bound; a send answer that reads as neither of the listener's
+// shapes, and a bound that passes first, fail, naming the stack.
+func (s *identifierRoleStack) awaitOwedWakes(ctx context.Context, mark identifierWakeMark, want string, bound time.Duration) (map[string]int, error) {
+	if !s.wakesObserved() {
+		if want != "" {
+			return nil, fmt.Errorf("%s runs no listener whose wakes the harness observes", s.Role)
+		}
+		return nil, nil
+	}
+	timer := time.NewTimer(max(bound, 0))
+	defer timer.Stop()
+	for {
+		sends, sent := s.Probes.ListenerProxy.Sends(mark.sends)
+		wakes, published := s.Probes.ListenerNATS.WakePublishes(mark.wakes)
+		owed, total := map[string]int{}, 0
+		for _, send := range sends {
+			if send.Target == "" {
+				continue
+			}
+			owes, err := identifierSendOwesWake(send.Status, send.Answer)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", s.Role, err)
+			}
+			if owes {
+				owed[send.Target]++
+				total++
+			}
+		}
+		missing := identifierWakesUnacked(owed, wakes)
+		if (want == "" || owed[want] > 0) && missing == 0 {
+			if total == 0 {
+				return nil, nil
+			}
+			return owed, nil
+		}
+		select {
+		case <-sent:
+		case <-published:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%s: awaiting the agent wakes its listener's sends owe: %w", s.Role, ctx.Err())
+		case <-timer.C:
+			if want != "" && owed[want] == 0 {
+				return nil, fmt.Errorf("%s listener answered no send to the lapsed target that owes its wake within %s", s.Role, bound)
+			}
+			return nil, fmt.Errorf("%s listener had no wake report acknowledged for %d of the %d agent wakes its sends owed within %s", s.Role, missing, total, bound)
+		}
+	}
+}
+
+// identifierWakesUnacked is how many of the agent wakes owed, by target, no acknowledged publish of
+// wakes answers: one on the shared wake subject of an agent report of the target's session, which
+// both builds publish (publishWakeReport, cmd/listener/wake.go:220-233 at W, storeWakeCopies
+// :428-433 at B).
+func identifierWakesUnacked(owed map[string]int, wakes []identifierWakePublish) int {
+	acked := map[string]int{}
+	for _, wake := range wakes {
+		if wake.Subject == bus.LegionWakeTopic && wake.Kind == "agent" && wake.acked() {
+			acked[wake.Session]++
+		}
+	}
+	missing := 0
+	for session, n := range owed {
+		missing += max(n-acked[session], 0)
+	}
+	return missing
+}
+
+// storedAgentWakes is each message the notification stream holds at or below head on the shared
+// wake subject whose Nats-Msg-Id is an agent wake key of one of sessions
+// (legion.wake.agent.<session>.<dedupe key>, agentWakeID at B), read one after another with
+// STREAM.MSG.GET and next_by_subj, as the listener reads a stored copy
+// (bus.Client.NextStoredMessage).
+func (s *identifierRoleStack) storedAgentWakes(ctx context.Context, sessions []string, head uint64) ([]identifierStoredWake, error) {
+	if s.Probes == nil || s.Probes.NATSConn == nil {
+		return nil, fmt.Errorf("%s has no NATS connection to read its stored wakes on", s.Role)
+	}
+	var out []identifierStoredWake
+	for seq := uint64(1); seq <= head; {
+		request, err := json.Marshal(struct {
+			Seq     uint64 `json:"seq"`
+			NextFor string `json:"next_by_subj"`
+		}{seq, bus.LegionWakeTopic})
+		if err != nil {
+			return nil, err
+		}
+		reply, err := s.Probes.NATSConn.RequestWithContext(ctx, "$JS.API.STREAM.MSG.GET."+bus.Stream, request)
+		if err != nil {
+			return nil, fmt.Errorf("%s: read the stream's wake reports from sequence %d: %w", s.Role, seq, err)
+		}
+		var answer struct {
+			Message *struct {
+				Subject string `json:"subject"`
+				Seq     uint64 `json:"seq"`
+				Header  []byte `json:"hdrs"`
+			} `json:"message"`
+			Error *struct {
+				Code        int    `json:"code"`
+				Description string `json:"description"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(reply.Data, &answer); err != nil {
+			return nil, fmt.Errorf("%s: decode the stream's wake report from sequence %d: %w", s.Role, seq, err)
+		}
+		if answer.Error != nil && answer.Error.Code == http.StatusNotFound {
+			break
+		}
+		if answer.Error != nil || answer.Message == nil || answer.Message.Seq < seq {
+			return nil, fmt.Errorf("%s: the stream answered no wake report from sequence %d (%+v)", s.Role, seq, answer.Error)
+		}
+		if answer.Message.Seq > head {
+			break
+		}
+		msgID := identifierNATSHeaderValue(answer.Message.Header, "Nats-Msg-Id")
+		if slices.ContainsFunc(sessions, func(session string) bool { return strings.HasPrefix(msgID, "legion.wake.agent."+session+".") }) {
+			out = append(out, identifierStoredWake{Sequence: answer.Message.Seq, Subject: answer.Message.Subject, MsgID: msgID})
+		}
+		seq = answer.Message.Seq + 1
+	}
+	return out, nil
 }
 
 // effectEndpoints is, by call log, the host s's own stand-in answers that log's calls on, as
