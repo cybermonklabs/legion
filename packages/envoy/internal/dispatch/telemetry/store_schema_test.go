@@ -645,8 +645,11 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	store.StopReader(t)
 	admin := store.Client(telemetrytest.Admin)
 	t.Cleanup(func() {
-		if err := admin.Exec(context.Background(), "DROP USER IF EXISTS legion_weak_definer"); err != nil {
-			t.Errorf("drop the control's definer: %v", err)
+		// ClickHouse refuses to drop a user that defines a view, so the view goes first.
+		for _, statement := range []string{"DROP VIEW IF EXISTS events.bus_in_mv SYNC", "DROP USER IF EXISTS legion_weak_definer"} {
+			if err := admin.Exec(context.Background(), statement); err != nil {
+				t.Errorf("drop the control's definer: %s: %v", statement, err)
+			}
 		}
 	})
 	for _, statement := range []string{
