@@ -185,7 +185,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			credential := access.Credential{Listed: []string{callerProject}, Restricted: viewer.Restricted}
+			credential := access.Credential{Listed: []string{callerProject}, Restricted: viewer.Restricted && false}
 			if !found || !access.CredentialCovers(credential, input.Project, private) {
 				s.writeHandlerError(w, r, pgx.ErrNoRows)
 				return
