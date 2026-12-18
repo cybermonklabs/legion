@@ -24,8 +24,10 @@ const PullRequestURLPattern = `^[hH][tT][tT][pP][sS]://[gG][iI][tT][hH][uU][bB]\
 // an issue resolves to none) and whether the issue's walk ran out of depth. The first arm is each
 // issue and the repository it resolves to; the others name no issue, and are each pull request a
 // stored row attributes to an issue of the project, of any state (pull_request_heads, every one
-// Dispatch has seen, and delivery_pull_requests, the merged ones), and each one an issue of the
-// project links (PullRequestURLPattern).
+// Dispatch has seen, but a pull request of a fork's parent read through the fork, read_via, whose
+// repository the App is installed on nowhere and the project does not own; and
+// delivery_pull_requests, the merged ones), and each one an issue of the project links
+// (PullRequestURLPattern).
 var projectRepositoriesQuery = `
 	with recursive subjects as (select key from issues where project_key = $1), ` + IssueRepoTerms + `
 	select i.key, lower(` + IssueRepoResolved + `), ` + IssueRepoTooDeep + `
@@ -34,7 +36,7 @@ var projectRepositoriesQuery = `
 	union all
 	select '', lower(h.repo), false
 	from pull_request_heads h join issues i on i.key = h.issue_key
-	where i.project_key = $1
+	where i.project_key = $1 and h.read_via is null
 	union all
 	select '', lower(d.repo), false
 	from delivery_pull_requests d join issues i on i.key = d.issue_key

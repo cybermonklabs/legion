@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+  A pull request of a fork's parent that Dispatch learns from the fork's commit is now kept under
+  the parent's own repository and read on a timer, where the App is installed on no repository of
+  the parent. Before, the read-through keyed it under the fork, where no webhook can update it and
+  the one repair read got 404: 16 pull requests of `can1357/oh-my-pi` were stored under
+  `cybermonklabs/oh-my-pi`, 7 of them merged upstream on 4-9 Dec still read open, and the CI
+  reconcile read them 77 times in 4 hours. The read-through now stores such a row under the
+  parent, with the new column `pull_request_heads.read_via` naming the fork, attributes it against
+  the fork and reads its commit trailers from the parent. The delivery reconcile reads each open
+  such row once an hour with the fork's installation token (caller kind `parent_pull_requests`,
+  log line `dispatch delivery: parent pull requests pass`), and at every pass moves to the parent's
+  key each row the release before keyed under the fork whose head a guard read shows lives in the
+  fork (`dispatch delivery: a parent's pull request moved to its own repository`; a row that is no
+  parent's is named once at WARN). A pass recorded at the fork's commit still stands at such a pull
+  request, whose basis now names the parent's repository, and the check states settler reads its
+  row by its own key. A project's repositories leave such a parent out.
+  `DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY` replaces the hour in an end-to-end test.
+time: 2026-12-18T08:05:49Z
+custom:
+  Issue: INFRA-3663
