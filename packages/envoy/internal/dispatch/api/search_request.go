@@ -90,7 +90,7 @@ type searchParameters struct {
 	reading        *searchReading
 	// engine is Postgres's reading of the text (readSearchEngine), read by searchAnswer or runSearch
 	// and reused by the BM25 read.
-	engine   *searchEngine
+	engine *searchEngine
 	// names is the names statement's answer for a search of the present (readSearchNames), read
 	// by runSearch before any transaction of the search and reused by the BM25 read.
 	names    *searchNames

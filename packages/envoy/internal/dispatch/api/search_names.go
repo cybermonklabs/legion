@@ -66,14 +66,21 @@ type searchNames struct {
 	// (searchBM25RankedTitleScan).
 	items []string
 	many  bool
-	// byName is whether a name match adds its item to the answer whatever its text holds: the
-	// keystroke tier, and a query that writes a file name.
-	byName bool
+	// byNameKinds is the kinds whose name match adds its item to the answer whatever its text
+	// holds: issues and documents in the keystroke tier, documents alone for a whole search's query
+	// that writes a file name, whose name is in its text and not in its vector, and none otherwise.
+	byNameKinds []string
+}
+
+// answers is whether the names statement found anything a read of a query of no lexeme can
+// answer: a name that matches, or a completion of its last word.
+func (names searchNames) answers() bool {
+	return len(names.items) > 0 || names.many || names.completions != ""
 }
 
 // searchNamesSQL is the names statement: $1 the query's words as a name writes them
 // (store.SearchNameOfQuery), $2 whether the last of them is read as the start of a word, $3 whether
-// to read the names that match, $4 the last word to complete ('' for none), $5 the projects whose
+// to read the names that match, $4 the last word to complete (empty for none), $5 the projects whose
 // vocabulary completes it (null for every project). It answers the name's tsquery, the ctids of
 // the rows whose names match it, to one past contracts.SearchKindDepth, and the completions.
 //
@@ -81,10 +88,11 @@ type searchNames struct {
 // word as typed, or as the english configuration stems it, which the vector of a name holds both
 // of (store.SearchNameVector). A word the english configuration reads as no lexeme, a stop word, is
 // no clause, as plainto_tsquery leaves it out of a query, unless it is the last word read as the
-// start of a word. So, with the last word whole, a name holds every clause exactly where its
-// english vector holds every word of the query, as the title list read it before this statement;
-// the start of a word is both forms marked :*, Postgres's prefix match. The names that match are
-// read through search_items_name_words.
+// start of a word: the keystroke tier runs this statement for a query of stop words alone too, and
+// answers what it finds (runSearch), so `over` matches the name overview.md. So, with the last word
+// whole, a name holds every clause exactly where its english vector holds every word of the query,
+// as the title list read it before this statement; the start of a word is both forms marked :*,
+// Postgres's prefix match. The names that match are read through search_items_name_words.
 //
 // The completions are the searchCompletions words of the vocabulary that start with $4 or with
 // its stem (`controll` stems to `control`) and that most items hold, summed over the projects, in
@@ -153,7 +161,7 @@ select q.tsq,
 // names' read a whole table's scan (searchBM25ReadPlanSettings).
 func readSearchNames(ctx context.Context, querier searchQuerier, parameters searchParameters, engine searchEngine, titles bool) (searchNames, error) {
 	words, fileName := store.SearchNameOfQuery(engine.ranked)
-	keystroke := parameters.keywordsOnly && engine.conditions == ""
+	keystroke := searchKeystroke(parameters, engine)
 	completion, projects := "", []string(nil)
 	if last := len(words) - 1; keystroke && !fileName && last >= 0 && searchCompletable.MatchString(words[last]) {
 		completion, projects = words[last], completionProjects(parameters)
@@ -161,7 +169,13 @@ func readSearchNames(ctx context.Context, querier searchQuerier, parameters sear
 	if words == nil {
 		words = []string{}
 	}
-	names := searchNames{score: engine.ranked, name: strings.Join(words, " "), byName: keystroke || fileName}
+	names := searchNames{score: engine.ranked, name: strings.Join(words, " "), byNameKinds: []string{}}
+	switch {
+	case keystroke:
+		names.byNameKinds = []string{"issue", "document"}
+	case fileName:
+		names.byNameKinds = []string{"document"}
+	}
 	if err := querier.QueryRow(ctx, searchNamesSQL, words, keystroke && !fileName, titles,
 		completion, projects).Scan(&names.query, &names.items, &names.completions); err != nil {
 		return searchNames{}, fmt.Errorf("read the search's names: %w", err)
@@ -174,6 +188,12 @@ func readSearchNames(ctx context.Context, querier searchQuerier, parameters sear
 		names.name = strings.TrimSpace(names.name + " " + names.completions)
 	}
 	return names, nil
+}
+
+// searchKeystroke is whether parameters' search, whose query engine read, is the keystroke tier's
+// of a query that writes no operator: the search whose last word is read as the start of a word.
+func searchKeystroke(parameters searchParameters, engine searchEngine) bool {
+	return parameters.keywordsOnly && engine.conditions == ""
 }
 
 // completionProjects is the projects whose vocabulary completes a search's last word: the projects

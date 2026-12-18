@@ -216,15 +216,15 @@ func searchBM25ScoreWords(p searchBM25Params) string {
 
 // searchBM25NameParams are the name arguments a read binds where it reads a title list: the words
 // a title scan orders names by, the tsquery a name must match, the ctids of the few rows whose
-// names match it, whether many match, and whether a name match adds its item to the answer
-// whatever its text holds.
-type searchBM25NameParams struct{ words, query, items, many, byName string }
+// names match it, whether many match, and the kinds whose name match adds its item to the answer
+// whatever its text holds (searchNames.byNameKinds).
+type searchBM25NameParams struct{ words, query, items, many, byNameKinds string }
 
 // searchBM25NameParamsAt is the name arguments' places from $first on.
 func searchBM25NameParamsAt(first int) searchBM25NameParams {
 	at := func(offset int) string { return "$" + strconv.Itoa(first+offset) }
 	return searchBM25NameParams{words: at(0), query: at(1) + "::tsquery", items: at(2) + "::tid[]",
-		many: at(3) + "::boolean", byName: at(4) + "::boolean"}
+		many: at(3) + "::boolean", byNameKinds: at(4) + "::text[]"}
 }
 
 // searchBM25ReadUses is which optional arguments a read binds (searchBM25ReadArguments).
@@ -287,12 +287,13 @@ const searchNameWordsIndex = "search_items_name_words"
 // title list's first place, which fusion weighs as the body list's first. Where many names score
 // alike (every spec document is named spec), their texts order them, so the best match among them
 // leads the title list rather than whichever of them a title scan answered first; the title scans
-// add the items whose names match and whose texts did not reach a body scan's depth. In the
-// whole search of a query that writes no file name, each candidate meets the body list's own
-// condition, its vector holding a word of the query: an issue's name splits its key ("srch 1042")
-// where its vector does not, so there a bare number matches no issue by its name alone. In the
-// keystroke tier, and for a query that writes a file name, a name match adds its item whatever its
-// vector holds (searchNames.byName): a document's name is in its text and not in its vector. The
+// add the items whose names match and whose texts did not reach a body scan's depth. A candidate of
+// the title list meets the body list's own condition, its vector holding a word of the query,
+// unless its kind is one whose name match adds its item whatever its text holds
+// (searchNames.byNameKinds): in the keystroke tier issues and documents, and in the whole search
+// documents alone, for a query that writes a file name, since a document's name is in its text and
+// not in its vector, while an issue's title is in its vector, and an issue's name splits its key
+// ("srch 1042") where its vector does not, so a bare number matches no issue by its name alone. The
 // count counts such an item among the fused hits no row of which matches the words
 // (searchBM25Totals). A query whose words hold
 // no lexeme, stop words or none, and that writes conditions ("the -ferry") reads the newest items
@@ -361,7 +362,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 		completions, next = "$"+strconv.Itoa(next), next+1
 	}
 	name := searchBM25NameParamsAt(next)
-	titleWord := label + ` and (` + name.byName + ` or ` + wordTest + `)`
+	titleWord := label + ` and (s.kind = any(` + name.byNameKinds + `) or ` + wordTest + `)`
 	bodyScore, titleScore, groupScore := "", "", ""
 	if allKindMissing {
 		bodyScore, titleScore, groupScore = ", bm25_get_current_score() as score", ", null::float8 as score", ", min(score) as score"
@@ -1084,7 +1085,7 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, f
 		arguments = append(arguments, found.completions)
 	}
 	if uses.names {
-		arguments = append(arguments, found.name, found.query, found.items, found.many, found.byName)
+		arguments = append(arguments, found.name, found.query, found.items, found.many, found.byNameKinds)
 	}
 	return arguments
 }

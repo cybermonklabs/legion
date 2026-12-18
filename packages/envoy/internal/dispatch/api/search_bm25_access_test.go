@@ -14,28 +14,35 @@ import (
 
 // TestBM25ReadRejectsPrivateCandidates checks the read itself, before its page joins candidates.
 // Removing the owner filter must expose each private kind in the body and newest lists and both
-// named kinds in each title-scan shape; otherwise a clean result would not exercise that arm.
+// named kinds in each title-scan shape; otherwise a clean result would not exercise that arm. The
+// completion case is a keystroke search of the word's start, whose body list only the completion
+// scans fill (searchBM25CompletionScan). Negative control: a completion scan without its filters
+// exposes a private item of every kind there; seen failing so.
 func TestBM25ReadRejectsPrivateCandidates(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
 	document := createProjectDocument(t, f.handler, "VAULT", projectAccessWord+" handbook", "The "+projectAccessWord+" handbook.")
 	ctx := context.Background()
+	drainSearchItems(t, ctx, f.database)
+	RefreshEverySearchTermStats(ctx, f.database.Pool)
 	viewer, err := access.Resolve(ctx, f.database.Pool, model.BrowserActor("bob"))
 	if err != nil {
 		t.Fatalf("resolve bob: %v", err)
 	}
 	for _, tc := range []struct {
-		name, text, list string
-		kinds            []string
-		rankedTitle      bool
+		name, text, list       string
+		kinds                  []string
+		rankedTitle, keystroke bool
 	}{
-		{"body", projectAccessWord, searchListKeyword, []string{"issue", "document", "comment", "ask", "message"}, false},
-		{"few titles", projectAccessWord, searchListTitle, []string{"issue", "document"}, false},
-		{"ranked titles", projectAccessWord, searchListTitle, []string{"issue", "document"}, true},
-		{"newest", "the -ferryboat", searchListKeyword, []string{"issue", "document", "comment", "ask", "message"}, false},
+		{"body", projectAccessWord, searchListKeyword, []string{"issue", "document", "comment", "ask", "message"}, false, false},
+		{"few titles", projectAccessWord, searchListTitle, []string{"issue", "document"}, false, false},
+		{"ranked titles", projectAccessWord, searchListTitle, []string{"issue", "document"}, true, false},
+		{"newest", "the -ferryboat", searchListKeyword, []string{"issue", "document", "comment", "ask", "message"}, false, false},
+		{"completion", projectAccessWord[:6], searchListKeyword, []string{"issue", "document", "comment", "ask", "message"}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			parameters := searchParameters{text: tc.text, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
+			parameters := searchParameters{text: tc.text, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer,
+				keywordsOnly: tc.keystroke}
 			if tc.rankedTitle {
 				parameters = rankedTitleScansAlone(t, ctx, f.database, parameters)
 			}

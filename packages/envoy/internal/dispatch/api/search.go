@@ -2814,6 +2814,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		return displaymodel.SearchResponse{}, err
 	}
 	parameters.ownKeys = keys
+	none := false
 	if len(keys) == 0 {
 		const nodesSQL = "select numnode(websearch_to_tsquery('english', $1))"
 		var nodes int
@@ -2831,15 +2832,16 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		if err != nil {
 			return displaymodel.SearchResponse{}, err
 		}
-		if nodes == 0 {
-			parameters.noteShape(ctx, searchShapeNone)
-			return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, nil
-		}
+		none = nodes == 0
 	}
 	// A search of the present reads the query's names and, in the keystroke tier, its last word's
 	// completions once, on the pool, before its transaction: every statement of it, the keyword
-	// fallback and the hedge's included, reads that one answer (readSearchNames).
-	if parameters.versions == nil {
+	// fallback and the hedge's included, reads that one answer (readSearchNames). A query of no
+	// lexeme, stop words or none, answers nothing, except in the keystroke tier, where its last word
+	// is the start of a word (`over` for overview.md): there it answers what the names statement
+	// found, a name that matches or a completion, and nothing where it found neither.
+	keystroke := parameters.versions == nil && searchKeystroke(parameters, *parameters.engine)
+	if parameters.versions == nil && (!none || keystroke) {
 		step := trace.start(searchStepNameMatch)
 		names, err := readSearchNames(ctx, s.deps.Store.Pool, parameters, *parameters.engine, parameters.statements().bm25ReadUses.names)
 		step.endWith(ctx, err)
@@ -2847,6 +2849,11 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			return displaymodel.SearchResponse{}, err
 		}
 		parameters.names = &names
+		none = none && !names.answers()
+	}
+	if none {
+		parameters.noteShape(ctx, searchShapeNone)
+		return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, nil
 	}
 	run := s.runKeywordOnlyDegraded
 	// busy is whether every meaning slot stayed held through an interactive search's wait for one,

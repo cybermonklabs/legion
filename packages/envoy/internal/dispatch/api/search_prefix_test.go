@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // prefixSearch is GET /api/v1/search for values as login.
@@ -26,6 +28,68 @@ func prefixSearch(t *testing.T, handler http.Handler, login string, values url.V
 		t.Fatalf("GET /api/v1/search?%s as %s: status=%d body=%s", values.Encode(), login, response.Code, response.Body.String())
 	}
 	return decodeBody[displaymodel.SearchResponse](t, response)
+}
+
+// The names statement reads the names that match a query through search_items_name_words, a
+// bitmap scan of the index of the names' words whose index condition is the match, and reads
+// search_items no other way (RN4). On a table of production's shape the planner chooses that scan;
+// this fixture's table is small, so sequential scans are off, as removalIndexedPlan has them, and
+// the plan says whether the index can serve the match at all.
+//
+// Control: the statement over the english vector of the name alone, which the index does not
+// hold, can read the partial index only whole, with no index condition, and the check fails.
+func TestTheNamesStatementReadsTheIndexOfTheNamesWords(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createSuggestionProject(t, handler, "PFXP")
+	createSearchIssue(t, handler, "PFXP", "Outbox latency", "Delays in the queue.")
+	createProjectDocument(t, handler, "PFXP", "picker-and-route-design.md", "# Design\n\nThe picker.\n")
+	drainSearchItems(t, ctx, database)
+	check := func(tb testing.TB, statement string) {
+		tb.Helper()
+		nodes := namesStatementPlan(t, ctx, database, statement)
+		bitmap, other := false, false
+		for _, node := range nodes {
+			switch {
+			case node.Type == "Bitmap Index Scan" && node.Index == searchNameWordsIndex && strings.Contains(node.IndexCond, "@@"):
+				bitmap = true
+			case node.Relation == "search_items" && node.Type != "Bitmap Heap Scan":
+				other = true
+			}
+		}
+		if !bitmap || other {
+			tb.Errorf("the names statement plans %v; want search_items read through a bitmap scan of %s on the match alone", nodes, searchNameWordsIndex)
+		}
+	}
+	check(t, searchNamesSQL)
+	control := strings.Replace(searchNamesSQL, store.SearchNameVector("n.name"), "to_tsvector('english', n.name)", 1)
+	if control == searchNamesSQL {
+		t.Fatal("the control did not replace the names statement's vector")
+	}
+	explaintest.RequireControlFails(t, "the names statement", "over the english vector alone", "a read of the index from any other", nil,
+		func(tb testing.TB) { check(tb, control) })
+}
+
+// namesStatementPlan is the plan of statement, a text of the names statement, for the query
+// `picker-rou` read as the keystroke tier reads it, with sequential scans off, in a transaction of
+// its own, its values written into its text as the pool's simple protocol writes them.
+func namesStatementPlan(t testing.TB, ctx context.Context, database *store.Store, statement string) []explaintest.Node {
+	t.Helper()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the names statement's plan: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
+		t.Fatalf("turn sequential scans off: %v", err)
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (format json) "+statement, pgx.QueryExecModeSimpleProtocol,
+		[]string{"picker", "rou"}, true, true, "", []string(nil)).Scan(&raw); err != nil {
+		t.Fatalf("explain the names statement: %v", err)
+	}
+	return explaintest.Nodes(t, explaintest.OnePlan(t, raw))
 }
 
 // prefixHits is each hit of body as "<kind> <id>", in its order.
@@ -211,6 +275,62 @@ func TestASearchFindsADocumentByItsFileName(t *testing.T) {
 			if found, want := searchResultOf(body, "document", document.ID) != nil, keywordsOnly || c.whole; found != want {
 				t.Errorf("keywords_only=%t: q=%q answered %v; want the document %s named world-class-search.md: %t",
 					keywordsOnly, c.q, prefixHits(body), document.ID, want)
+			}
+		}
+	}
+}
+
+// In the whole search, a query that writes a file name adds a document whose name matches it
+// whatever its text holds, and no issue: an issue's title is in its vector already, and a file
+// name's stem is a common word of titles. `main.go` finds the document main.go and not the issue
+// Main dashboard layout, and `package.json` the document package.json and not the issue Package
+// registry outage, though both issues' names hold the stem; the keystroke tier, which adds a name
+// match of either kind, finds both.
+//
+// Negative control: a name match that adds an item of every kind for a file name answers both
+// issues in the whole search; seen failing so before the fix.
+func TestTheWholeSearchAddsAFileNameMatchOnlyForADocument(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createSuggestionProject(t, handler, "PFXG")
+	for _, c := range []struct{ file, title string }{
+		{"main.go", "Main dashboard layout"},
+		{"package.json", "Package registry outage"},
+	} {
+		document := createProjectDocument(t, handler, "PFXG", c.file, "# Notes\n\nWhat this file holds.\n")
+		issue := createSearchIssue(t, handler, "PFXG", c.title, "Widgets and outages for the front page.")
+		refreshVocabulary(t, ctx, database)
+		for _, keywordsOnly := range []bool{true, false} {
+			body := prefixSearch(t, handler, "alice", url.Values{"q": {c.file}, "keywords_only": {strconv.FormatBool(keywordsOnly)}})
+			if searchResultOf(body, "document", document.ID) == nil || (searchResultOf(body, "issue", issue) != nil) != keywordsOnly {
+				t.Errorf("keywords_only=%t: q=%q answered %v; want the document %s, and the issue %s titled %q in the keystroke tier alone",
+					keywordsOnly, c.file, prefixHits(body), document.ID, issue, c.title)
+			}
+		}
+	}
+}
+
+// In the keystroke tier a last word that is an English stop word is still the start of a word:
+// `out` finds the issue titled Outbox latency and `over` the document overview.md, as `ou` and
+// `outb` do, where the whole search reads each as a stop word and answers nothing.
+//
+// Negative control: returning no hit for a query of no lexeme before the names statement runs
+// answers nothing for both; seen failing so before the fix.
+func TestTheKeystrokeTierReadsAStopWordAsTheStartOfAWord(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createSuggestionProject(t, handler, "PFXQ")
+	outbox := createSearchIssue(t, handler, "PFXQ", "Outbox latency", "Delays in the queue.")
+	overview := createProjectDocument(t, handler, "PFXQ", "overview.md", "# Map\n\nThe parts and how they meet.\n")
+	refreshVocabulary(t, ctx, database)
+	for _, c := range []struct{ q, kind, id string }{{"out", "issue", outbox}, {"over", "document", overview.ID}} {
+		for _, keywordsOnly := range []bool{true, false} {
+			body := prefixSearch(t, handler, "alice", url.Values{"q": {c.q}, "keywords_only": {strconv.FormatBool(keywordsOnly)}})
+			if (searchResultOf(body, c.kind, c.id) != nil) != keywordsOnly {
+				t.Errorf("keywords_only=%t: q=%q answered %v; want the %s %s in the keystroke tier alone",
+					keywordsOnly, c.q, prefixHits(body), c.kind, c.id)
 			}
 		}
 	}
