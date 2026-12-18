@@ -210,6 +210,9 @@ def roundSettle (s : State) («at» : Core.Time) (task : String) : State × List
     return (st.s, st.effects)
   return (st.s, st.effects)
 
+/-- Every effect a step mints has an id above 0: the store's `check (id > 0)` on the effects the runner keeps. -/
+def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id
+
 /-- One write of the engine between two core events of an issue. Go loads the State from the record for every event
 (`corerun/apply.go:215`, `corerun/workflowcore/load.go:40`) and saves only some of the core's changes
 (`corerun/workflowcore/save.go:35-101`: rows, tasks, evidence, marks, receipts, linked decisions, `MergerOwed`, `MovedAt`;
@@ -292,11 +295,20 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   | wanted (s : State) (out : Bool) : EngineWrite s { s with outOfWorkflow := out } (handOffs s) []
   /-- The engine's review handler on a deciding GitHub review of a task's own pull request (`Engine.review`,
   `workflow/engine.go:429-430`, `workflow/review.go:1049-1196` at daemon-cutover 1f57adef; `ReviewHandler.lean`): the
-  decision written on the reviewer's row, then the round settled. LEGION 2026-12-18 08:34Z, item (9). -/
+  decision written on the reviewer's row, then the round settled. LEGION 2026-12-18 08:34Z, item (9). The engine
+  handles it only where the task's review round stands, read at the task's record phase, which is done for a passed
+  task (`record.PhaseAt`, `record/plan.go:767-770`; `review.go:1172` returns before any write), so the task is not
+  passed. The effects the runner keeps have ids above 0 (`IdsPositive`, as for a core event). -/
   | reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) :
+      (s.tasks.getD (taskIndex s.tasks v.task).1 default).state ≠ TaskPassed →
+      IdsPositive (Workflow.reviewHandler s «at» v).2 →
       EngineWrite s (Workflow.reviewHandler s «at» v).1 [] []
-  /-- The engine's settle of a task's review round on the row the record holds (`roundSettle`). -/
-  | roundSettle (s : State) («at» : Core.Time) (task : String) : EngineWrite s (roundSettle s «at» task).1 [] []
+  /-- The engine's settle of a task's review round on the row the record holds (`roundSettle`), where the round
+  stands, so of a task that is not passed (`record/plan.go:767-770`; `reviewRoundStands`, `roundAt`), its effects' ids
+  above 0. -/
+  | roundSettle (s : State) («at» : Core.Time) (task : String) :
+      (s.tasks.getD (taskIndex s.tasks task).1 default).state ≠ TaskPassed →
+      IdsPositive (roundSettle s «at» task).2 → EngineWrite s (roundSettle s «at» task).1 [] []
 
 /-! ## Acts, the close and the fact -/
 
@@ -321,9 +333,6 @@ def pendAfter (P : List (String × Int64)) (e : Event) : List (String × Int64) 
   if e.kind = EventAwaitAgent then P.filter fun p => !(p.1 == e.agentStart.task && p.2 == e.agentStart.place)
   else if e.kind = EventSettleStart then P ++ [(e.starting.task, e.starting.place)]
   else P
-
-/-- Every effect a step mints has an id above 0: the store's `check (id > 0)` on the effects the runner keeps. -/
-def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id
 
 /-- An act the engine makes between the close's `Settle` and its `AgentAvailable`: the end of the `Settle`'s apply
 (`Core.SettleFact`, `corerun/workflowcore/workflowcore.go:155-164`), which runs the starts the `Settle`'s effects queued
