@@ -677,7 +677,7 @@ func TestAResultDispatchsReadWroteIsReadWithItsRecorder(t *testing.T) {
 	ctx := context.Background()
 	rig := newSpecResultsRig(t)
 	token := stored201(t, rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck)))
-	workflow := ".github/workflows/ci-results.yaml"
+	workflow := specResultsWorkflowPath
 	byRead := model.SpecCheckRecorder{
 		Session: "dispatch:ci-results-read", Principal: "workflow-results:" + specResultsRepository + "/" + workflow,
 		Read: model.SpecCheckRead{Repository: specResultsRepository, RunID: "8", Attempt: 1},
@@ -1479,10 +1479,10 @@ func storedRow(t *testing.T, rig *specResultsRig, id string) string {
 	return row
 }
 
-// TestAResultIsAppendedAndNeverEdited: a second result of one check at one commit is a second
-// row with a higher record number, and the first row's bytes stay as they were. GitHub is read
-// once for the check run, once for the files and once for the run's workflow file: each read is
-// cached for the process.
+// TestAResultIsAppendedAndNeverEdited: a result of one check at one commit from another attempt of
+// the run is a second row with a higher record number, and the first row's bytes stay as they
+// were. GitHub is read once for the check run, once for the files and once for the run's workflow
+// file: each read is cached for the process.
 func TestAResultIsAppendedAndNeverEdited(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -1490,7 +1490,7 @@ func TestAResultIsAppendedAndNeverEdited(t *testing.T) {
 	before := storedRow(t, rig, first.ID)
 	failed := passOf(probeCheck)
 	failed["verdict"] = "fail"
-	second := stored201(t, rig.post(t, specResultsProject, rig.token(nil), failed))
+	second := stored201(t, rig.post(t, specResultsProject, attempt(rig, 2), failed))
 	if second.ID == first.ID || second.Seq <= first.Seq {
 		t.Fatalf("the second result is id %s seq %d beside the first's %s %d, want a new row after it", second.ID, second.Seq, first.ID, first.Seq)
 	}
@@ -1510,14 +1510,15 @@ func TestAResultIsAppendedAndNeverEdited(t *testing.T) {
 }
 
 // TestTheReadIsInRecordOrderNewestFirst: the read answers every row of the commit by Dispatch's
-// record number, newest first. Two more rows are written in one transaction, so they carry one
+// record number, newest first. Each row is of another attempt of the run, since an attempt's check
+// run holds one result of a check. Two more rows are written in one transaction, so they carry one
 // recorded_at, which a read ordered by time alone would answer in either order.
 func TestTheReadIsInRecordOrderNewestFirst(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
 	var wrote []int64
-	for range 3 {
-		wrote = append(wrote, stored201(t, rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck))).Seq)
+	for n := range 3 {
+		wrote = append(wrote, stored201(t, rig.post(t, specResultsProject, attempt(rig, n+1), passOf(probeCheck))).Seq)
 	}
 	ctx := context.Background()
 	tx, err := rig.database.Pool.Begin(ctx)
@@ -1525,13 +1526,14 @@ func TestTheReadIsInRecordOrderNewestFirst(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	workflow := ".github/workflows/ci-results.yaml"
+	workflow := specResultsWorkflowPath
 	run := oauthwire.Run{
 		Repository: specResultsRepository, WorkflowRef: specResultsRepository + "/" + workflow + "@refs/heads/topic",
 		Ref: "refs/heads/topic", SHA: specResultsCommit, JobWorkflowSHA: specResultsCommit, EventName: "push", RunnerEnvironment: "github-hosted",
-		Workflow: workflow, ID: 7, Attempt: 1, CheckRun: specResultsCheckRun,
+		Workflow: workflow, ID: 7, CheckRun: specResultsCheckRun,
 	}
-	for range 2 {
+	for n := range 2 {
+		run.Attempt = 4 + int64(n)
 		row := specresults.Row{
 			Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, specResultsFiles, probeCheck),
 			Job: "go-checks", Run: run, Verdict: "pass",
@@ -1558,6 +1560,11 @@ func TestTheReadIsInRecordOrderNewestFirst(t *testing.T) {
 			t.Fatalf("row %d of the read is seq %d, want %d: the rows newest first are %v", i, result.Seq, want, wrote)
 		}
 	}
+}
+
+// attempt is a results token of the default run at its attempt n.
+func attempt(rig *specResultsRig, n int) string {
+	return rig.token(func(answer *ciphertoken.Introspection) { answer.CI.RunAttempt = strconv.Itoa(n) })
 }
 
 // runReadMembers are the members of each entry of run_reads that GET

@@ -610,6 +610,7 @@ func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *test
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, verdictAppID)
+			h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 			h.restart()
 			restarted := h.ciClock.Now()
 			h.reconciler.Pace = 5 * time.Second

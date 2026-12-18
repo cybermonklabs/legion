@@ -25,8 +25,10 @@ import (
 
 // The verifier comes from resolveBootConfig, loadEnvoyConfig and actionsTokenVerifier, as in
 // configureRuntime, not a fixture's audience list. Both current origins write through the real
-// route. Moving the served origin to the former list refuses the very same token and writes no
-// row, while the canonical token still writes. The issuer and GitHub API are local stand-ins.
+// route: the first token's write stores the run attempt's one row, and the second's, of the same
+// run attempt and check run, answers that row and stores no other. Moving the served origin to the
+// former list refuses the very same token and writes no row, while the canonical token still
+// writes. The issuer and GitHub API are local stand-ins.
 func TestDispatchActionsTokensUseOnlyCurrentOrigins(t *testing.T) {
 	// Not parallel: serveHostsLocally replaces http.DefaultClient's transport for discovery.
 	const (
@@ -194,8 +196,10 @@ failing_example:
 				if response.Code != wantStatus {
 					t.Fatalf("result write under Host %s: status=%d body=%s, want %d", host, response.Code, response.Body.String(), wantStatus)
 				}
-				if wantStatus == http.StatusCreated {
-					stored++
+				if wantStatus == http.StatusCreated || wantStatus == http.StatusOK {
+					if wantStatus == http.StatusCreated {
+						stored++
+					}
 					var result model.SpecCheckResult
 					if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 						t.Fatal(err)
@@ -218,7 +222,7 @@ failing_example:
 			current := start(false)
 			t.Run("canonical_and_served_origins_write", func(t *testing.T) {
 				post(t, current, canonicalToken, "another-host.example", http.StatusCreated)
-				post(t, current, servedToken, "another-host.example", http.StatusCreated)
+				post(t, current, servedToken, "another-host.example", http.StatusOK)
 			})
 			t.Run("former_proof_only_and_unlisted_origins_refused_even_under_their_Host", func(t *testing.T) {
 				post(t, current, formerToken, "former.example.test", http.StatusUnauthorized)
@@ -231,7 +235,7 @@ failing_example:
 			retired := start(true)
 			t.Run("retired_served_origin_refuses_the_same_token", func(t *testing.T) {
 				post(t, retired, servedToken, "served.example.test", http.StatusUnauthorized)
-				post(t, retired, canonicalToken, "another-host.example", http.StatusCreated)
+				post(t, retired, canonicalToken, "another-host.example", http.StatusOK)
 			})
 		})
 	}
