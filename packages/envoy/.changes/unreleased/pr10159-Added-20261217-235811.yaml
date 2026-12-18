@@ -8,7 +8,8 @@ body: |-
   them merge after the last merge group passed, the layers as squash commits in stack order,
   within 5 minutes of the last entry, and when a second stack whose layer 2 got a commit after its
   tests merges no layer. `--last-group-differs` and `--no-wait` are its negative controls; a
-  recording with no `merge-async` call is UNKNOWN; it refuses `cybermonklabs/legion`.
-time: 2026-12-17T17:05:29Z
+  recording with no `merge-async` call is UNKNOWN; it refuses `cybermonklabs/legion` and any
+  `--repo` that GitHub answers under another name.
+time: 2026-12-17T23:58:11Z
 custom:
-  Issue: INFRA-7964
+  Issue: pr10159
