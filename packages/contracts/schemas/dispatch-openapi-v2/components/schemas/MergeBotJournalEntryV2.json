@@ -1,11 +1,7 @@
 {
   "additionalProperties": false,
   "properties": {
-    "at": {
-      "format": "date-time",
-      "type": "string"
-    },
-    "commit": {
+    "action": {
       "type": "string"
     },
     "confirmed_at": {
@@ -15,24 +11,28 @@
         "string"
       ]
     },
-    "failure": {
+    "intended_at": {
+      "format": "date-time",
       "type": "string"
     },
-    "head": {
+    "layers": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotJournalLayerV2"
+      },
+      "type": "array"
+    },
+    "main_before": {
       "type": "string"
     },
-    "number": {
-      "type": "integer"
-    },
-    "revoked_at": {
+    "posted_at": {
       "format": "date-time",
       "type": [
         "null",
         "string"
       ]
     },
-    "stack_top": {
-      "type": "integer"
+    "refused_reason": {
+      "type": "string"
     },
     "staging": {
       "type": "string"
@@ -40,14 +40,13 @@
   },
   "required": [
     "staging",
-    "number",
-    "head",
-    "commit",
-    "stack_top",
-    "failure",
-    "at",
-    "confirmed_at",
-    "revoked_at"
+    "action",
+    "main_before",
+    "layers",
+    "refused_reason",
+    "intended_at",
+    "posted_at",
+    "confirmed_at"
   ],
   "type": "object"
 }

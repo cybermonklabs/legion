@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -89,5 +90,79 @@ func TestMergeBotDrainMergesNoStagingThatPassesInDrain(t *testing.T) {
 				t.Fatalf("a staging started under %s that passed in drain: ended at %v in mode %q (%v); want ended, in drain", start, s.EndedAt, ended, err)
 			}
 		})
+	}
+}
+
+// Drain merges nothing and starts no staging (spec "The handover"). It reads a pending stack call
+// until GitHub resolves it, posts failure on each head where a success of the bot's stands and did
+// not merge, and writes the journal's drained row, which the cutover's rollback waits for, only in
+// a step whose read of each such head shows no success standing.
+func TestMergeBotDrainClearsEveryStandingSuccess(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	g.pending = 4
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) {
+		t.Fatalf("setup merges = %v", got)
+	}
+	// A success of the bot's stands on a closed pull request though its journal row records the
+	// failure posted: only a read of that head's check run shows it.
+	g.mu.Lock()
+	g.pulls[9] = &landingPull{head: "head-9", base: botBranch, closed: true}
+	g.checks["head-9"] = "success"
+	g.mu.Unlock()
+	if _, err := r.p.Exec(t.Context(), `insert into merge_bot_merges(repo,staging,action,main_before,posted_at,layers)
+		values ($1,$2,'failure_posted','base',now(),'[{"number":9,"head":"head-9","commit":""}]')`, stagingRepo, r.first(t).ID); err != nil {
+		t.Fatal(err)
+	}
+	r.b.Modes[stagingRepo] = mergebot.ModeDrain
+	drained := func() bool {
+		t.Helper()
+		var drained bool
+		if err := r.p.QueryRow(t.Context(), `select exists (select 1 from merge_bot_merges where repo=$1 and action='drained' and staging is null and layers='[]')`,
+			stagingRepo).Scan(&drained); err != nil {
+			t.Fatal(err)
+		}
+		return drained
+	}
+	for range 8 {
+		g.mu.Lock()
+		from := len(g.checkReads)
+		g.mu.Unlock()
+		r.step(t)
+		if !drained() {
+			continue
+		}
+		g.mu.Lock()
+		reads := slices.Clone(g.checkReads[from:])
+		var pending []string
+		for id, req := range g.requests {
+			if req.status == mergebot.StackMergePending {
+				pending = append(pending, id)
+			}
+		}
+		var standing []string
+		for _, n := range []int{2, 3, 4, 9} {
+			if p := g.pulls[n]; !p.merged && g.checks[p.head] == "success" {
+				standing = append(standing, p.head)
+			}
+		}
+		g.mu.Unlock()
+		if len(pending) != 0 || len(standing) != 0 || !slices.Contains(reads, "head-9 failure") {
+			t.Fatalf("the drained row came with stack calls pending %v, successes standing on unmerged heads %v, and this step's check reads %v (want head-9's failure read); calls=%v",
+				pending, standing, reads, g.calls)
+		}
+		break
+	}
+	if !drained() || g.check("head-9") != "failure" {
+		t.Fatalf("drain wrote no drained row, or left head-9 at %q: calls=%v logs=%s", g.check("head-9"), g.calls, r.logs.String())
+	}
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) || len(r.all(t)) != 1 {
+		t.Fatalf("drain merged %v or started a staging (%d stagings)", got, len(r.all(t)))
+	}
+	g.mu.Lock()
+	resolved := g.pulls[2].merged && g.pulls[3].merged
+	g.mu.Unlock()
+	if !resolved {
+		t.Fatalf("the stack call was not read to its end: calls=%v", g.calls)
 	}
 }

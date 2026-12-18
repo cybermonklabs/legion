@@ -374,7 +374,8 @@ func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded 
 		for _, m := range staging.Members {
 			var journal int64
 			var commit string
-			read := h.database.Pool.QueryRow(h.t.Context(), `select id,commit_sha from merge_bot_merges where repo=$1 and staging=$2 and number=$3 and head=$4 and confirmed_at is not null`, h.repo(), staging.ID, m.Number, m.Head).Scan(&journal, &commit)
+			read := h.database.Pool.QueryRow(h.t.Context(), `select a.id,l->>'commit' from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
+				where a.repo=$1 and a.staging=$2 and (l->>'number')::integer=$3 and l->>'head'=$4 and a.confirmed_at is not null`, h.repo(), staging.ID, m.Number, m.Head).Scan(&journal, &commit)
 			i := slices.IndexFunc(pulls, func(p runtimePull) bool { return p.Number == m.Number })
 			if read == nil && i >= 0 && pulls[i].Merged && pulls[i].Head == m.Head && pulls[i].MergeCommit == commit {
 				landed = append(landed, runtimeLanded{Number: m.Number, Head: m.Head, Commit: commit, Journal: journal})

@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -65,41 +66,94 @@ type Commit struct {
 	Parents []string
 }
 
-// MergeAction is one row of the bot's merge journal: the merge of member Number at Head of a
-// staging, written before the bot posts merge-bot success on that head. Main is the commit main
-// stood at when the bot read it before the post; Commit is the commit the merge made, once
-// confirmed; Request the stack merge request it rides in, with Top its top layer; Failure GitHub's
-// refusal; RevokedAt when merge-bot went back to failure on the head.
-type MergeAction struct {
-	ID                                 int64
-	Staging                            uuid.UUID
-	Number                             int
-	Head                               string
-	IntendedAt, ConfirmedAt, RevokedAt time.Time
-	Main, Commit, Request, Failure     string
-	Top                                int
+// The actions of the merge journal: each is the last step a unit's row records. A unit's row is
+// written as merge before the bot posts anything, and moves to success_posted once merge-bot
+// success went out on every layer's head, right before the merge call. Its merge is then confirmed
+// (ConfirmedAt, each layer's Commit), as success_posted where the bot's own call answered merged,
+// or as found_done where the bot found the unit merged as its own merge would be without that
+// answer (a lost answer, GitHub's auto-merge on the post, a merge by another token, a restart). A
+// unit that did not merge moves to failure_posted once merge-bot failure went out on every layer's
+// head that did not merge. drained is a row of no staging and no layer: drain read no standing
+// success of the bot's.
+const (
+	MergeIntended      = "merge"
+	MergeSuccessPosted = "success_posted"
+	MergeFailurePosted = "failure_posted"
+	MergeFoundDone     = "found_done"
+	MergeDrained       = "drained"
+)
+
+// MergeActions is every action a row of the merge journal holds.
+var MergeActions = []string{MergeIntended, MergeSuccessPosted, MergeFailurePosted, MergeFoundDone, MergeDrained}
+
+// MergeLayer is one layer of a journalled unit: pull request Number at Head, the head its staging
+// tested, and Commit, the squash commit its merge made on the default branch, "" while it has not
+// merged.
+type MergeLayer struct {
+	Number int    `json:"number"`
+	Head   string `json:"head"`
+	Commit string `json:"commit"`
 }
 
-// settled is whether the row needs nothing more: its merge is confirmed, or merge-bot went back
-// to failure on its head.
-func (a MergeAction) settled() bool { return !a.ConfirmedAt.IsZero() || !a.RevokedAt.IsZero() }
+// MergeAction is one row of the bot's merge journal: one unit of a staging, a pull request or a
+// GitHub stack's unit, with its Layers bottom first, written before the bot posts merge-bot success
+// on its heads. Main is the commit main stood at when the bot read it before the post: the first
+// layer's squash commit has it as its parent, and each later layer's the layer below's. PostedAt is
+// when the success went out, ConfirmedAt when every layer's merge was confirmed, Refused GitHub's
+// refusal of the merge or its failure of a stack merge, and Request the stack merge request of a
+// stack's unit. A drained row has no staging and no layer.
+type MergeAction struct {
+	ID                                int64
+	Staging                           uuid.UUID
+	Action                            string
+	Main                              string
+	IntendedAt, PostedAt, ConfirmedAt time.Time
+	Refused, Request                  string
+	Layers                            []MergeLayer
+}
+
+// settled is whether the row needs nothing more: its merge is confirmed, merge-bot went back to
+// failure on each of its heads that did not merge, or it is no unit's.
+func (a MergeAction) settled() bool {
+	return !a.ConfirmedAt.IsZero() || a.Action == MergeFailurePosted || a.Action == MergeDrained
+}
+
+// top is the row's top layer.
+func (a MergeAction) top() MergeLayer { return a.Layers[len(a.Layers)-1] }
+
+// of is whether the row journals unit: the same pull requests at the same heads, in stack order.
+func (a MergeAction) of(unit []Member) bool {
+	return slices.EqualFunc(a.Layers, unit, func(l MergeLayer, m Member) bool { return l.Number == m.Number && l.Head == m.Head })
+}
 
 // LandStore is the landing's records: its merge journal and its end.
 type LandStore interface {
 	// Merges is every row of staging's journal, oldest first.
 	Merges(ctx context.Context, repo string, staging uuid.UUID) ([]MergeAction, error)
-	// UnsettledMerges is every row of repo's journal, of any staging, that is neither confirmed
-	// nor revoked.
+	// UnsettledMerges is every unit row of repo's journal, of any staging, that is not settled.
 	UnsettledMerges(ctx context.Context, repo string) ([]MergeAction, error)
-	// MergesOf is every row of repo's journal, of any staging, for the pull requests numbers.
-	MergesOf(ctx context.Context, repo string, numbers []int) ([]MergeAction, error)
-	// IntendMerge journals the merge of a member of a passed staging in flight, on main at main,
-	// before merge-bot is posted on its head.
-	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, number int, head, main string) (int64, error)
-	RecordStackMerge(ctx context.Context, id int64, top int, request string) error
-	ConfirmMerge(ctx context.Context, id int64, commit string) error
+	// JournalHeads is each pull request and head a unit row of repo's journal names, of any
+	// staging and any state, with Commit the squash commit a row confirms there, "" where none
+	// does: a head with no confirmed merge may hold a success the bot posted.
+	JournalHeads(ctx context.Context, repo string) ([]MergeLayer, error)
+	// IntendMerge journals the merge of unit, members of a passed staging in flight bottom first,
+	// on main at main, before merge-bot is posted on any of its heads, and answers its row: the
+	// unit's open row where one is open.
+	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main string) (int64, error)
+	// PostedSuccess records that merge-bot success went out on every head of row id.
+	PostedSuccess(ctx context.Context, id int64) error
+	RecordStackMerge(ctx context.Context, id int64, request string) error
+	// ConfirmMerge confirms row id's merge with each layer's squash commit, found where the bot
+	// found it merged rather than read its own call's answer.
+	ConfirmMerge(ctx context.Context, id int64, commits []string, found bool) error
 	RefuseMerge(ctx context.Context, id int64, reason string) error
-	RevokeMerge(ctx context.Context, id int64) error
+	// PostedFailure records that merge-bot failure went out on each head of row id that did not
+	// merge, with commits, each layer's squash commit or "" where it did not merge.
+	PostedFailure(ctx context.Context, id int64, commits []string) error
+	// Drained is whether the latest row of repo's journal is drained.
+	Drained(ctx context.Context, repo string) (bool, error)
+	// JournalDrained writes repo's drained row, unless the journal's latest row is one.
+	JournalDrained(ctx context.Context, repo string) error
 	LandingFailure(context.Context, string, uuid.UUID) (string, error)
 	FailLanding(context.Context, string, uuid.UUID, string) error
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)

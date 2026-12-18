@@ -18,29 +18,41 @@ func TestMergeBotJournalAnswersOnlyTheRequestedRepositoryAndDay(t *testing.T) {
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	id := stagingDayRow(t, db, "acme/widgets", day, []mergebot.Member{{Number: 7, Head: "head-7"}})
 	other := stagingDayRow(t, db, "acme/other", day, []mergebot.Member{{Number: 8, Head: "head-8"}})
-	seedExec(t, db, "merge journal", `insert into merge_bot_merges(repo,staging,number,head,intended_at,confirmed_at,commit_sha,revoked_at,failure,stack_top,stack_request) values
-		('acme/widgets',$1,6,'head-6',$3::timestamptz - interval '2 hours',$3::timestamptz - interval '59 minutes','squash-6',null,'',0,''),
-		('acme/widgets',$1,7,'head-7',$3::timestamptz,$3::timestamptz + interval '1 second','squash-7',null,'',0,''),
-		('acme/widgets',$1,9,'head-9',$3::timestamptz + interval '1 hour',null,'',$3::timestamptz + interval '2 hours','Pull Request is not mergeable',0,''),
-		('acme/widgets',$1,11,'head-11',$3::timestamptz + interval '3 hours',$3::timestamptz + interval '3 hours 5 seconds','squash-11',null,'',12,'request-12'),
-		('acme/widgets',$1,12,'head-12',$3::timestamptz + interval '3 hours',$3::timestamptz + interval '3 hours 5 seconds','squash-12',null,'',12,'request-12'),
-		('acme/other',$2,8,'head-8',$3::timestamptz,$3::timestamptz,'squash-8',null,'',0,''),
-		('acme/widgets',$1,10,'head-10',$3::timestamptz + interval '25 hours',null,'',null,'',0,'')`, id, other, day.Add(time.Hour))
+	// One row per unit: a pull request merged by its own call, confirmed after midnight; one found
+	// done; one refused, with its failure posted; a two-layer stack; a success posted after
+	// midnight and not yet confirmed; the drained row; a row written and not yet posted. Rows of
+	// another repository and of the next day stay out.
+	seedExec(t, db, "merge journal", `insert into merge_bot_merges(repo,staging,action,main_before,intended_at,posted_at,confirmed_at,refused_reason,stack_request,layers) values
+		('acme/widgets',$1,'success_posted','main-5',$3::timestamptz - interval '2 hours',$3::timestamptz - interval '119 minutes',$3::timestamptz - interval '59 minutes','','','[{"number":6,"head":"head-6","commit":"squash-6"}]'),
+		('acme/widgets',$1,'success_posted','squash-6',$3::timestamptz - interval '3 hours',$3::timestamptz - interval '30 minutes',null,'','','[{"number":14,"head":"head-14","commit":""}]'),
+		('acme/widgets',$1,'found_done','squash-6',$3::timestamptz,$3::timestamptz + interval '1 second',$3::timestamptz + interval '2 seconds','','','[{"number":7,"head":"head-7","commit":"squash-7"}]'),
+		('acme/widgets',$1,'failure_posted','squash-7',$3::timestamptz + interval '1 hour',$3::timestamptz + interval '1 hour 1 second',null,'Pull Request is not mergeable','','[{"number":9,"head":"head-9","commit":""}]'),
+		('acme/widgets',$1,'success_posted','squash-7',$3::timestamptz + interval '3 hours',$3::timestamptz + interval '3 hours 1 second',$3::timestamptz + interval '3 hours 5 seconds','','request-12',
+			'[{"number":11,"head":"head-11","commit":"squash-11"},{"number":12,"head":"head-12","commit":"squash-12"}]'),
+		('acme/widgets',null,'drained','',$3::timestamptz + interval '4 hours',null,null,'','','[]'),
+		('acme/widgets',$1,'merge','squash-12',$3::timestamptz + interval '5 hours',null,null,'','','[{"number":13,"head":"head-13","commit":""}]'),
+		('acme/other',$2,'success_posted','base',$3::timestamptz,$3::timestamptz,$3::timestamptz,'','','[{"number":8,"head":"head-8","commit":"squash-8"}]'),
+		('acme/widgets',$1,'merge','squash-12',$3::timestamptz + interval '25 hours',null,null,'','','[{"number":10,"head":"head-10","commit":""}]')`, id, other, day.Add(time.Hour))
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/journal?repo=ACME/Widgets&day=2026-12-07", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("journal = %d %s", response.Code, response.Body.String())
 	}
 	// The answer is compared whole, key by key, because clients read these fields by name.
-	entry := func(number int, head, commit string, top int, failure, at, confirmed, revoked string) string {
-		return fmt.Sprintf(`{"staging":%q,"number":%d,"head":%q,"commit":%q,"stack_top":%d,"failure":%q,"at":%q,"confirmed_at":%s,"revoked_at":%s}`,
-			id.String(), number, head, commit, top, failure, at, confirmed, revoked)
+	layer := func(number int, commit string) string {
+		return fmt.Sprintf(`{"number":%d,"head":"head-%d","commit":%q}`, number, number, commit)
+	}
+	entry := func(staging, action, main, layers, refused, intended, posted, confirmed string) string {
+		return fmt.Sprintf(`{"staging":%q,"action":%q,"main_before":%q,"layers":[%s],"refused_reason":%q,"intended_at":%q,"posted_at":%s,"confirmed_at":%s}`,
+			staging, action, main, layers, refused, intended, posted, confirmed)
 	}
 	want := `{"entries":[` +
-		entry(6, "head-6", "squash-6", 0, "", "2026-12-06T23:00:00Z", `"2026-12-07T00:01:00Z"`, "null") + `,` +
-		entry(7, "head-7", "squash-7", 0, "", "2026-12-07T01:00:00Z", `"2026-12-07T01:00:01Z"`, "null") + `,` +
-		entry(9, "head-9", "", 0, "Pull Request is not mergeable", "2026-12-07T02:00:00Z", "null", `"2026-12-07T03:00:00Z"`) + `,` +
-		entry(11, "head-11", "squash-11", 12, "", "2026-12-07T04:00:00Z", `"2026-12-07T04:00:05Z"`, "null") + `,` +
-		entry(12, "head-12", "squash-12", 12, "", "2026-12-07T04:00:00Z", `"2026-12-07T04:00:05Z"`, "null") + `]}`
+		entry(id.String(), "success_posted", "squash-6", layer(14, ""), "", "2026-12-06T22:00:00Z", `"2026-12-07T00:30:00Z"`, "null") + `,` +
+		entry(id.String(), "success_posted", "main-5", layer(6, "squash-6"), "", "2026-12-06T23:00:00Z", `"2026-12-06T23:01:00Z"`, `"2026-12-07T00:01:00Z"`) + `,` +
+		entry(id.String(), "found_done", "squash-6", layer(7, "squash-7"), "", "2026-12-07T01:00:00Z", `"2026-12-07T01:00:01Z"`, `"2026-12-07T01:00:02Z"`) + `,` +
+		entry(id.String(), "failure_posted", "squash-7", layer(9, ""), "Pull Request is not mergeable", "2026-12-07T02:00:00Z", `"2026-12-07T02:00:01Z"`, "null") + `,` +
+		entry(id.String(), "success_posted", "squash-7", layer(11, "squash-11")+","+layer(12, "squash-12"), "", "2026-12-07T04:00:00Z", `"2026-12-07T04:00:01Z"`, `"2026-12-07T04:00:05Z"`) + `,` +
+		entry("", "drained", "", "", "", "2026-12-07T05:00:00Z", "null", "null") + `,` +
+		entry(id.String(), "merge", "squash-12", layer(13, ""), "", "2026-12-07T06:00:00Z", "null", "null") + `]}`
 	var got, expected any
 	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)

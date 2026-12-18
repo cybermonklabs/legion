@@ -41,7 +41,8 @@ func TestMergeBotJustInTimeCheckPostsOnlyOnTheHeadAboutToMerge(t *testing.T) {
 }
 
 // Each success the bot posts is in its journal, for that pull request and head, before GitHub
-// takes the post, for a pull request alone and for each layer of a stack.
+// takes the post, for a pull request alone and for each layer of a stack, on a row that names the
+// commit main stands at as the bot posts.
 func TestMergeBotJustInTimeCheckJournalsEachSuccessBeforeItsPost(t *testing.T) {
 	r, g := newLandingRig(t, 3, 4)
 	var unjournalled []string
@@ -50,9 +51,10 @@ func TestMergeBotJustInTimeCheckJournalsEachSuccessBeforeItsPost(t *testing.T) {
 			return
 		}
 		var rows int
-		if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_merges where repo=$1 and head=$2 and confirmed_at is null and revoked_at is null`,
-			stagingRepo, post.HeadSHA).Scan(&rows); err != nil || rows != 1 {
-			unjournalled = append(unjournalled, fmt.Sprintf("%s (%d rows, %v)", post.HeadSHA, rows, err))
+		if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_merges a where repo=$1 and action='merge' and confirmed_at is null and main_before=$3
+			and exists (select 1 from jsonb_array_elements(a.layers) l where l->>'head'=$2 and l->>'commit'='')`,
+			stagingRepo, post.HeadSHA, g.main).Scan(&rows); err != nil || rows != 1 {
+			unjournalled = append(unjournalled, fmt.Sprintf("%s on main %s (%d rows, %v)", post.HeadSHA, g.main, rows, err))
 		}
 	}
 	for range 3 {
@@ -176,7 +178,7 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 			t.Fatalf("failures on merged heads %v; head-3 %q head-4 %q", got, g.check("head-3"), g.check("head-4"))
 		}
 		var merged int
-		if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_merges where repo=$1 and staging=$2 and number in (1,2) and confirmed_at is not null`,
+		if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_merges where repo=$1 and staging=$2 and (layers->0->>'number')::integer in (1,2) and confirmed_at is not null`,
 			stagingRepo, r.first(t).ID).Scan(&merged); err != nil || merged != 2 {
 			t.Fatalf("the journal holds %d confirmed merges of #1 and #2 after the stop (%v)", merged, err)
 		}
@@ -237,7 +239,7 @@ func TestMergeBotJustInTimeCheckPostsNothingInPrintOrStage(t *testing.T) {
 	for _, mode := range []string{mergebot.ModePrint, mergebot.ModeStage} {
 		t.Run(mode, func(t *testing.T) {
 			r, g := newLandingRig(t)
-			if _, err := r.s.IntendMerge(t.Context(), stagingRepo, r.first(t).ID, 1, "head-1", "base"); err != nil {
+			if _, err := r.s.IntendMerge(t.Context(), stagingRepo, r.first(t).ID, []mergebot.Member{{Number: 1, Head: "head-1"}}, "base"); err != nil {
 				t.Fatal(err)
 			}
 			g.checks["head-1"], g.checks["head-3"] = "success", "success"
@@ -253,8 +255,9 @@ func TestMergeBotJustInTimeCheckPostsNothingInPrintOrStage(t *testing.T) {
 
 // At each start, before its first merge, the bot resolves the merge its journal shows in flight,
 // posts failure on each head where its journal holds a success with no merge and no later failure,
-// whatever the state of that pull request now, and posts failure on each success of its App at the
-// current head of an open pull request that its journal does not hold.
+// whatever the state of that pull request now, reads the merge-bot check at every head its journal
+// names, closed pull requests and earlier heads included, and at the current head of each open pull
+// request, and posts failure on each success there that did not merge.
 func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 	before := func(t *testing.T, g *landingGitHub, post, merge string) {
 		t.Helper()
@@ -279,7 +282,8 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 			number int
 			head   string
 		}{{3, "old-head-3"}, {9, "head-9"}} {
-			if _, err := r.p.Exec(t.Context(), `insert into merge_bot_merges(repo,staging,number,head,main_sha) values ($1,$2,$3,$4,'base')`,
+			if _, err := r.p.Exec(t.Context(), `insert into merge_bot_merges(repo,staging,action,main_before,layers)
+				values ($1,$2,'success_posted','base',jsonb_build_array(jsonb_build_object('number',$3::integer,'head',$4::text,'commit','')))`,
 				stagingRepo, r.first(t).ID, row.number, row.head); err != nil {
 				t.Fatal(err)
 			}
@@ -291,6 +295,27 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		r.step(t)
 		before(t, g, "post #0 old-head-3 failure", "merge #1 head-1")
 		before(t, g, "post #9 head-9 failure", "merge #1 head-1")
+	})
+	t.Run("a journal success that stands though its row records the failure posted", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.pulls[9] = &landingPull{head: "head-9", base: botBranch, closed: true}
+		for _, row := range []struct {
+			number int
+			head   string
+		}{{3, "old-head-3"}, {9, "head-9"}} {
+			if _, err := r.p.Exec(t.Context(), `insert into merge_bot_merges(repo,staging,action,main_before,posted_at,layers)
+				values ($1,$2,'failure_posted','base',now(),jsonb_build_array(jsonb_build_object('number',$3::integer,'head',$4::text,'commit','')))`,
+				stagingRepo, r.first(t).ID, row.number, row.head); err != nil {
+				t.Fatal(err)
+			}
+			g.checks[row.head] = "success"
+		}
+		r.step(t)
+		before(t, g, "post #0 old-head-3 failure", "merge #1 head-1")
+		before(t, g, "post #9 head-9 failure", "merge #1 head-1")
+		if !landed(t, r) {
+			t.Fatalf("the group did not land after the sweep: staging=%+v calls=%v", r.first(t), g.calls)
+		}
 	})
 	t.Run("a merge its journal shows done at the tested head", func(t *testing.T) {
 		r, g := newLandingRig(t)
@@ -314,16 +339,14 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 	})
 	t.Run("an in-flight stack call resolves first", func(t *testing.T) {
 		r, g := newLandingRig(t, 1, 2)
-		for _, n := range []int{1, 2} {
-			id, err := r.s.IntendMerge(t.Context(), stagingRepo, r.first(t).ID, n, fmt.Sprintf("head-%d", n), "base")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := r.s.RecordStackMerge(t.Context(), id, 2, "request-before-the-stop"); err != nil {
-				t.Fatal(err)
-			}
-			g.checks[fmt.Sprintf("head-%d", n)] = "success"
+		id, err := r.s.IntendMerge(t.Context(), stagingRepo, r.first(t).ID, []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}}, "base")
+		if err != nil {
+			t.Fatal(err)
 		}
+		if err := r.s.RecordStackMerge(t.Context(), id, "request-before-the-stop"); err != nil {
+			t.Fatal(err)
+		}
+		g.checks["head-1"], g.checks["head-2"] = "success", "success"
 		g.requests["request-before-the-stop"] = &stackRequest{top: 2, status: mergebot.StackMergePending}
 		g.checks["head-4"] = "success"
 		// Each step reads the call twice, once in the sweep and once in the landing.

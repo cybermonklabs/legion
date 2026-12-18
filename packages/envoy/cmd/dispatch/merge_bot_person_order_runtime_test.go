@@ -228,7 +228,8 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 			}
 			testwait.Until(t, "the merge and followed order to be journalled", func() (string, bool) {
 				var merges, orders int
-				mergeErr := h.database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_merges where id=$1 and repo=$2 and staging=$3 and number=2 and head=$4 and commit_sha=$5 and confirmed_at is not null`, journal, personOrderRepo, passed.ID, h.pulls[1].Head, merged.SHA).Scan(&merges)
+				mergeErr := h.database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_merges where id=$1 and repo=$2 and staging=$3 and confirmed_at is not null
+					and layers=jsonb_build_array(jsonb_build_object('number',2,'head',$4::text,'commit',$5::text))`, journal, personOrderRepo, passed.ID, h.pulls[1].Head, merged.SHA).Scan(&merges)
 				orderErr := h.database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_person_order_journal where ask_id=$1::uuid and number=2 and ordered_head=$2 and covered_head=$3 and followed`, askID, orderedHead, h.pulls[1].Head).Scan(&orders)
 				return fmt.Sprintf("merges=%d (%v) orders=%d (%v)", merges, mergeErr, orders, orderErr), mergeErr == nil && orderErr == nil && merges == 1 && orders > 0
 			})

@@ -58,7 +58,7 @@ type landingGitHub struct {
 	// onPost runs, holding the stand-in's lock, before GitHub takes a check run post.
 	onPost func(githubapp.CheckRunPost)
 	// checkReadFail answers a read of the App's merge-bot check at the head with an error;
-	// checkReads is each head read, in order.
+	// checkReads is each read, in order: the head and its answer.
 	checkReadFail map[string]bool
 	checkReads    []string
 }
@@ -176,10 +176,11 @@ func (g *landingGitHub) PostCheck(_ context.Context, _ string, post githubapp.Ch
 func (g *landingGitHub) MergeBotCheck(_ context.Context, _ string, head string) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.checkReads = append(g.checkReads, head)
 	if g.checkReadFail[head] {
+		g.checkReads = append(g.checkReads, head+" unreadable")
 		return "", errors.New("check runs unreadable")
 	}
+	g.checkReads = append(g.checkReads, head+" "+g.checks[head])
 	return g.checks[head], nil
 }
 

@@ -455,7 +455,8 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 	if discarded, err := st.DiscardStaging(t.Context(), runtimeRepo, earlier, "the runtime's earlier landing stopped"); err != nil || !discarded {
 		t.Fatalf("end the earlier landing: %t %v", discarded, err)
 	}
-	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_merges(repo,staging,number,head,main_sha) values($1,$2,2,$3,$4)`,
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_merges(repo,staging,action,main_before,layers)
+		values($1,$2,'success_posted',$4,jsonb_build_array(jsonb_build_object('number',2,'head',$3::text,'commit','')))`,
 		runtimeRepo, earlier, h.pulls[1].Head, h.base); err != nil {
 		t.Fatalf("seed the earlier landing's unsettled merge: %v", err)
 	}
