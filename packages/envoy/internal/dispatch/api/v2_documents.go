@@ -22,6 +22,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -1081,22 +1083,8 @@ func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx, pool := r.Context(), s.deps.Store.Pool
-	parsed, err := parseArtifactID(r.PathValue("id"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// This read takes the row with its count in one statement rather than through
-	// loadArtifactRowByID, so it holds the hidden-document rule that function holds itself.
-	if hidesDocument(ctx, parsed) {
-		s.writeHandlerError(w, r, artifactNotFound())
-		return
-	}
 	var total int
-	artifact, err := liveArtifact(scanArtifactOrNotFound(pool.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+`, `+model.KeptVersionCount+`
-		from artifacts`+docs.ArtifactDeletionJoin+` where id = $1
-	`, parsed), &total))
+	artifact, err := liveArtifact(loadArtifactRowByIDWith(ctx, pool, r.PathValue("id"), model.KeptVersionCount, &total))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1282,10 +1270,24 @@ func (s *server) answerUploadV2(r *http.Request) uploadAnswer {
 	}
 }
 
-// uploadBodyV2 is the body a replayed /api/v2 upload answers (replayUpload), read on the pool after
-// the upload committed.
-func (s *server) uploadBodyV2(ctx context.Context, r *http.Request, artifact model.Artifact, version model.Version) (any, error) {
-	return s.uploadRowV2(ctx, s.deps.Store.Pool, r, artifact, version)
+// replayedUploadV2 is a replayed /api/v2 upload's body (replayUpload), read on the pool after the
+// upload committed: the artifact's row (loadArtifactRowByID), the version the upload wrote alone
+// (loadVersionRow), and the row's head and approval (uploadRowV2), so it reads none of the
+// artifact's other versions. A version the artifact no longer holds answers VERSION_NOT_FOUND.
+func (s *server) replayedUploadV2(ctx context.Context, r *http.Request, point uploadRecovery) (any, error) {
+	pool := s.deps.Store.Pool
+	artifact, err := loadArtifactRowByID(ctx, pool, point.ArtifactID)
+	if err != nil {
+		return nil, err
+	}
+	version, err := loadVersionRow(ctx, pool, artifact, point.Version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, point.Version)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.uploadRowV2(ctx, pool, r, artifact, version)
 }
 
 // uploadRowV2 is artifact's row, as GET /api/v2/artifacts/{id} reads it, with its head read on q

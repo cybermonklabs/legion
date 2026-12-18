@@ -308,36 +308,37 @@ type uploadRecovery struct {
 	Version    int    `json:"version"`
 }
 
-// replayUpload reads the upload's committed artifact and version without writing another version.
-// replayKeptOrRecovered replays a kept answer before reaching here; only that answer carries write
-// advice.
-func (s *server) replayUpload(buildBody func(context.Context, *http.Request, model.Artifact, model.Version) (any, error)) func(w http.ResponseWriter, r *http.Request, point uploadRecovery, stored []byte) {
+// replayUpload answers a repeat of an upload that committed with the body read reads of the
+// upload's committed artifact and version, without writing another version: replayedUploadV1 for
+// /api/v1, replayedUploadV2 for /api/v2. replayKeptOrRecovered replays a kept answer before
+// reaching here; only that answer carries write advice.
+func (s *server) replayUpload(read func(context.Context, *http.Request, uploadRecovery) (any, error)) func(w http.ResponseWriter, r *http.Request, point uploadRecovery, stored []byte) {
 	return func(w http.ResponseWriter, r *http.Request, point uploadRecovery, _ []byte) {
-		ctx, pool := r.Context(), s.deps.Store.Pool
-		artifact, err := s.loadArtifact(ctx, pool, point.ArtifactID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		// loadArtifact reads versions in number order (artifactVersionsStatement).
-		index, found := slices.BinarySearchFunc(artifact.Versions, point.Version, func(v model.Version, number int) int {
-			return cmp.Compare(v.Number, number)
-		})
-		if !found {
-			err := pgx.ErrNoRows
-			if requestAPIVersion(r) == apiV2 {
-				err = errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, point.Version)
-			}
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		body, err := buildBody(ctx, r, artifact, artifact.Versions[index])
+		body, err := read(r.Context(), r, point)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		WriteJSON(w, http.StatusCreated, body)
 	}
+}
+
+// replayedUploadV1 is a replayed /api/v1 upload's body: the artifact with every version, as the
+// upload answered it (uploadBodyV1), and the version it wrote, or pgx.ErrNoRows where the
+// artifact holds no such version.
+func (s *server) replayedUploadV1(ctx context.Context, _ *http.Request, point uploadRecovery) (any, error) {
+	artifact, err := s.loadArtifact(ctx, s.deps.Store.Pool, point.ArtifactID)
+	if err != nil {
+		return nil, err
+	}
+	// loadArtifact reads versions in number order (artifactVersionsStatement).
+	index, found := slices.BinarySearchFunc(artifact.Versions, point.Version, func(v model.Version, number int) int {
+		return cmp.Compare(v.Number, number)
+	})
+	if !found {
+		return nil, pgx.ErrNoRows
+	}
+	return uploadBodyV1(artifact, artifact.Versions[index]), nil
 }
 
 // errMarkdownDocumentTooLarge is the refusal of text longer than maxDocumentMarkdownBytes that an
@@ -1969,7 +1970,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	if stored != nil {
 		markdown := *stored
 		if download {
-			filename, err := s.versionName(ctx, artifact, true, number)
+			filename, err := s.versionName(ctx, artifact, number)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -2043,7 +2044,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		refuse(err)
 		return
 	}
-	filename := versionNameFor(artifact.Name, false, number, newer)
+	filename := versionFilename(artifact.Name, false, number, newer)
 	s.serveFileVersion(w, r, artifact.ID, filename, number, download, content, contentType, sha, size)
 }
 
@@ -2062,26 +2063,16 @@ const newerVersionProbe = `(select newer.number from artifact_versions newer whe
 // (versionName).
 const newerVersionStatement = `select ` + newerVersionProbe
 
-// versionName is the name version number of artifact saves under (versionFilename), markdown for a
-// version that stores Markdown: the artifact's name as this read finds it, so a renamed document
-// downloads under its new name, and with the version's number where a newer version follows it
+// versionName is the name version number of artifact, a version that stores Markdown, saves under
+// (versionFilename): the artifact's name as this read finds it, so a renamed document downloads
+// under its new name, and with the version's number where a newer version follows it
 // (newerVersionStatement), the one fact of the artifact's other versions a version read needs.
-// The latest versionFilename compares number with is number itself where no newer version
-// follows, and above it where one does.
-func (s *server) versionName(ctx context.Context, artifact model.Artifact, markdown bool, number int) (string, error) {
+func (s *server) versionName(ctx context.Context, artifact model.Artifact, number int) (string, error) {
 	var newer bool
 	if err := s.deps.Store.Pool.QueryRow(ctx, newerVersionStatement, artifact.ID, number).Scan(&newer); err != nil {
 		return "", fmt.Errorf("read whether a newer version follows: %w", err)
 	}
-	return versionNameFor(artifact.Name, markdown, number, newer), nil
-}
-
-func versionNameFor(name string, markdown bool, number int, newer bool) string {
-	latest := number
-	if newer {
-		latest = number + 1
-	}
-	return versionFilename(name, markdown, number, latest)
+	return versionFilename(artifact.Name, true, number, newer), nil
 }
 
 // storedVersion is what one version of a document stores, as the change set and the footnote read
@@ -3269,6 +3260,14 @@ func scanArtifactOrNotFound(row pgx.Row, extra ...any) (model.Artifact, error) {
 // the id a route's path names starts here, which is how the hidden-document rule holds the
 // handler's answers (withinSeenDocument).
 func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
+	return loadArtifactRowByIDWith(ctx, q, id, "")
+}
+
+// loadArtifactRowByIDWith is loadArtifactRowByID for a read that takes more of the artifact in the
+// same statement: columns, a list of SQL expressions over the artifacts row (none where empty),
+// is selected after the row's own columns and scanned into targets, in order. It holds the same
+// id and hidden-document rules, so no route that takes more than the row reads around them.
+func loadArtifactRowByIDWith(ctx context.Context, q queryer, id, columns string, targets ...any) (model.Artifact, error) {
 	parsed, err := parseArtifactID(id)
 	if err != nil {
 		return model.Artifact{}, err
@@ -3276,10 +3275,13 @@ func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artif
 	if hidesDocument(ctx, parsed) {
 		return model.Artifact{}, artifactNotFound()
 	}
+	if columns != "" {
+		columns = ", " + columns
+	}
 	return scanArtifactOrNotFound(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+`
+		select `+docs.ArtifactColumns+columns+`
 		from artifacts`+docs.ArtifactDeletionJoin+` where id = $1
-	`, parsed))
+	`, parsed), targets...)
 }
 
 // loadLiveArtifactRowByID is loadArtifactRowByID for a route that reads or writes the document
@@ -3442,6 +3444,22 @@ func (s *server) loadVersions(ctx context.Context, q queryer, artifactID string)
 		versions = append(versions, version)
 	}
 	return versions, rows.Err()
+}
+
+// loadVersionRow reads version number of artifact as a read of all its versions reads each
+// (versionColumns), with a file's or an image's token (model.StateFileTokens), or pgx.ErrNoRows
+// where the artifact holds no such version.
+func loadVersionRow(ctx context.Context, q queryer, artifact model.Artifact, number int) (model.Version, error) {
+	version, err := scanVersion(q.QueryRow(ctx, `
+		select `+versionColumns+`
+		from artifact_versions v where v.artifact_id = $1 and v.number = $2
+	`, artifact.ID, number), nil)
+	if err != nil {
+		return model.Version{}, err
+	}
+	versions := []model.Version{version}
+	model.StateFileTokens(artifact.Kind, versions)
+	return versions[0], nil
 }
 
 // loadVersion reads one version of a document with its markdown, which the content route answers,
