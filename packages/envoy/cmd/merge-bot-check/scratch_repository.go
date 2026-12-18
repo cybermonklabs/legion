@@ -11,10 +11,9 @@ import (
 
 // The guard every check that writes to a scratch repository runs before its first write: the
 // repository is the one it names, not cybermonklabs/legion, with its default branch main and an
-// active ruleset set as the check needs. scratchMergeQueueRuleset reads a ruleset with a merge queue,
-// for the handover; scratchNoQueueRuleset reads one without, for the no-queue route. github-groups
-// uses the guard, and so does every later check that writes to a scratch repository; none keeps its
-// own copy.
+// active ruleset set as the check needs. scratchNoQueueRuleset reads a ruleset without a merge
+// queue, for the no-queue route. github-groups uses the guard, and so does every later check that
+// writes to a scratch repository; none keeps its own copy.
 
 // The production repository, by the name and the id GitHub answers for it.
 const (
@@ -74,45 +73,6 @@ func (c *apiClient) refuseWriteRedirects() {
 		return nil
 	}
 	c.http = &client
-}
-
-// scratchMergeQueueRuleset reads the scratch repository's one merge-queue ruleset, refused unless it
-// is active and check passes it. It answers what it found, also with an error, so a record keeps it.
-func (c *apiClient) scratchMergeQueueRuleset(ctx context.Context, repo string, check func(ruleset) result) (ruleset, error) {
-	var found ruleset
-	summaries, err := pageList[struct {
-		ID int64 `json:"id"`
-	}](ctx, c, "/repos/"+repo+"/rulesets", "")
-	if err != nil {
-		return found, err
-	}
-	for _, summary := range summaries {
-		var rules ruleset
-		if err := c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", repo, summary.ID), &rules); err != nil {
-			return found, err
-		}
-		for _, rule := range rules.Rules {
-			if rule.Type != "merge_queue" {
-				continue
-			}
-			if found.ID != 0 {
-				return found, fmt.Errorf("scratch repository has multiple merge queue rulesets")
-			}
-			found = rules
-			var settings result
-			checkScratchEnforcement(rules, &settings)
-			more := check(rules)
-			settings.unknown = append(settings.unknown, more.unknown...)
-			settings.failures = append(settings.failures, more.failures...)
-			if len(settings.unknown) > 0 || len(settings.failures) > 0 {
-				return found, fmt.Errorf("scratch merge queue: %s", strings.Join(append(settings.unknown, settings.failures...), "; "))
-			}
-		}
-	}
-	if found.ID == 0 {
-		return found, fmt.Errorf("scratch repository has no merge queue ruleset")
-	}
-	return found, nil
 }
 
 // scratchNoQueueRuleset reads the scratch repository's one ruleset that requires merge-bot, refused
