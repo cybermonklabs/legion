@@ -1,0 +1,52 @@
+# The model gateway's answers, captured for the model stand-in
+
+These files hold answers of the model gateway as it gave them.
+`TestEachTurnHasTheShapeOfTheGatewaysAnswer` in `../../modelfake_test.go` has one row for each file.
+A row sends the capture's own request to the stand-in (`modelfake.Fake`), which answers it with its turn of the same kind, and compares the two answers.
+It compares the HTTP status and the `Content-Type`; the order of the events of a stream, a run of events of one kind counted once (on Chat Completions, which names no event, a chunk's kind is its usage, its finish or the members of its delta); the key paths of each run's events, or of a whole answer, with the JSON type each holds; and the stop reason.
+It compares no other value.
+`TestAChangedShapeFailsItsRow` changes two captures, `content_block_stop` renamed in `anthropic-thinking.sse` and `encrypted_content` taken out of `responses-reasoning-text.sse`, and shows that the comparison fails each, naming the event or the key.
+
+The implementer of INFRA-204's task `t-model-red` captured the answers on 2026-12-18, between 06:46:51Z and 06:47:17Z, with `capture.sh` beside this file.
+It ran on a Google VM whose service account the gateway accepts, on the tailnet, against the cluster gateway's tailnet door, as `skill://calling-the-model-gateway` says.
+No key was read: each request's credential was the VM's Google identity token, fetched from the metadata server inside that request's own pipe, and never printed, written to a file or passed as an argument.
+
+```sh
+GATEWAY=<the https address of "The cluster gateway's tailnet door"> \
+AUDIENCE=<the audience of a Google service account's identity token, "How a caller signs in"> \
+  ./capture.sh
+```
+
+Both values are in theorem-labs/agent-infra `model-gateway/README.md`, under those section titles.
+Each file holds the body of the answer exactly as the gateway sent it, but for one value: the `safety_identifier` of each Responses answer, which names the gateway's account at OpenAI, reads `example-safety-identifier` (`redact_account` in `capture.sh`).
+`manifest.tsv` holds each file's status, its `Content-Type` and the request it answered, under `requests/`.
+Every other header was dropped.
+No request carried a key, and no answer holds one.
+
+## The files
+
+`anthropic-text.sse` is a text turn of `claude-sonnet-5-5` on the Messages API, streamed (`requests/anthropic-text.json`).
+
+`anthropic-tool-use.sse` is a call of the one tool the request offers, `read_note`, streamed (`requests/anthropic-tool-use.json`).
+Its `tool_choice` is `auto`: the gateway refuses `any` and `tool` for this model with a 400 (`tool_choice: type "tool" and "any" are not supported for this model`), which is why agentloop's `refusesForcedToolUse` names it.
+
+`anthropic-thinking.sse` is a turn with signed thinking, then text, streamed (`requests/anthropic-thinking.json`): adaptive thinking, summarized for display, at effort `max`, as agentloop's `anthropicsdk` asks for it.
+At effort `high` and with `{"type":"enabled"}`, the model answered the same kind of question with text alone.
+
+`anthropic-web-search.json` is one server web search and the text that cites it, whole, not streamed (`requests/anthropic-web-search.json`): the request the daemon's `web_search` tool sends, with the tool `web_search_20250305` and `max_uses` 1.
+
+`anthropic-error-401.json` is the gateway's refusal of a token of another audience, `https://api.anthropic.com`, on the Messages API, with the request of `anthropic-text.sse`.
+The status was 401.
+The stand-in answers any other key with this body, on every API: the gateway checks the credential before it reads the request's API.
+
+`responses-function-call.sse` is a forced call of the one function tool the request offers, by `gpt-6.1-sol` on the Responses API, streamed, with `store: false`, `include: ["reasoning.encrypted_content"]` and effort `high` (`requests/responses-function-call.json`).
+The model made the call with no reasoning item before it.
+
+`responses-reasoning-text.sse` is a reasoning item with its encrypted content, then text, streamed (`requests/responses-reasoning-text.json`).
+
+`chat-tool-calls.sse` is a call of the one tool the request offers, by `kimi-k3.1-pro` on Chat Completions, streamed with `stream_options.include_usage`, after its reasoning as `reasoning_content` (`requests/chat-tool-calls.json`).
+
+`chat-text.sse` is a text turn of `gemini-4-neon` on Chat Completions, streamed with `stream_options.include_usage`, with the Gemini thought signature the gateway passes on as `provider_specific_fields.thought_signatures` (`requests/chat-text.json`).
+
+A `computer_call` item of the Responses API has no capture, since the gateway serves no computer use.
+Its members are those of `ComputerToolCall` in OpenAI's published OpenAPI document, `openapi.yaml` of openai/openai-openapi at commit `1c2902a03821b09497e07aac5182d20ab7ea1546`, which `TestAComputerCallHasTheFieldsOfOpenAIsSchema` holds it to.

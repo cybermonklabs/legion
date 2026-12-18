@@ -1,0 +1,914 @@
+package modelfake_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/agentloop"
+	_ "github.com/sjawhar/envoy/agentloop/protocols" // registers the SDKs agentloop runs Anthropic and Responses on
+
+	"github.com/sjawhar/legion/daemon/internal/modelfake"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
+)
+
+// contractKey is the one key each API of a contract test's stand-in takes.
+const contractKey = "modelfake-key-contract"
+
+// capturedDir holds the model gateway's answers (testdata/captured/README.md).
+const capturedDir = "testdata/captured"
+
+// gatewayAnswer is one capture as manifest.tsv lists it: the status and Content-Type the gateway
+// answered with, the body it sent and the request it answered.
+type gatewayAnswer struct {
+	answer
+	request []byte
+}
+
+// answer is one HTTP answer: its status, its Content-Type and its body.
+type answer struct {
+	status      int
+	contentType string
+	body        []byte
+}
+
+// readCaptures reads manifest.tsv and each capture and request it lists, by the capture's file.
+func readCaptures(t *testing.T) map[string]gatewayAnswer {
+	t.Helper()
+	manifest, err := os.ReadFile(filepath.Join(capturedDir, "manifest.tsv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	captures := map[string]gatewayAnswer{}
+	for i, line := range strings.Split(strings.TrimSpace(string(manifest)), "\n") {
+		if i == 0 {
+			continue // the header
+		}
+		fields := strings.Split(line, "\t")
+		if len(fields) != 4 {
+			t.Fatalf("manifest.tsv line %d holds %d fields, want 4: %q", i+1, len(fields), line)
+		}
+		status, err := strconv.Atoi(fields[1])
+		if err != nil {
+			t.Fatalf("manifest.tsv line %d: status %q: %v", i+1, fields[1], err)
+		}
+		body, err := os.ReadFile(filepath.Join(capturedDir, fields[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := os.ReadFile(filepath.Join(capturedDir, fields[3]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		captures[fields[0]] = gatewayAnswer{answer: answer{status: status, contentType: fields[2], body: body}, request: request}
+	}
+	return captures
+}
+
+// captureRow is one capture and the stand-in's turn of the same kind: the API the capture is of,
+// the key the row's request carries, and the turn the stand-in answers that request with.
+type captureRow struct {
+	file string
+	api  modelfake.API
+	key  string
+	turn modelfake.Turn
+}
+
+// readNote is the one tool call the captures' tool turns make, as the stand-in's turns make it.
+var readNote = modelfake.Call{ID: "call_contract_1", Name: "read_note", Input: `{"path":"NOTES.md"}`}
+
+var captureRows = []captureRow{
+	{file: "anthropic-text.sse", api: modelfake.Anthropic, key: contractKey, turn: modelfake.Turn{Text: "plum"}},
+	{file: "anthropic-tool-use.sse", api: modelfake.Anthropic, key: contractKey, turn: modelfake.Turn{Calls: []modelfake.Call{readNote}}},
+	{file: "anthropic-thinking.sse", api: modelfake.Anthropic, key: contractKey, turn: modelfake.Turn{
+		Thinking: &modelfake.Thinking{Text: "Count the multiples of 7 and of 11, less those of 77, less those of 13 among them.", Signature: "c2lnbmF0dXJlLW9mLXRoZS10aGlua2luZw=="},
+		Text:     "1924",
+	}},
+	{file: "anthropic-web-search.json", api: modelfake.Anthropic, key: contractKey, turn: modelfake.Turn{
+		Search: &modelfake.Search{
+			Query: "latest stable Go release",
+			Results: []modelfake.SearchResult{
+				{URL: "https://go.dev/doc/devel/release", Title: "Release History - The Go Programming Language", PageAge: "3 days ago"},
+				{URL: "https://go.dev/dl/", Title: "All releases - The Go Programming Language"},
+			},
+			Cited: "go1.27.5 (released 2026-12-02) includes security fixes.",
+		},
+		Text: "The latest stable Go release is go1.27.5.",
+	}},
+	{file: "anthropic-error-401.json", api: modelfake.Anthropic, key: "a-key-of-another-audience", turn: modelfake.Turn{Text: "unused"}},
+	{file: "responses-function-call.sse", api: modelfake.Responses, key: contractKey, turn: modelfake.Turn{Calls: []modelfake.Call{readNote}}},
+	{file: "responses-reasoning-text.sse", api: modelfake.Responses, key: contractKey, turn: modelfake.Turn{
+		Reasoning: []modelfake.Reasoning{{ID: "rs_contract_1", EncryptedContent: "ZW5jcnlwdGVkLXJlYXNvbmluZw=="}},
+		Text:      "391",
+	}},
+	{file: "chat-tool-calls.sse", api: modelfake.Chat, key: contractKey, turn: modelfake.Turn{
+		Thinking: &modelfake.Thinking{Text: "I read the note with the read_note tool."},
+		Calls:    []modelfake.Call{readNote},
+	}},
+	{file: "chat-text.sse", api: modelfake.Chat, key: contractKey, turn: modelfake.Turn{
+		Text:     "plum",
+		Thinking: &modelfake.Thinking{Signature: "dGhvdWdodC1zaWduYXR1cmU="},
+	}},
+}
+
+// apiPath is the path a client of api adds to its base URL (modelfake.Fake.BaseURL).
+func apiPath(api modelfake.API) string {
+	switch api {
+	case modelfake.Anthropic:
+		return "/v1/messages"
+	case modelfake.Responses:
+		return "/responses"
+	default:
+		return "/chat/completions"
+	}
+}
+
+// askStandIn sends request, with row's key, to a stand-in that answers every request of row's API
+// with row's turn, and answers what the stand-in answered.
+func askStandIn(t *testing.T, row captureRow, request []byte) answer {
+	t.Helper()
+	fake := modelfake.Start(t, modelfake.Options{Keys: map[modelfake.API]string{row.api: contractKey}})
+	fake.Script(modelfake.Rule{API: row.api, Turn: row.turn})
+	req, err := http.NewRequest(http.MethodPost, fake.BaseURL(row.api, "contract")+apiPath(row.api), bytes.NewReader(request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if row.api == modelfake.Anthropic {
+		req.Header.Set("x-api-key", row.key)
+		req.Header.Set("anthropic-version", "2023-06-01")
+	} else {
+		req.Header.Set("Authorization", "Bearer "+row.key)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answer{status: resp.StatusCode, contentType: resp.Header.Get("Content-Type"), body: body}
+}
+
+// TestEachTurnHasTheShapeOfTheGatewaysAnswer holds the stand-in to the model gateway's answers:
+// for each capture, the stand-in answers the capture's own request with its turn of the same kind,
+// and the two answers have the same status and Content-Type, the same order of events (a run of
+// one kind of event counted once), the same key paths with the same JSON types in each run, and
+// the same stop reason. No other value is compared.
+func TestEachTurnHasTheShapeOfTheGatewaysAnswer(t *testing.T) {
+	captures := readCaptures(t)
+	if len(captures) != len(captureRows) {
+		t.Errorf("manifest.tsv lists %d captures, and the test has %d rows", len(captures), len(captureRows))
+	}
+	for _, row := range captureRows {
+		t.Run(row.file, func(t *testing.T) {
+			captured, ok := captures[row.file]
+			if !ok {
+				t.Fatalf("manifest.tsv lists no %s", row.file)
+			}
+			for _, diff := range shapeDiffs(row.api, captured.answer, askStandIn(t, row, captured.request)) {
+				t.Error(diff)
+			}
+		})
+	}
+}
+
+// TestAChangedShapeFailsItsRow is the contract's planted fault: a capture changed in one event or
+// one key fails the comparison of TestEachTurnHasTheShapeOfTheGatewaysAnswer, which names that
+// event or key, while the capture as taken passes it.
+func TestAChangedShapeFailsItsRow(t *testing.T) {
+	captures := readCaptures(t)
+	for _, plant := range []struct {
+		name, file, names string
+		change            func([]byte) []byte
+	}{
+		{
+			name: "content_block_stop renamed", file: "anthropic-thinking.sse", names: "content_block_stop",
+			change: func(body []byte) []byte {
+				return bytes.ReplaceAll(body, []byte("content_block_stop"), []byte("content_block_end"))
+			},
+		},
+		{
+			name: "encrypted_content taken out", file: "responses-reasoning-text.sse", names: "encrypted_content",
+			change: func(body []byte) []byte {
+				return regexp.MustCompile(`,?"encrypted_content":"[^"]*"`).ReplaceAll(body, nil)
+			},
+		},
+	} {
+		t.Run(plant.name, func(t *testing.T) {
+			captured := captures[plant.file]
+			row := rowOf(t, plant.file)
+			got := askStandIn(t, row, captured.request)
+			if diffs := shapeDiffs(row.api, captured.answer, got); len(diffs) > 0 {
+				t.Fatalf("the capture as taken fails its row, so the change is no test of it:\n%s", strings.Join(diffs, "\n"))
+			}
+			changed := captured.answer
+			changed.body = plant.change(captured.body)
+			if bytes.Equal(changed.body, captured.body) {
+				t.Fatalf("the change left %s as it was", plant.file)
+			}
+			diffs := shapeDiffs(row.api, changed, got)
+			named := slices.IndexFunc(diffs, func(diff string) bool { return strings.Contains(diff, plant.names) })
+			if named < 0 {
+				t.Fatalf("%s with %s: the row's comparison names no %s; it says:\n%s", plant.file, plant.name, plant.names, strings.Join(diffs, "\n"))
+			}
+			t.Logf("%s with %s fails its row: %s", plant.file, plant.name, diffs[named])
+		})
+	}
+}
+
+// TestAComputerCallHasTheFieldsOfOpenAIsSchema holds the one item no capture shows, since the
+// gateway serves no computer use, to OpenAI's published OpenAPI document: the computer_call item
+// a reasoning item is followed by carries every member ComputerToolCall requires and no member it
+// does not name, as openai/openai-openapi's openapi.yaml at commit
+// 1c2902a03821b09497e07aac5182d20ab7ea1546 (components.schemas.ComputerToolCall) gives them.
+func TestAComputerCallHasTheFieldsOfOpenAIsSchema(t *testing.T) {
+	required := []string{"type", "id", "call_id", "pending_safety_checks", "status"}
+	named := append([]string{"action", "actions"}, required...)
+	row := captureRow{api: modelfake.Responses, key: contractKey, turn: modelfake.Turn{
+		Reasoning: []modelfake.Reasoning{{ID: "rs_contract_1", EncryptedContent: "ZW5jcnlwdGVk", Follow: "computer_call"}},
+		Calls:     []modelfake.Call{{ID: "call_contract_cu", Name: "computer", Input: `{"type":"click","button":"left","x":10,"y":20}`}},
+	}}
+	got := askStandIn(t, row, []byte(`{"model":"gpt-6.1-sol","stream":true,"input":"Click the button."}`))
+	items := 0
+	for _, e := range readEvents(got.body) {
+		var event struct {
+			Type string         `json:"type"`
+			Item map[string]any `json:"item"`
+		}
+		if json.Unmarshal([]byte(e.data), &event) != nil || event.Item["type"] != "computer_call" {
+			continue
+		}
+		items++
+		for _, key := range required {
+			if _, ok := event.Item[key]; !ok {
+				t.Errorf("%s: the computer_call item lacks %s, which ComputerToolCall requires: %v", event.Type, key, event.Item)
+			}
+		}
+		for key := range event.Item {
+			if !slices.Contains(named, key) {
+				t.Errorf("%s: the computer_call item holds %s, which ComputerToolCall does not name: %v", event.Type, key, event.Item)
+			}
+		}
+	}
+	if items != 2 {
+		t.Errorf("the stream holds %d computer_call items; want the one item added and done:\n%s", items, got.body)
+	}
+}
+
+func rowOf(t *testing.T, file string) captureRow {
+	t.Helper()
+	for _, row := range captureRows {
+		if row.file == file {
+			return row
+		}
+	}
+	t.Fatalf("no row of %s", file)
+	return captureRow{}
+}
+
+// shapeDiffs compares the gateway's answer want with the stand-in's got, and says each way they
+// differ in shape.
+func shapeDiffs(api modelfake.API, want, got answer) []string {
+	var diffs []string
+	if want.status != got.status {
+		diffs = append(diffs, fmt.Sprintf("status: the gateway answered %d, the stand-in %d (%.300s)", want.status, got.status, got.body))
+	}
+	if want.contentType != got.contentType {
+		diffs = append(diffs, fmt.Sprintf("Content-Type: the gateway answered %q, the stand-in %q", want.contentType, got.contentType))
+	}
+	if len(diffs) > 0 {
+		return diffs
+	}
+	if strings.HasPrefix(want.contentType, "text/event-stream") {
+		return streamDiffs(api, want.body, got.body)
+	}
+	return documentDiffs(want.body, got.body)
+}
+
+// event is one server-sent event: its name, when an `event:` line gives one, and its data.
+type event struct {
+	name string
+	data string
+}
+
+// readEvents splits a stream into its events.
+func readEvents(body []byte) []event {
+	var events []event
+	for _, block := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n\n") {
+		var e event
+		var data []string
+		for _, line := range strings.Split(block, "\n") {
+			switch {
+			case strings.HasPrefix(line, "event:"):
+				e.name = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+			case strings.HasPrefix(line, "data:"):
+				data = append(data, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+			}
+		}
+		if e.name == "" && len(data) == 0 {
+			continue
+		}
+		e.data = strings.Join(data, "\n")
+		events = append(events, e)
+	}
+	return events
+}
+
+// run is a run of events of one kind, and the JSON values of their data.
+type run struct {
+	kind   string
+	values []any
+}
+
+// runsOf reads a stream's events as runs of one kind (kindOf), each event's data decoded.
+func runsOf(api modelfake.API, body []byte) ([]run, error) {
+	var runs []run
+	for i, e := range readEvents(body) {
+		var value any
+		kind := "[DONE]"
+		if e.data != "[DONE]" {
+			decoder := json.NewDecoder(strings.NewReader(e.data))
+			decoder.UseNumber()
+			if err := decoder.Decode(&value); err != nil {
+				return nil, fmt.Errorf("event %d (%s) holds no JSON: %v: %.200s", i+1, e.name, err, e.data)
+			}
+			kind = kindOf(api, e.name, value)
+		}
+		if n := len(runs); n > 0 && runs[n-1].kind == kind {
+			runs[n-1].values = append(runs[n-1].values, value)
+			continue
+		}
+		runs = append(runs, run{kind: kind, values: []any{value}})
+	}
+	return runs, nil
+}
+
+// kindOf is an event's kind: on Anthropic and Responses its name and its data's type (the one when
+// both agree); on Chat, which names no event, the chunk's usage, its finish, or the members of its
+// delta.
+func kindOf(api modelfake.API, name string, value any) string {
+	object, _ := value.(map[string]any)
+	typ, _ := object["type"].(string)
+	if api != modelfake.Chat {
+		switch {
+		case name == "" || name == typ:
+			return typ
+		case typ == "":
+			return name
+		default:
+			return name + "|" + typ
+		}
+	}
+	if usage, ok := object["usage"]; ok && usage != nil {
+		return "chunk:usage"
+	}
+	choices, _ := object["choices"].([]any)
+	if len(choices) == 0 {
+		return "chunk:no-choice"
+	}
+	choice, _ := choices[0].(map[string]any)
+	if finish, ok := choice["finish_reason"]; ok && finish != nil {
+		return "chunk:finish"
+	}
+	delta, _ := choice["delta"].(map[string]any)
+	keys := make([]string, 0, len(delta))
+	for key := range delta {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return "chunk:" + strings.Join(keys, "+")
+}
+
+// streamDiffs compares two streams: the order of their runs, each run's key paths and types, and
+// the stop reason.
+func streamDiffs(api modelfake.API, want, got []byte) []string {
+	wantRuns, err := runsOf(api, want)
+	if err != nil {
+		return []string{"the gateway's stream: " + err.Error()}
+	}
+	gotRuns, err := runsOf(api, got)
+	if err != nil {
+		return []string{"the stand-in's stream: " + err.Error()}
+	}
+	wantKinds, gotKinds := kinds(wantRuns), kinds(gotRuns)
+	if !slices.Equal(wantKinds, gotKinds) {
+		i := 0
+		for i < len(wantKinds) && i < len(gotKinds) && wantKinds[i] == gotKinds[i] {
+			i++
+		}
+		at := func(kinds []string) string {
+			if i < len(kinds) {
+				return kinds[i]
+			}
+			return "nothing"
+		}
+		return []string{fmt.Sprintf("event %d: the gateway sent %s where the stand-in sent %s\n  gateway:  %s\n  stand-in: %s",
+			i+1, at(wantKinds), at(gotKinds), strings.Join(wantKinds, " "), strings.Join(gotKinds, " "))}
+	}
+	var diffs []string
+	for i := range wantRuns {
+		for _, diff := range pathDiffs(pathsOf(wantRuns[i].values...), pathsOf(gotRuns[i].values...)) {
+			diffs = append(diffs, fmt.Sprintf("event %d (%s): %s", i+1, wantRuns[i].kind, diff))
+		}
+	}
+	if w, g := streamStop(api, wantRuns), streamStop(api, gotRuns); w != g {
+		diffs = append(diffs, fmt.Sprintf("stop: the gateway's stream stops for %q, the stand-in's for %q", w, g))
+	}
+	return diffs
+}
+
+func kinds(runs []run) []string {
+	kinds := make([]string, len(runs))
+	for i, r := range runs {
+		kinds[i] = r.kind
+	}
+	return kinds
+}
+
+// streamStop is why a stream ends: Anthropic's stop_reason, a Responses response's status and the
+// reason it is incomplete, or Chat's finish_reason.
+func streamStop(api modelfake.API, runs []run) string {
+	stop := ""
+	for _, r := range runs {
+		for _, value := range r.values {
+			object, _ := value.(map[string]any)
+			switch api {
+			case modelfake.Anthropic:
+				if delta, ok := object["delta"].(map[string]any); ok && object["type"] == "message_delta" {
+					stop = fmt.Sprint(delta["stop_reason"])
+				}
+			case modelfake.Responses:
+				if response, ok := object["response"].(map[string]any); ok {
+					stop = fmt.Sprint(response["status"])
+					if details, ok := response["incomplete_details"].(map[string]any); ok {
+						stop += "/" + fmt.Sprint(details["reason"])
+					}
+				}
+			default:
+				choices, _ := object["choices"].([]any)
+				for _, c := range choices {
+					choice, _ := c.(map[string]any)
+					if finish, ok := choice["finish_reason"]; ok && finish != nil {
+						stop = fmt.Sprint(finish)
+					}
+				}
+			}
+		}
+	}
+	return stop
+}
+
+// documentDiffs compares two whole JSON answers: their key paths and types, and the stop reason.
+func documentDiffs(want, got []byte) []string {
+	decode := func(body []byte) (any, error) {
+		var value any
+		decoder := json.NewDecoder(bytes.NewReader(body))
+		decoder.UseNumber()
+		return value, decoder.Decode(&value)
+	}
+	wantValue, err := decode(want)
+	if err != nil {
+		return []string{fmt.Sprintf("the gateway's answer holds no JSON: %v", err)}
+	}
+	gotValue, err := decode(got)
+	if err != nil {
+		return []string{fmt.Sprintf("the stand-in's answer holds no JSON: %v: %.300s", err, got)}
+	}
+	diffs := pathDiffs(pathsOf(wantValue), pathsOf(gotValue))
+	stop := func(value any) string {
+		object, _ := value.(map[string]any)
+		return fmt.Sprint(object["stop_reason"])
+	}
+	if w, g := stop(wantValue), stop(gotValue); w != g {
+		diffs = append(diffs, fmt.Sprintf("stop: the gateway's answer stops for %q, the stand-in's for %q", w, g))
+	}
+	return diffs
+}
+
+// pathsOf is each key path of values, with the JSON types it holds there: an object's member as
+// `<object>.<key>`, an array's elements as `<array>[]`.
+func pathsOf(values ...any) map[string]map[string]bool {
+	paths := map[string]map[string]bool{}
+	var walk func(path string, value any)
+	walk = func(path string, value any) {
+		if path != "" {
+			if paths[path] == nil {
+				paths[path] = map[string]bool{}
+			}
+			paths[path][jsonType(value)] = true
+		}
+		switch v := value.(type) {
+		case map[string]any:
+			for key, member := range v {
+				if path == "" {
+					walk(key, member)
+				} else {
+					walk(path+"."+key, member)
+				}
+			}
+		case []any:
+			for _, element := range v {
+				walk(path+"[]", element)
+			}
+		}
+	}
+	for _, value := range values {
+		walk("", value)
+	}
+	return paths
+}
+
+func jsonType(value any) string {
+	switch value.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "boolean"
+	case json.Number:
+		return "number"
+	case string:
+		return "string"
+	case []any:
+		return "array"
+	default:
+		return "object"
+	}
+}
+
+// pathDiffs says each path one side holds and the other does not, and each path whose types differ.
+func pathDiffs(want, got map[string]map[string]bool) []string {
+	types := func(set map[string]bool) string {
+		names := make([]string, 0, len(set))
+		for name := range set {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		return strings.Join(names, " or ")
+	}
+	var diffs []string
+	for path, wantTypes := range want {
+		gotTypes, ok := got[path]
+		switch {
+		case !ok:
+			diffs = append(diffs, fmt.Sprintf("%s: the gateway's holds %s, the stand-in's none", path, types(wantTypes)))
+		case types(wantTypes) != types(gotTypes):
+			diffs = append(diffs, fmt.Sprintf("%s: the gateway's is %s, the stand-in's %s", path, types(wantTypes), types(gotTypes)))
+		}
+	}
+	for path, gotTypes := range got {
+		if _, ok := want[path]; !ok {
+			diffs = append(diffs, fmt.Sprintf("%s: the stand-in's holds %s, the gateway's none", path, types(gotTypes)))
+		}
+	}
+	slices.Sort(diffs)
+	return diffs
+}
+
+// loopAPI is one API as agentloop runs it: the stand-in's API, agentloop's protocol and the model.
+type loopAPI struct {
+	api   modelfake.API
+	kind  agentloop.Kind
+	model string
+}
+
+var loopAPIs = []loopAPI{
+	{modelfake.Anthropic, agentloop.AnthropicMessages, "claude-sonnet-5-5"},
+	{modelfake.Responses, agentloop.OpenAIResponses, "gpt-6.1-sol"},
+	{modelfake.Chat, agentloop.OpenAIChat, "kimi-k3.1-pro"},
+}
+
+// noteSays is what the read_note tool of the agentloop and Oh My Pi tests answers, and the rule of
+// the turn after it matches.
+const noteSays = "NOTES.md says: the code word is plum."
+
+// replySchema is the Final schema of the agentloop legs that end on the last allowed call.
+const replySchema = `{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}`
+
+// TestAgentloopReadsEveryTurn holds the stand-in to the providers' own SDK decoders, through
+// agentloop, which alone imports them: on each API, a text turn, a tool call and the turn after it,
+// and a thinking or reasoning turn end with no fault and read as the turn said; and on the last
+// call a run's bounds allow, the two outcomes of row A12 the engine names: a reply cut at the
+// output bound ends the run with FaultLength, and a reply out of form with FaultMalformed.
+func TestAgentloopReadsEveryTurn(t *testing.T) {
+	for _, loop := range loopAPIs {
+		t.Run(string(loop.api), func(t *testing.T) {
+			t.Run("text", func(t *testing.T) {
+				result, _ := runLoop(t, loop, 4, nil, modelfake.Rule{API: loop.api, Turn: modelfake.Turn{Text: "plum"}})
+				if result.Fault != "" || result.Text != "plum" {
+					t.Errorf("the run ended with fault %q (%s) and text %q; want no fault and %q", result.Fault, result.Detail, result.Text, "plum")
+				}
+			})
+			t.Run("tool call", func(t *testing.T) {
+				result, calls := runLoop(t, loop, 4, nil,
+					modelfake.Rule{API: loop.api, Once: true, Turn: modelfake.Turn{Calls: []modelfake.Call{readNote}}},
+					modelfake.Rule{API: loop.api, Contains: []string{noteSays}, Turn: modelfake.Turn{Text: "The code word is plum."}})
+				if result.Fault != "" || result.Text != "The code word is plum." || calls != 1 {
+					t.Errorf("the run ended with fault %q (%s), text %q and %d read_note calls; want no fault, the turn after the call, and one call", result.Fault, result.Detail, result.Text, calls)
+				}
+			})
+			t.Run("thinking", func(t *testing.T) {
+				turn := modelfake.Turn{Text: "391"}
+				switch loop.api {
+				case modelfake.Anthropic:
+					turn.Thinking = &modelfake.Thinking{Text: "Seventeen times twenty-three.", Signature: "c2lnbmF0dXJl"}
+				case modelfake.Responses:
+					turn.Reasoning = []modelfake.Reasoning{{ID: "rs_contract_1", EncryptedContent: "ZW5jcnlwdGVk"}}
+				default:
+					turn.Thinking = &modelfake.Thinking{Text: "Seventeen times twenty-three."}
+				}
+				result, _ := runLoop(t, loop, 4, nil, modelfake.Rule{API: loop.api, Turn: turn})
+				if result.Fault != "" || result.Text != "391" || len(result.Steps) != 1 {
+					t.Fatalf("the run ended with fault %q (%s), text %q and %d steps; want no fault, %q and one step", result.Fault, result.Detail, result.Text, len(result.Steps), "391")
+				}
+				blocks := result.Steps[0].Blocks
+				switch loop.api {
+				case modelfake.Anthropic:
+					if !slices.ContainsFunc(blocks, func(b agentloop.Block) bool {
+						return b.Kind == agentloop.ThinkingBlock && b.Signature == "c2lnbmF0dXJl"
+					}) {
+						t.Errorf("the step holds no thinking block with the turn's signature: %+v", blocks)
+					}
+				case modelfake.Responses:
+					if !slices.ContainsFunc(blocks, func(b agentloop.Block) bool {
+						return b.Kind == agentloop.ReasoningBlock && b.ItemID == "rs_contract_1" && b.Encrypted == "ZW5jcnlwdGVk"
+					}) {
+						t.Errorf("the step holds no reasoning block with the item's id and encrypted content: %+v", blocks)
+					}
+				}
+			})
+			// Row A12's legs on the last allowed call: step 1 a tool call, step 2 the last call.
+			lastCall := func(t *testing.T, reply modelfake.Turn) agentloop.Result {
+				t.Helper()
+				result, _ := runLoop(t, loop, 2, json.RawMessage(replySchema),
+					modelfake.Rule{API: loop.api, Once: true, Turn: modelfake.Turn{Calls: []modelfake.Call{readNote}}},
+					modelfake.Rule{API: loop.api, Contains: []string{noteSays}, Turn: reply})
+				return result
+			}
+			t.Run("last call cut at the output bound", func(t *testing.T) {
+				result := lastCall(t, modelfake.Turn{Text: `{"answer":"The code word is plum, and the note goes on"}`, CutAt: 24})
+				if result.Fault != agentloop.FaultLength {
+					t.Errorf("the run ended with fault %q (%s); want %q", result.Fault, result.Detail, agentloop.FaultLength)
+				}
+			})
+			t.Run("last call malformed", func(t *testing.T) {
+				result := lastCall(t, modelfake.Turn{Text: "The code word is plum."})
+				if result.Fault != agentloop.FaultMalformed {
+					t.Errorf("the run ended with fault %q (%s); want %q", result.Fault, result.Detail, agentloop.FaultMalformed)
+				}
+			})
+		})
+	}
+}
+
+// runLoop runs agentloop against a stand-in scripted with rules, offering the read_note tool, with
+// at most calls model calls and final as the Final schema, and answers the run's result and how
+// many times read_note ran.
+func runLoop(t *testing.T, loop loopAPI, calls int, final json.RawMessage, rules ...modelfake.Rule) (agentloop.Result, int) {
+	t.Helper()
+	fake := modelfake.Start(t, modelfake.Options{Keys: map[modelfake.API]string{loop.api: contractKey}})
+	fake.Script(rules...)
+	ran := 0
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	result, err := agentloop.Run(ctx, agentloop.Request{
+		Model: agentloop.Model{
+			Endpoint: agentloop.Endpoint{
+				Kind: loop.kind, BaseURL: fake.BaseURL(loop.api, "agentloop"),
+				Token: func(context.Context) (string, error) { return contractKey, nil },
+			},
+			ID: loop.model,
+		},
+		System: "You read the repository's notes with the read_note tool.",
+		Input:  []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: "Read the note NOTES.md."}}}},
+		Tools: []agentloop.Tool{{
+			Name: "read_note", Description: "Read one note of the repository.",
+			Schema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}`),
+			Run: func(context.Context, agentloop.ToolCall) (string, bool) {
+				ran++
+				return noteSays, false
+			},
+		}},
+		Bounds: agentloop.Bounds{Time: time.Minute, Calls: calls, OutputTokens: 1024},
+		Final:  final,
+	})
+	if err != nil {
+		t.Fatalf("agentloop.Run: %v (fault %q: %s)", err, result.Fault, result.Detail)
+	}
+	return result, ran
+}
+
+// ompAPI is one API as Oh My Pi calls it: the stand-in's API, the provider name and API the
+// models file gives it, and the model.
+type ompAPI struct {
+	api                modelfake.API
+	provider, ompKind  string
+	model              string
+	thinkingBlockTypes []string
+}
+
+var ompAPIs = []ompAPI{
+	{modelfake.Anthropic, "anthropic", "anthropic-messages", "claude-sonnet-5-5", []string{"thinking"}},
+	{modelfake.Responses, "openai", "openai-responses", "gpt-6.1-sol", []string{"thinking"}},
+	{modelfake.Chat, "gateway", "openai-completions", "kimi-k3.1-pro", []string{"thinking"}},
+}
+
+// TestThePinnedOhMyPiReadsEveryTurn holds the stand-in to the pinned Oh My Pi, which every agent
+// conversation and every answer of the daemon runs: in RPC mode, on each API, a text turn, a tool
+// call, and a thinking or reasoning turn each reach its frames as an assistant message holding
+// those content types; and a tool call cut at the output bound, which row A12 reads as `length`,
+// reaches them as an assistant message that stopped for length.
+func TestThePinnedOhMyPiReadsEveryTurn(t *testing.T) {
+	// Not parallel: testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
+	omp := testbin.OMP(t)
+	dir := testbin.OMPDir(t)
+	home := filepath.Join(dir, "home")
+	testbin.OMPHome(t, omp, home)
+	fake := modelfake.Start(t, modelfake.Options{Keys: map[modelfake.API]string{
+		modelfake.Anthropic: contractKey, modelfake.Responses: contractKey, modelfake.Chat: contractKey,
+	}})
+	var models strings.Builder
+	models.WriteString("providers:\n")
+	for _, o := range ompAPIs {
+		fmt.Fprintf(&models, "  %s:\n    baseUrl: %s\n    auth: apiKey\n    api: %s\n    apiKey: %s\n    models:\n"+
+			"      - id: %s\n        name: Stand-in\n        reasoning: true\n        maxTokens: 4096\n",
+			o.provider, fake.BaseURL(o.api, "omp"), o.ompKind, contractKey, o.model)
+	}
+	agent := filepath.Join(home, ".omp", "agent")
+	if err := os.MkdirAll(agent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agent, "models.yml"), []byte(models.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// No retry of a failed model call: a turn the stand-in answers wrongly ends the prompt at once,
+	// and the leg fails by name, rather than waiting out Oh My Pi's own retries.
+	if err := os.WriteFile(filepath.Join(agent, "config.yml"), []byte("retry:\n  enabled: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range ompAPIs {
+		t.Run(string(o.api), func(t *testing.T) {
+			leg := func(t *testing.T, name string, rules ...modelfake.Rule) []ompMessage {
+				t.Helper()
+				prompt := "OMP-CONTRACT " + string(o.api) + " " + name + ": read the note NOTES.md."
+				for i := range rules {
+					rules[i].API, rules[i].Label = o.api, "omp"
+					rules[i].Contains = append(rules[i].Contains, prompt)
+				}
+				fake.Script(rules...)
+				return ompTurns(t, omp, home, filepath.Join(dir, "sessions", string(o.api), name), o.provider+"/"+o.model, prompt)
+			}
+			t.Run("text", func(t *testing.T) {
+				messages := leg(t, "text", modelfake.Rule{Turn: modelfake.Turn{Text: "plum"}})
+				if len(messages) != 1 || !messages[0].holds("text") || messages[0].text() != "plum" {
+					t.Errorf("Oh My Pi reported %+v; want one assistant message holding the text %q", messages, "plum")
+				}
+			})
+			t.Run("tool call", func(t *testing.T) {
+				messages := leg(t, "tool call",
+					modelfake.Rule{Once: true, Turn: modelfake.Turn{Calls: []modelfake.Call{readNote}}},
+					modelfake.Rule{Match: func(r modelfake.Request) bool { return strings.Contains(r.Text, "read_note") }, Turn: modelfake.Turn{Text: "The note could not be read."}})
+				if len(messages) != 2 || !messages[0].holds("toolCall") || messages[1].text() != "The note could not be read." {
+					t.Errorf("Oh My Pi reported %+v; want an assistant message holding the call, then one holding the turn after it", messages)
+				}
+			})
+			t.Run("thinking", func(t *testing.T) {
+				turn := modelfake.Turn{Text: "391"}
+				switch o.api {
+				case modelfake.Anthropic:
+					turn.Thinking = &modelfake.Thinking{Text: "Seventeen times twenty-three.", Signature: "c2lnbmF0dXJl"}
+				case modelfake.Responses:
+					turn.Reasoning = []modelfake.Reasoning{{ID: "rs_contract_1", EncryptedContent: "ZW5jcnlwdGVk"}}
+				default:
+					turn.Thinking = &modelfake.Thinking{Text: "Seventeen times twenty-three."}
+				}
+				messages := leg(t, "thinking", modelfake.Rule{Turn: turn})
+				if len(messages) != 1 || messages[0].text() != "391" || !slices.ContainsFunc(o.thinkingBlockTypes, messages[0].holds) {
+					t.Errorf("Oh My Pi reported %+v; want one assistant message holding a block of %v and the text %q", messages, o.thinkingBlockTypes, "391")
+				}
+			})
+			t.Run("tool call cut at the output bound", func(t *testing.T) {
+				messages := leg(t, "cut", modelfake.Rule{Turn: modelfake.Turn{
+					Calls: []modelfake.Call{{ID: "call_contract_cut", Name: "reply", Input: `{"kind":"answered","text":"The code word is plum."}`}},
+					CutAt: 16,
+				}})
+				if len(messages) == 0 || messages[0].StopReason != "length" {
+					t.Errorf("Oh My Pi reported %+v; want an assistant message that stopped for length", messages)
+				}
+			})
+		})
+	}
+}
+
+// ompMessage is the part of an assistant message Oh My Pi reports (a message_end frame) the test
+// reads: its content blocks and why it stopped.
+type ompMessage struct {
+	Role    string `json:"role"`
+	Content []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"content"`
+	StopReason   string `json:"stopReason"`
+	ErrorMessage string `json:"errorMessage"`
+}
+
+func (m ompMessage) holds(blockType string) bool {
+	return slices.ContainsFunc(m.Content, func(block struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}) bool {
+		return block.Type == blockType
+	})
+}
+
+func (m ompMessage) text() string {
+	var text strings.Builder
+	for _, block := range m.Content {
+		if block.Type == "text" {
+			text.WriteString(block.Text)
+		}
+	}
+	return text.String()
+}
+
+// ompTurns runs the pinned Oh My Pi in RPC mode on model, with its built-in tools and everything it
+// would read on its own off, in a new session under sessions, gives it prompt, and answers the
+// assistant messages it reports until the prompt's result.
+func ompTurns(t *testing.T, omp, home, sessions, model, prompt string) []ompMessage {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	work := filepath.Join(sessions, "work")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, omp, "--mode", "rpc", "--session-dir", sessions, "--model", model, "--no-title",
+		"--no-tools", "--no-skills", "--no-rules", "--no-context-files", "--no-extensions", "--no-lsp")
+	cmd.Dir = work
+	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true", "TMPDIR=" + os.Getenv("TMPDIR")}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+	frame, _ := json.Marshal(map[string]string{"type": "prompt", "id": "contract-prompt", "message": prompt})
+	if _, err := stdin.Write(append(frame, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	var messages []ompMessage
+	var frames []string
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 0, 1<<20), 8<<20)
+	for scanner.Scan() {
+		line := scanner.Text()
+		frames = append(frames, line)
+		var f struct {
+			Type    string     `json:"type"`
+			ID      string     `json:"id"`
+			Success *bool      `json:"success"`
+			Error   string     `json:"error"`
+			Message ompMessage `json:"message"`
+		}
+		if json.Unmarshal([]byte(line), &f) != nil {
+			continue
+		}
+		switch {
+		case f.Type == "message_end" && f.Message.Role == "assistant":
+			messages = append(messages, f.Message)
+		case f.Type == "response" && f.ID == "contract-prompt" && f.Success != nil && !*f.Success:
+			t.Fatalf("Oh My Pi refused the prompt: %s", f.Error)
+		case f.Type == "prompt_result" && f.ID == "contract-prompt":
+			return messages
+		}
+	}
+	t.Fatalf("Oh My Pi ended before the prompt's result (%v):\nframes:\n%s\nstderr:\n%s", ctx.Err(), strings.Join(frames, "\n"), stderr.String())
+	return nil
+}
