@@ -50,6 +50,38 @@ func fastGroupsBounds(t *testing.T, wait time.Duration) {
 	t.Cleanup(func() { githubGroupsPoll, requiredChecksWait, githubGroupsWait = poll, checks, groups })
 }
 
+// The scratch repository is judged by the name and id GitHub answers for it, before any write: a
+// name GitHub resolves to cybermonklabs/legion, by full name or by id, and a name it answers as
+// another repository are refused with no write made. A write GitHub redirects is never sent on, so
+// a renamed repository's 307 cannot carry a write to legion.
+func TestGithubGroupsLiveGuardsTheScratchRepository(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		set     func(*groupsStandIn)
+		message string
+	}{
+		{"an old name that resolves to legion", func(s *groupsStandIn) { s.repoAs, s.repoID = "cybermonklabs/legion", 1146927990 }, "is cybermonklabs/legion"},
+		{"legion's id under another name", func(s *groupsStandIn) { s.repoAs, s.repoID = "acme/spike", 1146927990 }, "is cybermonklabs/legion"},
+		{"a name GitHub answers as another repository", func(s *groupsStandIn) { s.repoAs = "acme/renamed" }, "GitHub answers acme/spike as acme/renamed"},
+		{"a write GitHub redirects", func(s *groupsStandIn) { s.redirectWrite = true }, "refusing GitHub's redirect of a write"},
+		{"a disabled merge-queue ruleset", func(s *groupsStandIn) { s.enforcement = "disabled" }, "enforcement is disabled, not active"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fastGroupsBounds(t, 30*time.Second)
+			s := newGroupsStandIn(t, false)
+			tc.set(s)
+			code, out, _ := runGroupsAgainst(t, s)
+			wantWrites := 0
+			if s.redirectWrite {
+				wantWrites = 1 // the write GitHub answered 307, never sent on
+			}
+			if code != 3 || s.writes != wantWrites || s.legionHits != 0 || len(s.enqueued) != 0 || !strings.Contains(out, tc.message) {
+				t.Fatalf("exit %d after %d writes, %d reaching legion, entries %v; want UNKNOWN naming %q and no write sent on: %s", code, s.writes, s.legionHits, s.enqueued, tc.message, out)
+			}
+		})
+	}
+}
+
 func TestGithubGroupsLiveCreatesAndMeasuresTheWholeGroup(t *testing.T) {
 	fastGroupsBounds(t, 30*time.Second)
 	for _, tc := range []struct {

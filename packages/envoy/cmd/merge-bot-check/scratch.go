@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// The scratch-repository operations github-groups and handover share: the merge-queue ruleset, the
-// default branch, the queue read and opening a pull request.
+// The scratch-repository operations github-groups and handover share beside the guard in
+// scratch_repository.go: the queue read, the queue settings and opening a pull request.
 
 // openScratchPull commits entries (git tree entries) on base and its tree baseTree, pushes the
 // commit to branch, and opens a pull request of it against main, answered as GitHub reads it. It
@@ -41,68 +41,6 @@ func (c *apiClient) openScratchPull(ctx context.Context, repo, base, baseTree, b
 		return pullRequest{}, fmt.Errorf("#%d's head %s is not the commit %s the run created", pr.Number, pr.Head, commit.SHA)
 	}
 	return pr, nil
-}
-
-// mainHead answers main's head commit and its tree.
-func (c *apiClient) mainHead(ctx context.Context, repo string) (string, string, error) {
-	var ref struct {
-		Object struct {
-			SHA string `json:"sha"`
-		} `json:"object"`
-	}
-	if err := c.get(ctx, "/repos/"+repo+"/git/ref/heads/main", &ref); err != nil {
-		return "", "", err
-	}
-	tree, err := c.tree(ctx, repo, ref.Object.SHA)
-	return ref.Object.SHA, tree, err
-}
-
-// scratchMergeQueueRuleset reads the scratch repository's one merge-queue ruleset, refused unless
-// check passes it. It answers what it found, also with an error, so a record keeps it.
-func (c *apiClient) scratchMergeQueueRuleset(ctx context.Context, repo string, check func(ruleset) result) (ruleset, error) {
-	var found ruleset
-	summaries, err := pageList[struct {
-		ID int64 `json:"id"`
-	}](ctx, c, "/repos/"+repo+"/rulesets", "")
-	if err != nil {
-		return found, err
-	}
-	for _, summary := range summaries {
-		var rules ruleset
-		if err := c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", repo, summary.ID), &rules); err != nil {
-			return found, err
-		}
-		for _, rule := range rules.Rules {
-			if rule.Type == "merge_queue" {
-				if found.ID != 0 {
-					return found, fmt.Errorf("scratch repository has multiple merge queue rulesets")
-				}
-				found = rules
-				settings := check(rules)
-				if len(settings.unknown) > 0 || len(settings.failures) > 0 {
-					return found, fmt.Errorf("scratch merge queue: %s", strings.Join(append(settings.unknown, settings.failures...), "; "))
-				}
-			}
-		}
-	}
-	if found.ID == 0 {
-		return found, fmt.Errorf("scratch repository has no merge queue ruleset")
-	}
-	return found, nil
-}
-
-// requireMainDefault refuses a scratch repository whose default branch is not main.
-func (c *apiClient) requireMainDefault(ctx context.Context, repo string) error {
-	var meta struct {
-		DefaultBranch string `json:"default_branch"`
-	}
-	if err := c.get(ctx, "/repos/"+repo, &meta); err != nil {
-		return err
-	}
-	if meta.DefaultBranch != "main" {
-		return fmt.Errorf("scratch repository default branch must be main")
-	}
-	return nil
 }
 
 // queuedEntry is one entry of the merge queue and the head commit of its merge group, empty while

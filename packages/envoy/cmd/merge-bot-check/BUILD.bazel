@@ -19,6 +19,7 @@ go_library(
         "record.go",
         "required_set.go",
         "scratch.go",
+        "scratch_repository.go",
         "staging.go",
         "untouched.go",
         "writer.go",

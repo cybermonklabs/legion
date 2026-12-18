@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -78,6 +79,9 @@ func (c *apiClient) requestRenewing(ctx context.Context, method, path string, bo
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if errors.Is(err, errWriteRedirect) {
+			return nil, nil, fmt.Errorf("GitHub %s %s: %w", method, req.URL.Path, errWriteRedirect)
+		}
 		return nil, nil, fmt.Errorf("GitHub %s %s: request failed", method, req.URL.Path)
 	}
 	defer func() { _ = resp.Body.Close() }()
