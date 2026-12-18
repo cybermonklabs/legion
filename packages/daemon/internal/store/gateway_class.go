@@ -104,7 +104,7 @@ func (s *Store) GatewayClasses(ctx context.Context, project string) (map[string]
 // for a missing record or another project's record it writes nothing and answers the unrecorded
 // zero value (Recorded false, High false, Seq 0).
 //
-// Along with record.Postgres.PutIssue's raise when a write changes an issue's class, this is one
+// Along with record.Postgres.PutStanding's raise when a write changes an issue's class, this is one
 // of the two writers of issues.gateway_class_seq; both hold the issues row lock (`for update`) so
 // concurrent writes serialize cleanly.
 func (s *Store) RaiseGatewayClass(ctx context.Context, project, issue string, templateSeq int64, templateHigh bool) (runtime.GatewayClass, error) {

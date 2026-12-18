@@ -373,7 +373,7 @@ func TestAMarkTheLaunchCouldNotWriteStaysDue(t *testing.T) {
 				if keys := r.rowKeys(pinned); len(keys) != 1 {
 					t.Fatalf("%d rows pinned to %s, want one coalesced follow-up of the unpinned runs", len(keys), tc.found)
 				}
-				if status, _ := r.d.request(http.MethodGet, "/legion/v1/state", nil, false); status != http.StatusOK {
+				if status, _ := r.d.request(http.MethodGet, "/legion/v1/state", nil, true); status != http.StatusOK {
 					t.Fatalf("GET the state = %d after the rows ended", status)
 				}
 			})

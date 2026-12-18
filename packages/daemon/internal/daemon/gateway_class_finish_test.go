@@ -107,7 +107,8 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 			commit := func(priority record.Priority) {
 				t.Helper()
 				if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-					return proof.records.PutIssue(ctx, tx, recordOutOfWorkflow(proof.cfg.Project, key, priority))
+					_, err := seedIssueAt(ctx, tx, proof.records, recordOutOfWorkflow(proof.cfg.Project, key, priority), phase.Done)
+					return err
 				}); err != nil {
 					t.Fatalf("record %s: %v", key, err)
 				}

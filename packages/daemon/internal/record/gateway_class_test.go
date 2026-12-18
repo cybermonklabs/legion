@@ -9,19 +9,20 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Every write of an issue through PutIssue that moves the issue's gateway class (Issue.StartsNow)
+// Every write of an issue through PutStanding that moves the issue's gateway class (Issue.StartsNow)
 // raises its fencing counter gateway_class_seq by one in the same upsert and queues one
 // gateway_class outbox row targeting the issue with no Sandbox uid, keyed by the issue. A first
 // write of a P0 record queues one row and leaves the counter at the column default 1; a first
 // write of a P1 record queues none and leaves it at 1; a write that leaves the class unchanged
 // (a title change, a P0 set under a P0 ancestor, resolved unknown P0 to resolved known P0) raises
 // nothing and queues none; and a rolled-back transaction leaves neither row nor raised counter.
-// Both paths of PutIssue — state events off and state events on (PublishState) — keep the same
+// Both paths of PutStanding — state events off and state events on (PublishState) — keep the same
 // rule.
 func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) {
 	const testStateRun = "5e0c8a7d-2b4f-4d61-9c3e-8f1a6b2d7e94"
@@ -183,7 +184,7 @@ func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) 
 					}
 					if tc.before != nil {
 						inTx(t, st, func(tx pgx.Tx) {
-							must(t, records.PutIssue(ctx, tx, *tc.before))
+							must(t, writeIssue(ctx, tx, records, *tc.before))
 						})
 						// Clear any rows queued by seeding the starting record so only the write
 						// under test is measured below.
@@ -196,7 +197,7 @@ func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) 
 					tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 					must(t, err)
 					defer func() { _ = tx.Rollback(ctx) }()
-					reportedKey, err = records.PutIssueNotingGatewayClass(ctx, tx, tc.after)
+					reportedKey, err = records.PutStandingNotingGatewayClass(ctx, tx, tc.after, PhaseCopy{Phase: phase.Admitted})
 					must(t, err)
 					if tc.rollBack {
 						must(t, tx.Rollback(ctx))
@@ -220,10 +221,10 @@ func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) 
 							t.Errorf("decoded payload = %#v, want %#v", decoded, wantPayload)
 						}
 						if reportedKey != tc.after.Key {
-							t.Errorf("PutIssueNotingGatewayClass reported key %q, want %q", reportedKey, tc.after.Key)
+							t.Errorf("PutStandingNotingGatewayClass reported key %q, want %q", reportedKey, tc.after.Key)
 						}
 					} else if !tc.rollBack && reportedKey != "" {
-						t.Errorf("PutIssueNotingGatewayClass reported key %q when no row was queued, want empty", reportedKey)
+						t.Errorf("PutStandingNotingGatewayClass reported key %q when no row was queued, want empty", reportedKey)
 					}
 					if gotSeq := readSeq(t, st, tc.after.Key); gotSeq != tc.wantSeq {
 						t.Fatalf("gateway_class_seq = %d, want %d", gotSeq, tc.wantSeq)
@@ -388,7 +389,7 @@ func TestGatewayClassEnqueuesKeepDifferentSandboxUIDsApart(t *testing.T) {
 // the stored counter is below the template's, or equal to it while the template's label disagrees
 // with the stored class. Each raise keeps the record's class unchanged, answers the stored class,
 // its cause and the counter after the call, writes nothing for a missing or another project's
-// record, and holds the row's lock against a concurrent PutIssue.
+// record, and holds the row's lock against a concurrent PutStanding.
 func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -401,7 +402,7 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 		issue.Priority = own
 		issue.Resolved = resolved
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, writeIssue(ctx, tx, records, issue))
 			if _, err := tx.Exec(ctx, `update issues set gateway_class_seq = $2 where key = $1`, key, seq); err != nil {
 				t.Fatalf("set gateway_class_seq of %s to %d: %v", key, seq, err)
 			}
@@ -492,7 +493,7 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 		}
 	})
 
-	t.Run("raise holds the row lock against a concurrent PutIssue", func(t *testing.T) {
+	t.Run("raise holds the row lock against a concurrent PutStanding", func(t *testing.T) {
 		seed(t, "LEGION-20", "LEGION", P1, Resolved{Priority: P1, Known: true}, 3)
 		locked := make(chan struct{})
 		release := make(chan struct{})
@@ -519,11 +520,11 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 			promoted.Priority = P0
 			promoted.Resolved = Resolved{Priority: P0, Known: true}
 			tx2Done <- store.Transact(ctx, st.Pool(), func(txCtx context.Context, tx pgx.Tx) error {
-				return records.PutIssue(txCtx, tx, promoted)
+				return writeIssue(txCtx, tx, records, promoted)
 			})
 		}()
 
-		testwait.Eventually(t, "PutIssue to wait on RaiseGatewayClass's row lock", func() bool {
+		testwait.Eventually(t, "PutStanding to wait on RaiseGatewayClass's row lock", func() bool {
 			var waiting int
 			err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
 				where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
@@ -531,21 +532,21 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 		})
 		select {
 		case err := <-tx2Done:
-			t.Fatalf("PutIssue returned (%v) while RaiseGatewayClass still held the row lock", err)
+			t.Fatalf("PutStanding returned (%v) while RaiseGatewayClass still held the row lock", err)
 		default:
 		}
 
 		close(release)
 		must(t, testwait.Receive(t, "tx1 commit", tx1Done))
-		must(t, testwait.Receive(t, "tx2 PutIssue after tx1 committed", tx2Done))
+		must(t, testwait.Receive(t, "tx2 PutStanding after tx1 committed", tx2Done))
 
-		// PutIssue ran after tx1 committed counter 8, so its P1->P0 write raised it to 9.
+		// PutStanding ran after tx1 committed counter 8, so its P1->P0 write raised it to 9.
 		if got := readSeq(t, "LEGION-20"); got != 9 {
-			t.Fatalf("gateway_class_seq after RaiseGatewayClass (3->8) then PutIssue (P1->P0) = %d, want 9", got)
+			t.Fatalf("gateway_class_seq after RaiseGatewayClass (3->8) then PutStanding (P1->P0) = %d, want 9", got)
 		}
 	})
 
-	t.Run("PutIssue holds the row lock against a concurrent RaiseGatewayClass", func(t *testing.T) {
+	t.Run("PutStanding holds the row lock against a concurrent RaiseGatewayClass", func(t *testing.T) {
 		seed(t, "LEGION-21", "LEGION", P1, Resolved{Priority: P1, Known: true}, 3)
 		locked := make(chan struct{})
 		release := make(chan struct{})
@@ -555,7 +556,7 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 			promoted.Priority = P0
 			promoted.Resolved = Resolved{Priority: P0, Known: true}
 			tx1Done <- store.Transact(ctx, st.Pool(), func(txCtx context.Context, tx pgx.Tx) error {
-				if err := records.PutIssue(txCtx, tx, promoted); err != nil {
+				if err := writeIssue(txCtx, tx, records, promoted); err != nil {
 					return err
 				}
 				close(locked)
@@ -563,7 +564,7 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 				return nil
 			})
 		}()
-		testwait.Receive(t, "PutIssue to hold the row lock", locked)
+		testwait.Receive(t, "PutStanding to hold the row lock", locked)
 
 		type raiseResult struct {
 			got runtime.GatewayClass
@@ -572,12 +573,12 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 		tx2Done := make(chan raiseResult, 1)
 		go func() {
 			// Template at 4 with label absent disagrees with the committed P0 at 4, so once
-			// PutIssue commits, RaiseGatewayClass must see High=true at 4 and raise to 5.
+			// PutStanding commits, RaiseGatewayClass must see High=true at 4 and raise to 5.
 			got, err := st.RaiseGatewayClass(ctx, "legion", "LEGION-21", 4, false)
 			tx2Done <- raiseResult{got: got, err: err}
 		}()
 
-		testwait.Eventually(t, "RaiseGatewayClass to wait on PutIssue's row lock", func() bool {
+		testwait.Eventually(t, "RaiseGatewayClass to wait on PutStanding's row lock", func() bool {
 			var waiting int
 			err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
 				where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
@@ -585,16 +586,16 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 		})
 		select {
 		case res := <-tx2Done:
-			t.Fatalf("RaiseGatewayClass returned (%+v, %v) while PutIssue still held the row lock", res.got, res.err)
+			t.Fatalf("RaiseGatewayClass returned (%+v, %v) while PutStanding still held the row lock", res.got, res.err)
 		default:
 		}
 
 		close(release)
-		must(t, testwait.Receive(t, "tx1 PutIssue commit", tx1Done))
-		res := testwait.Receive(t, "tx2 RaiseGatewayClass after PutIssue committed", tx2Done)
+		must(t, testwait.Receive(t, "tx1 PutStanding commit", tx1Done))
+		res := testwait.Receive(t, "tx2 RaiseGatewayClass after PutStanding committed", tx2Done)
 		must(t, res.err)
 		if !res.got.Recorded || !res.got.High || res.got.Seq != 5 {
-			t.Fatalf("RaiseGatewayClass after concurrent PutIssue = %+v, want Recorded=true, High=true, Seq=5", res.got)
+			t.Fatalf("RaiseGatewayClass after concurrent PutStanding = %+v, want Recorded=true, High=true, Seq=5", res.got)
 		}
 		if got := readSeq(t, "LEGION-21"); got != 5 {
 			t.Fatalf("stored seq = %d, want 5", got)

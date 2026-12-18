@@ -1182,6 +1182,7 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 		l.afterTemplate.arm()
 		l.start(t)
 		l.afterTemplate.awaitReached(t)
+		l.awaitSuspendedReport(t)
 		l.record(p0(3))
 		l.afterTemplate.letGo()
 		l.finish(t)
@@ -1195,21 +1196,11 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 		l.start(t)
 		l.beforeRunning.awaitReached(t)
 		// The write-back is fenced to the resourceVersion of its read (markFence), since the template
-		// the test leaves carries no counter. The controller stand-in reports the Suspended condition
-		// anew for each generation (reportSuspended, sandbox.condition), so once more after the
-		// launch's template write, at a new resourceVersion; a report landing between that read and
-		// the write-back would fail the fence, and the launch's try would end with the mark due
-		// (markDue), as setLaunchRunning ends it on any write in that window. So the test waits for
-		// the report of the current generation before it takes the mark off; setTemplateMark writes
-		// the tracker directly and leaves the generation as it is, so no report follows it.
-		l.g.eventually("the controller stand-in's report that "+l.name+" is Suspended", func() bool {
-			s := l.g.sandbox(l.name)
-			if s == nil {
-				return false
-			}
-			c := s.condition(conditionSuspended)
-			return c != nil && c.Status == metav1.ConditionTrue
-		})
+		// the test leaves carries no counter, so the test waits for the controller stand-in's report
+		// of the current generation (awaitSuspendedReport) before it takes the mark off;
+		// setTemplateMark writes the tracker directly and leaves the generation as it is, so no report
+		// follows it.
+		l.awaitSuspendedReport(t)
 		l.g.setTemplateMark(t, l.name, "", "")
 		l.beforeRunning.letGo()
 		l.finish(t)
@@ -1398,9 +1389,11 @@ func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 				if hold != nil {
 					hold.arm()
 				}
+				l.awaitSuspendedReport(t)
 				l.start(t)
 				if hold != nil {
 					hold.awaitReached(t)
+					l.awaitSuspendedReport(t)
 					switch {
 					case step == "step 3's write-back":
 						l.g.setTemplateMark(t, l.name, "", "")
@@ -1718,6 +1711,25 @@ func (g *rig) setTemplateMark(t *testing.T, name, label, counter string) {
 	if err := g.writeTemplateMark(name, label, counter); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// awaitSuspendedReport waits for the controller stand-in's report that the launch's Sandbox is
+// Suspended at its current generation (reportSuspended, sandbox.condition). The stand-in reports
+// once for each generation, at a new resourceVersion, and the launch's template write makes a new
+// generation. A report landing between a write's read and its patch, or between a refused patch
+// and its read again, would move the Sandbox under that write, so a test that holds the launch
+// waits for it before it lets the launch's next fenced write go, and one that holds nothing waits
+// for the report of the seeded Sandbox before the launch starts.
+func (l *markLaunch) awaitSuspendedReport(t *testing.T) {
+	t.Helper()
+	l.g.eventually("the controller stand-in's report that "+l.name+" is Suspended", func() bool {
+		s := l.g.sandbox(l.name)
+		if s == nil {
+			return false
+		}
+		c := s.condition(conditionSuspended)
+		return c != nil && c.Status == metav1.ConditionTrue
+	})
 }
 
 // writeTemplateMark is setTemplateMark answering its error: a reactor answers a launch's request on

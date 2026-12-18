@@ -142,7 +142,7 @@ func (r *markBoot) watchGatewayRows() {
 }
 
 // rowQueued is when the latest gateway_class row of target with no uid (a change's row, which
-// PutIssue queues) was inserted before before, the moment its commit began; a row's commit is
+// PutStanding queues) was inserted before before, the moment its commit began; a row's commit is
 // later, so a write within markBound of this is within it of the commit.
 func (r *markBoot) rowQueued(issue string, before time.Time) time.Time {
 	r.t.Helper()
@@ -173,16 +173,17 @@ func (r *markBoot) bootIDs() []int64 {
 	return ids
 }
 
-// seedRoot records key as a root of its own tree in the workflow, at its own priority, in the
-// next free admission slot, as a root the daemon recorded at an earlier start, and puts it on the
-// board in progress at board's priorities.
+// seedRoot records key as a root of its own tree in the workflow, standing at implementing on the
+// plan and run that put it there (seedIssueAt), at its own priority, in the next free admission
+// slot, as a root the daemon recorded at an earlier start, and puts it on the board in progress at
+// board's priorities.
 func (r *markBoot) seedRoot(key string, own record.Priority, board liveDispatchPriority) {
 	r.t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,
 			Project: r.cfg.Project, Tree: key, Title: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-			HandedOver: true, Rank: "U", Priority: own, LastDispatchSeq: 1}); err != nil {
+			HandedOver: true, Rank: "U", Priority: own, LastDispatchSeq: 1}, phase.Implementing); err != nil {
 			return err
 		}
 		return r.admit(ctx, tx, key)

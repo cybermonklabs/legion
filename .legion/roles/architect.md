@@ -13,15 +13,17 @@
   Name them in the planner's task for its finished-plan review.
 
 - **The architecture records.**
-  When a design changes a component's responsibilities or dependencies, the spec requires the update of its package's `ARCHITECTURE.md` in the same pull request.
+  An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
+  When a design changes one of those, the spec requires the update of its package's `ARCHITECTURE.md` in the same pull request; a new file or function needs no update, and no `ARCHITECTURE.md` lists files.
   When it changes the component's code layout or dependencies, the spec requires the update of the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note there too.
   When it changes a principle, the spec requires the update of the root `ARCHITECTURE.md`.
 
 - **A change to the daemon API** (`packages/daemon/internal/api`) needs a contract entry: the spec names it, and the plan gives it a task.
 
-- **A check that CI proves** names the CI job that runs it.
-  A pull request runs the fast checks, and the merge queue runs a slow suite when the queue's generator selects it.
-  A slow suite runs on a pull request only under its `lane:<output>` label.
+- **A check that CI proves** names a check run of the pull request's run.
+  A pull request leaves out every test tagged `slow` or `merge-group-placement`, and `.github/workflows/ci.yaml` keeps `private-names` off pull requests; the merge group runs them, and no label changes that.
+  A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
+  So a `before_merge` `ci_check` names neither a leg's check run, such as `test-arm64 (3)`, nor `private-names`: for a test's own result, the check's `run` is `bazel test` on its label with its configuration, as `CONTRIBUTING.md` says.
 
 - **A live proof of a launch, a pod or the daemon's run** is a script of `scripts/e2e/`.
   Some of these scripts run only on a hosted runner.

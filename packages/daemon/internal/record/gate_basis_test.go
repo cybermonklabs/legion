@@ -200,7 +200,7 @@ func TestTheGateRoundTripsItsBasis(t *testing.T) {
 
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, key := range []string{"LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211"} {
-			must(t, records.PutIssue(ctx, tx, issue(key)))
+			must(t, writeIssue(ctx, tx, records, issue(key)))
 		}
 		for _, gate := range []DesignGate{open, pending, elsewhere, plain} {
 			must(t, records.PutGate(ctx, tx, gate))
@@ -316,7 +316,7 @@ func TestAStepRestsOnEachAncestorABasisOpenedItOn(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	issue.Tree, issue.Phase, issue.Status = "LEGION-208", phase.Admitted, "in_progress"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutGate(ctx, tx, far))
 		must(t, records.PutGate(ctx, tx, OpenOnBasis(fresh, basisOf("LEGION-150", 2, registered.Add(time.Hour)))))
 		gates, err := records.GatesOf(ctx, tx, "LEGION-208")
@@ -359,7 +359,7 @@ func TestTheGateCountsEachMoveOfItsBasis(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	issue.Tree, issue.Phase, issue.Status = "LEGION-208", phase.Admitted, "in_progress"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		for _, write := range []struct {
 			what string
 			gate DesignGate
@@ -420,7 +420,7 @@ func TestARowAnEarlierReleaseMovedReadsItsBasisEnded(t *testing.T) {
 			inTx(t, st, func(tx pgx.Tx) {
 				issue := issueFixture(key)
 				issue.Phase = phase.Admitted
-				must(t, records.PutIssue(ctx, tx, issue))
+				must(t, writeIssue(ctx, tx, records, issue))
 				must(t, records.PutGate(ctx, tx, open))
 				if _, err := tx.Exec(ctx, tc.moved, key); err != nil {
 					t.Fatalf("move the step as an earlier release does: %v", err)
@@ -440,7 +440,7 @@ func TestARowAnEarlierReleaseMovedReadsItsBasisEnded(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			issue := issueFixture(key)
 			issue.Phase = phase.Admitted
-			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, writeIssue(ctx, tx, records, issue))
 			must(t, records.PutGate(ctx, tx, PendOnBasis(DesignGate{Issue: key, Step: DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 4},
 				basisOf("LEGION-100", 3, registered), "ask-1")))
 			if _, err := tx.Exec(ctx, `update design_gates set approved_version = 4, approved_seq = 50 where issue = $1`, key); err != nil {
@@ -471,7 +471,7 @@ func TestARowAnEarlierReleaseMovedReadsItsBasisEnded(t *testing.T) {
 	})
 }
 
-// The ancestor an issue's spec is a view on is the record's: PutIssue stores it and every read
+// The ancestor an issue's spec is a view on is the record's: PutStanding stores it and every read
 // behind issueColumns gives it back, and a write that carries none, as a registration that found
 // no ancestor to be a view on makes, takes it away.
 func TestStoreRoundTripsTheAncestorAnIssueIsAViewOn(t *testing.T) {
@@ -482,7 +482,7 @@ func TestStoreRoundTripsTheAncestorAnIssueIsAViewOn(t *testing.T) {
 	view.Phase, view.ViewOf = phase.Admitted, "LEGION-100"
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, view))
+		must(t, writeIssue(ctx, tx, records, view))
 		got, err := records.Issue(ctx, tx, view.Key)
 		must(t, err)
 		if !reflect.DeepEqual(written(t, got), &view) {
@@ -497,7 +497,7 @@ func TestStoreRoundTripsTheAncestorAnIssueIsAViewOn(t *testing.T) {
 	none := view
 	none.ViewOf = ""
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, none))
+		must(t, writeIssue(ctx, tx, records, none))
 		got, err := records.Issue(ctx, tx, none.Key)
 		must(t, err)
 		if !reflect.DeepEqual(written(t, got), &none) {

@@ -17,7 +17,7 @@ import (
 //     maps to no key, or a repository-cache or image-probe Sandbox.
 //
 // SandboxUID, when set, pins the row to the Kubernetes uid of the Sandbox its writer read: a row
-// queued by PutIssue carries no uid and its run pins the Sandbox it reads before any patch; a row
+// queued by PutStanding carries no uid and its run pins the Sandbox it reads before any patch; a row
 // queued by the boot scan, the launch's refusal callback or a follow-up carries the uid read, so a
 // replacement Sandbox created later under the same name is never written by a stale row.
 type GatewayClass struct {

@@ -43,8 +43,9 @@
 // (Engine.StartPromotedWorker, which raises that role's entry). No claim is written by hand: the
 // booted daemon's outbox runs each start, creates the claim and queues its task at the entry the
 // start carries. The boot checks the result in SETUP (standAtTheirEntries): a claim that does not
-// stand at an entry of 1 or more of its role's phases row, given that entry, fails the run, and
-// the FAIL line names the claim and both numbers.
+// stand at an entry of 1 or more of its role (claimEntries: a phase worker's run's, the
+// architect's row's), given that entry, fails the run, and the FAIL line names the claim and both
+// numbers.
 //
 // One state the start path cannot reach here is the holder row of the told record (the
 // design_news_told table), where the schema holds it. The start's raise writes that row from its
@@ -667,7 +668,7 @@ type versionNewsPrompt struct {
 // protocol negotiation and state probes and keeps every prompt. Between turns it starts work
 // on a prompt separately, so state probes still receive answers while the turn reports activity.
 func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := replyContext(d.t)
 	defer cancel()
 	reader := c.sh.lines
 	for {
@@ -840,7 +841,10 @@ func (c *versionNewsClaimant) startTurn() {
 // waits for the daemon to record the claim out of the turn.
 func (c *versionNewsClaimant) endTurn() {
 	c.r.t.Helper()
-	if err := c.reportActivity(context.Background(), c.r.d); err != nil {
+	replies, cancel := replyContext(c.r.t)
+	err := c.reportActivity(replies, c.r.d)
+	cancel()
+	if err != nil {
 		c.r.fail("%s could not report turn-end activity: %v", c.name(), err)
 	}
 	c.mu.Lock()

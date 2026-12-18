@@ -1385,11 +1385,11 @@ func (r *markLive) stopDaemon(t *testing.T) time.Time {
 // base is the daemon's API as the driver reaches it.
 func (r *markLive) base() string { return "http://127.0.0.1:" + strconv.Itoa(r.cfg.Port) }
 
-// state is GET /legion/v1/state now.
+// state is GET /legion/v1/state now, presenting the operator's bearer as every state read needs.
 func (r *markLive) state(t *testing.T) api.State {
 	t.Helper()
 	client := &http.Client{Timeout: 10 * time.Second}
-	response, err := client.Get(r.base() + "/legion/v1/state")
+	response, err := operatorGet(context.Background(), client, r.base()+"/legion/v1/state")
 	if err != nil {
 		t.Fatalf("GET /legion/v1/state: %v", err)
 	}

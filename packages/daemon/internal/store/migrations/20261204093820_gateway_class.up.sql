@@ -7,7 +7,7 @@
 -- the counter annotation `legion.dev/gateway-class-seq`. Every recorded issue carries a counter of
 -- at least 1, so the default 1 gives every pre-existing record and every record inserted after
 -- this migration a counter above the 0 written for a Sandbox that maps to no record. Two writers
--- raise it under the row's lock: record.Postgres.PutIssue when a write moves an issue's class, and
+-- raise it under the row's lock: record.Postgres.PutStanding when a write moves an issue's class, and
 -- store.Store.RaiseGatewayClass when a template carries a counter no write of the record put
 -- there. A daemon of an earlier release names the column in no write and leaves it as it stands.
 -- The column and the index are added only where they are missing, so this file applies again over
