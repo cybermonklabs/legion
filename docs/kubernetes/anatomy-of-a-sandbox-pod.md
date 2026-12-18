@@ -776,7 +776,7 @@ The daemon keeps the mark in step in three places:
 
 - At each pod start, before the Sandbox is set `Running`, so the pod is created with the mark the record holds at the launch's last read of the record before that write.
 
-- Within 30 seconds of each change of an issue record's resolved priority — including inherited-only priority changes — on its own outbox lane (`gateway_class`, `LaneGatewayClass`), which waits behind no lifecycle work or project pause and starts as soon as the boot's listing applies.
+- Within 30 seconds of each change of an issue record's resolved priority — including inherited-only priority changes — on its own outbox lane (`gateway_class`, `LaneGatewayClass`), which waits behind no lifecycle work or project pause and starts before the boot's listing, so a change the listing itself commits is written while the rest of the listing runs.
 
 - Within 2 minutes of each daemon start (`/readyz` 200), when the boot lists the project's Sandboxes through the API server and queues a write for every difference, including pods an earlier release started, out-of-band template edits and marked Sandboxes with no record.
 

@@ -120,6 +120,11 @@ type liveDispatch struct {
 	// set, counts GET requests as they arrive, including callers that give up while held.
 	heldArrivals map[string]chan struct{}
 	readPaths    map[string]int
+	// heldListing, while it is set, holds every project listing (GET /api/v1/issues with a
+	// project) until the test releases it (holdListing), and listingArrived is closed when the
+	// first listing reaches that hold.
+	heldListing    chan struct{}
+	listingArrived chan struct{}
 	// parkedListing has a project listing filtered by status, the read of
 	// dispatch.Client.ParkedLabelled, answer every root the board holds handed to Legion at one of
 	// those statuses, whether or not the board lists (lists).
@@ -1725,6 +1730,17 @@ func (b *liveDispatch) holdRankReads() (release func()) {
 	return b.holdSlot(&b.heldRank)
 }
 
+// holdListing holds every project listing (GET /api/v1/issues with a project) from now until the
+// returned release runs, which the test's end runs too, and answers a channel closed when the
+// first listing reaches the hold.
+func (b *liveDispatch) holdListing() (arrived <-chan struct{}, release func()) {
+	b.mu.Lock()
+	b.listingArrived = make(chan struct{})
+	arrived = b.listingArrived
+	b.mu.Unlock()
+	return arrived, b.holdSlot(&b.heldListing)
+}
+
 // holdSlot sets *slot to a new hold that waitHeld waits on, until the returned release runs, which
 // the test's end runs too.
 func (b *liveDispatch) holdSlot(slot *chan struct{}) (release func()) {
@@ -1745,8 +1761,9 @@ func (b *liveDispatch) holdSlot(slot *chan struct{}) (release func()) {
 	return release
 }
 
-// waitHeld counts GETs while counting is on and waits for held document reads, status writes and
-// delivery-rank reads. It returns false if the daemon hangs up first, answering that request 503.
+// waitHeld counts GETs while counting is on and waits for held document reads, status writes,
+// delivery-rank reads and project listings. It returns false if the daemon hangs up first,
+// answering that request 503.
 func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	var hold chan struct{}
 	b.mu.Lock()
@@ -1768,6 +1785,14 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	}
 	if req.Method == http.MethodPost && req.URL.Path == b.deliveryRankPath() {
 		hold = b.heldRank
+	}
+	if req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues" && req.URL.Query().Get("project") != "" && b.heldListing != nil {
+		hold = b.heldListing
+		select {
+		case <-b.listingArrived:
+		default:
+			close(b.listingArrived)
+		}
 	}
 	b.mu.Unlock()
 	if hold == nil {

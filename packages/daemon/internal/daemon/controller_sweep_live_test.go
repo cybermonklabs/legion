@@ -168,7 +168,7 @@ func TestTheControllerOrphanSweepLive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record the driver's boot: %v", err)
 	}
-	if _, err := r.rt.(runtime.GatewayClassWriter).GatewayClassDifferences(ctx, boot); err != nil {
+	if err := r.rt.(runtime.GatewayClassWriter).SetGatewayClassBoot(boot); err != nil {
 		t.Fatalf("tell the Sandbox runtime boot %d's id: %v", boot, err)
 	}
 

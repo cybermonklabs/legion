@@ -719,8 +719,8 @@ func TestAGatewayClassRowIsKeyedSoItsProjectsOutboxRunsIt(t *testing.T) {
 	if err := w.queueGatewayClassBoot(context.Background(), rt); err != nil {
 		t.Fatalf("the boot's step: %v", err)
 	}
-	if calls := rt.CallsOf("GatewayClassDifferences"); len(calls) != 1 || calls[0].BootID != 41 {
-		t.Fatalf("the boot asked the differences %+v, want once at its boot id 41", calls)
+	if calls := rt.CallsOf("GatewayClassDifferences"); len(calls) != 1 {
+		t.Fatalf("the boot asked the differences %+v, want once", calls)
 	}
 	marks := &launchMarks{}
 	marks.bind(w.enqueueGatewayClass, log)

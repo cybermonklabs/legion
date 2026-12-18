@@ -140,8 +140,8 @@ type workflowRuntime struct {
 	// step's agent reaches the supervisor through it too (stepAgent), and reads nothing before.
 	outboxWake atomic.Pointer[outbox]
 	// gatewayClassLane is the boot's own outbox runner of the gateway-class lane alone
-	// (startGatewayClassLane), which runs from right after the boot's listing has applied, before
-	// the roots' catch-up and attach; nil where the runtime writes no mark (gatewayClassWriter) or
+	// (startGatewayClassLane), which runs from before the boot's listing, before the roots'
+	// catch-up and attach; nil where the runtime writes no mark (gatewayClassWriter) or
 	// before the boot started it. The records' wake of a row of that lane reaches it (wakeOutbox),
 	// and the outbox attach builds leaves the lane to it.
 	// stopGatewayClassLane ends it and waits for it to return (stop).

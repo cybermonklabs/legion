@@ -49,6 +49,7 @@ const (
 	markOverloadedLine = "sandbox runtime: Kubernetes answered the gateway-class mark's write overloaded; a fresh write of the target follows its backoff"
 	markLostLine       = "sandbox runtime: the gateway-class mark's write got no answer; a fresh write of the target follows"
 	markGoneLine       = "sandbox runtime: the Sandbox the gateway-class write was for is gone"
+	markReadFailedLine = "sandbox runtime: the read of the Sandbox for the gateway-class mark's write failed; a fresh write of the target follows"
 	// markUnneededLine takes the counter the target wants, which the template already carries or
 	// passes: "the template already carries the mark the record needs (counter n)".
 	markUnneededLine = "sandbox runtime: the template already carries the mark the record needs (counter %d)"
@@ -370,13 +371,14 @@ func (r *Runtime) markDecision(ctx context.Context, m templateMark, want markWan
 }
 
 // markAnswer logs Kubernetes' answer err to a patch of the mark over s, or the error that stood
-// for it, and says what the writer does next: a 404 is the Sandbox gone; a failed test, an
-// overload and every other refusal or lost answer each log one Warn line naming the attempt's
-// fields and the answer, saying that a fresh write of the target follows.
+// for it, and says what the writer does next: a 404 is the Sandbox gone, logged as one line of the
+// Sandbox gone that names the attempt's fields and the answer; a failed test, an overload and every
+// other refusal or lost answer each log one Warn line naming the attempt's fields and the answer,
+// saying that a fresh write of the target follows.
 func (r *Runtime) markAnswer(s *sandbox, err error, fields []any) markOutcome {
 	var status apierrors.APIStatus
 	if errors.As(err, &status) && status.Status().Reason == metav1.StatusReasonNotFound {
-		r.logMarkGone(s.Name, string(s.UID), "no Sandbox at the patch")
+		r.log.Info(markGoneLine, append(fields, "found", "no Sandbox at the patch", "code", status.Status().Code, "answer", err.Error())...)
 		return markGoneAtPatch
 	}
 	if outcome := r.warnMarkRefusal(err, fields); outcome != markRefused {
@@ -410,6 +412,26 @@ func (r *Runtime) warnMarkRefusal(err error, fields []any) markOutcome {
 // what the read or patch found in its place.
 func (r *Runtime) logMarkGone(name, uid, found string) {
 	r.log.Info(markGoneLine, "sandbox", name, "uid", uid, "found", found)
+}
+
+// warnMarkReadFailed logs one Warn line (markReadFailedLine) for a read of target's Sandbox name
+// that Kubernetes refused, naming its code and answer, or whose answer was lost, naming the error:
+// the Sandbox, the uid target names, and the issue or the controller target names.
+func (r *Runtime) warnMarkReadFailed(name string, target runtime.GatewayClassTarget, err error) {
+	fields := []any{"sandbox", name, "uid", target.SandboxUID}
+	switch {
+	case target.Controller:
+		fields = append(fields, "controller", true)
+	case target.Issue != "":
+		fields = append(fields, "issue", target.Issue)
+	}
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		fields = append(fields, "code", status.Status().Code, "answer", err.Error())
+	} else {
+		fields = append(fields, "error", err.Error())
+	}
+	r.log.Warn(markReadFailedLine, fields...)
 }
 
 // testFailed is whether err is the API server's answer to a JSON patch whose test failed. A
@@ -512,12 +534,12 @@ func (r *Runtime) readMarkRecord(ctx context.Context, issue string) (runtime.Gat
 }
 
 // gatewayBoot is the running boot's id, the counter every write of the controller's mark carries
-// (gatewayClassBoot): an error until the daemon has told it at its boot (GatewayClassDifferences),
-// so no write of the controller's mark carries counter 0.
+// (gatewayClassBoot): an error until the daemon has told it at its boot (SetGatewayClassBoot), so
+// no write of the controller's mark carries counter 0.
 func (r *Runtime) gatewayBoot() (int64, error) {
 	boot := r.gatewayClassBoot.Load()
 	if boot <= 0 {
-		return 0, errors.New("the gateway-class boot id is not set: the daemon tells it at its boot (GatewayClassDifferences), before the controller's mark is written")
+		return 0, errors.New("the gateway-class boot id is not set: the daemon tells it at its boot (SetGatewayClassBoot), before the controller's mark is written")
 	}
 	return boot, nil
 }
@@ -543,7 +565,11 @@ func (r *Runtime) controllerSandboxName() string {
 // (Options.BusyBackoff). Both are bounded as resend bounds a launch's request: the boot timeout from
 // the write's start, or ctx's deadline where that comes first; past it, the write answers refused,
 // its last line having said that a fresh write follows, which is then the caller's follow-up. Any
-// other refusal, or a lost answer, answers refused at once.
+// other refusal, or a lost answer, answers refused at once. So does a read of the Sandbox that
+// Kubernetes refused or whose answer was lost, after one Warn line naming the target and the
+// answer (markReadFailedLine), so the caller's follow-up comes at its own pace and not at a backoff
+// that climbs past the 30 seconds within which a mark follows its record; a read that ctx ended is
+// the write's error.
 func (r *Runtime) WriteGatewayClass(ctx context.Context, target runtime.GatewayClassTarget) (runtime.GatewayClassWrite, error) {
 	if err := target.Validate(); err != nil {
 		return runtime.GatewayClassWrite{}, fmt.Errorf("sandbox runtime: %w", err)
@@ -569,7 +595,11 @@ func (r *Runtime) WriteGatewayClass(ctx context.Context, target runtime.GatewayC
 	for {
 		s, found, err := r.readMarkSandbox(ctx, name)
 		if err != nil {
-			return runtime.GatewayClassWrite{}, fmt.Errorf("sandbox runtime: read the Sandbox %s for its gateway-class mark: %w", name, err)
+			if ctx.Err() != nil {
+				return runtime.GatewayClassWrite{}, fmt.Errorf("sandbox runtime: read the Sandbox %s for its gateway-class mark: %w", name, err)
+			}
+			r.warnMarkReadFailed(name, target, err)
+			return runtime.GatewayClassWrite{Outcome: runtime.GatewayClassRefused, SandboxUID: target.SandboxUID}, nil
 		}
 		if gone := r.markGone(s, found, target.SandboxUID); gone != "" {
 			r.logMarkGone(name, target.SandboxUID, gone)
@@ -769,13 +799,26 @@ func hashedLabel(label string) bool {
 	return strings.Trim(label[cut+1:], "0123456789abcdef") == ""
 }
 
-// GatewayClassDifferences is the boot's scan of the project's Sandboxes. It sets bootID as the
-// counter of every later write of the controller's mark, then lists the project's Sandboxes and
-// pods through the API server, not the informers, which may not have synced yet, and answers, by
-// Sandbox name, one target for each Sandbox whose template's mark differs from what its target
-// wants, each naming the uid read:
+// SetGatewayClassBoot sets bootID as the counter of every later write of the controller's mark:
+// the daemon's boot tells it before its listing, so the rows of the gateway-class lane, which runs
+// from then on, write the controller's mark at this boot's counter. A bootID not above 0 is an
+// error and sets nothing.
+func (r *Runtime) SetGatewayClassBoot(bootID int64) error {
+	if bootID <= 0 {
+		return fmt.Errorf("sandbox runtime: %d is no boot's id", bootID)
+	}
+	r.gatewayClassBoot.Store(bootID)
+	return nil
+}
+
+// GatewayClassDifferences is the boot's scan of the project's Sandboxes, once the boot's id is set
+// (SetGatewayClassBoot; an error before). It lists the project's Sandboxes and pods through the API
+// server, not the informers, which may not have synced yet, and answers, by Sandbox name, one
+// target for each Sandbox whose template's mark differs from what its target wants, each naming
+// the uid read:
 //
-//   - the controller's, wherever its template lacks the label or carries a counter below bootID;
+//   - the controller's, wherever its template lacks the label or carries a counter below the boot's
+//     id;
 //   - an issue Sandbox mapped to an exact key with a record (sandboxIssueKey), by its key, where its
 //     label differs from the record's class or its counter is above the record's, which a way back
 //     and a roll forward that kept the templates' counters leave, and which the row's raise of the
@@ -790,11 +833,11 @@ func hashedLabel(label string) bool {
 // whose own label of the key differs from its Sandbox template's, naming the pod, its Sandbox and
 // both labels: the daemon may not patch a pod, and Agent Sandbox copies the template's label onto
 // it.
-func (r *Runtime) GatewayClassDifferences(ctx context.Context, bootID int64) ([]runtime.GatewayClassTarget, error) {
-	if bootID <= 0 {
-		return nil, fmt.Errorf("sandbox runtime: %d is no boot's id", bootID)
+func (r *Runtime) GatewayClassDifferences(ctx context.Context) ([]runtime.GatewayClassTarget, error) {
+	bootID, err := r.gatewayBoot()
+	if err != nil {
+		return nil, fmt.Errorf("sandbox runtime: %w", err)
 	}
-	r.gatewayClassBoot.Store(bootID)
 	project := metav1.ListOptions{LabelSelector: labelProject + "=" + r.project}
 	listed, err := r.sandboxClient().List(ctx, project)
 	if err != nil {

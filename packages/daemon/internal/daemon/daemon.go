@@ -759,6 +759,19 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 					return workflow.connect(attempt, cfg, plan.nats)
 				}, programbound.Of(&bootTimeout), plan.nats.credential.WaitsOut))
 		}
+		// The gateway-class mark's lane, under a runtime that writes the mark
+		// (gatewayClassWriter), starts before the listing: the runtime is told this boot's id, the
+		// counter of every write of the controller's mark, and the boot's own runner of the lane
+		// starts (startGatewayClassLane), so a change of a record that the listing commits, each
+		// event its catch-up of an own write applies on its own among them, runs its row within 30
+		// seconds of its commit however long the rest of the listing and the roots' catch-up run.
+		// Supervision launches nothing before its start, after attach, so the runtime knows the id
+		// before the controller's first launch. It runs on ctx, as the outbox attach builds runs to
+		// the daemon's stop, and workflow.stop ends it on every return before then.
+		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)
+		if writesMarks && err == nil {
+			err = workflow.startGatewayClassLane(ctx, marks)
+		}
 		if err == nil {
 			bound := o.admissionReconcileBound
 			if bound == 0 {
@@ -767,26 +780,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
 				readinessAttempt(workflow.reconcile, bound, dispatch.Unreachable))
 		}
-		// The gateway-class mark's step of the boot, under a runtime that writes the mark
-		// (gatewayClassWriter): once the listing has applied, the runtime is told this boot's id,
-		// the counter of every write of the controller's mark, and the rows of the Sandboxes whose
-		// mark differs from their target's are queued (queueGatewayClassBoot).
-		// Supervision launches nothing before its start, after attach, so the runtime knows the id
-		// before the controller's first launch. The step reads the cluster's API server and the
-		// store, and every failure of it is waited out as an unreachable dependency is, logged at
-		// each attempt: a boot whose marks it cannot read is a boot that does not go on. Then the
-		// boot's own runner of the gateway-class lane starts (startGatewayClassLane), before the
-		// roots' catch-up, so a change of a record runs its row within 30 seconds of its commit
-		// however long that catch-up runs; it runs on ctx, as the outbox attach builds runs to the
-		// daemon's stop, and workflow.stop ends it on every return before then.
-		if marks, writes := gatewayClassWriter(cfg, s.runtime); writes && err == nil {
+		// The boot's scan of the marks, once the listing has applied: the rows of the Sandboxes
+		// whose mark differs from their target's, read against the records the listing left, are
+		// queued (queueGatewayClassBoot). The step reads the cluster's API server and the store, and
+		// every failure of it is waited out as an unreachable dependency is, logged at each attempt:
+		// a boot whose marks it cannot read is a boot that does not go on.
+		if writesMarks && err == nil {
 			err = bootprobe.Run(probing, "queue the gateway-class writes of the boot", readinessRetry, log,
 				readinessAttempt(func(attempt context.Context) error {
 					return workflow.queueGatewayClassBoot(attempt, marks)
 				}, programbound.Of(&bootTimeout), func(error) bool { return true }))
-			if err == nil {
-				workflow.startGatewayClassLane(ctx, marks)
-			}
 		}
 		if err == nil && o.holdCatchUp != nil {
 			o.holdCatchUp(probing)

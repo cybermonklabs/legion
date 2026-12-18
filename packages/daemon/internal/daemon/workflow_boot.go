@@ -85,18 +85,17 @@ func (w *workflowRuntime) stampRecordedBoot() {
 // (queueGatewayClassBoot), with the number of rows it queued.
 const gatewayClassBootLine = "legion workflow boot queued a gateway-class write for each Sandbox whose mark differs from its target's"
 
-// queueGatewayClassBoot is the boot's step of the gateway-class mark, which run takes once the
-// boot's listing has applied (reconcile) and before the roots' catch-up. It tells marks the id of
-// this boot, the one recordBoot recorded and takeBoot hands run later, which every write of the
-// controller's mark carries from then on, and asks it for each Sandbox of the project whose mark
-// differs from what its target wants, with the uid it read. That is the runtime's first word of
-// the boot's id, and it comes before supervision launches anything: the controller's launch is
-// supervision's start, after attach (run). It then queues one gateway_class row for each
-// difference in one transaction (enqueueGatewayClass), and raises no record's counter, since each
-// row raises it when it runs (RaiseGatewayClass), and it logs one line with their count. A read or
-// a queue that fails is its error, and run tries the step again as it tries its other boot probes.
+// queueGatewayClassBoot is the boot's scan of the gateway-class marks, which run takes once the
+// boot's listing has applied (reconcile) and before the roots' catch-up, the boot's id already told
+// and the lane already running (startGatewayClassLane). It asks marks for each Sandbox of the
+// project whose mark differs from what its target wants, with the uid it read, against the records
+// the listing left, so a Sandbox of an issue the listing records first is read against that
+// record. It then queues one gateway_class row for each difference in one transaction
+// (enqueueGatewayClass), and raises no record's counter, since each row raises it when it runs
+// (RaiseGatewayClass), and it logs one line with their count. A read or a queue that fails is its
+// error, and run tries the step again as it tries its other boot probes.
 func (w *workflowRuntime) queueGatewayClassBoot(ctx context.Context, marks runtime.GatewayClassWriter) error {
-	differences, err := marks.GatewayClassDifferences(ctx, w.bootRecord)
+	differences, err := marks.GatewayClassDifferences(ctx)
 	if err != nil {
 		return fmt.Errorf("read the gateway-class marks of %s's Sandboxes at boot %d: %w", w.dispatchProject, w.bootRecord, err)
 	}
@@ -135,17 +134,25 @@ func (w *workflowRuntime) enqueueGatewayClass(ctx context.Context, targets ...ru
 	})
 }
 
-// startGatewayClassLane starts the boot's own outbox runner of the gateway-class lane alone: run
-// starts it once the boot's listing has applied and its step of the mark has queued its rows
-// (queueGatewayClassBoot), before the roots' catch-up, whose attempt is bounded at an hour
-// (catchUpAttemptBound), so a change of a record that the listing or a later fact commits reaches
-// its pod within 30 seconds of its commit however long the catch-up runs.
-// It sweeps at once and every outboxSweep, as the outbox attach builds does, and the records' wake
-// of a row of its lane reaches it (wakeOutbox). That outbox leaves the lane to it (attach), so each
-// lane has one runner, and no row of another kind runs before attach. Its rows write through marks
-// and start no turn, so it needs no supervisor. It runs until ctx ends or stop ends it, and stop
-// waits for it to return, the row it runs settled first (Run).
-func (w *workflowRuntime) startGatewayClassLane(ctx context.Context, marks runtime.GatewayClassWriter) {
+// startGatewayClassLane tells marks the id of this boot, the one recordBoot recorded and takeBoot
+// hands run later, which every write of the controller's mark carries from then on
+// (SetGatewayClassBoot), and starts the boot's own outbox runner of the gateway-class lane alone.
+// run calls it before the boot's listing (reconcile): that is the runtime's first word of the
+// boot's id, before supervision launches anything, since the controller's launch is supervision's
+// start, after attach. So a change of a record that the listing commits, each event its catch-up of
+// an own write applies on its own among them, or that the roots' catch-up or a later fact commits,
+// reaches its pod within 30 seconds of its commit however long the rest of the listing or the
+// catch-up runs, the boot's scan of the marks (queueGatewayClassBoot) queuing its rows after the
+// listing. It sweeps at once and every outboxSweep, as the outbox attach builds does, and the
+// records' wake of a row of its lane reaches it (wakeOutbox). That outbox leaves the lane to it
+// (attach), so each lane has one runner, and no row of another kind runs before attach. Its rows
+// write through marks and start no turn, so it needs no supervisor. It runs until ctx ends or stop
+// ends it, and stop waits for it to return, the row it runs settled first (Run). A boot id marks
+// refuses is its error, and starts no runner.
+func (w *workflowRuntime) startGatewayClassLane(ctx context.Context, marks runtime.GatewayClassWriter) error {
+	if err := marks.SetGatewayClassBoot(w.bootRecord); err != nil {
+		return fmt.Errorf("tell the runtime boot %d's id for the gateway-class mark: %w", w.bootRecord, err)
+	}
 	runner := &outbox{pool: w.pool, records: w.records, project: w.projectID, dispatchProject: w.dispatchProject, log: w.log,
 		now: time.Now, clock: supervise.RealClock{}, sweepEvery: w.outboxSweep, marks: marks,
 		runs: func(lane record.OutboxLane) bool { return lane == record.LaneGatewayClass }}
@@ -160,6 +167,7 @@ func (w *workflowRuntime) startGatewayClassLane(ctx context.Context, marks runti
 		cancel()
 		<-done
 	})
+	return nil
 }
 
 // replayTerminal applies the ready or failure fact of every stored claim in either state that no

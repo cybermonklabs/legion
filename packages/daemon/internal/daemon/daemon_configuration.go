@@ -325,11 +325,12 @@ type overrides struct {
 	// applied. nil, in production, is nothing. The fact reads its agents' totals first, so it is the
 	// seam a test waits on before it holds those reads.
 	taskConfirmedApplied func(token claim.Token, delivery string, err error)
-	// holdCatchUp runs once the boot's listing has applied and the gateway-class lane runs, before
-	// the catch-up of the roots that run or wait on a person (catchUpAwaiting), on the boot's own
-	// goroutine and on a context the daemon's stop ends; the catch-up begins once it returns. nil,
-	// in production, holds nothing. A test holds the catch-up there to read what runs before it
-	// ends (TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds).
+	// holdCatchUp runs once the boot's listing and its scan of the gateway-class marks have applied,
+	// the gateway-class lane running since before the listing, and before the catch-up of the
+	// roots that run or wait on a person (catchUpAwaiting), on the boot's own goroutine and on a
+	// context the daemon's stop ends; the catch-up begins once it returns. nil, in production, holds
+	// nothing. A test holds the catch-up there to read what runs before it ends
+	// (TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds).
 	holdCatchUp func(ctx context.Context)
 	// launchMarkRefused hands a test whose runtime is replaced (runtime) the callback the daemon
 	// gives the Sandbox runtime's launches for a gateway-class mark they could not write

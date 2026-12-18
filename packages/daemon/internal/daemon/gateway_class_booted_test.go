@@ -418,6 +418,58 @@ func TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds(t *testing.T) {
 	})
 }
 
+// The gateway-class lane runs before the boot's listing: the runtime is told the boot's id first
+// (SetGatewayClassBoot), and a gateway_class row an earlier boot left queued is written while the
+// boot's listing is held, so a change the listing commits, an event its catch-up of an own write
+// applies among them, reaches its pod within 30 seconds of its commit however long the rest of the
+// listing takes. The boot's scan of the marks (GatewayClassDifferences) waits for the listing, so
+// it reads the records the listing left, and runs once the listing goes on.
+func TestTheGatewayClassLaneRunsWhileTheBootsListingIsHeld(t *testing.T) {
+	t.Parallel()
+	r := newMarkBoot(t)
+	left := r.cfg.Project + "-4"
+	r.seedRoot(left, record.P0, liveDispatchPriority{own: new(0), resolved: new(0)})
+	row, err := gatewayClassRow(r.cfg.Project, runtime.GatewayClassTarget{Issue: left}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.Enqueue(ctx, tx, row)
+	}); err != nil {
+		t.Fatalf("queue the row an earlier boot left: %v", err)
+	}
+	arrived, release := r.board.holdListing()
+	log := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, r.cfg, log, r.o) }()
+	defer func() {
+		release()
+		cancel()
+		if err := testwait.Receive(t, "the daemon's run to return", done); err != nil {
+			t.Errorf("run: %v", err)
+		}
+		if t.Failed() {
+			t.Logf("the daemon's log:\n%s", r.logs.String())
+		}
+	}()
+	testwait.Receive(t, "the boot's listing to reach its hold", arrived)
+	testwait.Eventually(t, "the row an earlier boot left to be written while the boot's listing is held", func() bool {
+		return len(r.rt.writesOf(left, false)) > 0
+	})
+	if calls := r.rt.CallsOf("SetGatewayClassBoot"); len(calls) != 1 || calls[0].BootID <= 0 {
+		t.Fatalf("the boot told the runtime its id %+v before its listing, want once at its boot id", calls)
+	}
+	if calls := r.rt.CallsOf("GatewayClassDifferences"); len(calls) != 0 {
+		t.Fatalf("the boot scanned the marks %d times with its listing held, want none before the listing applies", len(calls))
+	}
+	release()
+	awaitHealthz(t, r.cfg, done)
+	if calls := r.rt.CallsOf("GatewayClassDifferences"); len(calls) != 1 {
+		t.Fatalf("the boot scanned the marks %d times, want once after its listing", len(calls))
+	}
+}
+
 // The gateway-class mark follows each change of an issue's record within 30 seconds (markBound),
 // on the whole daemon, with only the commit's wake to run a row (the sweep at an hour):
 //
@@ -450,9 +502,12 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 		if len(ids) != 1 || ids[0] <= 0 {
 			t.Fatalf("the daemon logged boots %v, want one", ids)
 		}
-		calls := r.rt.CallsOf("GatewayClassDifferences")
+		calls := r.rt.CallsOf("SetGatewayClassBoot")
 		if len(calls) != 1 || calls[0].BootID != ids[0] {
-			t.Fatalf("the boot asked the differences %+v, want once at its boot id %d", calls, ids[0])
+			t.Fatalf("the boot told the runtime its id %+v, want once at its boot id %d", calls, ids[0])
+		}
+		if scans := r.rt.CallsOf("GatewayClassDifferences"); len(scans) != 1 {
+			t.Fatalf("the boot scanned the marks %d times, want once", len(scans))
 		}
 		testwait.Eventually(t, "the controller's mark written at the boot", func() bool {
 			return slices.ContainsFunc(r.rt.writesOf("", true), func(write timedWrite) bool { return write.target.SandboxUID == "uid-controller" })
@@ -574,9 +629,12 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 		if len(ids) != 2 || ids[1] <= first {
 			t.Fatalf("the daemon logged boots %v, want a second larger than %d", ids, first)
 		}
-		calls := r.rt.CallsOf("GatewayClassDifferences")
+		calls := r.rt.CallsOf("SetGatewayClassBoot")
 		if len(calls) != 2 || calls[1].BootID != ids[1] {
-			t.Fatalf("the restart asked the differences %+v, want a second at its boot id %d", calls, ids[1])
+			t.Fatalf("the restart told the runtime its id %+v, want a second at its boot id %d", calls, ids[1])
+		}
+		if scans := r.rt.CallsOf("GatewayClassDifferences"); len(scans) != 2 {
+			t.Fatalf("the restart scanned the marks %d times in all, want a second", len(scans))
 		}
 		landed := func() (controller, pinned bool) {
 			writes := r.rt.writesOf(own, false)

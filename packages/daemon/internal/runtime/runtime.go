@@ -821,23 +821,29 @@ type IssueVolumeReader interface {
 // its target wants. The daemon's run of a gateway_class outbox row calls WriteGatewayClass and acts
 // on its answer in the transaction that finishes the row: a refused write queues a follow-up naming
 // the uid the write read, and an unpinned one a row naming the uid it read, so every patch of a row
-// is fenced to one Sandbox. The daemon's boot calls GatewayClassDifferences once its listing has
-// applied and queues one row per difference. The Sandbox runtime implements it; tmux, whose
+// is fenced to one Sandbox. The daemon's boot calls SetGatewayClassBoot before its listing, so its
+// runner of the rows runs while the listing applies, and GatewayClassDifferences once its listing
+// has applied, queuing one row per difference. The Sandbox runtime implements it; tmux, whose
 // processes run in no pod, implements nothing here, and under it a row finishes with no act.
 type GatewayClassWriter interface {
 	// WriteGatewayClass makes one write of target's mark: it reads target's Sandbox from the API
 	// server, then what target wants (the record of its issue, or the boot's id for the
 	// controller), and writes the mark that rule asks for in one patch fenced to the uid and the
 	// counter it read. It takes no pod turn. A target that names no uid makes no patch and
-	// answers GatewayClassUnpinned with the uid it read. The error is a read that failed (the
-	// Sandbox's or the record's), never Kubernetes' answer to the patch, which the answer carries.
+	// answers GatewayClassUnpinned with the uid it read. A read of the Sandbox that Kubernetes
+	// refused or whose answer was lost answers GatewayClassRefused for the uid target names. The
+	// error is a read of the record that failed, or a read of the Sandbox that ctx ended, never
+	// Kubernetes' answer to the patch, which the answer carries.
 	WriteGatewayClass(ctx context.Context, target GatewayClassTarget) (GatewayClassWrite, error)
-	// GatewayClassDifferences sets bootID as the running boot's id, the counter every write of the
-	// controller's mark carries from then on, and lists the project's Sandboxes and pods through
-	// the API server: it answers one target for each Sandbox whose template's mark differs from
-	// what its target wants, each naming the uid read, and logs each pod whose own label differs
-	// from its Sandbox template's. It writes nothing and raises no record's counter.
-	GatewayClassDifferences(ctx context.Context, bootID int64) ([]GatewayClassTarget, error)
+	// SetGatewayClassBoot sets bootID as the running boot's id, the counter every write of the
+	// controller's mark carries from then on. A bootID not above 0 is an error and sets nothing.
+	SetGatewayClassBoot(bootID int64) error
+	// GatewayClassDifferences lists the project's Sandboxes and pods through the API server: it
+	// answers one target for each Sandbox whose template's mark differs from what its target wants
+	// (for the controller, the boot's id SetGatewayClassBoot set, an error where none is set), each
+	// naming the uid read, and logs each pod whose own label differs from its Sandbox template's.
+	// It writes nothing and raises no record's counter.
+	GatewayClassDifferences(ctx context.Context) ([]GatewayClassTarget, error)
 }
 
 // GatewayClassTarget is the Sandbox one write of the gateway-class mark is for: exactly one of an

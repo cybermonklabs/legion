@@ -1534,8 +1534,10 @@ const gatewayClassPace = 5 * time.Second
 // due at once; and a refusal, or an answer lost, queues a follow-up naming that uid, due
 // gatewayClassPace later. Enqueue merges a follow-up into any unfinished row of the same payload
 // at the earlier due time, so repeated triggers do not start separate retry chains.
-// A runtime that writes no mark (marks nil: tmux) finishes the row with no act. A write whose read
-// failed is the row's error, which settle retries on the outbox's backoff.
+// A runtime that writes no mark (marks nil: tmux) finishes the row with no act. A read of the
+// Sandbox that Kubernetes refused or whose answer was lost answers refused (WriteGatewayClass), so
+// its follow-up keeps the pace too; a write that failed otherwise, a read of the record or a raise
+// of its counter, is the row's error, which settle retries on the outbox's backoff.
 func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload record.GatewayClass) error {
 	if r.marks == nil {
 		r.finishGatewayClass(ctx, row, nil)

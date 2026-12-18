@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -1281,18 +1282,59 @@ func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 			if !slices.Equal(msgs, tc.lines) {
 				t.Fatalf("the write logged %v, want %q", lines, tc.lines)
 			}
-			if lines[0].msg() == markRefusedLine {
+			if first := lines[0].msg(); first == markRefusedLine || tc.answer == "not-found" {
 				var status metav1.Status
 				if err := json.Unmarshal(answer.Body, &status); err != nil {
 					t.Fatal(err)
 				}
-				if lines[0].level() != "WARN" || lines[0].num("code") != float64(answer.Code) || !strings.Contains(lines[0].str("answer"), status.Message) ||
-					lines[0].str("value") != gatewayClassHigh || lines[0].str("issue") != key {
-					t.Errorf("the Warn line is %v, want the mark's fields and Kubernetes' %d answer %q", lines[0], answer.Code, status.Message)
+				level := "WARN"
+				if first == markGoneLine {
+					level = "INFO"
+				}
+				if lines[0].level() != level || lines[0].num("code") != float64(answer.Code) || !strings.Contains(lines[0].str("answer"), status.Message) ||
+					lines[0].str("value") != gatewayClassHigh || lines[0].str("issue") != key || lines[0].str("sandbox") != sandboxName {
+					t.Errorf("the %s line is %v, want the mark's fields and Kubernetes' %d answer %q", level, lines[0], answer.Code, status.Message)
 				}
 			}
 			if tc.outcome == runtime.GatewayClassRefused && got.SandboxUID != uid {
 				t.Errorf("the refusal names the uid %q, want the uid read, %s", got.SandboxUID, uid)
+			}
+		})
+	}
+
+	// A row's read of its Sandbox that Kubernetes refused, overloaded or not, or whose answer was
+	// lost, answers refused for the uid the row names, so the outbox's follow-up comes at its fixed
+	// pace, after one Warn line naming the target and the answer or error, and no patch is sent.
+	for name, read := range map[string]func(t *testing.T) error{
+		// The captured 429 is the API server's plain-text body, no Status, so the overloaded read is
+		// client-go's error for a 429 with a Retry-After of one second.
+		"too-many-requests": func(*testing.T) error {
+			return apierrors.NewTooManyRequests("the server has received too many requests and has asked us to try again later", 1)
+		},
+		"forbidden": func(t *testing.T) error { return capturedAnswer(t, "forbidden").statusError(t) },
+		"lost":      func(*testing.T) error { return errors.New("read tcp 10.0.0.1:443: connection reset by peer") },
+	} {
+		t.Run("the row's read of its Sandbox, "+name, func(t *testing.T) {
+			t.Parallel()
+			var logs testlog.Buffer
+			key, sandboxName, labels := markTargetOf(t, "issue")
+			g := newRig(t, []k8sruntime.Object{markSandbox(t, sandboxName, uid, modeSuspended, labels, "", "1")}, withoutController(), withJSONLog(&logs))
+			g.store.setGatewayClass(key, p0(2))
+			answer := read(t)
+			g.dyn.PrependReactor("get", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+				return true, nil, answer
+			})
+			got := writeMarkOf(t, g, runtime.GatewayClassTarget{Issue: key, SandboxUID: uid})
+			if got != (runtime.GatewayClassWrite{Outcome: runtime.GatewayClassRefused, SandboxUID: uid}) {
+				t.Fatalf("the write answered %+v, want refused for %s", got, uid)
+			}
+			lines := markLines(t, &logs)
+			if len(lines) != 1 || lines[0].msg() != markReadFailedLine || lines[0].level() != "WARN" || lines[0].str("sandbox") != sandboxName ||
+				lines[0].str("uid") != uid || lines[0].str("issue") != key || !strings.Contains(lines[0].str("answer")+lines[0].str("error"), answer.Error()) {
+				t.Errorf("the write logged %v, want one Warn line of the failed read naming %s, %s, %s and %q", lines, sandboxName, uid, key, answer.Error())
+			}
+			if writes := g.markWrites(sandboxName); len(writes) != 0 {
+				t.Errorf("the write sent %d patches after a failed read, want none", len(writes))
 			}
 		})
 	}
@@ -1528,7 +1570,10 @@ func TestTheBootFindsEveryGatewayClassDifferenceOfTheProject(t *testing.T) {
 		t.Fatalf("the informer's cache holds %v (%v) before the scan, want no Sandbox %s yet", stored, err, late)
 	}
 
-	got, err := g.r.GatewayClassDifferences(g.ctx, boot)
+	if err := g.r.SetGatewayClassBoot(boot); err != nil {
+		t.Fatal(err)
+	}
+	got, err := g.r.GatewayClassDifferences(g.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1613,7 +1658,10 @@ func TestTheBootFindsEveryGatewayClassDifferenceOfTheProject(t *testing.T) {
 				OwnerReferences: []metav1.OwnerReference{{APIVersion: sandboxGVR.GroupVersion().String(), Kind: "Sandbox", Name: name, UID: "uid-316"}},
 			}},
 		}, withoutController())
-		got, err := g.r.GatewayClassDifferences(g.ctx, boot)
+		if err := g.r.SetGatewayClassBoot(boot); err != nil {
+			t.Fatal(err)
+		}
+		got, err := g.r.GatewayClassDifferences(g.ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1904,10 +1952,10 @@ func markLines(t *testing.T, logs *testlog.Buffer) []logLine {
 // unneededPrefix is the part of markUnneededLine before its counter.
 var unneededPrefix = strings.TrimSuffix(markUnneededLine, "%d)")
 
-// isMarkLine is whether msg is one of the six lines an attempt of the mark's write ends in.
+// isMarkLine is whether msg is one of the seven lines an attempt of the mark's write ends in.
 func isMarkLine(msg string) bool {
 	switch msg {
-	case markWrittenLine, markRefusedLine, markOverloadedLine, markLostLine, markGoneLine:
+	case markWrittenLine, markRefusedLine, markOverloadedLine, markLostLine, markGoneLine, markReadFailedLine:
 		return true
 	}
 	return strings.HasPrefix(msg, unneededPrefix)

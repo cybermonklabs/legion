@@ -71,7 +71,7 @@ type Call struct {
 	StartAt runtime.StartAt
 	// GatewayClass is WriteGatewayClass's target.
 	GatewayClass runtime.GatewayClassTarget
-	// BootID is GatewayClassDifferences' boot id.
+	// BootID is SetGatewayClassBoot's boot id.
 	BootID int64
 }
 
@@ -561,12 +561,23 @@ func (r *Runtime) ScriptGatewayClassDifferences(targets []runtime.GatewayClassTa
 	r.gatewayDifferences, r.gatewayDifferencesErr = slices.Clone(targets), err
 }
 
-// GatewayClassDifferences records its call, with its boot id, and answers what
-// ScriptGatewayClassDifferences set.
-func (r *Runtime) GatewayClassDifferences(_ context.Context, bootID int64) ([]runtime.GatewayClassTarget, error) {
+// SetGatewayClassBoot records its call, with its boot id, and refuses a boot id not above 0 as the
+// Sandbox runtime does.
+func (r *Runtime) SetGatewayClassBoot(bootID int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "GatewayClassDifferences", BootID: bootID})
+	r.calls = append(r.calls, Call{Method: "SetGatewayClassBoot", BootID: bootID})
+	if bootID <= 0 {
+		return fmt.Errorf("fake runtime: %d is no boot's id", bootID)
+	}
+	return nil
+}
+
+// GatewayClassDifferences records its call and answers what ScriptGatewayClassDifferences set.
+func (r *Runtime) GatewayClassDifferences(context.Context) ([]runtime.GatewayClassTarget, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, Call{Method: "GatewayClassDifferences"})
 	return slices.Clone(r.gatewayDifferences), r.gatewayDifferencesErr
 }
 
