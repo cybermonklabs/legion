@@ -1358,7 +1358,7 @@ func (d CountsDeps) fillUnlessFilled(ctx context.Context) (filledAt time.Time, o
 		case err == nil:
 			attempt := d
 			if first {
-				attempt.fillBound, first = coverageFirstFillTimeout, false
+				attempt.fillBound = coverageFirstFillTimeout
 			}
 			err = attempt.fill(ctx)
 		default:
