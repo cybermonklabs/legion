@@ -211,13 +211,14 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	}
 	t.Logf("step 4: the second boot logged %s; events.project_visibility, merged, holds (project, visibility, event id, snapshot):\n%s", second.logLines(snapshotLine)[0],
 		store.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot FROM events.project_visibility FINAL WHERE project_key IN ('"+stale+"', '"+unstated+"') ORDER BY project_key"))
-	if n := publicRows(t, store, stale); n != 0 {
-		t.Errorf("step 4: legion_reader reads %d rows of %s in the public views after the boot's snapshot, want none: Postgres holds it private, though the store's newest event of it says public", n, stale)
+	staleAfter, unstatedAfter := publicRows(t, store, stale), publicRows(t, store, unstated)
+	t.Logf("step 4: after the snapshot legion_reader reads %d rows of %s and %d of %s in the public views", staleAfter, stale, unstatedAfter, unstated)
+	if staleAfter != 0 {
+		t.Errorf("step 4: legion_reader reads %d rows of %s in the public views after the boot's snapshot, want none: Postgres holds it private, though the store's newest event of it says public", staleAfter, stale)
 	}
-	if n := publicRows(t, store, unstated); n != unstatedRows {
-		t.Errorf("step 4: legion_reader reads %d rows of %s in the public views after the boot's snapshot, want its %d rows: Postgres holds it public", n, unstated, unstatedRows)
+	if unstatedAfter != unstatedRows {
+		t.Errorf("step 4: legion_reader reads %d rows of %s in the public views after the boot's snapshot, want its %d rows: Postgres holds it public", unstatedAfter, unstated, unstatedRows)
 	}
-	t.Logf("step 4: after the snapshot %s is in no public view, and %s is %d rows of them", stale, unstated, publicRows(t, store, unstated))
 
 	// Step 5.
 	second.Terminate(t)
