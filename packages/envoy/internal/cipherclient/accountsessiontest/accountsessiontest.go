@@ -1,9 +1,9 @@
 // Package accountsessiontest stands in for what an account session at the broker
 // (cipherclient.AccountSession) reaches: the metadata server and IAM Credentials that mint the
-// account's identity token, the broker's exchange, enrollment, request, cancel and release routes,
-// the airlock proxy, and GitHub's repository read. Each stand checks what the real one checks of
-// the calls the session makes, and keeps what it was asked, so a test reads which session asked
-// for which profile and which profile's token reached GitHub.
+// account's identity token, the broker's exchange, enrollment, renewal, request, cancel and release
+// routes, the airlock proxy, and GitHub's repository read. Each stand checks what the real one
+// checks of the calls the session makes, and keeps what it was asked, so a test reads which
+// session asked for which profile and which profile's token reached GitHub.
 package accountsessiontest
 
 import (
@@ -54,6 +54,14 @@ const (
 	metadataHostVar = "GCE_METADATA_HOST"
 )
 
+const (
+	// leaseLength is how long an enrollment or a renewal extends a session's lease.
+	leaseLength = 15 * time.Minute
+	// credentialLife is how long a traded credential lives: as long as the Google identity token
+	// it was traded for.
+	credentialLife = time.Hour
+)
+
 // Request is one POST /v1/requests the broker stand took: the profiles its signed object names,
 // the service of the session that signed it, that session's enrollment, and whether that session
 // cancelled it while the broker held it for an approver (Hold).
@@ -90,26 +98,36 @@ type Rig struct {
 	caPEM    string
 	upstream map[string]http.Handler
 
-	mu          sync.Mutex
-	services    map[string]string
-	refused     map[string]string
-	holds       map[string]bool
-	pending     map[string]bool
-	credentials map[string]credential
-	enrollments map[string]*enrollment
-	grants      map[string]*grant
-	requests    []Request
-	requestIDs  map[string]int
-	seen        []Seen
-	reads       []Read
-	trades      int
+	mu           sync.Mutex
+	services     map[string]string
+	refused      map[string]string
+	holds        map[string]bool
+	pending      map[string]bool
+	credentials  map[string]*credential
+	credentialOf map[string]string
+	enrollments  map[string]*enrollment
+	grants       map[string]*grant
+	requests     []Request
+	requestIDs   map[string]int
+	seen         []Seen
+	reads        []Read
+	trades       int
 }
 
-type credential struct{ thumbprint, service string }
-
-type enrollment struct {
+// credential is a launcher credential a trade minted: the key it is bound to, the service of the
+// account it was traded for, and when it ends, as the Google identity token traded for it does.
+type credential struct {
 	thumbprint, service string
-	live                bool
+	expires             time.Time
+}
+
+// enrollment is a session's key enrolled under a credential for a runtime. Its lease is what
+// enrollment and renewal answer; live is what ends it (EndSessions), and its credential ending
+// does not.
+type enrollment struct {
+	thumbprint, service, credential, runtime string
+	lease                                    time.Time
+	live                                     bool
 }
 
 type grant struct {
@@ -131,16 +149,17 @@ func NewRig(t testing.TB, account string) *Rig {
 func NewProcessRig(t testing.TB, account string) *Rig {
 	t.Helper()
 	r := &Rig{
-		t:           t,
-		upstream:    map[string]http.Handler{},
-		services:    map[string]string{account: WriterService},
-		refused:     map[string]string{},
-		holds:       map[string]bool{},
-		pending:     map[string]bool{},
-		requestIDs:  map[string]int{},
-		credentials: map[string]credential{},
-		enrollments: map[string]*enrollment{},
-		grants:      map[string]*grant{},
+		t:            t,
+		upstream:     map[string]http.Handler{},
+		services:     map[string]string{account: WriterService},
+		refused:      map[string]string{},
+		holds:        map[string]bool{},
+		pending:      map[string]bool{},
+		requestIDs:   map[string]int{},
+		credentials:  map[string]*credential{},
+		credentialOf: map[string]string{},
+		enrollments:  map[string]*enrollment{},
+		grants:       map[string]*grant{},
 	}
 	r.makeAuthority()
 	metadata := httptest.NewServer(http.HandlerFunc(r.serveMetadata))
@@ -215,6 +234,17 @@ func (r *Rig) EndSessions() {
 	defer r.mu.Unlock()
 	for _, e := range r.enrollments {
 		e.live = false
+	}
+}
+
+// ExpireCredential ends the credential account's trades hold, now, as the expiry of the Google
+// identity token it was traded for ends it. Each session it enrolled stays live until its lease
+// lapses, but its renewal is refused ENROLLMENT_NOT_LIVE; the next trade makes it live again.
+func (r *Rig) ExpireCredential(account string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c := r.credentials[r.credentialOf[account]]; c != nil {
+		c.expires = time.Now()
 	}
 }
 
@@ -316,9 +346,7 @@ func (r *Rig) serveBroker(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodPost && path == "/v1/enrollments":
 		r.serveEnroll(w, req)
 	case req.Method == http.MethodPost && strings.HasPrefix(path, "/v1/enrollments/") && strings.HasSuffix(path, "/renew"):
-		if _, ok := r.sessionOf(w, req); ok {
-			writeJSON(w, http.StatusOK, map[string]any{"lease_expires_at": time.Now().Add(15 * time.Minute)})
-		}
+		r.serveRenew(w, req)
 	case req.Method == http.MethodPost && path == "/v1/requests":
 		r.serveRequest(w, req)
 	case req.Method == http.MethodPost && strings.HasPrefix(path, "/v1/requests/") && strings.HasSuffix(path, "/cancel"):
@@ -332,6 +360,8 @@ func (r *Rig) serveBroker(w http.ResponseWriter, req *http.Request) {
 
 // serveTrade is the exchange of a machine's Google identity token: a DPoP proof of the key the
 // credential is bound to, a session name, and a token minted for Audience of a listed account.
+// Each account holds one credential, which every trade of it binds to the trade's key and makes
+// live for credentialLife again: every trade answers the same credential id.
 func (r *Rig) serveTrade(w http.ResponseWriter, req *http.Request) {
 	thumbprint, err := dpopThumbprint(req.Header.Get("DPoP"), r.BrokerURL+"/v1/oauth/token")
 	if err != nil {
@@ -360,8 +390,12 @@ func (r *Rig) serveTrade(w http.ResponseWriter, req *http.Request) {
 	}
 	r.mu.Lock()
 	r.trades++
-	id := fmt.Sprintf("credential-%d", r.trades)
-	r.credentials[id] = credential{thumbprint: thumbprint, service: service}
+	id, traded := r.credentialOf[account]
+	if !traded {
+		id = fmt.Sprintf("credential-%d", len(r.credentialOf)+1)
+		r.credentialOf[account] = id
+	}
+	r.credentials[id] = &credential{thumbprint: thumbprint, service: service, expires: time.Now().Add(credentialLife)}
 	r.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token": randomText(), "token_type": "DPoP", "expires_in": 900, "credential_id": id,
@@ -369,33 +403,86 @@ func (r *Rig) serveTrade(w http.ResponseWriter, req *http.Request) {
 	})
 }
 
-// serveEnroll enrolls the key a launcher proof of a traded credential names, under that
-// credential's service.
+// serveEnroll enrolls the key a launcher proof of a live credential names, for the runtime the
+// body names, under that credential's service. A runtime the credential already holds a live
+// enrollment for gets that enrollment back for the same key, and is refused 409 ALREADY_ENROLLED
+// for another.
 func (r *Rig) serveEnroll(w http.ResponseWriter, req *http.Request) {
 	verifier := proof.Verifier{Skew: time.Minute, Replay: fresh, LookupLauncher: func(_ context.Context, id string) (string, bool, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		c, ok := r.credentials[id]
-		return c.thumbprint, ok, nil
+		if !ok {
+			return "", false, nil
+		}
+		return c.thumbprint, time.Now().Before(c.expires), nil
 	}}
 	subject, err := verifier.Verify(req.Context(), req.Header.Get("Proof"), req.Method, r.BrokerURL+req.URL.Path, time.Now())
-	var body struct {
-		Kind, Thumbprint string
-	}
-	if err != nil || subject.LauncherID == "" || json.NewDecoder(req.Body).Decode(&body) != nil || body.Kind != "session" || body.Thumbprint == "" {
+	if err != nil || subject.LauncherID == "" {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "PROOF_INVALID", "error": "proof invalid"})
 		return
 	}
+	var body struct {
+		Kind       string `json:"kind"`
+		RuntimeID  string `json:"runtime_id"`
+		Thumbprint string `json:"thumbprint"`
+	}
+	if json.NewDecoder(req.Body).Decode(&body) != nil || body.Kind != "session" || body.RuntimeID == "" || body.Thumbprint == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_REQUEST", "error": "a session enrollment names its runtime and its key"})
+		return
+	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, e := range r.enrollments {
+		if !e.live || e.credential != subject.LauncherID || e.runtime != body.RuntimeID {
+			continue
+		}
+		if e.thumbprint != body.Thumbprint {
+			writeJSON(w, http.StatusConflict, map[string]string{"code": "ALREADY_ENROLLED", "error": "this runtime is already enrolled and live"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"enrollment_id": id, "lease_expires_at": e.lease})
+		return
+	}
 	id := fmt.Sprintf("enrollment-%d", len(r.enrollments)+1)
-	r.enrollments[id] = &enrollment{thumbprint: body.Thumbprint, service: r.credentials[subject.LauncherID].service, live: true}
-	r.mu.Unlock()
-	writeJSON(w, http.StatusCreated, map[string]any{"enrollment_id": id, "lease_expires_at": time.Now().Add(15 * time.Minute)})
+	e := &enrollment{
+		thumbprint: body.Thumbprint, service: r.credentials[subject.LauncherID].service, credential: subject.LauncherID,
+		runtime: body.RuntimeID, lease: time.Now().Add(leaseLength), live: true,
+	}
+	r.enrollments[id] = e
+	writeJSON(w, http.StatusCreated, map[string]any{"enrollment_id": id, "lease_expires_at": e.lease})
+}
+
+// serveRenew extends the lease of the enrollment a session proof names. An enrollment that is not
+// live, or whose credential has ended though its lease has not, is refused ENROLLMENT_NOT_LIVE,
+// which the real renew route alone answers.
+func (r *Rig) serveRenew(w http.ResponseWriter, req *http.Request) {
+	id, ok := r.verifySession(w, req, "ENROLLMENT_NOT_LIVE", "enrollment is not live")
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := r.enrollments[id]
+	if !time.Now().Before(r.credentials[e.credential].expires) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "ENROLLMENT_NOT_LIVE", "error": "the machine login that enrolled this session has ended"})
+		return
+	}
+	e.lease = time.Now().Add(leaseLength)
+	writeJSON(w, http.StatusOK, map[string]any{"lease_expires_at": e.lease})
 }
 
 // sessionOf is the enrollment a session proof names, answering the refusal itself where there is
-// none: PROOF_INVALID, saying "not live" for an enrollment it ended.
+// none: PROOF_INVALID, saying "not live" for an enrollment it ended, as every session route but
+// renew answers one.
 func (r *Rig) sessionOf(w http.ResponseWriter, req *http.Request) (string, bool) {
+	return r.verifySession(w, req, "PROOF_INVALID", "proof invalid: not live")
+}
+
+// verifySession is the enrollment a session proof names, answering the refusal itself where there
+// is none: 401 with notLiveCode and notLiveSaid for an enrollment that is not live, and 401
+// PROOF_INVALID for any other proof that fails.
+func (r *Rig) verifySession(w http.ResponseWriter, req *http.Request, notLiveCode, notLiveSaid string) (string, bool) {
 	verifier := proof.Verifier{Skew: time.Minute, Replay: fresh, Lookup: func(_ context.Context, id string) (string, bool, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -408,7 +495,7 @@ func (r *Rig) sessionOf(w http.ResponseWriter, req *http.Request) (string, bool)
 	subject, err := verifier.Verify(req.Context(), req.Header.Get("Proof"), req.Method, r.BrokerURL+req.URL.Path, time.Now())
 	switch {
 	case err != nil && strings.Contains(err.Error(), "not live"):
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "PROOF_INVALID", "error": "proof invalid: not live"})
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": notLiveCode, "error": notLiveSaid})
 		return "", false
 	case err != nil || subject.EnrollmentID == "":
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "PROOF_INVALID", "error": "proof invalid"})

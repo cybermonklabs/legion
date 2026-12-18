@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,12 +56,12 @@ type AccountSessionConfig struct {
 // where the broker says the session is not live. Its methods are safe for concurrent use; they
 // run one at a time.
 type AccountSession struct {
-	cfg     AccountSessionConfig
-	http    *http.Client
-	log     *slog.Logger
-	runtime string
-	now     func() time.Time
-	access  oauth2.TokenSource
+	cfg    AccountSessionConfig
+	http   *http.Client
+	log    *slog.Logger
+	host   string
+	now    func() time.Time
+	access oauth2.TokenSource
 
 	mu            sync.Mutex
 	current       *accountSession
@@ -103,7 +104,7 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 	case cfg.Reason == "":
 		return nil, errors.New("cipherclient: an account session names no reason")
 	}
-	runtime, err := os.Hostname()
+	host, err := os.Hostname()
 	if err != nil {
 		return nil, fmt.Errorf("cipherclient: read this host's name, which names the session's runtime: %w", err)
 	}
@@ -116,7 +117,7 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 		log = slog.Default()
 	}
 	return &AccountSession{
-		cfg: cfg, http: redirects.Refused(httpClient), log: log, runtime: runtime, now: time.Now,
+		cfg: cfg, http: redirects.Refused(httpClient), log: log, host: host, now: time.Now,
 		access: oauth2.ReuseTokenSource(nil, googleidentity.AccessTokenSource()),
 	}, nil
 }
@@ -237,7 +238,8 @@ func (a accountIdentity) Describe() string {
 
 // register makes a session of a new key: the account's identity token, minted for the Google
 // exchange audience the broker names, traded for a launcher credential, under which the key is
-// enrolled. The session held before goes, whether or not the new one is made.
+// enrolled for a runtime of its own. The session held before goes, whether or not the new one is
+// made.
 func (s *AccountSession) register(ctx context.Context) (*accountSession, error) {
 	s.current = nil
 	s.registrations++
@@ -268,7 +270,13 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 	if err != nil {
 		return nil, err
 	}
-	body, err := json.Marshal(map[string]string{"kind": "session", "runtime_id": s.runtime, "thumbprint": thumbprint})
+	// Every trade of the account answers the same credential, an enrollment stays live up to a
+	// lease past that credential's expiry, and the broker refuses a new key for a runtime whose
+	// enrollment is live: so each key enrolls for a runtime of its own, this host and a random
+	// suffix, and neither a registration after the credential expired nor a restart waits out
+	// the old lease.
+	runtime := s.host + ":" + rand.Text()
+	body, err := json.Marshal(map[string]string{"kind": "session", "runtime_id": runtime, "thumbprint": thumbprint})
 	if err != nil {
 		return nil, err
 	}
