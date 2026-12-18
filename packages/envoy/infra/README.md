@@ -993,6 +993,7 @@ It defaults to an empty list, which leaves the window off even if the worker run
 `mergeWindowQueueCaps` gives each of those repositories its merge queue cap, and no repository has one by default.
 `mergeBotModes` gives each of those repositories its merge bot mode, and every repository's bot is off by default.
 `mergeBotGroupSizes` gives each print, stage, drain or land repository its fixed maximum group size N.
+`mergeBotChainDepths` gives each of those repositories its merge bot chain depth, and every repository has depth 1 by default.
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5
@@ -1442,6 +1443,12 @@ The component refuses any other entry and the map with `clusterOnly`.
 Every repository in print, stage, drain or land mode needs N: cybermonklabs/legion uses 4.
 With every repository off, an empty map is allowed and renders no variable.
 GitHub's queue capacity, concurrent builds and the merge-window queue cap are separate settings; neither GitHub's maximum nor failed groups change N.
+
+`mergeBotChainDepths` is an optional map of a repository's `owner/name` to its chain depth D: how many of the repository's merge bot groups may be unmerged at once, a passed group that waits to merge included, each group after the first built on the staging commit of the group ahead while that group is in flight.
+The component renders the depths in `DISPATCH_MERGE_BOT_CHAIN_DEPTHS` as `owner/name=<D>` entries, in the order of the names, separated by commas.
+An empty map is the default: the component omits the variable and every repository has depth 1.
+Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once, and D must be from 1 through 2147483647; the component refuses any other entry and the map with `clusterOnly`.
+A change of a depth is a change of the app's environment, so the next update rolls the app.
 
 The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and tested-tree checks.
 
