@@ -1135,7 +1135,9 @@ func TestADumpTakenBetweenC1AndC2RestoresInParallel(t *testing.T) {
 	} {
 		t.Run(variant.name, func(t *testing.T) {
 			t.Parallel()
-			s := openMigratedTestStore(t, blockSpansCopyMigration)
+			// The copy's tick reads the tables of every later migration too (the owner lock's
+			// artifact_deletions, the block index's event cursor), so the store is migrated whole.
+			s := openTestStore(t)
 			doc := seedBlockSpansDocument(t, s, "spec")
 			if _, err := s.Pool.Exec(ctx, mainBlockTextsUpsert, doc, 1, []string{"b-outer", "b-inner"}, []string{"alpha beta", "beta"}); err != nil {
 				t.Fatalf("write block texts as an earlier build does: %v", err)

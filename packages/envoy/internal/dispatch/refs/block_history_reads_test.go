@@ -45,6 +45,10 @@ var historyReader = model.Actor{Kind: "user", ID: "alice"}
 // historyOrigins are the origins the inventory reads first lines under, the test servers'.
 var historyOrigins = text.NewOrigins("https://dispatch.example")
 
+// historyViewer is what the prefix reads read for historyReader: a person who reads every project,
+// since which project a block's document is in is no part of what this test compares.
+var historyViewer = refs.Viewer{Human: true, Projects: model.Viewer{All: true}, Origins: historyOrigins}
+
 // historyCopyTicks is the most ticks the subject's copy runs before the test fails.
 const historyCopyTicks = 100
 
@@ -801,7 +805,7 @@ func writtenCandidates(candidates []refs.Candidate) string {
 func subjectResolvePrefix(ctx context.Context, database *store.Store, documents []readDocument) (map[string]string, error) {
 	return readEach(prefixedPins(documents), func(p prefixedPin) (string, string, error) {
 		candidate, err := refs.ResolvePrefix(ctx, database.Pool, historyReader, refs.BlockNodeKind,
-			refs.Scope{Document: p.document.refKey, Version: p.version}, p.prefix, refs.Viewer{Human: true, Origins: historyOrigins})
+			refs.Scope{Document: p.document.refKey, Version: p.version}, p.prefix, historyViewer)
 		var ambiguous *refs.ErrPrefixAmbiguous
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
@@ -890,7 +894,7 @@ func subjectResolvePrefixes(ctx context.Context, database *store.Store, document
 	for index, p := range pins {
 		ids[index] = refs.ShortID{Kind: refs.BlockNodeKind, Scope: refs.Scope{Document: p.document.refKey, Version: p.version}, Prefix: p.prefix}
 	}
-	whole, ambiguous, err := refs.ResolvePrefixes(ctx, database.Pool, &historyReader, refs.Viewer{Human: true, Origins: historyOrigins}, ids)
+	whole, ambiguous, err := refs.ResolvePrefixes(ctx, database.Pool, &historyReader, historyViewer, ids)
 	if err != nil {
 		return nil, err
 	}
