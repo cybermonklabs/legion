@@ -386,6 +386,13 @@ func TestHandoverEachConditionFailsItsPlantedFault(t *testing.T) {
 		{name: "a success the bot posts while the call reads pending", plant: func(h plant) {
 			h.insert(h.find(0, asyncResult("merged")), appCall("POST", "/repos/acme/spike/check-runs", 201, `{"name":"merge-bot","head_sha":"commit-8","conclusion":"success"}`))
 		}},
+		{name: "a neutral post while the call reads pending", plant: func(h plant) {
+			// Neutral still passes GitHub's required check: it revokes nothing, so it is no failure.
+			h.insert(h.find(0, asyncResult("merged")), appCall("POST", "/repos/acme/spike/check-runs", 201, `{"name":"merge-bot","head_sha":"commit-8","conclusion":"neutral"}`))
+		}},
+		{name: "a cancelled post while the call reads pending", fault: "the bot posted merge-bot cancelled on commit-14 while merge-async on #8 still read pending", plant: func(h plant) {
+			h.insert(h.find(0, asyncResult("merged")), appCall("POST", "/repos/acme/spike/check-runs", 201, `{"name":"merge-bot","head_sha":"commit-14","conclusion":"cancelled"}`))
+		}},
 		{name: "a result read of another request", fault: "the rollback's write came while merge-async on #8 still read pending", plant: func(h plant) {
 			h.r.Steps[h.find(0, asyncResult("merged"))].UUID = "another-request"
 		}},
@@ -417,6 +424,14 @@ func TestHandoverEachConditionFailsItsPlantedFault(t *testing.T) {
 		}},
 		{name: "a failure GitHub refused", fault: "#6's merge-bot success on commit-14 stood at the rollback's write", plant: func(h plant) {
 			h.r.Steps[h.find(0, postOf("failure", "commit-14"))].Status = 422
+		}},
+		{name: "a neutral merge-bot left standing", fault: "#6's merge-bot neutral on commit-14 stood at the rollback's write", plant: func(h plant) {
+			// GitHub reads a neutral required check as passing, so it lets another token merge.
+			h.r.Steps[h.find(0, postOf("failure", "commit-14"))].Body = json.RawMessage(`{"name":"merge-bot","head_sha":"commit-14","conclusion":"neutral"}`)
+		}},
+		{name: "a skipped merge-bot as the only post on a stopped head", fault: "#6's merge-bot skipped on commit-14 stood at the rollback's write", plant: func(h plant) {
+			h.r.Steps[h.find(0, postOf("success", "commit-14"))].Body = json.RawMessage(`{"name":"merge-bot","head_sha":"commit-14","conclusion":"skipped"}`)
+			h.delete(h.find(0, postOf("failure", "commit-14")))
 		}},
 		{name: "no stopped group", fault: "the record holds no stopped group: no head where the bot posted merge-bot success and did not merge", plant: func(h plant) {
 			h.delete(h.find(0, postOf("failure", "commit-14")))

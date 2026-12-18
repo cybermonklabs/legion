@@ -434,14 +434,14 @@ func (h *handoverRunner) measure(ctx context.Context) error {
 	if err := h.readMain(ctx); err != nil {
 		return err
 	}
-	if err := h.post(ctx, stopped.Head, "success"); err != nil {
+	if err := h.postSuccess(ctx, stopped.Head); err != nil {
 		return err
 	}
 	if err := h.readMain(ctx); err != nil {
 		return err
 	}
 	for _, layer := range layers {
-		if err := h.post(ctx, layer.Head, "success"); err != nil {
+		if err := h.postSuccess(ctx, layer.Head); err != nil {
 			return err
 		}
 	}
@@ -752,7 +752,16 @@ func (h *handoverRunner) post(ctx context.Context, head, conclusion string) erro
 	if check.App.ID != queueWriterAppID {
 		return fmt.Errorf("merge-bot on %s comes from App %d, not %d", head, check.App.ID, queueWriterAppID)
 	}
-	if conclusion == "success" && !slices.Contains(h.posted, head) {
+	return nil
+}
+
+// postSuccess posts the bot's merge-bot success on head and notes the head, which revoke later fails
+// unless it merged.
+func (h *handoverRunner) postSuccess(ctx context.Context, head string) error {
+	if err := h.post(ctx, head, "success"); err != nil {
+		return err
+	}
+	if !slices.Contains(h.posted, head) {
 		h.posted = append(h.posted, head)
 	}
 	return nil
@@ -778,7 +787,7 @@ func (h *handoverRunner) land(ctx context.Context, pr handoverPull) error {
 	if err := h.readMain(ctx); err != nil {
 		return err
 	}
-	if err := h.post(ctx, pr.Head, "success"); err != nil {
+	if err := h.postSuccess(ctx, pr.Head); err != nil {
 		return err
 	}
 	merged, err := h.merge(ctx, h.c, pr)

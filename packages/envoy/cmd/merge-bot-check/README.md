@@ -292,7 +292,9 @@ passes when the record shows each of these:
 - a `merge-async` call that read pending reads `merged` or `failed` before the rollback's write,
   and before any failure the bot posts;
 - at the rollback's write no head holds the bot's success unless the bot merged it, and no other
-  token merged while `merge-bot` was required;
+  token merged while `merge-bot` was required. A `neutral` or `skipped` merge-bot counts as a
+  success here, since GitHub reads a required check as passing on either (cievidence's pass and
+  no-result classes); any other conclusion revokes it;
 - the rollback's write returns the captured rules: the `merge_queue` rule with each parameter, and
   `merge-bot` no longer required; the check names a changed parameter or rule;
 - no pull request merges after it except through a merge group; a merge group built after it

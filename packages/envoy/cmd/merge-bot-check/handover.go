@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 // The handover (spec, "The cutover and its rollback"; verification c-handover): the cutover is one
@@ -728,9 +730,17 @@ func (j *handoverJudge) workflows() {
 	}
 }
 
-// pendingResolved fails a rollback's write or a failure post that comes while a merge-async call that
-// read pending still reads pending: before the rollback's write each such call is read until it
-// resolves, merged or failed, and the failures come after.
+// lets is whether a merge-bot conclusion lets GitHub merge where merge-bot is required: GitHub reads
+// a required check run as passing on success, neutral or skipped, cievidence's pass and no-result
+// classes. A post that lets GitHub merge is the bot's success in the rules below; any other revokes it.
+func lets(conclusion string) bool {
+	class := cievidence.Conclusion(conclusion).Class()
+	return class == cievidence.ClassPass || class == cievidence.ClassNoResult
+}
+
+// pendingResolved fails a rollback's write or a revoking post (one that does not let GitHub merge)
+// that comes while a merge-async call that read pending still reads pending: before the rollback's
+// write each such call is read until it resolves, merged or failed, and the failures come after.
 func (j *handoverJudge) pendingResolved() {
 	type call struct {
 		at, number, resolved int
@@ -761,17 +771,17 @@ func (j *handoverJudge) pendingResolved() {
 			j.fail("the rollback's write came while merge-async on #%d still read pending", c.number)
 		}
 		for i := c.at + 1; i < j.back; i++ {
-			if head, conclusion, _, ok := mergeBotPost(j.r.Steps[i]); ok && conclusion != "success" && (c.resolved < 0 || i < c.resolved) {
+			if head, conclusion, _, ok := mergeBotPost(j.r.Steps[i]); ok && !lets(conclusion) && (c.resolved < 0 || i < c.resolved) {
 				j.fail("the bot posted merge-bot %s on %s while merge-async on #%d still read pending", conclusion, head, c.number)
 			}
 		}
 	}
 }
 
-// noSuccessStands fails each head whose latest merge-bot from the bot is a success at the rollback's
-// write, and which the bot did not merge by then: by a merge call GitHub answered 200, or as a layer
-// of a merge-async call that read merged. Another token's merge while merge-bot is required fails
-// too. A run with no such head shows no stopped group.
+// noSuccessStands fails each head whose latest merge-bot from the bot still lets GitHub merge at the
+// rollback's write (lets), and which the bot did not merge by then: by a merge call GitHub answered
+// 200, or as a layer of a merge-async call that read merged. Another token's merge while merge-bot is
+// required fails too. A run with no such head shows no stopped group.
 func (j *handoverJudge) noSuccessStands() {
 	merged := map[string]bool{}
 	latest := map[string]string{}
@@ -791,7 +801,7 @@ func (j *handoverJudge) noSuccessStands() {
 			}
 		}
 		if head, conclusion, taken, ok := mergeBotPost(s); ok && taken {
-			if conclusion == "success" && !slices.Contains(heads, head) {
+			if lets(conclusion) && !slices.Contains(heads, head) {
 				heads = append(heads, head)
 			}
 			latest[head] = conclusion
@@ -803,8 +813,8 @@ func (j *handoverJudge) noSuccessStands() {
 			continue
 		}
 		stopped++
-		if latest[head] == "success" {
-			j.fail("%s's merge-bot success on %s stood at the rollback's write", j.pullOf(head), head)
+		if lets(latest[head]) {
+			j.fail("%s's merge-bot %s on %s stood at the rollback's write", j.pullOf(head), latest[head], head)
 		}
 	}
 	if stopped == 0 {
