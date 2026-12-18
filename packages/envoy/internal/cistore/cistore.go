@@ -1582,10 +1582,24 @@ func (s *Store) Record(ctx context.Context, observation contracts.CIObservation)
 // head does not change and only the record's content arrives sooner, and it re-arms the record as
 // any other change does, so the summary loop settles each record it changed.
 //
-// The first failed write is the error, with the heads changed before it: the webhook route logs
-// those and answers the delivery as it answers a failed attributed write, and nothing is
-// published.
+// It answers only once the copy has read the bucket whole (kvwatch.Watcher.Servable), waiting
+// for that within RecordWait: from the listener's start until its copy's first read completes,
+// the commit index names no record, and a delivery answered then would be answered as if its
+// commit had none, with a 200 that GitHub never redelivers. It answers kvwatch.ErrRefilling
+// instead, which the webhook route answers 503, and the redelivery sweep asks for it again.
+//
+// A record past its bounds refuses the observation (bus.ErrTooLarge), as it refuses every
+// observation it has not seen: that is the record's own outcome, logged here, and the write goes
+// on to the commit's other records. Any other failed write is the error, with the heads changed
+// before it: the webhook route logs those and answers the delivery as it answers a failed
+// attributed write, and nothing is published.
 func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
+	wait, cancel := s.clock.WithTimeout(ctx, RecordWait)
+	_ = s.watcher.WaitReady(wait)
+	cancel()
+	if err := s.watcher.Servable(); err != nil {
+		return nil, err
+	}
 	heads := s.heldHeads(observation.Owner, observation.Repo, observation.SHA)
 	written := make([]contracts.CIHead, 0, len(heads))
 	for _, head := range heads {
@@ -1596,6 +1610,12 @@ func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservat
 			mutate = func(st *State) bool { return s.applySuite(st, held) }
 		}
 		changed, err := s.updateHeld(ctx, held.Owner, held.Repo, held.Number, held.SHA, s.marked(byHeld, mutate))
+		if errors.Is(err, bus.ErrTooLarge) {
+			s.logger.Warn("cistore: a held observation is past the bounds of a record of its commit, which keeps none of it",
+				slog.String("owner", held.Owner), slog.String("repo", held.Repo), slog.String("number", held.Number),
+				slog.String("sha", held.SHA), slog.String("error", err.Error()))
+			continue
+		}
 		if err != nil {
 			return written, err
 		}
