@@ -1,10 +1,13 @@
 package session
 
 import (
+	"log/slog"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -14,11 +17,16 @@ import (
 // since its consumer filters on both; a message for another session in either form is not counted.
 func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	// The pass's stream state read and its delete take the client's request wait
+	// (bus.WithRequestWait): a reapPass context has no deadline, and the delete goes through the
+	// bucket's jetstream handle. Its status read takes the registry's legacy handle's
+	// (WithSessionRequestWait). Both wait until the test's shared give-up, not their 10 s defaults.
+	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
 	// The held registry clock defines ages and registration timestamps; reapPass supplies a
 	// separate stationary budget clock. This registration precedes every server stamp below.
 	clock := &heldClock{now: time.Now()}
-	r := reapingRegistry(t, client, clock.Now)
+	var logs logtest.Buffer
+	r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	const sessionID = "ses_counted_forms"
 	publish := func(eventID, topic string) {
 		t.Helper()
@@ -55,4 +63,5 @@ func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	if got := counterValue(t, met, "stored"); got != 3 {
 		t.Fatalf("messages stored after the last registration = %d, want the 3 published for it in either form", got)
 	}
+	requireNoReaperWarning(t, &logs, reaperAgeWarning)
 }
