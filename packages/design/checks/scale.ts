@@ -149,17 +149,77 @@ export const radiusOnScale = (value: string) =>
 
 const SIZE_PROPERTY =
   /^(min-|max-)?(width|height|inline-size|block-size)$|^(min-|max-)?(inline|block)-size$/;
-const ABSOLUTE_LENGTH = /(?<![\w-])-?\d*\.?\d+(px|rem|pt|pc|cm|mm|in|q)\b/i;
-const RELATIVE = /%|\d(vw|vh|dvh|svh|lvh|dvw|svw|lvw|vi|vb|vmin|vmax|cqw|cqh|cqi|cqb|fr)\b/i;
+const MIN_WIDTH = /^min-(width|inline-size)$/;
 
 /** Whether `property` sets a box's width or height. */
 export const isSizeProperty = (property: string) => SIZE_PROPERTY.test(property);
 
-/** Whether a width or height is a fixed length that is not the page's own room: a length in
- *  pixels, rems or another absolute unit, but 1 px, with no share of the viewport or of the
- *  container in it. A length in ems follows the text, as an icon beside it does. */
-export function fixedSize(value: string): boolean {
-  const text = value.trim();
-  if (/^-?(0|1px|0px)$/.test(text)) return false;
-  return ABSOLUTE_LENGTH.test(text) && !RELATIVE.test(text);
+/** The sheet's fixed lengths for a box, in px: 0, the 1 px border, the spacing steps (4, 8, 12,
+ *  16, 24, 32), the 16 px mark, the 20 px avatar and slot, the 28 px indent and control, the 36 px
+ *  coarse control, the 40 px status place and the 44 px target. A minimum width may also be the
+ *  status place's 180 px. */
+const SHEET_LENGTHS = new Set([0, 1, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44]);
+const SHEET_MIN_WIDTHS = new Set([180]);
+
+/** CSS pixels in one of each absolute unit. */
+const PIXELS_PER: Readonly<Record<string, number>> = {
+  px: 1,
+  rem: 16,
+  pt: 96 / 72,
+  pc: 16,
+  in: 96,
+  cm: 96 / 2.54,
+  mm: 96 / 25.4,
+  q: 96 / 101.6,
+};
+const ABSOLUTE_LENGTH = /(?<![\w-])-?\d*\.?\d+(px|rem|pt|pc|cm|mm|in|q)\b/i;
+/** A share of the page's room, or a length that follows the text: a percentage, a viewport or
+ *  container unit, a fraction, an em, or a custom property other than the spacing tokens. */
+const ROOM =
+  /%|\d(vw|vh|dvh|svh|lvh|dvw|svw|lvw|vi|vb|vmin|vmax|cqw|cqh|cqi|cqb|fr|em|ex|ch|lh)\b|var\(--(?!spacing\b|spacing-indent\b)/i;
+
+/** The px a fixed length renders, or undefined where the value takes its length from the page's
+ *  room or from the text, or is a keyword. A fixed length that no single form below reads (a
+ *  `calc()` of absolute lengths) is NaN: fixed, and on no scale. */
+export function fixedPixels(value: string): number | undefined {
+  const text = value.trim().replace(/\s+/g, " ");
+  if (ROOM.test(text)) return undefined;
+  if (/^-?0(px)?$/.test(text)) return 0;
+  if (text === "var(--spacing)") return 4;
+  if (text === "var(--spacing-indent)") return 28;
+  const step =
+    /^calc\(var\(--spacing\) ?\* ?(-?\d*\.?\d+)\)$/.exec(text)?.[1] ??
+    /^calc\((-?\d*\.?\d+) ?\* ?var\(--spacing\)\)$/.exec(text)?.[1] ??
+    /^--spacing\((-?\d*\.?\d+)\)$/.exec(text)?.[1];
+  if (step !== undefined) return 4 * Number(step);
+  const length = /^(-?\d*\.?\d+)(px|rem|pt|pc|cm|mm|in|q)$/i.exec(text);
+  if (length !== null) {
+    return Number(length[1]) * (PIXELS_PER[(length[2] as string).toLowerCase()] ?? Number.NaN);
+  }
+  return ABSOLUTE_LENGTH.test(text) || /var\(--spacing/.test(text) ? Number.NaN : undefined;
+}
+
+/** Whether a width or height is a fixed length off the sheet, however it is written: a step
+ *  (`w-80`), an arbitrary value (`w-[137px]`, `w-[calc(var(--spacing)*80)]`) or a stylesheet's
+ *  own length. A share of the page's room, a container size, an em and a keyword are none. */
+export function sizeOffSheet(property: string, value: string): boolean {
+  const pixels = fixedPixels(value);
+  if (pixels === undefined) return false;
+  const length = Math.abs(pixels);
+  return !(SHEET_LENGTHS.has(length) || (MIN_WIDTH.test(property) && SHEET_MIN_WIDTHS.has(length)));
+}
+
+/** A custom property one of Tailwind's scales or the sheet's layers reads. */
+export const isScaleToken = (property: string) =>
+  /^--(spacing|radius|text|leading|font-weight|font|tracking|layer|color)(-|$)/.test(property);
+
+/** Whether a custom property outside the theme holds a fixed length, which a size or a space can
+ *  read through `var()` and so hide from the rules: a px or rem length but 0 and 1 px. Tailwind's
+ *  own `--tw-*` properties and the scale tokens, which the token rule holds, are none. */
+export function hiddenLength(property: string, value: string): boolean {
+  if (!property.startsWith("--") || property.startsWith("--tw-") || isScaleToken(property)) {
+    return false;
+  }
+  const pixels = fixedPixels(value);
+  return pixels !== undefined && ![0, 1].includes(Math.abs(pixels));
 }

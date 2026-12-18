@@ -130,10 +130,22 @@ const PLACED: readonly [string, string, readonly string[]][] = [
   [
     "size.tsx",
     '<div className="w-[137px] size-[18px] w-64 w-px max-w-md w-1/2 h-[calc(100vh-56px)]" />;',
-    ["size", "size"],
+    ["size", "size", "size"],
   ],
-  ["size.css", ".a { width: 16px; max-width: calc(100% - 24px); }", ["size"]],
-  ["textarea.tsx", '<textarea className="min-h-24" />;', []],
+  [
+    "size-steps.tsx",
+    '<div className="w-80 h-96 min-w-64 w-[calc(var(--spacing)*80)] w-4 h-7 size-5 min-h-11 h-10 min-w-45" />;',
+    ["size", "size", "size", "size"],
+  ],
+  [
+    "size.css",
+    ".a { width: 16px; max-width: calc(100% - 24px); }\n.b { width: calc(var(--spacing) * 80); }",
+    ["size"],
+  ],
+  ["size-max.css", ".a { max-width: 180px; min-width: 180px; }", ["size"]],
+  ["size-var.tsx", '<div className="[--pw:320px] w-(--pw) [--edge:1px]" />;', ["size"]],
+  ["size-var.css", ".x { --probe-w: 20rem; width: var(--probe-w); --gap-zero: 0; }", ["size"]],
+  ["textarea.tsx", '<textarea className="h-8" />;', []],
   ["dot-cn.ts", 'cn("size-2", "rounded-full");', []],
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the row's text is source that writes a template.
   ["measured.ts", "el.style.height = `${viewport.height}px`;\nel.style.top = rect.top + 'px';", []],
@@ -141,6 +153,32 @@ const PLACED: readonly [string, string, readonly string[]][] = [
     "style-choice.tsx",
     "<div style={{ padding: wide ? 13 : 15, zIndex: 5 }} />;",
     ["style", "style"],
+  ],
+  ["probe-consts.ts", "export const PAD = 13;\nexport const PADS = { s: 13, l: 15 } as const;", []],
+  [
+    "imported-const.tsx",
+    'import { PAD, PADS as P } from "./probe-consts";\n<div style={{ padding: PAD, margin: P.l }} />;',
+    ["style", "style"],
+  ],
+  [
+    "member-const.tsx",
+    "const BASE = 13;\nconst PADS = { s: BASE, l: BASE } as const;\n<div style={{ padding: PADS.s, margin: PADS[k] }} />;",
+    ["style", "style"],
+  ],
+  [
+    "arithmetic.ts",
+    'el.style.padding = 13 + "px";\nconst GAP = 13;\nel.style.gap = GAP + GAP + "px";',
+    ["style", "style"],
+  ],
+  [
+    "cleared.ts",
+    'el.style.paddingBottom = "";\nel.style.padding = open ? 13 : "";\nel.style.margin = null;\nel.style.gap = undefined;',
+    ["style"],
+  ],
+  [
+    "measured-table.ts",
+    "const sizes = { a: el.offsetHeight };\nel.style.height = sizes.a + 'px';\nel.style.width = sizes[k];",
+    [],
   ],
   [
     "mark-in-string.tsx",

@@ -15,10 +15,10 @@ import {
 } from "./css";
 import { isDesignValue } from "./design-value";
 import type { DesignRule, RuleDeclaration } from "./rule";
+import { ScriptIndex } from "./script-index";
 import type { SourceFile } from "./source";
 import { styleAliases, styleWrites } from "./style-writes";
 import type { ThemeTokens } from "./theme-tokens";
-import { parseScript } from "./typescript";
 
 /** A class that compiles only against a theme, as every app's stylesheet gives one, which shows
  *  that the stylesheet gives the classes their utilities. */
@@ -254,8 +254,14 @@ function checkStylesheet(
 
 /** Walks a script once, handing each node to every script rule and each style write it makes to
  *  every style rule. */
-function checkScript(file: SourceFile, rules: ReadonlyMap<string, DesignRule>, push: Push): void {
-  const source = parseScript(file.path, file.text);
+function checkScript(
+  file: SourceFile,
+  scripts: ScriptIndex,
+  rules: ReadonlyMap<string, DesignRule>,
+  push: Push
+): void {
+  const source = scripts.source(file.path);
+  if (source === undefined) throw new Error(`${file.path} is no script of this run`);
   const lineOf = (node: ts.Node) =>
     source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
   const scriptRules = [...rules].filter(([, rule]) => rule.script !== undefined);
@@ -271,7 +277,7 @@ function checkScript(file: SourceFile, rules: ReadonlyMap<string, DesignRule>, p
       styleWrites(
         node,
         (at, text, sets, value) => {
-          const design = value === undefined || isDesignValue(value);
+          const design = value === undefined || isDesignValue(value, scripts);
           for (const [rule, { styleWrite }] of styleRules) {
             if (styleWrite?.(text, sets, design) === true) {
               push({ file: file.path, line: lineOf(at), text, rule });
@@ -314,7 +320,8 @@ export async function designViolations(
   for (const file of files.filter((each) => each.path.endsWith(".css"))) {
     checkStylesheet(file, themeFiles.includes(file.path), theme, loaded, push);
   }
-  for (const file of scripts) checkScript(file, loaded, push);
+  const index = new ScriptIndex(scripts);
+  for (const file of scripts) checkScript(file, index, loaded, push);
 
   const marks = new Map(files.map((file) => [file.path, marksOf(file.text)]));
   for (const [file, byLine] of marks) {
