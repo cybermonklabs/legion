@@ -14,10 +14,6 @@ import (
 // definition outside the markdown names stays as the markdown alone reads it: a text main already
 // stores is not refused.
 
-// referringDefinition is the text of each definition written after an edit's markdown for a label
-// defined outside it, which no definition a writer sends holds.
-const referringDefinition = "pmdoc definition of a label defined outside this markdown"
-
 // DefinedFootnoteLabels is every footnote label markdown defines, each once, in order: the labels
 // of the footnote definitions its own parse holds, which are the labels an edit's insert or
 // replacement defines and the batch's other operations may refer to. A `[^label]:` line the
@@ -96,35 +92,42 @@ func ParseFragmentIntoReferring(markdown, parent string, labels []string, budget
 	})
 }
 
-// parseReferring is markdown as parse reads it with a definition written after it for each of
-// labels, the footnote labels the document or its batch defines outside markdown, that markdown
-// refers to, so each such reference is read as one. The definitions written after markdown are
-// dropped from the tree it answers. Where they do not come back as definitions of their own at
-// its end - markdown that leaves a fence or a container open takes them in - the markdown is
-// parsed alone.
+// parseReferring is markdown as parse reads it with a stand-in definition written after it for
+// each of labels, the footnote labels the document or its batch defines outside markdown, that
+// markdown refers to (WithStandInDefinitions), so each such reference is read as one. The
+// stand-ins are dropped from the tree it answers (withoutStandIns). Where they do not come back as
+// definitions of their own at its end - markdown that leaves a fence or a container open takes
+// them in - the markdown is parsed alone.
 func parseReferring(markdown string, labels []string, parse func(markdown string) (*Node, error)) (*Node, error) {
 	referred := referredLabels(markdown, labels)
 	if len(referred) == 0 {
 		return parse(markdown)
 	}
-	var full strings.Builder
-	full.WriteString(markdown)
-	for _, label := range referred {
-		full.WriteString("\n\n[^" + escapeFootnoteLabel(label) + "]: " + referringDefinition)
+	if doc, err := parse(WithStandInDefinitions(markdown, referred)); err == nil {
+		if kept, ok := withoutStandIns(doc, referred); ok {
+			return kept, nil
+		}
 	}
-	doc, err := parse(full.String())
-	if err != nil {
-		return parse(markdown)
-	}
+	return parse(markdown)
+}
+
+// withoutStandIns is doc, a parse of markdown with the stand-in definitions of referred after it
+// (WithStandInDefinitions), without those definitions, and whether each came back as a definition
+// of its own after something of markdown's. A stand-in is a definition of one of referred holding
+// standInDefinitionText. No definition the writer sent is one: referred holds no label markdown
+// defines (referredLabels), and a stand-in after markdown changes none of its blocks but an open
+// one, which then takes the stand-in in.
+func withoutStandIns(doc *Node, referred []string) (*Node, bool) {
 	kept := slices.DeleteFunc(slices.Clone(doc.Children), func(node *Node) bool {
-		label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
-		return node.Type == "footnote_definition" && slices.Contains(referred, label) && TextContent(node) == referringDefinition
+		return node.Type == "footnote_definition" &&
+			slices.Contains(referred, attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()) &&
+			TextContent(node) == standInDefinitionText
 	})
 	if len(doc.Children)-len(kept) != len(referred) || len(kept) == 0 {
-		return parse(markdown)
+		return nil, false
 	}
 	doc.Children = kept
-	return doc, nil
+	return doc, true
 }
 
 // ParseInlineReferring is ParseInline of markdown in which a reference to one of labels, the

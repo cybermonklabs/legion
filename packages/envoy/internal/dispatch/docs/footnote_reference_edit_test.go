@@ -13,8 +13,9 @@ import (
 // defines that label: a replace whose with ends in `[^1]` in the batch that inserts `[^1]: ...` at
 // the end, an insert of a paragraph referring to a definition the same batch inserts, a replace
 // whose with writes such a paragraph and another block, an insert of a paragraph referring to a
-// definition the document holds, a replace that does the same, and an insert into a decision
-// referring to a definition the document holds or the same batch inserts. A reference no
+// definition the document holds, a replace that does the same, an insert into a decision
+// referring to a definition the document holds or the same batch inserts, and an insert of a table
+// row referring to a definition the document holds or the same batch inserts. A reference no
 // definition names keeps the text main stores, so no text main stores is refused, and a `[^1]:`
 // line inside a code block the batch inserts is code, which defines nothing (INFRA-4345 R5, from
 // dispatch://INFRA-1134's two cases on GTM-8's proposal, where each read back `\[^1]`).
@@ -93,6 +94,25 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 			},
 			want:      ":::decision{#d1 replaced=\"false\"}\nWe ship.\n\nOn Friday.[^1]\n:::\n\n[^1]: Each range is a note.\n",
 			referring: "On Friday.",
+		},
+		{
+			// A row an insert adds to a table is read as rows of that table, which refer to the
+			// document's definitions as the insert's other markdown does.
+			name:      "an insert of a table row referring to the document's definition",
+			markdown:  "| a | b |\n| --- | --- |\n| c | d |\n\nIt happens.[^1]\n\n[^1]: Each range is a note.\n",
+			ops:       []model.EditOp{{Op: "insert", After: "d", Markdown: "| e[^1] | f |"}},
+			want:      "| a | b |\n| --- | --- |\n| c | d |\n| e[^1] | f |\n\nIt happens.[^1]\n\n[^1]: Each range is a note.\n",
+			referring: "e",
+		},
+		{
+			name:     "an insert of a table row and the insert of its definition, in one batch",
+			markdown: "| a | b |\n| --- | --- |\n| c | d |\n",
+			ops: []model.EditOp{
+				{Op: "insert", After: "d", Markdown: "| e[^1] | f |"},
+				{Op: "insert", After: "end", Markdown: "[^1]: Each range is a note."},
+			},
+			want:      "| a | b |\n| --- | --- |\n| c | d |\n| e[^1] | f |\n\n[^1]: Each range is a note.\n",
+			referring: "e",
 		},
 		{
 			name:     "a reference no definition names keeps main's text",

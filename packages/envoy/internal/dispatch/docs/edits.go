@@ -2504,8 +2504,10 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 			return nil, invalidSchemaOp("markdown", err)
 		}
 		// Rows first, judged against the target table's width; the block path below reads the
-		// fragment as a document of its own, whose tables are its own.
-		if out, inserted, err := valid.InsertTableRows(target, op.Markdown, after, budget); err != nil || inserted {
+		// fragment as a document of its own, whose tables are its own. A row, like the block path's
+		// markdown, takes a `[^label]` the document or the batch defines as a reference to that
+		// definition (batchTree.footnoteLabels, INFRA-4345 R5).
+		if out, inserted, err := valid.InsertTableRows(target, op.Markdown, after, tree.footnoteLabels(op.Markdown), budget); err != nil || inserted {
 			return out, invalidSchemaOp("markdown", err)
 		}
 		position := target.From
