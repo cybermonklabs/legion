@@ -1710,13 +1710,15 @@ func TestGateRegistrationCarriesAChangesRequestDispatchAlreadyShows(t *testing.T
 // A registration with no basis carries the person's newest review below the latest version:
 // stale, changes_requested, or either hidden by awaiting. A review-list read that races ahead
 // to another version carries neither; an approval of the latest uses ApprovedVersion instead,
-// and an agent's review is no person's review.
+// and an agent's review, or a person's plan review, is no person's review (dispatch.ByPerson),
+// whether the approval read or the review list shows it.
 func TestGateRegistrationCarriesThePersonsReviewOfAnOlderVersion(t *testing.T) {
 	h, facts, statuses := newArchitectHarnessGating(t, []record.DesignStep{record.DesignStepSpec}, nil, nil)
 	const stale, awaiting, raced, behindChanges, changed, latest, byAgent = "3b5d7f9a-1c2e-4f6a-8b0d-2c4e6a8b0d1f", "6c4e2a0b-8d6f-4b2d-9e0c-7a5b3d1f9e8c",
 		"5f4e3d2c-1b0a-4f9e-8d7c-6b5a4f3e2d1c", "2d4f6a8c-0e1b-4c3d-9f5e-7a9c1e3b5d7f", "8c6a4e2d-0b9f-4d7c-a5e3-1f9d7b5c3a1e",
 		"9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b", "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
-	documents := []string{stale, awaiting, raced, behindChanges, changed, latest, byAgent}
+	const planReview, planReviewListed = "4d3c2b1a-6f5e-4b8a-9d0c-1e2f3a4b5c6d", "7e6d5c4b-3a2f-4e1d-8c0b-9a8f7e6d5c4b"
+	documents := []string{stale, awaiting, raced, behindChanges, changed, latest, byAgent, planReview, planReviewListed}
 	statuses.documents = map[string]string{}
 	for _, document := range documents {
 		statuses.documents[document] = "LEGION-208"
@@ -1729,18 +1731,21 @@ func TestGateRegistrationCarriesThePersonsReviewOfAnOlderVersion(t *testing.T) {
 		return dispatch.Approval{State: "awaiting", LatestVersion: 4, Version: new(version), At: reviewed, Seq: 5, By: alice, AskID: "ask-4", WaitingOn: "human"}
 	}
 	statuses.approvals = map[string]dispatch.Approval{
-		stale:         {State: "stale", LatestVersion: 4, Version: new(3), At: reviewed, Seq: 5, By: alice},
-		awaiting:      open(3),
-		raced:         open(3),
-		behindChanges: open(3),
-		changed:       {State: "changes_requested", LatestVersion: 4, Version: new(3), Reason: &reason, At: reviewed, Seq: 5, By: alice},
-		latest:        {State: "approved", LatestVersion: 4, Version: new(4), At: reviewed, Seq: 5, By: alice},
-		byAgent:       {State: "stale", LatestVersion: 4, Version: new(3), At: reviewed, Seq: 5, By: agent},
+		stale:            {State: "stale", LatestVersion: 4, Version: new(3), At: reviewed, Seq: 5, By: alice},
+		awaiting:         open(3),
+		raced:            open(3),
+		behindChanges:    open(3),
+		changed:          {State: "changes_requested", LatestVersion: 4, Version: new(3), Reason: &reason, At: reviewed, Seq: 5, By: alice},
+		latest:           {State: "approved", LatestVersion: 4, Version: new(4), At: reviewed, Seq: 5, By: alice},
+		byAgent:          {State: "stale", LatestVersion: 4, Version: new(3), At: reviewed, Seq: 5, By: agent},
+		planReview:       {State: "stale", LatestVersion: 4, Version: new(3), At: reviewed, Seq: 5, By: alice, Kind: new("plan_review")},
+		planReviewListed: open(3),
 	}
 	statuses.reviews = map[string][]dispatch.Review{
-		awaiting:      {{Version: 3, State: "approved", Actor: alice}},
-		raced:         {{Version: 4, State: "approved", Actor: alice}, {Version: 3, State: "changes_requested", Actor: alice, Reason: reason}},
-		behindChanges: {{Version: 3, State: "changes_requested", Actor: alice, Reason: reason}, {Version: 3, State: "approved", Actor: alice}},
+		awaiting:         {{Version: 3, State: "approved", Actor: alice}},
+		raced:            {{Version: 4, State: "approved", Actor: alice}, {Version: 3, State: "changes_requested", Actor: alice, Reason: reason}},
+		behindChanges:    {{Version: 3, State: "changes_requested", Actor: alice, Reason: reason}, {Version: 3, State: "approved", Actor: alice}},
+		planReviewListed: {{Version: 3, State: "approved", Actor: alice, Kind: new("plan_review")}},
 	}
 	seedTree(t, h, "LEGION-208")
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -1754,7 +1759,8 @@ func TestGateRegistrationCarriesThePersonsReviewOfAnOlderVersion(t *testing.T) {
 	since, review := record.EventMark{Seq: 7}, record.EventMark{Seq: 5, At: reviewed}
 	older := &record.PersonApproval{Version: 3, Mark: review}
 	registration := func(artifact string) intake.GateRegistered {
-		return intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: artifact, Version: 4, DispatchVersion: 4, Since: since, By: rootArchitect208}
+		return intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: artifact, Version: 4, DispatchVersion: 4, Since: since, By: rootArchitect208,
+			Generation: treeGeneration}
 	}
 	withOlder := func(fact intake.GateRegistered, approval *record.PersonApproval, changes *record.EventMark, ask string) intake.GateRegistered {
 		fact.OlderApproval, fact.OlderChanges, fact.RequestAsk = approval, changes, ask
@@ -1770,6 +1776,8 @@ func TestGateRegistrationCarriesThePersonsReviewOfAnOlderVersion(t *testing.T) {
 		withOlder(registration(changed), nil, &review, ""),
 		approvedLatest,
 		registration(byAgent),
+		registration(planReview),
+		withOlder(registration(planReviewListed), nil, nil, "ask-4"),
 	}
 	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("gate facts = %#v, want %#v", got, want)

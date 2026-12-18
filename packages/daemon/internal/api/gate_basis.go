@@ -206,13 +206,12 @@ func approvalShown(approval dispatch.Approval) string {
 // (dispatch.Approval.ByPerson). Each refusal writes its own code, records nothing, and names what
 // Dispatch shows.
 //
-// Each of its own four reads logs an approval it shows that is no person's, once, right after the
+// Each of its own three reads logs an approval it shows that is no person's, once, right after the
 // read and before any branch decides on it (intake.NotAPersonsApprovalLine), with a `read` field
-// that names the read: the newest review of the root's own document (`reviews`), whatever the
-// approval read before it showed, since the two reads share no review id; a nearer ancestor's
-// approval (`nearer`); the ancestor's approval (`ancestor`); and each review the loop over the
-// ancestor's reviews under an open request visits (`ancestor_reviews`). The root's own approval
-// (own) is documentOfIssue's read, which logged it.
+// that names the read: a nearer ancestor's approval (`nearer`); the ancestor's approval
+// (`ancestor`); and each review the loop over the ancestor's reviews under an open request visits
+// (`ancestor_reviews`). The root's own approval (own) is documentOfIssue's read, and the newest
+// review of the root's own document is gateRegister's read of that list, each of which logged it.
 //
 // The reads come in a fixed order: the root's own document's reviews (reviews, the call's one read
 // of that list, which olderReview may have made already); the basis document; the root's child_of
@@ -247,9 +246,6 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 	list, err := reviews()
 	if err != nil {
 		return failed(&readFailure{what: "the reviews of " + document, err: err})
-	}
-	if len(list) > 0 {
-		intake.LogRefusedReview(s.log, root.Key, document, list[0], "read", "reviews")
 	}
 	if len(list) > 0 && list[0].State == "changes_requested" {
 		return refuse("ROOT_CHANGES_REQUESTED", "the newest review of %s's %s (%s) is a changes request on version %d by %s, whatever its approval shows now; a root follows that request, so request a person's approval of the issue's own document rather than registering on a basis",

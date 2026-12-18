@@ -549,8 +549,17 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	// Dispatch's review list of the document, read at most once for the call, and only by what
 	// needs it: what this read found of the person's review of a version below the latest
-	// (olderReview) and the basis check (registrationBasis) both take its one answer.
-	reviews := sync.OnceValues(func() ([]dispatch.Review, error) { return s.dispatch.Reviews(r.Context(), artifactID) })
+	// (olderReview) and the basis check (registrationBasis) both take its one answer. Both decide
+	// on who approved, so the read logs its newest review where that is an approval Dispatch does
+	// not record as a person's (intake.NotAPersonsApprovalLine), once, right after the read, with
+	// read `reviews`, whatever the approval read showed, since the two reads share no review id.
+	reviews := sync.OnceValues(func() ([]dispatch.Review, error) {
+		list, err := s.dispatch.Reviews(r.Context(), artifactID)
+		if err == nil && len(list) > 0 {
+			intake.LogRefusedReview(s.log, root.Key, artifactID, list[0], "read", "reviews")
+		}
+		return list, err
+	})
 	// The person's review of an older version travels with every version-mode registration,
 	// with a basis or with none. Hash-mode reads already carry Dispatch's approval and verdict
 	// through ReadApproval and registeredVerdict.
@@ -626,12 +635,12 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 //
 // Dispatch shows stale only for an older approval and changes_requested for a changes request.
 // Awaiting hides which kind of review it names, so the call's one review-list read settles it:
-// only the newest review, by a person and of the same version, may be carried. A review made
-// between the reads names the latest version or the open request's, not that older version.
-// A failed list read refuses the call and records nothing.
+// only the newest review, a person's (dispatch.Review.ByPerson) and of the same version, may be
+// carried. A review made between the reads names the latest version or the open request's, not
+// that older version. A failed list read refuses the call and records nothing.
 func (s *server) olderReview(w http.ResponseWriter, r *http.Request, document string, approval dispatch.Approval,
 	reviews func() ([]dispatch.Review, error)) (*record.PersonApproval, *record.EventMark, bool) {
-	if approval.Version == nil || *approval.Version >= approval.LatestVersion || !approval.By.Person() {
+	if approval.Version == nil || *approval.Version >= approval.LatestVersion || !approval.ByPerson() {
 		return nil, nil, true
 	}
 	version, mark := *approval.Version, record.EventMark{Seq: approval.Seq, At: approval.At}
@@ -643,7 +652,7 @@ func (s *server) olderReview(w http.ResponseWriter, r *http.Request, document st
 			return nil, nil, false
 		}
 		state = ""
-		if len(list) > 0 && list[0].Version == version && list[0].Actor.Person() {
+		if len(list) > 0 && list[0].Version == version && list[0].ByPerson() {
 			state = list[0].State
 		}
 	}
