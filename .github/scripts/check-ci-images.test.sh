@@ -1188,6 +1188,97 @@ check "fails" "$(is "$status" 1)"
 check "names the pull and the table that has no entry for it" \
   "$(contains "$out" "MODULE.bazel:15: the oci.pull ci_bun has no entry in bazel/images/tags.bzl's IMAGE_TAGS")"
 
+echo "case: rule 11 — an oci.pull of the base form, which an oci_image's base alone reads"
+# A test starts the image built on a base, through that image's own loader, never the base, so a
+# pull named base_<name> needs no IMAGE_TAGS entry. It is held to its row as every pull is.
+# base_pull <name>: a fixture whose MODULE.bazel also pulls base_bun at the bun row's digest, and
+# whose packages/image builds an oci_image on it. Echoes the fixture root.
+base_pull() {
+  local root
+  root=$(fixture "$1")
+  cat >> "$root/MODULE.bazel" <<YAML
+
+oci.pull(
+    name = "base_bun",
+    digest = "$BUN",
+    image = "$REGISTRY",
+    platforms = ["linux/amd64"],
+)
+YAML
+  mkdir -p "$root/packages/image"
+  cat > "$root/packages/image/BUILD.bazel" <<'YAML'
+load("@rules_oci//oci:defs.bzl", "oci_image")
+
+oci_image(
+    name = "image",
+    base = "@base_bun",
+)
+YAML
+  echo "$root"
+}
+root=$(base_pull base-pull)
+run_check tree "$root"
+check "a base pull that an oci_image's base alone reads passes" "$(is "$status" 0)"
+
+root=$(base_pull base-pull-digest-unknown)
+sed -i "s|digest = \"$BUN\"|digest = \"$UNKNOWN\"|" "$root/MODULE.bazel"
+run_check tree "$root"
+check "a base pull on a digest no row holds fails" "$(is "$status" 1)"
+check "names the pull and its line" \
+  "$(contains "$out" 'MODULE.bazel:15: the oci.pull base_bun names a digest no row of .github/ci-images.yaml holds')"
+
+root=$(base_pull base-pull-other-registry)
+sed -i "15,20s|image = \"$REGISTRY\"|image = \"docker.io/oven/bun\"|" "$root/MODULE.bazel"
+run_check tree "$root"
+check "a base pull from another registry fails" "$(is "$status" 1)"
+check "names the pull and the registry it found" \
+  "$(contains "$out" 'MODULE.bazel:15: the oci.pull base_bun names docker.io/oven/bun')"
+
+echo "case: rule 11 — a base pull that a loader of //bazel/images loads"
+root=$(base_pull base-pull-tagged)
+cat > "$root/bazel/images/tags.bzl" <<YAML
+IMAGE_TAGS = {
+    "//bazel/images:ci_nats": "$REGISTRY:nats-2.10-0a1b2c3d",
+    "//bazel/images:base_bun": "$REGISTRY:bun-1.3.14-1b2c3d4e",
+}
+YAML
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "names the entry and the base it loads" \
+  "$(contains "$out" 'bazel/images/tags.bzl:3: //bazel/images:base_bun loads the oci.pull base_bun of MODULE.bazel, a base')"
+
+echo "case: rule 11 — a base pull that a test's images or a loader of its own reads"
+root=$(base_pull base-pull-test-images)
+mkdir -p "$root/packages/probe"
+cat > "$root/packages/probe/BUILD.bazel" <<'YAML'
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+tool_harness_test(
+    name = "probe_test",
+    src = "probe.test.sh",
+    images = ["@base_bun"],
+)
+YAML
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file, the line and the base" \
+  "$(contains "$out" 'packages/probe/BUILD.bazel:6: this reads @base_bun, the oci.pull base_bun of MODULE.bazel, a base')"
+check "and leaves the oci_image's base alone" "$(is "$(contains "$out" 'packages/image/BUILD.bazel')" false)"
+
+root=$(base_pull base-pull-loader)
+cat >> "$root/packages/image/BUILD.bazel" <<'YAML'
+
+oci_load(
+    name = "base_load",
+    image = "@base_bun_linux_amd64",
+    repo_tags = ["base:latest"],
+)
+YAML
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "names the loader's line and the platform repository it reads" \
+  "$(contains "$out" 'packages/image/BUILD.bazel:10: this reads @base_bun_linux_amd64, the oci.pull base_bun of MODULE.bazel, a base')"
+
 echo "case: rule 11 — a tree holding no bazel/images/tags.bzl"
 root=$(fixture loader-tags-missing)
 rm "$root/bazel/images/tags.bzl"
