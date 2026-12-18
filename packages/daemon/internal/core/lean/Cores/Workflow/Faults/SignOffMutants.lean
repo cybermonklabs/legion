@@ -19,7 +19,8 @@ namespace Workflow.Faults.SignOffMutants
 
 open SignOffRules
 
-/-- The copy's pass with a body `move` for each task signed off. -/
+/-- The copy's pass with a body `move` for each task signed off, then the mark of the accepted place on the starts the
+move emits, as the copy marks them. -/
 def passWith (guard : State → Bool) (move : Stepping → Nat → Task → Row → Run → Stepping) (st : Stepping) : Stepping :=
   Id.run do
   if guard st.s then
@@ -32,7 +33,9 @@ def passWith (guard : State → Bool) (move : Stepping → Nat → Task → Row 
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
+    let owed := st.effects.length
     st := move st ti t row entry
+    st := { st with effects := markAccepted st.effects owed t.id (t.«at» - 1) }
   return st
 
 /-- A hold does not refuse the sign-off. -/

@@ -478,6 +478,12 @@ theorem Rf.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Ste
   ok_unfold [Workflow.moveOn]
   repeat' rf_step
 
+theorem Rf.acceptedMove {st : Stepping} {p : Phase} {t : Task} {n : Nat} (h : Rf X G st) :
+    Rf X G (acceptedMove p t n st) := by
+  unfold Rf
+  rw [acceptedMove_s]
+  exact h
+
 theorem Rf.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Rf X G st) : Rf X G (returnInput st id place why c) := by
   ok_unfold [Workflow.returnInput]

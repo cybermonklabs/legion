@@ -231,6 +231,12 @@ theorem KeepsDone.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} 
     (h : KeepsDone a x) : KeepsDone a { x with effects := oweFailedFrom x.effects «from» id why } :=
   KeepsDone.mk h rfl rfl rfl
 
+theorem KeepsDone.acceptedMove {a x : Stepping} {p : Phase} {t : Task} {n : Nat} (h : KeepsDone a x) :
+    KeepsDone a (acceptedMove p t n x) := by
+  rcases acceptedMove_cases p t n x with he | ⟨-, he⟩ <;> rw [he]
+  · exact h
+  · exact KeepsDone.mk h rfl rfl rfl
+
 /-! ### Through the copy's `do` blocks: the combinators `keeps_step` takes (`C5Starts.lean`), for `KeepsDone` -/
 
 def KeepsDoneP (a : Stepping) (p : Bool × Stepping) : Prop := KeepsDone a p.2

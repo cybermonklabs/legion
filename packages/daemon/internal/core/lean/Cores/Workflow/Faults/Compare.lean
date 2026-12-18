@@ -390,9 +390,10 @@ def settleAttestationsMovedBack (st : Stepping) : Stepping := Id.run do
     let word := if writer != row.role then "" else word
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := moveEnding st.s t step.phase row entry
-    st := moveOnMovedBack st ti { word, version := row.version, role := row.role, session := row.session,
-                                  head := row.commit, verdict := row.verdict, summary := row.summary,
-                                  body := row.report } ended worked
+    st := acceptedMove step.phase t st.effects.length
+      (moveOnMovedBack st ti { word, version := row.version, role := row.role, session := row.session,
+                               head := row.commit, verdict := row.verdict, summary := row.summary,
+                               body := row.report } ended worked)
   return st
 
 def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do

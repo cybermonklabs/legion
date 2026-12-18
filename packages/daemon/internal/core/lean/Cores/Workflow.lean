@@ -137,6 +137,11 @@ import Cores.Workflow.StartRunOnce
 import Cores.Workflow.Faults.HandOffOpensRun
 import Cores.Workflow.SettleRerun
 import Cores.Workflow.Faults.RerunWithdrawsOwe
+import Cores.Workflow.AcceptedMark
+import Cores.Workflow.AcceptedPlace
+import Cores.Workflow.AcceptedOnly
+import Cores.Workflow.AcceptedPlaceCases
+import Cores.Workflow.Faults.AcceptedUnnamed
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

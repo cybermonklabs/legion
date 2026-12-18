@@ -215,6 +215,15 @@ theorem KeepsStarts.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String
   exact h.trans ⟨rfl, fun f hf => mem_strip hm hf, fun w hw _ hmiss => (hmiss w hw (HeldAs.refl _ w)).elim,
     fun ho => ho⟩
 
+/-- The sign-off's move (`acceptedMove`, `markAccepted`) keeps every effect up to `strip`. -/
+theorem KeepsStarts.acceptedMove {a x : Stepping} {p : Phase} {t : Task} {n : Nat} (h : KeepsStarts a x) :
+    KeepsStarts a (Workflow.acceptedMove p t n x) := by
+  rcases acceptedMove_cases p t n x with he | ⟨-, he⟩ <;> rw [he]
+  · exact h
+  · have hm := (markAccepted_map strip (fun _ => rfl) x.effects n t.id (t.«at» - 1)).symm
+    exact h.trans ⟨rfl, fun f hf => mem_strip hm hf, fun w hw _ hmiss => (hmiss w hw (HeldAs.refl _ w)).elim,
+      fun ho => ho⟩
+
 /-! ### The functions that write `AgentWaiters` -/
 
 /-- A held start of `l` is one of `l` without its `i`th, or is its `i`th. -/

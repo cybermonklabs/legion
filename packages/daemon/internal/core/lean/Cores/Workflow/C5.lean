@@ -3,6 +3,7 @@ import Cores.Workflow.C5Reach
 import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Rows.InputsOf
+import Cores.Workflow.AcceptedMark
 
 /-!
 # Contract C5 over the workflow core: an obligation opened once, closed at its outcome, mooted at its withdrawal
@@ -2109,8 +2110,21 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} (h : Ok s e A st)
 
 /-! ## The failed input an `owe_task` carries -/
 
-/-- An effect without the failed input its `owe_task` may carry: what C5 reads of it. -/
-def strip (f : Effect) : Effect := { f with owe.failed := default }
+/-- An effect without the failed input its `owe_task` may carry, nor the place of the step an owner's sign-off accepted
+(`Owe.accepted`): what C5 reads of it. -/
+def strip (f : Effect) : Effect := { f with owe.failed := default, owe.accepted := 0 }
+
+theorem strip_unaccepted (f : Effect) : strip (unaccepted f) = strip f := rfl
+
+/-- Two lists that read the same but for the accepted place read the same up to `strip`. -/
+theorem strip_of_unaccepted {l l' : List Effect} (h : l.map unaccepted = l'.map unaccepted) :
+    l.map strip = l'.map strip := by
+  have h' := congrArg (List.map strip) h
+  rw [List.map_map, List.map_map] at h'
+  have e : ∀ m : List Effect, m.map (strip ∘ unaccepted) = m.map strip := fun m =>
+    List.map_congr_left fun f _ => strip_unaccepted f
+  rw [e, e] at h'
+  exact h'
 
 theorem paired_strip (s : State) : ∀ l : List Effect, Paired s (l.map strip) ↔ Paired s l
   | [] => Iff.rfl
@@ -2247,6 +2261,18 @@ theorem ok_of_strip {x : Stepping} {l : List Effect} (h : Ok s e A x) (hm : x.ef
 theorem ok_oweFailedFrom {x : Stepping} {«from» : Nat} {id : String} {why : FailedInput} (h : Ok s e A x) :
     Ok s e A { x with effects := oweFailedFrom x.effects «from» id why } :=
   ok_of_strip h (oweFailedFrom_strip x.effects «from» id why).symm
+
+/-- The sign-off's mark of the accepted place keeps every effect up to `strip`, so it keeps `Ok`. -/
+theorem ok_markAccepted {x : Stepping} {n : Nat} {id : String} {a : Int64} (h : Ok s e A x) :
+    Ok s e A { x with effects := markAccepted x.effects n id a } :=
+  ok_of_strip h (markAccepted_map strip (fun _ => rfl) x.effects n id a).symm
+
+/-- The sign-off's move (`acceptedMove`) keeps `Ok`. -/
+theorem Ok.acceptedMove {x : Stepping} {p : Phase} {t : Task} {n : Nat} (h : Ok s e A x) :
+    Ok s e A (acceptedMove p t n x) := by
+  rcases acceptedMove_cases p t n x with he | ⟨-, he⟩ <;> rw [he]
+  · exact h
+  · exact ok_markAccepted h
 
 theorem Ok.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
     (h : Ok s e A st) (ht : C5Frames.Linked s t) : Ok s e A (takeMerge st t line claim n) := by
@@ -2708,9 +2734,12 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
       | exact hx
       | exact Ok.rejoinAttester hx hev hsa hsl
       | exact Ok.moveOn hx hmv
+      | exact Ok.acceptedMove (Ok.moveOn hx hmv)
       | exact hxi'.skip
       | exact SettleFrame.rejoin_step hxi'
       | exact SettleFrame.move_step hxi' hS hxl hxN hr hw _ _ _ (SettleFrame.endingOf_task _ _ _ _ _)
+      | exact (SettleFrame.move_step hxi' hS hxl hxN hr hw _ _ _ (SettleFrame.endingOf_task _ _ _ _ _)).acceptedMove
+          hxi'.len _ _
   · try dsimp only
     repeat' split
     all_goals refine ⟨_, rfl, ?_, fun hd' => absurd hd' hd⟩
@@ -2718,6 +2747,7 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
       | exact hx
       | exact Ok.rejoinAttester hx hev hsa hsl
       | exact Ok.moveOn hx (fun hd' => absurd hd' hd)
+      | exact Ok.acceptedMove (Ok.moveOn hx (fun hd' => absurd hd' hd))
 
 /-! ## The reports and their outputs -/
 
@@ -3652,8 +3682,10 @@ theorem Ok.settleSignOffs {st : Stepping} (h : Ok s e A st) (he : e.kind = Event
     rcases he with he | he
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inr (Or.inr (Or.inr hentry))⟩))))
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, hentry⟩))))
-  refine ⟨Ok.moveOn hb hmv, fun hd => ?_⟩
+  refine ⟨Ok.acceptedMove (Ok.moveOn hb hmv), fun hd => ?_⟩
   have hN : (b.s.tasks.map (·.id)).Nodup := by rw [hbi hd]; exact hd
+  dsimp only [ForInStep.value]
+  rw [acceptedMove_s]
   exact ((SettleFrame.moveOn_frame b ti _ _ _ hlt hN).1.1.2.2.1).trans (hbi hd)
 
 /-- A `Settle`'s effects: the attestations settle, the sign-offs move their tasks on, the runs over end, the held tasks

@@ -2065,3 +2065,118 @@ func TestLean_Faults_SignOffMovesHeld_refutes(t *testing.T) {
 func TestLean_Faults_SignOffMovesHeld_copy_meets(t *testing.T) {
 	s4FaultsSignOffMovesHeld.Check(t, "Workflow.Faults.SignOffMovesHeld.copy_meets")
 }
+
+// INFRA-6532 S4: the start a sign-off's move enters names the place of the step the owner accepted (Owe.accepted).
+
+var s4AcceptedPlace = leanlink.NewTheorems("../../lean", "Cores.Workflow.AcceptedPlace",
+	"Workflow.AcceptedPlace.markAccepted_names", "Workflow.AcceptedPlace.signOffOne_names",
+	"Workflow.AcceptedPlace.movedStep_names", "Workflow.AcceptedPlace.copy_signOffs_name",
+	"Workflow.AcceptedPlace.copy_attestation_moves_name")
+
+func TestLean_AcceptedPlace_markAccepted_names(t *testing.T) {
+	s4AcceptedPlace.Check(t, "Workflow.AcceptedPlace.markAccepted_names")
+}
+
+func TestLean_AcceptedPlace_signOffOne_names(t *testing.T) {
+	s4AcceptedPlace.Check(t, "Workflow.AcceptedPlace.signOffOne_names")
+}
+
+func TestLean_AcceptedPlace_movedStep_names(t *testing.T) {
+	s4AcceptedPlace.Check(t, "Workflow.AcceptedPlace.movedStep_names")
+}
+
+func TestLean_AcceptedPlace_copy_signOffs_name(t *testing.T) {
+	s4AcceptedPlace.Check(t, "Workflow.AcceptedPlace.copy_signOffs_name")
+}
+
+func TestLean_AcceptedPlace_copy_attestation_moves_name(t *testing.T) {
+	s4AcceptedPlace.Check(t, "Workflow.AcceptedPlace.copy_attestation_moves_name")
+}
+
+var s4AcceptedOnly = leanlink.NewTheorems("../../lean", "Cores.Workflow.AcceptedOnly",
+	"Workflow.AcceptedOnly.step_accOut", "Workflow.AcceptedOnly.only_signOffs_name")
+
+func TestLean_AcceptedOnly_step_accOut(t *testing.T) {
+	s4AcceptedOnly.Check(t, "Workflow.AcceptedOnly.step_accOut")
+}
+
+func TestLean_AcceptedOnly_only_signOffs_name(t *testing.T) {
+	s4AcceptedOnly.Check(t, "Workflow.AcceptedOnly.only_signOffs_name")
+}
+
+var s4AcceptedPlaceCases = leanlink.NewTheorems("../../lean", "Cores.Workflow.AcceptedPlaceCases",
+	"Workflow.AcceptedPlaceCases.signOff_settle", "Workflow.AcceptedPlaceCases.signOff_event",
+	"Workflow.AcceptedPlaceCases.signOff_busy", "Workflow.AcceptedPlaceCases.attest_names",
+	"Workflow.AcceptedPlaceCases.attest_first_place", "Workflow.AcceptedPlaceCases.awaitAgent_zero",
+	"Workflow.AcceptedPlaceCases.agentAvailable_zero")
+
+func TestLean_AcceptedPlaceCases_signOff_settle(t *testing.T) {
+	s4AcceptedPlaceCases.Check(t, "Workflow.AcceptedPlaceCases.signOff_settle")
+}
+
+func TestLean_AcceptedPlaceCases_signOff_event(t *testing.T) {
+	s4AcceptedPlaceCases.Check(t, "Workflow.AcceptedPlaceCases.signOff_event")
+}
+
+func TestLean_AcceptedPlaceCases_signOff_busy(t *testing.T) {
+	s4AcceptedPlaceCases.Check(t, "Workflow.AcceptedPlaceCases.signOff_busy")
+}
+
+func TestLean_AcceptedPlaceCases_attest_names(t *testing.T) {
+	s4AcceptedPlaceCases.Check(t, "Workflow.AcceptedPlaceCases.attest_names")
+}
+
+func TestLean_AcceptedPlaceCases_attest_first_place(t *testing.T) {
+	s4AcceptedPlaceCases.Check(t, "Workflow.AcceptedPlaceCases.attest_first_place")
+}
+
+func TestLean_AcceptedPlaceCases_awaitAgent_zero(t *testing.T) {
+	s4AcceptedPlaceCases.Check(t, "Workflow.AcceptedPlaceCases.awaitAgent_zero")
+}
+
+func TestLean_AcceptedPlaceCases_agentAvailable_zero(t *testing.T) {
+	s4AcceptedPlaceCases.Check(t, "Workflow.AcceptedPlaceCases.agentAvailable_zero")
+}
+
+var s4FaultsAcceptedUnnamed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AcceptedUnnamed",
+	"Workflow.Faults.AcceptedUnnamed.signOffs_differs", "Workflow.Faults.AcceptedUnnamed.signOffs_refutes",
+	"Workflow.Faults.AcceptedUnnamed.signOffs_copy_meets", "Workflow.Faults.AcceptedUnnamed.attestations_differs",
+	"Workflow.Faults.AcceptedUnnamed.attestations_refutes", "Workflow.Faults.AcceptedUnnamed.attestations_copy_meets",
+	"Workflow.Faults.AcceptedUnnamed.handedKept_differs", "Workflow.Faults.AcceptedUnnamed.handedKept_refutes",
+	"Workflow.Faults.AcceptedUnnamed.handedKept_copy_meets")
+
+func TestLean_Faults_AcceptedUnnamed_signOffs_differs(t *testing.T) {
+	s4FaultsAcceptedUnnamed.Check(t, "Workflow.Faults.AcceptedUnnamed.signOffs_differs")
+}
+
+func TestLean_Faults_AcceptedUnnamed_signOffs_refutes(t *testing.T) {
+	s4FaultsAcceptedUnnamed.Check(t, "Workflow.Faults.AcceptedUnnamed.signOffs_refutes")
+}
+
+func TestLean_Faults_AcceptedUnnamed_signOffs_copy_meets(t *testing.T) {
+	s4FaultsAcceptedUnnamed.Check(t, "Workflow.Faults.AcceptedUnnamed.signOffs_copy_meets")
+}
+
+func TestLean_Faults_AcceptedUnnamed_attestations_differs(t *testing.T) {
+	s4FaultsAcceptedUnnamed.Check(t, "Workflow.Faults.AcceptedUnnamed.attestations_differs")
+}
+
+func TestLean_Faults_AcceptedUnnamed_attestations_refutes(t *testing.T) {
+	s4FaultsAcceptedUnnamed.Check(t, "Workflow.Faults.AcceptedUnnamed.attestations_refutes")
+}
+
+func TestLean_Faults_AcceptedUnnamed_attestations_copy_meets(t *testing.T) {
+	s4FaultsAcceptedUnnamed.Check(t, "Workflow.Faults.AcceptedUnnamed.attestations_copy_meets")
+}
+
+func TestLean_Faults_AcceptedUnnamed_handedKept_differs(t *testing.T) {
+	s4FaultsAcceptedUnnamed.Check(t, "Workflow.Faults.AcceptedUnnamed.handedKept_differs")
+}
+
+func TestLean_Faults_AcceptedUnnamed_handedKept_refutes(t *testing.T) {
+	s4FaultsAcceptedUnnamed.Check(t, "Workflow.Faults.AcceptedUnnamed.handedKept_refutes")
+}
+
+func TestLean_Faults_AcceptedUnnamed_handedKept_copy_meets(t *testing.T) {
+	s4FaultsAcceptedUnnamed.Check(t, "Workflow.Faults.AcceptedUnnamed.handedKept_copy_meets")
+}

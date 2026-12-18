@@ -30,12 +30,15 @@ namespace Workflow
 
 set_option linter.unusedSimpArgs false
 
-/-- The start a hand-off keeps: the event's `AgentStart` with the three fields the core does not read cleared
-(`doc.go:238-241`, "its Entry, Resent and FromAgentWait are not read"). Every other field it carries — the Claim,
-Role, Task, Place and Phase, MovedBack, the Report, the Reason and the input it is Failed for — is the event's. -/
+/-- The start a hand-off keeps: the event's `AgentStart` with the fields the core does not read cleared
+(`doc.go:238-241`, "its Entry, Resent and FromAgentWait are not read"; and its Accepted, the place an owner's sign-off
+accepted, which only a sign-off's move writes, so a handed start carries 0: LEGION, 2026-12-18 00:59Z and 01:16Z).
+Every other field it carries — the Claim, Role, Task, Place and Phase, MovedBack, the Report, the Reason and the input
+it is Failed for — is the event's. -/
 def handedStart (start : Owe) : Owe :=
   { start with
-    entry := (default : Owe).entry, resent := (default : Owe).resent, fromAgentWait := (default : Owe).fromAgentWait }
+    entry := (default : Owe).entry, resent := (default : Owe).resent, fromAgentWait := (default : Owe).fromAgentWait,
+    accepted := (default : Owe).accepted }
 
 /-- `b` is `a` but for the fields an `AwaitAgent` writes: the owed tasks it withdraws, the running agent it forgets,
 the task's wait, the held starts and the effect counter. -/

@@ -1,5 +1,6 @@
 import Cores.Workflow.SettleAttest
 import Cores.Workflow.SettleKeeps
+import Cores.Workflow.AcceptedMark
 
 /-!
 # The owner's sign-off on a plan that does not attest (INFRA-6532 S4)
@@ -18,7 +19,8 @@ module states the rule that makes the core decide it for a plan that does not at
   not moved back, or done past its line's last place (`SettleAttest.MovesFrom`); carrying the report of the step it
   accepted (`Accepted`, the engine's `acceptedRoleOn` and `phaseRowOn`, engine.go:3820-3827); its acceptance's run
   ended passed (`AcceptanceEnd`); with no phase-finished notice (the engine's `noticeFor` tells none of a sign-off,
-  engine.go:4802-4803).
+  engine.go:4802-4803); and the start of the step it enters names the place of the step it accepted (`markAccepted`,
+  LEGION, 2026-12-18 00:59Z and 01:16Z).
 - A hold refuses every sign-off, as the engine's `signOffRefusal` refuses it (engine.go:3951-3958): nothing moves.
   A task anywhere else (another place, held, waiting for its children, done, waiting) is left: the sign-off of a place
   is read only while its task stands there.
@@ -68,12 +70,16 @@ def AcceptanceEnd (s : State) (T : Task) : StepRecord :=
 
 /-- One task's sign-off, the task at index `k` of `X`, giving `Y`: where it stands signed off, it moves on from `X`
 (`MovesFrom`) carrying the accepted step's report (`Accepted`), with no notice of the move, its acceptance's run ended
-(`AcceptanceEnd`), at `X`'s time; otherwise `Y` is `X`. -/
+(`AcceptanceEnd`), at `X`'s time, and each start of it the move emits, the `owe_task` of the step it enters or the
+`await_agent` that holds it for a busy agent, names the place of the step it accepted, the place before its acceptance
+(`markAccepted` from `X`'s effects on); otherwise `Y` is `X`. -/
 def SignOffOne (k : Nat) (X Y : Stepping) : Prop :=
   (SignedOff X.s (X.s.tasks.getD k default) →
-    Y.«at» = X.«at» ∧
+    Y.«at» = X.«at» ∧ ∃ effs,
       MovesFrom X.s X k (Accepted X.s (X.s.tasks.getD k default)) default
-        (AcceptanceEnd X.s (X.s.tasks.getD k default)) Y.s Y.effects) ∧
+        (AcceptanceEnd X.s (X.s.tasks.getD k default)) Y.s effs ∧
+      Y.effects = markAccepted effs X.effects.length (X.s.tasks.getD k default).id
+        ((X.s.tasks.getD k default).«at» - 1)) ∧
   (¬ SignedOff X.s (X.s.tasks.getD k default) → Y = X)
 
 /-- S4's rule, the sign-off pass of a `Settle` from `st` to `out`: where the plan attests, the tree lingers, or a hold
@@ -190,21 +196,26 @@ theorem SoFar.extend {st b b' : Stepping} {k : Nat} (h : SoFar st k b) (hR : Sig
     rw [hk]
     exact hR
 
-/-- The copy's sign-off of the task at index `k` of `b`. -/
+/-- The copy's sign-off of the task at index `k` of `b`: its move, the sign-off's move from the acceptance
+(`acceptedMove`), which marks the accepted place on the starts the move emits. -/
 def signOffAt (b : Stepping) (k : Nat) : Stepping :=
   let t := b.s.tasks.getD k default
   let role := (stepAt t t.«at»).1.role
-  moveOn b k (acceptedReport b.s t) default
-    (endingOf b.s t Accepting (rowAt b.s.rows t.id t.«at» role) (entryRun b.s.runs t.id t.«at» role).1).2
+  acceptedMove (stepAt t t.«at»).1.phase t b.effects.length (moveOn b k (acceptedReport b.s t) default
+    (endingOf b.s t Accepting (rowAt b.s.rows t.id t.«at» role) (entryRun b.s.runs t.id t.«at» role).1).2)
 
 theorem signOffAt_one {b : Stepping} {k : Nat} (hk : k < b.s.tasks.length) (hN : (b.s.tasks.map (·.id)).Nodup)
     (ha : b.s.attests = false) (hs : SignedOff b.s (b.s.tasks.getD k default)) :
     SignOffOne k b (signOffAt b k) ∧ (signOffAt b k).s.tasks.map (·.id) = b.s.tasks.map (·.id) ∧
       Guards (signOffAt b k).s b.s ∧ (signOffAt b k).«at» = b.«at» := by
-  have heq : signOffAt b k = moveOn b k (Accepted b.s (b.s.tasks.getD k default)) default
-      (AcceptanceEnd b.s (b.s.tasks.getD k default)) := by
+  have heq : signOffAt b k =
+      { moveOn b k (Accepted b.s (b.s.tasks.getD k default)) default (AcceptanceEnd b.s (b.s.tasks.getD k default)) with
+        effects := markAccepted (moveOn b k (Accepted b.s (b.s.tasks.getD k default)) default
+          (AcceptanceEnd b.s (b.s.tasks.getD k default))).effects b.effects.length (b.s.tasks.getD k default).id
+          ((b.s.tasks.getD k default).«at» - 1) } := by
     unfold signOffAt AcceptanceEnd
     dsimp only
+    rw [acceptedMove_accepting hs.2.2.2.1]
     rw [acceptedReport_eq]
   rw [heq]
   have hp := passAttested_idle (j := k) ha hs.2.2.1
@@ -215,7 +226,7 @@ theorem signOffAt_one {b : Stepping} {k : Nat} (hk : k < b.s.tasks.length) (hN :
     (w := AcceptanceEnd b.s (b.s.tasks.getD k default)) (SettleKeeps.Kept.refl b)).1
   have hI := (moveOn_frame b k (Accepted b.s (b.s.tasks.getD k default)) default
     (AcceptanceEnd b.s (b.s.tasks.getD k default)) hk hN).1.1.2.2.1
-  exact ⟨⟨fun _ => ⟨hAt, hM⟩, fun hn => absurd hs hn⟩, hI, movesFrom_guards hM, hAt⟩
+  exact ⟨⟨fun _ => ⟨hAt, _, hM, rfl⟩, fun hn => absurd hs hn⟩, hI, movesFrom_guards hM, hAt⟩
 
 /-- Where the plan does not attest, the tree does not linger and no hold holds, the copy's pass is the chain of
 sign-offs over every task, keeping every task's id, the guards' fields and the time. -/
@@ -293,12 +304,11 @@ theorem signOffsFor_copy : SignOffsFor settleSignOffs := fun st hN => signOffs_s
 
 theorem signOffOne_unique {k : Nat} {X Y Z : Stepping} (h1 : SignOffOne k X Y) (h2 : SignOffOne k X Z) : Y = Z := by
   by_cases hs : SignedOff X.s (X.s.tasks.getD k default)
-  · obtain ⟨a1, m1⟩ := h1.1 hs
-    obtain ⟨a2, m2⟩ := h2.1 hs
+  · obtain ⟨a1, e1, m1, f1⟩ := h1.1 hs
+    obtain ⟨a2, e2, m2, f2⟩ := h2.1 hs
     obtain ⟨es, ee⟩ := movesFrom_unique m1 m2
-    cases Y
-    cases Z
-    simp_all
+    subst ee
+    exact stepping_eq es (f1.trans f2.symm) (a1.trans a2.symm)
   · rw [h1.2 hs, h2.2 hs]
 
 /-- The rule fixes the pass's output. -/
@@ -378,7 +388,7 @@ theorem signOffOne_leaves {k : Nat} {X Y : Stepping} (hk : k < X.s.tasks.length)
     (hs : SignedOff X.s (X.s.tasks.getD k default)) (ha : X.s.attests = false) :
     (Y.s.tasks.getD k default).«at» ≠ (X.s.tasks.getD k default).«at» ∨
       (Y.s.tasks.getD k default).state ≠ TaskRunning := by
-  obtain ⟨-, hM⟩ := h.1 hs
+  obtain ⟨-, _, hM, -⟩ := h.1 hs
   unfold MovesFrom at hM
   dsimp only at hM
   by_cases hl : (X.s.tasks.getD k default).«at» + 1 > Int64.ofNat (X.s.tasks.getD k default).line.length
@@ -398,7 +408,7 @@ theorem signOffOne_frame {k : Nat} {X Y : Stepping} (h : SignOffOne k X Y) :
     (∀ j, j ≠ k → Y.s.tasks.getD j default = X.s.tasks.getD j default) ∧
       Y.s.tasks.length = X.s.tasks.length ∧ Guards Y.s X.s := by
   by_cases hs : SignedOff X.s (X.s.tasks.getD k default)
-  · obtain ⟨-, hM⟩ := h.1 hs
+  · obtain ⟨-, _, hM, -⟩ := h.1 hs
     refine ⟨fun j hj => movesFrom_other hM hj, ?_, movesFrom_guards hM⟩
     unfold MovesFrom at hM
     dsimp only at hM
