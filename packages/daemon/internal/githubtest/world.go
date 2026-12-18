@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -62,16 +63,41 @@ type WorldSpec struct {
 	Repos []Repo
 	// AllowAll makes no write refused: set only by a planted fault.
 	AllowAll bool
+	// IgnoreRepositories makes Token mint every token for all of its owner's repositories, whatever
+	// it names: set only by a planted fault.
+	IgnoreRepositories bool
 }
+
+// The refusals of Token, which worldauth reads as appauth's ErrNotInstalled and ErrNarrowingRefused.
+var (
+	// ErrNotInstalled is a token of an App the World has no installation of on the owner.
+	ErrNotInstalled = errors.New("the App is not installed on the owner")
+	// ErrNotHeld is a token naming a repository the owner's installation does not hold, which
+	// GitHub's token exchange refuses (422).
+	ErrNotHeld = errors.New("the installation does not hold a repository the token names")
+)
 
 // Grant is an installation token the World minted, and what it may do.
 type Grant struct {
-	Token        string
-	App          string // the App's slug
-	Login        string // the App's bot login
-	Owner        string
-	Access       string // "write" or "read"
+	Token  string
+	App    string // the App's slug
+	Login  string // the App's bot login
+	Owner  string
+	Access string // "write" or "read"
+	// Repositories are the names of Owner's repositories the token reaches, lowercased, as a token
+	// request's repositories narrow it; none is every repository of the installation, as GitHub
+	// mints a token whose request names none.
+	Repositories []string
 	Installation int64
+}
+
+// reaches is whether the token reaches repo: a repository of its owner that it names, or any of
+// its owner's where it names none.
+func (g Grant) reaches(repo *repoState) bool {
+	if !strings.EqualFold(g.Owner, repo.Owner) {
+		return false
+	}
+	return len(g.Repositories) == 0 || slices.Contains(g.Repositories, strings.ToLower(repo.Name))
 }
 
 // Comment is an issue or pull request comment the World holds.
@@ -107,22 +133,29 @@ type Recorded struct {
 // there, "The World's captures"): the repository read the leak guard makes, a file's contents at a
 // ref, a pull request, its reviews (list and create) and its or an issue's comments (list and
 // create). Any other request fails the test naming its method and path (Unexpected). A request with
-// no token the World minted is 401, a read of a private repository by another owner's token is 404,
-// and a write with a token that may not write that owner gets GitHub's refusal (403, "Resource not
-// accessible by integration").
+// no token the World minted is 401, a read of a private repository the token does not reach (another
+// owner's, or one of its owner's that a token naming repositories leaves out) is 404, and a write with
+// a token that does not reach that repository or may only read gets GitHub's refusal (403, "Resource
+// not accessible by integration"). A write GitHub refuses with 422 fails the test naming the request,
+// since no capture holds that answer: a COMMENT or REQUEST_CHANGES review with no body, a second
+// pending review of one App on one pull request, and a comment with no body. Known limit: the World
+// keeps no commit history of a pull request, so it stores a review's commit_id as sent, where GitHub
+// refuses one the pull request never held.
 type World struct {
-	t        testing.TB
-	allowAll bool
-	server   *httptest.Server
-	socket   string
+	t                  testing.TB
+	allowAll           bool
+	ignoreRepositories bool
+	server             *httptest.Server
+	socket             string
 
-	mu       sync.Mutex
-	apps     map[string]App        // by slug
-	repos    map[string]*repoState // by lowercased owner/name
-	grants   map[string]Grant      // by token
-	nextID   int64
-	requests []Recorded
-	onWrite  func(Recorded)
+	mu            sync.Mutex
+	apps          map[string]App        // by slug
+	repos         map[string]*repoState // by lowercased owner/name
+	grants        map[string]Grant      // by token
+	installations map[string]int64      // by App slug and lowercased owner (installation)
+	nextID        int64
+	requests      []Recorded
+	onWrite       func(Recorded)
 }
 
 // repoState is a Repo and the state the World keeps of it.
@@ -140,9 +173,9 @@ type repoState struct {
 func NewWorld(t testing.TB, spec WorldSpec) *World {
 	t.Helper()
 	w := &World{
-		t: t, allowAll: spec.AllowAll,
+		t: t, allowAll: spec.AllowAll, ignoreRepositories: spec.IgnoreRepositories,
 		apps: map[string]App{}, repos: map[string]*repoState{}, grants: map[string]Grant{},
-		nextID: 1_000_000,
+		installations: map[string]int64{}, nextID: 1_000_000,
 	}
 	for _, app := range spec.Apps {
 		w.apps[app.Slug] = app
@@ -187,14 +220,16 @@ func (w *World) URL() string { return w.server.URL }
 func (w *World) Socket() string { return w.socket }
 
 // Token mints an installation token of the App slug on owner: one that may do what the App's
-// installation there may do, or only read when read is set. ok is false where the World has no such
-// App or the App is not installed on owner. Each call mints a token of its own.
-func (w *World) Token(slug, owner string, read bool) (Grant, bool) {
+// installation there may do, or only read when read is set, and that reaches the repositories of
+// owner it names, or all of them where it names none. It is ErrNotInstalled where the App is not
+// installed on owner, and ErrNotHeld where it names a repository the World does not hold under
+// owner. Each call mints a token of its own.
+func (w *World) Token(slug, owner string, read bool, repositories ...string) (Grant, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	app, ok := w.apps[slug]
 	if !ok {
-		return Grant{}, false
+		return Grant{}, fmt.Errorf("the World has no App %s", slug)
 	}
 	installed, access := "", ""
 	for account, may := range app.Owners {
@@ -203,7 +238,7 @@ func (w *World) Token(slug, owner string, read bool) (Grant, bool) {
 		}
 	}
 	if installed == "" {
-		return Grant{}, false
+		return Grant{}, fmt.Errorf("%w: %s on %s", ErrNotInstalled, slug, owner)
 	}
 	if read {
 		access = "read"
@@ -213,7 +248,19 @@ func (w *World) Token(slug, owner string, read bool) (Grant, bool) {
 		Installation: app.ID*1000 + int64(len(installed)),
 	}
 	w.grants[grant.Token] = grant
-	return grant, true
+	return grant, nil
+}
+
+// installation is the id of the App slug's installation on owner: a fresh one the first time, under
+// w.mu.
+func (w *World) installation(slug, owner string) int64 {
+	key := slug + "@" + strings.ToLower(owner)
+	id, ok := w.installations[key]
+	if !ok {
+		id = w.newID()
+		w.installations[key] = id
+	}
+	return id
 }
 
 // InstalledOwners are the owners the App slug is installed on, lowercased and sorted.
@@ -409,11 +456,11 @@ func (w *World) route(method, urlPath string, query map[string][]string, body []
 		return answer{status: http.StatusUnauthorized, body: refusal(http.StatusUnauthorized, "Bad credentials", "https://docs.github.com/rest")}, true
 	}
 	repo := w.repos[repoKey(owner, name)]
-	ownOwner := repo != nil && strings.EqualFold(grant.Owner, repo.Owner)
-	if repo == nil || (repo.Private && !ownOwner) {
+	reached := repo != nil && strings.EqualFold(grant.Owner, repo.Owner)
+	if repo == nil || (repo.Private && !reached) {
 		return answer{status: http.StatusNotFound, body: refusal(http.StatusNotFound, "Not Found", doc)}, true
 	}
-	if write && !w.allowAll && (!ownOwner || grant.Access != "write") {
+	if write && !w.allowAll && (!reached || grant.Access != "write") {
 		return answer{status: http.StatusForbidden, body: refusal(http.StatusForbidden, "Resource not accessible by integration", doc)}, true
 	}
 	return serve(repo), true
@@ -488,6 +535,13 @@ func (w *World) createReview(repo *repoState, pull *Pull, body []byte, grant Gra
 	return answer{status: http.StatusOK, body: w.reviewJSON(repo, pull.Number, review), write: true}
 }
 
+// uncaptured fails the test for route, a write GitHub refuses as what says (422) and no capture holds
+// the answer of, and answers it 422.
+func (w *World) uncaptured(route, what, doc string) answer {
+	w.t.Errorf("%s: the World holds no capture of GitHub's refusal of %s (422)", route, what)
+	return answer{status: http.StatusUnprocessableEntity, body: refusal(http.StatusUnprocessableEntity, "Unprocessable Entity", doc)}
+}
+
 // createComment stores the comment the request asks for, by grant's App.
 func (w *World) createComment(repo *repoState, number int, body []byte, grant Grant) answer {
 	var request struct {
@@ -517,7 +571,13 @@ func (w *World) repoJSON(repo *repoState) map[string]any {
 	}
 }
 
-// pullJSON is a pull request as GitHub's pull request read answers it.
+// pullUpdated is the time the World names as each pull request's last update, and a closed one's
+// close: it keeps no clock of its pull requests.
+const pullUpdated = "2026-12-18T07:06:36Z"
+
+// pullJSON is a pull request as GitHub's pull request read answers it. The World computes no merge
+// state: an open pull request is mergeable and clean and a closed one's mergeability unknown, none is
+// merged, and none has a review requested.
 func (w *World) pullJSON(repo *repoState, pull *Pull) map[string]any {
 	api := "https://api.github.com/repos/" + repo.Owner + "/" + repo.Name
 	id := repo.id*1000 + int64(pull.Number)

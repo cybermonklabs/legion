@@ -39,8 +39,11 @@ func (s source) InstalledOwners(_ context.Context, role appauth.AppRole) ([]stri
 	return s.w.InstalledOwners(app.Slug), nil
 }
 
-// lease mints the token, refusing what appauth's Tokens refuses before it mints: an owner with no
-// name and a request naming no repository.
+// lease mints the token for repositories of owner alone, as appauth's Tokens narrows each lease. It
+// refuses what appauth's Manager refuses before it mints (an owner with no name, a request naming no
+// repository and a name ghrepo.Parse refuses), and answers the World's refusals as the Manager answers
+// GitHub's: appauth.ErrNotInstalled for an owner the App is not installed on, and
+// appauth.ErrNarrowingRefused for a repository the installation does not hold.
 func (s source) lease(role appauth.AppRole, owner string, repositories []string, read bool) (appauth.Lease, error) {
 	if owner == "" || len(repositories) == 0 {
 		return appauth.Lease{}, fmt.Errorf("a %s token names owner %q and repositories %v: a token needs both", role, owner, repositories)
@@ -49,9 +52,9 @@ func (s source) lease(role appauth.AppRole, owner string, repositories []string,
 	if !ok {
 		return appauth.Lease{}, fmt.Errorf("the World has no App of role %s", role)
 	}
-	grant, ok := s.w.Token(app.Slug, owner, read)
-	if !ok {
-		return appauth.Lease{}, fmt.Errorf("the %s App (%s) is not installed on %s", role, app.Slug, owner)
+	grant, err := s.w.Token(app.Slug, owner, read)
+	if err != nil {
+		return appauth.Lease{}, fmt.Errorf("the %s App (%s) is not installed on %s: %v", role, app.Slug, owner, err)
 	}
 	now := time.Now()
 	return appauth.Lease{

@@ -108,10 +108,13 @@ gh api -i $R/compare/$P/b...$P/c
 
 ## The World's captures
 
-`World` is the stand-in GitHub of the answer loop's proof: a repository's files, pull requests, reviews and issue comments, and GitHub App installation tokens that may write one owner and only read another.
+`World` is the stand-in GitHub of the answer loop's proof: a repository's files, pull requests, reviews and issue comments, and GitHub App installation tokens that may write one owner and only read another, each reaching the repositories of its owner that its request names.
 Its rows give the World the repository of the capture, send it the request of the capture with a token of an App that may write that owner, and compare the answer with the file.
-A row compares the HTTP status, the value of each field the daemon and the proof read where the World holds the same value (a file's `path`, `type`, `encoding` and decoded `content`, a pull request's `number`, `state` and head and base refs, a comment's and a review's `body`, and the `message` of a refusal), and the JSON type of each other field they read (each `id`, `user.login`, `html_url`, a review's `state` and `commit_id`).
+A row compares the HTTP status, the value of each field the daemon and the proof read where the World holds the same value (a repository's `name`, `full_name`, `owner.login`, `private`, `visibility` and `default_branch`; a file's `name`, `path`, `size`, `sha`, `type`, `encoding` and decoded `content`; a pull request's `number`, `state`, `title`, head ref and sha and base ref; a review's `state`, `body` and `commit_id`; a comment's `body`; the count of a list; and the `message`, `documentation_url` and `status` of a refusal), and the JSON type of each other field they read (each `id`, `user.login` and `html_url`, a file's `download_url`, a comment's `created_at`, and a pull request's `updated_at`, `closed_at`, `merged_at`, `mergeable`, `mergeable_state`, `merge_commit_sha`, `requested_reviewers` and `requested_teams`).
 The refusal row sends its write with a token of an App that may only read that owner.
+
+No file here holds GitHub's answer to a token outside the repositories it names, so the World's token scope rows (`checkTokenScope` in `world_test.go`) hold it to GitHub's scoping of installation tokens, not to a capture: a private repository the token does not reach answers 404 `Not Found`, a write to a public one the refusal of `issue-comment-create-refused`, and a read of a public one 200.
+A token naming a repository its owner does not hold is not minted, as GitHub's token exchange refuses it (422), which `worldauth` answers as `appauth.ErrNarrowingRefused`.
 
 The implementer of INFRA-204 captured these answers on 2026-12-18, between 07:08Z and 07:29Z, from the private repository `cybermonklabs/legion-verdict-scratch`, the first repository of the plan's list that `gh api /installation/repositories --jq '.repositories[].full_name'` listed.
 Every request but the refusal went through the capturing session's own `gh` (2.106.0), with the GitHub App installation token the secrets broker minted for that session, at the REST API version `2022-11-28`; no App private key was read.

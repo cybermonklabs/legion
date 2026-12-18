@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -90,7 +92,10 @@ var worldRows = []worldRow{
 	{
 		capture: "pull-get-200", app: "legion-implement", method: http.MethodGet, path: "/pulls/1",
 		literal: []string{"number", "state", "title", "head.ref", "head.sha", "base.ref"},
-		typed:   []string{"id", "user.login", "html_url"},
+		typed: []string{
+			"id", "user.login", "html_url", "updated_at", "closed_at", "merged_at", "mergeable", "mergeable_state",
+			"merge_commit_sha", "requested_reviewers", "requested_teams",
+		},
 	},
 	{
 		capture: "pull-review-create-200", app: "legion-implement", method: http.MethodPost, path: "/pulls/1/reviews",
@@ -135,9 +140,9 @@ func testTheWorldAnswersEachShapeAsGitHubAnswered(t *testing.T) {
 func checkWorldRow(t *testing.T, report func(string, ...any), w *World, row worldRow) {
 	t.Helper()
 	want := readCaptured(t, row.capture)
-	grant, ok := w.Token(row.app, worldOwner, false)
-	if !ok {
-		report("%s: the World minted no token of %s on %s", row.capture, row.app, worldOwner)
+	grant, err := w.Token(row.app, worldOwner, false, worldRepo)
+	if err != nil {
+		report("%s: the World minted no token of %s on %s: %v", row.capture, row.app, worldOwner, err)
 		return
 	}
 	route := row.method + " /repos/" + worldOwner + "/" + worldRepo + strings.SplitN(row.path, "?", 2)[0]
@@ -293,10 +298,10 @@ func TestTheRealGhReachesTheWorldThroughTheShim(t *testing.T) {
 		},
 	})
 	gh := w.Gh(t, GhShimBinary(t), realGh)
-	acme, acmeOK := w.Token("legion-implement", "acme", false)
-	other, otherOK := w.Token("legion-implement", "other", false)
-	if !acmeOK || !otherOK || acme.Access != "write" || other.Access != "read" {
-		t.Fatalf("the World minted %+v (%v) on acme and %+v (%v) on other, want a write token and a read token", acme, acmeOK, other, otherOK)
+	acme, acmeErr := w.Token("legion-implement", "acme", false, "widgets")
+	other, otherErr := w.Token("legion-implement", "other", false, "library")
+	if acmeErr != nil || otherErr != nil || acme.Access != "write" || other.Access != "read" {
+		t.Fatalf("the World minted %+v (%v) on acme and %+v (%v) on other, want a write token and a read token", acme, acmeErr, other, otherErr)
 	}
 	run := func(token string, args ...string) (string, string, error) {
 		t.Helper()
@@ -384,6 +389,188 @@ func TestAChangedRouteFailsItsRow(t *testing.T) {
 		t.Errorf("the World with AllowAll holds %+v after the read token's write, want that comment", got)
 	}
 	t.Logf("the refusal row on a World with AllowAll: %s", strings.Join(fault, "; "))
+}
+
+// scopeWorld is the World of the token scope rows: the captured repository, and three repositories
+// of acme (widgets and gadgets private, tools public), with the implement App installed on both owners
+// and writing each. ignoreRepositories is the planted fault.
+func scopeWorld(t testing.TB, ignoreRepositories bool) *World {
+	t.Helper()
+	return NewWorld(t, WorldSpec{
+		Apps: []App{{
+			Slug: "legion-implement", ID: 101, Login: "legion-implementer[bot]", Role: "implement",
+			Owners: map[string]string{worldOwner: "write", "acme": "write"},
+		}},
+		Repos: []Repo{
+			{Owner: worldOwner, Name: worldRepo, Private: true, DefaultBranch: "main", Issues: []int{1}},
+			{Owner: "acme", Name: "widgets", Private: true, DefaultBranch: "main", Issues: []int{1}},
+			{Owner: "acme", Name: "gadgets", Private: true, DefaultBranch: "main", Issues: []int{1}},
+			{Owner: "acme", Name: "tools", DefaultBranch: "main", Issues: []int{1}},
+		},
+		IgnoreRepositories: ignoreRepositories,
+	})
+}
+
+// checkTokenScope sends the token scope rows to w and reports, naming the row, each answer that
+// differs from GitHub's: a token the World did not mint; acme's token for widgets on the captured
+// repository, another owner's private one; that token on widgets, and on the other repositories of
+// acme, which it does not name; and a token naming a repository acme does not hold.
+func checkTokenScope(t *testing.T, report func(string, ...any), w *World) {
+	t.Helper()
+	widgets, err := w.Token("legion-implement", "acme", false, "widgets")
+	if err != nil {
+		t.Fatalf("the World minted no token of legion-implement on acme for widgets: %v", err)
+	}
+	comment := map[string]string{"body": "a comment"}
+	captured := "/repos/" + worldOwner + "/" + worldRepo
+	rows := []struct {
+		name, token, method, path string
+		request                   map[string]string
+		status                    int
+		message                   string // the refusal's message, "" for an answer that is no refusal
+	}{
+		{"a token the World did not mint", "ghs_" + strings.Repeat("x", 36), http.MethodGet, captured, nil, http.StatusUnauthorized, "Bad credentials"},
+		{"another owner's token on a private repository", widgets.Token, http.MethodGet, captured, nil, http.StatusNotFound, "Not Found"},
+		{"the repository the token names", widgets.Token, http.MethodPost, "/repos/acme/widgets/issues/1/comments", comment, http.StatusCreated, ""},
+		{"a private repository the token does not name", widgets.Token, http.MethodGet, "/repos/acme/gadgets", nil, http.StatusNotFound, "Not Found"},
+		{"a write to a public repository the token does not name", widgets.Token, http.MethodPost, "/repos/acme/tools/issues/1/comments", comment, http.StatusForbidden, "Resource not accessible by integration"},
+		{"a read of a public repository the token does not name", widgets.Token, http.MethodGet, "/repos/acme/tools", nil, http.StatusOK, ""},
+	}
+	for _, row := range rows {
+		status, body := sendAs(t, row.method, w.URL()+row.path, row.token, row.request)
+		message, _ := valueAt([]byte(body), "message")
+		if status != row.status || (row.message != "" && message != row.message) {
+			report("%s: %s %s = %d %s, want %d %s", row.name, row.method, row.path, status, body, row.status, row.message)
+		}
+	}
+	if grant, err := w.Token("legion-implement", "acme", false, "widgets", "missing"); !errors.Is(err, ErrNotHeld) {
+		report("a token naming a repository acme does not hold: the World minted %+v (%v), want ErrNotHeld", grant, err)
+	}
+}
+
+// A token reaches the repositories it names alone, as a GitHub installation token narrowed to
+// repositories does, and no token reaches another owner's private repository or answers without the
+// World having minted it: on a World as GitHub answers, no token scope row reports anything.
+func TestATokenReachesTheRepositoriesItNamesAlone(t *testing.T) {
+	var lines []string
+	checkTokenScope(t, collect(&lines), scopeWorld(t, false))
+	for _, line := range lines {
+		t.Error(line)
+	}
+}
+
+// The token scope's planted fault: a World whose tokens reach every repository of their owner fails
+// the rows of the repositories a token does not name, and those alone, each by its name.
+func TestATokenReachingEveryRepositoryFailsItsRows(t *testing.T) {
+	var lines []string
+	checkTokenScope(t, collect(&lines), scopeWorld(t, true))
+	var got []string
+	for _, line := range lines {
+		name, _, _ := strings.Cut(line, ":")
+		got = append(got, name)
+	}
+	want := []string{
+		"a private repository the token does not name",
+		"a write to a public repository the token does not name",
+		"a token naming a repository acme does not hold",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the token scope rows on a World with IgnoreRepositories reported %q, want failures of exactly %q", lines, want)
+	}
+	t.Logf("the token scope rows on a World with IgnoreRepositories: %s", strings.Join(lines, "; "))
+}
+
+// Each App and owner pair has an installation of its own: two owners whose names are as long as each
+// other's, and two Apps on one owner, get different installation ids, and a second token of one pair
+// names the first's.
+func TestEachAppAndOwnerHasAnInstallationOfItsOwn(t *testing.T) {
+	w := NewWorld(t, WorldSpec{Apps: []App{
+		{Slug: "legion-implement", ID: 101, Login: "legion-implementer[bot]", Role: "implement", Owners: map[string]string{"acme": "write", "beta": "write"}},
+		{Slug: "legion-review", ID: 102, Login: "legion-reviewer[bot]", Role: "review", Owners: map[string]string{"acme": "read"}},
+	}})
+	installation := func(slug, owner string) int64 {
+		t.Helper()
+		grant, err := w.Token(slug, owner, false)
+		if err != nil {
+			t.Fatalf("the World minted no token of %s on %s: %v", slug, owner, err)
+		}
+		return grant.Installation
+	}
+	acme, beta, review := installation("legion-implement", "acme"), installation("legion-implement", "beta"), installation("legion-review", "acme")
+	if acme == beta || acme == review || beta == review {
+		t.Errorf("the installations are %d (implement on acme), %d (implement on beta) and %d (review on acme), want three ids", acme, beta, review)
+	}
+	if again := installation("legion-implement", "ACME"); again != acme {
+		t.Errorf("a second token of the implement App on acme names installation %d, want %d, the first's", again, acme)
+	}
+}
+
+// failures is a testing.TB that keeps the World's Errorf calls rather than failing the test with
+// them.
+type failures struct {
+	testing.TB
+	mu    sync.Mutex
+	lines []string
+}
+
+func (f *failures) Errorf(format string, args ...any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lines = append(f.lines, fmt.Sprintf(format, args...))
+}
+
+// take is the failures kept since the last take.
+func (f *failures) take() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	lines := f.lines
+	f.lines = nil
+	return lines
+}
+
+// A write GitHub refuses with 422, whose answer no capture holds, fails the test naming the request,
+// is answered 422 and is stored nowhere: a COMMENT or REQUEST_CHANGES review with no body, a second
+// pending review of one App, and a comment with no body. Its controls (a first pending review, an
+// APPROVE review with no body and a COMMENT review with a body) are stored and fail nothing.
+func TestAWriteGitHubRefusesFailsTheTest(t *testing.T) {
+	recorder := &failures{TB: t}
+	w := captureWorld(recorder, false)
+	grant, err := w.Token("legion-implement", worldOwner, false, worldRepo)
+	if err != nil {
+		t.Fatalf("the World minted no token of legion-implement on %s: %v", worldOwner, err)
+	}
+	reviews := "/repos/" + worldOwner + "/" + worldRepo + "/pulls/1/reviews"
+	comments := "/repos/" + worldOwner + "/" + worldRepo + "/issues/1/comments"
+	rows := []struct {
+		name, path string
+		request    map[string]string
+		refused    bool
+	}{
+		{"a first pending review", reviews, map[string]string{"body": "pending"}, false},
+		{"a second pending review", reviews, map[string]string{"body": "pending again"}, true},
+		{"an APPROVE review with no body", reviews, map[string]string{"event": "APPROVE"}, false},
+		{"a COMMENT review with no body", reviews, map[string]string{"event": "COMMENT"}, true},
+		{"a REQUEST_CHANGES review with no body", reviews, map[string]string{"event": "REQUEST_CHANGES"}, true},
+		{"a COMMENT review with a body", reviews, map[string]string{"event": "COMMENT", "body": "a note"}, false},
+		{"a comment with no body", comments, map[string]string{"body": ""}, true},
+	}
+	for _, row := range rows {
+		status, body := sendAs(t, http.MethodPost, w.URL()+row.path, grant.Token, row.request)
+		failed := recorder.take()
+		route := "POST " + row.path
+		switch {
+		case row.refused && (status != http.StatusUnprocessableEntity || len(failed) != 1 || !strings.HasPrefix(failed[0], route)):
+			t.Errorf("%s: answered %d %s and failed the test with %q, want 422 and one failure naming %s", row.name, status, body, failed, route)
+		case !row.refused && (status >= http.StatusMultipleChoices || len(failed) != 0):
+			t.Errorf("%s: answered %d %s and failed the test with %q, want it stored and no failure", row.name, status, body, failed)
+		}
+	}
+	if got := w.Reviews(worldOwner, worldRepo, 1); len(got) != 3 {
+		t.Errorf("pull request 1 holds the reviews %+v, want the three controls", got)
+	}
+	if got := w.Comments(worldOwner, worldRepo, 1); len(got) != 0 {
+		t.Errorf("pull request 1 holds the comments %+v, want none", got)
+	}
 }
 
 // collect is a report that keeps each line in lines.
