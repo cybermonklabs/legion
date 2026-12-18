@@ -33,7 +33,7 @@ pattern	reads	checked	leak
 /api/v1/credential-grants	D	yes	
 /api/v1/credential-requests	D	yes	
 /api/v1/credentials/capabilities	D	yes	
-/api/v1/dashboard/builds	D	no	
+/api/v1/dashboard/builds	D	yes	
 /api/v1/delivery/runs/{id}	G	no	
 /api/v1/deploys	G	no	
 /api/v1/events/log	P	no	
@@ -88,7 +88,7 @@ pattern	reads	checked	leak
 /api/v1/messages/{id}/history	P	yes	
 /api/v1/near-copy-checks	P	no	
 /api/v1/near-copy-checks/{id}	P	no	
-/api/v1/people	S	no	
+/api/v1/people	S	yes	
 /api/v1/people/{login}/nodes	P	no	
 /api/v1/priorities	P	no	
 /api/v1/priorities/{id}/history	P	no	
@@ -118,7 +118,7 @@ pattern	reads	checked	leak
 /api/v1/settings/new-issue	D	yes	
 /api/v1/settings/project-default-assignees	P	no	
 /api/v1/signins	D	yes	
-/api/v1/users	S	no	
+/api/v1/users	S	yes	
 /api/v1/whoami	D	yes	
 /api/v2	D	yes	
 /api/v2/access/projects/{key}/repositories	P	no	
@@ -157,7 +157,7 @@ pattern	reads	checked	leak
 /api/v2/covered-repositories	P	no	
 /api/v2/credential-grants	D	yes	
 /api/v2/credential-requests	D	yes	
-/api/v2/dashboard-builds	D	no	
+/api/v2/dashboard-builds	D	yes	
 /api/v1/definitions/{id}	S	no	
 /api/v2/definitions/{id}	S	no	
 /api/v1/delivery/measures	P	no	
@@ -263,6 +263,6 @@ pattern	reads	checked	leak
 /api/v2/settings/new-issue	D	yes	
 /api/v2/settings/text-model	D	yes	
 /api/v2/source-maps/{file}	D	yes	
-/api/v2/users	S	no	
+/api/v2/users	S	yes	
 /api/v1/words	P	no	
 /api/v2/words	P	no	
