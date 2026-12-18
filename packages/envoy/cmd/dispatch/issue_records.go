@@ -14,20 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// projectFlags are the keys `issue-records --project` names, one a flag.
-type projectFlags []string
-
-func (p *projectFlags) String() string { return strings.Join(*p, ",") }
-
-func (p *projectFlags) Set(value string) error {
-	key := strings.TrimSpace(value)
-	if key == "" {
-		return errors.New("a project key is not empty")
-	}
-	*p = append(*p, key)
-	return nil
-}
-
 // issueRecords is `envoy-dispatch issue-records`: the records of the issues of the projects
 // --project names, or of every public project where it names none, as one JSON object a line on
 // stdout (issuerecords.Write): each project's key and visibility, every event of each issue, and
@@ -40,8 +26,15 @@ func (p *projectFlags) Set(value string) error {
 func issueRecords(ctx context.Context, args []string, databaseURL string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("issue-records", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	var projects projectFlags
-	flags.Var(&projects, "project", "a project key whose issues to read (repeatable); every public project when none is given")
+	var projects []string
+	flags.Func("project", "a project key whose issues to read (repeatable); every public project when none is given", func(value string) error {
+		key := strings.TrimSpace(value)
+		if key == "" {
+			return errors.New("a project key is not empty")
+		}
+		projects = append(projects, key)
+		return nil
+	})
 	since := flags.String("since", "", "an RFC 3339 time: only the issues updated at or after it")
 	if err := flags.Parse(args); err != nil {
 		return 2

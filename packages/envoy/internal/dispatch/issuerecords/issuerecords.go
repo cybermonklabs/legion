@@ -31,7 +31,6 @@ type Options struct {
 	Since time.Time
 }
 
-// Counts is how many lines of each record Write wrote.
 type Counts struct {
 	Projects, Issues, Events, Steps int
 }
@@ -114,16 +113,15 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 	if err != nil {
 		return counts, fmt.Errorf("read the issues' events: %w", err)
 	}
+	defer events.Close()
 	for events.Next() {
 		line := Event{Record: "event"}
 		if err := events.Scan(&line.ID, &line.IssueKey, &line.ArtifactID, &line.Project, &line.Seq, &line.Type,
 			&line.Actor, &line.Notify, &line.CreatedAt, &line.Payload); err != nil {
-			events.Close()
 			return counts, fmt.Errorf("read an event: %w", err)
 		}
 		line.CreatedAt = line.CreatedAt.UTC()
 		if err := encoder.Encode(line); err != nil {
-			events.Close()
 			return counts, err
 		}
 		counts.Events++
@@ -147,8 +145,6 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 	return counts, nil
 }
 
-// readProjects reads the projects the keys name, each of which must exist, or every public project
-// where keys is empty, by key.
 func readProjects(ctx context.Context, q store.Queryer, keys []string) ([]Project, error) {
 	query, args := `select key, visibility from projects where visibility = 'public' order by key`, []any{}
 	if len(keys) > 0 {
@@ -160,7 +156,8 @@ func readProjects(ctx context.Context, q store.Queryer, keys []string) ([]Projec
 	}
 	projects, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Project, error) {
 		project := Project{Record: "project"}
-		return project, row.Scan(&project.Key, &project.Visibility)
+		err := row.Scan(&project.Key, &project.Visibility)
+		return project, err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the projects: %w", err)
@@ -173,8 +170,6 @@ func readProjects(ctx context.Context, q store.Queryer, keys []string) ([]Projec
 	return projects, nil
 }
 
-// readIssues reads the keys of the issues of the projects, those updated at or after since where
-// it is not nil, in key order.
 func readIssues(ctx context.Context, q store.Queryer, projects []string, since *time.Time) ([]string, error) {
 	rows, err := q.Query(ctx, `
 		select key from issues

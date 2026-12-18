@@ -86,7 +86,6 @@ func (step StepRead) Record() model.StepRecord {
 	return record
 }
 
-// textOrNull is a text field of a record as the record carries it: null where the run holds none.
 func textOrNull(value string) *string {
 	if value == "" {
 		return nil

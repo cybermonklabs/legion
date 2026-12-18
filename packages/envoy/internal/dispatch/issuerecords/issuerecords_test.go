@@ -166,6 +166,21 @@ func TestSinceKeepsTheIssuesUpdatedSinceAndAllTheirEvents(t *testing.T) {
 	}
 }
 
+// The cut falls between OPEN-1's first event, at 08:00, and its second, at 08:10.
+func TestSinceKeepsTheEventsOfAKeptIssueFromBeforeIt(t *testing.T) {
+	_, lines, _ := write(t, newFixture(t), Options{Projects: []string{"OPEN"}, Since: time.Date(2026, 12, 17, 8, 5, 0, 0, time.UTC)})
+	var events []string
+	for _, l := range lines {
+		if l.Record == "event" {
+			events = append(events, l.IssueKey+"/"+strconv.Itoa(l.Seq))
+		}
+	}
+	want := []string{"OPEN-1/1", "OPEN-1/2", "OPEN-1/3", "OPEN-2/1", "OPEN-2/2"}
+	if !slices.Equal(events, want) {
+		t.Errorf("the event lines are %v, want every event of OPEN-1 and OPEN-2, those from before the cut too: %v", events, want)
+	}
+}
+
 // With no project named, the read takes every public project and no private one: SHUT's issue is
 // read only for a caller that names SHUT, and then with its visibility, private.
 func TestAPrivateProjectIsReadOnlyWhenNamed(t *testing.T) {
