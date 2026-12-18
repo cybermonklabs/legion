@@ -1559,7 +1559,7 @@ GROUPS = [
         "TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest",
         "TestAPullRequestOfAnotherBranchKeepsNoNextChangeOpen",
         "TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment",
-        "TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport",
+        "TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport",
         "TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName",
         "TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath",
         "TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile",
