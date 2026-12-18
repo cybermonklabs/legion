@@ -32,7 +32,7 @@ import * as Y from "yjs";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { deleteItemRanges, type ItemId, type ItemRange } from "./item-ranges";
 import { addPromotionRange, PROMOTION_YIELD_META, PromotionYield } from "./promotion-yield";
-import { dispatchPartsAsOwnUndoStep, type EditPart } from "./shared-undo";
+import { dispatchPartsAsOwnUndoStep, type EditPart, PartTargetGone } from "./shared-undo";
 import {
   type AttributeCarry,
   type CarriedNode,
@@ -43,7 +43,8 @@ import {
   planCarry,
 } from "./structural-carry";
 import { ALIGNMENT_BOUND } from "./structural-carry-alignment";
-import { DeliberateDeleteLog, PendingMoveStore } from "./structural-carry-log";
+import { DeliberateDeleteLog } from "./structural-carry-log";
+import { PendingMoveStore } from "./structural-carry-pending";
 
 /**
  * The Yjs transaction meta of a carry's writes: the `ItemRange`s each deleted, which the log of
@@ -409,7 +410,7 @@ export class StructuralCarry {
     const parts: EditPart[] = [];
     const blockIn = (state: EditorState, blockId: string) => {
       const block = blocksById(state.doc, new Set([blockId])).get(blockId);
-      if (block === undefined) throw new Error(`the carry's block ${blockId} is gone`);
+      if (block === undefined) throw new PartTargetGone(`the carry's block ${blockId} is gone`);
       return block;
     };
     const carry = (tr: Transaction) => tr.setMeta(STRUCTURAL_CARRY_TR_META, true);

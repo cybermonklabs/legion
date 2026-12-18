@@ -1,52 +1,45 @@
 /**
- * The books a page keeps for the carry of structural edits (./structural-carry.ts) between
- * transactions: the log of its deliberate deletes, so a copy made before a delete does not bring
- * the deleted text back, and the pending records of a move in two transactions, so the paste of a
- * cut carries the page's text the cut took.
+ * The log a page keeps of its deliberate deletes between transactions, for the carry of
+ * structural edits (./structural-carry.ts), so a copy made before a delete does not bring the
+ * deleted text back. The page's other book, the pending records of a move in two transactions,
+ * is kept by ./structural-carry-pending.ts.
  *
  * The page reads each transaction into the log inside `afterTransaction`, before Yjs collects
  * what the transaction deleted: its own transactions add entries, and every transaction keeps
  * the neighbours of the entries in the textblocks it changes visible (`record`). It settles each
- * plan `planCarry` returns into the pending records and into the log, whose entries follow the
- * plan's `moves` into the copies the carry deletes their characters in. Both read the time from
- * the `now` they are given, and both hold their entries for 60 s: a copy of what the page deleted,
- * or the paste of a cut, that arrives later is left alone, as at `main`. The log holds at most
- * 10,000 entries in all and the pending records at most 200; what either drops at its count
- * bound, and a pending record that ages out, goes with a `console.warn` line, while a log entry
- * that ages out is the window working and ends without one.
+ * plan `planCarry` returns into the log, whose entries follow the plan's `moves` into the copies
+ * the carry deletes their characters in. The log reads the time from the `now` it is given and
+ * holds its entries for 60 s: a copy of what the page deleted that arrives later is left alone,
+ * as at `main`. It holds at most 10,000 entries in all; what it drops at that bound goes with a
+ * `console.warn` line, while an entry that ages out is the window working and ends without one.
  */
 
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
-import { type ItemId, type ItemRange, ItemRangeSet } from "./item-ranges";
+import { type ItemId, type ItemRange, ItemRangeSet, itemKey } from "./item-ranges";
 import {
-  addedBy,
-  blockIdBefore,
-  type CarryPlan,
   type CharacterMove,
   carryWork,
   type DeletionLog,
-  forEachNewStruct,
-  isCarryContainer,
   type LoggedCharacter,
   type LoggedElement,
-  marksKey,
-  type PendingMoveRecord,
-  type PendingMoves,
   type RemovedFormat,
-  rootOf,
-  writtenBlockId,
 } from "./structural-carry";
-import { placingNeighbour } from "./structural-carry-alignment";
+import { placingNeighbour } from "./structural-carry-place";
+import {
+  addedBy,
+  blockIdBefore,
+  forEachNewStruct,
+  heldInDocument,
+  isCarryContainer,
+  marksKey,
+  writtenBlockId,
+} from "./structural-carry-read";
 
 /** How long the log keeps an entry, in the milliseconds `now` counts. */
 export const DELETION_LOG_WINDOW_MS = 60_000;
 /** How many entries the log holds, characters and elements together. */
 export const DELETION_LOG_BOUND = 10_000;
-/** How long a pending record of a cut waits for its paste. */
-export const PENDING_MOVE_WINDOW_MS = 60_000;
-/** How many pending records the page keeps. */
-export const PENDING_MOVE_BOUND = 200;
 
 type Entry =
   | { readonly kind: "element"; readonly value: LoggedElement }
@@ -104,10 +97,6 @@ interface UnitReading {
 const START = "start";
 const END = "end";
 const NO_FORMATS: ReadonlyMap<string, RemovedFormat> = new Map();
-
-function idKey({ client, clock }: ItemId): string {
-  return `${client}:${clock}`;
-}
 
 function sameId(a: ItemId | null, b: ItemId | null): boolean {
   return a === null || b === null ? a === b : a.client === b.client && a.clock === b.clock;
@@ -187,7 +176,7 @@ export class DeliberateDeleteLog implements DeletionLog {
 
   restored(id: ItemId): boolean {
     this.prune();
-    return this.restoredItems.has(idKey(id));
+    return this.restoredItems.has(itemKey(id));
   }
 
   removedFormats(unitBlockId: string): ReadonlyMap<string, RemovedFormat> {
@@ -197,7 +186,7 @@ export class DeliberateDeleteLog implements DeletionLog {
 
   writtenLook(id: ItemId): string | undefined {
     this.prune();
-    return this.writtenLooks.get(idKey(id))?.marks;
+    return this.writtenLooks.get(itemKey(id))?.marks;
   }
 
   /** Ends every entry past its 60 s, without a line. */
@@ -326,14 +315,14 @@ export class DeliberateDeleteLog implements DeletionLog {
       if (!this.characterEntries.has(blockId)) continue;
       for (const { id, key, value } of reading.formats) {
         const formats = this.formats.get(blockId) ?? new Map<string, RemovedFormat>();
-        formats.set(idKey(id), { key, value });
+        formats.set(itemKey(id), { key, value });
         this.formats.set(blockId, formats);
-        this.formatTimes.delete(idKey(id));
-        this.formatTimes.set(idKey(id), { at, blockId });
+        this.formatTimes.delete(itemKey(id));
+        this.formatTimes.set(itemKey(id), { at, blockId });
       }
       for (const { id, marks } of reading.restored) {
-        this.writtenLooks.delete(idKey(id));
-        this.writtenLooks.set(idKey(id), { at, marks });
+        this.writtenLooks.delete(itemKey(id));
+        this.writtenLooks.set(itemKey(id), { at, marks });
       }
     }
     for (const [key] of this.formatTimes) {
@@ -377,21 +366,23 @@ export class DeliberateDeleteLog implements DeletionLog {
     const { tokens, previous, next } = reading;
     const deletedAt = new Map<string, number>();
     for (const [at, token] of tokens.entries()) {
-      if (token.kind === "deleted") deletedAt.set(idKey(token.id), at);
+      if (token.kind === "deleted") deletedAt.set(itemKey(token.id), at);
     }
     if (deletedAt.size === 0) return;
-    const deletedHere = (id: ItemId | null) => (id === null ? undefined : deletedAt.get(idKey(id)));
+    const deletedHere = (id: ItemId | null) =>
+      id === null ? undefined : deletedAt.get(itemKey(id));
     // For each pairing, an entry's neighbours as it hands them over, and whether it leaves the
     // entry's place unsure.
     const placers = pairings.map((rewrites) => {
       // For each token, how many tokens before it the transaction deleted and wrote again.
       const rewritten = new Int32Array(tokens.length + 1);
       for (const [at, token] of tokens.entries()) {
-        const again = token.kind === "deleted" && rewrites.has(idKey(token.id));
+        const again = token.kind === "deleted" && rewrites.has(itemKey(token.id));
         rewritten[at + 1] = rewritten[at] + (again ? 1 : 0);
       }
       const rewroteBetween = (from: number, to: number) => rewritten[to] - rewritten[from + 1] > 0;
-      const rewriteOf = (id: ItemId | null) => (id === null ? undefined : rewrites.get(idKey(id)));
+      const rewriteOf = (id: ItemId | null) =>
+        id === null ? undefined : rewrites.get(itemKey(id));
       return (
         entry: LoggedCharacter,
         beforeAt: number | undefined,
@@ -489,8 +480,8 @@ export class DeliberateDeleteLog implements DeletionLog {
     characters.set(number, value);
     this.numbers.set(value, number);
     this.characterEntries.set(unitBlockId, characters);
-    const item = this.unitItems.get(idKey(unit));
-    if (item === undefined) this.unitItems.set(idKey(unit), { count: 1, id: unit });
+    const item = this.unitItems.get(itemKey(unit));
+    if (item === undefined) this.unitItems.set(itemKey(unit), { count: 1, id: unit });
     else item.count += 1;
   }
 
@@ -501,8 +492,8 @@ export class DeliberateDeleteLog implements DeletionLog {
     characters?.delete(number);
     this.numbers.delete(value);
     if (characters?.size === 0) this.characterEntries.delete(unitBlockId);
-    const item = this.unitItems.get(idKey(unit));
-    if (item !== undefined && --item.count === 0) this.unitItems.delete(idKey(unit));
+    const item = this.unitItems.get(itemKey(unit));
+    if (item !== undefined && --item.count === 0) this.unitItems.delete(itemKey(unit));
   }
 
   /**
@@ -521,8 +512,8 @@ export class DeliberateDeleteLog implements DeletionLog {
     }
     if (oldest === undefined) return;
     this.remove(oldest);
-    this.restoredItems.delete(idKey(character.id));
-    this.restoredItems.set(idKey(character.id), this.now());
+    this.restoredItems.delete(itemKey(character.id));
+    this.restoredItems.set(itemKey(character.id), this.now());
     for (const [key] of this.restoredItems) {
       if (this.restoredItems.size <= DELETION_LOG_BOUND) break;
       this.restoredItems.delete(key);
@@ -540,8 +531,8 @@ function restores(character: Restored, deleted: Omit<Deleted, "id">): boolean {
   const { before, after } = deleted;
   return (
     character.content === deleted.content &&
-    character.window.has(before === null ? START : idKey(before)) &&
-    character.window.has(after === null ? END : idKey(after))
+    character.window.has(before === null ? START : itemKey(before)) &&
+    character.window.has(after === null ? END : itemKey(after))
   );
 }
 
@@ -586,7 +577,7 @@ function pairRewrites(reading: UnitReading, fromEnd: boolean): Pairing {
       unpaired.add(character);
       continue;
     }
-    rewrites.set(idKey(left[same].id), character.id);
+    rewrites.set(itemKey(left[same].id), character.id);
     left.splice(same, 1);
   }
   pairInlineNodes(reading, rewrites);
@@ -719,20 +710,6 @@ function readTransaction(
     }
   }
   return { elements, units, written };
-}
-
-/** Whether a live element of the document that holds `element` carries `blockId`. */
-function heldInDocument(element: Y.XmlElement, blockId: string): boolean {
-  const holds = (type: Y.XmlFragment): boolean => {
-    for (let item = type._start; item !== null; item = item.right) {
-      if (item.deleted || !(item.content instanceof Y.ContentType)) continue;
-      const child = item.content.type;
-      if (!(child instanceof Y.XmlElement)) continue;
-      if (child.getAttribute(BLOCK_ID_ATTR) === blockId || holds(child)) return true;
-    }
-    return false;
-  };
-  return holds(rootOf(element));
 }
 
 /**
@@ -907,7 +884,7 @@ function rewrittenNeighbour(
     const token = tokens[k];
     if (token.kind === "visible") return token.id;
     if (token.kind !== "deleted") continue;
-    const id = rewrites.get(idKey(token.id));
+    const id = rewrites.get(itemKey(token.id));
     if (id !== undefined) return id;
   }
   return null;
@@ -930,7 +907,7 @@ function pairInlineNodes(reading: UnitReading, rewrites: Map<string, ItemId>): v
   for (const [at, token] of tokens.entries()) {
     if (token.kind !== "inserted" || !token.inline) continue;
     const old = deleted.get(`${previous[at]} ${token.key}`)?.shift();
-    if (old !== undefined) rewrites.set(idKey(old), token.id);
+    if (old !== undefined) rewrites.set(itemKey(old), token.id);
   }
 }
 
@@ -952,89 +929,7 @@ function widen(
       window.add(edge);
       return;
     }
-    window.add(idKey(token.id));
+    window.add(itemKey(token.id));
     if (token.key !== content) return;
-  }
-}
-
-/** A pending record and when the page kept it. */
-interface Kept {
-  readonly record: PendingMoveRecord;
-  readonly at: number;
-}
-
-/**
- * The page's pending records of moves in two transactions, by the block id of their unit: what
- * a remote cut took from the page, kept until a paste brings the unit back. At most 200, each
- * for 60 s.
- */
-export class PendingMoveStore implements PendingMoves {
-  /** Oldest first. */
-  private readonly records = new Map<string, Kept>();
-  private readonly containers = new Map<string, number>();
-
-  constructor(private readonly now: () => number) {}
-
-  get size(): number {
-    this.prune();
-    return this.records.size;
-  }
-
-  hasBlockId(blockId: string): boolean {
-    this.prune();
-    return this.records.has(blockId) || this.containers.has(blockId);
-  }
-
-  record(unitBlockId: string): PendingMoveRecord | undefined {
-    this.prune();
-    return this.records.get(unitBlockId)?.record;
-  }
-
-  /** Drops each record older than 60 s, with a `console.warn` line for each. */
-  prune(): void {
-    const now = this.now();
-    for (const [unitBlockId, { at }] of this.records) {
-      if (now - at < PENDING_MOVE_WINDOW_MS) break;
-      this.drop(unitBlockId);
-      console.warn(
-        `structural carry: dropped a pending move record older than ${PENDING_MOVE_WINDOW_MS / 1000} s; a paste of its unit is no longer carried`
-      );
-    }
-  }
-
-  /**
-   * Settles what `plan` says of the pending records: drops those its paste took, then keeps the
-   * new ones, a record of a unit kept again replacing the older one. Past 200 records it drops
-   * the oldest, with a `console.warn` line for each.
-   */
-  settle(plan: Pick<CarryPlan, "pending" | "taken">): void {
-    this.prune();
-    for (const unitBlockId of plan.taken) this.drop(unitBlockId);
-    const at = this.now();
-    for (const record of plan.pending) {
-      this.drop(record.unitBlockId);
-      this.records.set(record.unitBlockId, { at, record });
-      this.containers.set(
-        record.containerBlockId,
-        (this.containers.get(record.containerBlockId) ?? 0) + 1
-      );
-    }
-    for (const [unitBlockId] of this.records) {
-      if (this.records.size <= PENDING_MOVE_BOUND) break;
-      this.drop(unitBlockId);
-      console.warn(
-        `structural carry: dropped the oldest pending move record at the bound of ${PENDING_MOVE_BOUND} records; a paste of its unit is no longer carried`
-      );
-    }
-  }
-
-  private drop(unitBlockId: string): void {
-    const kept = this.records.get(unitBlockId);
-    if (kept === undefined) return;
-    this.records.delete(unitBlockId);
-    const { containerBlockId } = kept.record;
-    const count = (this.containers.get(containerBlockId) ?? 1) - 1;
-    if (count === 0) this.containers.delete(containerBlockId);
-    else this.containers.set(containerBlockId, count);
   }
 }

@@ -11,6 +11,7 @@ import { endOfTask } from "../src/progressive-build";
 import {
   dispatchPartsAsOwnUndoStep,
   EditorUndoManager,
+  PartTargetGone,
   sharedUndoBatchPlugin,
 } from "../src/shared-undo";
 import { runTableAction } from "../src/table-commands";
@@ -327,7 +328,7 @@ test("U23: an edit with a part that cannot be built writes none of its parts", a
       dispatchPartsAsOwnUndoStep(alice, [
         (state) => state.tr.insertText("X", endOfParagraph(state.doc, 0)),
         () => {
-          throw new Error("its block is gone");
+          throw new PartTargetGone("its block is gone");
         },
       ]);
       sync();

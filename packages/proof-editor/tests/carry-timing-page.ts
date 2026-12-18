@@ -10,7 +10,7 @@
 
 import * as Y from "yjs";
 import type { ItemId } from "../src/item-ranges";
-import { type CarryPlan, marksKey, planCarry } from "../src/structural-carry";
+import { type CarryPlan, planCarry } from "../src/structural-carry";
 import {
   ALIGNMENT_BOUND,
   alignTokens,
@@ -21,7 +21,9 @@ import {
   type TargetToken,
   type UnitToken,
 } from "../src/structural-carry-alignment";
-import { DeliberateDeleteLog, PendingMoveStore } from "../src/structural-carry-log";
+import { DeliberateDeleteLog } from "../src/structural-carry-log";
+import { PendingMoveStore } from "../src/structural-carry-pending";
+import { marksKey } from "../src/structural-carry-read";
 
 /** An alignment's input: the unit's tokens and the target's. */
 interface Pair {

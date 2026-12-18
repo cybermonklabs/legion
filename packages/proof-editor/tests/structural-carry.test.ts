@@ -46,12 +46,8 @@ import {
   resetCarryWork,
 } from "../src/structural-carry";
 import * as alignment from "../src/structural-carry-alignment";
-import {
-  DELETION_LOG_BOUND,
-  DeliberateDeleteLog,
-  PENDING_MOVE_BOUND,
-  PendingMoveStore,
-} from "../src/structural-carry-log";
+import { DELETION_LOG_BOUND, DeliberateDeleteLog } from "../src/structural-carry-log";
+import { PENDING_MOVE_BOUND, PendingMoveStore } from "../src/structural-carry-pending";
 import { runTableAction, tableItemTransaction } from "../src/table-commands";
 import {
   applyInRoom,
@@ -1909,6 +1905,7 @@ describe("no work for an ordinary transaction", () => {
     expect(plans).toEqual([undefined, undefined, undefined]);
     expect(carryWork).toEqual({
       alignments: 0,
+      carried: [],
       explained: [],
       logBlocks: 0,
       logScanned: 0,

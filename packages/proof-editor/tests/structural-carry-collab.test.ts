@@ -5154,7 +5154,6 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     ];
     let played: Played | undefined;
     carryPlanner.resetCarryWork();
-    carryPlanner.carryRecord.carried = [];
     await withRoom(markdown, options, async (room) => {
       if (mode === "main") for (const page of room.pages) structuralCarryOf(page.view)?.destroy();
       const { alice, bob, carol } = room;
@@ -6438,7 +6437,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       const carriedFrom = new Map<string, string>();
       const placedFrom = new Map<string, string>();
       for (const [k, page] of room.pages.entries()) {
-        const runs = (carryPlanner.carryRecord.carried ?? []).filter(
+        const runs = (carryPlanner.carryWork.carried ?? []).filter(
           (run) => run[0]?.client === page.doc.clientID
         );
         const runLetters = (run: readonly { client: number; clock: number }[]) =>

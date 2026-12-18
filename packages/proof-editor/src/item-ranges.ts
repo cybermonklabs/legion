@@ -13,6 +13,11 @@ export interface ItemId {
   readonly clock: number;
 }
 
+/** `id` as one string, `client:clock`, to key a map or a set by item. */
+export function itemKey({ client, clock }: ItemId): string {
+  return `${client}:${clock}`;
+}
+
 /** The items `length` UTF-16 code units long from `id` on, one for an element. */
 export interface ItemRange {
   readonly id: ItemId;

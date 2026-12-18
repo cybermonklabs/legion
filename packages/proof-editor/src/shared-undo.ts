@@ -81,8 +81,11 @@ function inverseMove(doc: Node, move: OutlineMove): MoveBack {
 }
 
 /** One transaction of an edit made of several, built on the state the parts before it left. It
- * throws where what it writes into is gone there, which refuses the whole edit. */
+ * throws `PartTargetGone` where what it writes into is gone there, which refuses the whole edit. */
 export type EditPart = (state: EditorState) => Transaction;
+
+/** What an `EditPart` throws where what it writes into is gone on the state it is built on. */
+export class PartTargetGone extends Error {}
 
 /** `part` on `state`: the first of its edit closes ProseMirror's history group and each later one
  * is appended to `first`, so the parts make one history event. */
@@ -97,8 +100,9 @@ function buildPart(
   return tr;
 }
 
-/** Whether every one of `parts` builds, and a host's filter, such as the issue page's row hold,
- * lets it through, each built and applied on a probe state after the ones before it. */
+/** Whether every one of `parts` finds what it writes into, and a host's filter, such as the issue
+ * page's row hold, lets it through, each built and applied on a probe state after the ones
+ * before it. Any error but `PartTargetGone` that a part throws reaches the caller. */
 function partsApply(state: EditorState, parts: readonly EditPart[]): boolean {
   let probe = state;
   let first: Transaction | undefined;
@@ -106,8 +110,9 @@ function partsApply(state: EditorState, parts: readonly EditPart[]): boolean {
     let tr: Transaction;
     try {
       tr = buildPart(probe, part, first);
-    } catch {
-      return false;
+    } catch (error) {
+      if (error instanceof PartTargetGone) return false;
+      throw error;
     }
     const applied = probe.applyTransaction(tr);
     if (applied.transactions.length === 0) return false;
@@ -632,7 +637,8 @@ export function dispatchAsOwnUndoStep(view: EditorView, tr: Transaction): void {
 
 /** `dispatchAsOwnUndoStep` for an edit whose parts must reach Yjs one at a time: each of `parts`
  * a transaction of its own, and all of them one step of both histories, the shared one however long
- * they run. Where a part does not build or a host's filter refuses one, nothing is dispatched. */
+ * they run. Where what a part writes into is gone (`PartTargetGone`) or a host's filter refuses a
+ * part, nothing is dispatched. */
 export function dispatchPartsAsOwnUndoStep(view: EditorView, parts: readonly EditPart[]): void {
   if (view.isDestroyed || !view.editable || !partsApply(view.state, parts)) return;
   const manager = sharedManagerOf(view);

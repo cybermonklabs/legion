@@ -1,0 +1,546 @@
+/**
+ * What a remote transaction replaced, for the carry of structural edits (./structural-carry.ts):
+ * the textblocks it deleted that held the page's own items or a character the page deliberately
+ * deleted, the live element that holds each replaced element's block id after it (`twin`), who
+ * wrote that copy, the pending records of a cut and the pastes that take them, and what each
+ * unit's alignment reads (`AlignmentInput`).
+ */
+
+import * as Y from "yjs";
+import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
+import type {
+  DeletionLog,
+  LoggedCharacter,
+  Marks,
+  PendingMoveRecord,
+  PendingMoves,
+  RecordedAttribute,
+} from "./structural-carry";
+import type { TargetToken } from "./structural-carry-alignment";
+import type { UnitOrder } from "./structural-carry-place";
+import {
+  addedBy,
+  blockIdBefore,
+  entryBefore,
+  inlineKey,
+  isCarryContainer,
+  lastValue,
+  marksKey,
+  type OrderReading,
+  type Reading,
+  type ReadWork,
+  rootOf,
+  scanNewStructs,
+  shownBefore,
+  targetTokens,
+  typeBefore,
+  type UnitCharacter,
+  unitTokens,
+  writtenBlockId,
+} from "./structural-carry-read";
+
+/** What one alignment reads: a replaced unit, its target's sequence and the writer of the copy. */
+export interface AlignmentInput {
+  /** The deleted textblock, or undefined for a unit a pending record of a cut stands for. */
+  readonly element: Y.XmlElement | undefined;
+  /** The pending record a paste of this transaction takes, for a unit it stands for. */
+  readonly record: PendingMoveRecord | undefined;
+  readonly targetBlockId: string;
+  readonly target: Y.XmlElement;
+  readonly replacer: number | undefined;
+  readonly tokens: readonly UnitCharacter[];
+  readonly targetTokens: readonly TargetToken[];
+  /** The page's logged deletes of characters in the unit. */
+  readonly logged: readonly LoggedCharacter[];
+  /** Where the unit's characters that were not visible before the transaction stood. */
+  readonly order: UnitOrder;
+}
+
+/** A `blockId` entry this transaction wrote on a live element. */
+interface Write {
+  readonly blockId: string;
+  readonly element: Y.XmlElement;
+  readonly entry: Y.Item;
+}
+
+/** The replaced elements of one transaction, and the live elements their block ids resolve to. */
+export class ReplacedUnits {
+  private writeList: Write[] | undefined;
+  private written: Map<string, Y.XmlElement> | undefined;
+  private deletedPasteSet: Set<Y.XmlElement> | undefined;
+  private readonly holdsUnloggedCache = new Map<Y.XmlElement, boolean>();
+  private readonly documents = new Map<Y.XmlFragment, Map<string, Y.XmlElement>>();
+  private readonly liveIds = new Map<Y.XmlFragment, Set<string>>();
+
+  constructor(
+    private readonly reading: Reading,
+    private readonly own: ReadonlySet<number>,
+    private readonly log: DeletionLog,
+    private readonly pending: PendingMoves
+  ) {}
+
+  private fresh(item: Y.Item): boolean {
+    return addedBy(this.reading.transaction, item);
+  }
+
+  private blockIdBefore(type: Y.XmlElement): string | undefined {
+    return blockIdBefore(this.reading.transaction, type);
+  }
+
+  /** Whether this transaction deleted `type`, which was visible before it. */
+  replaced(type: Y.XmlElement): boolean {
+    const item = type._item;
+    if (item === null) return false;
+    return item.deleted && shownBefore(this.reading, item);
+  }
+
+  /**
+   * The page's own items this transaction deleted that were visible before it, sorted by what
+   * they belong to: the textblocks that held its characters, inline nodes and texts; the
+   * elements that held its attribute entries; and the blocks it added.
+   */
+  ownDeletions() {
+    const units = new Set<Y.XmlElement>();
+    const holders = new Set<Y.XmlElement>();
+    const blocks = new Set<Y.XmlElement>();
+    const { deleteSet, doc } = this.reading.transaction;
+    for (const client of this.own) {
+      const ranges = deleteSet.clients.get(client);
+      const structs = doc.store.clients.get(client);
+      if (ranges === undefined || structs === undefined) continue;
+      for (const { clock, len } of ranges) {
+        for (let index = Y.findIndexSS(structs, clock); index < structs.length; index++) {
+          const struct = structs[index];
+          if (struct.id.clock >= clock + len) break;
+          this.reading.work.walked += 1;
+          if (!(struct instanceof Y.Item) || !shownBefore(this.reading, struct)) continue;
+          const parent = struct.parent;
+          if (struct.parentSub !== null) {
+            if (parent instanceof Y.XmlElement) holders.add(parent);
+          } else if (parent instanceof Y.XmlText) {
+            const owner = parent._item?.parent;
+            if (owner instanceof Y.XmlElement) units.add(owner);
+          } else if (parent instanceof Y.XmlElement && struct.content instanceof Y.ContentType) {
+            const type = struct.content.type;
+            if (type instanceof Y.XmlElement && this.blockIdBefore(type) !== undefined) {
+              blocks.add(type);
+            } else {
+              units.add(parent);
+            }
+          }
+        }
+      }
+    }
+    return { blocks, holders, units };
+  }
+
+  /**
+   * The textblocks this transaction deleted that hold characters the page deliberately deleted,
+   * found by looking each logged unit's item up in the delete set, walking no item.
+   */
+  loggedUnits(): Y.XmlElement[] {
+    const units: Y.XmlElement[] = [];
+    if (this.log.size === 0) return units;
+    const { deleteSet, doc } = this.reading.transaction;
+    for (const { client, clock } of this.log.units()) {
+      if (!Y.isDeleted(deleteSet, Y.createID(client, clock))) continue;
+      const structs = doc.store.clients.get(client);
+      const struct = structs?.[Y.findIndexSS(structs, clock)];
+      if (struct instanceof Y.Item && struct.content instanceof Y.ContentType) {
+        const type = struct.content.type;
+        if (type instanceof Y.XmlElement) units.push(type);
+      }
+    }
+    return units;
+  }
+
+  /** The `blockId` entries this transaction wrote on live elements, in the order of their ids. */
+  private writes(): readonly Write[] {
+    if (this.writeList !== undefined) return this.writeList;
+    const writes: Write[] = [];
+    scanNewStructs(this.reading.transaction, this.reading.work, (struct) => {
+      const blockId = writtenBlockId(struct);
+      const element = struct instanceof Y.Item ? struct.parent : null;
+      if (blockId !== undefined && struct instanceof Y.Item && element instanceof Y.XmlElement) {
+        writes.push({ blockId, element, entry: struct });
+      }
+      return false;
+    });
+    this.writeList = writes;
+    return writes;
+  }
+
+  /**
+   * The live elements whose `blockId` this transaction wrote, by block id: the elements it
+   * inserted and the existing ones it gave a block id (a promotion's header row). For two that
+   * hold one id, the one whose entry has the lowest id. An element the plan deletes with a paste
+   * (`deletedPastes`) holds none.
+   */
+  private writtenElements(): Map<string, Y.XmlElement> {
+    if (this.written !== undefined) return this.written;
+    const entries = new Map<string, Y.Item>();
+    for (const { blockId, element, entry } of this.writes()) {
+      if (this.goesWithAPaste(element)) continue;
+      const known = entries.get(blockId)?.id;
+      const { client, clock } = entry.id;
+      if (
+        known === undefined ||
+        client < known.client ||
+        (client === known.client && clock < known.clock)
+      ) {
+        entries.set(blockId, entry);
+      }
+    }
+    const written = new Map<string, Y.XmlElement>();
+    for (const [blockId, entry] of entries) {
+      if (entry.parent instanceof Y.XmlElement) written.set(blockId, entry.parent);
+    }
+    this.written = written;
+    return written;
+  }
+
+  /**
+   * Every live element under `root` by block id, the first in document order for a repeat,
+   * leaving out each paste the plan deletes and everything inside it.
+   */
+  private documentElements(root: Y.XmlFragment): Map<string, Y.XmlElement> {
+    const known = this.documents.get(root);
+    if (known !== undefined) return known;
+    const elements = new Map<string, Y.XmlElement>();
+    const deleted = this.deletedPastes();
+    const visit = (type: Y.XmlFragment): void => {
+      for (let item = type._start; item !== null; item = item.right) {
+        const child = liveElementOf(item, this.reading.work);
+        if (child === undefined || deleted.has(child)) continue;
+        const blockId: unknown = child.getAttribute(BLOCK_ID_ATTR);
+        if (typeof blockId === "string" && !elements.has(blockId)) elements.set(blockId, child);
+        visit(child);
+      }
+    };
+    visit(root);
+    this.documents.set(root, elements);
+    return elements;
+  }
+
+  /**
+   * The live element that holds `blockId`: one whose block id this transaction wrote comes
+   * first, then the rest of `from`'s document. No element the plan deletes is one: content
+   * carried into it would go with it.
+   */
+  twin(blockId: string, from: Y.XmlFragment): Y.XmlElement | undefined {
+    return this.writtenElements().get(blockId) ?? this.documentElements(rootOf(from)).get(blockId);
+  }
+
+  /** Whether `element` is, or lies inside, a paste the plan deletes. */
+  private goesWithAPaste(element: Y.XmlElement): boolean {
+    const deleted = this.deletedPastes();
+    if (deleted.size === 0) return false;
+    for (let type: unknown = element; type instanceof Y.XmlElement; type = type._item?.parent) {
+      if (deleted.has(type)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Whether the elements this transaction deleted from `element` up include a list item, a table
+   * row or a header row whose block id is live: a replacement, not a deliberate delete.
+   */
+  heldByContainer(element: Y.XmlElement): boolean {
+    let current: Y.XmlElement | undefined = element;
+    while (current !== undefined && this.replaced(current)) {
+      if (isCarryContainer(current)) {
+        const blockId = this.blockIdBefore(current);
+        if (blockId !== undefined && this.twin(blockId, current) !== undefined) return true;
+      }
+      const parent: unknown = current._item?.parent;
+      current = parent instanceof Y.XmlElement ? parent : undefined;
+    }
+    return false;
+  }
+
+  /**
+   * The writer of the copy: the client of the target's `blockId` entry this transaction wrote,
+   * or of the target itself when this transaction inserted it.
+   */
+  replacer(target: Y.XmlElement): number | undefined {
+    const entry = target._map.get(BLOCK_ID_ATTR);
+    if (entry !== undefined && !entry.deleted && this.fresh(entry)) return entry.id.client;
+    if (target._item !== null && this.fresh(target._item)) return target._item.id.client;
+    return undefined;
+  }
+
+  /** The replacer's own clocks on `target`: its `blockId` entry, and the element it inserted. */
+  elementClock(target: Y.XmlElement, replacer: number | undefined): number {
+    let clock = -1;
+    const entry = target._map.get(BLOCK_ID_ATTR);
+    for (const item of [entry, target._item]) {
+      if (item && item.id.client === replacer && this.fresh(item)) {
+        clock = Math.max(clock, item.id.clock + item.length - 1);
+      }
+    }
+    return clock;
+  }
+
+  /**
+   * What the alignment of `element`, a textblock this transaction deleted, with its live twin
+   * reads, where a list item, a table row or a header row this transaction replaced held it and it
+   * held a character of the page's own or one the page deliberately deleted.
+   */
+  unitInput(element: Y.XmlElement): AlignmentInput | undefined {
+    if (!this.replaced(element)) return undefined;
+    const targetBlockId = this.blockIdBefore(element);
+    if (targetBlockId === undefined) return undefined;
+    if (!this.heldByContainer(element)) return undefined;
+    const target = this.twin(targetBlockId, element);
+    if (target === undefined) return undefined;
+    const logged = this.log.characters(targetBlockId);
+    const order: OrderReading = { children: [], hidden: [], origins: [] };
+    const tokens = unitTokens(
+      this.reading,
+      this.own,
+      element,
+      this.log.removedFormats(targetBlockId),
+      logged.length > 0 ? order : undefined
+    );
+    if (tokens === undefined || (!tokens.some(({ own }) => own) && logged.length === 0)) return;
+    return this.input(element, undefined, targetBlockId, tokens, target, logged, order);
+  }
+
+  /**
+   * An alignment's input: the unit's tokens, where its characters that were not visible before
+   * the transaction stood, and the target's tokens after the transaction.
+   */
+  private input(
+    element: Y.XmlElement | undefined,
+    record: PendingMoveRecord | undefined,
+    targetBlockId: string,
+    tokens: readonly UnitCharacter[],
+    target: Y.XmlElement,
+    logged: readonly LoggedCharacter[],
+    order: UnitOrder
+  ): AlignmentInput {
+    const replacer = this.replacer(target);
+    return {
+      element,
+      logged,
+      order,
+      record,
+      replacer,
+      target,
+      targetBlockId,
+      targetTokens: targetTokens(this.reading, target, replacer),
+      tokens,
+    };
+  }
+
+  /**
+   * The pending record of `element`, a textblock this transaction deleted with no live twin
+   * left, inside a list item or row it deleted too, that held a character of the page's own or
+   * one the page deliberately deleted: the cut of a move in two transactions, which its paste
+   * takes, or a deliberate delete, which no paste takes.
+   */
+  pendingRecord(element: Y.XmlElement): PendingMoveRecord | undefined {
+    if (!this.replaced(element)) return undefined;
+    const unitBlockId = this.blockIdBefore(element);
+    if (unitBlockId === undefined || this.twin(unitBlockId, element) !== undefined) return;
+    const holders: Y.XmlElement[] = [];
+    let container: Y.XmlElement | undefined;
+    for (let current: unknown = element; current instanceof Y.XmlElement; ) {
+      if (!this.replaced(current)) break;
+      holders.push(current);
+      if (isCarryContainer(current)) {
+        container = current;
+        break;
+      }
+      current = current._item?.parent;
+    }
+    const containerBlockId = container === undefined ? undefined : this.blockIdBefore(container);
+    const logged = this.log.characters(unitBlockId).length > 0;
+    const order: OrderReading = { children: [], hidden: [], origins: [] };
+    const tokens = unitTokens(
+      this.reading,
+      this.own,
+      element,
+      this.log.removedFormats(unitBlockId),
+      logged ? order : undefined
+    );
+    if (containerBlockId === undefined || tokens === undefined) return undefined;
+    if (!tokens.some(({ own }) => own) && !logged) return;
+    const attributes: RecordedAttribute[] = [];
+    for (const holder of holders) {
+      const blockId = this.blockIdBefore(holder);
+      if (blockId === undefined) continue;
+      for (const key of holder._map.keys()) {
+        const entry = entryBefore(this.reading.transaction, holder, key);
+        if (key === BLOCK_ID_ATTR || entry === undefined || !this.own.has(entry.id.client)) {
+          continue;
+        }
+        const { client, clock } = entry.id;
+        attributes.push({ blockId, id: { client, clock }, key, value: lastValue(entry) });
+      }
+    }
+    return {
+      attributes,
+      characters: tokens.map(({ client, clock, length, node }) => ({
+        content: node,
+        id: { client, clock },
+        length,
+      })),
+      containerBlockId,
+      order,
+      unitBlockId,
+    };
+  }
+
+  /**
+   * What the alignments of the pending records this transaction's paste takes read: it gives a
+   * live list item or row the record's container id together with a textblock inside it the
+   * unit's id. A lone paragraph with the unit's id, or one inside a container of another id, takes
+   * none. Each is aligned against the textblock as a replaced unit is against its twin.
+   */
+  pasteInputs(): AlignmentInput[] {
+    const inputs: AlignmentInput[] = [];
+    if (this.pending.size === 0) return inputs;
+    const written = this.writtenElements();
+    for (const [unitBlockId, element] of written) {
+      const record = this.pending.record(unitBlockId);
+      const container = record === undefined ? undefined : written.get(record.containerBlockId);
+      if (record === undefined || container === undefined || !isCarryContainer(container)) {
+        continue;
+      }
+      const target = holds(container, element)
+        ? element
+        : liveDescendant(container, unitBlockId, this.reading.work);
+      if (target === undefined) continue;
+      let runMarks: Marks | undefined;
+      let runKey = "";
+      const tokens = record.characters.map(({ content, id, length }) => {
+        if (content.kind === "text" && content.marks !== runMarks) {
+          runMarks = content.marks;
+          runKey = marksKey(content.marks);
+        }
+        return {
+          client: id.client,
+          clock: id.clock,
+          key:
+            content.kind === "text"
+              ? content.text
+              : inlineKey(content.nodeName, content.attributes),
+          length,
+          marks: content.kind === "text" ? runKey : undefined,
+          node: content,
+          own: this.own.has(id.client),
+        };
+      });
+      const logged = this.log.characters(unitBlockId);
+      inputs.push(this.input(undefined, record, unitBlockId, tokens, target, logged, record.order));
+    }
+    return inputs;
+  }
+
+  /**
+   * The list items and rows the page deliberately deleted whose block id this transaction gives
+   * a new element, to delete in that element: a paste, a peer's Undo or a stale copy within the
+   * entry's window. The guard: none where a live element held that block id before the
+   * transaction (leaving out every element it inserted or gave that id), and none for an
+   * existing element given the id, as a promotion gives a body row's to the header row. A delete
+   * takes everything inside the element, so none of an element that holds a list item or row
+   * whose block id the log does not hold, which the page never deleted (an item it lifted out of
+   * the deleted one first): that copy is left as `main` leaves it, and a copy inside it that holds
+   * no such item is deleted alone. An element inside another one deleted here goes with it.
+   */
+  deletedPastes(): ReadonlySet<Y.XmlElement> {
+    if (this.deletedPasteSet !== undefined) return this.deletedPasteSet;
+    const deleted = new Set<Y.XmlElement>();
+    this.deletedPasteSet = deleted;
+    if (this.log.size === 0) return deleted;
+    const pasted = new Set<Y.XmlElement>();
+    for (const { blockId, element } of this.writes()) {
+      const item = element._item;
+      if (item === null || item.deleted || !this.fresh(item) || !isCarryContainer(element))
+        continue;
+      if (this.log.element(blockId) === undefined) continue;
+      if (!this.liveBefore(rootOf(element)).has(blockId)) pasted.add(element);
+    }
+    const deletable = new Set([...pasted].filter((element) => !this.holdsUnlogged(element)));
+    for (const element of deletable) {
+      let inside = false;
+      for (let parent = element._item?.parent; parent instanceof Y.XmlElement; ) {
+        inside ||= deletable.has(parent);
+        parent = parent._item?.parent;
+      }
+      if (!inside) deleted.add(element);
+    }
+    return deleted;
+  }
+
+  /** Whether a live list item or row under `element` holds a block id the log holds no element of. */
+  private holdsUnlogged(element: Y.XmlElement): boolean {
+    const known = this.holdsUnloggedCache.get(element);
+    if (known !== undefined) return known;
+    let holds = false;
+    for (let item = element._start; item !== null && !holds; item = item.right) {
+      const child = liveElementOf(item, this.reading.work);
+      if (child === undefined) continue;
+      const blockId: unknown = child.getAttribute(BLOCK_ID_ATTR);
+      holds =
+        (isCarryContainer(child) &&
+          (typeof blockId !== "string" || this.log.element(blockId) === undefined)) ||
+        this.holdsUnlogged(child);
+    }
+    this.holdsUnloggedCache.set(element, holds);
+    return holds;
+  }
+
+  /** The block ids the elements under `root` held before the transaction, while they were live. */
+  private liveBefore(root: Y.XmlFragment): Set<string> {
+    const known = this.liveIds.get(root);
+    if (known !== undefined) return known;
+    const ids = new Set<string>();
+    const visit = (type: Y.XmlFragment): void => {
+      for (let item = type._start; item !== null; item = item.right) {
+        const child = typeBefore(this.reading, item);
+        if (!(child instanceof Y.XmlElement)) continue;
+        const blockId = this.blockIdBefore(child);
+        if (blockId !== undefined) ids.add(blockId);
+        visit(child);
+      }
+    };
+    visit(root);
+    this.liveIds.set(root, ids);
+    return ids;
+  }
+}
+
+/** Whether `element` lies inside `container`. */
+function holds(container: Y.XmlElement, element: Y.XmlElement): boolean {
+  for (let parent: unknown = element._item?.parent; parent instanceof Y.XmlElement; ) {
+    if (parent === container) return true;
+    parent = parent._item?.parent;
+  }
+  return false;
+}
+
+/** The first live element under `container`, in document order, that holds `blockId`. */
+function liveDescendant(
+  container: Y.XmlElement,
+  blockId: string,
+  work: ReadWork
+): Y.XmlElement | undefined {
+  for (let item = container._start; item !== null; item = item.right) {
+    const child = liveElementOf(item, work);
+    if (child === undefined) continue;
+    if (child.getAttribute(BLOCK_ID_ATTR) === blockId) return child;
+    const inner = liveDescendant(child, blockId, work);
+    if (inner !== undefined) return inner;
+  }
+  return undefined;
+}
+
+/** The element `item` holds while it is live, if it holds one; each call walks one item. */
+function liveElementOf(item: Y.Item, work: ReadWork): Y.XmlElement | undefined {
+  work.walked += 1;
+  if (item.deleted || !(item.content instanceof Y.ContentType)) return undefined;
+  const type = item.content.type;
+  return type instanceof Y.XmlElement ? type : undefined;
+}
