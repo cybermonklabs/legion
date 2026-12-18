@@ -14,6 +14,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -60,6 +61,10 @@ type Store struct {
 	// timers on a clocktest.Fake that it moves past the timer it waits out, so how long the machine
 	// takes decides nothing.
 	locking pgmigrate.Locking
+	// meaningDefaultWalked is the mark of a drain of the meaning vectors' default partition whose
+	// walk ended and whose truncate a held lock refused (drainMeaningVectorsDefault), so the next
+	// pass tries the truncate alone; 0 for none.
+	meaningDefaultWalked atomic.Int64
 }
 
 // clk is the clock of lockMigrations' pause between two tries of the migration key, of the search
