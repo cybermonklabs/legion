@@ -9,6 +9,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
+// The statuses the recorded walk of the ancestor stop reads (outOfWorkflowSQL, a constant the
+// inventory of claims reads can read) are OutOfWorkflowStatuses, in its order: a status added to or
+// taken from the list without the constant fails here.
+func TestOutOfWorkflowSQLIsTheList(t *testing.T) {
+	t.Parallel()
+	if want := "'" + strings.Join(OutOfWorkflowStatuses, "', '") + "'"; outOfWorkflowSQL != want {
+		t.Fatalf("outOfWorkflowSQL is %s, want %s, OutOfWorkflowStatuses as SQL text literals", outOfWorkflowSQL, want)
+	}
+}
+
 // treeIssue is one issue of the tree model's state (Cores/Tree/Cases.lean): its status, its
 // parent ("" for a root), whether it carries the legion label itself, and its project.
 type treeIssue struct {
