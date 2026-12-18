@@ -103,10 +103,13 @@ Both help forms accept `-h` and exit successfully without reading an API.
 - `verdict-time` checks that Dispatch decides each event that can change a pull request's
   verdict within 30 seconds at the 95th percentile. It reads each event of the UTC day from its
   own source: GitHub's repository activity (and a fork's, for a pull request whose head is in
-  one), each pull request's issue events, approvals and required check runs at the heads it held,
-  and Dispatch's event log, design-gate changes and stagings by start and by end day. Each event
-  needs a decided row in `GET /api/v2/merge-window/decisions`, joined by `source_id` or else by
-  number, kind, head and time within 2 seconds, and a Dispatch row must carry Dispatch's time. On a
+  one), each pull request's issue events, reviews (approvals and requests for changes) and
+  required check runs at the heads it held, and Dispatch's event log, its writes of issues' plans
+  and acceptance runs (`GET /api/v2/workflow-changes`), design-gate changes and stagings by start
+  and by end day. Each event needs a decided row in `GET /api/v2/merge-window/decisions`, joined
+  by `source_id` or else by number, kind, head and time within 2 seconds, and a Dispatch row must
+  carry Dispatch's time: its source's own, or for a plan or acceptance write up to 2 seconds after
+  it, since the journal's trigger stamps the row a moment after the write. On a
   day the CI gate wrote labels, a changed verdict that `merge-window:held` does not match needs that
   label's write by App 5341240 after the decision. An unread source, a fork that no longer exists
   or a day with no event gives UNKNOWN. An issue's pull request is the one
