@@ -313,7 +313,8 @@ function headlessReader(): NonNullable<typeof reader> {
     const answer = JSON.parse(line) as { id: number; tree?: DocumentJSON; error?: string };
     const owed = started.owed.get(answer.id);
     started.owed.delete(answer.id);
-    if (answer.tree === undefined) owed?.reject(new Error(`the Markdown tree read failed: ${answer.error}`));
+    if (answer.tree === undefined)
+      owed?.reject(new Error(`the Markdown tree read failed: ${answer.error}`));
     else owed?.resolve(answer.tree);
   });
   child.on("error", fail);

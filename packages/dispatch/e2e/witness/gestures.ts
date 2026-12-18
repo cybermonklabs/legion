@@ -17,8 +17,8 @@ import {
   editArtifact,
   getArtifact,
 } from "../api";
-import type { DispatchProcess } from "../harness-processes";
 import { documentEditor, paste, placeCaret, selectTextIn } from "../editor";
+import type { DispatchProcess } from "../harness-processes";
 import { settledValue } from "../settled";
 import { type Browser, expect, type Locator, type Page, type TestInfo } from "../test";
 import { keepDocumentView } from "../unread-caret";

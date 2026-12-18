@@ -48,6 +48,7 @@ import { placeOf, surfaceBlocks } from "./blocks";
 import { ordersOf, type WitnessStep, type Writer } from "./cases";
 import { type DocWire, updateOf, type WireFrame } from "./doc-wire";
 import { expectationOf, holdsWord, judge, judgeNotProducible, type SurfaceRead } from "./judge";
+import { awaitRecheck } from "./recheck";
 import {
   emptyRecord,
   type PageRead,
@@ -56,7 +57,6 @@ import {
   type WitnessRecord,
   writeWitnessRecord,
 } from "./record";
-import { awaitRecheck } from "./recheck";
 import { openRoomProbe, type RoomProbe } from "./room-probe";
 import { orderHow, type PreparedStep, type WitnessRun, writerLogins } from "./run-plan";
 import {
