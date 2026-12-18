@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn } from "bun:test";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
 import { type ComponentProps, type ReactNode, useLayoutEffect, useState } from "react";
@@ -23,18 +24,23 @@ import {
   observeBrowserTimings,
   startBrowserVisit,
 } from "../../lib/browser-timings";
-import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE, inboxOpenPrefix } from "../../lib/inbox-open-end";
+import {
+  INBOX_OPEN_PAINTED_HOLDERS,
+  INBOX_OPEN_TEXT_BOX_ATTRIBUTE,
+  inboxOpenPrefix,
+} from "../../lib/inbox-open-end";
 import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import { AskChoiceRow } from "../ask-body/AskOptionRow";
 import { type AskTextRenderer, markdownText } from "../ask-body/ask-text";
 import { AgentName } from "../refs/AgentName";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PostBody } from "../refs/PostBody";
 import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { plannerAgentRow } from "../threads/replies-fixture";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
+import { BlockContent } from "./PaneDocument";
 import { ThreadBody } from "./ThreadBody";
 
 // Each React part an Inbox open waits on draws its words in an inner box it builds tagged with the
@@ -674,6 +680,54 @@ test(
   FOUR_RUNS_MS
 );
 
+/** The block a malformed decision's early form draws the content of (`BlockContent`). */
+function malformedBlock(): ProseMirrorNode {
+  let found: ProseMirrorNode | undefined;
+  loadedEngine()
+    ?.parse(":::ask{#ship_it}\nShip behind a flag?\n\n- Ship: Release it\n- Hold\n:::\n")
+    .descendants((node) => {
+      if (found === undefined && node.type.name === "ask") found = node;
+      return found === undefined;
+    });
+  if (found === undefined) throw new Error("the engine parsed no question block");
+  return found;
+}
+
+test("a malformed decision's block content is built with each text holder tagged inside an Inbox result, and built again tagged for a new generation", () => {
+  const node = malformedBlock();
+  const main = document.createElement("main");
+  document.body.append(main);
+  const tags = watchTags(main, () => true);
+  const ui = (generation: string) => (
+    <InboxOpenGenerationContext value={generation}>
+      <InboxOpenPaintScope threadId={THREAD}>
+        <BlockContent node={node} />
+      </InboxOpenPaintScope>
+    </InboxOpenGenerationContext>
+  );
+  const view = render(ui("1"), { container: main });
+  try {
+    expect(main.querySelector("[data-inbox-open-body]")).not.toBeNull();
+    const first = [...main.querySelectorAll(INBOX_OPEN_PAINTED_HOLDERS)];
+    expect(first.map((holder) => holder.textContent)).toContain("Ship behind a flag?");
+    for (const holder of first) {
+      expect(holder.getAttribute("elementtiming") ?? "").toStartWith(inboxOpenPrefix("1", THREAD));
+    }
+    tags.check(inboxOpenPrefix("1", THREAD), "untimed");
+    view.rerender(ui("2"));
+    const again = [...main.querySelectorAll(INBOX_OPEN_PAINTED_HOLDERS)];
+    expect(again.some((holder) => first.includes(holder))).toBe(false);
+    for (const holder of again) {
+      expect(holder.getAttribute("elementtiming") ?? "").toStartWith(inboxOpenPrefix("2", THREAD));
+    }
+    tags.check(inboxOpenPrefix("2", THREAD), "untimed");
+  } finally {
+    tags.stop();
+    view.unmount();
+    main.remove();
+  }
+});
+
 test("outside an Inbox result each owner draws its words with no text box, no tag and no mark of waiting", async () => {
   const settle = heldRegistry();
   const client = heldClient();
@@ -701,6 +755,9 @@ test("outside an Inbox result each owner draws its words with no text box, no ta
           documents={[{ document: SPEC, state: "awaiting" }]}
           onAnswered={() => {}}
         />
+        <section aria-label="Block content">
+          <BlockContent node={malformedBlock()} />
+        </section>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -721,6 +778,9 @@ test("outside an Inbox result each owner draws its words with no text box, no ta
     expect(
       view.container.querySelector("[data-post-deleted]")?.closest("[data-inbox-open-body]")
     ).toBeNull();
+    const content = view.getByRole("region", { name: "Block content" });
+    expect(content).toHaveTextContent("Ship behind a flag?");
+    expect(content.querySelector("[data-inbox-open-body]")).toBeNull();
   } finally {
     view.unmount();
     client.clear();

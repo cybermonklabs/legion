@@ -1,6 +1,7 @@
 import {
   focusManager,
   hashKey,
+  matchQuery,
   type Query,
   type QueryClient,
   type QueryKey,
@@ -96,7 +97,8 @@ interface DeferredCheck {
 // (a first load or a refetch) to land, and the queries an event the feed has received names
 // before its batch hands the refresh over (`hearRefresh`). Every entry of a hash leaves when its
 // query is removed, but for `owners`, the refresh listeners of each `ownQuery` owner, which their
-// owners remove. `unhold` is the subscription to `focusManager` held while the hidden page holds
+// owners remove, and `hearers`, the readers of `heard` (`subscribeHeardRefreshes`), which their
+// readers remove. `unhold` is the subscription to `focusManager` held while the hidden page holds
 // a fetch back, and only then, so no client stays subscribed to the page's visibility once it owes
 // nothing.
 interface SchedulerState {
@@ -105,6 +107,7 @@ interface SchedulerState {
   readonly timers: Map<string, number>;
   readonly deferred: Map<string, DeferredCheck>;
   readonly heard: Set<string>;
+  readonly hearers: Set<() => void>;
   readonly owners: Map<string, Set<() => void>>;
   unhold: (() => void) | undefined;
 }
@@ -115,7 +118,8 @@ const schedulers = new WeakMap<QueryClient, SchedulerState>();
  *  (a deferred check): its data may then be older than an event already asked for, though no
  *  stale mark says so, since a fetch begun before the event clears that mark when it lands. With
  *  `heard`, also while an event the feed has received names it and its batch has not yet handed
- *  the refresh over (`hearRefresh`): an answer landing then was composed before that event. */
+ *  the refresh over (`hearRefresh`): whatever answer it holds or receives then is taken as older
+ *  than that event, since nothing tells a read sent after the event from one sent before it. */
 export function owesRefresh(
   queryClient: QueryClient,
   query: Pick<Query, "queryHash">,
@@ -133,27 +137,57 @@ export function owesRefresh(
 /**
  * Records, as an event arrives, the debt its batched refresh will hand the scheduler
  * (`refreshQueries`, at the feed's batch window): each query `targets` reaches that the refresh
- * would owe a fetch, and only for `owesRefresh` asked with `heard`. It fetches nothing, marks
- * nothing stale and drives nothing, so the refresh's reads and their timing stay the batch's. A
- * target with `when` is left out: whether it owes is the flush's check of the data it then holds,
- * which the arrival cannot read.
+ * will mark stale, those nothing renders among them, which the refresh marks without a fetch.
+ * Only `owesRefresh` asked with `heard` reads it, and its readers are told of each change
+ * (`subscribeHeardRefreshes`). It fetches nothing, marks nothing stale and drives nothing, so the
+ * refresh's reads and their timing stay the batch's. A target with `when` is left out: whether it
+ * owes is the flush's check of the data it then holds, which the arrival cannot read. One pass
+ * over the cache serves every target, since a replay hands the feed many events at once.
  */
 export function hearRefresh(queryClient: QueryClient, targets: readonly RefreshTarget[]): void {
   const state = schedulerFor(queryClient);
-  const cache = queryClient.getQueryCache();
-  for (const target of targets) {
-    if (target.when !== undefined) continue;
-    for (const query of cache.findAll({ exact: target.exact, queryKey: target.queryKey })) {
-      if (isLiveQuery(query) || query.isStatic() || heldAfterSearchTimeout(query)) continue;
-      state.heard.add(query.queryHash);
+  const filters = targets.flatMap(({ exact, queryKey, when }) =>
+    when === undefined ? [{ exact, queryKey }] : []
+  );
+  if (filters.length === 0) return;
+  let recorded = false;
+  for (const query of queryClient.getQueryCache().getAll()) {
+    if (
+      state.heard.has(query.queryHash) ||
+      isLiveQuery(query) ||
+      query.isStatic() ||
+      heldAfterSearchTimeout(query) ||
+      !filters.some((filter) => matchQuery(filter, query))
+    ) {
+      continue;
     }
+    state.heard.add(query.queryHash);
+    recorded = true;
   }
+  if (recorded) for (const hearer of [...state.hearers]) hearer();
 }
 
 /** Drops every debt `hearRefresh` recorded: the feed calls it once its batch has handed the
  *  refresh to the scheduler, whose own marks hold the debt from then on, and as it stops. */
 export function settleHeardRefreshes(queryClient: QueryClient): void {
-  schedulers.get(queryClient)?.heard.clear();
+  const state = schedulers.get(queryClient);
+  if (state === undefined || state.heard.size === 0) return;
+  state.heard.clear();
+  for (const hearer of [...state.hearers]) hearer();
+}
+
+/** Calls `listener` each time the debts `hearRefresh` records change, until the returned stop: an
+ *  arrival records one more, or the batch hands them over. They mark nothing on a query, so the
+ *  cache tells nobody of them. */
+export function subscribeHeardRefreshes(
+  queryClient: QueryClient,
+  listener: () => void
+): () => void {
+  const { hearers } = schedulerFor(queryClient);
+  hearers.add(listener);
+  return () => {
+    hearers.delete(listener);
+  };
 }
 
 function schedulerFor(queryClient: QueryClient): SchedulerState {
@@ -164,6 +198,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
   const state: SchedulerState = {
     deferred: new Map(),
     heard: new Set(),
+    hearers: new Set(),
     owed: new Map(),
     owners: new Map(),
     started: new Map(),

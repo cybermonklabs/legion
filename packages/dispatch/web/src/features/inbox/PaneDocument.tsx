@@ -43,11 +43,11 @@ import { createPortal } from "react-dom";
 
 import { api } from "../../api/client";
 import { askThreadQuery, issueQuery, whoAmIQuery } from "../../api/queries";
-import { owesRefresh } from "../../api/query-refresh";
+import { owesRefresh, subscribeHeardRefreshes } from "../../api/query-refresh";
 import type { Artifact, Ask, AskRead, AskWithTrees, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { InboxOpenPaintScope, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE, PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import { quoteAccentBorder } from "../../theme/classes";
 import {
@@ -83,6 +83,7 @@ import {
   visibleTop,
 } from "../doc/scroll-block";
 import { askBlockFacts, servedAskOfBlock } from "../doc/typed-block-drawing";
+import { tagHolders } from "../refs/MarkdownBody";
 import { loadedEngine } from "../refs/markdown-engine";
 import type { DocumentOwner as ProjectDocument } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
@@ -1034,10 +1035,11 @@ function earlyDecisionOf(
  * reported. An event's refresh marks the reads it can change stale and records the read it owes
  * them (`refreshQueries`, `owesRefresh`), and the debt holds from the event's arrival, before the
  * feed's batch hands the refresh over (`hearRefresh`, read with `heard`). An answer is superseded
- * while it is marked, and when it lands while that read is still owed: a read already out when
- * the event came lands composed before it, and its success clears the mark, as it does after a
- * second event that came while a read was out and marked nothing more. It stays superseded until
- * the owed read, or one after it, lands.
+ * while it is marked or owed, whenever it was read, and when it lands while that read is still
+ * owed: a read already out when the event came lands composed before it, and its success clears
+ * the mark, as it does after a second event that came while a read was out and marked nothing
+ * more. It stays superseded until the owed read, or one after it, lands; a read that fails leaves
+ * the query marked (TanStack marks a failed fetch invalidated).
  */
 function useSupersededAnswer(queryKey: QueryKey): boolean {
   const client = useQueryClient();
@@ -1054,18 +1056,20 @@ function useSupersededAnswer(queryKey: QueryKey): boolean {
         // answer, so it stands.
         return (
           isInvalidated ||
-          (dataUpdatedAt === owedAt && (owesRefresh(client, query, true) || fetchStatus !== "idle"))
+          owesRefresh(client, query, true) ||
+          (dataUpdatedAt === owedAt && fetchStatus !== "idle")
         );
       },
-      subscribe: (changed: () => void) =>
-        cache.subscribe((event) => {
+      subscribe: (changed: () => void) => {
+        const stopHearing = subscribeHeardRefreshes(client, changed);
+        const stopWatching = cache.subscribe((event) => {
           if (event.type !== "updated" || event.query.queryHash !== hash) return;
           const { action, query } = event;
           if (action.type === "success") {
             // Judged once every listener of this notification has run, the scheduler's own
             // among them in whichever order they subscribed: the read a debt asks for starts on
-            // a timer of its own (`driveAfter`), so no debt is paid before this runs. It is
-            // queued ahead of the render `changed` asks for.
+            // a timer of its own (`driveAfter`), so no debt is paid before this runs, and until
+            // then the debt itself keeps the answer superseded.
             const at = query.state.dataUpdatedAt;
             queueMicrotask(() => {
               if (query.state.dataUpdatedAt !== at || !owesRefresh(client, query, true)) return;
@@ -1074,7 +1078,12 @@ function useSupersededAnswer(queryKey: QueryKey): boolean {
             });
           }
           changed();
-        }),
+        });
+        return () => {
+          stopHearing();
+          stopWatching();
+        };
+      },
     };
   }, [client, hash]);
   return useSyncExternalStore(store.subscribe, store.read);
@@ -1139,6 +1148,10 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   // document drew first: only the first moves its footer, so a placed card never swaps its own.
   const [earlyItem, setEarlyItem] = useState<string | undefined>(undefined);
   const [lateItem, setLateItem] = useState<string | undefined>(undefined);
+  // The item the column is on, and whether its early form has drawn since the column moved to it:
+  // a form drawn on an earlier visit went when the column left the item.
+  const [visit, setVisit] = useState({ drawn: false, item });
+  if (visit.item !== item) setVisit({ drawn: false, item });
   const [placedBlock, setPlacedBlock] = useState<
     { readonly block: PlacedAskBlock; readonly item: string } | undefined
   >(undefined);
@@ -1230,11 +1243,14 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     enabled: decision !== undefined,
   });
   // An answer composed before a change of the block's facts is read again: until the item's early
-  // form has drawn, the column takes it as still out, so no footer is chosen and no result is
-  // completed from facts already gone. A form already drawn stays until the newer answer lands.
+  // form has drawn on this visit, the column takes it as still out, so no footer is chosen and no
+  // result is completed from facts already gone. A form already drawn stays until the newer answer
+  // lands.
   const superseded = useSupersededAnswer(decisionReadinessQuery(artifactId, blockId).queryKey);
   const readinessAnswer =
-    superseded && earlyItem !== item && keptFooter === undefined ? undefined : readiness.data;
+    superseded && !(visit.item === item && visit.drawn) && keptFooter === undefined
+      ? undefined
+      : readiness.data;
   // A retired document whose disposition and block the readiness gives is drawn with no room,
   // so nothing it draws waits for the settle that keeps a held key from opening rooms.
   const roomFree =
@@ -1340,6 +1356,9 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   ) {
     setEarlyItem(item);
   }
+  if (earlyItem === item && earlyForm?.kind === "ready" && visit.item === item && !visit.drawn) {
+    setVisit({ drawn: true, item });
+  }
   const blockGone = decision !== undefined && !retired && blockFound === false;
   if ((earlyForm?.kind === "ended" || lateItem === item) && drawnItem !== item) {
     setDrawnItem(item);
@@ -1347,9 +1366,10 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   const movesFooter =
     decision !== undefined &&
     (keptFooter !== undefined || (earlyItem === item && earlyForm?.kind === "ready"));
-  // A decision whose document fails while its early form's reads are still out waits for them:
-  // only its readiness says whether the question takes the base's fall-back or completes as a
-  // retired one with no room, so neither that fall-back nor a result comes before it.
+  // A decision whose document fails while its early form's reads are still out waits for every one
+  // of them - its readiness, the newer answer a superseded one waits for, and its owner's closed
+  // state: its readiness says whether the question takes the base's fall-back or completes as a
+  // retired one with no room, so neither that fall-back nor a result comes before they are in.
   const fallsBack =
     !retired && !unreadable && !earlyReadsOut && (failed || (hasThread && blockFound === false));
   // Where the column stood as the fall-back's first render began: its commit takes the document
@@ -1510,17 +1530,20 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     (target: HTMLElement) => {
       const column = scroller.current;
       const opened = theirTurn.current;
-      // A reader who has not acted reads the turn the early stage opened at, where it was kept;
-      // one who has taken the column over reads whatever turn they left in view: of a decision,
-      // its question, which its block draws again in the live editor.
+      // A reader who has not acted reads the turn the early stage opened at, where it was kept,
+      // and a decision's section is placed; one who has taken the column over reads whatever they
+      // left in view: of a decision, its question where that is in view, which its block draws
+      // again in the live editor, and otherwise its footer, whose answer box they may be typing in.
       if (
         column !== null &&
         early?.holds() === true &&
         (!writes() || opened === undefined || !host.contains(opened.element))
       ) {
-        theirTurn.current =
-          (hasDecision && !writes() ? questionTurn(questionHost, target, column) : undefined) ??
-          turnInView(host, column);
+        theirTurn.current = !hasDecision
+          ? turnInView(host, column)
+          : writes()
+            ? undefined
+            : (questionTurn(questionHost, target, column) ?? turnInView(host, column));
       }
       moveThreadHost(host, target);
       placedRef.current = true;
@@ -1852,8 +1875,11 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
 });
 
 /** A decision block's own content - its paragraphs and lists - drawn read-only by proof-editor's
- *  display entry as the editor draws the block's content, with none of the block's chrome. */
-function BlockContent({ node }: { node: ProseMirrorNode }): ReactNode {
+ *  display entry as the editor draws the block's content, with none of the block's chrome. Inside
+ *  an Inbox result each text holder is built tagged with the body's identifier, as the Markdown
+ *  painter builds its own (`tagHolders`), and built again for a new one. */
+export function BlockContent({ node }: { node: ProseMirrorNode }): ReactNode {
+  const identifier = useInboxOpenElementTiming();
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = root.current;
@@ -1863,11 +1889,16 @@ function BlockContent({ node }: { node: ProseMirrorNode }): ReactNode {
       schema: engine.schema,
       serializer: engine.serializer,
     });
-    const content = drawn.querySelector("[data-proof-block-content]");
-    element.replaceChildren(...(content === null ? [] : [...content.childNodes]));
-  }, [node]);
+    const blocks = [...(drawn.querySelector("[data-proof-block-content]")?.childNodes ?? [])];
+    for (const block of blocks) tagHolders(block, identifier);
+    element.replaceChildren(...blocks);
+  }, [identifier, node]);
   return (
-    <div className="dispatch-markdown mt-2" ref={root} {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }} />
+    <div
+      className="dispatch-markdown mt-2"
+      ref={root}
+      {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: identifier === undefined ? undefined : "" }}
+    />
   );
 }
 
@@ -1878,7 +1909,6 @@ const WAITING_STYLE = {
   "overflow-clip-margin": "8px",
 } as const;
 
-/** Takes a block of the retired text out of waiting for the view (`waitForView`). */
 function stopWaiting(block: HTMLElement): void {
   for (const property of Object.keys(WAITING_STYLE)) block.style.removeProperty(property);
   block.removeEventListener("contentvisibilityautostatechange", stopWaitingOnceDrawn);
@@ -1907,15 +1937,19 @@ function stopWaitingOnceDrawn(event: Event): void {
  * only while it stands more than a screen below the view. Without a heading the column opens at
  * the text's start, so nothing above the block waits.
  *
- * A waiting block stands at one line's height, never above its own, so one that comes into layout
- * as the reader scrolls down never pulls a block the browser judged far from view into it
- * unpainted. The containment that waiting brings stays on a block while it is drawn, and would clip
- * what it paints to its box, a long unbroken word past the column's edge among it, and keep its
- * overflow out of the column's scroll. So a block stops waiting the first time the browser draws
- * it, which is while it nears the view, and from then draws as it would have, at the height it was
- * drawn at, so nothing moves; its clip edge stands clear of its box for a frame drawn before that,
- * so a focus ring round a link that starts a line is not cut. A block holding preformatted text,
- * whose lines do not wrap, never waits, so its lines widen the column's scroll from the first frame.
+ * A waiting block stands at one line's height, no taller than any block that holds a line of text,
+ * so one that comes into layout as the reader scrolls down grows and pulls no block the browser
+ * judged far from view into it unpainted; only a block shorter than a line, such as a rule,
+ * shrinks then, by less than a line. The containment that waiting brings stays on a block while it
+ * is drawn, and would clip what it paints to its box, a long unbroken word past the column's edge
+ * among it, and keep its overflow out of the column's scroll. So a block stops waiting the first
+ * time the browser draws it, which is while it nears the view, and from then draws as it would
+ * have. That containment kept its children's margins from collapsing through its edges, so a block
+ * whose first or last child carries one, a list or a quote, can lose up to that margin as it stops,
+ * and what stands under it moves up by as much. Its clip edge stands clear of its box for a frame
+ * drawn before that, so a focus ring round a link that starts a line is not cut. A block holding
+ * preformatted text, whose lines do not wrap, never waits, so its lines widen the column's scroll
+ * from the first frame.
  */
 function waitForView(root: HTMLElement, block: HTMLElement, blockId: string): void {
   const topLevel = (element: HTMLElement): HTMLElement => {
@@ -2163,20 +2197,23 @@ function DecisionFooterPortal({
 }
 
 /** The first turn of the thread in `host` that reaches below the column's visible top, which is
- *  the turn the reader is reading, or the thread itself where none does. */
+ *  the turn the reader is reading, or the thread itself, or the decision's footer, where none
+ *  does. */
 function turnInView(host: HTMLElement, column: HTMLElement): TheirTurn | undefined {
   const top = visibleTop(column);
   const turns = host.querySelectorAll<HTMLElement>("[data-inbox-thread-turn]");
   const element =
     [...turns].find((turn) => turn.getBoundingClientRect().bottom > top) ??
-    host.querySelector<HTMLElement>("[data-inbox-thread]");
+    host.querySelector<HTMLElement>("[data-inbox-thread], [data-inbox-decision-footer]");
   return element === null ? undefined : turnAt(element, column);
 }
 
 /** A decision's question as the reader's turn once its footer moves into `footerSlot`: the
  *  question the block draws in the live editor, held where the early form's question stands under
- *  the column's visible top now. Undefined where the block shows no question of its own - a
- *  retired document's context hides its block's text and takes the early form's question itself.
+ *  the column's visible top now. Undefined where the early question is out of the column's view,
+ *  which leaves the reader on what they scrolled to, and where the block shows no question of its
+ *  own - a retired document's context hides its block's text and takes the early form's question
+ *  itself.
  */
 function questionTurn(
   questionHost: HTMLElement,
@@ -2191,7 +2228,10 @@ function questionTurn(
   if (early === null || content == null || content.hidden || !(question instanceof HTMLElement)) {
     return undefined;
   }
-  return { element: question, top: early.getBoundingClientRect().top - visibleTop(column) };
+  const box = visibleBox(column);
+  const { bottom, top } = early.getBoundingClientRect();
+  if (bottom <= box.top || top >= box.bottom) return undefined;
+  return { element: question, top: top - box.top };
 }
 
 /** Whether `element`, drawn in `column`'s content, would stand wholly outside the column's visible
