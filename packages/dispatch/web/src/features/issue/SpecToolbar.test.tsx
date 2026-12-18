@@ -49,6 +49,7 @@ function toolbarView(toolbar: DocumentToolbar) {
 function renderToolbar(copied: boolean) {
   return render(
     toolbarView({
+      artifactId: "artifact-1",
       connection: "connected",
       copyBlockLink: async () => copied,
       isNamingVersion: false,
@@ -86,6 +87,7 @@ test("Name keeps the focus once its dialog closes while the version is named", a
     return (
       <>
         {toolbarView({
+          artifactId: "artifact-1",
           connection: "connected",
           copyBlockLink: async () => false,
           isNamingVersion: saving,

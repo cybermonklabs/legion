@@ -39,3 +39,24 @@ func TestNewerUnchangedJudgementRefusesAStaleChangedGroup(t *testing.T) {
 		t.Fatalf("clock-skewed latest group=%+v held=%t error=%v", got, held, err)
 	}
 }
+
+func TestStagingWindowInputPrefersPendingThenCompleted(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	const repo = "acme/widgets"
+	if input, err := s.StagingWindowInput(t.Context(), repo); err != nil || input != "" {
+		t.Fatalf("an unread window invented an input: %q %v", input, err)
+	}
+	if _, err := pool.Exec(t.Context(), `insert into merge_window_passes(repo,completed,pending) values($1,'old-input','new-input')`, repo); err != nil {
+		t.Fatal(err)
+	}
+	if input, err := s.StagingWindowInput(t.Context(), repo); err != nil || input != "new-input" {
+		t.Fatalf("pending input did not supersede completed input: %q %v", input, err)
+	}
+	if _, err := pool.Exec(t.Context(), `update merge_window_passes set completed='new-input',pending='' where repo=$1`, repo); err != nil {
+		t.Fatal(err)
+	}
+	if input, err := s.StagingWindowInput(t.Context(), repo); err != nil || input != "new-input" {
+		t.Fatalf("completed input disappeared after publication: %q %v", input, err)
+	}
+}

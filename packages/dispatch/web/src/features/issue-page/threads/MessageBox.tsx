@@ -19,6 +19,7 @@ import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
+import { resetTextareaHistory, useTextareaHistory } from "../../conversation/textarea-history";
 import { textareaListKey } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
 import {
@@ -29,7 +30,7 @@ import {
 } from "../../refs/agent-registry";
 import { partyOfAddress } from "../../refs/party-mention";
 import { roleHolders } from "../../refs/role-holders";
-import { ownWords, useQuoteIntake, useQuotePlacement, withQuote } from "../../threads/quote-reply";
+import { ownWords, useQuoteIntake, useQuotePlacement } from "../../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
 import { authorText, pageChrome } from "../page-structure";
@@ -121,6 +122,11 @@ export function MessageBox({
     const node = field.current;
     return () => cancelListTabExit(node);
   }, []);
+  // The box's own undo history, which writes an undo back through the store as the box's own
+  // change does where the browser makes no native edit.
+  const writeBody = (next: string) =>
+    unsent.write(name, next === "" ? undefined : { body: next, replacement: "" });
+  const fieldRef = useTextareaHistory({ hostRef: field, value: body, write: writeBody });
   const { sending, sendingNow } = useSending(sendKey);
   const { sendingNow: escapeHeld } = useSending(sendKey, { untilDeadline: true });
   const held = useHeldThroughAnswer(sending);
@@ -141,7 +147,10 @@ export function MessageBox({
     onSuccess: (message, press) => {
       // The words leave the store once Dispatch took them, unless the reader has written more
       // since, which are theirs to send.
-      if (unsent.read(name)?.body === press.body) unsent.write(name, undefined);
+      if (unsent.read(name)?.body === press.body) {
+        resetTextareaHistory(field.current, "");
+        unsent.write(name, undefined);
+      }
       if (message !== null) onSent?.(message);
     },
     write: (press, bounds) => api.createMessage(issueKey, press.input, bounds),
@@ -154,13 +163,12 @@ export function MessageBox({
   // (`useQuotePlacement`). One handed over while the box is mounted wakes it, and one handed
   // before it mounted is taken as it mounts.
   const placeQuote = useQuotePlacement(field, body);
-  useQuoteIntake(name, (blocks) => {
-    const quoted = withQuote(unsent.read(name)?.body ?? "", blocks);
-    if (quoted === null) return;
-    unsent.write(name, { body: quoted.text, replacement: "" });
-    placeQuote(quoted);
-  });
-  const words = body.trim();
+  useQuoteIntake(name, (blocks) =>
+    placeQuote(blocks, (quoted) => unsent.write(name, { body: quoted, replacement: "" }))
+  );
+  // A body sends as written, except one that opens with `/` after whitespace, which goes trimmed:
+  // `deliveryPlan` reads `/btw` and `/aside` only at the start of the body.
+  const words = body.trimStart().startsWith("/") ? body.trim() : body;
   // A quote alone (`> ` lines) is the words a reply answers, not the reader's own.
   const empty = ownWords(body).trim() === "";
   const send = () => {
@@ -183,10 +191,7 @@ export function MessageBox({
           aria-label={label}
           className={`block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 py-px text-[15px] leading-6 outline-none ${bgTransparent} ${pageInkText}`}
           {...heldField(held)}
-          onChange={(event) => {
-            const next = event.target.value;
-            unsent.write(name, next === "" ? undefined : { body: next, replacement: "" });
-          }}
+          onChange={(event) => writeBody(event.target.value)}
           onKeyDown={(event) => {
             if (textareaListKey(event, event.currentTarget)) return;
             if (submitOnModifiedEnter(event)) return;
@@ -197,7 +202,7 @@ export function MessageBox({
             event.stopPropagation();
             if (!blocked) onLeave?.();
           }}
-          ref={field}
+          ref={fieldRef}
           rows={1}
           value={body}
         />

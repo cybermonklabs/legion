@@ -28,6 +28,7 @@ import {
   inputClasses,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { useTextareaHistory } from "../conversation/textarea-history";
 import {
   answered,
   arrival,
@@ -134,6 +135,13 @@ function stopTimer(timer: { current: number | undefined }): void {
 function heldText(draft: string, base: string, required: boolean): string {
   const typed = draft.trim();
   return required && typed === "" ? base : typed;
+}
+
+/** What the open box holds, as the field takes it: one line. A heading's box is a textarea, so
+ *  its title wraps as the heading does; it holds one line all the same, and a line break pasted
+ *  into it goes, as a one-line field drops it. */
+function oneLine(text: string): string {
+  return text.replace(/[\r\n]/g, "");
 }
 
 /** The type an issue's title is drawn in, in its header (`IssueHeader.tsx`): a field drawn as a
@@ -408,19 +416,27 @@ export function InPlaceField({
     node.focus();
     returningFocus.current = false;
   };
+  // What the reader writes, as the box's change writes it and, where the browser makes no native
+  // edit, an undo of the box's.
+  const took = (text: string) => {
+    setDraft(oneLine(text));
+    stopTimer(timer);
+    timer.current = window.setTimeout(save, SAVE_AFTER_MS);
+  };
+  const headingBox = useTextareaHistory({
+    hostRef: box,
+    normalize: oneLine,
+    value: draft,
+    write: took,
+  });
   // What the open box does, in every shape: it is the one place the reader writes the text.
   const typing = {
     "aria-describedby": describedBy,
     "aria-label": label,
     maxLength,
     onBlur: saveAndClose,
-    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-      // A heading's box is a textarea, so its title wraps as the heading does; it holds one line
-      // all the same, and a line break pasted into it goes, as a one-line field drops it.
-      setDraft(event.target.value.replace(/[\r\n]/g, ""));
-      stopTimer(timer);
-      timer.current = window.setTimeout(save, SAVE_AFTER_MS);
-    },
+    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+      took(event.target.value),
     onKeyDown: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (event.key !== "Enter" || inputMethodKey(event)) return;
       event.preventDefault();
@@ -448,6 +464,7 @@ export function InPlaceField({
             <textarea
               {...typing}
               className={`block w-full resize-none overflow-hidden rounded-lg border px-2 py-1 outline-none md:py-0 ${TITLE_TYPE} ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
+              ref={headingBox}
               rows={1}
             />
           </h1>

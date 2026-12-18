@@ -253,6 +253,7 @@ export function useAskCardMenu({
       : {
           askBack: isOpen ? () => askBackNow(document.activeElement) : undefined,
           canDefine,
+          closeDefinition: definition === null ? undefined : () => setDefinition(null),
           decline: declinable ? () => setDeclineOpen(true) : undefined,
           define,
           handOn: isOpen && !handOnHeld ? () => setHandOnOpen(true) : undefined,

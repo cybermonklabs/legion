@@ -113,7 +113,7 @@ export type StaleExemption = {
  * It holds two entries: `artifact-dry-run.e2e.ts`'s table, whose claim needs the real command as
  * its own process and a real Dispatch together; and `reset.e2e.ts`'s row, whose claim is the reset
  * every row starts from, ending the reset an earlier row gave up on (the comment above
- * `resetDatabaseOnce`, e2e/seed.ts, tells of it).
+ * `resetDatabaseOnce`, e2e/reset.ts, tells of it).
  */
 export const exemptions: readonly Exemption[] = [
   {

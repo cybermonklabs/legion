@@ -9,6 +9,7 @@ import (
 	"hash"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -29,21 +30,23 @@ import (
 // encoding exactly as the handler wrote it (compressibleAnswer), so nothing compresses twice;
 // what this writes for a caller that takes no gzip carries no encoding and that layer leaves it
 // alone too, since it only ever compresses what it is given, and it is given the final bytes.
-// The compression this does is the compression that layer would have done - one pool of
+// An answer encoded whole is compressed as that layer would have compressed it - one pool of
 // compressors, one level, one threshold (gzipListAnswer) - so a caller is sent the bytes it was
-// sent before any of this existed.
+// sent before any of this existed. An unpaged /api/v1 comment list is the exception: it joins the
+// pieces its kept list compressed at that level into one gzip member under the same threshold
+// (commentList.gzipped), which inflates to the same JSON from other compressed bytes.
 //
 // Each content coding takes an entry of its own rather than one entry serving both: what is kept
 // is what goes on the wire, and one shared entry would mean compressing on every gzip read or
 // expanding on every read without it, which is the work the cache exists to remove. The cost is
 // one body held twice at most, under a bound that holds whole answers anyway.
 
-// listAnswerCacheBytes bounds the answers kept here. 64 MiB holds the warm lists of a few
-// thousand issues at the size the trees make them, which is every list a deployment's readers
-// touch in a working day; it is the bound the display trees of the same process are held to
-// (pmdoc.DisplayCacheBytes), a bound a server carries beside its pools rather than a target to
-// fill. The bound is on what each entry really holds, which this file counts for every entry it
-// keeps (listAnswerEntrySize).
+// listAnswerCacheBytes is the least the answers kept here may hold, and their bound where the
+// process's memory is not known. A server holds a share of its memory between this and 1 GiB
+// (memorybudget.Share, register): the compressed comment list of one large issue with its trees
+// runs to megabytes, and an answer the cache has dropped is built again on its next read. The
+// bound is on what each entry really holds, which this file counts for every entry it keeps
+// (listAnswerEntrySize).
 const listAnswerCacheBytes = 64 << 20
 
 // listAnswerEntryBytes is what one entry costs beyond the answer's buffer and the bytes of the
@@ -64,16 +67,16 @@ const (
 
 // listAnswerKey is everything that decides one list answer's bytes. The ETag carries what the
 // answer is made of - for the feed the issue's event sequence and the paging query, for the
-// comment list the answer's own bytes - and, for both, the trees variant, the display parser
-// version and the build (listETag), so a deploy of any kind and a caller that changes its header
-// both land on keys of their own. Beside it the key names the route and its owner, which the
-// ETag of neither list carries, and the content coding the caller takes, which decides whether
+// comment list its watermark (commentListETag) - and, for both, the trees variant, the display
+// parser version and the build (listETag), so a deploy of any kind and a caller that changes its
+// header both land on keys of their own. Beside it the key names the route and its owner, which
+// the ETag of neither list carries, and the content coding the caller takes, which decides whether
 // the entry holds the compressed form or the plain one.
 //
 // The owner is the owner exactly as the request spelled it, which a signed-in caller chooses and
 // which is as long as it likes to make it, so the bytes of the key are charged to the entry that
 // holds it (listAnswerEntrySize) and an answer for an owner no row holds is never kept at all
-// (writeListAnswer).
+// (writeKeptListAnswer).
 type listAnswerKey struct {
 	route string
 	owner string
@@ -92,8 +95,9 @@ type listAnswerCache struct {
 	writes atomic.Uint64
 }
 
-func newListAnswerCache() *listAnswerCache {
-	return &listAnswerCache{Cache: bytelru.New[listAnswerKey, listAnswerBytes](listAnswerCacheBytes)}
+// newListAnswerCache is an empty cache of answers holding at most bound bytes of entries.
+func newListAnswerCache(bound int64) *listAnswerCache {
+	return &listAnswerCache{Cache: bytelru.New[listAnswerKey, listAnswerBytes](bound)}
 }
 
 // answer writes the answer kept under key and reports whether it had one. Every method here
@@ -119,6 +123,7 @@ func (c *listAnswerCache) keep(key listAnswerKey, body listAnswerBytes) {
 	if c == nil {
 		return
 	}
+	key.owner = strings.Clone(key.owner)
 	c.PutSize(key, body, listAnswerEntrySize(key, body))
 }
 
@@ -155,12 +160,6 @@ func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body listAnswerBy
 
 // writeListAnswer writes encoded as the answer under key and keeps what it wrote. The caller has
 // already compared the ETag, so what arrives here is an answer that goes out whole.
-//
-// ownerHeld is what the validator's read found: whether any row answers the owner the request
-// named. An owner nothing holds is answered the empty list rather than a refusal, as both routes
-// have always done, and that answer is kept under no key - the owner is the path the caller
-// spelled, so a signed-in caller asking for one made-up owner after another would otherwise fill
-// this cache with empty lists under keys of its own choosing.
 func (s *server) writeListAnswer(w http.ResponseWriter, key listAnswerKey, encoded listAnswerBytes, ownerHeld bool) {
 	body, gzipped := encoded, false
 	if key.gzip && len(encoded) >= compressibleMinimum {
@@ -174,6 +173,19 @@ func (s *server) writeListAnswer(w http.ResponseWriter, key listAnswerKey, encod
 			body, gzipped = compressed, true
 		}
 	}
+	s.writeKeptListAnswer(w, key, body, gzipped, ownerHeld)
+}
+
+// writeKeptListAnswer writes body, gzip-compressed where gzipped says so, as the answer under key,
+// and keeps it where the key names its coding. Every list answer at the present is written here
+// (writeListAnswer, writeCommentListAnswer).
+//
+// ownerHeld is what the validator's read found: whether any row answers the owner the request
+// named. An owner nothing holds is answered the empty list rather than a refusal, as both routes
+// have always done, and that answer is kept under no key - the owner is the path the caller
+// spelled, so a signed-in caller asking for one made-up owner after another would otherwise fill
+// this cache with empty lists under keys of its own choosing.
+func (s *server) writeKeptListAnswer(w http.ResponseWriter, key listAnswerKey, body listAnswerBytes, gzipped, ownerHeld bool) {
 	if ownerHeld && gzipped == key.gzip {
 		// The bytes carry the coding the key names, so a reader of this entry can be told what it
 		// is being sent from the key alone. An answer under compressibleMinimum is left plain for

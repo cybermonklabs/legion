@@ -1191,7 +1191,7 @@ test("Dismissed Show more keeps keyboard focus while loading the next page", asy
   await page.addInitScript(() => {
     const note = (kind: string, event: Event) => {
       const target = event.target;
-      if (!(target instanceof Element) || !target.closest('[data-inbox-show-more="dismissed"]')) {
+      if (!(target instanceof Element) || !target.closest('[data-inbox-show-more="done"]')) {
         return;
       }
       if (event instanceof KeyboardEvent && event.key !== "Enter") return;
@@ -1217,10 +1217,8 @@ test("Dismissed Show more keeps keyboard focus while loading the next page", asy
   await page.route(/\/api\/v1\/me\/replies(?:\?|$)/, holdRead);
   try {
     await page.goto("/?show=dismissed");
-    const more = page.locator('[data-inbox-show-more="dismissed"]');
-    await expect(more, `${label}: the first page can load more`).toHaveText(
-      `Show ${INBOX_DISMISSED_PAGE} more`
-    );
+    const more = page.locator('[data-inbox-show-more="done"]');
+    await expect(more, `${label}: the first page can load more`).toHaveText("Show more");
     const control = await captureControl(more, label);
     // A focus that scrolls the button into view draws the last row, and that starts the read.
     await control.evaluate((node) => {
