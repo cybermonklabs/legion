@@ -4666,17 +4666,20 @@ func statedHolderEpochs(r *http.Request, stated map[string]uint64) (store.Holder
 // /v1/roles/<role> names a holder. A claim whose holder the scope hides gets the effect's own
 // checks alone, as a role not stated does, so neither a refusal as superseded nor its absence
 // tells the session that claim's epoch, which no answer of the edge names. A confirmation read
-// that did not answer fails the effect. Off the edge it is nil: every holder is shown.
+// that did not answer counts as a holder the scope hides, failing closed as roleSend.shownHolder
+// does (confirmUnanswered logs it): the effect over that other session's claim then writes nothing
+// and fails nothing, as with no statement. Off the edge it is nil: every holder is shown.
 func epochHolderShown(r *http.Request, d *listenerDeps, sessionID string) store.HolderShown {
 	scope := edgeScopeOf(r, nil)
 	if scope == nil {
 		return nil
 	}
-	return func(ctx context.Context, holder string) (bool, error) {
+	return func(ctx context.Context, holder string) bool {
 		if holder == sessionID {
-			return true, nil
+			return true
 		}
-		return scope.namesHolderConfirmed(ctx, d.sessions, holder)
+		shown, err := scope.namesHolderConfirmed(ctx, d.sessions, holder)
+		return err == nil && shown
 	}
 }
 

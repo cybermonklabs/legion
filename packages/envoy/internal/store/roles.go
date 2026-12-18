@@ -947,8 +947,10 @@ type HolderEpochs map[string]uint64
 // holderSessionID holds: an edge listener shows a request only the holders its scope shows. A
 // stated epoch is weighed only against a claim whose holder it shows, since a refusal as
 // superseded, or none, tells the request whether that claim's epoch is later than the one it
-// stated. A read that did not answer is its error, and fails the effect. Nil shows every holder.
-type HolderShown func(ctx context.Context, holderSessionID string) (bool, error)
+// stated. A holder it cannot tell it may show, a read that did not answer among them, is one it
+// does not show: the effect then gets its own checks alone, which over another session's claim
+// write nothing and fail nothing. Nil shows every holder.
+type HolderShown func(ctx context.Context, holderSessionID string) bool
 
 // of is the statement e makes for role, weighed against the claims whose holder shown shows: the
 // zero statement where e names none for role or maps it to 0, which states no epoch since a holder
@@ -975,15 +977,9 @@ type roleEpochStatement struct {
 // all are not superseded, and get the effect's own checks. Neither is a claim whose holder the
 // statement's shown does not show: it gets the effect's own checks too, as with no statement, so
 // the answer says nothing of its epoch. shown is asked only of a claim that would otherwise
-// supersede the statement, and its read that did not answer is the error.
-func (s roleEpochStatement) supersededBy(ctx context.Context, claim RoleClaim) (bool, error) {
-	if !s.named || s.epoch >= claim.HolderEpoch() {
-		return false, nil
-	}
-	if s.shown == nil {
-		return true, nil
-	}
-	return s.shown(ctx, claim.HolderSessionID)
+// supersede the statement.
+func (s roleEpochStatement) supersededBy(ctx context.Context, claim RoleClaim) bool {
+	return s.named && s.epoch < claim.HolderEpoch() && (s.shown == nil || s.shown(ctx, claim.HolderSessionID))
 }
 
 // readClaim reads role's claim as an effect making this statement decides on it: from the role
@@ -1090,11 +1086,7 @@ func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleCl
 		if claim.Revision == 0 {
 			return roleClaimWriteStood, claim, nil
 		}
-		superseded, err := w.stated.supersededBy(ctx, claim)
-		if err != nil {
-			return roleClaimWriteFailed, claim, err
-		}
-		if superseded {
+		if w.stated.supersededBy(ctx, claim) {
 			return roleClaimWriteSuperseded, claim, nil
 		}
 		if !w.writes(claim) {
@@ -1136,11 +1128,7 @@ func (r *Registry) refusedRoleClaimWrite(ctx context.Context, w roleClaimWrite, 
 	if err != nil {
 		return roleClaimWriteFailed, claim, err
 	}
-	superseded, err := w.stated.supersededBy(ctx, standing)
-	if err != nil {
-		return roleClaimWriteFailed, claim, err
-	}
-	if superseded {
+	if w.stated.supersededBy(ctx, standing) {
 		return roleClaimWriteSuperseded, standing, nil
 	}
 	return outcome, claim, nil

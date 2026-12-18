@@ -463,9 +463,9 @@ type NoLiveSessionRefusal struct {
 // took the message or a daemon took its hand-off; 202, the message waits on the role's kept lane
 // until KeptUntil for the next session that holds it live; 404, nothing was kept; 409, a
 // connected-only publish found no live holder and was neither handed off nor kept. Each field is
-// left out when it is empty, so
-// a role send carries no recipient count and a publish to a topic the stream captures carries the
-// envelope and its counts alone, and Duplicate where the stream already held the message.
+// left out when it is empty, so a role send carries no recipient count and a publish to a topic the
+// stream captures carries the envelope and its counts alone, and Duplicate where the stream already
+// held the message.
 type PublishResponse struct {
 	Envelope
 	// ExpectsReply is this answer's expects_reply: the answered envelope's, written in the
