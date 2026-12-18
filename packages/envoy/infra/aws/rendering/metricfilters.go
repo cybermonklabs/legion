@@ -104,8 +104,9 @@ var ListenerLogSignals = []LogSignal{
 		// splits the words on any run of whitespace, as a field pattern does. A GitHub delivery's
 		// refusals after its first in a listener task are logged `redelivery <delivery>: …`,
 		// which no filter matches. A held CI write, of a check run or suite that names no pull
-		// request, logs `github ci record refused` for a record past its bound and goes on, so its
-		// delivery is answered 200 and is never redelivered (internal/webhook/github.go).
+		// request, logs `github ci record refused` (a run) or `github ci suite record refused` (a
+		// suite) for a record past its bound and goes on, so its delivery is answered 200 and is
+		// never redelivered (internal/webhook/github.go).
 		alarm:  "webhook-refused",
 		metric: "WebhookRefusals",
 		filters: []struct{ name, pattern string }{
