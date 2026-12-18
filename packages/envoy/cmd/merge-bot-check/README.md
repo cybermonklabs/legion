@@ -183,22 +183,27 @@ requests as evidence and does not alter a repository's rulesets.
 
 `github-stack` writes too. It lands a group of one plain pull request and a native GitHub stack the
 way the merge bot does, and runs four negative cases. It needs a scratch repository whose `main`
-rules hold linear history, squash as the one merge method, no `merge_queue` rule, and `merge-bot`
-required from App 5341240 alone. Other required checks may stand: the run waits for each of them at
-every head before it posts, as `github-groups` does. A rule that requires an approving review may
-stand too, since the run approves every pull request it merges. The run's files sit under
-`merge-bot-stack-<nonce>/`, so a code-owner rule asks for no code owner's review where
-`.github/CODEOWNERS` owns no such path, as legion's owns none.
+rules hold linear history, squash as the one merge method, no `merge_queue` rule, no requirement
+that branches be up to date (`strict_required_status_checks_policy` off: the plain squash moves
+`main` before the stack merges), and `merge-bot` required from App 5341240. Other required checks
+may stand: the run waits for each of them at every head before it posts, as `github-groups` does.
+A rule that requires an approving review stands too, since the run approves every pull request it
+merges. The run's files sit under `merge-bot-stack-<nonce>/`, so a code-owner rule asks for no code
+owner's review where `.github/CODEOWNERS` owns no such path, as legion's owns none.
 
-It reads two tokens from the environment, and no flag takes either: `GH_TOKEN`, an installation
-token of App 5341240, which opens, posts on and merges each pull request, and `GH_REVIEW_TOKEN`, an
-installation token of the reviewer App `legion-reviewer` (App 5341243), which approves each pull
-request. GitHub refuses an author's approval of its own pull request, so the two must be different
-Apps, as in production. The secrets broker releases the reviewer App's tokens from
-`LEGION_REVIEW_APP` at the human tier ([deployment.md](../../../../docs/deployment.md), "The
-`legion-implementer` and `legion-reviewer` Apps"); that release is an object of installations, so
-take the scratch account's token out of it as `agent-secrets --help` shows. The run refuses before
-any write when either token is empty.
+It acts as three identities, as production's common case does, and reads each one's token from the
+environment; no flag takes a token, and none reaches the record:
+
+- `GH_AUTHOR_TOKEN`, an agent profile's token, opens every pull request: it pushes the branches and
+  opens the pull requests and their stacks. In agent-infra's broker, `GITHUB_APP_SJAWHAR_AGENT`
+  releases such a token.
+- `GH_REVIEW_TOKEN`, App 5341240's token from its `GITHUB_LEGION_REVIEWER` profile, approves each
+  pull request. GitHub refuses an author's approval of its own pull request, and counts this one
+  because App 5341240 is not the author.
+- `GH_TOKEN`, App 5341240's installation token, posts `merge-bot`, commits the staging ref and
+  merges.
+
+The run refuses before any write when one of the three is empty.
 
 ```sh
 go run ./cmd/merge-bot-check github-stack --repo owner/scratch --layers 3 --record stack.json
@@ -212,13 +217,14 @@ the rules GitHub applies to `main` (`GET /repos/<repo>/rules/branches/main`) and
 rule above that is not met refuses the run before its first write, and a record of such rules gives
 UNKNOWN.
 
-The group: it reads `main` (the tested main), opens one plain one-file pull request on `main` and
-`--layers` one-file layers (2 through 30), each on the one below it and the first on `main`, makes
-the layers a native stack (`POST /repos/<repo>/stacks`) and reads each layer's stack object back. It
-commits the staging tree, `main`'s tree with every file of the group, on the tested main, and pushes
-it to a staging ref. With `GH_REVIEW_TOKEN` it approves the plain pull request and every layer at
-its tested head (`POST /repos/<repo>/pulls/<n>/reviews`, `event` `APPROVE`, `commit_id` the head),
-and records each review's id, login, `commit_id` and time. It then reads `main` and posts
+The group: it reads `main` (the tested main), and with the author's token opens one plain one-file
+pull request on `main` and `--layers` one-file layers (2 through 30), each on the one below it and
+the first on `main`, makes the layers a native stack (`POST /repos/<repo>/stacks`) and reads each
+layer's stack object and author back. With the bot's token it commits the staging tree, `main`'s
+tree with every file of the group, on the tested main, and pushes it to a staging ref. With
+`GH_REVIEW_TOKEN` it approves the plain pull request and every layer at its tested head
+(`POST /repos/<repo>/pulls/<n>/reviews`, `event` `APPROVE`, `commit_id` the head), and records each
+review's id, login, `commit_id` and time. It then reads `main` and posts
 `merge-bot` success on the plain pull request's head, and squash-merges it with
 `PUT /repos/<repo>/pulls/<n>/merge` and `sha` pinned. It posts `merge-bot` on every layer's head,
 each after a read of `main` that finds the plain pull request's squash, and calls
@@ -228,43 +234,56 @@ most 5 minutes. A read of `main` that finds another commit stops the run. GitHub
 success valid after `main` moves, so each post follows its read.
 
 It passes when `main` took the plain pull request's squash commit and then one squash commit per
-layer in stack order, each with one parent and the first on the tested main; every pull request
-reads merged by the App (`merged_by` is `<slug>[bot]`, the slug read from the App's own check run),
-with an approval from `legion-reviewer[bot]` at its merged head; GitHub closed the stack
-(`GET /repos/<repo>/stacks/<n>` answers `open: false`); and `main`'s tree is the staging tree. It
-fails a pull request left open, merged by another login or merged with no such approval, a stack
-left open, the plain pull request merged after a layer, squash commits out of stack order, a merge
-commit with two parents, a tree that differs, a group call not on the top layer at its tested head or
-without `squash`, a recorded merge call for a lower layer or any unstack call, and a record of
+layer in stack order, each with one parent and the first on the tested main; every pull request was
+opened by a login other than App 5341240's, reads merged by that App (`merged_by` is `<slug>[bot]`,
+the slug read from the App's own check run), and has an approval from that same login at its merged
+head; each pull request has App 5341240's `merge-bot` success at its head, posted before its merge
+call and after a read of `main` that found the main it was tested on (the tested main for the plain
+pull request, the plain pull request's squash for each layer); the plain merge named its tested head
+and `squash`; GitHub closed the stack (`GET /repos/<repo>/stacks/<n>` answers `open: false`); and
+`main`'s tree is the staging tree. It fails a pull request opened by App 5341240, left open, merged
+by another login or merged with no such approval, a `merge-bot` post from another App or not a
+success, a stack left open, the plain pull request merged after a layer, squash commits out of stack
+order, a merge commit with two parents, a tree that differs, a group call not on the top layer at its
+tested head or without `squash`, more or fewer than one recorded `merge-async` call on the top
+layer, a recorded merge call for any layer, an unstack call or a GraphQL write, and a record of
 `cybermonklabs/legion`.
 
-The negative cases each run on their own fresh two-layer stack, and the check needs all four. Each
-approves both layers at their tested heads first, so that a missing approval refuses none of them:
+The negative cases each run on their own fresh two-layer stack, with pull requests and a stack number
+of their own, and the check needs all four. Each approves both layers at their tested heads first, so
+that a missing approval refuses none of them:
 
 - `no-merge-method` posts on every layer and calls `merge-async` with no `merge_method`. GitHub must
   refuse it, or leave no merge commit; a merge commit on `main` fails.
 - `lower-layer-unchecked` posts on the top layer only and calls with `squash`. GitHub must refuse
-  the stack whole; a layer that merges fails.
+  the stack whole, for the missing `merge-bot`: a refusal that does not name `merge-bot` is UNKNOWN,
+  and a layer that merges fails.
 - `merge-queue-action` posts on every layer and calls with `merge_action` `merge_queue`. GitHub must
   refuse it; a merge fails.
 - `moved-head` pushes one commit to the top layer's branch after its test, reads the pull request
   until GitHub answers the moved head (GitHub's read of a pull request can lag a push), approves the
   moved head, posts on every layer's current head, the moved top included, and calls with `sha` at
-  the tested top head. GitHub must refuse it by the pinned `sha`; a merge fails. Without the read, a
-  call made while GitHub still answered the tested head would be refused for its missing
-  `merge-bot`, and the check could not tell that refusal from the pin's.
+  the tested top head. GitHub must refuse it by the pinned `sha`: a refusal that names `merge-bot` is
+  UNKNOWN, and a merge fails. Without the read, a call made while GitHub still answered the tested
+  head would be refused for its missing `merge-bot`, and the check could not tell that refusal from
+  the pin's.
 
-A refusal is an HTTP 4xx answer to the call or a result that reads `failed`, and the record keeps
-GitHub's message. After a refused call, or a result that reads `failed`, the run posts `merge-bot`
-failure on each head where it posted success, so no success stands on a head it did not merge.
+A refusal is an answer to the call that GitHub judged (an HTTP 4xx other than 401, 403, 404 or 429,
+and for `merge-async` other than 400 and 409 too) or a result that reads `failed`, and the record
+keeps GitHub's message. For `merge-async`, GitHub answers 400 after only its basic pull request
+checks, with no rule run, and 409 when another request is already pending, so neither speaks to the
+case. After a refused call, or a result that reads `failed`, the run posts `merge-bot` failure on
+each head where it posted success, so no success stands on a head it did not merge.
 
 It gives UNKNOWN for unreadable stack state (a stack object, the stack's `open`) or `main` history
-(a merge commit, its parents, `main`'s tree), a review it cannot read, a request whose result never
-ended, an answer GitHub did not judge (none, 401, 403, 404, 429 or 5xx) to the plain merge or to
-`merge-async`, a negative case whose outcome cannot be read or that did not test what it names (its
-approvals, its posts, its call, and for `moved-head` the read of the moved head before the first
-post), and a record with no writes. A replay needs the record's `--layers`. On every exit the
-command keeps the pull requests and refs as evidence.
+(a merge commit, its parents, `main`'s tree), an author or a review it cannot read, a missing
+`merge-bot` post or read of `main`, a request whose result never ended, an answer GitHub did not
+judge (none, 401, 403, 404, 429 or 5xx, and for `merge-async` 400 and 409) to the plain merge or to
+`merge-async`, a stack number or pull request number that appears twice, a negative case whose
+outcome cannot be read or that did not test what it names (its approvals, its posts, its call, and
+for `moved-head` the read of the moved head before the first post), and a record with no writes. A
+replay needs the record's `--layers`. On every exit the command keeps the pull requests and refs as
+evidence.
 
 ## Local tests
 
