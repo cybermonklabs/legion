@@ -337,6 +337,9 @@ func (m *Machine) giveBackHeld() {
 //     refused (PublishUpdateAsk), which the row read again does not hold.
 //   - bootRelaunchOwed: whether the boot's relaunch of a launch it released is still to be
 //     decided, which the row read again does not hold; that relaunch's decision clears it.
+//   - bootReleaseRefused: whether the boot's release of the claim's unfinished launch met a
+//     refused write, so the boot, not this machine, launches the claim (below); the release that
+//     stands clears it.
 //
 // Set by the rebuild, the state of the rule itself: refusal, cleared as the rebuild begins
 // (settleRefusal); rereadOwed and rereadDropped, set while no read of the row has landed and
@@ -384,7 +387,9 @@ func (m *Machine) giveBackHeld() {
 // shape a daemon start repairs as unfinished — is left to be launched
 // again at the probe interval (relaunchLater), uncharged and paced, since nothing else would
 // relaunch it; the launch's first step is its own claim write (writeTry), so a store that refuses
-// every write starts no process.
+// every write starts no process. A claim whose boot release the store refused is the exception
+// (Machine.bootReleaseRefused): the boot holds its place in the pacing and tries the release again
+// at each orphan sweep, and launches it once the release stands, so the rebuild arms nothing.
 func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	process, enrollment := m.claim.Locator, m.claim.Enrollment
 	m.keepRowsProcess(row)
@@ -402,7 +407,7 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 				"incarnation", process.Incarnation, "error", err)
 		}
 	}
-	if row.UnfinishedLaunch() {
+	if row.UnfinishedLaunch() && !m.bootReleaseRefused {
 		m.relaunchLater(m.deps.Timeouts.Probe, m.launchFromTop(launchTry{}))
 		m.publish()
 	}

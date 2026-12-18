@@ -104,7 +104,7 @@ type OperatorClaim struct {
 	// (ClaimFailureView, FailureViewOf). It is absent for a claim the daemon holds no cause and
 	// sentence for — one that never failed, and one that has been given another run since, which
 	// is what clears the record (supervise's retry and launchNow) — and stands on a claim an
-	// operator retired after it failed, which is what lets the seat reading it say why that
+	// operator stopped after it failed, which is what lets the seat reading it say why that
 	// worker is gone.
 	Failure *ClaimFailureView `json:"failure,omitempty"`
 	// LeakCheckCause is the sentence the claim's latest launch try was refused with because the

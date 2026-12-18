@@ -2417,8 +2417,9 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			}
 			if tc.tree == treePast {
 				h.lingerEnds(t)
-				// The linger's end's tree_close retires the root architect once the outbox runs it.
-				h.architectAt(t, "retired", false)
+				// The linger's end's tree_close releases the root architect once the outbox runs it,
+				// queued with its session kept.
+				h.architectAt(t, "queued", false)
 			}
 			retro, found := runRetroOf(t, h.pool, key, run)
 			if !found || !retro.open() || retro.tree != root {

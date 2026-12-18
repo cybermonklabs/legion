@@ -183,14 +183,17 @@ func TestTheControllerStopsTheArchitectOfABacklogOrDoneRoot(t *testing.T) {
 }
 
 // The retry reaches no agent in a turn, and refuses it before anything is asked in the code both
-// recoveries give a claim stored working, with nothing of the claim changed.
+// recoveries give a claim stored working, with nothing of the claim changed. The states the
+// refusal names the retry as reaching are spelled here rather than read off the route, so a route
+// that changes them fails: the asked retry reaches a claim that is queued, its session ended, or
+// failed (supervise's onAskedRetry row).
 func TestTheControllersRetryRefusesAnAgentInATurn(t *testing.T) {
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token := workingImplementer(t, h)
 
 	refusedSaying(t, askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleImplementer),
 		http.StatusConflict, claimInATurn,
-		string(token)+" is stored working, and "+retryOp.name+" reaches no agent in a turn. "+retryOp.reaches+". "+wantAskAgainLater)
+		string(token)+" is stored working, and a retry reaches no agent in a turn. A retry reaches an agent that is queued or failed. "+wantAskAgainLater)
 	m, _ := h.supervisor.Machine(token)
 	if view := m.View(); view.State != supervise.StateWorking {
 		t.Fatalf("after the refusal the claim is %s, want it working", view.State)

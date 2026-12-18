@@ -54,3 +54,43 @@ func TestTheUpgradeQueuesEverySuspendedClaimWithItsSession(t *testing.T) {
 		t.Error("the upgraded schema accepted the claim state suspended")
 	}
 }
+
+// A tree root's architect that a deployment holds suspended when it upgrades is released by the
+// upgrade itself, whatever recorded the suspension: no later stop or exit is needed to free it,
+// since none comes for an architect that runs nothing (LINUX-1526, LINUX-1560, LINUX-1564,
+// LINUX-1682 and LINUX-3556 at 12-18). Each root is seeded before the first migration of this
+// release, with each source `main` records and the process it last recorded, and is queued with no
+// process and its session kept once every migration of the release has run. A ready root
+// architect with its process is the control: the upgrade leaves it as it was.
+func TestTheUpgradeReleasesEverySuspendedRootArchitect(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, idleReleaseRemovedVersion-1)
+	execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, state, suspended_by, step_suspended,
+		session, session_file, locator, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		select token, 'legion', issue, issue, 'architect', 1, state, source, false, 'ses_' || token, 'ses_' || token || '.jsonl',
+			jsonb_build_object('runtime', 'tmux', 'claim', token), 0, 0, 0, 0
+		from (values ('by-operator', 'LEGION-1', 'suspended', 'operator'),
+			('by-controller', 'LEGION-2', 'suspended', 'controller'),
+			('by-release', 'LEGION-3', 'suspended', 'released'),
+			('by-daemon', 'LEGION-4', 'suspended', 'daemon'),
+			('by-exit', 'LEGION-5', 'suspended', 'exit'),
+			('by-unknown', 'LEGION-6', 'suspended', 'unknown'),
+			('running', 'LEGION-7', 'ready', '')) seed(token, issue, state, source)`)
+
+	migrateThrough(t, st, claimSuspensionRemovedVersion)
+
+	const claims = `select token || ' ' || state || ' ' || (case when locator is null then 'no-process' else 'process' end) ||
+		' ' || session from claims order by token`
+	if got, want := rowsAsText(t, st, claims), []string{
+		"by-controller queued no-process ses_by-controller",
+		"by-daemon queued no-process ses_by-daemon",
+		"by-exit queued no-process ses_by-exit",
+		"by-operator queued no-process ses_by-operator",
+		"by-release queued no-process ses_by-release",
+		"by-unknown queued no-process ses_by-unknown",
+		"running ready process ses_running",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after the upgrade the root architects are %q, want %q", got, want)
+	}
+}

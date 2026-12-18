@@ -48,7 +48,7 @@ import (
 const (
 	wantCompactionReaches   = "A compaction reaches an agent that is ready or idle"
 	wantCompactionLive      = "ready or idle"
-	wantFreshSessionReaches = "A fresh session reaches an agent that is registered, ready or idle, one that is queued, failed or retired, and one whose claim is stored working and that no process stands behind"
+	wantFreshSessionReaches = "A fresh session reaches an agent that is registered, ready or idle, one that is queued or failed, and one whose claim is stored working and that no process stands behind"
 	wantFreshSessionLive    = "registered, ready or idle"
 	wantAskAgainLater       = "Ask again later; `read_state` (`legion claims list`) shows its state"
 )
@@ -886,12 +886,13 @@ func workingController(t *testing.T, h *harness) claim.Token {
 // stored working over a process the read at the request finds gone (api's refuseDeadController).
 // Its keeper ends a controller stored working only past controller_turn_bound_minutes, and the
 // fresh session refuses the controller in every state, so neither is named as starting it now:
-// the operator's stop retires it, and the keeper retries a retired controller.
+// the operator's stop ends its session and leaves it queued, and the keeper launches a queued
+// controller.
 func deadControllerRefusal(token claim.Token) string {
 	return string(token) + " is stored working over a process that is no longer running, so it runs no " +
 		"Oh My Pi session to compact. The daemon's controller keeper ends a controller stored working only " +
 		"once its turn has been open longer than controller_turn_bound_minutes, so the operator starts it again now: " +
-		"`legion claims stop --claim " + string(token) + "`, after which the keeper retries the retired controller"
+		"`legion claims stop --claim " + string(token) + "`, after which the keeper launches the queued controller"
 }
 
 // The project's own controller stored working over a dead process is refused the compaction
@@ -900,7 +901,7 @@ func deadControllerRefusal(token claim.Token) string {
 // is named nor the keeper alone: the keeper ends a controller stored working only past its turn
 // bound, and the fresh session refuses the controller outright. So the sentence names the
 // operator's stop, and the row then runs that command as the sentence names it and finds the
-// controller retired, which is the state the keeper retries. Only the operator's door asks: the
+// controller queued, which is the state the keeper launches. Only the operator's door asks: the
 // controller's own compact may not name the role `controller` (api's claimCompact).
 //
 // Both windows are asked, as every dead-process row is: the controller in its turn, and the
@@ -939,7 +940,7 @@ func TestACompactionOfTheControllerOverADeadProcessNamesTheOperatorsStop(t *test
 					t.Fatalf("the stop the refusal names = %d, want 200; body %s", stopped.Code, stopped.Body)
 				}
 				if state := h.stored(token).State; state != supervise.StateQueued {
-					t.Errorf("the controller is %s after the stop, want it retired for its keeper to retry", state)
+					t.Errorf("the controller is %s after the stop, want it queued for its keeper to launch", state)
 				}
 			})
 		}
