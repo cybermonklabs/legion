@@ -60,6 +60,7 @@ go_test(
         "response_test.go",
         "statement_test.go",
         "upkeep_test.go",
+        "want_horizon_test.go",
         "want_test.go",
         "warnings_test.go",
         "worker_harness_test.go",

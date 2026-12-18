@@ -14,7 +14,7 @@ The first progress line and every verdict name that version.
 Each case, and each copy, runs in a database of its own, migrated by the head's store and with its search indexes built, as a server's boot leaves it; the driver drops it only after a pass.
 
 The helper builds `cmd/dispatch-upkeep-test` from the checkout and, for `rebuild` and `cycle-copy`, the head's `envoy-dispatch`, and records the checkout commit, the mode, the case and the pgvector version in `source-identities.txt`, and each binary's SHA-256.
-It copies each stage's output to the Job log and to the stage's log, and writes each stage's closed end line to `stages/<label>.txt`, as [`lib/hnsw-freeze.sh`](hnsw-freeze.md) does, with the same checkpoint, cleanup and verdict rules.
+It runs each build, driver and cleanup operation as a stage of [`lib/proof-stages.sh`](proof-stages.md), which [`lib/hnsw-freeze.sh`](hnsw-freeze.md) runs its stages through too: each stage's output reaches the Job log and the stage's log, its closed end line `stages/<label>.txt`, and the run ends with that file's checkpoint, cleanup and verdict rules.
 When the runner supplies `RT_STORE`, the helper and the driver store each closed evidence file under `cf-<mode>/`.
 
 ## Python for the copy

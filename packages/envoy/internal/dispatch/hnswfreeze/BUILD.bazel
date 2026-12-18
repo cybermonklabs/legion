@@ -20,6 +20,7 @@ go_library(
 go_test(
     name = "hnswfreeze_test",
     srcs = [
+        "freeze_all_test.go",
         "freeze_test.go",
         "population_test.go",
     ],
