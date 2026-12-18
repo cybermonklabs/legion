@@ -4396,13 +4396,21 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// is provisioned first, which brings back one a tree's linger removed, and the spawn
 			// resumes its recorded session unless the start is for another agent (revive). A check
 			// start and a retro's start relaunch so the role their record names, in a tree past its
-			// linger in the lifecycle reopened above.
+			// linger in the lifecycle reopened above. A start that asks for a new session (the
+			// operator's restart of a phase with a fresh session, intake.RestartPhase.FreshSession)
+			// retries the claim instead, as it retries a failed one: the retry forgets the recorded
+			// session inside that one decision (startRetry, supervise's freshSession), where a spawn
+			// would resume it.
 			if current.Session != "" {
 				if err := r.provisionWorkspace(ctx, issue); err != nil {
 					return err
 				}
 			}
-			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload)}); err != nil {
+			if payload.FreshSession {
+				if err := machine.Handle(ctx, startRetry(token, payload, work)); err != nil {
+					brought = fmt.Errorf("retry claim %s in a new session: %w", token, err)
+				}
+			} else if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload)}); err != nil {
 				brought = fmt.Errorf("start claim %s: %w", token, err)
 			}
 		case supervise.StateLaunching:
