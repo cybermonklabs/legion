@@ -179,7 +179,7 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 		parsed[index] = ref
 	}
 	ctx = withRequestViewer(ctx, caller)
-	hidden, err := s.hiddenDocumentRefs(ctx, parsed)
+	hidden, err := s.hiddenDocumentRefs(ctx, nil) // CONTROL MUTANT: the document check removed.
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +274,7 @@ func (s *server) unreadProjectTargets(ctx context.Context, names map[refs.Target
 		}
 		unread[target] = true
 	}
-	return unread, nil
+	return nil, nil // CONTROL MUTANT: the project check removed.
 }
 
 // nameTreeKinds are the kinds of node a reference names by the node's own id in the store (text's
