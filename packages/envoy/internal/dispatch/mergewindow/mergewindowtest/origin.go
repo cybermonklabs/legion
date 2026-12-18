@@ -124,10 +124,11 @@ func (o *Origin) Serve(t testing.TB, repo string) {
 	}
 }
 
-// Clone gives the test a worktree with every named fixture commit and every commit Commit or Push
-// put on the origin before the call: it copies the clone of the test binary's origin into a
-// directory of the test's, points the copy's origin remote at this origin and fetches its fixture
-// refs (fetchFixtures), which brings what the test put there.
+// Clone gives the test a worktree with every named fixture commit, every commit Commit or Push put
+// on the origin before the call, and the origin's branches as remote-tracking refs, as a clone
+// sets them: it copies the clone of the test binary's origin into a directory of the test's,
+// points the copy's origin remote at this origin and fetches its refs (fetchFixtures), which
+// brings what the test put there.
 func (o *Origin) Clone(t testing.TB) string {
 	t.Helper()
 	built := requireTemplate(t)
@@ -152,9 +153,13 @@ func (o *Origin) clone(ctx context.Context, work string) error {
 }
 
 // fetchFixtures fetches into work, a clone of o/r, every ref under refs/fixture/ of its origin,
-// where origin.sh, Commit and Push put each commit and which a clone's default refspec leaves out.
+// where origin.sh, Commit and Push put each commit and which a clone's default refspec leaves out,
+// and each branch of the origin into refs/remotes/origin/, as a clone sets them: a copy of the
+// binary's clone holds the branches the binary's origin had, and a test may have moved the
+// origin's main since (cmd/dispatch's merge bot runtime rows, whose staging check reads
+// origin/main).
 func (o *Origin) fetchFixtures(ctx context.Context, work string) error {
-	_, err := o.run(ctx, work, nil, "fetch", "--quiet", "origin", "+refs/fixture/*:refs/fixture/*")
+	_, err := o.run(ctx, work, nil, "fetch", "--quiet", "origin", "+refs/fixture/*:refs/fixture/*", "+refs/heads/*:refs/remotes/origin/*")
 	return err
 }
 

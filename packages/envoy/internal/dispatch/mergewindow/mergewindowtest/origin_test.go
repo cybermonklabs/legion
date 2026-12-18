@@ -95,6 +95,23 @@ func TestACommitReachesTheOriginWhetherOrNotTheOriginHeldItsParent(t *testing.T)
 	}
 }
 
+// A clone holds the origin's branches as they stand when it is made, as `git clone` sets its
+// remote-tracking refs: a test that moves the origin's main and then clones reads the moved main
+// as origin/main, which a script such as merge-group-entries.sh takes main's commit from.
+func TestACloneHoldsTheOriginsBranchesAsTheyStand(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	repository := filepath.Join(strings.TrimPrefix(o.URL(), "file://"), "o", "r.git")
+	moved := o.SHA("p11")
+	if out, err := git(o, repository, "update-ref", "refs/heads/main", moved); err != nil {
+		t.Fatalf("move the origin's main: %v\n%s", err, out)
+	}
+	work := o.Clone(t)
+	if got, err := git(o, work, "rev-parse", "refs/remotes/origin/main"); err != nil || got != moved {
+		t.Fatalf("the clone's origin/main is %q (%v), want the origin's main as it stands, %s", got, err, moved)
+	}
+}
+
 // git runs git in dir, a directory of the test's, under o's whole environment, and answers its
 // trimmed output and its error: a refusal is an answer here, where Origin.Git fails the test.
 func git(o *mergewindowtest.Origin, dir string, args ...string) (string, error) {
