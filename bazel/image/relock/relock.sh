@@ -53,9 +53,12 @@ upload=$(cd -- "$upload" && pwd -P)
 
 if [ -z "${RELOCK_VERIFY:-}" ]; then
   bazel build //tools/bazelci/cmd/relock-verify >&2
+  # cquery names the binary under the execution root: bazel/rc/common.bazelrc's --symlink_prefix=/
+  # leaves no bazel-out link in the checkout.
   built=$(bazel cquery --output=files //tools/bazelci/cmd/relock-verify)
+  execroot=$(bazel info execution_root)
   RELOCK_VERIFY=$(mktemp -d)/relock-verify
-  cp -- "$built" "$RELOCK_VERIFY"
+  cp -- "$execroot/$built" "$RELOCK_VERIFY"
 fi
 
 said=$("$RELOCK_VERIFY" --snapshot "$snapshot" --record-dir "$upload" "${entries[@]}")

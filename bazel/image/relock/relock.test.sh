@@ -29,10 +29,17 @@ cat > "$work/bin/bazel" <<'SH'
 #!/usr/bin/env bash
 # The stand-in Bazel. `test` writes each line `<path> <text>` of $STANDIN_OUTPUTS under the test's
 # undeclared outputs and each `<path> <text>` of $STANDIN_CHECKOUT into the checkout, then exits
-# $STANDIN_TEST_EXIT (3, a failed test, by default).
+# $STANDIN_TEST_EXIT (3, a failed test, by default). `cquery --output=files` names the binary as
+# Bazel does, under the execution root, $STANDIN_EXECROOT.
 echo "$*" >> "$STANDIN_LOG"
 case $1 in
-  info) echo "$STANDIN_TESTLOGS" ;;
+  info)
+    case $2 in
+      bazel-testlogs) echo "$STANDIN_TESTLOGS" ;;
+      execution_root) echo "$STANDIN_EXECROOT" ;;
+    esac
+    ;;
+  cquery) echo bazel-out/k8-fastbuild/bin/tools/bazelci/cmd/relock-verify/relock-verify_/relock-verify ;;
   test)
     label=${*: -1}
     package=${label#//}
@@ -181,5 +188,18 @@ relocked=false|")"
 STANDIN_OUTPUTS='postinst/effects.txt drifted' run_relock "$work/bin/relock-verify-committed" committed
 check "committed, with a refresh output that changed: refused, naming it" \
   "$(is "$status|$(contains "$err" 'at the committed snapshot the run changed image/postinst')" "1|true")"
+
+echo "Case: with no RELOCK_VERIFY, the script builds relock-verify and runs it from the execution root"
+checkout built "$refresh_entry"
+built=$co.execroot/bazel-out/k8-fastbuild/bin/tools/bazelci/cmd/relock-verify/relock-verify_
+mkdir -p "$built"
+cp "$work/bin/relock-verify" "$built/relock-verify"
+STANDIN_EXECROOT="$co.execroot" run_relock '' next
+check "exit 0, relocked by the built binary" "$(is "$status|$out" "0|snapshot=20261214T212906Z
+relocked=true")"
+check "it built relock-verify and read its path under the execution root, where no bazel-out link of the checkout leads" \
+  "$(is "$(head -n 3 "$co.log")" "build //tools/bazelci/cmd/relock-verify
+cquery --output=files //tools/bazelci/cmd/relock-verify
+info execution_root")"
 
 summary "relock.sh: no entry, relock-verify's entry refusals, a refresh step's paths and the upload's layout"
