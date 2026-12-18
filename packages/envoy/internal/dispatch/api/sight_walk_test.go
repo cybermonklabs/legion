@@ -309,7 +309,7 @@ var sightKnownLeaks = map[string][]string{
 // sightBlindExempt names each read row the walk does not hold to reading HIDDEN for its control
 // viewer, with the reason: rows refused to a restricted member that read no project's row at all,
 // so no project's row, HIDDEN's or another's, can be in their answer, a row no person may read,
-// and a row whose answer the walk's seeds cannot reach past its viewer's statement.
+// and a row whose required query the walk cannot fill, held to its caller by a test of its own.
 var sightBlindExempt = map[string]string{
 	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
 	"GET /api/v2/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
@@ -326,8 +326,10 @@ var sightBlindExempt = map[string]string{
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v2/access/projects/{key}/repositories": "a listed reader's alone: every person, the control viewer among them, is refused " +
 		"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
-	"GET /api/v2/ci-verification": "its statement binds the viewer to the issue, but it answers 404 for HIDDEN's issue and EMPTY's alike " +
-		"unless that issue's repository and a CI record of the head match, which no seed writes",
+	"GET /api/v2/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
+		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
+	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
+		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 }
 
 // seedEmptyProject builds EMPTY, a public project with one issue and one project document, their
