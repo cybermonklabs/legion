@@ -1159,7 +1159,8 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
     // time after a reload.
     const peer = `${prefix}-PEER`;
     // The bridge logs the peer's card under the inbox line's own id, so the card's line is the
-    // first delivery it logs as waiting after the card is sent: nothing else is in flight then.
+    // first delivery it logs as waiting after the card is sent. Any other line logged by the press
+    // would leave the gate below unable to tell which line it holds on, so that fails the case.
     const waitsBefore = runner.label === "cc" ? await bridgeWaits(runner) : 0;
     const peerEvent = text((await envoySend(rig, runner.runtime, peer, signal)).event_id);
     evidence.peerEvent = peerEvent;
@@ -1172,6 +1173,12 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
         signal
       );
       evidence.peerLine = peerLine;
+      const waiting = bridgeWaiting(await bridgeLog(runner));
+      if (waiting.length !== waitsBefore + 1) {
+        throw new Error(
+          `the bridge logged ${waiting.length - waitsBefore} waiting lines after the peer's card, not one: ${waiting.slice(waitsBefore).join(", ")}`
+        );
+      }
     }
     const pressed = (await runner.journal.read()).length;
     const send = await press(view, runner, `Reply ${reply}. Do not call tools.`, "steer", false);
