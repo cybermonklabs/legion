@@ -24,8 +24,8 @@ import (
 // failed, which publishes it again on the row's backoff until Envoy's keep ends. Every answer the
 // fixtures hold is a row, so an answer the listener adds needs a row here before its fixture lands.
 var capturedNoticeOutcomes = map[string]notice.Outcome{
-	"200-holder":                              {Kind: notice.Reached},
-	"200-duplicate":                           {Kind: notice.Reached},
+	"200-holder":                              {Kind: notice.Stored},
+	"200-duplicate":                           {Kind: notice.Stored},
 	"403-capability":                          {Kind: notice.Refused, Why: notice.RefusedMode},
 	"403-publish-denied":                      {Kind: notice.Refused, Why: notice.RefusedDenied},
 	"413-body":                                {Kind: notice.Refused, Why: notice.RefusedMessage},

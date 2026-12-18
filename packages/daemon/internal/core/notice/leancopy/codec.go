@@ -215,7 +215,7 @@ var (
 	holderStates = tags[notice.HolderState]{notice.Running, notice.Startable, notice.NotStartable, notice.Suspended,
 		notice.NotAdmitted, notice.HolderNone}
 	refusals   = tags[notice.Refusal]{notice.RefusedMode, notice.RefusedDenied, notice.RefusedMessage}
-	outcomes   = tags[notice.OutcomeKind]{notice.Reached, notice.Held, notice.Refused, notice.Failed}
+	outcomes   = tags[notice.OutcomeKind]{notice.Stored, notice.Held, notice.Refused, notice.Failed}
 	eventKinds = tags[notice.EventKind]{notice.EventRaise, notice.EventResult, notice.EventHolder, notice.EventTick,
 		notice.EventExpired, notice.EventTaken}
 	effectKinds = tags[notice.EffectKind]{notice.Deliver, notice.Start, notice.Escalate, notice.Issue, notice.Alert, notice.Outage}

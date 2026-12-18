@@ -159,13 +159,17 @@ const (
 	RefusedMessage Refusal = "message"
 )
 
-// OutcomeKind is what Envoy answered one publish.
+// OutcomeKind is what Envoy answered one publish. No answer says a session took the publish: only
+// Envoy's take receipt does (EventTaken).
 type OutcomeKind string
 
 const (
-	// Reached is a session of the target that took it.
-	Reached OutcomeKind = "reached"
-	// Held is Envoy keeping it, no session having taken it yet.
+	// Stored is Envoy's 200 holder answer: the stream stored the publish on the holder's agent
+	// subject, and the holder's receipt is owed. The holder can lose the role before its session
+	// acknowledges the frame, so the core holds the notice as at Held.
+	Stored OutcomeKind = "stored"
+	// Held is Envoy keeping it on the role's kept lane, no session having taken it yet, or an
+	// answer that was lost.
 	Held OutcomeKind = "held"
 	// Refused is a refusal, for Why.
 	Refused OutcomeKind = "refused"

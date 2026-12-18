@@ -50,9 +50,11 @@ func refused(why notice.Refusal) notice.Outcome {
 }
 
 var (
-	reached = notice.Outcome{Kind: notice.Reached}
-	kept    = notice.Outcome{Kind: notice.Held}
-	failed  = notice.Outcome{Kind: notice.Failed}
+	// stored is Envoy's 200 holder answer: the stream stored the publish on the holder's agent
+	// subject, and the holder's receipt is owed (the model's Outcome.stored, codec tag 0).
+	stored = notice.Outcome{Kind: notice.Stored}
+	kept   = notice.Outcome{Kind: notice.Held}
+	failed = notice.Outcome{Kind: notice.Failed}
 )
 
 func deliver(id, role string, attempt int64) notice.Effect {
@@ -192,14 +194,17 @@ var plantRows = []row{
 		want:      map[int][]notice.Effect{3: nil},
 		held:      []string{"1"},
 		checkHeld: true},
-	{name: "E1 the keep's end alone moves nothing, and a session that takes the copy later ends it",
-		events:    []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1), tick(10), result("1", 1, reached, 12)},
+	{name: "E1 the keep's end alone moves nothing, and Envoy's receipt later ends it",
+		events:    []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1), tick(10), taken("1", r1, 12)},
 		want:      map[int][]notice.Effect{4: nil, 5: nil},
 		checkHeld: true},
 	{name: "E2 a millisecond before the bound moves nothing",
-		events:    []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1), tick(14), result("1", 1, reached, 14)},
+		events:    []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1), tick(14), taken("1", r1, 14)},
 		want:      map[int][]notice.Effect{4: nil, 5: nil},
 		checkHeld: true},
+	{name: "H1 a publish answered 200 holder whose takeover copy dead-letters goes to the controller",
+		events: []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, stored, 1), expired("1", r1, 12), tick(16)},
+		want:   map[int][]notice.Effect{3: nil, 4: effects(escalate("1", 2)), 5: nil}},
 	{name: "E3 a second dead letter of the recipient's copy changes nothing",
 		events: []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, 0), result("1", 1, kept, 1), expired("1", r1, 12),
 			expired("1", r1, 13)},
@@ -296,7 +301,8 @@ var caseRows = []row{
 	{name: "a keep and a lag of 0: the controller's answer moves it into the outage item", zero: true,
 		events: then(delivered, result("1", 1, kept, 0), result("1", 2, kept, 0)),
 		want:   lastOnly(then(delivered, result("1", 1, kept, 0), result("1", 2, kept, 0)), effects(outage("1")))},
-	caseRowHeld("a session took it, so it leaves", then(delivered, result("1", 1, reached, 1)), nil, nil),
+	caseRowHeld("a publish answered 200 holder waits for its receipt", then(delivered, result("1", 1, stored, 1)), nil, []string{"1"}),
+	caseRowHeld("the receipt ends it", then(delivered, result("1", 1, stored, 1), taken("1", r1, 2)), nil, nil),
 	caseRowHeld("Envoy keeps it, so it waits", then(delivered, result("1", 1, kept, 1)), nil, []string{"1"}),
 	caseRow("a refusal of the mode sends it to the controller",
 		then(delivered, result("1", 1, refused(notice.RefusedMode), 1)), effects(escalate("1", 2))),
@@ -309,7 +315,7 @@ var caseRows = []row{
 	caseRow("a failed publish at the bound moves it on instead of going again",
 		then(delivered, result("1", 1, failed, 1), result("1", 2, failed, 2), result("1", 3, failed, 15)), effects(escalate("1", 4))),
 	caseRowHeld("an answer to an earlier publish changes nothing",
-		then(delivered, result("1", 1, failed, 1), result("1", 1, reached, 2)), nil, []string{"1"}),
+		then(delivered, result("1", 1, failed, 1), result("1", 1, stored, 2)), nil, []string{"1"}),
 	caseRow("a recipient made startable is started", then(answered, notice.HolderEvent(r1, startable, 2)), effects(start("1", r1))),
 	caseRow("a recipient suspended sends it to the controller",
 		then(answered, notice.HolderEvent(r1, held(notice.Suspended), 2)), effects(escalate("1", 2))),
@@ -322,10 +328,13 @@ var caseRows = []row{
 		effects(outage("1"))),
 }
 
-// keptAt1 is notice 1 raised to role 1, whose session runs, and kept by Envoy at 1; atController
-// the same notice sent to the controller on role 1's dead letter at 12, and kept there by Envoy at 13.
+// keptAt1 is notice 1 raised to role 1, whose session runs, and kept by Envoy at 1; atHolder the
+// same notice stored by the stream on the holder's agent subject at 1 (200 holder), its receipt
+// owed; atController the notice kept at 1 and sent to the controller on role 1's dead letter at 12,
+// and kept there by Envoy at 13.
 var (
 	keptAt1      = answered
+	atHolder     = then(delivered, result("1", 1, stored, 1))
 	atController = then(answered, expired("1", r1, 12), result("1", 2, kept, 13))
 )
 
@@ -353,10 +362,19 @@ var expiryRows = []row{
 		then(keptAt1, tick(15), expired("1", r1, 18)), nil, []string{"1"}),
 	caseRowHeld("a second dead letter changes nothing", then(keptAt1, expired("1", r1, 12), expired("1", r1, 13)), nil, []string{"1"}),
 	// taken_before_expiry
-	caseRowHeld("a session that takes the publish ends it", then(keptAt1, result("1", 1, reached, 5)), nil, nil),
-	caseRow("after a session took the publish the bound changes nothing", then(keptAt1, result("1", 1, reached, 5), tick(15)), nil),
 	caseRowHeld("Envoy's receipt that a later holder took the copy ends it", then(keptAt1, taken("1", r1, 5)), nil, nil),
 	caseRowHeld("after Envoy's take receipt the bound changes nothing", then(keptAt1, taken("1", r1, 5), tick(15)), nil, nil),
+	// holder_receipt_ends
+	caseRowHeld("a publish answered 200 holder waits at its recipient", then(atHolder), nil, []string{"1"}),
+	caseRowHeld("a publish answered 200 holder moves nothing before the bound", then(atHolder, tick(14)), nil, []string{"1"}),
+	caseRowHeld("the holder's receipt ends it", then(atHolder, taken("1", r1, 5)), nil, nil),
+	caseRowHeld("after the holder's receipt the bound writes nothing", then(atHolder, taken("1", r1, 5), tick(15)), nil, nil),
+	// holder_dead_letter_escalates
+	caseRowHeld("the dead letter of a 200 holder publish's takeover copy sends it to the controller",
+		then(atHolder, expired("1", r1, 12)), effects(escalate("1", 2)), []string{"1"}),
+	caseRow("the bound after that dead letter changes nothing", then(atHolder, expired("1", r1, 12), tick(15)), nil),
+	caseRowHeld("with no dead letter the bound sends a 200 holder publish to the controller",
+		then(atHolder, tick(15)), effects(escalate("1", 2)), []string{"1"}),
 	// controller_dead_letter
 	caseRowHeld("the controller's dead letter writes it into the outage item", then(atController, expired("1", ctl, 25)),
 		effects(outage("1")), nil),
@@ -400,8 +418,12 @@ var (
 
 var conflictReplayRows = []row{
 	// live_reached
-	{name: "the owner's live session takes the conflict notice", events: then(sent, result("conflict", 1, reached, 1)),
-		want: map[int][]notice.Effect{2: effects(deliver("conflict", "1", 1)), 3: nil}, checkHeld: true},
+	{name: "the owner's live session takes the conflict notice, which Envoy's receipt tells",
+		events: then(sent, result("conflict", 1, stored, 1), taken("conflict", r1, 2)),
+		want:   map[int][]notice.Effect{2: effects(deliver("conflict", "1", 1)), 3: nil, 4: nil}, checkHeld: true},
+	{name: "the conflict notice its owner's 200 holder answered waits for its receipt",
+		events: then(sent, result("conflict", 1, stored, 1)),
+		want:   map[int][]notice.Effect{3: nil}, held: []string{"conflict"}, checkHeld: true},
 	// no_subscriber_kept_then_controller
 	{name: "a conflict notice to a live claim with no subscriber is kept, then goes to the controller at the bound",
 		events: then(conflictKept, tick(14), tick(15)),
