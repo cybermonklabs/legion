@@ -251,8 +251,8 @@ func (f *Fake) SetCacheTTL(d time.Duration) {
 	f.ttl = d
 }
 
-// Requests are the model requests the stand-in got, in order, a request refused for its key among
-// them (Rule -1).
+// Requests are the model requests the stand-in got, in order, a request refused for its key or for
+// a forced tool choice among them (Rule -1).
 func (f *Fake) Requests() []Request {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -260,7 +260,7 @@ func (f *Fake) Requests() []Request {
 }
 
 // Unanswered are the requests no rule answered, on a route of the stand-in's or not; a request
-// refused for its key is not among them.
+// refused for its key or for a forced tool choice is not among them.
 func (f *Fake) Unanswered() []Request {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -360,6 +360,19 @@ func credential(api API, header http.Header) string {
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	ro := routeOf(r)
+	// The gateway checks the credential before it reads anything of the request
+	// (testdata/captured/README.md), so a key the API does not take is refused on every route.
+	refused := func() bool {
+		key := f.keys[ro.api]
+		return key != "" && credential(ro.api, r.Header) != key
+	}
+	switch ro.kind {
+	case routeModels, routeCount:
+		if refused() {
+			writeJSON(w, http.StatusUnauthorized, refusedKey)
+			return
+		}
+	}
 	switch ro.kind {
 	case routeModels:
 		writeJSON(w, http.StatusOK, map[string]any{"data": []any{}})
@@ -386,6 +399,11 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		WriteError(w, api, status, message)
 	}
+	if refused() {
+		f.mu.Unlock()
+		writeJSON(w, http.StatusUnauthorized, refusedKey)
+		return
+	}
 	switch {
 	case ro.kind != routeCall:
 		miss(http.StatusNotFound, fmt.Sprintf("modelfake: no route %s %s", r.Method, ro.path))
@@ -394,9 +412,9 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		miss(http.StatusBadRequest, "modelfake: the request's body is no JSON object")
 		return
 	}
-	if key := f.keys[ro.api]; key != "" && credential(ro.api, r.Header) != key {
+	if ro.api == Anthropic && p.forcedChoice && refusesForcedChoice(p.model) {
 		f.mu.Unlock()
-		writeJSON(w, http.StatusUnauthorized, refusedKey)
+		writeJSON(w, http.StatusBadRequest, refusedForcedChoice(p.model))
 		return
 	}
 	if !p.stream && ro.api != Anthropic {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -197,6 +198,26 @@ var refusedKey = map[string]any{"error": map[string]any{
 	"message": "Authentication Error, Validation fails: modelfake takes another key",
 	"type":    "auth_error", "param": "None", "code": "401",
 }}
+
+// forcedChoiceRefusers are the model families the gateway answers a forced tool choice for, an
+// Anthropic tool_choice of "any" or "tool", with a 400: those it refused on 2026-12-18
+// (testdata/captured/README.md, anthropic-tool-use-forced.json).
+var forcedChoiceRefusers = []string{"claude-opus-5-5", "claude-sonnet-5-5"}
+
+func refusesForcedChoice(model string) bool {
+	return slices.ContainsFunc(forcedChoiceRefusers, func(family string) bool { return strings.Contains(model, family) })
+}
+
+// refusedForcedChoice is the gateway's answer to a forced tool choice on model
+// (testdata/captured/anthropic-tool-use-forced.json), with a request id of the stand-in's own.
+func refusedForcedChoice(model string) map[string]any {
+	return map[string]any{"type": "error", "error": map[string]any{
+		"type": "invalid_request_error",
+		"message": `litellm.BadRequestError: AnthropicException - {"type":"error","error":{"type":"invalid_request_error",` +
+			`"message":"tool_choice: type \"tool\" and \"any\" are not supported for this model."},"request_id":"req_modelfake"}` +
+			"\n\nLiteLLM: model group '" + model + "' failed with the error above. No fallback was attempted.",
+	}}
+}
 
 // cut is turn as an output bound leaves it: its last call's input, or its text where it makes no
 // call, cut after CutAt bytes, at the start of a character.
@@ -545,12 +566,10 @@ func responsesItems(turn Turn, incomplete bool) []responsesItem {
 			done:  map[string]any{"type": "function_call", "id": id, "call_id": c.ID, "name": c.Name, "arguments": c.Input, "status": itemStatus},
 			between: func(s *Stream, index int) {
 				s.responsesEvent("response.function_call_arguments.delta", map[string]any{"item_id": id, "output_index": index, "delta": c.Input, "obfuscation": "modelfake"})
-				// A call the output bound cut is never finalized, so it gets no arguments-done
-				// event: a client that sees one takes the call as whole (the pinned Oh My Pi's
-				// hasExecutableIncompleteResponsesToolCalls), and reads the cut as a tool use.
-				if itemStatus != "incomplete" {
-					s.responsesEvent("response.function_call_arguments.done", map[string]any{"item_id": id, "output_index": index, "arguments": c.Input})
-				}
+				// The gateway finalizes a call's arguments also where the output bound cut them:
+				// arguments-done carries the arguments as cut, and the item's status says the call
+				// is incomplete (testdata/captured/responses-cut-function-call.sse).
+				s.responsesEvent("response.function_call_arguments.done", map[string]any{"item_id": id, "output_index": index, "arguments": c.Input})
 			},
 		})
 	}
@@ -633,9 +652,8 @@ func (s *Stream) finishResponses(turn Turn) {
 	}
 	switch stop {
 	case "incomplete":
-		// The gateway's incomplete response carries no cost and no completed_at
-		// (testdata/captured/responses-incomplete.sse).
-		delete(usage, "cost")
+		// The gateway's incomplete response carries its cost and no completed_at
+		// (testdata/captured/responses-incomplete.sse, responses-cut-function-call.sse).
 		r := s.response("incomplete", output, usage)
 		r["incomplete_details"] = map[string]any{"reason": "max_output_tokens"}
 		s.responsesEvent("response.incomplete", map[string]any{"response": r})
