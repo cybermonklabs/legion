@@ -132,6 +132,150 @@ func TestAnUnwritableJournalKeepsFramesUntilItCanRecordThem(t *testing.T) {
 	}
 }
 
+// A frame that waits in the bridge's queue when the journal becomes unwritable gets the answer it
+// gets when it comes while the journal cannot record: a marked person's Send is refused
+// frame_unrecorded once, held record_unsaved and never written, also once the journal records
+// again; a marked agent's frame is answered frame_unrecorded once and handed over once the journal
+// records again; an unmarked line stays pending until its frame is recorded and taken, and is
+// answered ok once. From that answer the session's held count reads the frame, and a person's Send
+// its own hold. The frame waits behind an open of the journal tried again after a failed one, which
+// fails, or has not ended within untakenReportAfter of its start, so a person reads the held line
+// within the 30 s they are promised; or behind a frame ahead of it whose handover record cannot be
+// made durable while the journal is open. A bridge that answers only the frames that come once the
+// journal is unwritable leaves such a frame unanswered, unreported and uncounted for as long as the
+// outage lasts, and one that keeps the journal unwritable once an open that outlasted its bound
+// succeeds never hands the kept frame over.
+func TestAnUnwritableJournalAnswersTheFramesQueuedBeforeIt(t *testing.T) {
+	const (
+		failedOpen   = "a retried open fails"
+		hungOpen     = "a retried open outlasts its bound"
+		failedAppend = "an append fails with the journal open"
+	)
+	kinds := []struct {
+		name           string
+		marked, person bool
+	}{
+		{name: "marked person's Send", marked: true, person: true},
+		{name: "marked agent frame", marked: true},
+		{name: "unmarked person's Send", person: true},
+		{name: "unmarked agent frame"},
+	}
+	for _, way := range []string{failedOpen, hungOpen, failedAppend} {
+		t.Run(way, func(t *testing.T) {
+			for _, kind := range kinds {
+				t.Run(kind.name, func(t *testing.T) {
+					held, files, clock := &fakeHeld{}, &journalFiles{}, &stopClock{}
+					files.holdSyncs(t)
+					r := heldRig(t, held, files, clock, nil, nil)
+					stopped := errors.New("the store stopped")
+					completed := func() int {
+						files.mu.Lock()
+						defer files.mu.Unlock()
+						return files.completed
+					}
+					// heldCount is the frame, and the frame ahead of it, which is held unrecorded too.
+					heldCount := 1
+					var blocked journalHeld
+					if way == failedAppend {
+						heldCount = 2
+						journalStarts(t, files)
+						ahead := r.dialInbox()
+						ahead.writeLine(InboxDelivery{ID: "ahead", UUID: otherUUID, Content: sendScript})
+						blocked = heldSyncOf(t, r, files, JournalHandover, otherUUID)
+					} else {
+						opening := heldSync(t, files, "the journal's open")
+						files.mu.Lock()
+						files.failSync = stopped
+						files.mu.Unlock()
+						opening.free()
+						r.logged("the journal cannot be opened")
+						clock.raise(rereadDelay)
+						blocked = heldSync(t, files, "the sync of the open tried again")
+					}
+					inbox := r.dialInbox()
+					line := InboxDelivery{ID: "send", UUID: dispatchUUID, Content: sendScript, TakeReceipts: kind.marked}
+					if kind.person {
+						line.Message = "dispatch-send"
+					}
+					inbox.writeLine(line)
+					r.logged("Envoy delivery send waits")
+					inbox.noAnswer()
+
+					if way == hungOpen {
+						clock.raise(rereadDelay + untakenReportAfter)
+					} else {
+						files.failSyncs(stopped)
+						blocked.free()
+					}
+					switch {
+					case kind.marked && kind.person:
+						var got stopWireAnswer
+						inbox.readLine(&got)
+						if got.ID != "send" || got.OK || got.Code != codeFrameUnrecorded || !strings.HasSuffix(got.Error, "; it was not handed over") {
+							t.Fatalf("the queued Send got %+v, want refused %s, saying it was not handed over", got, codeFrameUnrecorded)
+						}
+					case kind.marked:
+						inbox.refusedAs("send", codeFrameUnrecorded)
+					}
+					if kind.person {
+						r.reported(held, heldCall{method: "Message", message: "dispatch-send", reason: HeldRecordUnsaved})
+					}
+					r.reported(held, heldCall{method: "Session", count: heldCount, reason: HeldRecordUnsaved})
+					inbox.noAnswer()
+
+					switch way {
+					case failedOpen:
+						clock.raise(2 * rereadDelay)
+						r.waitFor("the next open's failure", func() bool { return strings.Count(r.log.String(), "the journal cannot be opened") >= 3 })
+					case failedAppend:
+						clock.raise(rereadDelay)
+						r.waitFor("the next append's failure", func() bool { return strings.Count(r.log.String(), "the journal cannot record") >= 2 })
+					}
+					inbox.noAnswer()
+					if n := r.writes(dispatchUUID); n != 0 {
+						t.Fatalf("Claude Code read the unrecorded frame %d times", n)
+					}
+
+					synced := completed()
+					switch way {
+					case failedOpen:
+						files.failSyncs(nil)
+						clock.raise(3 * rereadDelay)
+					case hungOpen:
+						freeHeldSyncs(files)
+					case failedAppend:
+						files.failSyncs(nil)
+						clock.raise(2 * rereadDelay)
+					}
+					r.waitFor("the journal to record again", func() bool { return completed() > synced })
+					switch {
+					case kind.marked && kind.person:
+						if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(dispatchUUID) != 0 }) {
+							t.Fatalf("Claude Code read the refused Send once the journal recorded again:\n%s", r.recorded())
+						}
+					case kind.marked:
+						receipts := r.dialInbox()
+						receipts.writeLine(map[string]string{"kind": "receipts", "id": "receipts"})
+						var got receiptLine
+						receipts.readLine(&got)
+						if got.Kind != JournalAckSettled || got.ID != "send" || got.UUID != dispatchUUID {
+							t.Fatalf("the kept frame got %+v, want settled once the journal records again", got)
+						}
+					default:
+						if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+							t.Fatalf("the unmarked line got %+v, want ok once the journal records again", got)
+						}
+					}
+					inbox.noAnswer()
+					if want := map[bool]int{true: 0, false: 1}[kind.marked && kind.person]; r.writes(dispatchUUID) != want {
+						t.Fatalf("Claude Code read the frame %d times, want %d:\n%s", r.writes(dispatchUUID), want, r.recorded())
+					}
+				})
+			}
+		})
+	}
+}
+
 // The journal cannot be opened at the first start after a bridge that kept no journal, which left
 // row R in the transcript. A person's Send arrives while it is shut: it is refused frame_unrecorded,
 // and the read of the transcript it starts loads no restored rows, since no journal is open. An

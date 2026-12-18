@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A frame that waits in the Claude Code bridge's queue when the bridge's journal stops recording gets the answer of a frame that comes during the outage: a marked person's Send is refused `frame_unrecorded` and reported held `record_unsaved`, a marked agent's message is answered `frame_unrecorded` and handed over once the journal records again, and an unmarked line stays pending, held `record_unsaved`, until then. Such a frame came while an open of the journal tried again after a failed one was under way, or while the record of a frame ahead of it was being made durable, and it waited unanswered, unreported and outside the session's held count for as long as the outage lasted, through any number of failed opens.
+  An open tried again that has not ended within 20 s counts as one that failed for everything that waits on it, so a Send queued behind a store that blocks reads held within 30 s. Once that open succeeds, the journal records again as after any open.
+time: 2026-12-18T13:30:00Z
+custom:
+  Issue: pr7226

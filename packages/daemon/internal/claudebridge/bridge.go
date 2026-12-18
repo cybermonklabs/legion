@@ -451,17 +451,19 @@ type bridge struct {
 	stop     <-chan struct{}
 	expiries chan frameExpiry
 
-	// The journal (journalwire.go): journal once open, journalOpening while an open is under way;
-	// journalOps the ops queued, journalFlight the batch being made durable, unconfirmed the ops
-	// the store has not confirmed, which a Flush makes durable (journalFlushing), journalDone each
-	// batch's end, journalRetry the wait after a failure, journalDown whether the newest batch
-	// failed and journalErr why. rows is what the transcript's reads found, which the journal's
-	// rewrites read. recording is a handover record being made durable: what Claude Code writes
-	// meanwhile is held in backlog, backlogBytes long, and not acted on, so Claude Code never
-	// blocks on its stdout while the capture's gate waits for it to read a model answer
-	// (WithForwardPaused); so is output waiting for its record (outputwire.go).
+	// The journal (journalwire.go): journal once open, journalOpening while an open is under way,
+	// and openBound that open's bound (openOutlasted); journalOps the ops queued, journalFlight the
+	// batch being made durable, unconfirmed the ops the store has not confirmed, which a Flush makes
+	// durable (journalFlushing), journalDone each batch's end, journalRetry the wait after a failure,
+	// journalDown whether the newest batch or open failed and journalErr why. rows is what the
+	// transcript's reads found, which the journal's rewrites read. recording is a handover record
+	// being made durable: what Claude Code writes meanwhile is held in backlog, backlogBytes long,
+	// and not acted on, so Claude Code never blocks on its stdout while the capture's gate waits for
+	// it to read a model answer (WithForwardPaused); so is output waiting for its record
+	// (outputwire.go).
 	journal         *Journal
 	journalOpening  <-chan journalOpened
+	openBound       <-chan time.Time
 	journalOps      []*journalOp
 	journalFlight   []*journalOp
 	unconfirmed     []*journalOp
@@ -926,6 +928,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.journaled(err)
 		case <-b.journalRetry:
 			b.retryJournal(ctx)
+		case <-b.openBound:
+			b.openOutlasted()
 		case <-b.outputHoldBound:
 			b.showOutputHold()
 		case <-b.captureHolds.wake():
@@ -1523,6 +1527,26 @@ func (b *bridge) holdUnrecorded(d *delivery, err error) bool {
 	d.held = true
 	b.hold(*d, HeldRecordUnsaved)
 	return true
+}
+
+// holdQueuedUnrecorded answers each frame that waits in the queue as the journal becomes
+// unwritable as deliver answers one that comes while it is (holdUnrecorded). Such a frame came
+// while the journal could still record, during an open tried again or behind a frame whose record
+// was being made durable; none is handed over until a record can be written (sendable), so it
+// would otherwise wait unanswered and unreported for the whole outage. A frame owed no answer, or
+// held so already, is left as it is, and so is one the journal holds or is saving: a replay or a
+// saved line (delivery.line); a line being saved behind undecided input (delivery.saving), held
+// behind it, which stays pending where its save fails (saveBehind); and a line whose uuid this
+// Claude Code has read, which only a durable handover writes (seen).
+func (b *bridge) holdQueuedUnrecorded(err error) {
+	kept := b.queue[:0]
+	for _, d := range b.queue {
+		if d.uuid == "" || d.answer == nil || d.held || d.saving || d.line != nil || b.seen(d) || b.holdUnrecorded(&d, err) {
+			kept = append(kept, d)
+		}
+	}
+	clear(b.queue[len(kept):])
+	b.queue = kept
 }
 
 // saveBehind saves d, a queued line held behind input Claude Code has not decided (framesHold),

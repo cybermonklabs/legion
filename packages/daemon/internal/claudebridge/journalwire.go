@@ -35,9 +35,12 @@ import (
 //
 // A batch that cannot be written is tried again rereadDelay later on the bridge's clock, and the
 // journal is unwritable (journalDown) until a batch is durable again. A journal that cannot be
-// opened is unwritable too, and its open is tried again the same way. The log says each outage
-// once, from the first failure to the next durable batch, whatever the retries between, so a
-// reader can count outages and their length:
+// opened is unwritable too, and its open is tried again the same way; an open tried again that has
+// not ended within untakenReportAfter counts as one that failed, for all that waits on it
+// (openOutlasted). As the journal becomes unwritable, each frame that waits queued gets the answer
+// of one that comes while it is (holdQueuedUnrecorded). The log says each outage once, from the
+// first failure to the next durable batch, whatever the retries between, so a reader can count
+// outages and their length:
 //
 //	bridge: journal outage started: <error>
 //	bridge: journal outage ended: duration_ms=<n>
@@ -875,10 +878,11 @@ func (cfg Config) JournalPath() (string, error) {
 	return claudelaunch.JournalPath(config, cfg.SessionID), nil
 }
 
-// openJournal opens the journal apart from the loop, which takes the outcome from journalOpening.
+// openJournal opens the journal apart from the loop, which takes the outcome from journalOpening,
+// and the end of the open's bound from openBound (openOutlasted).
 func (b *bridge) openJournal(ctx context.Context) {
 	opened := make(chan journalOpened)
-	b.journalOpening = opened
+	b.journalOpening, b.openBound = opened, b.cfg.clock().After(untakenReportAfter)
 	path, err := b.cfg.JournalPath()
 	opts := b.journalOptions(path)
 	stop := b.stop
@@ -920,22 +924,23 @@ func (b *bridge) journalOptions(path string) JournalOptions {
 		Log: b.log, openFile: b.cfg.journalFile, rewriteEvery: b.cfg.rewriteEvery}
 }
 
-// journalOpenEnded takes the end of the open: an open journal is the bridge's from now on, and a
-// failed one leaves the journal unwritable until an open that is tried again succeeds. The
-// transcript's rows take it before the restart reads the transcript (transcriptRows.opened). A
-// read made while no journal was open loaded no restored rows (readNative), so where one loaded a
-// snapshot a read that loads them starts, or follows the read under way (awaitsRead), and no frame
-// is handed over before it (sendable). Dispatch hears of each withdrawal, each older plugin's Send
-// the first-start rule refused, and each give-up the journal holds where it has not
-// (replyWithdrawals, replyCannotTells, replyGivenUps).
+// journalOpenEnded takes the end of the open: an open journal is the bridge's from now on, and
+// counts as writable, as at a retry (retryJournal), also where the open outlasted its bound
+// (openOutlasted); a failed one leaves the journal unwritable until an open that is tried again
+// succeeds. The transcript's rows take it before the restart reads the transcript
+// (transcriptRows.opened). A read made while no journal was open loaded no restored rows
+// (readNative), so where one loaded a snapshot a read that loads them starts, or follows the read
+// under way (awaitsRead), and no frame is handed over before it (sendable). Dispatch hears of each
+// withdrawal, each older plugin's Send the first-start rule refused, and each give-up the journal
+// holds where it has not (replyWithdrawals, replyCannotTells, replyGivenUps).
 func (b *bridge) journalOpenEnded(o journalOpened) {
-	b.journalOpening = nil
+	b.journalOpening, b.openBound = nil, nil
 	if o.err != nil {
 		b.log.Printf("the journal cannot be opened: %v; nothing is handed to Claude Code that it does not record", o.err)
 		b.journalFailed(o.err)
 		return
 	}
-	b.journal = o.journal
+	b.journal, b.journalDown = o.journal, false
 	if b.cfg.journalReady != nil {
 		b.cfg.journalReady(o.journal)
 	}
@@ -1145,9 +1150,12 @@ func (b *bridge) journalFailed(err error) {
 }
 
 // notifyUnwritable marks the journal unwritable and calls each op's unwritable at its first
-// failure, answering the ops tried again.
+// failure, answering the ops tried again. Where the journal was writable until now, each frame
+// that waits queued gets its answer first (holdQueuedUnrecorded): a frame an op's failure puts
+// back in the queue has its answer from that op, and a line an op saves is that op's.
 func (b *bridge) notifyUnwritable(ops []*journalOp, err error) []*journalOp {
-	if !b.journalDown {
+	became := !b.journalDown
+	if became {
 		b.journalDown = true
 		b.log.Printf("the journal cannot record: %v", err)
 	}
@@ -1156,6 +1164,9 @@ func (b *bridge) notifyUnwritable(ops []*journalOp, err error) []*journalOp {
 		b.log.Printf("bridge: journal outage started: %v", err)
 	}
 	b.journalErr = err
+	if became {
+		b.holdQueuedUnrecorded(err)
+	}
 	var kept []*journalOp
 	for _, op := range ops {
 		if !op.failed {
@@ -1171,6 +1182,19 @@ func (b *bridge) notifyUnwritable(ops []*journalOp, err error) []*journalOp {
 		}
 	}
 	return kept
+}
+
+// openOutlasted takes the open under way, which has not ended within untakenReportAfter of its
+// start, as one that failed, for all that waits on it: the journal is unwritable from now on, each
+// op queued for it fails, and each frame queued meanwhile, or that comes later, gets the answer of
+// one that comes while the journal cannot record, so a person reads a Send's held line within the
+// 30 s they are promised however long the store blocks. The open goes on, and its end is taken as
+// any open's (journalOpenEnded); no retry starts before it.
+func (b *bridge) openOutlasted() {
+	b.openBound = nil
+	err := fmt.Errorf("the journal's open has not ended within %v", untakenReportAfter)
+	b.log.Printf("%v; nothing is handed to Claude Code that it does not record", err)
+	b.journalOps = b.notifyUnwritable(b.journalOps, err)
 }
 
 // retryJournal is the end of the wait after a failure: the open, the flush of an unconfirmed

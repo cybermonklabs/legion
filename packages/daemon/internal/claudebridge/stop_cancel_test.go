@@ -446,7 +446,9 @@ func TestAStopsCancelOfAClaudeCodeOfUnknownVersionWithdrawsNothingAndEndsTheTurn
 // sync completes late or fails once and the journal records it again, F is withdrawn, unnamed: its
 // line is answered withdrawn, and a claude-envoy 7.3.0 Send's withdrawal, which no stop's answer
 // told Dispatch, is posted to it, while a marked line's plugin posts its own. F is never written
-// again, and N then runs.
+// again, and N then runs once. Where the sync fails, N, queued as the journal becomes unwritable,
+// is refused frame_unrecorded and held record_unsaved, as a Send that comes then is, and runs once
+// its plugin offers it again.
 func TestACancelledSendWhoseRecordMissesTheStopsBoundIsWithdrawnLater(t *testing.T) {
 	const script = "cancelscript queued,init,line:F-queued,cancel:true,waitinterrupt,aborted"
 	for _, legacy := range []bool{false, true} {
@@ -484,6 +486,8 @@ func TestACancelledSendWhoseRecordMissesTheStopsBoundIsWithdrawnLater(t *testing
 				freeHeldSyncs(files)
 				if !late {
 					r.logged("the journal cannot record its withdrawal")
+					n.refusedAs("n", codeFrameUnrecorded)
+					r.reported(held, heldCall{method: "Message", message: "dispatch-n", reason: HeldRecordUnsaved})
 					fc.noAnswer()
 					clock.raise(stopBound + rereadDelay)
 				}
@@ -492,9 +496,15 @@ func TestACancelledSendWhoseRecordMissesTheStopsBoundIsWithdrawnLater(t *testing
 				if legacy {
 					r.reported(held, heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: withdrawn})
 				}
+				if !late {
+					n.writeLine(marked("n", cancelN, sendScript))
+				}
 				r.takenOnceSynced(n, "n")
 				if n := r.writes(fUUID); n != 1 {
 					t.Fatalf("the bridge wrote F %d times, want once:\n%s", n, claudeRead(r.recorded()))
+				}
+				if n := r.writes(cancelN); n != 1 {
+					t.Fatalf("the bridge wrote N %d times, want once:\n%s", n, claudeRead(r.recorded()))
 				}
 				if !legacy && slices.ContainsFunc(held.taken(), func(c heldCall) bool { return c.method == "WithdrawalReply" }) {
 					t.Fatalf("the bridge posted a withdrawal of a marked line, whose plugin keeps its own:\n%s", heldCallsString(held.taken()))

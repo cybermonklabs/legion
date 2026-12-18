@@ -262,9 +262,11 @@ func (b *bridge) reportAwaitingTake() {
 }
 
 // untakenReportAfter is how long a queued frame waits behind a frame with no take answer before
-// the bridge reports it held behind_undecided (holdBehindUntaken): the held line shows within the
-// 30 s from the start of the wait it explains (untakenDue) that the person is promised, with room
-// for the report's way to Dispatch and the view.
+// the bridge reports it held behind_undecided (holdBehindUntaken), and how long an open of the
+// journal tried again runs before the frames that wait on it get the answer of the journal's
+// outage (openOutlasted): the held line shows within the 30 s from the start of the wait it
+// explains (untakenDue) that the person is promised, with room for the report's way to Dispatch
+// and the view.
 const untakenReportAfter = 20 * time.Second
 
 // untakenAhead is whether the queue waits on a frame Claude Code may never take: one the bridge is

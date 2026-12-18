@@ -803,8 +803,8 @@ func interruptedSend(t *testing.T, results []string) []string {
 // stoppedSendRig runs a bridge whose journal syncs through files, each sync held until the test
 // frees it, and appends to sink, over a fake that plays lines as the turn of stoppedSend and reads
 // the package's other fixtures as they are. storage, where set, holds Claude Code's unconfirmed
-// output (Config.outputLines).
-func stoppedSendRig(t *testing.T, files *journalFiles, sink *journalStore, clock *stopClock, storage *nativeLines, lines []string) *rig {
+// output (Config.outputLines), and held, where set, takes its held reports (Config.Held).
+func stoppedSendRig(t *testing.T, files *journalFiles, sink *journalStore, clock *stopClock, storage *nativeLines, held *fakeHeld, lines []string) *rig {
 	t.Helper()
 	testdata := t.TempDir()
 	entries, err := os.ReadDir(packageTestdata)
@@ -824,6 +824,9 @@ func stoppedSendRig(t *testing.T, files *journalFiles, sink *journalStore, clock
 		cfg.journalFile, cfg.JournalSink = files.open, sink
 		if storage != nil {
 			cfg.outputLines = storage
+		}
+		if held != nil {
+			cfg.Held = held
 		}
 	}, "-p", "--resume", sessionID)
 	// A row that fails while the store refuses leaves held output the bridge cannot drain: the
@@ -939,16 +942,19 @@ func spooledLines(t *testing.T, records []JournalRecord) []string {
 }
 
 // A Stop while the store refuses the turn's output: Claude Code's result, which says the interrupt
-// ended the turn, waits behind the tool call whose output record the store refuses. The Stop is
-// answered stopped from that held result within its bound, and withdraws the person's Sends queued
-// behind the turn, which were never handed over, naming each: one a current client's line, one
-// claude-envoy 7.3.0's own line. Claude Code is handed neither once the store records again and the
-// held lines are acted on in order. Once the journal holds the withdrawals, a restarted bridge
-// answers each Send's line, and 7.3.0's card of its Send, withdrawn again, and hands none over.
+// ended the turn, waits behind the tool call whose output record the store refuses. Two person's
+// Sends wait queued behind the turn, never handed over: claude-envoy 7.3.0's own line, which stays
+// pending, and a current client's line, which is refused frame_unrecorded and held record_unsaved
+// as the store begins to refuse, as a Send that comes then is. The Stop is answered stopped from
+// that held result within its bound, and withdraws both, naming each. Claude Code is handed
+// neither once the store records again and the held lines are acted on in order, nor the current
+// client's Send when its plugin offers it again, which is answered withdrawn. Once the journal
+// holds the withdrawals, a restarted bridge answers each Send's line, and 7.3.0's card of its
+// Send, withdrawn again, and hands none over.
 func TestAStopIsAnsweredFromAHeldResultAndWithdrawsTheQueuedSends(t *testing.T) {
 	const second = "77777777-7777-4777-8777-777777777772"
-	files, sink, clock := &journalFiles{}, &journalStore{}, &stopClock{}
-	r := stoppedSendRig(t, files, sink, clock, nil, interruptedSend(t, nil))
+	files, sink, clock, held := &journalFiles{}, &journalStore{}, &stopClock{}, &fakeHeld{}
+	r := stoppedSendRig(t, files, sink, clock, nil, held, interruptedSend(t, nil))
 	journalStarts(t, files)
 	w := r.idleWatch()
 	inbox := r.dialInbox()
@@ -966,6 +972,7 @@ func TestAStopIsAnsweredFromAHeldResultAndWithdrawsTheQueuedSends(t *testing.T) 
 	sink.refuse(errors.New("the store stopped"))
 	take.free()
 	r.logged("the journal cannot record")
+	r.reported(held, heldCall{method: "Message", message: "dispatch-second", reason: HeldRecordUnsaved})
 	stop := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
 	r.release("stop-result")
@@ -976,7 +983,7 @@ func TestAStopIsAnsweredFromAHeldResultAndWithdrawsTheQueuedSends(t *testing.T) 
 	}
 	withdrawn := "withdrawn by a stop of turn " + turn
 	person.deliveryAnswer(releasedCardMessage, withdrawn, "withdrawn")
-	person.deliveryAnswer("second", withdrawn, "withdrawn")
+	person.refusedAs("second", codeFrameUnrecorded)
 	r.quiet()
 	storeRecordsAgain(files, sink, clock)
 	r.abortedTurnEnds()
@@ -985,6 +992,8 @@ func TestAStopIsAnsweredFromAHeldResultAndWithdrawsTheQueuedSends(t *testing.T) 
 		t.Fatalf("the Send was answered %+v, want its take, which the store refused, %s", got, codeTakeUnrecorded)
 	}
 	r.waitFor("the journal to hold both withdrawals", func() bool { return len(r.journalOf(JournalWithdrawn)) == 2 })
+	person.writeLine(sends[1])
+	person.deliveryAnswer("second", withdrawn, "withdrawn")
 	r.quiet()
 	if strings.Contains(r.recorded(), "must not run") || r.journalHolds(JournalHandover, second) != nil {
 		t.Fatalf("Claude Code read a withdrawn Send, or the journal holds its handover:\n%s", r.recorded())
@@ -1049,7 +1058,7 @@ func TestAStopAtTheReadCapReadsOnIntoTheSpool(t *testing.T) {
 	}
 	lines := interruptedSend(t, results)
 	files, sink, clock, storage := &journalFiles{}, &journalStore{}, &stopClock{}, &nativeLines{}
-	r := stoppedSendRig(t, files, sink, clock, storage, lines)
+	r := stoppedSendRig(t, files, sink, clock, storage, nil, lines)
 	journalStarts(t, files)
 	w := r.idleWatch()
 	inbox := r.dialInbox()
