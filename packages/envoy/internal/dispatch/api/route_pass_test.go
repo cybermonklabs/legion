@@ -70,8 +70,8 @@ var routePassTable = regexp.MustCompile(`(?i)\b(?:from|join|update|into)\s+(?:on
 
 // TestTheRoutePassPairIsTheLedgers computes, for each GET route, whether it is checked: its
 // handler reaches a viewer sink (routePassViewerSinks), the route passes withinSeenDocument, it is
-// classed sightPath, or every table of a class other than N its handler reads has a live policy
-// (store.RowSecurityClassLive), which a route that reads no such table meets. The walk does not
+// classed sightPath, or every table of a class other than N its handler reads has its live policy
+// (store.RowSecurityTable.Live), which a route that reads no such table meets. The walk does not
 // enter the caller's resolution ((*server).optionalActor): it reads a credential's row
 // (agent_tokens, class W), which authenticates the caller and is no project's row, and every
 // authenticated route reaches it. A route that serves other routes through a mux
@@ -200,7 +200,7 @@ type routePassRow struct {
 	tables  map[string]string
 	sinks   map[string]string
 	// vacuous says the route is checked because it reads no table of a class other than N, or only
-	// tables whose class has a live policy: a reading only a complete walk proves.
+	// tables that have their live policy: a reading only a complete walk proves.
 	vacuous bool
 	// unresolved is each call the walk could not follow, with the function that makes it: a call
 	// of a function value of unknown origin, or a dispatch through http.ServeMux, an
@@ -477,18 +477,18 @@ func (pass *routePass) row(route apiRoute) (routePassRow, error) {
 }
 
 // routePassVerdict is whether route, whose handler reads tables and reaches sinks, is checked,
-// whether only because it reads no table of a class other than N or only tables whose class has a
+// whether only because it reads no table of a class other than N or only tables that have their
 // live policy, and why.
 func routePassVerdict(route apiRoute, tables, sinks map[string]string) (checked, vacuous bool, why string) {
 	var notLive []string
 	readsProjectRows := false
 	for name := range tables {
-		class := store.RowSecurityClasses[name].Class
-		if class == store.RowSecurityNone {
+		classed := store.RowSecurityClasses[name]
+		if classed.Class == store.RowSecurityNone {
 			continue
 		}
 		readsProjectRows = true
-		if !store.RowSecurityClassLive[class] {
+		if classed.Live == nil {
 			notLive = append(notLive, name)
 		}
 	}
@@ -503,9 +503,9 @@ func routePassVerdict(route apiRoute, tables, sinks map[string]string) (checked,
 	case !readsProjectRows:
 		return true, true, "reads no table of a class other than N"
 	case len(notLive) == 0:
-		return true, true, "reads only tables whose class has a live policy"
+		return true, true, "reads only tables that have their live policy"
 	}
-	return false, false, "reads " + strings.Join(notLive, " ") + ", whose class has no live policy, and reaches no check"
+	return false, false, "reads " + strings.Join(notLive, " ") + ", which have no live policy, and reaches no check"
 }
 
 // routePassDocumentGate reports whether withinSeenDocument holds route: it answers the handler it
