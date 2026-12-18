@@ -21,7 +21,11 @@ scripts/e2e/daemon-go-job.sh --ref HEAD \
 Repeat `--step` to run steps in order in one pod.
 Each step is `<module directory>:<comma-separated packages>:<comma-separated top-level test names>`.
 The directory is relative to the repository root.
-The checkout is a full clone with `origin/main` available.
+The Job's checkout (`lib/daemon-go-job-checkout.sh`) fetches the commit from GitHub at depth 1.
+A commit that `origin/main` does not hold arrives in a bundle, and the Job fetches the commits of main that the bundle starts from at depth 1.
+`origin/main` holds main's commits down to the checkout, without their files, so the checkout's merge base with it is the same as in a clone.
+When a test reads an object of another commit, git fetches it from GitHub.
+No other branch and no tag is fetched.
 
 `--race` enables the Go race detector; it is off by default.
 The runner enables cgo for Go tests.
