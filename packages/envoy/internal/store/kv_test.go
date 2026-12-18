@@ -3361,7 +3361,9 @@ func TestRewatchOntoARecreatedBucketRefillsTheCache(t *testing.T) {
 	kvwatchtest.AwaitFollowing(t, "the registry's first read of the interest bucket to complete", reg.watcher)
 	reg.watcher.End(testwait.Context(t))
 	held := &holdingCache{Cache: interestCache{reg}}
-	reg.watcher = kvwatch.New("interest registry", reg.watcher.KV(), held, kvwatch.WithRequestWait(untilGiveUp(t)))
+	// No stream probe: the watcher would read the recreated bucket by itself (confirmStream,
+	// armReread), which leaves the row unable to tell whether Rewatch reads it.
+	reg.watcher = kvwatch.New("interest registry", reg.watcher.KV(), held, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatch.WithStreamProbeInterval(0))
 	reg.watcher.Start()
 	kvwatchtest.AwaitFollowing(t, "the started watcher to complete its read of the interest bucket", reg.watcher)
 	for i := range 20 {

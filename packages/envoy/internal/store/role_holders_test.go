@@ -511,7 +511,9 @@ func TestARecreatedRoleBucketsViewAnswersOnlyOnceItsRefillCompletes(t *testing.T
 		},
 	}
 	reg.roleWatcher.Stop()
-	reg.roleWatcher = kvwatch.New("role claims", reg.roles(), cache, kvwatch.WithRequestWait(untilGiveUp(t)))
+	// No stream probe: the watcher would read the recreated bucket by itself (confirmStream,
+	// armReread), which leaves the test unable to tell whether Rewatch reads it.
+	reg.roleWatcher = kvwatch.New("role claims", reg.roles(), cache, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatch.WithStreamProbeInterval(0))
 	reg.roleWatcher.Start()
 	waitFor(t, reg.roleWatcher.Ready)
 	heldOnceComplete(t, reg, "ses_holder", []string{"planner", "reviewer"}, nil)

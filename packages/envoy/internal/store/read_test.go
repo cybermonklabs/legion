@@ -164,17 +164,20 @@ func (kv *delayingKV) Get(key string) (natsgo.KeyValueEntry, error) {
 // starts it. The buckets are empty, so nothing more reaches the cache through the watcher replaced
 // here. The rebuilt watcher's Rewatch looks the bucket up with the time left to the shared give-up
 // as its wait (kvwatch.WithRequestWait, untilGiveUp), as the watcher Open built has it
-// (openOnScanClock), so a lookup the server answers late is not ended at kvwatch's own 10 s. The
+// (openOnScanClock), so a lookup the server answers late is not ended at kvwatch's own 10 s.
+// options follow those, for a test that turns the watcher's stream probe off
+// (kvwatch.WithStreamProbeInterval) so only its Rewatch reads a recreated bucket. The
 // registry's clock is openRegistry's fake standing at registryClockStart, which nothing moves, so a
 // case states a row's age against it (Registry.now).
-func rebuiltRegistry(t *testing.T, conn *natsgo.Conn) (*Registry, *holdingCache, *delayingKV) {
+func rebuiltRegistry(t *testing.T, conn *natsgo.Conn, options ...kvwatch.Option) (*Registry, *holdingCache, *delayingKV) {
 	t.Helper()
 	reg := openRegistry(t, conn)
 	waitFor(t, reg.watcher.Following)
 	reg.watcher.End(testwait.Context(t))
 	delayed := &delayingKV{KeyValue: reg.watcher.KV().Legacy()}
 	held := &holdingCache{Cache: interestCache{reg}}
-	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(delayed, reg.watcher.KV().WatchHandle(), reg.watcher.KV().Streams()), held, kvwatch.WithRequestWait(untilGiveUp(t)))
+	options = append([]kvwatch.Option{kvwatch.WithRequestWait(untilGiveUp(t))}, options...)
+	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(delayed, reg.watcher.KV().WatchHandle(), reg.watcher.KV().Streams()), held, options...)
 	return reg, held, delayed
 }
 
@@ -424,7 +427,9 @@ func TestTheReaperKeepsARowWrittenWhileItsCopyHeldNoRevisionForTheKey(t *testing
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	reg, held, delayed := rebuiltRegistry(t, conn)
+	// No stream probe: the watcher would read the recreated bucket by itself (confirmStream,
+	// armReread), which leaves the test unable to tell whether Rewatch reads it.
+	reg, held, delayed := rebuiltRegistry(t, conn, kvwatch.WithStreamProbeInterval(0))
 	reg.watcher.Start()
 	waitFor(t, reg.watcher.Following)
 
