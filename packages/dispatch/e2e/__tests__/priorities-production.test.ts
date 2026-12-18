@@ -50,6 +50,8 @@ import {
   announcementEntry,
   announcementRead,
   anotherSha,
+  capturedBrokerEntry,
+  capturedTextRequest,
   curlArguments,
   curlRecord,
   curlRequests,
@@ -62,12 +64,17 @@ import {
   gcloudRecord,
   gh,
   healthz,
+  inForm,
+  type LogEntry,
+  type LogLine,
+  logEntries,
   logReadRefused,
   logReadRefusedReason,
   lookEnv,
   mergeSha,
   nonce,
   type Printed,
+  printEntries,
   printed,
   probeLogAnswer,
   probeLogRead,
@@ -77,8 +84,10 @@ import {
   requiredInputs,
   said,
   secondsOf,
+  stamp,
   standInFunctions,
   times,
+  withAnotherMessage,
 } from "./production-look-fixture";
 
 /** The host's clock in every row that names none of its own. */
@@ -113,14 +122,14 @@ interface Production {
   readonly slowProbe?: boolean;
   /** Whether every read of the summary answers its two counts as text, not numbers. */
   readonly countsAsText?: boolean;
-  /** People's lines: the text `gcloud logging read` answers the read of the three hours, a line
-   *  each. */
-  readonly log?: readonly string[];
+  /** People's lines: what `gcloud logging read` answers the read of the three hours, a line or an
+   *  entry each (`logEntries`). */
+  readonly log?: readonly LogLine[];
   /** Whether that read fails, as a refused read does. */
   readonly logRefused?: boolean;
-  /** The probe's lines: the text it answers a read of the probe's lines, a line each, `@PROBE@`
-   *  standing for the probe id. */
-  readonly probeLog?: readonly string[];
+  /** The probe's lines: what it answers a read of the probe's lines, a line or an entry each,
+   *  `@PROBE@` standing for the probe id. */
+  readonly probeLog?: readonly LogLine[];
   /** What `gcloud logging read` answers the read of the fleet's announcement (`Announcement`). */
   readonly announcement?: Announcement;
   /** The time `date -u +%s` answers, `now` unless given. */
@@ -169,7 +178,7 @@ function standIns(dir: string, production: Production): Record<string, string> {
     ...announcementAnswer(production.announcement),
     ...(production.logRefused ? logReadRefused : []),
     ...probeLogAnswer(dir, "priorities-production", 0, "probe-log"),
-    `cat '${join(dir, "log")}'`,
+    ...printEntries(`cat '${join(dir, "log")}'`),
   ];
   const sleep = [`printf '%s\\n' "$*" >>'${join(dir, "sleeps")}'`];
   const epoch = Date.parse(production.clock ?? now) / 1000;
@@ -178,10 +187,7 @@ function standIns(dir: string, production: Production): Record<string, string> {
     `[ "$*" = '-u +%s' ] || { echo "date: the stand-in answers -u +%s alone, not $*" >&2; return 64; }`,
     `echo ${epoch}`,
   ];
-  writeFileSync(
-    join(dir, "probe-log"),
-    (production.probeLog ?? []).map((line) => `${line}\n`).join("")
-  );
+  writeFileSync(join(dir, "probe-log"), logEntries(production.probeLog ?? []));
   return standInFunctions(
     dir,
     { curl, gh: gh(dir, production.compare, [...refuse, ...another]), gcloud, sleep, date },
@@ -339,7 +345,7 @@ function verdict(run: Look): string[] {
 /** The `gcloud` arguments of a look at the three hours from `start` to `end`. */
 function logRead(start: string, end: string): string[] {
   return accessLogRead(
-    'textPayload:"route=/api/v1/priorities "',
+    '(textPayload:"route=/api/v1/priorities " OR jsonPayload.route="/api/v1/priorities")',
     `timestamp>="${start}"`,
     `timestamp<"${end}"`
   );
@@ -585,11 +591,11 @@ test(
 /** What the read of the fleet's announcement answers where it does not say when the fleet began
  *  to serve `fleetSha`. Each entry is four hours before `now`, so a look that counted from it
  *  would not wait. */
-const silentAnnouncements: readonly (readonly [string, readonly string[]])[] = [
+const silentAnnouncements: readonly (readonly [string, readonly LogEntry[]])[] = [
   ["names another commit", [announcementEntry(nowSeconds - 4 * 3600, anotherSha)]],
   [
     "names another commit, whose entry holds no time as Logging writes one",
-    [announcementEntry(nowSeconds - 4 * 3600, anotherSha).replace(/^[^\t]*/, "yesterday")],
+    [{ ...announcementEntry(nowSeconds - 4 * 3600, anotherSha), timestamp: "yesterday" }],
   ],
   ["finds no line", []],
 ];
@@ -1220,4 +1226,78 @@ test(
     ).toEqual({ code: 2, reason: true, verdict: [], reads: 0 });
   },
   rowLimit("short")
+);
+
+test(
+  "reads the fleet's announcement in the text and the JSON form",
+  async () => {
+    const at = nowSeconds - 3600;
+    const looks: Record<string, string[]> = {};
+    for (const form of ["text", "json"] as const) {
+      for (const [near, entry] of [
+        ["the fleet's commit", announcementEntry(at, fleetSha, 328_125_677, form)],
+        ["another commit", announcementEntry(at, anotherSha, 0, form)],
+        ["another message", withAnotherMessage(announcementEntry(at, fleetSha, 0, form))],
+      ] as const) {
+        const run = await look(`announcement-${form}-${near}`, { announcement: [entry] });
+        looks[`${form}, ${near}`] = [`${run.code}`, ...run.lines];
+      }
+    }
+    const announced = ["3", waitingLine(stamp(at + 1), stamp(at + 1 + 10800))];
+    const fromNow = ["3", waitingLine(now, "2026-11-25T15:00:00Z")];
+    expect(looks).toEqual({
+      "text, the fleet's commit": announced,
+      "text, another commit": fromNow,
+      "text, another message": fromNow,
+      "json, the fleet's commit": announced,
+      "json, another commit": fromNow,
+      "json, another message": fromNow,
+    });
+  },
+  rowLimit("short", "short", "short", "short", "short", "short")
+);
+
+test(
+  "the full read and the summary read people's and the probe's lines in the JSON form and in a mixed set as in the text form, and pass over another message, route or container",
+  async () => {
+    const people = [
+      ...otherLines,
+      ...fullLines(distinct.slice(0, 1), 2048),
+      ...fullLines(distinct.slice(1, 199)),
+      ...fullLines(distinct.slice(199), 90614),
+      ...summaryLines(times(27, 90)),
+      ...summaryLines([90], 2047),
+    ];
+    const probes = [...otherProbeLines, ...probeLogLines(distinct)];
+    const nearMisses = [capturedTextRequest, capturedBrokerEntry];
+    const read: Record<string, unknown> = {};
+    for (const form of ["text", "json", "mixed"] as const) {
+      const run = await look(
+        `forms-${form}`,
+        {
+          log: [...inForm(people, form), ...nearMisses],
+          probeLog: [...inForm(probes, form), ...nearMisses],
+        },
+        settled
+      );
+      read[form] = { code: run.code, lines: run.lines.slice(0, 5), verdict: verdict(run) };
+    }
+    const wanted = {
+      code: 0,
+      lines: [
+        carriesLine,
+        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 232 lines of route /api/v1/priorities, 228 of them GET answered 200, 0 of those sent by a probe",
+        "the three hours hold 28 summaries that people sent, below 2048 bytes: no verdict reads them",
+        "the full read: p90 180 ms over 200 reads, at most 200 ms",
+        "the full read: smallest 2048 bytes, largest 90614 bytes",
+      ],
+      verdict: [
+        "the full read: p90 180 ms over 200 reads, at most 200 ms",
+        "the full read: smallest 2048 bytes, largest 90614 bytes",
+        "the summary: p90 180 ms over 200 reads, at most 200 ms",
+      ],
+    };
+    expect(read).toEqual({ text: wanted, json: wanted, mixed: wanted });
+  },
+  rowLimit("short", "short", "short")
 );

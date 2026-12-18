@@ -415,8 +415,8 @@ run_attempt() {
     DISPATCH_E2E_AGENT_SECRETS_URL='' \
     start_process dispatch bash "$root/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" 600 "Dispatch to report its port" \
-    report_port "$run_dir/logs/dispatch.log" 'msg="dispatch: listening" addr=127\.0\.0\.1:'
-  dispatch_port=$(report_port "$run_dir/logs/dispatch.log" 'msg="dispatch: listening" addr=127\.0\.0\.1:') ||
+    report_port "$run_dir/logs/dispatch.log" "$dispatch_listening"
+  dispatch_port=$(report_port "$run_dir/logs/dispatch.log" "$dispatch_listening") ||
     fail "Dispatch logged no port; see $run_dir/logs/dispatch.log"
   dispatch_url=http://127.0.0.1:$dispatch_port
   await_start dispatch "$dispatch_pid" 60 "Dispatch to answer /api/v1/whoami" \

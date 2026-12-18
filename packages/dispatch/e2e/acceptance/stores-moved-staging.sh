@@ -200,18 +200,26 @@ JQ
 )"
 
 # The candidate boot in output.txt, read as kubectl writes a pod's log (`[pod/<pod>/<container>] `
-# before each line) and as the server's slog text handler writes a line (msg="..."): the one
-# container whose log holds the end of the move, its lines from the start of the migrations to
-# that end, the census before the drop and the duration of the move. It prints one object; its
+# before each line) and as the server writes a line: one JSON object (its `message`), or the slog
+# text line of a build before it (msg="..."), since the artifact of an earlier run holds that form.
+# The one container whose log holds the end of the move, its lines from the start of the migrations
+# to that end, the census before the drop and the duration of the move. It prints one object; its
 # `fault`, or its first `faults`, is what breaks the clause.
 boot_program="$(
   cat <<'JQ'
 def comparison:
   capture("^(?<store>[a-z]+): (?<what>[a-z ]+): old (?<old>[0-9]+) \\(md5 (?<old_md5>[0-9a-f]{32})\\), moved (?<moved>[0-9]+) \\(md5 (?<moved_md5>[0-9a-f]{32})\\), (?<differing>[0-9]+) differing$");
 def counted: capture("^(?<store>[a-z]+): (?<what>.+): (?<rows>[0-9]+)$");
+def record: (try fromjson catch null) | if type == "object" then . else null end;
+def message:
+  record as $record
+  | if $record != null then $record.message
+    else [capture("msg=\"(?<m>(?:[^\"\\\\]|\\\\.)*)\"") | .m] | first end;
 def took:
-  [capture("(^| )took=(?<value>\"[^\"]*\"|[^ ]+)") | .value
-   | if startswith("\"") then fromjson else . end] | first;
+  record as $record
+  | if $record != null then $record.took
+    else [capture("(^| )took=(?<value>\"[^\"]*\"|[^ ]+)") | .value
+          | if startswith("\"") then fromjson else . end] | first end;
 "dispatch: the boot's migrations begin" as $migrations_begin
 | "dispatch: the boot's migrations ended" as $migrations_end
 | "dispatch: the move of the priority store and the workflow store into the graph store begins" as $move_begin
@@ -219,7 +227,7 @@ def took:
 | "dispatch: the census before the drop: " as $census
 | [split("\n")[] | select(length > 0) | . as $raw
    | capture("^(?<prefix>\\[[^]]*\\] )?(?<body>.*)$")
-   | . + {raw: $raw, msg: ([.body | capture("msg=\"(?<m>(?:[^\"\\\\]|\\\\.)*)\"") | .m] | first)}] as $lines
+   | . + {raw: $raw, msg: (.body | message)}] as $lines
 | [$lines | to_entries[] | select(.value.msg == $move_end)] as $ended
 | if ($ended | length) != 1 then
     {fault: "output.txt holds \($ended | length) lines \"\($move_end)\", not the one line of the candidate boot that moved the stores"}

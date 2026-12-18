@@ -272,19 +272,8 @@ while read -r form response; do
 done <"$work/listall-failed"
 sleep 2
 
-# The access log's request lines of an issue list read: `<user agent> <status> <elapsed_ms>`, in
-# the order the server wrote them.
-readonly agent_field=' user_agent=([^ ]+) '
-: >"$work/reads"
-while IFS= read -r line; do
-  line=" $line "
-  [[ "$line" == *' msg="dispatch: request" '* && "$line" == *' method=GET '* &&
-    "$line" == *' route=/api/v1/issues '* && "$line" =~ $agent_field ]] || continue
-  agent="${BASH_REMATCH[1]}"
-  [[ "$agent" == "$agent_prefix/"* ]] || continue
-  request_fields "$line" 'an access log line'
-  printf '%s %s %s\n' "$agent" "$status" "$elapsed" >>"$work/reads"
-done <"$work/server.log"
+# The access log's request lines of an issue list read, in either form (lab_reads).
+lab_reads "$work/server.log"
 
 failed=0
 # verdict NAME FILE COUNT NOUN: the p90 of FILE's numbers against the bound, as NAME's line.

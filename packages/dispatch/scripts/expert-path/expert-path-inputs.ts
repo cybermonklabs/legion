@@ -241,14 +241,21 @@ const LOG_FIELDS = {
 interface LogFields {
   fields: Record<string, unknown> | undefined;
   entry: Record<string, unknown> | undefined;
+  /** The message of a line of Dispatch's server: `msg` in the slog text form of a build before this
+   *  tree's, `message` in this tree's JSON form (packages/envoy/internal/logging's NewCloudHandler).
+   *  The listener's JSON lines keep theirs in `msg`, which `listenerLog` reads. */
+  message: unknown;
 }
 
 function unwrapLog(raw: unknown): LogFields {
   const entry = record(raw);
   const line = typeof raw === "string" ? raw : entry?.textPayload;
-  const fields =
-    typeof line === "string" ? slogFields(line.trim()) : (record(entry?.jsonPayload) ?? entry);
-  return { fields, entry };
+  if (typeof line === "string") {
+    const fields = slogFields(line.trim());
+    return { fields, entry, message: fields.msg };
+  }
+  const fields = record(entry?.jsonPayload) ?? entry;
+  return { fields, entry, message: fields?.message };
 }
 
 // Only a Cloud Logging envelope names the pod that wrote a line; a bare slog line names none.
@@ -307,8 +314,14 @@ function requestSession(segment: string | undefined): string | undefined {
   return text(segment?.replaceAll(/%3a/gi, ":"), sessionPattern);
 }
 
-function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
-  if (fields?.msg !== REQUEST || fields.aborted === true || fields.aborted === "true") return;
+function requestLog({ fields, entry, message: lineMessage }: LogFields): RequestRow | undefined {
+  if (
+    fields === undefined ||
+    lineMessage !== REQUEST ||
+    fields.aborted === true ||
+    fields.aborted === "true"
+  )
+    return;
   const { route, path, method } = fields;
   const status = integer(fields.status);
   if (typeof route !== "string" || typeof path !== "string") return;
@@ -486,8 +499,8 @@ export interface FleetAnnouncement {
 }
 
 export function projectFleet(raw: unknown): FleetAnnouncement | undefined {
-  const { entry, fields } = unwrapLog(raw);
-  if (fields?.msg !== FLEET) return;
+  const { entry, fields, message } = unwrapLog(raw);
+  if (message !== FLEET || fields === undefined) return;
   const commit = text(fields.commit, commitPattern);
   const at = timestamp(fields.time) ?? timestamp(entry?.timestamp);
   if (commit && at !== undefined) return { commit, at };
@@ -502,7 +515,7 @@ export type LogRow = RequestRow | ListenerRow;
 
 function projectLogEntry(entry: unknown): LogRow | undefined {
   const log = unwrapLog(entry);
-  if (log.fields?.msg === REQUEST) return requestLog(log);
+  if (log.message === REQUEST) return requestLog(log);
   if (log.fields?.msg === LISTENER_SEND) return listenerLog(log);
 }
 

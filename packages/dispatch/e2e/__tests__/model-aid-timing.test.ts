@@ -9,9 +9,12 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 // and 5 shown Defines, and a before window of 3 shown Rewrites (4 presses) and 2 shown Defines;
 // `failed-fastest` is `ready` with five failed Rewrites faster than any shown one; `no-after` holds
 // the before window alone, and `no-before` the after window alone; `read-fails` holds an error
-// answer of the RUM read and no log lines; `no-build` holds two Rewrite actions that name no build;
-// `nothing-read` holds a whole RUM answer with no action and no log line, as a project or an
-// environment that holds no Dispatch answers.
+// answer of the RUM read and no log entries; `no-build` holds two Rewrite actions that name no
+// build; `nothing-read` holds a whole RUM answer with no action and no log entry, as a project or
+// an environment that holds no Dispatch answers. The run records are Cloud Logging entries in each
+// form a build writes them: `ready`'s a mixed set of the text and the JSON form, with a near miss
+// of each (a record whose message goes on past the record's), `failed-fastest`'s the JSON form,
+// and the rest the text form, so the same figures hold whichever form a record takes.
 
 const script = fileURLToPath(new URL("../acceptance/model-aid-timing.sh", import.meta.url));
 const fixtures = fileURLToPath(new URL("../acceptance/model-aid-timing.fixture", import.meta.url));
@@ -130,7 +133,7 @@ test(
     expect(await timing("server", "read-fails", { aid: "rewrite" })).toEqual({
       code: 2,
       lines: [
-        `UNKNOWN: the run records of rewrite: no saved lines ${fixtures}/read-fails/log-rewrite.txt`,
+        `UNKNOWN: the run records of rewrite: no saved entries ${fixtures}/read-fails/log-rewrite.json`,
       ],
     });
   },

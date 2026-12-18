@@ -268,50 +268,117 @@ func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 	path := "/api/v2/issues/" + issue
 	var line string
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
-		line = accessLogLine(served.String(), http.MethodGet, path)
+		line = dispatchLogLine(served.String(), "dispatch: request", map[string]string{"method": http.MethodGet, "path": path})
 		return line != ""
 	}) {
 		t.Fatalf("Dispatch logged no access line for GET %s:\n%s", path, served.String())
 	}
-	if got := textLogValue(line, "user_agent"); got != "legion-daemon/(devel)" {
+	if got := dispatchLogValue(line, "user_agent"); got != "legion-daemon/(devel)" {
 		t.Fatalf("the access line's user_agent = %q, want legion-daemon/(devel):\n%s", got, line)
 	}
 }
 
-// accessLogLine is the first of Dispatch's access-log lines in output (msg "dispatch: request",
-// internal/dispatch/accesslog) for method on path, or "" when it has written none.
-func accessLogLine(output, method, path string) string {
+// A scratch Dispatch can be built from another checkout (LEGION_E2E_DISPATCH_ROOT), whose build
+// can write its log as slog's text, so its listening line and its access line are read in either
+// form: lines a local start of one tree wrote, built once with each handler.
+func TestTheScratchDispatchLinesAreReadInBothForms(t *testing.T) {
+	t.Parallel()
+	for _, form := range []struct{ name, port string }{{"text", "17431"}, {"json", "17432"}} {
+		raw, err := os.ReadFile(filepath.Join("testdata", "scratch-dispatch-lines", form.name+".stderr"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		output := string(raw)
+		listening := map[string]string{"addr": "127.0.0.1:" + form.port}
+		whoami := map[string]string{"method": http.MethodGet, "path": "/api/v1/whoami"}
+		if dispatchLogLine(output, "dispatch: listening", listening) == "" {
+			t.Errorf("the %s lines hold no listening line at 127.0.0.1:%s:\n%s", form.name, form.port, output)
+		}
+		if got := dispatchLogValue(dispatchLogLine(output, "dispatch: request", whoami), "user_agent"); got != "curl/8.14.1" {
+			t.Errorf("the %s access line of GET /api/v1/whoami has the user_agent %q, want curl/8.14.1:\n%s", form.name, got, output)
+		}
+		nearMisses := []struct {
+			what, message, output string
+			fields                map[string]string
+		}{
+			{"another message", "dispatch: listening", strings.ReplaceAll(output, "dispatch: listening", "dispatch: listening soon"), listening},
+			{"another address", "dispatch: listening", strings.ReplaceAll(output, "127.0.0.1:"+form.port, "127.0.0.2:"+form.port), listening},
+			{"another message", "dispatch: request", strings.ReplaceAll(output, "dispatch: request", "dispatch: requested"), whoami},
+			{"another path", "dispatch: request", strings.ReplaceAll(output, "/api/v1/whoami", "/api/v1/whoami/x"), whoami},
+		}
+		for _, near := range nearMisses {
+			if line := dispatchLogLine(near.output, near.message, near.fields); line != "" {
+				t.Errorf("the %s lines with %s read as a %q line: %s", form.name, near.what, near.message, line)
+			}
+		}
+	}
+}
+
+// dispatchLogLine is the first line of output whose message is message and whose fields hold each
+// value of fields (dispatchLogValues), or "" when output holds none.
+func dispatchLogLine(output, message string, fields map[string]string) string {
 	for line := range strings.Lines(output) {
-		if strings.Contains(line, `msg="dispatch: request"`) && textLogValue(line, "method") == method && textLogValue(line, "path") == path {
+		value := dispatchLogValues(line)
+		if value("message") != message {
+			continue
+		}
+		held := true
+		for key, want := range fields {
+			held = held && value(key) == want
+		}
+		if held {
 			return strings.TrimRight(line, "\n")
 		}
 	}
 	return ""
 }
 
-// textLogValue is the value of key in one line of slog's text format, which Dispatch logs in: the
-// bare word after ` key=`, or the quoted string there unquoted; "" for a key the line lacks.
-func textLogValue(line, key string) string {
-	at := strings.Index(line, " "+key+"=")
-	if at < 0 {
-		return ""
-	}
-	rest := strings.TrimRight(line[at+len(key)+2:], "\n")
-	if strings.HasPrefix(rest, `"`) {
-		quoted, err := strconv.QuotedPrefix(rest)
-		if err != nil {
+// dispatchLogValue is the value of key in one line of Dispatch's log (dispatchLogValues).
+func dispatchLogValue(line, key string) string {
+	return dispatchLogValues(line)(key)
+}
+
+// dispatchLogValues reads the values of one line of Dispatch's log, in either form a scratch build
+// writes: one JSON object (logging.NewCloudHandler), whose field key holds a value, a number as its
+// digits; or slog's text form of an earlier build, whose message is msg, a value the bare word
+// after ` key=` or the quoted string there unquoted. A key the line lacks reads "".
+func dispatchLogValues(line string) func(key string) string {
+	decoder := json.NewDecoder(strings.NewReader(line))
+	decoder.UseNumber()
+	var fields map[string]any
+	if decoder.Decode(&fields) == nil {
+		return func(key string) string {
+			if value, ok := fields[key]; ok {
+				return fmt.Sprint(value)
+			}
 			return ""
 		}
-		value, err := strconv.Unquote(quoted)
-		if err != nil {
+	}
+	return func(key string) string {
+		if key == "message" {
+			key = "msg"
+		}
+		at := strings.Index(line, " "+key+"=")
+		if at < 0 {
 			return ""
 		}
-		return value
+		rest := strings.TrimRight(line[at+len(key)+2:], "\n")
+		if strings.HasPrefix(rest, `"`) {
+			quoted, err := strconv.QuotedPrefix(rest)
+			if err != nil {
+				return ""
+			}
+			value, err := strconv.Unquote(quoted)
+			if err != nil {
+				return ""
+			}
+			return value
+		}
+		if end := strings.IndexByte(rest, ' '); end >= 0 {
+			return rest[:end]
+		}
+		return rest
 	}
-	if end := strings.IndexByte(rest, ' '); end >= 0 {
-		return rest[:end]
-	}
-	return rest
 }
 
 // The daemon's board lane publishes an issue's role sessions to a real Dispatch built from this
@@ -700,7 +767,7 @@ func (d *scratchDispatch) start() {
 	if err := syscall.Listen(fd, syscall.SOMAXCONN); err != nil {
 		t.Fatalf("listen on scratch Dispatch's port %d: %v", d.port, err)
 	}
-	listening := fmt.Sprintf(`msg="dispatch: listening" addr=127.0.0.1:%d`, d.port)
+	listening := map[string]string{"addr": fmt.Sprintf("127.0.0.1:%d", d.port)}
 	command := exec.Command(d.binary)
 	command.Dir = d.dir
 	// No name of the test process's environment that starts DISPATCH_, ENVOY_ or NATS_ reaches the
@@ -758,7 +825,7 @@ func (d *scratchDispatch) start() {
 		}
 		// The wait names this start's process by its own output, a buffer each start makes anew:
 		// its line that it serves the port, then its 200 there.
-		if !strings.Contains(output.String(), listening) {
+		if dispatchLogLine(output.String(), "dispatch: listening", listening) == "" {
 			return false
 		}
 		if response, err := pollClient.Get(d.base + "/api/v1"); err == nil {

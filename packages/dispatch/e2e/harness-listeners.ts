@@ -47,14 +47,22 @@ const script = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.
 const serverBootMs = 600_000;
 const listenerBootMs = 30_000;
 
-/** A run-server.sh row: the server's slog line, written with the address it serves on (a held
- *  socket's, or the one it bound), is `msg="dispatch: listening" addr=127.0.0.1:<port>`. */
+/** The line a Dispatch server writes once it serves, with the address it serves on (a held
+ *  socket's, or the one it bound), whose one group is the port: one JSON object of
+ *  packages/envoy/internal/logging's NewCloudHandler,
+ *  `{"time":…,"severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:<port>",…}`,
+ *  or the slog text line of an earlier build, `msg="dispatch: listening" addr=127.0.0.1:<port>`,
+ *  which a two-process run's B writes when DISPATCH_E2E_BINARY_B names a previous release. */
+export const dispatchListening =
+  /(?:msg="dispatch: listening" addr=|"message":"dispatch: listening","addr":")127\.0\.0\.1:(\d+)(?:[\s"]|$)/;
+
+/** A run-server.sh row. */
 const dispatchServer = {
   argv: ["bash", script("run-server.sh")],
   bootMs: serverBootMs,
   deployed: false,
   health: "/healthz",
-  report: /msg="dispatch: listening" addr=127\.0\.0\.1:(\d+)(?:\s|$)/,
+  report: dispatchListening,
 } as const;
 
 // Two-process mode (e2e/harness-processes.ts): the round-robin proxy on DISPATCH_E2E_PORT, which

@@ -26,6 +26,9 @@ import {
   announcementAnswer,
   announcementEntry,
   announcementRead,
+  anotherSha,
+  capturedBrokerEntry,
+  capturedTextRequest,
   curlArguments,
   dispatchPackage,
   dispatchUrl,
@@ -36,6 +39,8 @@ import {
   gcloudRecord,
   gh,
   healthz,
+  inForm,
+  type LogLine,
   logReadRefused,
   logReadRefusedReason,
   lookEnv,
@@ -52,6 +57,7 @@ import {
   stamp,
   standInFunctions,
   times,
+  withAnotherMessage,
 } from "./production-look-fixture";
 
 const directories = temporaryDirectories("priority-page-production");
@@ -109,8 +115,9 @@ interface Production {
   readonly noIssue?: boolean;
   /** Whether this look must send nothing: `curl` then records the request and fails. */
   readonly sendsNothing?: boolean;
-  /** The access log's lines, `@PROBE@` standing for the probe id. */
-  readonly log?: readonly string[];
+  /** The access log's lines, a line or an entry each (`logEntries`), `@PROBE@` standing for the
+   *  probe id. */
+  readonly log?: readonly LogLine[];
   /** Whether each read of the access log is refused. */
   readonly logRefused?: boolean;
   /** What the host's clock answers `date -u +%s`, where a row names it; else the clock's own. */
@@ -287,7 +294,7 @@ function replaying(ago: number, stopped = "none"): Record<string, string> {
 /** The `gcloud logging read` of the probe `probe`'s lines, from `at` to two hours after it. */
 function probeRead(probe: string, at: string): string[] {
   return accessLogRead(
-    `textPayload:"user_agent=priority-page-production/${probe}"`,
+    `(textPayload:"user_agent=priority-page-production/${probe}" OR jsonPayload.user_agent="priority-page-production/${probe}")`,
     `timestamp>="${at}"`,
     `timestamp<="${stamp(secondsOf(at) + 7200)}"`
   );
@@ -870,4 +877,73 @@ test(
     });
   },
   rowLimit("short")
+);
+
+test(
+  "reads the fleet's announcement in the text and the JSON form",
+  async () => {
+    const looks: Record<string, unknown> = {};
+    for (const form of ["text", "json"] as const) {
+      for (const near of ["the fleet's commit", "another commit", "another message"] as const) {
+        const time = clock();
+        const at = time.from - 3600;
+        const entry =
+          near === "another commit"
+            ? announcementEntry(at, anotherSha, 0, form)
+            : announcementEntry(at, fleetSha, 328_125_677, form);
+        const run = await look(`announcement ${form} ${near}`, {
+          announcement: [near === "another message" ? withAnotherMessage(entry) : entry],
+        });
+        const to = time.to();
+        const since = secondsOf(
+          /three hours start at (\S+):/.exec(run.lines.at(-1) ?? "")?.[1] ?? ""
+        );
+        looks[`${form}, ${near}`] = {
+          code: run.code,
+          since:
+            since === at + 1
+              ? "the entry's time"
+              : since >= time.from && since <= to
+                ? "now"
+                : since,
+          reads: readsOf(run),
+        };
+      }
+    }
+    const announced = { code: 3, since: "the entry's time", reads: [] };
+    const fromNow = { ...announced, since: "now" };
+    expect(looks).toEqual({
+      "text, the fleet's commit": announced,
+      "text, another commit": fromNow,
+      "text, another message": fromNow,
+      "json, the fleet's commit": announced,
+      "json, another commit": fromNow,
+      "json, another message": fromNow,
+    });
+  },
+  rowLimit("short", "short", "short", "short", "short", "short")
+);
+
+test(
+  "the probe reads its lines in the JSON form and in a mixed set as in the text form, and passes over another message, route, method, probe or container",
+  async () => {
+    const read: Record<string, unknown> = {};
+    for (const form of ["text", "json", "mixed"] as const) {
+      const run = await look(`forms ${form}`, {
+        announcement: servedLong(),
+        log: [
+          ...inForm([...distinct.map((ms) => line(ms)), ...otherLines], form),
+          capturedTextRequest,
+          capturedBrokerEntry,
+        ],
+      });
+      read[form] = { code: run.code, verdict: verdict(run) };
+    }
+    const wanted = {
+      code: 0,
+      verdict: ["the first rows: p90 180 ms over 200 reads, at most 200 ms"],
+    };
+    expect(read).toEqual({ text: wanted, json: wanted, mixed: wanted });
+  },
+  rowLimit("short", "short", "short")
 );

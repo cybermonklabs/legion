@@ -1857,8 +1857,9 @@ listener_answers() {
 # by default, fake Envoy ports are 1, where nothing listens. The broker switch is empty.
 # With with-comments, Dispatch uses the batch's listener and NATS so its outbox delivers comments.
 # With no DISPATCH_E2E_PORT, run-server.sh serves Dispatch on a port the kernel chose, held until
-# the server serves on it, and the server reports it (`msg="dispatch: listening"
-# addr=127.0.0.1:<port>`), which sets dispatch_port. Each run has an evidence directory of its own,
+# the server serves on it, and the server reports it in its listening line, which sets
+# dispatch_port: CHECKOUT's build can be one that writes it as text, so it is read in either form
+# (lib/rig.sh's dispatch_listening). Each run has an evidence directory of its own,
 # and the log is emptied first, so the line read is this run's own start.
 # Select or build before the readiness wait: a cold Go build is not a running server. run-server.sh
 # executes that checkout's completed build.
@@ -1898,8 +1899,8 @@ start_dispatch() {
     DISPATCH_E2E_SERVER_BIN="$server" \
     start_process dispatch bash "$checkout/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
-    report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:'
-  dispatch_port=$(report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:')
+    report_port "$log" "$dispatch_listening"
+  dispatch_port=$(report_port "$log" "$dispatch_listening")
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v1/whoami" \
     curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v1/whoami"
 }

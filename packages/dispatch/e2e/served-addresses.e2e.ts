@@ -14,6 +14,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { createIssue, createProject } from "./api";
 import { connectedDot, documentEditor } from "./editor";
+import { dispatchListening } from "./harness-listeners";
 import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
 import { oidcSignIn } from "./harness-signin";
 import { Supervisor } from "./local-instance-support";
@@ -293,7 +294,7 @@ async function startServer(
         DISPATCH_SERVED_ORIGINS: served,
         ...(formerOrigins === undefined ? {} : { DISPATCH_FORMER_ORIGINS: formerOrigins }),
       },
-      /msg="dispatch: listening" addr=127\.0\.0\.1:(\d+)(?:\s|$)/,
+      dispatchListening,
       log
     );
     await expect

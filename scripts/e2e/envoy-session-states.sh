@@ -1471,7 +1471,7 @@ outbox_event_is() { [ "$(outbox_event "$1" "$2" "$3")" = "$4" ]; }
 
 check_role_route_reaches_its_holder() {
   local role=ess-roleroute-$$ issue marker reached record claimed_at live held resumed attempts
-  local event_id held_lines
+  local event_id held_lines failed_lines
   [ -n "$omp_pid" ] || omp_start || return 1
   [ -n "$omp_session" ] || omp_session=$(omp_session_id)
   wait_until 180 "the Oh My Pi session to be live" state_is "$port_a" "$omp_session" '' live || return 1
@@ -1562,22 +1562,25 @@ check_role_route_reaches_its_holder() {
     refuse "the held event was tried $attempts times, the dead-letter threshold the outbox gives an event up at" || return 1
   [ "$(agent_wakes_reported "$omp_session")" -eq 0 ] ||
     refuse "the listener's log reports a wake for $omp_session, which has a record, for a held role forward" || return 1
-  # Dispatch's own log, in the words that code writes (internal/dispatch/outbox): the held event's
-  # back-off is `dispatch outbox: event waits for its role's holder` at INFO, naming the holder it
-  # waits on and that holder's state (waitForHolders, publisher.go), and nothing of this event is
-  # at ERROR — neither `dispatch outbox: publish event`, the line a send NATS failed writes
-  # (backOff), nor `dispatch outbox: event reached dead-letter threshold`, the give-up
-  # (backOffAttempt). Every line is matched on the event's own id, since this one log holds every
-  # event of every check.
+  # Dispatch's own log, in the words that code writes (internal/dispatch/outbox), one JSON object a
+  # line: the held event's back-off is `dispatch outbox: event waits for its role's holder` at
+  # INFO, naming the holder it waits on and that holder's state (waitForHolders, publisher.go), and
+  # no line of this event is at ERROR, where both `dispatch outbox: publish event`, the line a send
+  # NATS failed writes (backOff), and `dispatch outbox: event reached dead-letter threshold`, the
+  # give-up (backOffAttempt), are written. Every line is read by the event's own id, since this one
+  # log holds every event of every check.
   event_id=$(outbox_event "$issue" "stalled $marker" id)
   [ -n "$event_id" ] ||
     refuse "Dispatch's database names no event for 'stalled $marker'" || return 1
-  held_lines=$(grep -E "(^|[[:space:]])event_id=$event_id([[:space:]]|$)" "$evidence/logs/dispatch.log") ||
-    refuse "Dispatch's log holds no line for the held event $event_id" || return 1
-  grep -qE "msg=\"dispatch outbox: event waits for its role's holder\".*holder=$omp_session holder_state=unresponsive" <<<"$held_lines" ||
-    refuse "Dispatch's log does not say event $event_id waited for its unresponsive holder: $(head -c 300 <<<"$held_lines")" || return 1
-  ! grep -qE 'level=ERROR|reached dead-letter threshold' <<<"$held_lines" ||
-    refuse "Dispatch's log reports the held event as a failure: $(grep -m1 -E 'level=ERROR|reached dead-letter threshold' <<<"$held_lines" | head -c 200)" || return 1
+  held_lines=$(dispatch_log_lines "$evidence/logs/dispatch.log" "dispatch outbox: event waits for its role's holder" \
+    "event_id=$event_id" "holder=$omp_session" holder_state=unresponsive) ||
+    refuse "Dispatch's log could not be read: $evidence/logs/dispatch.log" || return 1
+  [ -n "$held_lines" ] ||
+    refuse "Dispatch's log does not say event $event_id waited for its unresponsive holder: $(dispatch_log_lines "$evidence/logs/dispatch.log" "dispatch outbox: event waits for its role's holder" "event_id=$event_id" | head -c 300)" || return 1
+  failed_lines=$(dispatch_log_level_lines "$evidence/logs/dispatch.log" ERROR "event_id=$event_id") ||
+    refuse "Dispatch's log could not be read: $evidence/logs/dispatch.log" || return 1
+  [ -z "$failed_lines" ] ||
+    refuse "Dispatch's log reports the held event as a failure: $(head -c 200 <<<"$failed_lines")" || return 1
   [ ! -s "$work/exceptions.jsonl" ] ||
     refuse "an exception landed on notifications.envoy.exceptions.*: $(head -c 200 "$work/exceptions.jsonl")" || return 1
   note "held through the stall over $attempts attempts, the role forward arrived once after SIGCONT with the claim untouched"
