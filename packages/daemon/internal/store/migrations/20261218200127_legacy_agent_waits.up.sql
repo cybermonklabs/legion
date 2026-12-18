@@ -13,24 +13,36 @@
 -- loader contract on migrated rows (the copy's Cores/Workflow/LegacyWaits.lean, Migrated and
 -- MigratedHold). It writes nothing for any other row.
 --
--- A. The task stands at a step of its line (running_kind 'step' at a position its plan holds a step
--- for). With e the issue subject's core_subjects.minted + 1 (the row inserted with now 0 and
--- minted 0 where it is absent) and minted raised to e + 1, as the core's await_agent (e) and its
--- open (e + 1) mint them:
+-- The release before wrote such a wait at a step or at a retro (main 689380f4 record/plan.go:814-819,
+-- StepOfPlace: the retro is run by the task's last step of the type implementation), never at a merge
+-- or at a step of the key owner (workflow/effects_starts.go:345-358). The core's place of the task is
+-- the loader's (corerun/workflowcore/line.go:30-46 and :76-100): a step at position p of its plan's n
+-- steps is place p; the retro is place n + 1 where the task's line holds it, which is where the task
+-- merges (its plan's one task no task needs, or, where the plan has not exactly one, any task at its
+-- retro or merge) and the run does not walk the retro beside the merge (run_retros.retro_beside_merge
+-- true); place 0 otherwise. The role at that place is record.PlaceRole's (record_running.go:298-311):
+-- the implementer at the retro, at a step the architect where the step's agent is the key owner
+-- (plan_steps.agent_key 'owner'), else the step's role. The claim is the loader's to read
+-- (events.go:216-222, the owner's architect at an owner's retro); the migration writes none.
+--
+-- A. The task stands at a place of its line (1 or above). With e the issue subject's
+-- core_subjects.minted + 1 (the row inserted with now 0 and minted 0 where it is absent) and minted
+-- raised to e + 1, as the core's await_agent (e) and its open (e + 1) mint them:
 --   - plan_tasks.agent_wait_effect = e; step_wait, step_wait_since and the kept start (start_*,
 --     step_wait_from) stay as the release before wrote them, so the queue keeps its order;
 --   - the project's obligation table (core_obligation_tables, created as the composed runner's
 --     LockComposition creates it where it is absent) opens the start obligation (kind 'start',
---     subject <issue>/<task>/<position>/<the role of the plan step at that position>/agent-wait,
---     episode e), its owner the issue's owning architect claim, its work limit core.StartBound, at
---     the runner time at = the greatest of the table's now, the subject's now and the clock, and the
---     table's now becomes at;
+--     subject <issue>/<task>/<place>/<role>/agent-wait, episode e), its owner the issue's owning
+--     architect claim, its work limit core.StartBound, at the runner time at = the greatest of the
+--     table's now, the subject's now and the clock, and the table's now becomes at;
 --   - the obligation's live projection (core_live_obligations) at the issue's generation;
 --   - its three points, each a core_point outbox row due at its point, under the ids the table mints
 --     for its ask_point effects.
--- B. The task stands at no step (a retro, a merge, or a position past its plan's steps): the wait is
--- cleared (step_wait '' and step_wait_since null), so the task stands unstarted and the engine's
--- start takes it, as the core's own clear of Task.Wait writes it (corerun/workflowcore/save.go).
+-- B. The task stands at place 0 (a merge, a step position past its plan's steps, or a retro its line
+-- does not hold): the core holds no wait there (settle_inputs.go:113-116), so the wait is cleared
+-- (step_wait '' and step_wait_since null), as the core's own clear of Task.Wait writes it
+-- (corerun/workflowcore/save.go). The release before writes no wait at a merge, and gives the retro
+-- beside the merge through openRetroOn, with no wait (workflow/retro.go:428-452).
 -- The migration writes no owed task, no withdrawal and no other column, and it records each wait it
 -- gave a held start in legacy_agent_waits_migrated, which its way back reads.
 --
@@ -97,6 +109,10 @@ declare
   v_owner_token text;
   v_seen text[];
   v_role_at text;
+  v_place bigint;
+  v_steps bigint;
+  v_merges boolean;
+  v_beside boolean;
   v_subject text;
   v_episode bigint;
   v_at bigint;
@@ -116,21 +132,47 @@ begin
     where p.state = 'running' and p.step_wait = 'agent' and p.agent_wait_effect = 0
     order by p.issue, p.task
   loop
+    -- The core's place of the task and the role at it (line.go:30-46, :76-100; PlaceRole).
+    select count(*) into v_steps from plan_steps s
+      where s.issue = w.issue and s.generation = w.generation and s.task = w.task;
+    v_place := 0;
     v_role_at := null;
-    if w.running_kind = 'step' then
-      select s.role into v_role_at from plan_steps s
+    if w.running_kind = 'step' and w.position between 1 and v_steps then
+      select case when s.agent_key = 'owner' then 'architect' else s.role end into v_role_at from plan_steps s
         where s.issue = w.issue and s.generation = w.generation and s.task = w.task and s.position = w.position;
+      v_place := w.position;
+    elsif w.running_kind = 'retro' then
+      -- The task merges: its plan's one task no task needs, or, where the plan has not exactly one,
+      -- any task at its retro (record.StoredPlan.MergingTask, plan.Sinks).
+      with sinks as (
+        select t.task from plan_tasks t
+        where t.issue = w.issue and t.generation = w.generation
+          and not exists (select 1 from plan_tasks o where o.issue = t.issue and o.generation = t.generation
+            and t.task = any(o.needs)))
+      select case when (select count(*) from sinks) = 1 then exists (select 1 from sinks where task = w.task) else true end
+        into v_merges;
+      v_beside := coalesce((select r.retro_beside_merge from run_retros r
+        where r.issue = w.issue and r.generation = w.generation), false);
+      if not v_merges or v_beside then
+        -- A retro its line holds no place for: the release before writes no wait there
+        -- (workflow/retro.go:428-452 gives the retro beside the merge with no wait), and the core
+        -- holds none at place 0 (settle_inputs.go:113-116), so the deploy stops on such a row.
+        raise exception 'legacy agent wait at a retro its line holds no place for: issue %, task %, generation %, place retro (the task merges: %, the run walks the retro beside the merge: %)',
+          w.issue, w.task, w.generation, v_merges, v_beside;
+      end if;
+      v_role_at := 'implementer';
+      v_place := v_steps + 1;
     end if;
-    if v_role_at is null then
-      -- B: no step at the task's place.
+    if v_place = 0 then
+      -- B: no place of the task's line.
       update plan_tasks set step_wait = '', step_wait_since = null
         where issue = w.issue and generation = w.generation and task = w.task;
       continue;
     end if;
 
-    -- A: the held start of the step at its place.
+    -- A: the held start of the task's place.
     v_project_token := regexp_replace(lower(w.project), '[^a-z0-9]', '', 'g');
-    v_subject := format('%s/%s/%s/%s/agent-wait', w.issue, w.task, w.position, v_role_at);
+    v_subject := format('%s/%s/%s/%s/agent-wait', w.issue, w.task, v_place, v_role_at);
 
     -- The owning architect (OwningIssue with the store's HoldsRole).
     v_owner_key := null;

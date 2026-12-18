@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,8 +33,12 @@ const legacyAgentWaitsMigration = 20261218200127
 // k, and y's step starts once. It holds on a first deploy, where the core has no state of the issue
 // yet, and where the core already keeps one.
 //
-// A wait at no step, a retro's, is cleared by the migration: the task stands unstarted for the
-// engine's start, and no obligation is opened for it.
+// A wait at a retro its line holds is migrated as a step's is: tasks x and r each have agent k
+// implement, x implements, and r, at its retro (run by its last implementation step, k), waits for
+// k. The migration gives r the held start of its retro place (LEGION-209/r/2/implementer/agent-wait),
+// and once x's implementer passes, which frees k, r's retro starts once. A wait at a retro its line
+// holds no place for (the run walks the retro beside the merge) is one the release before never
+// writes and the core cannot hold, so the migration refuses it, naming the row, and changes nothing.
 //
 // The fault it catches is a wait nobody holds after the deploy: without the migration the loader
 // skips the row, whose mark names no open obligation, and y waits for ever.
@@ -51,9 +56,13 @@ func TestALegacyWaitForAnAgentStartsItsStepOnceTheAgentIsFreeAfterTheMigration(t
 			legacyAgentWaitStartsAfterTheMigration(t, tc.kept)
 		})
 	}
-	t.Run("a wait at no step is cleared", func(t *testing.T) {
+	t.Run("a retro's wait starts the retro once its agent is free", func(t *testing.T) {
 		t.Parallel()
-		legacyRetroWaitIsCleared(t)
+		legacyRetroWaitStartsAfterTheMigration(t)
+	})
+	t.Run("a wait at a retro beside the merge is refused", func(t *testing.T) {
+		t.Parallel()
+		legacyBesideMergeRetroWaitIsRefused(t)
 	})
 }
 
@@ -178,14 +187,13 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 	}
 }
 
-// legacyRetroWaitIsCleared seeds a retro's wait for its agent as the release before wrote it (its
-// writer names the task's last step, but the task stands at its retro, no step of its line) and
-// migrates: the row waits for nothing, and the migration opens nothing for it.
-func legacyRetroWaitIsCleared(t *testing.T) {
+// seedLegacyRetroWait seeds key with tasks x and r, each of whose implementation steps agent k
+// works: x implements at its step 1 with its pull request open at head-x, and r, which needs x and
+// so is the plan's one task no task needs, stands at its retro waiting for k, as the release before
+// wrote that wait. r's line holds its retro (record.StoredPlan.MergingTask, linesOf).
+func seedLegacyRetroWait(t *testing.T, pool *store.Pool, records *record.Postgres, key string) {
+	t.Helper()
 	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	const key = "LEGION-209"
 	project, err := claim.ProjectToken("LEGION")
 	if err != nil {
 		t.Fatal(err)
@@ -197,32 +205,131 @@ func legacyRetroWaitIsCleared(t *testing.T) {
 	waited := time.Now().Add(-time.Hour).UTC()
 	version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: architect, GivenAt: waited.Add(-time.Hour)}
-	tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: "r", PlanVersion: 1, BlockText: "Do r.", Merges: true,
-		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceRetro}}}
-	steps := []record.PlanStep{{Issue: key, Generation: 1, Task: "r", Position: 1, Role: "implementer", Type: planmodel.TypeImplementation}}
+	tasks := []record.PlanTask{
+		{Issue: key, Generation: 1, Task: "r", PlanVersion: 1, BlockText: "Do r.", Needs: []string{"x"}, Merges: true, State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceRetro}},
+		{Issue: key, Generation: 1, Task: "x", PlanVersion: 1, BlockText: "Do x.", State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+	}
+	steps := record.NameAgents(nil, []record.KeyName{{Name: "k", AgentKey: "k", Generation: 1}}, nil, []record.PlanStep{
+		{Issue: key, Generation: 1, Task: "r", Position: 1, Role: "implementer", AgentKey: "k", Type: planmodel.TypeImplementation},
+		{Issue: key, Generation: 1, Task: "x", Position: 1, Role: "implementer", AgentKey: "k", Type: planmodel.TypeImplementation},
+		{Issue: key, Generation: 1, Task: "x", Position: 2, Role: "tester", Type: planmodel.TypeTesting},
+	})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
 		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Project: "LEGION", Tree: key, Title: "root", Phase: phase.Retro, Generation: 1, Status: "in_progress", HandedOver: true}, phase.Retro); err != nil {
+			Project: "LEGION", Tree: key, Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true},
+			phase.Implementing); err != nil {
 			return err
+		}
+		for i, task := range []string{"r", "x"} {
+			stored, err := records.Plan(ctx, tx, key, 1)
+			if err != nil {
+				return err
+			}
+			row, _ := stored.TaskOf(task)
+			branch, err := records.AssignTaskBranch(ctx, tx, row.ID)
+			if err != nil {
+				return err
+			}
+			if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
+				Number: 54 + i, Task: task, Generation: 1, Branch: branch, HeadSHA: "head-" + task, Failing: []string{}}); err != nil {
+				return err
+			}
 		}
 		return records.SetStepWait(ctx, tx, key, 1, "r", record.StepWaitAgent, &waited)
 	}); err != nil {
-		t.Fatalf("seed %s with r's retro waiting for its agent as an earlier release wrote it: %v", key, err)
+		t.Fatalf("seed %s with r's retro waiting for k as an earlier release wrote it: %v", key, err)
 	}
+}
+
+func legacyRetroWaitStartsAfterTheMigration(t *testing.T) {
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	const key = "LEGION-209"
+	seedLegacyRetroWait(t, pool, records, key)
 	if _, err := pool.Exec(ctx, migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	wait := func() (string, int64) {
+		t.Helper()
+		var stepWait string
+		var mark int64
+		if err := pool.QueryRow(ctx, `select step_wait, agent_wait_effect from plan_tasks where issue = $1 and generation = 1 and task = 'r'`, key).
+			Scan(&stepWait, &mark); err != nil {
+			t.Fatalf("read r's wait: %v", err)
+		}
+		return stepWait, mark
+	}
+	stepWait, mark := wait()
+	var opened int
+	if err := pool.QueryRow(ctx, `select count(*) from core_live_obligations where core = $1 and issue = $2 and kind = 'start' and subject = $3 and episode = $4`,
+		workflowcore.Name, key, key+"/r/2/implementer/agent-wait", mark).Scan(&opened); err != nil {
+		t.Fatalf("read the obligation the migration opened: %v", err)
+	}
+	if stepWait != string(record.StepWaitAgent) || mark <= 0 || opened != 1 {
+		t.Fatalf("r's retro waits for %q with mark %d and %d start obligations of its retro place after the migration, want its agent, a mark and one",
+			stepWait, mark, opened)
+	}
+
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	if err := coreRuntime(t, pool, engine).booted(ctx, 42); err != nil {
+		t.Fatalf("boot: %v", err)
+	}
+	if stepWait, after := wait(); stepWait != string(record.StepWaitAgent) || after != mark {
+		t.Fatalf("r's retro waits for %q with mark %d after the boot, want its agent still with mark %d: x holds k", stepWait, after, mark)
+	}
+	project, err := claim.ProjectToken("LEGION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := claim.AgentToken(project, key, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyCompletion(t, pool, "x-implemented", intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer, Claim: k, Task: "x",
+		Summary: "implemented", Commit: "head-x", HandoffRecord: "impl-x", HandoffVersion: 1}, engine)
+
+	var starts int
+	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'op' = 'start' and payload->>'planTask' = 'r'`,
+		key, string(record.OutboxKindSupervise)).Scan(&starts); err != nil {
+		t.Fatalf("count r's starts: %v", err)
+	}
+	if stepWait, _ := wait(); stepWait != "" || starts != 1 {
+		t.Fatalf("after x's implementer passed r's retro waits for %q with %d starts queued, want its retro started once: k is free", stepWait, starts)
+	}
+}
+
+// legacyBesideMergeRetroWaitIsRefused seeds the retro wait of seedLegacyRetroWait on a run that walks
+// the retro beside the merge, whose line holds no retro place: the migration fails naming the row,
+// and its transaction leaves the wait as it was.
+func legacyBesideMergeRetroWaitIsRefused(t *testing.T) {
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	const key = "LEGION-210"
+	seedLegacyRetroWait(t, pool, records, key)
+	if _, err := pool.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge) values ($1, 1, $1, now(), true)
+		on conflict (issue, generation) do update set retro_beside_merge = true`, key); err != nil {
+		t.Fatalf("make %s's run walk the retro beside the merge: %v", key, err)
+	}
+	// One query string runs as one implicit transaction, so a refusal leaves nothing of it.
+	_, err := pool.Exec(ctx, migrationSQL(t, legacyAgentWaitsMigration))
+	want := "legacy agent wait at a retro its line holds no place for: issue LEGION-210, task r, generation 1"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("the migration of a wait at a retro beside the merge = %v, want it refused with %q", err, want)
+	}
 	var stepWait string
 	var mark int64
-	var opened int
-	if err := pool.QueryRow(ctx, `select step_wait, agent_wait_effect, (select count(*) from core_live_obligations where issue = $1)
-		from plan_tasks where issue = $1 and generation = 1 and task = 'r'`, key).Scan(&stepWait, &mark, &opened); err != nil {
+	if err := pool.QueryRow(ctx, `select step_wait, agent_wait_effect from plan_tasks where issue = $1 and generation = 1 and task = 'r'`, key).
+		Scan(&stepWait, &mark); err != nil {
 		t.Fatalf("read r's wait: %v", err)
 	}
-	if stepWait != "" || mark != 0 || opened != 0 {
-		t.Fatalf("r's retro waits for %q with mark %d and %d obligations after the migration, want no wait, no mark and none opened", stepWait, mark, opened)
+	if stepWait != string(record.StepWaitAgent) || mark != 0 {
+		t.Fatalf("r's retro waits for %q with mark %d after the refused migration, want its agent and mark 0, as the release before left it", stepWait, mark)
 	}
 }
