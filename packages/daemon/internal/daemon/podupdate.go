@@ -5180,12 +5180,12 @@ func (h backgroundHold) refusal() string {
 
 // backgroundClaims is the background hold as group reads it (dispatch://INFRA-4203 R1): every
 // claim that can still run work in the round's own pod whose activity report does not say that
-// nothing of its own runs. Such a claim is not gone (supervise.Claim.Gone): it is in no failed,
-// retired or suspended state, none of which runs a process. Its locator records a process in the
-// round's pod (inRoundPod), as podProcess reads it: a claim whose process is in another pod runs
-// nothing this round's replacement ends. A claim the round does not ask is weighed too, since a
-// role launched into the round's pod after the round opened, or still launching there with no
-// session, runs in the pod the replacement deletes all the same.
+// nothing of its own runs. Such a claim runs a process (supervise.Claim.RunsNothing): it is not
+// queued, which a claim whose session ended is, with no launch since, nor failed. Its locator
+// records a process in the round's pod (inRoundPod), as podProcess reads it: a claim whose process
+// is in another pod runs nothing this round's replacement ends. A claim the round does not ask is
+// weighed too, since a role launched into the round's pod after the round opened, or still
+// launching there with no session, runs in the pod the replacement deletes all the same.
 //
 // The report is read by claim.ReadSessionWork against the claim's last turn start
 // (supervise.Claim.LastTurnStart), which every turn moves. A report that names running background
@@ -5195,7 +5195,7 @@ func (h backgroundHold) refusal() string {
 func backgroundClaims(group []supervise.Claim, round string) backgroundHold {
 	var hold backgroundHold
 	for _, c := range group {
-		if c.Gone() {
+		if c.RunsNothing() {
 			continue
 		}
 		if !inRoundPod(c, round) {
