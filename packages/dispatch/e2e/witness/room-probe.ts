@@ -147,17 +147,20 @@ export function frameOf(
 }
 
 /** Opens a probe of `artifactId`'s room on `process`, signed in as `login`. It answers once the
- *  page has opened the socket; `synced()` says when the room's state has arrived. A context whose
- *  probe could not be opened is closed before the failure is thrown. */
+ *  page has opened the socket; `synced()` says when the room's state has arrived. `query` adds
+ *  parameters to the socket's own, such as the capability a page names (`web_capabilities`) and
+ *  the count of deletes it read (`delete_count`). A context whose probe could not be opened is
+ *  closed before the failure is thrown. */
 export async function openRoomProbe(
   browser: Browser,
   process: DispatchProcess,
   artifactId: string,
-  login: string
+  login: string,
+  query: Readonly<Record<string, string>> = {}
 ): Promise<RoomProbe> {
   const context = await browser.newContext();
   try {
-    return await probeIn(context, process, artifactId, login);
+    return await probeIn(context, process, artifactId, login, query);
   } catch (error) {
     await context.close().catch(() => undefined);
     throw error;
@@ -169,7 +172,8 @@ async function probeIn(
   context: BrowserContext,
   process: DispatchProcess,
   artifactId: string,
-  login: string
+  login: string,
+  extra: Readonly<Record<string, string>>
 ): Promise<RoomProbe> {
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: process }]);
   await signIn(context, login);
@@ -260,6 +264,7 @@ async function probeIn(
   await page.goto(PROBE_PAGE);
   const manifest = manifestOf(process);
   const query = schemaQuery(manifest);
+  for (const [name, value] of Object.entries(extra)) query.set(name, value);
   const socketPath = `/ws/doc/${encodeURIComponent(artifactId)}?${query}`;
   const token = frameOf(artifactId, MessageType.Auth, (encoder) => {
     writeVarUint(encoder, 0);

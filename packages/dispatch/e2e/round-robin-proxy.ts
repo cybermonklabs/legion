@@ -23,13 +23,22 @@
  *    stopped. The answer is A's, or the first non-2xx of A's and B's.
  *  - A path containing `/_proxy/` is the proxy's own and never forwarded: `GET /_proxy/requests`
  *    lists every HTTP request forwarded (`[{id, path, method, upstream}]`, path with its query), `GET
- *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt}]` in the
- *    order they opened, `openedAt` in epoch milliseconds, `open` false once either side closed),
+ *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt, closed}]` in
+ *    the order they opened, `openedAt` in epoch milliseconds, `open` false once either side
+ *    closed, `closed` the `{code, reason}` the upstream closed the page's side with, if it did),
  *    `POST /_proxy/stopped/{a|b}` and `POST /_proxy/started/{a|b}` mark a process stopped or
  *    serving again (while a process is stopped, every pinned or unpinned request and websocket
  *    upgrade that would go to it goes to the other, and logs name the process that answered),
- *    and `POST /_proxy/reset` empties both lists, disarms the answer capture below and starts
- *    both alternations over at A while leaving the stopped set as it is.
+ *    and `POST /_proxy/reset` empties every list, disarms the answer capture below, puts the
+ *    handshake back to eager and starts both alternations over at A while leaving the stopped
+ *    set as it is.
+ *  - A websocket upgrade is answered eagerly by default: the proxy accepts the browser's upgrade
+ *    and then opens the upstream, so an upgrade the upstream refuses reaches the page as a socket
+ *    that opened and closed 1011. `POST /_proxy/handshake/passthrough` makes it open the upstream
+ *    first, as a load balancer does: an upgrade the upstream refuses is answered with the
+ *    upstream's own status, `Content-Type` and body, a failed handshake in the browser, and is
+ *    listed by `GET /_proxy/refused-upgrades` (`[{at, path, upstream, status, body}]`, `at` in
+ *    epoch milliseconds); `POST /_proxy/handshake/eager` puts the default back.
  *  - `POST /_proxy/answers/start` arms the answer capture and empties it. From then on the proxy
  *    reads each HTTP answer an upstream gives whole before it answers with it, and records it:
  *    the upstream request no longer ends when its client leaves, so the record does not depend on
@@ -64,6 +73,7 @@ import {
 import {
   forwardedHeaders,
   isWebSocketUpgrade,
+  openUpstream,
   type RelaySocket,
   relayHttp,
   relayWebSocket,
@@ -79,13 +89,27 @@ export interface ProxiedRequest {
   readonly upstream: DispatchProcess;
 }
 
-/** One websocket the proxy relayed, as `GET /_proxy/sockets` lists it. */
+/** One websocket the proxy relayed, as `GET /_proxy/sockets` lists it: `closed` is the close the
+ *  upstream sent the page while the page's side was still open (1006 where the upstream failed),
+ *  absent where the page's side closed first or the socket is open. */
 export interface ProxiedSocket {
   readonly id: number;
   readonly path: string;
   readonly upstream: DispatchProcess;
   open: boolean;
   readonly openedAt: number;
+  closed?: { readonly code: number; readonly reason: string };
+}
+
+/** One websocket upgrade the upstream refused while the handshake was passthrough, as `GET
+ *  /_proxy/refused-upgrades` lists it: the upstream's status and body, which the browser got as
+ *  its failed handshake. */
+export interface RefusedUpgradeRecord {
+  readonly at: number;
+  readonly path: string;
+  readonly upstream: DispatchProcess;
+  readonly status: number;
+  readonly body: string;
 }
 
 /** One answer an upstream gave while the answer capture was armed, as `GET /_proxy/answers` lists
@@ -137,6 +161,8 @@ let requests: ProxiedRequest[] = [];
 let sockets: ProxiedSocket[] = [];
 let nextSocketId = 1;
 const turns = { http: 0, websocket: 0 };
+let handshake: "eager" | "passthrough" = "eager";
+let refusedUpgrades: RefusedUpgradeRecord[] = [];
 const stopped = new Set<DispatchProcess>();
 /** The answer capture `POST /_proxy/answers/start` armed, until it is disarmed. A request records
  *  into the capture armed when it was forwarded, so a capture armed or disarmed since then is not
@@ -337,11 +363,28 @@ const ownRoutes: Record<string, { readonly method: string; readonly answer: () =
     },
     method: "POST",
   },
+  "/_proxy/handshake/eager": {
+    answer: () => {
+      handshake = "eager";
+      return new Response(null, { status: 204 });
+    },
+    method: "POST",
+  },
+  "/_proxy/handshake/passthrough": {
+    answer: () => {
+      handshake = "passthrough";
+      return new Response(null, { status: 204 });
+    },
+    method: "POST",
+  },
+  "/_proxy/refused-upgrades": { answer: () => Response.json(refusedUpgrades), method: "GET" },
   "/_proxy/requests": { answer: () => Response.json(requests), method: "GET" },
   "/_proxy/reset": {
     answer: () => {
       requests = [];
       sockets = [];
+      refusedUpgrades = [];
+      handshake = "eager";
       capture = undefined;
       turns.http = 0;
       turns.websocket = 0;
@@ -450,9 +493,24 @@ const listener = Bun.serve<RoundRobinSocket>({
         target,
         url: url.href,
       };
-      return server.upgrade(request, { data })
-        ? undefined
-        : new Response("WebSocket upgrade failed", { status: 400 });
+      if (handshake === "passthrough") {
+        const answer = await openUpstream(data.url, data.headers).catch((error: unknown) =>
+          unreachable(target, "E2E_UPGRADE_UNANSWERED", `answered no upgrade: ${String(error)}`)
+        );
+        if (answer instanceof Response) return answer;
+        if ("refused" in answer) {
+          const { body, contentType, status } = answer.refused;
+          refusedUpgrades.push({ at: Date.now(), body, path: data.path, status, upstream: target });
+          return new Response(body, {
+            headers: contentType === undefined ? {} : { "Content-Type": contentType },
+            status,
+          });
+        }
+        data.opened = answer.opened;
+      }
+      if (server.upgrade(request, { data })) return undefined;
+      data.opened?.socket.close();
+      return new Response("WebSocket upgrade failed", { status: 400 });
     }
     const body = await requestBody(request);
     if (!pathname.includes("/_test/")) {
@@ -477,6 +535,11 @@ const listener = Bun.serve<RoundRobinSocket>({
   websocket: relayWebSocket<RoundRobinSocket>({
     closed(ws) {
       if (ws.data.record) ws.data.record.open = false;
+    },
+    upstreamClosed(ws, code, reason) {
+      if (ws.data.record?.open === true && ws.data.record.closed === undefined) {
+        ws.data.record.closed = { code, reason };
+      }
     },
     opened(ws) {
       const { path, target } = ws.data;
