@@ -22,7 +22,7 @@ import (
 // freshSessionRecord reads sessionID's selection record through admin, with its revision.
 func freshSessionRecord(t *testing.T, admin *natsgo.Conn, sessionID string) (consumernames.Record, uint64) {
 	t.Helper()
-	record, revision, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Read(context.Background(), sessionID)
+	record, revision, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Read(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read the selection record of %s: %v", sessionID, err)
 	}
@@ -160,7 +160,7 @@ func TestTheFreshSweepDeletesALiveSessionsRetiredNameAndKeepsItsCurrent(t *testi
 	}
 	record, revision := freshSessionRecord(t, admin, sessionID)
 	record.Retired = append(record.Retired, config.Name)
-	if _, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Write(ctx, sessionID, record, revision); err != nil {
+	if _, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Write(testwait.Context(t), sessionID, record, revision); err != nil {
 		t.Fatal(err)
 	}
 	relays := &sessionRelays{}
@@ -211,7 +211,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 			} else {
 				sweep.pass(ctx)
 			}
-			state, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).State(ctx)
+			state, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).State(testwait.Context(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -251,17 +251,17 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 			t.Fatal(err)
 		}
 		store := consumernames.NewKVStore(bus.ConnRequester{Conn: admin})
-		state, err := store.State(ctx)
+		state, err := store.State(testwait.Context(t))
 		if err != nil {
 			t.Fatal(err)
 		}
 		state.ReplayFrom, state.Orphans = 4, []string{config.Name}
-		if _, err := store.WriteSentinel(ctx, state, sentinel.Revision()); err != nil {
+		if _, err := store.WriteSentinel(testwait.Context(t), state, sentinel.Revision()); err != nil {
 			t.Fatal(err)
 		}
 		replayFrom := func() uint64 {
 			t.Helper()
-			state, err := store.State(ctx)
+			state, err := store.State(testwait.Context(t))
 			if err != nil {
 				t.Fatal(err)
 			}
