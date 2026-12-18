@@ -1757,20 +1757,21 @@ func (a *Admission) declaredAssignments() []record.DeclaredExperiment {
 // applySummary answers summaryHeld for it, for the caller to defer. A stale summary is answered
 // so before it could be held, since no fact the stream still delivers makes it any less stale.
 //
-// A summary that leaves its recorded issue level (summaryLevel) is applied at once and still
-// answered held. It carries no move whose author a later event must decide, so the record takes
-// its sequence, title, rank and priority now: held unapplied, it would leave the record at its old
-// sequence, and an older event of the issue the stream still delivers, or a replay of one, would
-// move the record back to a status Dispatch has left. The key stays held all the same, so what
-// waits for the consumer to reach the listing's position — its promotion, a re-admitted root's
-// members, a queued root's adoption, a replay of its give-ups — still waits, and the release
-// applies the summary again, which finds the record level.
+// A summary that leaves its recorded issue level (summaryLevel) and carries the links of the row
+// it was read from (intake.DispatchIssue.LinksKnown, the issue reconcile's row reads) is applied at
+// once and still answered held. It carries no move whose author a later event must decide, so the
+// record takes its sequence, title, rank and priority now, and TakeRead below takes what that
+// sequence then fences: held unapplied, it would leave the record at its old sequence, and an older
+// event of the issue the stream still delivers, or a replay of one, would move the record back to a
+// status Dispatch has left. The key stays held all the same, so what waits for the consumer to
+// reach the listing's position — its promotion, a re-admitted root's members, a queued root's
+// adoption, a replay of its give-ups — still waits, and the release applies the summary again,
+// which finds the record level.
 //
-// A summary that carries the links of the row it was read from (intake.DispatchIssue.LinksKnown,
-// the issue reconcile's reads) has the engine take them once it applies, at once or at the release
-// of a held one, as a Dispatch event of the issue takes what it carries past its sequence fence
-// (workflow.Engine.TakeRead): the record now stands at the summary's sequence, which fences the
-// events whose links these are.
+// Every other summary is held unapplied, the boot's and a recovery's listing among them: their
+// facts carry no links, so a record moved to the listing's sequence would fence the events the
+// stream still holds and lose the links those events carry. Such a listing's replay window is
+// closed by the replay's own hold check (intake.ReplayHeldError), so it loses nothing by waiting.
 func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, live map[string]struct{}, hold bool) (summaryOutcome, error) {
 	stored, err := a.store.Issue(ctx, tx, summary.Key)
 	if err != nil {
@@ -1787,7 +1788,7 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 	}
 	outcome := summaryApplied
 	if hold && (stored == nil && summary.Seq > 0 || stored != nil && stored.Behind(summary.Seq)) {
-		if stored == nil || !summaryLevel(*stored, summary) {
+		if stored == nil || !summary.LinksKnown || !summaryLevel(*stored, summary) {
 			return summaryHeld, nil
 		}
 		outcome = summaryHeld

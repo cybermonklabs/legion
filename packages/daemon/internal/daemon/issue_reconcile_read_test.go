@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -507,6 +508,87 @@ func TestAReadTakesTheLinksAndTheMergeReadOfARootAtDone(t *testing.T) {
 	}
 	if got := readIssue(t, rig.w.pool, reconcileMerged); got == nil || got.LastDispatchSeq != 2 {
 		t.Fatalf("%s after the give-up's read = %+v, want the row's sequence 2 recorded", reconcileMerged, got)
+	}
+}
+
+// The boot's listing carries no links, so a summary it leaves level is held unapplied while the
+// Dispatch consumer is behind its stream, and the record keeps its old sequence: the link event the
+// stream still holds then applies with its links. Were such a summary applied at once, as the issue
+// reconcile's own reads are, the record would stand at the listing's sequence and fence that event,
+// and the link and the read its waiting merge request asks for would both be lost. The control
+// delivers the same event with no boot listing before it, which writes the link, so the check can
+// fail.
+func TestABootListingHoldsALevelSummaryUntilItsLinkArrives(t *testing.T) {
+	t.Parallel()
+	want := workflow.PullRequestKey{Repo: "acme/widgets", Number: 7}
+
+	t.Run("the control, the link delivered with no boot listing before it", func(t *testing.T) {
+		control := newIssueReconcileRig(t)
+		waitingRoot(t, control)
+		control.deliver(t, "dispatch-1002", control.client.linkPullRequest(t, reconcileMerged, mergedLink))
+		linked(t, control, reconcileMerged, "the control's delivered link", want)
+	})
+
+	rig := newIssueReconcileRig(t)
+	waitingRoot(t, rig)
+	before, stands := refreshesOf(t, rig, reconcileMerged)
+	if !stands {
+		t.Fatalf("%s waits for no merge read before the boot, so this case decides nothing", reconcileMerged)
+	}
+	link := rig.client.linkPullRequest(t, reconcileMerged, mergedLink)
+	rig.leaveUnread(t)
+	if err := rig.w.reconcile(t.Context()); err != nil {
+		t.Fatalf("the boot's listing: %v", err)
+	}
+	if !rig.w.admission.HoldsIssue(reconcileMerged) {
+		t.Fatalf("the boot's listing holds no %s, so this case decides nothing: its summary must wait for the consumer", reconcileMerged)
+	}
+	if got := readIssue(t, rig.w.pool, reconcileMerged); got == nil || got.LastDispatchSeq != 1 {
+		t.Fatalf("%s after the boot's listing = %+v, want its record at sequence 1: a held summary of a listing with no links applies nothing", reconcileMerged, got)
+	}
+
+	rig.deliver(t, "dispatch-1002", link)
+	linked(t, rig, reconcileMerged, "the boot's listing and the delivered link", want)
+	if after, stands := refreshesOf(t, rig, reconcileMerged); !stands || after <= before {
+		t.Fatalf("the merge read of %s after the delivered link stands=%t at %d refreshes, want one more than %d", reconcileMerged, stands, after, before)
+	}
+}
+
+// A gap's pass reads the row of every record its listing has run past, so a Dispatch that answers
+// nothing at all stops it as it stops the key-scoped reads: that answer says nothing of the issue,
+// and every read after it would meet the same outage and spend an attempt bound of the refresher's
+// one goroutine. The pass applies the rows it read, owes the issue it stopped on and every one
+// after it, and reads no further row. The control is the same pass with a refusal, which is about
+// its own issue, so the pass goes on and reads the next row.
+func TestAGapsRowReadDispatchDoesNotAnswerStopsThePassAndOwesTheRest(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		err   error
+		reads int
+	}{
+		{name: "the control, a refusal about its own issue", err: &dispatch.Error{Status: 404, Code: "NOT_FOUND", Message: "no issue"}, reads: 2},
+		{name: "Dispatch answers nothing at all", err: &dispatch.TransientError{Err: errors.New("Dispatch is restarting")}, reads: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newIssueReconcileRig(t)
+			rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
+			rig.client.move(t, reconcileWaiting, "labels", func(summary *dispatch.IssueSummary) { summary.HandedOver = false })
+			rig.client.rowErrs = map[string]error{reconcileRunning: c.err}
+
+			left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+
+			if !left.issues[reconcileRunning] || left.all {
+				t.Fatalf("the pass left %+v owed, want %s owed at least: its row read failed", left, reconcileRunning)
+			}
+			if owed := left.issues[reconcileWaiting]; owed == (c.reads == 2) {
+				t.Fatalf("the pass left %s owed=%t, want %t: a refusal is about its own issue, an answer of nothing stops the pass", reconcileWaiting, owed, c.reads == 1)
+			}
+			if _, rows, _ := rig.client.reads(); len(rows) != c.reads {
+				t.Fatalf("the pass read the rows %v, want %d of them", rows, c.reads)
+			}
+		})
 	}
 }
 

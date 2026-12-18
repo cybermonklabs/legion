@@ -351,7 +351,8 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 	// the sequence admission records and what TakeRead takes under it then come from one read. An
 	// issue whose row the pass cannot read is owed and left out of this pass, so no record takes a
 	// sequence under links nobody read.
-	for _, key := range slices.Sorted(maps.Keys(behind)) {
+	gapReads := slices.Sorted(maps.Keys(behind))
+	for at, key := range gapReads {
 		if _, read := reads[key]; read {
 			continue
 		}
@@ -359,14 +360,31 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		issue, err := w.dispatch.IssueRow(row, key)
 		cancel()
 		if err != nil {
+			var transient *dispatch.TransientError
+			answered := !errors.As(err, &transient)
 			if ctx.Err() == nil {
 				w.log.Warn("workflow: the issue reconcile could not read the row of an issue its listing has run past; it reads it again",
-					"cause", cause, "issue", key, "error", err)
+					"cause", cause, "issue", key, "answered", answered, "left", len(gapReads)-at-1, "error", err)
 			}
 			owe(key)
 			delete(behind, key)
 			delete(stale, key)
-			continue
+			if answered {
+				continue
+			}
+			// Dispatch answered nothing at all, which says nothing of this issue: every read after
+			// it would meet the same outage and spend a bound of the refresher's one goroutine, as
+			// the key-scoped reads above stop for. The pass applies the rows it read and owes the
+			// rest.
+			for _, rest := range gapReads[at+1:] {
+				if _, read := reads[rest]; read {
+					continue
+				}
+				owe(rest)
+				delete(behind, rest)
+				delete(stale, rest)
+			}
+			break
 		}
 		reads[key] = intake.ObservedIssue(issue)
 		summary := summaryOf(issue)
