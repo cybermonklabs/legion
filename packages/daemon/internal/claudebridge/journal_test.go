@@ -1850,9 +1850,10 @@ func journalHeldOrAnswer(t *testing.T, held <-chan journalHeld, answer <-chan er
 	return r.held
 }
 
-// journalFiles is the journal's writer under the test: it can hold or fail a sync, fail once the
-// sync of a batch whose bytes hold failSyncOf, fail every sync while failing is set, and restore
-// drops every byte each open file holds past its last completed sync, as a restored disk does.
+// journalFiles is the journal's writer under the test: it can hold or fail a sync, hold the sync
+// of a batch whose bytes holdOf answers true for, fail once the sync of a batch whose bytes hold
+// failSyncOf, fail every sync while failing is set, and restore drops every byte each open file
+// holds past its last completed sync, as a restored disk does.
 type journalFiles struct {
 	mu         sync.Mutex
 	files      []*journalTestFile
@@ -1860,6 +1861,7 @@ type journalFiles struct {
 	parked     []journalHeld
 	hold       bool
 	holdReads  bool
+	holdOf     func(unsynced []byte) bool
 	failSync   error
 	failSyncOf string
 	failedOf   bool
@@ -1939,6 +1941,25 @@ func (fs *journalFiles) holdEverySync(t *testing.T) {
 	fs.holdReads = true
 }
 
+// holdSyncsOf makes each later sync whose unsynced bytes holds answers true for wait until the test
+// frees it, sends each such sync on the channel it answers, and frees every one still waiting when
+// the test ends.
+func (fs *journalFiles) holdSyncsOf(t *testing.T, holds func(unsynced []byte) bool) <-chan journalHeld {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.holdOf, fs.held = holds, make(chan journalHeld, 8)
+	t.Cleanup(func() {
+		fs.mu.Lock()
+		fs.holdOf = nil
+		parked := fs.parked
+		fs.mu.Unlock()
+		for _, h := range parked {
+			h.free()
+		}
+	})
+	return fs.held
+}
+
 func (f *journalTestFile) WriteAt(p []byte, off int64) (int, error) {
 	f.owner.mu.Lock()
 	defer f.owner.mu.Unlock()
@@ -1961,7 +1982,7 @@ func (f *journalTestFile) Sync() error {
 	fs := f.owner
 	fs.mu.Lock()
 	var h journalHeld
-	if fs.hold && (fs.holdReads || !f.readRecordAlone()) {
+	if fs.hold && (fs.holdReads || !f.readRecordAlone()) || fs.holdOf != nil && fs.holdOf(f.unsynced()) {
 		h = journalHeld{release: make(chan struct{}), once: &sync.Once{}}
 		fs.parked = append(fs.parked, h)
 	}
@@ -1984,15 +2005,10 @@ func (f *journalTestFile) Sync() error {
 		fs.failSync = nil
 		return err
 	}
-	if fs.failSyncOf != "" {
-		// Through the handle: a rewrite's file was renamed after it was opened, so its name is gone.
-		if info, err := f.File.Stat(); err == nil && info.Size() > f.synced {
-			unsynced := make([]byte, info.Size()-f.synced)
-			if _, err := f.File.ReadAt(unsynced, f.synced); err == nil && bytes.Contains(unsynced, []byte(fs.failSyncOf)) {
-				fs.failSyncOf, fs.failedOf = "", true
-				return errors.New("the disk refused the sync")
-			}
-		}
+	// Through the handle: a rewrite's file was renamed after it was opened, so its name is gone.
+	if fs.failSyncOf != "" && bytes.Contains(f.unsynced(), []byte(fs.failSyncOf)) {
+		fs.failSyncOf, fs.failedOf = "", true
+		return errors.New("the disk refused the sync")
 	}
 	if err := f.File.Sync(); err != nil {
 		return err
@@ -2009,18 +2025,24 @@ func (f *journalTestFile) Sync() error {
 // readRecordAlone is whether the bytes f's next sync makes durable are transcript_read records
 // alone. The caller holds the owner's lock.
 func (f *journalTestFile) readRecordAlone() bool {
-	info, err := f.File.Stat()
-	if err != nil || info.Size() <= f.synced {
-		return false
-	}
-	unsynced := make([]byte, info.Size()-f.synced)
-	if _, err := f.File.ReadAt(unsynced, f.synced); err != nil {
-		return false
-	}
-	entries, err := parseJournal(unsynced)
+	entries, err := parseJournal(f.unsynced())
 	return err == nil && len(entries) > 0 && !slices.ContainsFunc(entries, func(e journalEntry) bool {
 		return e.record.Kind != JournalTranscriptRead
 	})
+}
+
+// unsynced is what f holds past its last completed sync, read through its handle. The caller holds
+// the owner's lock.
+func (f *journalTestFile) unsynced() []byte {
+	info, err := f.File.Stat()
+	if err != nil || info.Size() <= f.synced {
+		return nil
+	}
+	data := make([]byte, info.Size()-f.synced)
+	if _, err := f.File.ReadAt(data, f.synced); err != nil {
+		return nil
+	}
+	return data
 }
 
 func (f *journalTestFile) Close() error {

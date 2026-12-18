@@ -28,12 +28,16 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
@@ -97,11 +101,18 @@ func callSitesBar(version string, calls int) string {
 // each known caller of the model, driven under the bridge with Legion's launch, goes through the
 // capture. For each: the stand-in provider sees the call, and the journal holds a response record
 // for each request the provider answered; no model call reaches the egress witness, the proxy
-// Claude Code's other traffic goes to; the Bash tool starts only once the response that carried
-// its tool_use is in the journal; and neither the journal, the store behind it nor the bridge's log
-// holds the launch's credential or the system prompt every request body carries. A listed setting
-// records itself in the capture's start, --managed-settings on the command line whatever it holds,
-// and a provider switch starts no capture, so recovery stays closed for each.
+// Claude Code's other traffic goes to; and neither the journal, the store behind it nor the
+// bridge's log holds the launch's credential or the system prompt every request body carries. A
+// listed setting records itself in the capture's start, --managed-settings on the command line
+// whatever it holds, and a provider switch starts no capture, so recovery stays closed for each.
+// These cases keep the journal's store in memory, where every batch the journal sent it is read.
+//
+// The answer that names a Bash tool is durable before Claude Code has a byte of it on each store a
+// launch's journal is durable on: Oh My Pi's session table in PostgreSQL, which a pod's journal
+// writes beside its file, and the local file alone, a tmux pane's. While the write of that answer's
+// record waits where the store makes it durable, the tool does not start; once the tool starts, a
+// cut restores a journal, the session table's row or the file as its last sync left it, that holds
+// the answer. Nor does the session table hold the credential or the system prompt.
 //
 // A tool's own model call goes through the capture by the ANTHROPIC_BASE_URL it inherits, its
 // answer recorded after the Send's hand-over as a model answer, which keeps that hand-over from a
@@ -109,7 +120,9 @@ func callSitesBar(version string, calls int) string {
 // the provider has held 130 s before any byte ends the turn within 2 s, and the next Send runs in
 // the same Claude Code. Managed settings that set ANTHROPIC_BASE_URL start no capture, and a Claude
 // Code that reports a version the coverage runs did not read is captured with recovery closed; the
-// hand-over names the version Claude Code printed either way (Probe). Under an OAuth sign-in whose
+// hand-over names the version Claude Code printed either way (Probe). A healthy cut of such a Claude
+// Code, stopped before it reads a Send and killed with its bridge, leaves nothing of the Send's
+// turn, and the restart replays nothing: it leaves the Send undecided. Under an OAuth sign-in whose
 // token Claude Code refreshes, and under workload identity federation, whose token exchange and
 // refresh go through the capture, no token a stand-in issued is in the journal, the store or the
 // log.
@@ -461,6 +474,13 @@ type coverageCase struct {
 	settings map[string]any
 	// version, where set, is what the wrapper prints for a lone --version in the binary's place.
 	version string
+	// ownGroup is whether the wrapper puts Claude Code in a process group of its own, as a case that
+	// stops Claude Code needs: where the test's group has no parent outside it, as a container's
+	// first process's has none, a member's exit while another is stopped sends the whole group
+	// SIGHUP, the test among it.
+	ownGroup bool
+	// store is the store behind the case's journal.
+	store coverageStore
 	// signIn is whether prepare signs Claude Code in in place of the launch's API key: the
 	// bridge's environment then holds no ANTHROPIC_API_KEY, and each model request carries a token
 	// a stand-in issued (coverageRun.issue).
@@ -487,6 +507,31 @@ type coverageCase struct {
 	// verify holds the case to rules of its own once the bridge has ended, version being what the
 	// binary printed for --version.
 	verify func(run *coverageRun, version string, records []JournalRecord, start *JournalRecord)
+}
+
+// coverageStore is the store behind a case's journal.
+type coverageStore int
+
+const (
+	// coverageMemory is journalStore, which keeps every batch the journal sent it, so a case reads
+	// what reached the store as well as what it holds.
+	coverageMemory coverageStore = iota
+	// coveragePostgres is Oh My Pi's session table on a PostgreSQL database of the case's own, as a
+	// pod's journal keeps it beside its file (ompsessions.JournalStore).
+	coveragePostgres
+	// coverageLocalFile is the journal's file alone, as a tmux pane's journal is.
+	coverageLocalFile
+)
+
+// String names the store as a case's failures do.
+func (s coverageStore) String() string {
+	switch s {
+	case coveragePostgres:
+		return "the PostgreSQL session store"
+	case coverageLocalFile:
+		return "the local file journal"
+	}
+	return "the in-memory store"
 }
 
 // coverageRequest is one request the stand-in provider received. special marks the one request
@@ -603,14 +648,26 @@ func coverageCases() []coverageCase {
 	summary := func(w http.ResponseWriter, req *coverageRequest) {
 		coverageAnswer(w, req, textBlock("<summary>COVERAGE_SUMMARY</summary>"), "end_turn", 100)
 	}
+	// toolStarts answers the first Send with a Bash tool that marks its start and then waits for the
+	// case to end the bridge, so the case cuts the bridge at the tool's start and nothing the tool
+	// leads to reaches the provider after the cut.
+	toolStarts := func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
+		if !run.once(req, active) {
+			coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
+			return
+		}
+		command := "touch " + shellprefix.Literal(run.toolStarted()) + "; for _ in $(seq 1200); do [ -e " + shellprefix.Literal(run.toolEnded()) +
+			" ] && break; sleep 0.1; done; echo COVERAGE_TOOL_RAN"
+		coverageAnswer(w, req, []map[string]any{{"type": "tool_use", "id": run.toolID, "name": "Bash",
+			"input": map[string]any{"command": command, "description": "Mark the tool's start", "timeout": 180000}}}, "tool_use", 100)
+	}
 	return []coverageCase{
 		{
 			name: "the main turn and the tool's continuation",
 			respond: func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
 				if run.once(req, active) {
-					command := "cp " + shellprefix.Literal(run.journalPath()) + " " + shellprefix.Literal(run.toolCopy()) + " && echo COVERAGE_TOOL_RAN"
 					coverageAnswer(w, req, []map[string]any{{"type": "tool_use", "id": run.toolID, "name": "Bash",
-						"input": map[string]any{"command": command, "description": "Copy the journal", "timeout": 30000}}}, "tool_use", 100)
+						"input": map[string]any{"command": "echo COVERAGE_TOOL_RAN", "description": "Print a word", "timeout": 30000}}}, "tool_use", 100)
 					return
 				}
 				coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
@@ -1178,6 +1235,35 @@ func coverageCases() []coverageCase {
 			},
 			verify: checkFederated,
 		},
+		{
+			name:    "a tool_use durable in the PostgreSQL session store before its tool starts",
+			store:   coveragePostgres,
+			respond: toolStarts,
+			drive:   driveDurableToolUse,
+		},
+		{
+			name:    "a tool_use durable in the local file journal before its tool starts",
+			store:   coverageLocalFile,
+			respond: toolStarts,
+			drive:   driveDurableToolUse,
+		},
+		{
+			// Claude Code is stopped before the Send's hand-over, so it reads none of it and calls no
+			// model, and is killed with the bridge: nothing of the Send's turn survives the cut, which
+			// the restart would replay into a Claude Code of a version the coverage runs read.
+			name:     "a healthy cut on a Claude Code version the coverage runs did not read",
+			version:  "2.1.399",
+			ownGroup: true,
+			drive:    driveHealthyCut,
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"main turn": active,
+				"Send after the restart": func(_ *coverageRun, req *coverageRequest) bool {
+					return strings.Contains(lastUser(req), "COVERAGE_AFTER_RESTART")
+				},
+			},
+			closed: "Claude Code 2.1.399 is not a version the coverage runs read",
+			verify: checkHealthyCut,
+		},
 	}
 }
 
@@ -1414,6 +1500,178 @@ func checkFederated(run *coverageRun, _ string, records []JournalRecord, start *
 	}
 }
 
+// coverageHoldWindow is how long driveDurableToolUse holds the write of the answer that names its
+// tool: Claude Code 2.1.310 and 2.1.311 start a Bash tool well within it of having that answer.
+const coverageHoldWindow = 15 * time.Second
+
+// driveDurableToolUse hands Claude Code the Send whose answer names a Bash tool (toolStarts) and
+// holds the write of that answer's record where the case's store makes it durable: the session
+// table's append of its batch, or the sync of the local file that holds it. Over
+// coverageHoldWindow of that hold the tool must not start, since the capture forwards no byte of a
+// batch before its record is durable. The hold then ends, and once the tool starts the case cuts
+// the bridge off its store: the journal a restart restores from it, the session table's row alone,
+// as a pod whose disk is lost restores it, or the file as its last completed sync left it, must
+// hold the answer's tool_use bytes and the record that closes its block. The bridge then ends,
+// before the tool does.
+func driveDurableToolUse(run *coverageRun) {
+	t := run.t
+	t.Helper()
+	ofTool := func(r JournalRecord) bool {
+		return r.Kind == JournalResponse && bytes.Contains(r.Data, []byte(run.toolID))
+	}
+	held, release := run.holdRecord(ofTool)
+	run.deliver(run.marker)
+	run.waitWithin(run.c.store.String()+" to hold the write of the answer that names the tool", 2*time.Minute, held)
+	started := func() bool { _, err := os.Stat(run.toolStarted()); return err == nil }
+	holding := time.Now()
+	for time.Since(holding) < coverageHoldWindow && !started() {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if started() {
+		t.Errorf("the tool started %s into the hold of its answer's write: Claude Code had the answer before %s held it",
+			time.Since(holding).Round(time.Millisecond), run.c.store)
+	} else {
+		release()
+		run.waitWithin("the tool to start", 2*time.Minute, started)
+	}
+	restored := run.cutOffStore()
+	release()
+	run.end()
+	if err := os.WriteFile(run.toolEnded(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	named := slices.ContainsFunc(restored, ofTool)
+	closed := slices.ContainsFunc(restored, func(r JournalRecord) bool { return r.Kind == JournalResponse && r.ToolUse })
+	if !named || !closed {
+		t.Errorf("a cut at the tool's start restores a journal from %s that holds the tool_use's bytes: %t, and the record that closes its block: %t; want both",
+			run.c.store, named, closed)
+	}
+}
+
+// driveHealthyCut runs the case's first Send through, cuts the bridge with a second Send handed
+// over and nothing of its turn anywhere (cutBeforeAnyModelCall), starts the session's next bridge
+// (restart), waits for the restart to decide the cut Send, and runs one more Send, which a replay
+// of the cut Send would have gone to Claude Code ahead of.
+func driveHealthyCut(run *coverageRun) {
+	run.t.Helper()
+	run.send(run.marker)
+	cut := run.cutBeforeAnyModelCall()
+	run.restart()
+	decided := coverageRestartDecision(cut.UUID)
+	run.waitWithin("the restart to decide the cut Send", 2*time.Minute, func() bool { return decided.MatchString(run.log.String()) })
+	run.send(coverageMarker(run.t, "AFTER_RESTART"))
+}
+
+// coverageRestartDecision finds the line in which a restart decides attempt uuid.
+func coverageRestartDecision(uuid string) *regexp.Regexp {
+	return regexp.MustCompile(`the restart (?:leaves|hands|takes|withdraws|keeps) attempt ` + regexp.QuoteMeta(uuid) + `[^\n]*`)
+}
+
+// checkHealthyCut holds "a healthy cut on a Claude Code version the coverage runs did not read" to
+// the version bar: though nothing of the cut Send's turn survived, the restart leaves it undecided,
+// for the capture's start names Claude Code 2.1.399, and hands it over no more: the journal holds
+// its one hand-over, and no request carrying it reached the provider, also once the restarted
+// Claude Code had run the next Send.
+func checkHealthyCut(run *coverageRun, _ string, records []JournalRecord, _ *JournalRecord) {
+	t := run.t
+	t.Helper()
+	handovers := slices.DeleteFunc(slices.Clone(records), func(r JournalRecord) bool {
+		return r.Kind != JournalHandover || !bytes.Contains(r.Line, []byte(run.cut))
+	})
+	if len(handovers) == 0 {
+		t.Fatal("the journal holds no hand-over of the Send handed to the stopped Claude Code")
+	}
+	uuid := handovers[0].UUID
+	decision := coverageRestartDecision(uuid).FindString(run.log.String())
+	if !strings.HasPrefix(decision, "the restart leaves attempt "+uuid+" undecided: ") ||
+		!strings.Contains(decision, "Claude Code 2.1.399 is not a version the coverage runs read") {
+		t.Errorf("the restart decided the cut Send so: %q; want it left undecided, since the capture's start names Claude Code 2.1.399, which the coverage runs did not read", decision)
+	}
+	if len(handovers) != 1 {
+		t.Errorf("the journal holds %d hand-overs of the cut Send; want its one: the restart replayed it into a version the coverage runs did not read", len(handovers))
+	}
+	run.mu.Lock()
+	replayed := slices.ContainsFunc(run.requests, func(req *coverageRequest) bool { return strings.Contains(req.text, run.cut) })
+	run.mu.Unlock()
+	if replayed {
+		t.Error("a request carrying the cut Send reached the provider: the restart replayed it into a version the coverage runs did not read")
+	}
+}
+
+// coverageHeldSink is the store behind a case's journal, with the faults the case sets: it holds
+// the append of the first batch holds answers true for until the case releases it, and once the
+// case cuts the bridge off it, it refuses every write, as a store a crash cut off takes none.
+type coverageHeldSink struct {
+	JournalSink
+	mu      sync.Mutex
+	holds   func(batch []byte) bool
+	engaged chan struct{}
+	release chan struct{}
+	cut     bool
+}
+
+// errCoverageCut is a write of the journal's store after the case cut the bridge off it.
+var errCoverageCut = errors.New("the case cut the bridge off its journal's store")
+
+// hold makes the append of the first later batch holds answers true for wait until release; held
+// reports whether one waits.
+func (s *coverageHeldSink) hold(holds func(batch []byte) bool) (held func() bool, release func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.holds, s.engaged, s.release = holds, make(chan struct{}), make(chan struct{})
+	engaged, freed := s.engaged, s.release
+	return func() bool {
+		select {
+		case <-engaged:
+			return true
+		default:
+			return false
+		}
+	}, sync.OnceFunc(func() { close(freed) })
+}
+
+func (s *coverageHeldSink) Append(ctx context.Context, batch []byte) error {
+	s.mu.Lock()
+	hold := s.holds != nil && s.holds(batch)
+	release := s.release
+	if hold {
+		s.holds = nil
+		close(s.engaged)
+	}
+	s.mu.Unlock()
+	if hold {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if s.isCut() {
+		return errCoverageCut
+	}
+	return s.JournalSink.Append(ctx, batch)
+}
+
+func (s *coverageHeldSink) Replace(ctx context.Context, lines []byte) error {
+	if s.isCut() {
+		return errCoverageCut
+	}
+	return s.JournalSink.Replace(ctx, lines)
+}
+
+// cutOff refuses every later write.
+func (s *coverageHeldSink) cutOff() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cut = true
+}
+
+func (s *coverageHeldSink) isCut() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cut
+}
+
 // coverageHandover is the first hand-over of records whose frame holds text, or nil.
 func coverageHandover(records []JournalRecord, text string) *JournalRecord {
 	for i, r := range records {
@@ -1438,12 +1696,25 @@ type coverageRun struct {
 	provider, decoy    string
 	gateway            string
 	log                *lockedBuffer
-	store              *journalStore
+	inboxFile          string
 	inboxPath          string
 	inbox              net.Conn
 	answers            *bufio.Reader
 	cancel             context.CancelFunc
 	done               chan struct{}
+	// cut is the Send a case hands to a stopped Claude Code before its cut (cutBeforeAnyModelCall).
+	cut string
+	// argv is Claude Code's command line under the case's launch, resuming the session where resume
+	// is set, and env the bridge's environment: what each bridge of the run starts with.
+	argv func(resume bool) []string
+	env  []string
+	// store is the case's in-memory store (coverageMemory); sink, the session table's store, on the
+	// database whose URL dsn names and the file dsnFile holds (coveragePostgres); files, the writer
+	// of the journal's file (coverageLocalFile).
+	store        *journalStore
+	sink         *coverageHeldSink
+	dsn, dsnFile string
+	files        *journalFiles
 
 	mu        sync.Mutex
 	requests  []*coverageRequest
@@ -1529,8 +1800,8 @@ func startCoverageRun(t *testing.T, binary string, ca *coverageCA, c coverageCas
 	// which writes each one as \_.
 	run := &coverageRun{t: t, c: c, dir: dir, config: filepath.Join(dir, "config"), cwd: filepath.Join(dir, "cwd"), session: newCaptureUUID(t),
 		marker: coverageMarker(t, "SEND"), systemMarker: coverageMarker(t, "SYSTEM"), credential: coverageMarker(t, "CREDENTIAL"),
-		toolID: "toolu_" + coverageMarker(t, "TOOL"), child: coverageMarker(t, "TOOL_MODEL"),
-		pageMarker: strings.ReplaceAll(coverageMarker(t, "PAGE"), "_", ""), log: &lockedBuffer{}, store: &journalStore{}, done: make(chan struct{})}
+		toolID: "toolu_" + coverageMarker(t, "TOOL"), child: coverageMarker(t, "TOOL_MODEL"), cut: coverageMarker(t, "CUT"),
+		pageMarker: strings.ReplaceAll(coverageMarker(t, "PAGE"), "_", ""), log: &lockedBuffer{}, inboxFile: filepath.Join(dir, "inbox")}
 	for _, sub := range []string{"config", "home", "cwd"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
 			t.Fatal(err)
@@ -1585,20 +1856,25 @@ func startCoverageRun(t *testing.T, binary string, ca *coverageCA, c coverageCas
 
 	// The wrapper tells the test which inbox the bridge gave Claude Code and starts it in the
 	// run's working directory; it execs the binary, so the bridge's process is Claude Code.
-	inboxFile := filepath.Join(dir, "inbox")
-	version := ""
+	version, execClaude := "", "exec "+shellprefix.Literal(binary)
 	if c.version != "" {
 		version = `if [ "$#" = 1 ] && [ "$1" = --version ]; then echo ` + shellprefix.Literal(c.version+" (Claude Code)") + `; exit 0; fi
 `
 	}
-	wrapper := writeProgram(t, "claude", version+`if [ -n "${`+InboxVariable+`:-}" ]; then printf '%s\n' "$`+InboxVariable+`" > `+shellprefix.Literal(inboxFile+".new")+` && mv `+shellprefix.Literal(inboxFile+".new")+" "+shellprefix.Literal(inboxFile)+`; fi
+	if c.ownGroup {
+		execClaude = `exec python3 -c 'import os, sys; os.setpgid(0, 0); os.execv(sys.argv[1], sys.argv[1:])' ` + shellprefix.Literal(binary)
+	}
+	wrapper := writeProgram(t, "claude", version+`if [ -n "${`+InboxVariable+`:-}" ]; then printf '%s\n' "$`+InboxVariable+`" > `+shellprefix.Literal(run.inboxFile+".new")+` && mv `+shellprefix.Literal(run.inboxFile+".new")+" "+shellprefix.Literal(run.inboxFile)+`; fi
 cd `+shellprefix.Literal(run.cwd)+` || exit 1
-exec `+shellprefix.Literal(binary)+` "$@"
+`+execClaude+` "$@"
 `)
 	pluginDir := filepath.Join(dir, "plugin")
-	full := claudelaunch.Argv(claudelaunch.Paths{Legion: "legion", Claude: wrapper, PluginDir: pluginDir},
-		claudelaunch.Args{Role: claim.RoleImplementer, MCPConfig: mcp, Session: run.session, Resume: c.resume, PromptFile: prompt, Model: "claude-sonnet-4-5"})
-	argv := full[slices.Index(full, "--")+1:]
+	launch := func(resume bool) []string {
+		full := claudelaunch.Argv(claudelaunch.Paths{Legion: "legion", Claude: wrapper, PluginDir: pluginDir},
+			claudelaunch.Args{Role: claim.RoleImplementer, MCPConfig: mcp, Session: run.session, Resume: resume, PromptFile: prompt, Model: "claude-sonnet-4-5"})
+		return full[slices.Index(full, "--")+1:]
+	}
+	argv := launch(c.resume)
 	for i, arg := range argv {
 		if arg == "--plugin-dir" {
 			plugin := argv[i+1]
@@ -1617,53 +1893,300 @@ exec `+shellprefix.Literal(binary)+` "$@"
 		env = append(env, "ANTHROPIC_API_KEY="+run.credential)
 	}
 	env = append(env, c.env...)
+	var args []string
 	if c.prepare != nil {
-		args, extra := c.prepare(run)
-		argv, env = append(argv, args...), append(env, extra...)
+		var extra []string
+		args, extra = c.prepare(run)
+		env = append(env, extra...)
 	}
-	cfg, err := Configure(argv, env)
+	switch c.store {
+	case coverageMemory:
+		run.store = &journalStore{}
+	case coveragePostgres:
+		// A database of the case's own on the server LEGION_TEST_PG_DSN names; the bridge's
+		// environment names it as a pod's names the session database (startBridge).
+		run.dsn, run.dsnFile = testdb.DSNFile(t, "legion_coverage_journal")
+		env = append(env, ompsessions.StorageVariable+"="+ompsessions.SQLStorage, ompsessions.DSNFileVariable+"="+run.dsnFile)
+	case coverageLocalFile:
+		run.files = &journalFiles{}
+	}
+	run.argv = func(resume bool) []string { return append(launch(resume), args...) }
+	run.env = env
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the bridge logged:\n%s", run.log)
+		}
+	})
+	run.startBridge(run.argv(c.resume))
+	return run
+}
+
+// startBridge starts a bridge of the run, which starts Claude Code with argv, and connects to the
+// inbox it gives Claude Code, unless the case starts no capture and hands nothing over. The
+// session table's store is opened from the bridge's environment, as the legion command opens it
+// for a pod's bridge (cmd/legion's keepJournalInSessionTable).
+func (run *coverageRun) startBridge(argv []string) {
+	t := run.t
+	t.Helper()
+	cfg, err := Configure(argv, run.env)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A rewrite drops the responses of a settled delivery; with none during the case, the
 	// journal holds a response of each request the capture answered, which check counts.
 	cfg.rewriteEvery = math.MaxInt32
-	cfg.JournalSink = run.store
+	switch run.c.store {
+	case coverageMemory:
+		cfg.JournalSink = run.store
+	case coveragePostgres:
+		if run.sink == nil {
+			path, err := cfg.JournalPath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := ompsessions.OpenJournalStore(cfg.Env, path)
+			if err != nil || store == nil {
+				t.Fatalf("OpenJournalStore = %v, %v; want the session table's store", store, err)
+			}
+			run.sink = &coverageHeldSink{JournalSink: store}
+		}
+		cfg.JournalSink = run.sink
+	case coverageLocalFile:
+		cfg.journalFile = run.files.open
+	}
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	cfg.Stdin, cfg.Stdout, cfg.Log = inR, outW, run.log
 	ctx, cancel := context.WithCancel(context.Background())
-	run.cancel = cancel
+	done := make(chan struct{})
+	run.cancel, run.done = cancel, done
 	go func() { _, _ = io.Copy(io.Discard, outR) }()
 	go func() {
-		defer close(run.done)
+		defer close(done)
 		if _, err := Run(ctx, cfg); err != nil {
 			t.Errorf("Run: %v", err)
 		}
 		_ = outW.Close()
 	}()
 	t.Cleanup(func() {
-		run.end()
-		_ = inW.Close()
-		if t.Failed() {
-			t.Logf("the bridge logged:\n%s", run.log)
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Errorf("the bridge did not end within 30 s of its stop")
 		}
+		_ = inW.Close()
 	})
-	if c.closed == "no capture" && !c.probe {
-		return run
+	if run.c.closed == "no capture" && !run.c.probe {
+		return
 	}
-	run.waitFor("Claude Code to start", func() bool { _, err := os.Stat(inboxFile); return err == nil })
-	path, err := os.ReadFile(inboxFile)
+	run.waitFor("Claude Code to start", func() bool { _, err := os.Stat(run.inboxFile); return err == nil })
+	path, err := os.ReadFile(run.inboxFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	run.inboxPath = strings.TrimSpace(string(path))
-	if run.inbox, err = net.Dial("unix", run.inboxPath); err != nil {
+	inbox, err := net.Dial("unix", run.inboxPath)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = run.inbox.Close() })
-	run.answers = bufio.NewReader(run.inbox)
-	return run
+	t.Cleanup(func() { _ = inbox.Close() })
+	run.inbox, run.answers = inbox, bufio.NewReader(inbox)
+}
+
+// restart starts the session's next bridge, on the journal and the store the run's last bridge
+// left, with Claude Code resuming the session, as a runtime starts a session again after a crash.
+func (run *coverageRun) restart() {
+	run.t.Helper()
+	if err := os.Remove(run.inboxFile); err != nil {
+		run.t.Fatal(err)
+	}
+	run.startBridge(run.argv(true))
+}
+
+// cutBeforeAnyModelCall stops the Claude Code that took the case's first Send, hands it run.cut,
+// and once that hand-over is durable and its frame waits unread in Claude Code's stdin, kills
+// Claude Code and ends the bridge: a healthy cut, after which neither the transcript, a sidechain
+// nor the journal holds anything of the cut Send's turn, and no model answered after its hand-over.
+// It answers the cut Send's hand-over.
+func (run *coverageRun) cutBeforeAnyModelCall() JournalRecord {
+	t := run.t
+	t.Helper()
+	handover := func(text string) *JournalRecord {
+		raw, err := os.ReadFile(run.journalPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return coverageHandover(coverageRecords(raw), text)
+	}
+	first := handover(run.marker)
+	if first == nil || first.ClaudePID == 0 {
+		t.Fatal("the journal holds no hand-over of the first Send that names its Claude Code")
+	}
+	pid := first.ClaudePID
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	run.waitFor("Claude Code to stop", func() bool { return coverageProcessState(pid) == "T" })
+	run.mu.Lock()
+	asked := len(run.requests)
+	run.mu.Unlock()
+	if err := json.NewEncoder(run.inbox).Encode(InboxDelivery{ID: coverageMarker(t, "DELIVERY"), Content: run.cut}); err != nil {
+		t.Fatal(err)
+	}
+	var cut *JournalRecord
+	run.waitFor("the cut Send's hand-over to be durable", func() bool {
+		stored, err := run.store.Load(context.Background())
+		cut = handover(run.cut)
+		return err == nil && cut != nil && coverageHandover(coverageRecords(stored), run.cut) != nil
+	})
+	// The bridge may decide that Claude Code did not take a frame it could not write, which no
+	// restart would replay; the cut is of a frame Claude Code holds unread.
+	run.waitFor("the cut Send's frame to wait in Claude Code's stdin", func() bool { return coveragePipeBytes(pid) >= len(cut.Line) })
+	run.mu.Lock()
+	asked = len(run.requests) - asked
+	run.mu.Unlock()
+	if asked != 0 {
+		t.Fatalf("Claude Code, stopped, sent the provider %d requests", asked)
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	run.end()
+	return *cut
+}
+
+// coverageProcessState is the state /proc gives process pid, "T" once it is stopped, or "" where it
+// cannot be read.
+func coverageProcessState(pid int) string {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return ""
+	}
+	// The command's name, in parentheses, may hold spaces; the state follows its closing one.
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[0]
+}
+
+// coveragePipeBytes is how many bytes wait in the pipe process pid reads as its stdin, 0 where it
+// cannot be read.
+func coveragePipeBytes(pid int) int {
+	stdin, err := os.OpenFile(fmt.Sprintf("/proc/%d/fd/0", pid), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return 0
+	}
+	defer stdin.Close()
+	n, err := pipeBytes(int(stdin.Fd()))
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// holdRecord holds the first write of a record of answers true for where the case's store makes it
+// durable, until release: the session table's append of its batch (coveragePostgres), or the sync
+// of the local file that holds it (coverageLocalFile). held reports whether that write waits.
+func (run *coverageRun) holdRecord(of func(JournalRecord) bool) (held func() bool, release func()) {
+	run.t.Helper()
+	holds := func(data []byte) bool { return slices.ContainsFunc(coverageRecords(data), of) }
+	switch run.c.store {
+	case coveragePostgres:
+		return run.sink.hold(holds)
+	case coverageLocalFile:
+		syncs := run.files.holdSyncsOf(run.t, holds)
+		var parked []journalHeld
+		held = func() bool {
+			for {
+				select {
+				case h := <-syncs:
+					parked = append(parked, h)
+				default:
+					return len(parked) > 0
+				}
+			}
+		}
+		return held, func() {
+			held()
+			for _, h := range parked {
+				h.free()
+			}
+		}
+	}
+	run.t.Fatalf("%s holds no write of the journal", run.c.store)
+	return nil, nil
+}
+
+// cutOffStore cuts the bridge off the store that makes its journal durable, as a crash does, and
+// answers the records of the journal a restart restores from that store: the session table's row
+// alone, as a pod whose disk is lost restores it (coveragePostgres), or the file as its last
+// completed sync left it (coverageLocalFile).
+func (run *coverageRun) cutOffStore() []JournalRecord {
+	t := run.t
+	t.Helper()
+	switch run.c.store {
+	case coveragePostgres:
+		run.sink.cutOff()
+		return coverageRecords(run.sessionTableJournal())
+	case coverageLocalFile:
+		run.files.restore(t)
+		raw, err := os.ReadFile(run.journalPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return coverageRecords(raw)
+	}
+	t.Fatalf("%s is no store a cut takes the bridge off", run.c.store)
+	return nil
+}
+
+// sessionTableJournal is what the session table holds at the journal's path, read whole on a
+// connection of its own as Oh My Pi reads a session (ompsessions.Read).
+func (run *coverageRun) sessionTableJournal() []byte {
+	t := run.t
+	t.Helper()
+	ctx := context.Background()
+	conn, err := ompsessions.Connect(ctx, run.dsnFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	content, _, err := ompsessions.Read(ctx, conn, run.journalPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return content
+}
+
+// stored is what the store behind the case's journal holds: of the in-memory store, every batch it
+// was sent too; of the session table, the text of every row of each table of the case's database,
+// and the journal's row read whole. The local file journal has no store.
+func (run *coverageRun) stored() []byte {
+	t := run.t
+	t.Helper()
+	ctx := context.Background()
+	switch run.c.store {
+	case coverageMemory:
+		held, err := run.store.Load(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append(held, bytes.Join(run.store.snapshot(), nil)...)
+	case coveragePostgres:
+		conn, err := pgx.Connect(ctx, run.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		var rows []byte
+		for _, text := range testdb.TableRows(t, conn) {
+			rows = append(append(rows, text...), '\n')
+		}
+		return append(rows, run.sessionTableJournal()...)
+	}
+	return nil
 }
 
 func newCaptureUUID(t *testing.T) string {
@@ -1695,7 +2218,11 @@ func (run *coverageRun) journalPath() string {
 	return claudelaunch.JournalPath(run.config, run.session)
 }
 
-func (run *coverageRun) toolCopy() string { return filepath.Join(run.dir, "journal-at-tool-start") }
+// toolStarted is the file the tool of toolStarts makes as it starts, and toolEnded the one it waits
+// for before it ends.
+func (run *coverageRun) toolStarted() string { return filepath.Join(run.dir, "tool-started") }
+
+func (run *coverageRun) toolEnded() string { return filepath.Join(run.dir, "tool-ended") }
 
 // toolBase is where the tool of "a tool's own model call" records the ANTHROPIC_BASE_URL it
 // inherited.
@@ -2004,11 +2531,7 @@ func (run *coverageRun) check(version string, c coverageCase) {
 		}
 	}
 	logged := run.log.String()
-	stored, err := run.store.Load(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	stored = append(stored, bytes.Join(run.store.snapshot(), nil)...)
+	stored := run.stored()
 	run.mu.Lock()
 	secrets := slices.Concat([]string{run.credential, run.systemMarker}, run.secrets, run.issued)
 	run.mu.Unlock()
@@ -2051,8 +2574,8 @@ func (run *coverageRun) check(version string, c coverageCase) {
 			t.Errorf("recovery reads %q from the capture's start; want %q", bar, c.closed)
 		}
 		t.Logf("capture %s: version %q, setting %q; recovery reads %q", start.CaptureID, start.ClaudeVersion, start.Reason, bar)
-		if c.closed == "" || c.callers != nil {
-			run.checkCalls(c, records, start)
+		if c.store == coverageMemory && (c.closed == "" || c.callers != nil) {
+			run.checkCalls(c, records)
 		}
 	}
 	if c.verify != nil {
@@ -2061,10 +2584,10 @@ func (run *coverageRun) check(version string, c coverageCase) {
 }
 
 // checkCalls holds each call of the case to the capture: none reached the egress witness, the
-// journal holds a response of each request the provider answered, each model request carried the
-// launch's credential or a token a stand-in issued, the provider saw each of the case's callers,
-// and in the first case the Bash tool started only once the journal held its tool_use.
-func (run *coverageRun) checkCalls(c coverageCase, records []JournalRecord, start *JournalRecord) {
+// journal holds a response of each request the provider answered, of whichever of the case's
+// captures served it, each model request carried the launch's credential or a token a stand-in
+// issued, and the provider saw each of the case's callers.
+func (run *coverageRun) checkCalls(c coverageCase, records []JournalRecord) {
 	t := run.t
 	t.Helper()
 	run.mu.Lock()
@@ -2081,10 +2604,14 @@ func (run *coverageRun) checkCalls(c coverageCase, records []JournalRecord, star
 			t.Errorf("a model call went past the capture to the egress witness: %s", seen)
 		}
 	}
-	answered := map[uint64]bool{}
+	type served struct {
+		capture string
+		request uint64
+	}
+	answered := map[served]bool{}
 	for _, r := range records {
-		if r.Kind == JournalResponse && r.CaptureID == start.CaptureID {
-			answered[r.Request] = true
+		if r.Kind == JournalResponse {
+			answered[served{r.CaptureID, r.Request}] = true
 		}
 	}
 	if len(answered) != answeredByProvider {
@@ -2098,20 +2625,6 @@ func (run *coverageRun) checkCalls(c coverageCase, records []JournalRecord, star
 	for name, test := range c.callers {
 		if !slices.ContainsFunc(requests, func(req *coverageRequest) bool { return test(run, req) }) {
 			t.Errorf("the provider saw no request of the %s", name)
-		}
-	}
-	if _, ok := c.callers["tool continuation"]; ok {
-		copied, err := os.ReadFile(run.toolCopy())
-		if err != nil {
-			t.Fatalf("the Bash tool left no copy of the journal: %v", err)
-		}
-		copiedRecords := coverageRecords(copied)
-		named := slices.ContainsFunc(copiedRecords, func(r JournalRecord) bool {
-			return r.Kind == JournalResponse && bytes.Contains(r.Data, []byte(run.toolID))
-		})
-		closed := slices.ContainsFunc(copiedRecords, func(r JournalRecord) bool { return r.Kind == JournalResponse && r.ToolUse })
-		if !named || !closed {
-			t.Errorf("when the tool started, the journal held the tool_use's bytes: %t, and the record that closes its block: %t", named, closed)
 		}
 	}
 	for _, req := range requests {

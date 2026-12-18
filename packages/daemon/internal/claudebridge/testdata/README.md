@@ -23,7 +23,8 @@ The scan finds new calls but cannot judge them, so a changed count means reading
 
 It then runs one case per known model caller.
 Each case has its own bridge, run in the test process with Legion's launch command (`claudelaunch.Argv`) and environment (`claudelaunch.Environment`).
-Each case also has its own Claude Code configuration and working directory, which the bridge shares, a store behind the journal, as a pod's launch has, a stand-in Messages provider at `ANTHROPIC_BASE_URL`, a decoy, and an egress witness at `HTTPS_PROXY`.
+Each case also has its own Claude Code configuration and working directory, which the bridge shares, a store behind the journal, a stand-in Messages provider at `ANTHROPIC_BASE_URL`, a decoy, and an egress witness at `HTTPS_PROXY`.
+The store is in memory, where every batch the journal sent it can be read, but for the two durability cases below, which run on the stores a launch's journal is durable on.
 The witness reads the request line of each HTTPS request through a fixture-only certificate authority that Claude Code trusts through `NODE_EXTRA_CA_CERTS`, and refuses the request, unless the case answers it.
 The cases:
 
@@ -50,23 +51,33 @@ The cases:
 - managed settings that set `ANTHROPIC_BASE_URL`, with which no capture starts; Claude Code reads managed settings from `/etc/claude-code` alone, which a test cannot write, so only the bridge reads the case's file, and Claude Code calls the provider its environment names;
 - a wrapper that prints a version the coverage runs did not read (2.1.399) for `--version`, with which the capture starts and recovery stays closed;
 - an OAuth sign-in stored in the configuration directory's `.credentials.json` with an expired access token, which Claude Code refreshes at the sign-in's own host, answered by the egress witness;
-- workload identity federation (`ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_IDENTITY_TOKEN_FILE`) with no API key, whose token exchange at `ANTHROPIC_BASE_URL` the provider answers with tokens that live 25 seconds, so Claude Code exchanges again before a later call.
+- workload identity federation (`ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_IDENTITY_TOKEN_FILE`) with no API key, whose token exchange at `ANTHROPIC_BASE_URL` the provider answers with tokens that live 25 seconds, so Claude Code exchanges again before a later call;
+- the main turn's answer that names a Bash tool, with the journal's store Oh My Pi's session table on a PostgreSQL database of the case's own, on the server `LEGION_TEST_PG_DSN` names, which the bridge opens from its environment as a pod's bridge does;
+- the same answer with the journal's local file alone, as a tmux pane's journal is;
+- a healthy cut on the unread version (2.1.399): Claude Code takes a first Send, is stopped, is handed a second Send it reads none of, and is killed with its bridge once that hand-over is durable and its frame waits in Claude Code's stdin; the session's next bridge then starts Claude Code resuming the session, and one more Send runs.
 
 For each case, the test asserts:
 
 - the capture started and names the release, or names the version the wrapper printed;
-- the provider received each of the case's calls, each with the launch's own credential or a token a stand-in issued;
-- the journal holds a response of the capture for each request the provider answered;
-- no model call reached the egress witness, and no call reached the decoy;
-- neither the journal, its store nor the bridge's log holds the credential, the system prompt that every request body carries, a credential of the case's sign-in, or a token a stand-in issued.
+- no call reached the decoy;
+- neither the journal, its store nor the bridge's log holds the credential, the system prompt that every request body carries, a credential of the case's sign-in, or a token a stand-in issued; of the session table it reads every row of each table of the case's database.
 
-In the first case it also asserts that, when the Bash tool started, the journal already held the bytes of the response that carried its `tool_use`.
+For each case whose store is in memory, it also asserts:
+
+- the provider received each of the case's calls, each with the launch's own credential or a token a stand-in issued;
+- the journal holds a response of one of the case's captures for each request the provider answered;
+- no model call reached the egress witness.
+
+The two durability cases assert that the answer that names the tool is durable before Claude Code has a byte of it.
+While the write of that answer's record waits where the store makes it durable, the session table's append or the local file's sync, the tool does not start for 15 seconds.
+The write then goes on, and once the tool starts, the case cuts the bridge off its store: the journal that restores, the session table's row alone or the file as its last completed sync left it, holds the answer's `tool_use` bytes and the record that closes its block.
 The later cases assert more:
 
 - the tool's own model call: the tool inherited the capture's loopback URL; the journal holds the call's answer after the Send's hand-over, and recovery's witness counts that answer alone as a model answer, so a cut after it replays no Send; once the bridge has ended, a call at that URL fails;
 - the held answer: over the hold Claude Code asks for the answer once and the turn runs on; after the Stop the turn ends within 2 seconds, as the turns watch reports, the Stop is answered `stopped` within 4 seconds, the capture ends the provider's held request, and the next Send runs in the same Claude Code process, as the hand-overs' process identities show;
 - managed settings: the bridge logs the managed file where it starts no capture, the journal holds no answer of a capture, and the Send's hand-over names no capture and the version Claude Code printed (Probe);
 - the unread version: the capture's start and the Send's hand-over name 2.1.399, recovery reads its bar, and the bridge logs that no restart replays into it;
+- the healthy cut: the restart leaves the cut Send undecided on the unread version's bar, the journal holds its one hand-over, and no request carrying it reaches the provider, also once the next Send has run;
 - the OAuth sign-in: Claude Code refreshed the token at the sign-in's host, not at `ANTHROPIC_BASE_URL`;
 - workload identity federation: Claude Code exchanged the identity token through the capture at least twice, no exchange reached the egress witness, and the capture kept no byte of any answer that is no model message's.
 
@@ -77,6 +88,8 @@ bun add --cwd "$dir" --exact --no-save @anthropic-ai/claude-code@2.1.311
 LEGION_CAPTURE_COVERAGE_CLAUDE="$dir/node_modules/@anthropic-ai/claude-code-linux-x64/claude" \
   go test ./internal/claudebridge/ -run '^TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed$' -count=1 -timeout 35m -v
 ```
+
+The PostgreSQL case is skipped without `LEGION_TEST_PG_DSN`, as in CI's coverage run, which has no database.
 
 To run the loader cases alone, and then their parent-only control:
 
