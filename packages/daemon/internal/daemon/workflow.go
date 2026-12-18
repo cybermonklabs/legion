@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1079,6 +1081,21 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		if refused, err = reconcile(ctx, tx, decided, target, position); err != nil {
 			return err
 		}
+		// What a Dispatch event of each read issue carries past its sequence fence and this path
+		// does not: its links and the refresh of a request waiting for its merge read, taken once
+		// admission's decision has recorded the row's sequence, which fences those very events
+		// (workflow.Engine.TakeRead). An issue the decision left out takes nothing: its record
+		// keeps its old sequence, so those events still reach it.
+		if watch != nil {
+			for _, key := range slices.Sorted(maps.Keys(watch.reads)) {
+				if _, decidedHere := watch.before[key]; !decidedHere {
+					continue
+				}
+				if err := w.engine.TakeRead(ctx, tx, watch.reads[key]); err != nil {
+					return err
+				}
+			}
+		}
 		if err := settle(ctx, tx); err != nil {
 			return err
 		}
@@ -1099,8 +1116,16 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 // transaction's settle, by key, nil for an issue the workflow does not record. The two differ only
 // by what that transaction changed, never by a fact applied before or after it, since every fact
 // takes the lock the transaction holds. Both stand only once reconcileListing returns no error.
+//
+// reads is the caller's own input, not a reading: the row of Dispatch each key's read showed the
+// caller (the issue reconcile's reads, reconcileIssues). The listing takes each read in its own
+// transaction, after admission's decision recorded that row's sequence, as a Dispatch event of the
+// issue takes what it carries past its sequence fence (workflow.Engine.TakeRead). A caller that
+// reads no rows gives none, and the listing takes none: the boot's own listing and a recovery's
+// take their links elsewhere.
 type listingWatch struct {
 	before, after map[string]*record.Issue
+	reads         map[string]intake.DispatchIssue
 }
 
 // leftOutOfListing says whether err, the failure of a listed issue's preparation, is an event log

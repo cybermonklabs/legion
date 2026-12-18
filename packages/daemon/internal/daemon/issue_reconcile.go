@@ -266,6 +266,11 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		}
 		left.issues[key] = true
 	}
+	// reads is each issue's row as Dispatch answered it, by key: the listing takes from it what a
+	// Dispatch event of the issue carries past its sequence fence (workflow.Engine.TakeRead). A
+	// gap's pass lists summaries, which carry no links, so it reads the row of each record the
+	// listing has run past below.
+	reads := map[string]intake.DispatchIssue{}
 	for at, key := range keys {
 		read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
 		issue, err := w.dispatch.IssueRow(read, key)
@@ -290,6 +295,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 			break
 		}
 		issues = append(issues, summaryOf(issue))
+		reads[key] = intake.ObservedIssue(issue)
 	}
 	failed := func() issueReconcileOwed {
 		if keys == nil {
@@ -329,8 +335,56 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		w.log.Debug("workflow: the issue reconcile found every record it read level with Dispatch", "cause", cause, "read", len(issues))
 		return left
 	}
+	// A gap's pass has only the listing's summaries, which carry no links, so each record the
+	// listing has run past is read as a row of its own, and that row stands in for the summary:
+	// the sequence admission records and what TakeRead takes under it then come from one read. An
+	// issue whose row the pass cannot read is owed and left out of this pass, so no record takes a
+	// sequence under links nobody read.
+	for _, key := range slices.Sorted(maps.Keys(behind)) {
+		if _, read := reads[key]; read {
+			continue
+		}
+		row, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
+		issue, err := w.dispatch.IssueRow(row, key)
+		cancel()
+		if err != nil {
+			if ctx.Err() == nil {
+				w.log.Warn("workflow: the issue reconcile could not read the row of an issue its listing has run past; it reads it again",
+					"cause", cause, "issue", key, "error", err)
+			}
+			owe(key)
+			delete(behind, key)
+			delete(stale, key)
+			continue
+		}
+		reads[key] = intake.ObservedIssue(issue)
+		summary := summaryOf(issue)
+		for at, listed := range issues {
+			if listed.Key == key {
+				issues[at] = summary
+			}
+		}
+		recorded := records[key]
+		if !recorded.Behind(summary.LastSeq) {
+			// The row the listing ran past is the row the record holds: Dispatch moved it back, or
+			// an event of it landed between the listing and this read.
+			delete(behind, key)
+			delete(stale, key)
+			continue
+		}
+		behind[key] = summary
+		if issueStale(*recorded, summary) {
+			stale[key] = summary
+		} else {
+			delete(stale, key)
+		}
+	}
+	if len(behind) == 0 {
+		return left
+	}
 	stales := slices.Sorted(maps.Keys(stale))
 	var watch listingWatch
+	watch.reads = reads
 	// kept is each stale issue the listing still found stale once its catch-up had applied, and
 	// level each other issue it found behind the reading then: each one it kept for admission's
 	// decision.

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -21,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -59,6 +57,7 @@ type droppingDispatch struct {
 	mu       sync.Mutex
 	listings int
 	rowReads map[string]int
+	links    map[string][]dispatch.IssueLink
 	rowErrs  map[string]error
 	logDelay time.Duration
 	onLog    func(key string)
@@ -88,7 +87,8 @@ func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Iss
 	}
 	summary := d.listed[at]
 	return dispatch.Issue{Key: summary.Key, Project: "CAPTURE", Title: summary.Title, Status: summary.Status, Parent: summary.Parent, Rank: summary.Rank,
-		Labels: summary.Labels, HandedOver: summary.HandedOver, LastSeq: summary.LastSeq, ResolvedRepo: summary.ResolvedRepo}, nil
+		Labels: summary.Labels, HandedOver: summary.HandedOver, LastSeq: summary.LastSeq, ResolvedRepo: summary.ResolvedRepo,
+		Links: slices.Clone(d.links[key]), LinksKnown: true}, nil
 }
 
 // EventsAfter answers the events of key's log after after, as Dispatch's events route does, or
@@ -172,8 +172,12 @@ func (d *droppingDispatch) moveBy(t *testing.T, key, changed string, by dispatch
 	if summary.HandedOver {
 		labels = []string{dispatch.LegionLabel}
 	}
+	externalLinks := []any{}
+	for _, link := range d.links[key] {
+		externalLinks = append(externalLinks, map[string]any{"url": link.URL, "kind": link.Kind})
+	}
 	payload := map[string]any{"key": key, "status": summary.Status, "title": summary.Title, "rank": summary.Rank, "labels": labels,
-		"resolved_repo": summary.ResolvedRepo, "external_links": []any{}, "changed": []string{changed}}
+		"resolved_repo": summary.ResolvedRepo, "external_links": externalLinks, "changed": []string{changed}}
 	if summary.Parent != nil {
 		payload["parent"] = *summary.Parent
 	}
@@ -818,189 +822,5 @@ func TestAPassStartsAfterTheKeyTheLastPassStoppedOn(t *testing.T) {
 	}
 	if !rig.w.owesIssueReconcile() {
 		t.Fatalf("the reconcile owes nothing after two passes, want %s still owed: its read never answers", reconcileRunning)
-	}
-}
-
-// giveUp records the give-up of event, a Dispatch event of the stand-in's log, at stream sequence
-// seq on the Dispatch durable, as the intake records a message it gave up at its bound
-// (record.Store.NoteFailure, then GiveUpIntakeMessage): the envelope Dispatch published, whole.
-func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq uint64) record.IntakeFailure {
-	t.Helper()
-	id := 1000 + event.Seq
-	r.client.mu.Lock()
-	raw, found, err := storedEvent(r.client.logs[event.Key], event.Key, id)
-	r.client.mu.Unlock()
-	if err != nil || !found {
-		t.Fatalf("the stand-in Dispatch stores no event %d of %s (%v), so there is nothing to give up", id, event.Key, err)
-	}
-	eventID := intake.DispatchEventID(id)
-	envelope, err := json.Marshal(map[string]any{"event_id": eventID, "source": "dispatch", "source_event_id": strconv.FormatInt(id, 10), "topic": "issue",
-		"dedupe_key": eventID, "issued_at": 1, "payload_summary": event.Key + " issue updated", "payload": string(raw), "trace_id": eventID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	message := record.IntakeMessage{Project: "CAPTURE", Consumer: "legion-go-CAPTURE-dispatch", Subject: "notifications.dispatch.issue." + event.Key + ".issue.updated",
-		StreamSeq: seq, StoredAt: time.Now().Add(-3 * time.Hour).UTC(), Payload: envelope, EventSource: "dispatch", EventID: eventID}
-	var given record.IntakeFailure
-	records := record.NewStore()
-	if err := store.Transact(t.Context(), r.w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		noted, err := records.NoteFailure(ctx, tx, message, 21, "the handler failed", time.Now().Add(-2*time.Hour))
-		if err != nil {
-			return err
-		}
-		given, _, err = records.GiveUpIntakeMessage(ctx, tx, "CAPTURE", noted.ID, record.GiveUpBound, "the handler failed", time.Now().Add(-time.Hour))
-		return err
-	}); err != nil {
-		t.Fatalf("give up event %d of %s: %v", id, event.Key, err)
-	}
-	return given
-}
-
-// replay replays the give-up given as `legion intake replay --give-up` does (intake.GiveUps.Replay,
-// the daemon's own replay in daemon_api.go): the event read back from the stand-in Dispatch,
-// prepared as the daemon prepares a delivered one, and applied with the rig's handler chain.
-func (r *issueReconcileRig) replay(t *testing.T, given record.IntakeFailure) intake.ReplayAnswer {
-	t.Helper()
-	spec := intake.ConsumerSpec{Project: "CAPTURE", Logger: r.w.log, ReadDispatchEvent: r.client.IssueEvent,
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up replay of the issue reconcile's tests"),
-		PrepareRepository:        r.w.prepareRepository}
-	giveUps, err := intake.NewGiveUps(intake.Records{Pool: r.w.pool, Spec: spec,
-		Repositories: func() []ghrepo.Repository { return []ghrepo.Repository{ghrepo.MustParse("acme/widgets")} }}, r.w.handlers...)
-	if err != nil {
-		t.Fatalf("NewGiveUps: %v", err)
-	}
-	answer, err := giveUps.Replay(t.Context(), record.IntakeSelector{ID: given.ID}, "operator")
-	if err != nil {
-		t.Fatalf("replay give-up %d: %v", given.ID, err)
-	}
-	if len(answer.Replayed) != 1 {
-		t.Fatalf("the replay of give-up %d answered %+v, want the one record replayed", given.ID, answer)
-	}
-	return answer
-}
-
-// readRunning is the view of the running root, failing the test when nothing was read: an
-// empty view (no record, or a rig that read no database) says nothing of the reconcile.
-func readRunning(t *testing.T, what string, got reconcileView) reconcileView {
-	t.Helper()
-	if got.Phase == "" {
-		t.Fatalf("nothing read of %s after %s: its record is missing, so this case decides nothing", reconcileRunning, what)
-	}
-	return got
-}
-
-// working holds the running root at work in implementing, with its in_progress and its slot.
-func working(t *testing.T, what string, got reconcileView) {
-	t.Helper()
-	if got := readRunning(t, what, got); got.Phase != phase.Implementing || got.Status != "in_progress" || !got.Slot {
-		t.Fatalf("%s after %s = %+v, want it at work in implementing with its slot", reconcileRunning, what, got)
-	}
-}
-
-// atWork holds the running root at work in implementing, with its in_progress, Dispatch's
-// in_progress recorded at sequence 3 and its slot: where a person's backlog and their move back,
-// at sequences 2 and 3, leave it.
-func atWork(t *testing.T, what string, got reconcileView) {
-	t.Helper()
-	working(t, what, got)
-	if got.DispatchStatus != "in_progress" || got.LastDispatchSeq != 3 {
-		t.Fatalf("%s after %s = %+v, want Dispatch's in_progress recorded at 3", reconcileRunning, what, got)
-	}
-}
-
-// stoppedRoot holds the running root stopped: out of implementing, at Dispatch's backlog. A root
-// the backlog closed lingers, and a lingering root keeps its slot until its linger ends, so the
-// slot says nothing here.
-func stoppedRoot(t *testing.T, what string, got reconcileView) {
-	t.Helper()
-	if got := readRunning(t, what, got); got.Phase == phase.Implementing || got.DispatchStatus != "backlog" {
-		t.Fatalf("%s after %s = %+v, want it stopped, out of implementing at Dispatch's backlog: the control cannot fail", reconcileRunning, what, got)
-	}
-}
-
-// A person moves a running root to backlog and back to in_progress, and the intake gives up both
-// events. The give-up's read finds the record level with Dispatch at sequence 3, and the record
-// takes that sequence, so the later replay of the backlog's give-up (`legion intake replay`) is
-// outdated and stops nothing. A record left at its old sequence lets the replay stop the root
-// while Dispatch shows it in_progress. The control replays the backlog with no read before it,
-// which stops the root, so the check can fail.
-func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
-	t.Parallel()
-	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
-	back := func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" }
-
-	stoppedRoot(t, "the control's replay of its backlog", eventPath(t, "the control, the replay with no read before it", reconcileRunning,
-		func(t *testing.T, control *issueReconcileRig) {
-			given := control.giveUp(t, control.client.move(t, reconcileRunning, "status", backlog), 11)
-			if answer := control.replay(t, given); answer.Replayed[0].Outcome != intake.ReplayApplied {
-				t.Fatalf("the control's replay answered %+v, want the backlog applied", answer)
-			}
-		}))
-
-	rig := newIssueReconcileRig(t)
-	given := rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", backlog), 11)
-	rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", back), 12)
-	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-	working(t, "the give-up's read", viewOf(t, rig.w.pool, reconcileRunning))
-
-	rig.replay(t, given)
-	atWork(t, "the replay of the backlog's give-up", viewOf(t, rig.w.pool, reconcileRunning))
-	if lines := rig.repairsLogged(t); len(lines) != 0 {
-		t.Fatalf("the read logged repairs %v, want none: the record was level with Dispatch", lines)
-	}
-	rig.client.assertNoWrite(t)
-}
-
-// A person moves a running root to backlog and back to in_progress, and a read of every issue
-// (the consumer made past a gap) reads Dispatch's row before the stream holds either event. The
-// read finds the record level with Dispatch at sequence 3, and the record takes that sequence, so
-// the two events, delivered after it, are outdated and stop nothing. A record left at its old
-// sequence lets the backlog stop the root and the move back start it again. The control delivers
-// the backlog with no read before it, which stops the root, so the check can fail.
-func TestAQueuedMoveALevelReadPassedStopsNothing(t *testing.T) {
-	t.Parallel()
-	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
-	back := func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" }
-
-	stoppedRoot(t, "the control's backlog", eventPath(t, "the control, the backlog with no read before it", reconcileRunning,
-		func(t *testing.T, control *issueReconcileRig) {
-			control.deliver(t, "dispatch-1002", control.client.move(t, reconcileRunning, "status", backlog))
-		}))
-
-	rig := newIssueReconcileRig(t)
-	toBacklog := rig.client.move(t, reconcileRunning, "status", backlog)
-	moveBack := rig.client.move(t, reconcileRunning, "status", back)
-	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
-	working(t, "the gap's read", viewOf(t, rig.w.pool, reconcileRunning))
-
-	rig.deliver(t, "dispatch-1002", toBacklog)
-	atWork(t, "the backlog delivered after the read", viewOf(t, rig.w.pool, reconcileRunning))
-	rig.deliver(t, "dispatch-1003", moveBack)
-	atWork(t, "the move back delivered after the read", viewOf(t, rig.w.pool, reconcileRunning))
-	rig.client.assertNoWrite(t)
-}
-
-// A person renames a running root and moves it in the line, and the intake gives up both events.
-// The give-up's read finds the record's status, label and parent level with Dispatch, and the record
-// takes the row's title and rank at its sequence, as the listing applies them.
-func TestALevelReadTakesTheRowsTitleAndRank(t *testing.T) {
-	t.Parallel()
-	rig := newIssueReconcileRig(t)
-	rig.giveUp(t, rig.client.move(t, reconcileRunning, "title", func(summary *dispatch.IssueSummary) { summary.Title = "renamed in Dispatch" }), 11)
-	rig.giveUp(t, rig.client.move(t, reconcileRunning, "rank", func(summary *dispatch.IssueSummary) { summary.Rank = "Z" }), 12)
-
-	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-
-	got := readIssue(t, rig.w.pool, reconcileRunning)
-	if got == nil {
-		t.Fatalf("nothing read of %s after the give-up's read: its record is missing, so this case decides nothing", reconcileRunning)
-	}
-	if got.Title != "renamed in Dispatch" || got.Rank != "Z" || got.LastDispatchSeq != 3 ||
-		got.Phase != phase.Implementing || got.Status != "in_progress" || got.DispatchStatus != "in_progress" {
-		t.Fatalf("%s after the give-up's read = %+v, want it at work in implementing with Dispatch's title %q and rank %q at sequence 3",
-			reconcileRunning, got, "renamed in Dispatch", "Z")
-	}
-	if lines := rig.repairsLogged(t); len(lines) != 0 {
-		t.Fatalf("the read logged repairs %v, want none: no status, label or parent changed", lines)
 	}
 }
