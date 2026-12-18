@@ -11,19 +11,21 @@
 #                   pushes), draft flag and state; or {"unread": true, "why": ...} where the read
 #                   failed or answered less than all of it, and the run then tests as with no gate.
 #   runs.json       one read: the runs of ci.yaml on the pull request's branch, of the pull_request
-#                   event, this repository and this pull request, each with its head, status and
-#                   attempt; or {"unread": true, "why": ...}.
+#                   event, this repository and this pull request, each with its head, status,
+#                   conclusion and attempt; or {"unread": true, "why": ...}.
 #   head-runs.json  with --head-runs, or where the pull request carries merge-window:held, and where
 #                   both reads above answered: each plain ci-ok verdict at the current head of a run
 #                   in runs.json, the newest attempt's (one read, `filter=latest`), with its
-#                   conclusion; and each other run of runs.json at that head with its gate decision,
-#                   read from the gate.json of its current attempt's ci-gate-<attempt> artifact
-#                   (never an earlier attempt's, which a re-run's gate replaces), else null;
-#                   or {"unread": true, "why": ...}.
+#                   conclusion; and each other run of runs.json at that head with its status, its
+#                   gate decision, read from the gate.json of the gate job its current attempt
+#                   carries (decision, below), else null, for a run that ended cancelled with no
+#                   such record how its jobs ended (gate_jobs, below), else null, and whether both
+#                   reads answered (`read`); or {"unread": true, "why": ...}.
 # Its API calls: two, and where it reads head-runs.json one more and, for each other run of the
-# head, its current attempt's ci-gate-<attempt> download (one call where it has none, two where it
-# has one). A gate decision of a completed attempt does not change, so it is kept under
-# <dir>/gate-cache and not fetched again.
+# head, the download of its ci-gate-* artifacts (one call where it has none, two where it has one:
+# a run holds one at most, since GitHub deletes a re-run job's artifacts of the attempt before),
+# and one read of the jobs of a run that ended cancelled with no record. What a completed attempt
+# recorded does not change, so it is kept under <dir>/gate-cache and not fetched again.
 #
 # Inputs, from the environment: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_EVENT_PATH (a pull_request or
 # pull_request_review event), GITHUB_RUN_ID, and JOB_TIMEOUT_MINUTES for gh-read.sh's wait. A read
@@ -102,7 +104,7 @@ runs=
 if answer=$(gh_read gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=pull_request&per_page=100&branch=$(jq -rn --arg b "$branch" '$b | @uri')"); then
   if runs=$(jq -e -c --argjson number "$number" --arg repo "$GITHUB_REPOSITORY" '[.workflow_runs[]
       | select(.head_repository.full_name == $repo and any(.pull_requests[]?; .number == $number))
-      | {id, head_sha, status, run_attempt}]' <<< "$answer" 2> /dev/null); then
+      | {id, head_sha, status, conclusion, run_attempt}]' <<< "$answer" 2> /dev/null); then
     printf '%s\n' "$runs" > "$out/runs.json"
   else
     runs=
@@ -130,33 +132,98 @@ verdicts=$(jq -c --argjson app "$ACTIONS_APP" --argjson runs "$runs" '[.check_ru
   | {run: (.details_url // "" | capture("/actions/runs/(?<run>[0-9]+)/")? | .run | tonumber), conclusion}
   | select(.run as $run | $runs | any(.id == $run))]' <<< "$checks")
 
-# decision <run> <attempt> <status>: the gate decision that attempt's ci-gate-<attempt> artifact
-# records, or null where it records none (no artifact: another label's run, or a gate job that has
-# not uploaded yet).
+# decision <run> <attempt> <status>: the gate decision recorded by the gate job that the run's
+# current attempt carries, or null where it recorded none (no artifact: another label's run, a run
+# cancelled before its gate decided, or a gate job that has not uploaded yet). That gate job ran in
+# the current attempt, which uploads ci-gate-<attempt>, or in an earlier one where the current
+# attempt re-ran only failed jobs: GitHub deletes a re-run job's artifacts of the attempt before
+# and keeps those of a job it does not re-run, so the newest ci-gate-<n>, n up to its attempt, that
+# a run that ended holds is its gate's (#10525: run 50378409354's attempt 2 re-ran only ci-ok, kept
+# attempt 1's gate, which decided unapproved, and uploaded no ci-gate-2). A run that has not ended
+# reads its current attempt's alone: its gate may upload that yet. A record of another run, or of
+# another attempt than its artifact, is none. Fails where the download fails three times for any
+# other reason than gh's "no valid artifacts found to download", so an unread record is never read
+# as no record.
 decision() {
-  local cache="$out/gate-cache/$1-$2.json" record='{}' dir
+  local cache="$out/gate-cache/$1-$2.json" made=null dir err try found='' n
   if [ -f "$cache" ]; then
-    record=$(< "$cache")
-  else
-    dir=$(mktemp -d "$out/gate-cache/download.XXXXXX")
-    if gh_wait_reset gh run download "$1" --repo "$GITHUB_REPOSITORY" --name "ci-gate-$2" --dir "$dir" > /dev/null 2>&1 &&
-      [ -f "$dir/gate.json" ]; then
-      record=$(jq -c '{run_id, run_attempt, decision}' "$dir/gate.json" 2> /dev/null || echo '{}')
-    fi
-    rm -rf "$dir"
-    # Only an attempt that ended keeps its record: a running one may upload its own yet.
-    if [ "$3" = completed ]; then printf '%s\n' "$record" > "$cache"; fi
+    cat "$cache"
+    return 0
   fi
-  jq -c --arg run "$1" --arg attempt "$2" \
-    'if (.run_id | tostring) == $run and (.run_attempt | tostring) == $attempt then .decision else null end' <<< "$record"
+  dir=$(mktemp -d "$out/gate-cache/download.XXXXXX")
+  err=$dir.err
+  for try in 1 2 3; do
+    if gh_wait_reset --stderr "$err" gh run download "$1" --repo "$GITHUB_REPOSITORY" --pattern 'ci-gate-*' --dir "$dir" > /dev/null; then
+      found=yes
+      break
+    fi
+    if grep -q 'no valid artifacts found to download' "$err"; then
+      found=no
+      break
+    fi
+    [ "$try" -eq 3 ] || sleep $((try * ${GH_RETRY_SECONDS:-10}))
+  done
+  if [ -z "$found" ]; then
+    echo "pr-state.sh: the download of run $1's ci-gate artifacts failed: $(head -n 1 "$err")" >&2
+    rm -rf "$dir" "$err"
+    return 1
+  fi
+  if [ "$found" = yes ]; then
+    n=$2
+    while [ "$3" = completed ] && [ "$n" -gt 1 ] && [ ! -f "$dir/ci-gate-$n/gate.json" ]; do n=$((n - 1)); done
+    if [ -f "$dir/ci-gate-$n/gate.json" ]; then
+      made=$(jq -c --arg run "$1" --arg attempt "$n" \
+        'if (.run_id | tostring) == $run and (.run_attempt | tostring) == $attempt then .decision else null end' \
+        "$dir/ci-gate-$n/gate.json" 2> /dev/null) || made=null
+      [ -n "$made" ] || made=null
+    fi
+  fi
+  rm -rf "$dir" "$err"
+  # Only an attempt that ended keeps its record: a running one may upload its own yet.
+  if [ "$3" = completed ]; then printf '%s\n' "$made" > "$cache"; fi
+  printf '%s\n' "$made"
 }
 
+# gate_jobs <run> <attempt>: how that attempt's gate and targets jobs ended, null for a job it does
+# not list, and how many of its test-* jobs started (took a runner or ran a step),
+# {"gate": <conclusion>, "targets": <conclusion>, "tests_started": <n>}; fails where GitHub does
+# not answer. Read only for a run that ended cancelled with no gate record, to show it tested
+# nothing: a gate job that ended `cancelled` decided nothing, but one cut at its timeout ends so
+# too while the run goes on and its test jobs run as with no gate, so the test jobs are counted;
+# and targets skips on a draft's event and another label's, whose new attempt would skip it again.
+gate_jobs() {
+  local cache="$out/gate-cache/$1-$2.jobs.json" answer
+  if [ ! -f "$cache" ]; then
+    answer=$(gh_read gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/attempts/$2/jobs?per_page=100") || return 1
+    jq -c '{gate: ([.jobs[] | select(.name == "gate") | .conclusion] | first),
+            targets: ([.jobs[] | select(.name == "targets") | .conclusion] | first),
+            tests_started: ([.jobs[] | select(.name | startswith("test-"))
+                             | select(((.steps // []) | length) > 0 or (.runner_name // "") != "")] | length)}' \
+      <<< "$answer" > "$cache.part" && mv "$cache.part" "$cache" || return 1
+  fi
+  cat "$cache"
+}
+
+# Each run's record, or `read: false` where its download or its jobs read failed: such a run may
+# have tested, so the approval reads it as unknown and starts nothing, while the gate reads the
+# head's other runs as before and that one as undecided.
 others='[]'
-while IFS=$'\t' read -r id attempt status; do
+while IFS=$'\t' read -r id attempt status conclusion; do
   [ -n "$id" ] || continue
-  made=$(decision "$id" "$attempt" "$status")
-  others=$(jq -c --argjson id "$id" --arg status "$status" --argjson decision "$made" \
-    '. + [{id: $id, status: $status, decision: $decision}]' <<< "$others")
+  readable=true
+  if ! made=$(decision "$id" "$attempt" "$status"); then
+    echo "::warning::pr-state.sh: head-runs.json: GitHub did not answer the download of run $id's gate record" >&2
+    made=null readable=false
+  fi
+  ended=null
+  if [ "$readable" = true ] && [ "$status" = completed ] && [ "$made" = null ] && [ "$conclusion" = cancelled ]; then
+    if ! ended=$(gate_jobs "$id" "$attempt"); then
+      echo "::warning::pr-state.sh: head-runs.json: GitHub did not answer the read of run $id's jobs" >&2
+      ended=null readable=false
+    fi
+  fi
+  others=$(jq -c --argjson id "$id" --arg status "$status" --argjson decision "$made" --argjson jobs "$ended" \
+    --argjson read "$readable" '. + [{id: $id, status: $status, decision: $decision, jobs: $jobs, read: $read}]' <<< "$others")
 done < <(jq -r --arg head "$head" --argjson self "$GITHUB_RUN_ID" \
-  '.[] | select(.head_sha == $head and .id != $self) | [.id, .run_attempt, .status] | @tsv' <<< "$runs")
+  '.[] | select(.head_sha == $head and .id != $self) | [.id, .run_attempt, .status, (.conclusion // "")] | @tsv' <<< "$runs")
 jq -n --argjson verdicts "$verdicts" --argjson runs "$others" '{verdicts: $verdicts, runs: $runs}' > "$out/head-runs.json"
