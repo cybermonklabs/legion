@@ -105,12 +105,12 @@ func (c *holdingCache) holdCompletion(t *testing.T, afterSweep func()) *gate {
 // the Rewatch runs: the test opens its gates before it reads the answer (rewatched). A held hook
 // holds the watcher's applyMu, which every cache hook runs under and which Rewatch's watch takes
 // to install its watcher (kvwatch.Watcher.watch), and a recreated bucket reaches the gate through
-// the watcher it replaces as well as through Rewatch's: that watcher's consumer delivers the new
-// bucket's records, and the watcher reads the new bucket again on its own once a read of the
-// stream finds it replaced (applyCurrent, confirmStream, readAgainLater). A test that waited for
-// Rewatch with such a hook held waited until the test binary's timeout. The cache the registry
-// runs on blocks in no hook (interestCache, roleCache), so a Rewatch there waits on applyMu only
-// while a hook does its in-memory work.
+// the watcher's own read as well as through Rewatch's: the watcher's stream probe finds the
+// bucket's new creation time and reads the new bucket again by itself (confirmStream, armReread,
+// reread, watch), and that read can take the gate first. A test that waited for Rewatch with such
+// a hook held waited until the test binary's timeout. The cache the registry runs on blocks in no
+// hook (interestCache, roleCache), so a Rewatch there waits on applyMu only while a hook does its
+// in-memory work.
 func rewatchBeside(reg *Registry, conn *natsgo.Conn) <-chan error {
 	answer := make(chan error, 1)
 	go func() { answer <- reg.Rewatch(context.Background(), conn) }()
