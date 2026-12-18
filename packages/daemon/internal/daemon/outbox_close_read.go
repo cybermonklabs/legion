@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -179,16 +178,16 @@ func (r *outbox) checksReadUsed(ctx context.Context, key string) (*record.Issue,
 
 // closeReadStreaks is what the outbox keeps in memory of its project's close reads for the sweep
 // that follows a read that answers (makeFailedReadsDue): when the last read that answered did; for
-// each row whose read is failing, when its current run of failures began; and, for each row a
-// sweep chose but could not move, its attempt in flight, when that sweep's answer came. Each time
-// is the outbox's clock as it answered, never rounded or moved to UTC, so a step of the wall clock
-// cannot hide a row from the sweep while the clock keeps Go's monotonic reading. A restart forgets
-// them, and the boot's own asks make each judged read due (workflow's resume).
+// each row whose read is failing, when its current run of failures began; and, for each row a sweep
+// chose, when that sweep's answer came. Each time is the outbox's clock as it answered, never
+// rounded or moved to UTC, so a step of the wall clock cannot hide a row from the sweep while the
+// clock keeps Go's monotonic reading. A restart forgets them, and the boot's own asks make each
+// judged read due (workflow's resume).
 type closeReadStreaks struct {
 	mu         sync.Mutex
 	answeredAt time.Time
 	failing    map[int64]closeReadStreak
-	unmoved    map[int64]time.Time
+	chosen     map[int64]time.Time
 }
 
 type closeReadStreak struct {
@@ -207,15 +206,16 @@ func (s *closeReadStreaks) failed(row record.OutboxRow, now time.Time) {
 
 // failedSoon is failed, and answers whether the row retries on the short backoff: whether a read
 // of the project answered after began, the start of this attempt, where that answer would have
-// made the row due. That is an answer whose sweep chose the row and could not move it, its attempt
-// in flight (unmovedBy), or any answer where this failure is the first of the row the outbox
+// made the row due. That is an answer whose sweep chose the row, which it could not move with its
+// attempt in flight, or any answer where this failure is the first of the row the outbox
 // remembers. A row whose run of failures began before the answer before such an answer kept
-// failing while reads answered, and keeps its climb to the hour.
+// failing while reads answered, and a row whose attempt began after the answer that chose it failed
+// on a route that still fails: each keeps its climb to the hour.
 func (s *closeReadStreaks) failedSoon(row record.OutboxRow, began, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	chosenAt, chosen := s.unmoved[row.ID]
-	delete(s.unmoved, row.ID)
+	chosenAt, chosen := s.chosen[row.ID]
+	delete(s.chosen, row.ID)
 	_, held := s.failing[row.ID]
 	s.fail(row, now)
 	return chosen && chosenAt.After(began) || !held && s.answeredAt.After(began)
@@ -237,37 +237,20 @@ func (s *closeReadStreaks) ended(id int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.failing, id)
-	delete(s.unmoved, id)
-}
-
-// unmovedBy notes, for each row of due the sweep after the answer at answeredAt chose and did not
-// move (moved), that answer's time: the row's attempt was in flight, or the row is gone
-// (record.Store.ExpediteOutbox), and a failure of an attempt that began before the answer retries
-// on the short backoff (failedSoon).
-func (s *closeReadStreaks) unmovedBy(answeredAt time.Time, due map[int64]closeReadStreak, moved []int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for id := range due {
-		if slices.Contains(moved, id) {
-			continue
-		}
-		if s.unmoved == nil {
-			s.unmoved = map[int64]time.Time{}
-		}
-		s.unmoved[id] = answeredAt
-	}
+	delete(s.chosen, id)
 }
 
 // answered notes that the read of row id answered at now, forgets that row, and answers each
-// failing row whose run of failures began after the previous read that answered. Those rows stay
-// noted as failing: forgetting them would begin a new run at their next failure, after this answer,
-// and the next answer would sweep them again, so a row that never recovers would read again at
-// every answer of another row.
+// failing row whose run of failures began after the previous read that answered, noting it as
+// chosen at now (failedSoon) before any write of the sweep, so a failure that lands before the
+// sweep's update commits finds it. Those rows stay noted as failing: forgetting them would begin a
+// new run at their next failure, after this answer, and the next answer would sweep them again, so
+// a row that never recovers would read again at every answer of another row.
 func (s *closeReadStreaks) answered(id int64, now time.Time) map[int64]closeReadStreak {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.failing, id)
-	delete(s.unmoved, id)
+	delete(s.chosen, id)
 	var due map[int64]closeReadStreak
 	for failing, streak := range s.failing {
 		if streak.since.After(s.answeredAt) {
@@ -275,6 +258,10 @@ func (s *closeReadStreaks) answered(id int64, now time.Time) map[int64]closeRead
 				due = map[int64]closeReadStreak{}
 			}
 			due[failing] = streak
+			if s.chosen == nil {
+				s.chosen = map[int64]time.Time{}
+			}
+			s.chosen[failing] = now
 		}
 	}
 	s.answeredAt = now
@@ -285,7 +272,7 @@ func (s *closeReadStreaks) answered(id int64, now time.Time) map[int64]closeRead
 // after the previous read of the project that answered (closeReadStreaks.answered), now that row's
 // read answered: the route those rows failed on answers again. A row the leave dropped or a person
 // deleted since moves nothing (record.Store.ExpediteOutbox), nor does a row whose attempt is in
-// flight, whose failure then retries soon (closeReadStreaks.unmovedBy). A failure to make them due
+// flight, whose failure then retries soon (closeReadStreaks.failedSoon). A failure to make them due
 // is logged and fails nothing: each such row still reads at its own retry, or soon where its
 // attempt was in flight.
 func (r *outbox) makeFailedReadsDue(ctx context.Context, row record.OutboxRow) {
@@ -308,12 +295,10 @@ func (r *outbox) makeFailedReadsDue(ctx context.Context, row record.OutboxRow) {
 		}
 		return nil
 	}); err != nil {
-		r.closeReads.unmovedBy(now, due, nil)
 		r.log.Warn("outbox close read answered, and the reads that began failing since the previous answer could not be made due; each reads at its own retry",
 			"row", row.ID, "issue", row.Issue, "error", err)
 		return
 	}
-	r.closeReads.unmovedBy(now, due, moved)
 	for _, id := range moved {
 		r.log.Info("outbox close read answered; a read that began failing since the previous answer is made due",
 			"row", id, "issue", due[id].issue, "answered_row", row.ID, "failing_since", due[id].since)

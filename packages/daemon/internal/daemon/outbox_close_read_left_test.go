@@ -650,3 +650,28 @@ func TestACloseReadThatFailsWhileAnotherAnswersRetriesSoon(t *testing.T) {
 		})
 	}
 }
+
+// A read the sweep chose with its attempt in flight retries soon however its failure falls against
+// the sweep's transaction: the choice is noted as the sweep makes it, so a failure that lands
+// before the sweep's update commits still finds it. A read the sweep chose whose attempt began after
+// the answer failed on a route that still fails, and keeps its hour.
+func TestASweptReadFailingBeforeTheSweepCommitsRetriesSoon(t *testing.T) {
+	t.Parallel()
+	var streaks closeReadStreaks
+	inFlight := record.OutboxRow{ID: 7, Kind: record.OutboxKindCloseRead, Issue: "LEGION-210"}
+	after := record.OutboxRow{ID: 8, Kind: record.OutboxKindCloseRead, Issue: "LEGION-211"}
+	t0 := closeReadLeftStart
+	streaks.failed(inFlight, t0)
+	streaks.failed(after, t0)
+	began := t0.Add(10 * time.Second)
+	due := streaks.answered(1, t0.Add(20*time.Second))
+	if _, chosen := due[inFlight.ID]; !chosen {
+		t.Fatalf("the sweep after the answer chose %v, want row %d, failing since before any answer", due, inFlight.ID)
+	}
+	if !streaks.failedSoon(inFlight, began, t0.Add(25*time.Second)) {
+		t.Fatalf("row %d, chosen with its attempt in flight, failed before the sweep's update committed and keeps its hour; want the short retry", inFlight.ID)
+	}
+	if streaks.failedSoon(after, t0.Add(30*time.Second), t0.Add(40*time.Second)) {
+		t.Fatalf("row %d, chosen and run after the answer, failed and retries soon; want its hour", after.ID)
+	}
+}
