@@ -528,20 +528,15 @@ func TestLean_Faults_ProgressAttesterUnreadWaits_control(t *testing.T) {
 
 var faultsProgressMergedGateWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressMergedGateWaits",
 	"Workflow.Faults.ProgressMergedGateWaits.refutes",
-	"Workflow.Faults.ProgressMergedGateWaits.planted_releasable",
-	"Workflow.Faults.ProgressMergedGateWaits.planted_not_excluded",
+	"Workflow.Faults.ProgressMergedGateWaits.refutes_excluded",
 	"Workflow.Faults.ProgressMergedGateWaits.control")
 
 func TestLean_Faults_ProgressMergedGateWaits_refutes(t *testing.T) {
 	faultsProgressMergedGateWaits.Check(t, "Workflow.Faults.ProgressMergedGateWaits.refutes")
 }
 
-func TestLean_Faults_ProgressMergedGateWaits_planted_releasable(t *testing.T) {
-	faultsProgressMergedGateWaits.Check(t, "Workflow.Faults.ProgressMergedGateWaits.planted_releasable")
-}
-
-func TestLean_Faults_ProgressMergedGateWaits_planted_not_excluded(t *testing.T) {
-	faultsProgressMergedGateWaits.Check(t, "Workflow.Faults.ProgressMergedGateWaits.planted_not_excluded")
+func TestLean_Faults_ProgressMergedGateWaits_refutes_excluded(t *testing.T) {
+	faultsProgressMergedGateWaits.Check(t, "Workflow.Faults.ProgressMergedGateWaits.refutes_excluded")
 }
 
 func TestLean_Faults_ProgressMergedGateWaits_control(t *testing.T) {
@@ -549,26 +544,21 @@ func TestLean_Faults_ProgressMergedGateWaits_control(t *testing.T) {
 }
 
 var faultsProgressLinkedRejection = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressLinkedRejection",
-	"Workflow.Faults.ProgressLinkedRejection.refutes",
-	"Workflow.Faults.ProgressLinkedRejection.run_refutes",
-	"Workflow.Faults.ProgressLinkedRejection.planted2_failedAtHead",
-	"Workflow.Faults.ProgressLinkedRejection.planted2_not_excluded",
+	"Workflow.Faults.ProgressLinkedRejection.round1",
+	"Workflow.Faults.ProgressLinkedRejection.round2",
+	"Workflow.Faults.ProgressLinkedRejection.each_round_has_a_move",
 	"Workflow.Faults.ProgressLinkedRejection.control")
 
-func TestLean_Faults_ProgressLinkedRejection_refutes(t *testing.T) {
-	faultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.refutes")
+func TestLean_Faults_ProgressLinkedRejection_round1(t *testing.T) {
+	faultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.round1")
 }
 
-func TestLean_Faults_ProgressLinkedRejection_run_refutes(t *testing.T) {
-	faultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.run_refutes")
+func TestLean_Faults_ProgressLinkedRejection_round2(t *testing.T) {
+	faultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.round2")
 }
 
-func TestLean_Faults_ProgressLinkedRejection_planted2_failedAtHead(t *testing.T) {
-	faultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.planted2_failedAtHead")
-}
-
-func TestLean_Faults_ProgressLinkedRejection_planted2_not_excluded(t *testing.T) {
-	faultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.planted2_not_excluded")
+func TestLean_Faults_ProgressLinkedRejection_each_round_has_a_move(t *testing.T) {
+	faultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.each_round_has_a_move")
 }
 
 func TestLean_Faults_ProgressLinkedRejection_control(t *testing.T) {

@@ -841,22 +841,22 @@ MODULES = {
         "Cores.Workflow.C5",
     ],
     "Cores.Workflow.Faults.ProgressAttesterUnreadWaits": [
-        "Cores.Workflow.ProgressFact",
+        "Cores.Workflow.ProgressStated",
     ],
     "Cores.Workflow.Faults.ProgressGateUnreadWaits": [
-        "Cores.Workflow.ProgressFact",
+        "Cores.Workflow.ProgressStated",
     ],
     "Cores.Workflow.Faults.ProgressLackingWaits": [
-        "Cores.Workflow.ProgressFact",
+        "Cores.Workflow.ProgressStated",
     ],
     "Cores.Workflow.Faults.ProgressLinkedRejection": [
-        "Cores.Workflow.ProgressFact",
+        "Cores.Workflow.ProgressStated",
     ],
     "Cores.Workflow.Faults.ProgressMergedGateWaits": [
-        "Cores.Workflow.ProgressFact",
+        "Cores.Workflow.ProgressStated",
     ],
     "Cores.Workflow.Faults.ProgressUnreadWaits": [
-        "Cores.Workflow.ProgressFact",
+        "Cores.Workflow.ProgressStated",
     ],
     "Cores.Workflow.Faults.PullRequestIgnored": [
         "Cores.Workflow.PullRequestRules",
@@ -1060,10 +1060,13 @@ MODULES = {
     "Cores.Workflow.ProgressCloseLacking": [
         "Cores.Workflow.C5",
         "Cores.Workflow.GateRules",
+        "Cores.Workflow.ProgressAttestPass",
         "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.ProgressSettle",
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.Rows.EnterExact",
+        "Cores.Workflow.SettleFixpoint",
     ],
     "Cores.Workflow.ProgressCloseRead": [
         "Cores.Workflow.ProgressCloseLacking",
@@ -1108,6 +1111,7 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressFact": [
         "Cores.Workflow.ProgressCloseWhole",
+        "Cores.Workflow.ProgressStated",
         "Cores.Workflow.ProgressWhole",
         "Cores.Workflow.ProgressWrites",
     ],
@@ -1154,6 +1158,10 @@ MODULES = {
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.Rows.LastImpl",
         "Cores.Workflow.SettleKeeps",
+    ],
+    "Cores.Workflow.ProgressStated": [
+        "Cores.Workflow.Progress",
+        "Cores.Workflow.ProgressClose",
     ],
     "Cores.Workflow.ProgressWhole": [
         "Cores.Workflow.Progress",

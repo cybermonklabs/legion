@@ -5729,13 +5729,10 @@
     { "name": "Workflow.Progress.HeldOccupantCx.cx_unreleased", "module": "Cores.Workflow.ProgressRelease2", "test": "TestLean_Progress_held_cx_unreleased" },
     { "name": "Workflow.Progress.HeldOccupantCx.control_released", "module": "Cores.Workflow.ProgressRelease2", "test": "TestLean_Progress_held_control_released" },
     { "name": "Workflow.Faults.ProgressMergedGateWaits.refutes", "module": "Cores.Workflow.Faults.ProgressMergedGateWaits", "test": "TestLean_Faults_ProgressMergedGateWaits_refutes" },
-    { "name": "Workflow.Faults.ProgressMergedGateWaits.planted_releasable", "module": "Cores.Workflow.Faults.ProgressMergedGateWaits", "test": "TestLean_Faults_ProgressMergedGateWaits_planted_releasable" },
-    { "name": "Workflow.Faults.ProgressMergedGateWaits.planted_not_excluded", "module": "Cores.Workflow.Faults.ProgressMergedGateWaits", "test": "TestLean_Faults_ProgressMergedGateWaits_planted_not_excluded" },
     { "name": "Workflow.Faults.ProgressMergedGateWaits.control", "module": "Cores.Workflow.Faults.ProgressMergedGateWaits", "test": "TestLean_Faults_ProgressMergedGateWaits_control" },
-    { "name": "Workflow.Faults.ProgressLinkedRejection.refutes", "module": "Cores.Workflow.Faults.ProgressLinkedRejection", "test": "TestLean_Faults_ProgressLinkedRejection_refutes" },
-    { "name": "Workflow.Faults.ProgressLinkedRejection.run_refutes", "module": "Cores.Workflow.Faults.ProgressLinkedRejection", "test": "TestLean_Faults_ProgressLinkedRejection_run_refutes" },
-    { "name": "Workflow.Faults.ProgressLinkedRejection.planted2_failedAtHead", "module": "Cores.Workflow.Faults.ProgressLinkedRejection", "test": "TestLean_Faults_ProgressLinkedRejection_planted2_failedAtHead" },
-    { "name": "Workflow.Faults.ProgressLinkedRejection.planted2_not_excluded", "module": "Cores.Workflow.Faults.ProgressLinkedRejection", "test": "TestLean_Faults_ProgressLinkedRejection_planted2_not_excluded" },
+    { "name": "Workflow.Faults.ProgressLinkedRejection.round1", "module": "Cores.Workflow.Faults.ProgressLinkedRejection", "test": "TestLean_Faults_ProgressLinkedRejection_round1" },
+    { "name": "Workflow.Faults.ProgressLinkedRejection.round2", "module": "Cores.Workflow.Faults.ProgressLinkedRejection", "test": "TestLean_Faults_ProgressLinkedRejection_round2" },
+    { "name": "Workflow.Faults.ProgressLinkedRejection.each_round_has_a_move", "module": "Cores.Workflow.Faults.ProgressLinkedRejection", "test": "TestLean_Faults_ProgressLinkedRejection_each_round_has_a_move" },
     { "name": "Workflow.Faults.ProgressLinkedRejection.control", "module": "Cores.Workflow.Faults.ProgressLinkedRejection", "test": "TestLean_Faults_ProgressLinkedRejection_control" }
   ],
   "faults": [
@@ -7525,6 +7522,16 @@
       "test": "TestLean_Faults_ProgressAttesterUnreadWaits_refutes_excluded",
       "valid": "Workflow.Faults.ProgressAttesterUnreadWaits.control",
       "valid_test": "TestLean_Faults_ProgressAttesterUnreadWaits_control"
+    },
+    {
+      "id": "progress-row4-merged-gate-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ProgressMergedGateWaits",
+      "refutes": "Workflow.Progress.fact_keeps_progress_step",
+      "witness": "Workflow.Faults.ProgressMergedGateWaits.refutes_excluded",
+      "test": "TestLean_Faults_ProgressMergedGateWaits_refutes_excluded",
+      "valid": "Workflow.Faults.ProgressMergedGateWaits.control",
+      "valid_test": "TestLean_Faults_ProgressMergedGateWaits_control"
     }
   ]
 }
