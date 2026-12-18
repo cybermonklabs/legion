@@ -1791,13 +1791,32 @@ for (const cause of [
               () => screen.queryAllByText(NEWER_CONTENT_LINE).length > 0,
               "the refusal of content this build cannot read drawn"
             );
+            const drawnAt = Date.now();
             if (cause === "newer-content retry after a minute") {
               for (const delay of [0, 1_000, 2_000, 4_000, 8_000]) {
                 const asked = named.length;
+                const askedAt = Date.now();
                 await tick(delay);
                 await onRealTurns(
                   () => named.length === asked + 1 && inFlight === 0,
-                  "the short retry answered"
+                  "the short retry answered",
+                  {
+                    // What the page holds when the retry does not come: the text reads sent and
+                    // out, the browser document's visibility, and each query the client keeps.
+                    state: () =>
+                      `after the ${delay} ms wait: ${named.length - asked} reads sent, ${inFlight} out, ` +
+                      `${asked} sent before the wait, the clock ${askedAt - drawnAt} ms past the drawn line at the wait and ${Date.now() - askedAt} ms on since, ` +
+                      `document ${browser.visibilityState}, newer-content line ` +
+                      `${screen.queryAllByText(NEWER_CONTENT_LINE).length > 0 ? "drawn" : "absent"}; ` +
+                      client
+                        .getQueryCache()
+                        .getAll()
+                        .map(
+                          (query) =>
+                            `${JSON.stringify(query.queryKey)} ${query.state.status}/${query.state.fetchStatus}`
+                        )
+                        .join(", "),
+                  }
                 );
                 await tick(0);
               }
