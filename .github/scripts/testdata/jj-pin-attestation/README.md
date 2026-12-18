@@ -7,7 +7,7 @@ Each shape is three files: `<shape>.out` is what gh printed on standard output, 
 Where a shape lists more than one command below, each of them printed exactly these bytes (`cmp` of the captures).
 No file holds a credential.
 
-The archives are gh_2.98.0_linux_amd64.tar.gz of cli/cli's release v2.98.0, whose sha256 is 3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de, and jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz of sjawhar/jj's release v0.46.0-sami.20261128-120945, whose sha256 is 7de9194d37b14ff2c1dc9271fbfb1f72622653a686feb7f83e80c229d207e565, the archive the `jj` row of `.github/ci-tools.yaml` pins:
+The archives are gh_2.98.0_linux_amd64.tar.gz of cli/cli's release v2.98.0, whose sha256 is 3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de, and jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz of sjawhar/jj's release v0.46.0-sami.20261128-120945, whose sha256 is 7de9194d37b14ff2c1dc9271fbfb1f72622653a686feb7f83e80c229d207e565, the archive the `jj` row of `.github/ci-tools.yaml` pinned until it moved to v0.46.0-sami.20261209-063922:
 
 ```sh
 gh release download v2.98.0 -R cli/cli -p 'gh_*_linux_amd64.tar.gz'

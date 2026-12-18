@@ -44,7 +44,7 @@
 #   6. gh's words that carry a carriage return, a planted `\r::warning::` in its last line, stay
 #      on the refusal's own line, each carriage return written as a space;
 #   7. a changed pin whose release has no attestation fails and names the release: both rows move to
-#      the sjawhar/jj release the manifest pins.
+#      sjawhar/jj's release v0.46.0-sami.20261128-120945, whose archives carry none.
 # Every case runs under `timeout`, so a script that waits for ever fails its case.
 #
 # NO CASE REACHES THE NETWORK: every case is the fixture origin, the captured files, the stand-in
@@ -102,6 +102,8 @@ shift 3
 repo='' identity='' signer='' ref='' json=''
 while [ "$#" -gt 0 ]; do
   case $1 in
+    # Every captured attestation was made on a GitHub-hosted runner, so the flag refuses none.
+    --deny-self-hosted-runners) shift; continue ;;
     --repo) repo=$2 ;;
     --cert-identity) identity=$2 ;;
     --signer-workflow) signer=$2 ;;
@@ -283,8 +285,8 @@ check "fetches each new archive by its release download address" \
   "$(is "$curl_calls" "file://$work/origin/cli/cli/releases/download/v2.98.0/jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz
 file://$work/origin/cli/cli/releases/download/v2.98.0/jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz")"
 check "and asks gh once for each archive its row's primary_digest holds, for the repository, the whole identity and the ref the row names" \
-  "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | \1 |' <<<"$gh_calls")" "attestation verify jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk | $x86
-attestation verify jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk | $arm")"
+  "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | \1 |' <<<"$gh_calls")" "attestation verify jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners | $x86
+attestation verify jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners | $arm")"
 check "and says each attestation verifies, made by that workflow on that ref" \
   "$(contains "$out" "^jj-pin-attestation: jj-aarch64: the attestation of jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz (sha256 $arm) verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
 check "and refuses nothing" "$(is "$(contains "$out" '::error::')" false)"
@@ -294,8 +296,8 @@ echo "case: a changed pin whose attestation does not verify fails and says it do
 run_case does-not-verify altered "${old[@]}" cli/cli 2.98.0 address "${cli_from[@]}"
 check "exits 1" "$(is "$status" 1)"
 check "after it asked gh to verify each archive, held to the row's identity and ref and then to the ref alone" \
-  "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | <archive> |; s/ \| [0-9a-f]{64}$//' <<<"$gh_calls" | sort | uniq -c | sed 's/^ *//')" "2 attestation verify <archive> --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk
-2 attestation verify <archive> --repo cli/cli --source-ref refs/heads/trunk --format json")"
+  "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | <archive> |; s/ \| [0-9a-f]{64}$//' <<<"$gh_calls" | sort | uniq -c | sed 's/^ *//')" "2 attestation verify <archive> --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners
+2 attestation verify <archive> --repo cli/cli --source-ref refs/heads/trunk --deny-self-hosted-runners --format json")"
 check "says the attestation does not verify, naming the row, the archive, the repository and gh's words" \
   "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) does not verify for cli/cli: gh attestation verify exited 1: Error: verifying with issuer \"sigstore.dev\"$")"
 check "and names no other cause" \
@@ -307,7 +309,7 @@ echo "case: a changed pin whose attestation another workflow or a run on another
 run_case other-workflow genuine "${old[@]}" cli/cli 2.98.0 address .github/workflows/deploy refs/heads/trunk
 check "another workflow: exits 1" "$(is "$status" 1)"
 check "and asked gh for the whole identity the row names" \
-  "$(is "$(grep -c -- "--cert-identity https://github.com/cli/cli/.github/workflows/deploy@refs/heads/trunk --source-ref refs/heads/trunk | " <<<"$gh_calls")" 2)"
+  "$(is "$(grep -c -- "--cert-identity https://github.com/cli/cli/.github/workflows/deploy@refs/heads/trunk --source-ref refs/heads/trunk --deny-self-hosted-runners | " <<<"$gh_calls")" 2)"
 check "and names the identity the attestation carries beside the one the row holds it to" \
   "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) verifies for cli/cli on refs/heads/trunk, but another workflow made it: its identity is $cli_identity, and this row holds it to https://github.com/cli/cli/.github/workflows/deploy@refs/heads/trunk$")"
 # Another ref, with the attestation's own workflow: its control takes the ref from the attestation
@@ -354,7 +356,7 @@ run_case no-attestation none "${old[@]}" sjawhar/jj 0.46.0-sami.20261128-120945 
 jj_x86=$(archive_of sjawhar/jj 0.46.0-sami.20261128-120945 x86_64)
 check "exits 1" "$(is "$status" 1)"
 check "after it asked gh once for each archive, held to the release workflow and its ref" \
-  "$(is "$(grep -c -- '^attestation verify .* --repo sjawhar/jj --cert-identity https://github.com/sjawhar/jj/.github/workflows/sami-build.yml@refs/heads/sami --source-ref refs/heads/sami | ' <<<"$gh_calls")" 2)"
+  "$(is "$(grep -c -- '^attestation verify .* --repo sjawhar/jj --cert-identity https://github.com/sjawhar/jj/.github/workflows/sami-build.yml@refs/heads/sami --source-ref refs/heads/sami --deny-self-hosted-runners | ' <<<"$gh_calls")" 2)"
 check "and no more" "$(is "$(wc -l <<<"$gh_calls")" 2)"
 check "names the release and says it has no attestation" \
   "$(contains "$out" "^::error::jj-pin-attestation: jj: the release v0.46.0-sami.20261128-120945 of sjawhar/jj has no attestation: GitHub holds none for its archive jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz (sha256 $jj_x86), so nothing proves which build made it, and a person decides whether CI takes this release$")"

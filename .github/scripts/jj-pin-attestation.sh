@@ -67,7 +67,8 @@ guarded() {
   token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   echo "::stop-commands::$token" >&2
   "$@" || status=$?
-  echo "::$token::" >&2
+  # A line break first, so text the command left without one ends before the marker.
+  printf '\n::%s::\n' "$token" >&2
   return "$status"
 }
 
@@ -188,7 +189,7 @@ for row in "${changed[@]}"; do
   fi
   read -r sha256 _ < <(sha256sum -- "$archive")
   verify_status=0
-  answer=$(gh attestation verify "$archive" --repo "$repo" --cert-identity "$identity" --source-ref "$ref" 2>&1) || verify_status=$?
+  answer=$(gh attestation verify "$archive" --repo "$repo" --cert-identity "$identity" --source-ref "$ref" --deny-self-hosted-runners 2>&1) || verify_status=$?
   if [ "$verify_status" -eq 0 ]; then
     echo "jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) verifies for $repo, made by $identity on $ref"
     continue
@@ -201,10 +202,15 @@ for row in "${changed[@]}"; do
   # gh answers an attestation another workflow made in the words it answers one that does not
   # verify, so a second read, held to the repository and the ref alone, tells them apart.
   second_status=0
-  found=$(gh attestation verify "$archive" --repo "$repo" --source-ref "$ref" --format json 2> "$scratch/second.err") || second_status=$?
+  found=$(gh attestation verify "$archive" --repo "$repo" --source-ref "$ref" --deny-self-hosted-runners --format json 2> "$scratch/second.err") || second_status=$?
   second=$(cat "$scratch/second.err")
+  made_by=''
   if [ "$second_status" -eq 0 ]; then
-    made_by=$(jq -r '[.[].verificationResult.signature.certificate.subjectAlternativeName] | unique | join(", ")' <<<"$found" || true)
+    made_by=$(jq -r '[.[].verificationResult.signature.certificate.subjectAlternativeName] | unique | join(", ")' <<<"$found" | first_line || true)
+  fi
+  # An attestation of the identity the row holds it to that the second read finds is one the first
+  # read failed for another reason (a refused or failed request): gh's first answer says which.
+  if [ "$second_status" -eq 0 ] && [[ $made_by != *"$identity"* ]]; then
     echo "::error::jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) verifies for $repo on $ref, but another workflow made it: its identity is ${made_by:-one gh does not name}, and this row holds it to $identity" >&2
   elif grep -q 'expected SourceRepositoryRef' <<<"$second"; then
     # gh's lines can carry the server's text, and a carriage return in one quoted below would end
