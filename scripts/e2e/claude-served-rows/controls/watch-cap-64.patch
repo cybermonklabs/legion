@@ -1,0 +1,19 @@
+diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
+--- a/packages/claude-envoy/src/user-turn-router.ts
++++ b/packages/claude-envoy/src/user-turn-router.ts
+@@ -1122,7 +1122,14 @@ export function createUserTurnRouter(
+     row: boolean
+     take: boolean
+   }
+-  const lateWrites = new Map<string, LateWatch>()
++  const lateWrites = new (class extends Map<string, LateWatch> {
++    override set(uuid: string, late: LateWatch): this {
++      super.set(uuid, late)
++      for (const oldest of this.keys())
++        if (this.size > ANSWERED_DELIVERIES_MAX) this.delete(oldest)
++      return this
++    }
++  })()
+ 
+   const persistLateWrites = (): Promise<void> =>
+     state.saveLateWrites(

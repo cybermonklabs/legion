@@ -1,0 +1,22 @@
+diff --git a/packages/envoy/internal/dispatch/api/message_write_receipts.go b/packages/envoy/internal/dispatch/api/message_write_receipts.go
+--- a/packages/envoy/internal/dispatch/api/message_write_receipts.go
++++ b/packages/envoy/internal/dispatch/api/message_write_receipts.go
+@@ -37,8 +37,8 @@
+ // alone sets. A later host failure, stored reply or receipt that corrects the expiry clears it.
+ // A stored reply, host failure or withdrawal stays settled. The partial index message_write_receipts_due
+ // (migration 20261205040649) states the same predicate, so it keeps matching the worker's reads.
+-const messageDeliverySettledSQL = `(withdrawn_at is not null or reply_id is not null or
++const messageDeliverySettledSQL = `(withdrawn_at is not null or reply_id is not null or reply_reason is not null or
+ 	(state = 'failed' and write_receipt_expired_at is null))`
+ 
+ // pendingWriteReceiptSQL is every read of the deadline worker: due selection, the next deadline,
+ // the recheck of a session not gone and the locked reconciliation. A stored reply, host failure,
+@@ -49,7 +49,7 @@
+ const pendingWriteReceiptSQL = `write_receipt = 'pending' and not ` + messageDeliverySettledSQL
+ 
+ func messageDeliverySettled(attempt model.MessageDelivery) bool {
+-	return attempt.WithdrawnAt != nil || attempt.ReplyID != nil ||
++	return attempt.WithdrawnAt != nil || attempt.ReplyID != nil || attempt.ReplyReason != nil ||
+ 		attempt.State == model.DeliveryStateFailed && attempt.WriteReceiptExpiredAt == nil
+ }
+ 

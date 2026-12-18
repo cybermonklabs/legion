@@ -48,6 +48,14 @@ import {
   heldUndecidedBehind,
 } from "./lib/served-rows-held";
 import {
+  codedGone,
+  codedLaterOutcome,
+  heldResend,
+  heldWriter,
+  mergedRow,
+  watch65,
+} from "./lib/served-rows-held-reply";
+import {
   heldStale,
   heldStaleRestart,
   heldStopUndecided,
@@ -206,7 +214,8 @@ const ROWS: Row[] = [
   {
     name: "undecided-live",
     check: "c-not-lost-local",
-    procedure: "(12) L2: undecided at its bound, through a reload and past the deadline",
+    procedure:
+      "(12) L2 and Layout: undecided at its bound, its cannot-be-told reply under the held line with no Failed: headline, through a reload and past the deadline",
     hooks: "no: Claude Code is frozen through every claim",
     run: undecidedLive,
   },
@@ -578,6 +587,57 @@ const ROWS: Row[] = [
       "yes, by design: the person's UserPromptSubmit hook holds F's prompt check, beside the role plugin's, which fails at once",
     run: stopCheck,
   },
+  {
+    name: "coded-gone",
+    check: "c-held-status-view",
+    procedure:
+      "Coded-gone and Inbox-thread: a Send never handed over (the bridge's first read of the transcript failed) with its coded reply, past Dispatch's gone deadline",
+    hooks: "no: the Send is never handed over, and the session is killed before the deadline",
+    run: codedGone,
+  },
+  {
+    name: "coded-later-outcome",
+    check: "c-held-status-view",
+    procedure:
+      "Coded-written's and Coded-reply's cards, Reply-gone's replacement and M3's host refusal: a written receipt, and the prompt hook's block, after the coded reply",
+    hooks:
+      "no: the row's own UserPromptSubmit hook blocks the second Send at its turn's start, whatever the role plugin's hooks do",
+    run: codedLaterOutcome,
+  },
+  {
+    name: "merged-row",
+    check: "c-held-status-view",
+    procedure:
+      "Merged-row: a Send Claude Code took into a later row that names it in mergedSendUuids, written once by the restarted claude-envoy",
+    hooks: "no: the claims follow the fold's row, the bridge's take and claude-envoy's restore",
+    run: mergedRow,
+  },
+  {
+    name: "held-resend",
+    check: "c-held-status-view",
+    procedure:
+      "Resend: the hold, clear and session-count reports refused, then unanswered, then taken (the session's Dispatch proxy); a Stop during the outage",
+    hooks:
+      "no: the claims follow the bridge's held reports and Dispatch's answer to the Stop of the daemon's turn",
+    run: heldResend,
+  },
+  {
+    name: "watch-65",
+    check: "c-held-status-view",
+    procedure:
+      "Watch-65: 65 Sends answered transcript_unread, watched at once, each written after a restart of claude-envoy",
+    hooks:
+      "no: Claude Code is frozen until every Send is answered, and the claims are of the written receipts after",
+    run: watch65,
+  },
+  {
+    name: "held-writer",
+    check: "c-held-status-view",
+    procedure:
+      "M4: every held report, this row's and each earlier row's on the pin, sent by the bridge's own process (the Dispatch proxy's trace)",
+    hooks: "no: the claim is of which process sent each held report",
+    run: heldWriter,
+  },
 ];
 
 // Each control is a patch under claude-served-rows/controls/ that the shell applies to the
@@ -651,6 +711,13 @@ const CONTROLS: Record<string, string[]> = {
   "names-before-withdrawal-record": ["stop-kill-withdrawal"],
   "restart-withdraws-despite-response": ["stop-kill-response"],
   "stop-check-not-taken": ["stop-check"],
+  "coded-reply-settled": ["coded-gone", "coded-later-outcome"],
+  "expiry-above-coded-reply": ["coded-gone"],
+  "thread-no-unknown-status": ["coded-gone"],
+  "merged-row-uuid-alone": ["merged-row"],
+  "held-report-not-resent": ["held-resend"],
+  "watch-cap-64": ["watch-65"],
+  "plugin-held-writer": ["held-writer"],
 };
 
 function flag(args: string[], name: string): string | undefined {

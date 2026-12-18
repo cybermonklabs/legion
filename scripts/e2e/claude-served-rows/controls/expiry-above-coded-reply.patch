@@ -1,0 +1,11 @@
+diff --git a/packages/dispatch/web/src/features/conversation/delivery.ts b/packages/dispatch/web/src/features/conversation/delivery.ts
+--- a/packages/dispatch/web/src/features/conversation/delivery.ts
++++ b/packages/dispatch/web/src/features/conversation/delivery.ts
+@@ -304,6 +304,7 @@ export function attemptOutcome(
+   if (latest.withdrawnAt != null) return "withdrawn";
+   if (latest.writeReceipt === "written") return "written";
+   if (latest.writeReceipt === "taken") return "taken";
++  if (latest.writeReceiptExpiredAt != null) return "unconfirmed";
+   if (latest.replyReason === "transcript_unread") return "not-yet-known";
+   if (latest.handoff === "recorded" && ended(latest)) return "pending";
+   if (latest.handoff === "pending" && ended(latest)) return "unconfirmed";

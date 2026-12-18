@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/heldreport.go b/packages/daemon/internal/claudebridge/heldreport.go
+--- a/packages/daemon/internal/claudebridge/heldreport.go
++++ b/packages/daemon/internal/claudebridge/heldreport.go
+@@ -636,7 +636,7 @@ func (r *heldReports) post(ctx context.Context, send heldSend) bool {
+ 	case status/100 != 2:
+ 		r.logOnce(send.kind, refusalKind(status, answer), "Dispatch refused %s: %d %s%s", send.what, status, strings.TrimSpace(string(answer)), then)
+ 	}
+-	return again
++	return false
+ }
+ 
+ // heldAgain is whether a call to Dispatch that answered status and answer, or failed with err,

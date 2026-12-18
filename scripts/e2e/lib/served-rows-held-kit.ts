@@ -333,10 +333,12 @@ export function armReplyKill(
 
 // ---- H3: the session's Dispatch proxy ------------------------------------------------------------
 
-/** The bridge's held reports: an attempt's (`/api/v2/messages/<id>/deliveries/<n>/held-reports`)
- *  and the session's count (`/api/v2/agents/<session>/held-reports`). */
+/** The held reports: an attempt's (`/api/v{1,2}/messages/<id>/deliveries/<n>/held-reports`) and
+ *  the session's count (`/api/v{1,2}/agents/<session>/held-reports`). The bridge posts version 2,
+ *  and envoy-client's own writers (`setMessageDeliveryHeld`, `setSessionHeld`) version 1, so a
+ *  writer other than the bridge is seen on either. */
 export const HELD_REPORT_ROUTE =
-  /^\/api\/v2\/(?:agents\/[^/]+|messages\/[^/]+\/deliveries\/\d+)\/held-reports$/;
+  /^\/api\/v[12]\/(?:agents\/[^/]+|messages\/[^/]+\/deliveries\/\d+)\/held-reports$/;
 
 /** A reply to a Send, the bridge's or the claude-envoy server's. */
 export const REPLY_ROUTE = /^\/api\/v1\/messages\/[^/]+\/reply$/;
