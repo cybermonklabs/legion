@@ -965,5 +965,10 @@
     "label": "v264t-press-trace",
     "entry": "e2e/live-press-trace.e2e.ts",
     "titles": null
+  },
+  {
+    "label": "v264t-press-profile",
+    "entry": "e2e/live-press-profile.e2e.ts",
+    "titles": null
   }
 ]
