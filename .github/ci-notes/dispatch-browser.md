@@ -15,6 +15,9 @@ Every job of the Dispatch suite's full browser lane is in one place.
 .github/workflows/dispatch-browser-nightly.yaml calls it on main's tip every night, under the job
 id dispatch-browser, which it passes as `job`: GitHub puts it before every job name of this file
 (`dispatch-browser / shard (1)`), and it starts every artifact name.
+A dispatch of the nightly on any ref but main runs its re-record job alone: its `main-only` job holds the lane to main, and compares the ref in the shell, since an expression compares strings without regard to case.
+A branch runs the suite's Bazel targets with one job of ci.yaml instead, `gh workflow run ci.yaml --ref <branch> -f job=test-browser`, and `-f job=test-x86_64` for the targets that run Playwright on the host; neither runs this file's merge and flake-rate jobs.
+So a change to this file runs here only once it is on main.
 ci.yaml calls this file no longer. Its test legs run the same Bazel targets, each where the
 graph places it: the shard, alone and reference targets, tagged `browser`, in the `test-browser`
 legs, and the two-process, verified GitHub, two-process witness, embedder, ask-card, visual and
