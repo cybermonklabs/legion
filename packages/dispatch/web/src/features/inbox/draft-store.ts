@@ -1,5 +1,7 @@
 import { type Dispatch, type SetStateAction, useCallback, useSyncExternalStore } from "react";
 
+import { keyedListeners } from "../../lib/keyed-listeners";
+import { ownWords } from "../threads/quote-reply";
 import {
   entryNames,
   pageStorage,
@@ -13,10 +15,15 @@ import {
 export const EMPTY_DRAFT_REFUSAL = "Write something first.";
 
 /** Why a send that posts what the box holds refuses `text`, or `null` where it does not: the
- *  one rule, because the open card's Ask back and the answered ask's Reply are the same send. */
+ *  one rule, because the open card's Ask back and the answered ask's Reply are the same send.
+ *  A quote alone (`> ` lines) is the words the reply answers, not a reply (`ownWords`). */
 export function emptyDraftRefusal(text: string): string | null {
-  return text.trim() === "" ? EMPTY_DRAFT_REFUSAL : null;
+  return ownWords(text).trim() === "" ? EMPTY_DRAFT_REFUSAL : null;
 }
+
+/** A fact a host reads of a draft (`DraftStore.useSelected`): a value React compares by value, so
+ *  the host re-renders only when the fact changes. */
+type DraftFact = string | number | boolean | null | undefined;
 
 /** One keyed store of unsent drafts, and the ways its callers reach it. Its drafts are `D`: text
  *  (`createDraftStore`), or the records a store's own `DraftKind` keeps (the reply drafts',
@@ -34,9 +41,12 @@ export interface DraftStore<D = string> {
    *  calls it after each test, since the store outlives any one render. */
   reset(): void;
   /** Writes the key's draft - the draft, or an updater, which reads the draft as it is now - and
-   *  tells every field holding that key; an empty draft (`""`, or a record with no text) forgets
-   *  it. A draft that says what the key already holds is no write, whatever else it carries. */
+   *  tells every field holding that key. An empty draft, as defined by `DraftKind`, forgets it.
+   *  A draft that says what the key already holds is no write. */
   set(key: string, next: SetStateAction<D>): void;
+  /** Updates a draft kept for `login`, even before the next sign-in takes it up. Never changes
+   *  another person's entry or claims their draft as the signed-in person's. */
+  updateKept(login: string, key: string, update: (draft: D) => D): void;
   /** Who is signed in now: `login`, or no one (`undefined`: the session lapsed). A draft is the
    *  person's who typed it, and the store outlives the shell, which another person signed in
    *  from another tab arrives in: their sign-in forgets every draft, the ones the tab keeps with
@@ -52,11 +62,20 @@ export interface DraftStore<D = string> {
    *  since what a field hands it meanwhile - the shell going, its fields with it - is theirs too.
    *  Another person's drafts, and what the tab keeps for them, stay. */
   signedOut(login: string): void;
+  /** Calls `listener` whenever the key's draft changes, until the function it answers is called:
+   *  what a host that reads the draft at its own times (`answer-drafts.ts`, `AnswerWords`)
+   *  subscribes with. */
+  subscribe(key: string, listener: () => void): () => void;
   /** The key's draft and its setter; the component re-renders whenever any field for that key
    *  changes it. An updater reads the draft as it is now, so a text added when an upload lands
    *  never overwrites what another upload or a keystroke put there since the render that
    *  started it. */
   useDraft(key: string): [D, Dispatch<SetStateAction<D>>];
+  /** What `select` reads of the key's draft; the component re-renders only when that value
+   *  changes, not at each keystroke a field writes. A host that draws a fact of a draft its own
+   *  child writes (whether one is kept, its words once no field shows them) reads it here, so a
+   *  keystroke in the box re-renders the box alone, not the thread around it. */
+  useSelected<T extends DraftFact>(key: string, select: (draft: D) => T): T;
 }
 
 /** What a store's drafts are, to the store: the draft it reads for a key it holds nothing under,
@@ -73,7 +92,7 @@ export interface DraftKind<D> {
   /** What else the entry keeps beside the words, as fields of its own: a build that knows no
    *  such field reads the entry's `text` as the draft and leaves the field, and an entry that
    *  build kept has none, which `parse` reads as it reads a field's absence. */
-  readonly fields?: (draft: D) => Readonly<Record<string, boolean>>;
+  readonly fields?: (draft: D) => Readonly<Record<string, boolean | string | readonly string[]>>;
   /** The draft an entry holds - its `text`, and the entry, which holds the fields `fields`
    *  wrote - or undefined for an entry that holds none, which a load drops. */
   readonly parse: (text: string, entry: Readonly<Record<string, unknown>>) => D | undefined;
@@ -106,9 +125,11 @@ const TEXT_DRAFTS: DraftKind<string> = {
 const ENTRY_PREFIX = "dispatch.draft:";
 
 /** The names of the app's draft stores: the composers' drafts and the ones each keeps by
- *  address (`unsent-drafts.ts`), and the asks' answers and replies (`answer-drafts.ts`,
- *  `reply-drafts.ts`). */
-const STORE_NAMES = ["unsent", "away", "answer", "reply"] as const;
+ *  address (`unsent-drafts.ts`), the asks' answers and replies (`answer-drafts.ts`,
+ *  `reply-drafts.ts`), and the live views' drafts (`live-views.ts`). Exported for the tests that
+ *  hold every store to a rule (`DeploymentResilience.test.tsx`, `draft-restore.test.tsx`), so a
+ *  store added here is in each. */
+export const STORE_NAMES = ["unsent", "away", "answer", "reply", "live"] as const;
 
 export type StoreName = (typeof STORE_NAMES)[number];
 
@@ -133,10 +154,13 @@ const keptDraftShape = shape.record({
 export const DRAFT_KEPT_UNITS = 65_536;
 
 /**
- * The most text one store keeps for a reload across all its drafts, in the same units. The four
- * stores at this bound hold about 2 MB, which leaves room for the held sends inside the 5 MB a
- * tab's storage holds in the major browsers. A draft that would take the store past it stays in
- * the page, the page says it is not kept, and it is kept as soon as there is room again.
+ * The most text one store keeps for a reload across all its drafts, in the same units. A draft
+ * that would take the store past it stays in the page. The page says it is not kept, and the
+ * store keeps it as soon as there is room again.
+ *
+ * Five stores can keep 262,144 UTF-16 code units each, about 2.5 MiB of draft text in total.
+ * With a 5 MiB `sessionStorage` budget, storage metadata and held writes (`write-storage.ts`)
+ * share the remaining space. This does not reserve space for held writes.
  */
 export const STORE_KEPT_UNITS = 262_144;
 
@@ -192,11 +216,10 @@ function dropUnknownStores(storage: Storage): void {
  * `name`, one of `STORE_NAMES`, as well (`ENTRY_PREFIX`), so it outlives a reload of the page
  * too, within the bounds above.
  *
- * Each of the app's draft stores is one of these - the two the composers' unsent drafts keep for
- * each query client (`unsent-drafts.ts`) and the answer drafts (`answer-drafts.ts`) - or the reply
- * drafts, records kept by their own `DraftKind` (`reply-drafts.ts`), and all of them are
- * `draftStore`, so a fix to the subscription, the listener cleanup, the updater, the sign-in, the
- * sign-out or the keeping reaches every one.
+ * The unsent, away and answer stores use this text store (`unsent-drafts.ts`, `answer-drafts.ts`).
+ * The reply and live view stores use their own `DraftKind` (`reply-drafts.ts`, `live-views.ts`).
+ * `draftStoresSignedIn` and `draftStoresSignedOut` notify the unsent, away, answer and reply stores.
+ * `liveViewsSignedIn` and `liveViewsSignedOut` manage the live view store (`live-views.ts`).
  * `storage` is the tab's own unless a test names another; undefined, as where the browser gives
  * the page none, it keeps nothing for a reload and says so.
  */
@@ -216,7 +239,7 @@ export function draftStore<D>(
   storage: Storage | undefined = pageStorage()
 ): DraftStore<D> {
   const drafts = new Map<string, D>();
-  const listeners = new Map<string, Set<() => void>>();
+  const { subscribe, tell } = keyedListeners();
   /** The person signed in when the drafts were typed: the last sign-in that named someone. */
   let owner: string | undefined;
   /** Whether that person signed out, with nobody signed in since (`signedOut`): until someone
@@ -232,13 +255,6 @@ export function draftStore<D>(
   const waiting = new Set<string>();
 
   const read = (key: string): D => drafts.get(key) ?? kind.empty;
-
-  /** The text the tab keeps for the key's draft, `""` for none. */
-  const keptText = (draft: D): string => (kind.isEmpty(draft) ? "" : kind.kept(draft));
-
-  const tell = (key: string): void => {
-    for (const listener of listeners.get(key) ?? []) listener();
-  };
 
   /** Writes the key's entry for `draft`, whose words are `text`, or says why the tab does not
    *  keep it. The kind's own fields come first, so none of them can stand for the entry's own. */
@@ -280,16 +296,16 @@ export function draftStore<D>(
   const keep = (key: string, draft: D): void => {
     if (owner === undefined) return;
     const before = keptUnits.get(key) ?? 0;
-    const text = keptText(draft);
-    const reason = text === "" ? undefined : write(key, draft, text);
-    if (text === "" || reason !== undefined) unkeep(key);
+    const empty = kind.isEmpty(draft);
+    const reason = empty ? undefined : write(key, draft, kind.kept(draft));
+    if (empty || reason !== undefined) unkeep(key);
     noteNotKept(`${prefix}${key}`, reason);
     if (reason === "store full" || reason === "refused") waiting.add(key);
     else waiting.delete(key);
     if ((keptUnits.get(key) ?? 0) >= before) return;
     for (const other of [...waiting]) {
       const waited = read(other);
-      if (other === key || write(other, waited, keptText(waited)) !== undefined) continue;
+      if (other === key || write(other, waited, kind.kept(waited)) !== undefined) continue;
       waiting.delete(other);
       noteNotKept(`${prefix}${other}`, undefined);
     }
@@ -342,20 +358,13 @@ export function draftStore<D>(
     }
   };
 
+  function useSelected<T>(key: string, select: (draft: D) => T): T {
+    const subscribeToKey = useCallback((listener: () => void) => subscribe(key, listener), [key]);
+    return useSyncExternalStore(subscribeToKey, () => select(read(key)));
+  }
+
   function useDraft(key: string): [D, Dispatch<SetStateAction<D>>] {
-    const subscribe = useCallback(
-      (listener: () => void) => {
-        const keyListeners = listeners.get(key) ?? new Set<() => void>();
-        listeners.set(key, keyListeners);
-        keyListeners.add(listener);
-        return () => {
-          keyListeners.delete(listener);
-          if (keyListeners.size === 0) listeners.delete(key);
-        };
-      },
-      [key]
-    );
-    const draft = useSyncExternalStore(subscribe, () => read(key));
+    const draft = useSelected(key, (whole) => whole);
     const setDraft = useCallback((next: SetStateAction<D>) => set(key, next), [key]);
     return [draft, setDraft];
   }
@@ -390,6 +399,32 @@ export function draftStore<D>(
     },
     reset,
     set,
+    updateKept: (login, key, update) => {
+      if (owner === login) {
+        set(key, update);
+        return;
+      }
+      if (storage === undefined) return;
+      const entry = `${prefix}${key}`;
+      const kept = readEntry(storage, entry);
+      if (!keptDraftShape(kept) || kept.login !== login) return;
+      const current = kind.parse(kept.text, kept);
+      if (current === undefined) return;
+      const next = update(current);
+      if (kind.same(current, next)) return;
+      if (kind.isEmpty(next)) {
+        removeEntry(storage, entry);
+        return;
+      }
+      try {
+        storage.setItem(
+          entry,
+          JSON.stringify({ ...kept, ...kind.fields?.(next), text: kind.kept(next) })
+        );
+      } catch {
+        // The existing entry remains intact if the tab refuses this update.
+      }
+    },
     signedIn: (login) => {
       if (login === undefined || login === owner) return;
       if (owner !== undefined) reset();
@@ -412,7 +447,9 @@ export function draftStore<D>(
         }
       }
     },
+    subscribe,
     useDraft,
+    useSelected,
   };
 }
 

@@ -30,7 +30,9 @@
 #   (ae) a CI account holding roles/gkehub.admin on the pool project exits 1;
 #   (ag) an agent's Google service account holding roles/iam.serviceAccountTokenCreator on a holder
 #        of roles/container.admin is a finding naming the chain, through one service account and
-#        through two.
+#        through two;
+#   (di) an RBAC User subject whose Google service account name starts with a space ends within its
+#        timeout bound, prints its RBAC finding, and passes its minters step.
 
 # --- (d) A project-level container.admin held by a CI account, and by an agent's Google service
 # account (the GKE IAM step's control). The two share one world and one run, each member holding the
@@ -228,4 +230,25 @@ if row ag; then
   want_text " on $project_res: serviceAccount:$worker_gsa -> impersonates serviceAccount:$relay (roles/iam.serviceAccountTokenCreator) -> impersonates serviceAccount:$applier (roles/iam.serviceAccountUser) -> roles/container.admin, granted at $project_res" \
     "an agent's account two links from a holder"
   passed "(ag) a chain through two service accounts is followed to its outermost principal"
+fi
+
+# --- (di) An RBAC User subject whose Google service account name starts with a space: a loop that
+# word-splits SORTED_KEYS drops the leading space, records the stripped name in FOUND_CHECKED, and
+# finds the unstripped account unchecked on every pass forever. The run goes through run_only, as
+# every row's does, with the check started under timeout by a wrapper, check-bounded.sh, so a
+# regression fails naming the bound rather than hanging. ---
+if row di; then
+  di_account=" lead@example-grade.iam.gserviceaccount.com"
+  di_bound=30
+  di_what="an RBAC User subject whose Google service account name starts with a space"
+  base_world
+  subject_grant operator-cluster "$(user_subject "$di_account")" create "" serviceaccounts token envoy-operator envoy-operator
+  printf '%s\n' "exec timeout -k 5 $di_bound bash $(printf '%q' "$check") \"\$@\"" >"$temporary_dir/check-bounded.sh"
+  run_script="$temporary_dir/check-bounded.sh" run
+  [ "$status" -ne 124 ] && [ "$status" -ne 137 ] || fail "$di_what: the check did not end within ${di_bound}s"
+  want_status 1 "$di_what"
+  want_line "FINDING serviceAccount:$di_account: create serviceaccounts/token envoy-operator in envoy-operator" "$di_what"
+  want_line "PASS live: minters of $di_account, which an RBAC finding names: 1 holders listed, each a person, a group judged by its members, Google's service agent or the one allowed by name, and 0 impersonation chains, each from such a principal or by design" "$di_what"
+  want_recorded "$di_what"
+  passed "(di) an RBAC User subject whose Google service account name starts with a space ends within ${di_bound}s, prints its RBAC finding, and passes its minters step"
 fi

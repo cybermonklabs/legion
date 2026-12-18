@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The merge window applies a configured queue cap only while the base branch's recorded required
+  checks include `merge-window`. Without that requirement, the effective cap is 0, ready pull
+  requests do not wait for queue capacity, and the tail command and API plan no removal, even
+  above the configured cap. Conflict, delivery-rank and unread-fact holds still apply. Adding or
+  removing the requirement changes the next evaluation without changing the cap setting.
+time: 2026-12-09T17:39:30Z
+custom:
+    Issue: pr8467

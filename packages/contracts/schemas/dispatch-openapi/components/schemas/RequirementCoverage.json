@@ -1,0 +1,60 @@
+{
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "checks": {
+      "type": "integer"
+    },
+    "gaps": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "plan_tasks": {
+      "type": "integer"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "text_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "block_id",
+    "ref",
+    "text",
+    "checks",
+    "plan_tasks",
+    "gaps"
+  ],
+  "type": "object"
+}

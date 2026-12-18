@@ -29,8 +29,8 @@ const (
 	kib = uint64(1) << 10
 	mib = uint64(1) << 20
 	gib = uint64(1) << 30
-	// podLimit is the fake container's limit. At the default act share of 85% its mark is
-	// 3481.6 MiB, and at the default floor of 10% the floor is 409.6 MiB.
+	// podLimit is the fake container's limit. At newHarness's act share of 85% (harnessStart) its
+	// mark is 3481.6 MiB, and at its floor of 10% the floor is 409.6 MiB.
 	podLimit = 4 * gib
 )
 
@@ -627,20 +627,37 @@ type harness struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	stopped sync.Once
+	// scansHeld has nextWait not wait for the guard's scans after each reading: a test that holds a
+	// scan (scanHold) sets it while the scan is held, as the guard's loop never waits for one.
+	scansHeld bool
 }
 
+// harnessStart is what newHarness's guard starts at: an act share of 85, a floor of 10, a wait of
+// 5 s and an interval of 100 ms, the settings the tests that call it were written for, where an
+// issue pod's default act share is 75 (Defaults). Their readings sit around 85% of podLimit, so
+// each keeps testing at these settings what it tested; the tests of the defaults themselves start
+// a guard at the zero Start (newHarnessWith).
+var harnessStart = Settings{ActPercent: 85, FloorPercent: 10, Wait: 5 * time.Second, Interval: 100 * time.Millisecond}
+
+// newHarness is newHarnessWith at harnessStart, its guard no issue pod's.
 func newHarness(t *testing.T, pod *fakePod, classify Classifier) *harness {
 	t.Helper()
+	return newHarnessWith(t, pod, classify, Config{Start: harnessStart, IssuePod: false})
+}
+
+// newHarnessWith is a harness whose guard runs over pod with classify, by cfg's Start and IssuePod;
+// the harness sets every other field of cfg.
+func newHarnessWith(t *testing.T, pod *fakePod, classify Classifier, cfg Config) *harness {
+	t.Helper()
 	h := &harness{t: t, pod: pod, clock: newFakeClock(), signal: &fakeSignal{}, log: &lineLog{}}
-	h.g = New(Config{
-		Proc: pod.proc, Cgroup: pod.cgroup, Classify: classify, Logf: h.log.logf,
-		Clock: h.clock, Signal: h.signal,
-		Sink: func(k Kill) {
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			h.kills = append(h.kills, k)
-		},
-	})
+	cfg.Proc, cfg.Cgroup, cfg.Classify, cfg.Logf = pod.proc, pod.cgroup, classify, h.log.logf
+	cfg.Clock, cfg.Signal = h.clock, h.signal
+	cfg.Sink = func(k Kill) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.kills = append(h.kills, k)
+	}
+	h.g = New(cfg)
 	// The pod's descriptors lead to files under its files directory, which stands for the root.
 	h.g.memfdLink = pod.memfdLink()
 	return h
@@ -669,7 +686,9 @@ func (h *harness) nextWait() fakeWait {
 	h.t.Helper()
 	select {
 	case w := <-h.clock.waits:
-		h.g.scans.Wait()
+		if !h.scansHeld {
+			h.g.scans.Wait()
+		}
 		return w
 	case <-h.done:
 		h.t.Fatalf("Run returned before ctx ended; the log:\n%s", strings.Join(h.log.all(), "\n"))
@@ -911,7 +930,10 @@ func TestMemoryGuardSeesASharedAnonymousMapAndAMemfdAtTheirSize(t *testing.T) {
 // A process that writes a memfd it never maps holds that memfd's pages by its descriptor alone:
 // its smaps shows none of them, and its end frees them all. The guard counts the memfd at its
 // size in that process's size, so it ends that process before one with more Anonymous memory, and
-// its kill line, its report and the hourly line all give that size.
+// its kill line, its report and the hourly line all give that size. The kill's scan takes the slot
+// at the reading at the mark, the hour's high, whose band and hour starts find it busy; the band's
+// scan starts at the reading after it, and the hour's, at the hour's high still, at the one after
+// that, while the killed process has not exited.
 func TestMemoryGuardEndsTheHolderOfAnUnmappedMemfdAtItsSize(t *testing.T) {
 	pod := newFakePod(t)
 	pool := pod.memfd("pool", gib)
@@ -933,6 +955,9 @@ func TestMemoryGuardEndsTheHolderOfAnUnmappedMemfdAtItsSize(t *testing.T) {
 		t.Fatalf("the kill lines are %q, want one with size=%d", h.log.with("ended"), size)
 	}
 
+	for range 3 {
+		h.tick()
+	}
 	pod.setAnon(2000 * mib)
 	h.tickAfter(time.Hour)
 	largest := fmt.Sprintf(" largest_pid=1100 largest_role=tester largest_size=%d ", size)
@@ -1361,10 +1386,11 @@ func TestMemoryGuardReadsNoSizeWhileARiseIsGivenUp(t *testing.T) {
 // reading reaches the mark, which a read there would rank first. The guard ends pid 301, at the
 // size the band read, and reads pid 300's growth only after the kill, where it counts as growth
 // since the kill. The reading at the mark is a new high of the hour 200 MiB above the high the last
-// scan started at, more than 1% of the limit, so a scan starts at that reading, and it reads every
-// process's smaps, the agent's among them, only after the kill. Where a scan runs as the guard opens
-// its target, the rig lets it finish first, as a pod whose CPU the host throttles may, so a scan
-// started before the kill shows all its reads before it.
+// hour scan started at, more than 1% of the limit, and the rise's first kill: a scan starts at that
+// reading, the kill's, which goes before the hour's, and it reads every process's smaps, the
+// agent's among them, only after the kill. Where a scan runs as the guard opens its
+// target, the rig lets it finish first, as a pod whose CPU the host throttles may, so a scan started
+// before the kill shows all its reads before it.
 func TestMemoryGuardEndsAtTheFirstReadingAtTheMarkOnTheBandsReadsBeforeItReadsAnySmaps(t *testing.T) {
 	pod := newFakePod(t)
 	grower := fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "grow.py"}, anon: 400 * mib}
@@ -1389,8 +1415,11 @@ func TestMemoryGuardEndsAtTheFirstReadingAtTheMarkOnTheBandsReadsBeforeItReadsAn
 	if got := h.log.with(ended); len(got) != 1 {
 		t.Fatalf("the ended lines are %q, want one starting %q", h.log.with("ended"), linePrefix+ended)
 	}
-	if high := h.g.window.scannedHigh; high != 3500*mib {
-		t.Fatalf("the last scan for the largest process started at the reading %d, want the one at the mark", high)
+	h.g.scanMu.Lock()
+	atMark := h.g.scanDone
+	h.g.scanMu.Unlock()
+	if atMark == nil || atMark.trigger != triggerKill || atMark.reading != 3500*mib {
+		t.Fatalf("the scan that started at the reading at the mark is %+v, want the kill's, of the reading %d", atMark, 3500*mib)
 	}
 	atTheMark := reads()[inTheBand:]
 	var loop []smapsReadAt
@@ -1844,19 +1873,23 @@ func requireRankedBy(h *harness, pid int, rule, sizes string, lessParent uint64)
 }
 
 // requireNewRead fails unless the guard's one ended line for pid says newRead of what the reads at
-// the mark read of the processes new to the stay, just before the executable (lines.go).
+// the mark read of the processes new to the stay (lines.go).
 func requireNewRead(h *harness, pid int, newRead string) {
 	h.t.Helper()
-	requireEndedWith(h, pid, " new_read="+newRead+" executable=")
+	requireEndedWith(h, pid, " new_read="+newRead+" ")
 }
 
-// requireEndedWith fails unless the guard has one ended line for pid, and it holds fields.
+// requireEndedWith fails unless the guard has one ended line for pid, and its fields before the
+// executable, whose name may hold any text, hold fields, a space after the last of them.
 func requireEndedWith(h *harness, pid int, fields string) {
 	h.t.Helper()
 	lines := h.log.with(fmt.Sprintf("ended pid=%d ", pid))
-	if len(lines) != 1 || !strings.Contains(lines[0], fields) {
-		h.t.Fatalf("the ended lines of pid %d are %q, want one with %q; the log:\n%s", pid, lines, fields, strings.Join(h.log.all(), "\n"))
+	if len(lines) == 1 {
+		if before, _, _ := strings.Cut(lines[0], ` executable="`); strings.Contains(before+" ", fields) {
+			return
+		}
 	}
+	h.t.Fatalf("the ended lines of pid %d are %q, want one with %q; the log:\n%s", pid, lines, fields, strings.Join(h.log.all(), "\n"))
 }
 
 // requireSizeAsOfKill fails t, and lets it go on, unless kept, the sizes as of a kill (atKill or
@@ -2369,7 +2402,7 @@ func TestMemoryGuardAssessesTheReadingAtTheMarkWhereNothingIsHeld(t *testing.T) 
 			pod.setAnon(3200 * mib)
 			h := newHarness(t, pod, protect("tester", 100)).run()
 			if tc.off {
-				h.g.Apply(nil)
+				h.g.Apply("tester", nil, false)
 			}
 			pod.resize(&idle, 600*mib)
 			pod.setAnon(tc.before)
@@ -2378,7 +2411,7 @@ func TestMemoryGuardAssessesTheReadingAtTheMarkWhereNothingIsHeld(t *testing.T) 
 				t.Fatalf("after the reading before the mark the guard holds %d processes, want %d", got, tc.held)
 			}
 			if tc.off {
-				h.g.Apply(&shimwire.LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100})
+				h.g.Apply("tester", &shimwire.LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}, false)
 			}
 			pod.resize(&grower, 700*mib)
 			pod.setAnon(3500 * mib)
@@ -3564,14 +3597,15 @@ type endedChoice struct {
 	lessParent  uint64
 }
 
-// endedChoices are the guard's ended lines in h's log, read as endedChoices, in order.
+// endedChoices are the guard's ended lines in h's log, read as endedChoices, in order, from the
+// fields before the executable, whose name may hold any text.
 func endedChoices(h *harness) []endedChoice {
 	h.t.Helper()
 	var out []endedChoice
 	for _, line := range h.log.with("ended ") {
 		var c endedChoice
-		fields := strings.Fields(strings.TrimPrefix(line, linePrefix+"ended "))
-		for _, field := range fields {
+		before, _, _ := strings.Cut(strings.TrimPrefix(line, linePrefix+"ended "), ` executable="`)
+		for _, field := range strings.Fields(before) {
 			key, value, _ := strings.Cut(field, "=")
 			switch key {
 			case "pid":
@@ -5695,10 +5729,10 @@ func TestMemoryGuardEndsOneKernelForAProtectedRiseThoughItDecidesAtEachReadingAf
 	pod.setAnon(3100 * mib)
 	h := newHarness(t, pod, protect("tester", 100))
 	settings := ControllerDefaults()
-	h.g.Apply(&shimwire.LauncherMemoryGuard{
+	h.g.Apply("tester", &shimwire.LauncherMemoryGuard{
 		ActPercent: settings.ActPercent, FloorPercent: settings.FloorPercent,
 		WaitSeconds: int(settings.Wait / time.Second), IntervalMilliseconds: int(settings.Interval / time.Millisecond),
-	})
+	}, false)
 	h.signal.onKill = exitFreeing(pod, 0)
 	h.run()
 	grow := func(by uint64) {
@@ -5769,7 +5803,7 @@ func TestMemoryGuardEndsTheLargestFirstAtAnIntervalAboveTheWindow(t *testing.T) 
 	pod.add(agent(2*gib), grower, fakeProcess{pid: 301, ppid: 100, args: []string{"python3", "idle.py"}, anon: 800 * mib})
 	pod.setAnon(3100 * mib)
 	h := newHarness(t, pod, protect("tester", 100))
-	h.g.Apply(&shimwire.LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 500})
+	h.g.Apply("tester", &shimwire.LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 500}, false)
 	h.run()
 	if h.pending.d != 500*time.Millisecond {
 		t.Fatalf("the guard waits %v between readings, want 500ms", h.pending.d)
@@ -6056,15 +6090,14 @@ func TestMemoryGuardTurnsOffAtTheReadingAfterItsScanPanicked(t *testing.T) {
 }
 
 // A scan for the largest process that panics keeps its panic until the loop takes it (INFRA-3531
-// R1): a scan the loop starts at the reading where the panicked one finishes, after that reading
-// has taken the finished scans, does not replace it however soon it finishes, and the next reading
-// turns the guard off for good with the panic as its reason, as docs/kubernetes.md says a panic in
-// the scan does. The first reading, at 1000 MiB, starts a scan that the test holds at its first
-// smaps read. The next, at 1200 MiB, a new high of the hour, comes 5 seconds later, so it reads the
-// counter after it has taken the finished scans and before it starts the next: there the held
-// scan panics and finishes, and then the reading starts a second scan, which ends before the
-// reading after.
-func TestMemoryGuardKeepsAScanPanicThatTheNextScanFinishesAfter(t *testing.T) {
+// R1): no scan replaces it, and the next reading turns the guard off for good with the panic as its
+// reason, as docs/kubernetes.md says a panic in the scan does. The first reading, at 1000 MiB,
+// starts a scan that the test holds at its first smaps read. The next, at 1200 MiB, a new high of
+// the hour, comes 5 seconds later, so it reads the counter after it has taken the finished scans
+// and before it starts the next: there the held scan panics and finishes, and the hour's start
+// that follows finds the slot busy, since a scan that ended keeps it until the loop has taken it
+// (takeScan), and starts no second scan to finish before the reading after.
+func TestMemoryGuardKeepsAScanPanicUntilTheLoopTakesIt(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(fakeProcess{pid: 200, ppid: 1, args: []string{"python3", "grow.py"}, anon: 3000 * mib})
 	pod.setAnon(1000 * mib)
@@ -6110,8 +6143,8 @@ func TestMemoryGuardKeepsAScanPanicThatTheNextScanFinishesAfter(t *testing.T) {
 	first.fire <- h.clock.advance(first.d + counterEvery)
 	second := next()
 	h.g.scans.Wait()
-	if n := scanReads.Load(); n != 2 {
-		t.Fatalf("the scans read %d smaps by the second reading's end, want 2: the held scan's and the next scan's", n)
+	if n := scanReads.Load(); n != 1 {
+		t.Fatalf("the scans read %d smaps by the second reading's end, want 1: the held scan's alone, since its slot stays busy until the loop takes it", n)
 	}
 	second.fire <- h.clock.advance(second.d)
 	if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool {
@@ -6342,7 +6375,7 @@ func TestMemoryGuardTurnsOffWhenPidfdOpenIsUnsupported(t *testing.T) {
 	if got := h.log.all(); !slices.Equal(got, want) {
 		t.Fatalf("the log is %q, want %q", got, want)
 	}
-	h.g.Apply(&shimwire.LauncherMemoryGuard{ActPercent: 60, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100})
+	h.g.Apply("tester", &shimwire.LauncherMemoryGuard{ActPercent: 60, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}, false)
 	if got := h.log.all(); len(got) != 1 {
 		t.Fatalf("a guard that is off for good took settings: %q", got)
 	}
@@ -6351,7 +6384,7 @@ func TestMemoryGuardTurnsOffWhenPidfdOpenIsUnsupported(t *testing.T) {
 func TestMemoryGuardTakesSettingsInPlace(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(agent(gib), fakeProcess{pid: 200, ppid: 100, args: []string{"python3", "grow.py"}, anon: 1500 * mib})
-	// 63% of the limit: under the default mark, over a mark of 60%.
+	// 63% of the limit: under the mark it starts at, over a mark of 60%.
 	pod.setAnon(2600 * mib)
 	h := newHarness(t, pod, protect("tester", 100)).run()
 	h.tick()
@@ -6361,8 +6394,8 @@ func TestMemoryGuardTakesSettingsInPlace(t *testing.T) {
 	}
 
 	settings := &shimwire.LauncherMemoryGuard{ActPercent: 60, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 200}
-	h.g.Apply(settings)
-	h.g.Apply(settings)
+	h.g.Apply("tester", settings, false)
+	h.g.Apply("tester", settings, false)
 	want := []string{"launcher: memory guard: settings act_percent=60 floor_percent=10 wait=5s interval=200ms"}
 	if got := h.log.with("settings"); !slices.Equal(got, want) {
 		t.Fatalf("the settings lines are %q, want %q", got, want)
@@ -6380,13 +6413,100 @@ func TestMemoryGuardTakesSettingsInPlace(t *testing.T) {
 func TestMemoryGuardRefusesSettingsOutsideTheirRanges(t *testing.T) {
 	pod := newFakePod(t)
 	h := newHarness(t, pod, nil)
-	h.g.Apply(&shimwire.LauncherMemoryGuard{ActPercent: 96, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100})
+	h.g.Apply("tester", &shimwire.LauncherMemoryGuard{ActPercent: 96, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}, false)
 	want := []string{"launcher: memory guard: settings refused: shimwire: malformed frame: launcher_hello_ack memoryGuard.actPercent is 96, not between 50 and 95; nothing changes"}
 	if got := h.log.all(); !slices.Equal(got, want) {
 		t.Fatalf("the log is %q, want %q", got, want)
 	}
+	if s, on := h.g.current(); s != harnessStart || !on {
+		t.Fatalf("after a refusal the guard runs by %+v, on %v; want the settings it started at, %+v, on", s, on, harnessStart)
+	}
+}
+
+// An issue pod's guard starts at an act share of 75% of the limit (Defaults), so its band starts at
+// 65% and its urgent share is 87.5%, with the floor of 10%, the wait of 5 s and the interval of
+// 100 ms. The controller pod's acts at 85%: with its own wait of 1 s in the launcher's single-role
+// form (ControllerDefaults), and with an issue pod's 5 s in the roles-dir form
+// (ControllerRolesDirStart). A guard whose Start is zero runs by Defaults, and its start line says
+// so.
+func TestMemoryGuardDefaultsActAtSeventyFivePercentAndTheControllersAtEightyFive(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		got, want Settings
+	}{
+		{"Defaults", Defaults(), Settings{ActPercent: 75, FloorPercent: 10, Wait: 5 * time.Second, Interval: 100 * time.Millisecond}},
+		{"ControllerDefaults", ControllerDefaults(), Settings{ActPercent: 85, FloorPercent: 10, Wait: time.Second, Interval: 100 * time.Millisecond}},
+		{"ControllerRolesDirStart", ControllerRolesDirStart(), Settings{ActPercent: 85, FloorPercent: 10, Wait: 5 * time.Second, Interval: 100 * time.Millisecond}},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%s() = %+v, want %+v", tc.name, tc.got, tc.want)
+		}
+	}
+	// At a limit of 4000 MiB, of which each whole percent is a whole number of bytes.
+	const limit = 4000 * mib
+	act := Defaults().ActPercent
+	if got, want := bandStart(limit, act), 2600*mib; got != want {
+		t.Errorf("at the default act share the band starts at %d, want 65%% of the limit, %d", got, want)
+	}
+	if got, want := urgentShare(limit, act), 3500*mib; got != want {
+		t.Errorf("at the default act share the urgent share is %d, want 87.5%% of the limit, %d", got, want)
+	}
+
+	pod := newFakePod(t)
+	h := newHarnessWith(t, pod, nil, Config{}).run()
+	started := fmt.Sprintf("launcher: memory guard: started act_percent=75 floor_percent=10 wait=5s interval=100ms limit=%d reading=%d", podLimit, gib)
+	if got := h.log.with("started"); !slices.Equal(got, []string{started}) {
+		t.Fatalf("a guard of zero Start logged the start lines %q, want %q", got, started)
+	}
 	if s, on := h.g.current(); s != Defaults() || !on {
-		t.Fatalf("after a refusal the guard runs by %+v, on %v; want the defaults, on", s, on)
+		t.Fatalf("a guard of zero Start runs by %+v, on %v; want the defaults %+v, on", s, on, Defaults())
+	}
+}
+
+// A guard whose Start is zero, at the defaults, reads the sizes of what it may end from 65% of the
+// limit and ends a grower at 75%: a reading one byte under the band's start reads
+// no smaps of the grower, one at it reads the grower's, a reading one byte under the mark ends
+// nothing, and one at it ends the grower. AnonPages reads in kB, so the readings stay at whole MiB
+// and the limit moves instead: 2600 MiB and 3000 MiB are 65% and 75% of a limit of 4000 MiB
+// exactly, and at a limit two bytes above it, whose 75% (share) is one byte more and whose 10% is
+// not, the guard's band start and mark are each one byte above them.
+func TestMemoryGuardAtItsDefaultsEndsAGrowerAtSeventyFivePercentAndReadsSizesFromSixtyFive(t *testing.T) {
+	const limit = 4000 * mib
+	at, under := strconv.FormatUint(limit, 10), strconv.FormatUint(limit+2, 10)
+	if bandStart(limit, 75) != 2600*mib || share(limit, 75) != 3000*mib ||
+		bandStart(limit+2, 75) != 2600*mib+1 || share(limit+2, 75) != 3000*mib+1 {
+		t.Fatalf("the limits do not put the band's start and the mark where this test needs them: %d and %d at %d, %d and %d at %d",
+			bandStart(limit, 75), share(limit, 75), limit, bandStart(limit+2, 75), share(limit+2, 75), limit+2)
+	}
+	pod := newFakePod(t)
+	pod.add(agent(gib), fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "grow.py"}, anon: 600 * mib})
+	pod.setLimit(under)
+	h := newHarnessWith(t, pod, protect("tester", 100), Config{})
+	reads := countReads(h)
+	h.run()
+
+	pod.setAnon(2600 * mib)
+	h.tick()
+	if n := reads(300); n != 0 {
+		t.Fatalf("one byte under the band's start the guard read the grower's smaps %d times, want none; the log:\n%s", n, strings.Join(h.log.all(), "\n"))
+	}
+	pod.setLimit(at)
+	h.tick()
+	if n := reads(300); n == 0 {
+		t.Fatalf("at 65%% of the limit, the band's start, the guard read no smaps of the grower, want its size; the log:\n%s", strings.Join(h.log.all(), "\n"))
+	}
+	h.requireKilled()
+
+	pod.setLimit(under)
+	pod.setAnon(3000 * mib)
+	h.tick()
+	h.requireKilled()
+	pod.setLimit(at)
+	h.tick()
+	h.requireKilled(300)
+	ended := fmt.Sprintf("launcher: memory guard: ended pid=300 role=tester size=%d reading=%d ", 600*mib, 3000*mib)
+	if got := h.log.with("ended"); len(got) != 1 || !strings.HasPrefix(got[0], ended) || !strings.Contains(got[0], fmt.Sprintf(" limit=%d ", limit)) {
+		t.Fatalf("the kill lines are %q, want one starting %q at the limit %d", got, ended, limit)
 	}
 }
 
@@ -6396,8 +6516,8 @@ func TestMemoryGuardTurnsOffAndOnWithTheHourlyCountUnchanged(t *testing.T) {
 	pod.setAnon(2000 * mib)
 	h := newHarness(t, pod, protect("tester", 100)).run()
 
-	h.g.Apply(nil)
-	h.g.Apply(nil)
+	h.g.Apply("tester", nil, false)
+	h.g.Apply("tester", nil, false)
 	if got := h.log.with("off"); !slices.Equal(got, []string{"launcher: memory guard: off: the daemon's acknowledgement carries no settings"}) {
 		t.Fatalf("the off lines are %q, want one", got)
 	}
@@ -6406,7 +6526,7 @@ func TestMemoryGuardTurnsOffAndOnWithTheHourlyCountUnchanged(t *testing.T) {
 	h.tick()
 	h.requireKilled()
 
-	h.g.Apply(&shimwire.LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100})
+	h.g.Apply("tester", &shimwire.LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}, false)
 	if got := h.log.with("settings"); len(got) != 1 {
 		t.Fatalf("the settings lines are %q, want the one that turned the guard on", got)
 	}
@@ -6473,7 +6593,10 @@ func TestMemoryGuardHourlyLine(t *testing.T) {
 // the process by the base name of its executable alone: no argument shows in any line, a token
 // among them, and neither does a control character or a character that does not print. The guard
 // starts at the mark, so no reading of a stay came before the kill and every process is new to it:
-// the line says the new tier chose pid 900, on the sizes of the reading it is sent at.
+// the line says the new tier chose pid 900, on the sizes of the reading it is sent at, no warm-up
+// set among the decision's processes and the decision's first kill. A name that holds spaces,
+// quotes and the text of the line's own fields reads back whole, and the fields before it as the
+// guard wrote them (requireKillNamesAlone).
 func TestMemoryGuardLinesCarryTheirFieldsAndTheExecutableWithNoArgument(t *testing.T) {
 	token := "ghp_" + strings.Repeat("A1", 18)
 	pod := newFakePod(t)
@@ -6490,7 +6613,7 @@ func TestMemoryGuardLinesCarryTheirFieldsAndTheExecutableWithNoArgument(t *testi
 	if got := h.log.with("started"); !slices.Equal(got, []string{started}) {
 		t.Fatalf("the start lines are %q, want %q", got, started)
 	}
-	ended := fmt.Sprintf(`launcher: memory guard: ended pid=900 role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=new sizes=reading less_parent=0 new_read=- executable="python3.13"`,
+	ended := fmt.Sprintf(`launcher: memory guard: ended pid=900 role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=new sizes=reading less_parent=0 new_read=- warm_up=none first=yes executable="python3.13"`,
 		1500*mib, 3600*mib, 3900*mib, 64*mib, podLimit)
 	if got := h.log.with("ended"); !slices.Equal(got, []string{ended}) {
 		t.Fatalf("the kill lines are\n%q\nwant\n%q", got, ended)
@@ -6498,7 +6621,7 @@ func TestMemoryGuardLinesCarryTheirFieldsAndTheExecutableWithNoArgument(t *testi
 	k := h.killed()[0]
 	want := Kill{LauncherMemoryKill: shimwire.LauncherMemoryKill{Guard: h.g.ID(), Sequence: 1, PID: 900, Executable: "python3.13",
 		SizeBytes: 1500 * mib, ReadingBytes: 3600 * mib, CounterBytes: 3900 * mib, LimitBytes: podLimit, At: testStart},
-		Role: "tester", Rule: "new", Sizes: "reading"}
+		Role: "tester", Rule: "new", Sizes: "reading", WarmUp: warmUpNone, First: firstYes}
 	if k != want {
 		t.Fatalf("the report is %+v, want %+v", k, want)
 	}
@@ -6513,13 +6636,20 @@ func TestMemoryGuardLinesCarryTheirFieldsAndTheExecutableWithNoArgument(t *testi
 			t.Fatalf("a line holds an argument, a control character or a rune that does not print: %q", line)
 		}
 	}
+	for _, name := range []string{`my tool`, `a "quoted" name`, `x" new_read=1:1 warm_up=1 first=no executable="y`} {
+		t.Run(name, func(t *testing.T) {
+			requireKillNamesAlone(t, name, newFakePod(t), fakeProcess{exe: "/opt/bin/" + name, args: []string{"tool"}}, name)
+		})
+	}
 }
 
 // requireKillNamesAlone has the guard end fp as pid 900, a child of a protected agent that holds
 // most of pod's memory, at a reading of 3600 MiB and a counter of 3900 MiB, and fails, naming
 // label, unless the kill's line and its report name the process by want alone. The line is matched
-// whole, so it holds none of fp's arguments; hidden are texts of those arguments that no other line
-// of the guard's may hold either.
+// whole, so it holds none of fp's arguments, and read back as a reader of the line reads it: its
+// fields before the first `executable="`, and its name from there to the line's last quote,
+// whatever the name holds. hidden are texts of those arguments that no other line of the guard's
+// may hold either.
 func requireKillNamesAlone(t *testing.T, label string, pod *fakePod, fp fakeProcess, want string, hidden ...string) {
 	t.Helper()
 	fp.pid, fp.ppid, fp.anon = 900, 100, 1500*mib
@@ -6529,10 +6659,16 @@ func requireKillNamesAlone(t *testing.T, label string, pod *fakePod, fp fakeProc
 	h := newHarness(t, pod, protect("tester", 100)).run()
 	defer h.stop()
 	h.requireKilled(900)
-	ended := fmt.Sprintf(`launcher: memory guard: ended pid=900 role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=new sizes=reading less_parent=0 new_read=- executable="%s"`,
-		1500*mib, 3600*mib, 3900*mib, pod.shmem, podLimit, want)
-	if got := h.log.with("ended"); !slices.Equal(got, []string{ended}) {
+	fields := fmt.Sprintf(`launcher: memory guard: ended pid=900 role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=new sizes=reading less_parent=0 new_read=- warm_up=none first=yes`,
+		1500*mib, 3600*mib, 3900*mib, pod.shmem, podLimit)
+	ended := fields + ` executable="` + want + `"`
+	got := h.log.with("ended")
+	if !slices.Equal(got, []string{ended}) {
 		t.Fatalf("%s: the kill lines are\n%q\nwant\n%q", label, got, ended)
+	}
+	before, name, _ := strings.Cut(got[0], ` executable="`)
+	if name = name[:strings.LastIndex(name, `"`)]; before != fields || name != want {
+		t.Fatalf("%s: the kill line reads back the fields %q and the name %q, want %q and %q", label, before, name, fields, want)
 	}
 	if k := h.killed()[0]; k.Executable != want {
 		t.Fatalf("%s: the report names %q, want %q", label, k.Executable, want)

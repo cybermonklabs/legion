@@ -14,8 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -25,6 +28,9 @@ import (
 // treeRunsProject is the Dispatch project the roots below are recorded under, and treeRunsNow the
 // instant the state is projected at.
 const treeRunsProject = "LEGION"
+
+// treeRunsOperator is the operator bearer of this file's daemon, which its state read presents.
+const treeRunsOperator = "tree-runs-operator-bearer"
 
 var treeRunsNow = time.Date(2026, 11, 14, 9, 0, 0, 0, time.UTC)
 
@@ -38,10 +44,20 @@ func (projectedState) State(ctx context.Context, tx pgx.Tx) (api.State, []superv
 	return state, nil, err
 }
 
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (p projectedState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return p.State(ctx, tx)
+}
+
 func (projectedState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: record.NewStore(), Project: treeRunsProject,
 		Steps: config.DesignGateRootIssues.Steps(), Now: treeRunsNow})
 	return observed, nil, err
+}
+
+// Claim answers no claim: the state this source answers holds none.
+func (projectedState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
 }
 
 // The served `treeRuns` is the daemon's own answer to whether a root's tree runs (record.TreeRuns,
@@ -85,9 +101,9 @@ func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
 	issues[3].Awaiting = &record.Awaiting{Ask: "ask-303", Since: record.EventMark{Seq: 5, At: treeRunsNow.Add(-time.Hour)},
 		AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk}
 	issues[5].DispatchStatus, issues[5].LingerUntil = "backlog", &lingerUntil
-	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
 		}
@@ -113,8 +129,10 @@ func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
 
 	handler := api.NewServer("127.0.0.1", 8437, api.Options{
 		Steps: config.DesignGateRootIssues.Steps(), State: projectedState{}, StateTransactions: st.Pool(),
+		OperatorToken: treeRunsOperator,
 	}).Handler
 	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
+	request.Header.Set("Authorization", "Bearer "+treeRunsOperator)
 	request.RemoteAddr = "192.0.2.1:41000"
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)

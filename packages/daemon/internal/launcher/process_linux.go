@@ -6,13 +6,13 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"slices"
 	"strconv"
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"golang.org/x/sys/unix"
 )
 
@@ -42,38 +42,6 @@ func roleDescendants(self int) ([]descendant, error) {
 		}
 	}
 	return descendantsIn(read, self), nil
-}
-
-// exitedState reports whether a /proc stat's state is a task that has exited: a zombie (Z), or
-// one being reaped (X).
-func exitedState(state string) bool { return state == "Z" || state == "X" }
-
-// liveTask is a task of the process at pid, in the /proc mounted at root, that has not exited, 0
-// when none has not: pid itself where its own stat's state, leader, says it runs, and else the
-// first other thread of its thread group whose /proc/<pid>/task/<tid>/stat says it runs. A
-// process lives while any of its threads does, and Linux shows its thread-group leader as a
-// zombie from the leader's own exit until its last thread's, so a leader's state alone would read
-// a process whose other threads still run as gone: a drain would end early, and a kill and a
-// sweep would pass it over.
-func liveTask(root string, pid int, leader string) int {
-	if !exitedState(leader) {
-		return pid
-	}
-	tasks := root + "/" + strconv.Itoa(pid) + "/task"
-	entries, err := os.ReadDir(tasks)
-	if err != nil {
-		return 0
-	}
-	for _, entry := range entries {
-		tid, err := strconv.Atoi(entry.Name())
-		if err != nil || tid == pid {
-			continue
-		}
-		if state, _, _, ok := statStateParentAndGroup(tasks, tid); ok && !exitedState(state) {
-			return tid
-		}
-	}
-	return 0
 }
 
 // descendantsIn is every process of read, one listing by pid, whose parent chain reaches self,
@@ -142,18 +110,19 @@ func signalDescendant(self, pid, steps int, sig syscall.Signal) error {
 // verb names.
 func signalThroughPidfd(pid int, sig syscall.Signal, verb string, still func() (bool, error)) error {
 	fd, err := unix.PidfdOpen(pid, 0)
-	if errors.Is(err, unix.ESRCH) {
-		return nil
-	}
 	if err != nil {
-		return fmt.Errorf("open role process %d: %w", pid, err)
+		f := fault.ProcError(fault.ProcSignal, err)
+		if f.Class == fault.Gone {
+			return nil
+		}
+		return fmt.Errorf("open role process %d: %w", pid, f.Err)
 	}
 	defer unix.Close(fd)
 	if listed, err := still(); err != nil || !listed {
 		return err
 	}
-	if err := unix.PidfdSendSignal(fd, sig, nil, 0); err != nil && !errors.Is(err, unix.ESRCH) {
-		return fmt.Errorf("%s role process %d: %w", verb, pid, err)
+	if f := fault.ProcError(fault.ProcSignal, unix.PidfdSendSignal(fd, sig, nil, 0)); f != nil && f.Class != fault.Gone {
+		return fmt.Errorf("%s role process %d: %w", verb, pid, f.Err)
 	}
 	return nil
 }
@@ -189,8 +158,9 @@ func reapDescendants(self int) (bool, error) {
 	remaining := false
 	for _, process := range listed {
 		if process.parent == self && !process.live {
-			if _, err := syscall.Wait4(process.pid, nil, syscall.WNOHANG, nil); err != nil && !errors.Is(err, syscall.ECHILD) && !errors.Is(err, syscall.EINTR) {
-				return false, fmt.Errorf("reap role process %d: %w", process.pid, err)
+			_, err := syscall.Wait4(process.pid, nil, syscall.WNOHANG, nil)
+			if f := fault.ProcDescendantWaitError(err); f != nil && f.Class != fault.Gone {
+				return false, fmt.Errorf("reap role process %d: %w", process.pid, f.Err)
 			}
 		}
 		remaining = remaining || process.live
@@ -312,11 +282,11 @@ func walkUserNamespaces(file *os.File, what string, each func(unix.Stat_t) bool)
 			return true, nil
 		}
 		parent, err := namespaceParent(current)
-		if errors.Is(err, unix.EPERM) {
-			return false, nil
-		}
 		if err != nil {
-			return false, fmt.Errorf("read the parent of %s: %w", what, err)
+			if f := fault.ProcNamespaceParentError(err); f != nil {
+				return false, fmt.Errorf("read the parent of %s: %w", what, f.Err)
+			}
+			return false, nil
 		}
 		if current != file {
 			_ = current.Close()
@@ -351,11 +321,11 @@ func inUserNamespace(pid int, role unix.Stat_t) (bool, error) {
 		link = "/proc/" + strconv.Itoa(pid) + "/task/" + strconv.Itoa(task) + "/ns/user"
 	}
 	file, err := os.Open(link)
-	switch {
-	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ESRCH), errors.Is(err, fs.ErrPermission):
+	if err != nil {
+		if f := fault.ProcNamespaceLinkError(err); f != nil && f.Class != fault.Gone {
+			return false, fmt.Errorf("open the user namespace of process %d: %w", pid, f.Err)
+		}
 		return false, nil
-	case err != nil:
-		return false, fmt.Errorf("open the user namespace of process %d: %w", pid, err)
 	}
 	defer func() { _ = file.Close() }()
 	return walkUserNamespaces(file, "the user namespace of process "+strconv.Itoa(pid), func(each unix.Stat_t) bool { return sameStat(each, role) })

@@ -17,6 +17,10 @@
 -- means no group and no memory: a tree open at this release keeps running without memory, as it has
 -- until now, and nothing draws for it later. A change of a project's mode reaches only the trees
 -- first opened after it.
+--
+-- It carries no way back: there is no SQL to run and no column to drop, since the earlier release
+-- names every column it reads and writes on issues, so it boots with the three in place, reads none
+-- of them and writes none of them.
 alter table issues add column memory_group text not null default '';
 alter table issues add column memory_draw_mode text not null default '';
 alter table issues add column memory_drawn_at timestamptz;

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // decodedWhoamiOrigins parses response as a JSON object and returns its origins array (nil when
@@ -62,7 +63,7 @@ func TestTheAPIWhoamiNamesTheOriginsAuthWhoamiNames(t *testing.T) {
 		}
 		mux := http.NewServeMux()
 		background := Register(mux, t.Context(), deps)
-		t.Cleanup(background.Wait)
+		testcleanup.Add(t, background.Wait)
 		return mux
 	}
 

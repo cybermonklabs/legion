@@ -1,24 +1,28 @@
 #!/bin/sh
-# Every collection a SeaweedFS server's writes go into, grown before anything is written, and the
-# checks that say it held. This is the one implementation of that rule, and both places that
-# start this store run it: the shard job of .github/workflows/dispatch-browser.yaml, for the
+# One collection for every object a SeaweedFS server stores, grown before anything is written,
+# and the checks that say it held. This is the one implementation of that rule, and both places
+# that start this store run it: the shard job of .github/workflows/dispatch-browser.yaml, for the
 # browser suite's file store, and tests3.Start (seaweedfs.go beside this file, which embeds it),
-# inside the Go tests' SeaweedFS container. So the order of its steps, its waits and its checks
-# cannot drift apart between the two.
+# for the Go tests' SeaweedFS server. So the order of its steps, its waits and its checks cannot
+# drift apart between the two.
 #
-#   one-collection.sh prepare <server log> <collection>...   once the S3 port answers and each
-#                                                            collection's bucket is made, before
-#                                                            any write
-#   one-collection.sh check <server log> <collection>...     after writes
+#   one-collection.sh prepare <collection> <server log> [<master> [<filer>]]
+#       once the S3 port answers, before any write
+#   one-collection.sh check <collection> <server log> [<master> [<filer>]]
+#       after writes
+#   one-collection.sh check-log <collection> <server log> [<master> [<filer>]]
+#       after writes, when a stop signal that also reached the store ended the run: check's read of
+#       the log alone, which asks the store nothing
 #
-# The collections are the caller's: the name of each bucket the run writes to, one of them the
-# name the caller starts the server with as its -filer.collection. It takes them as arguments and
-# names none of its own, so the list a caller makes its buckets from is the list grown and held.
-#
-# It drives the `weed server` on this machine's default ports (master 127.0.0.1:9333, filer
-# 127.0.0.1:8888) with `weed shell` and `wget`, which both images carry (busybox's in the
-# SeaweedFS image), and reads that server's log from the file named. It stays POSIX: the
-# SeaweedFS image's sh is busybox's, and the shard job runs its steps with `sh -e`. On a failure
+# It drives the `weed server` whose master and filer are at the addresses given. Without positional
+# addresses, SEAWEED_MASTER_PORT and SEAWEED_FILER_PORT select their loopback HTTP ports and the
+# corresponding SEAWEED_*_GRPC_PORT variables select gRPC ports; unset variables retain the defaults
+# master 127.0.0.1:9333 and filer 127.0.0.1:8888. Positional addresses take precedence.
+# An address is weed's own form, <host>:<port> or <host>:<port>.<gRPC port>: a `weed shell` reaches
+# an unnamed gRPC port at its HTTP port plus 10000, which can pass 65535 for an assigned port.
+# It runs `weed shell`, the first `weed` on PATH (tests3 puts its runfiles' first), and `wget`,
+# and reads the server's log from the file named. It stays POSIX: SeaweedFS's image uses busybox,
+# and the shard job runs its steps with `sh -e`. On a failure
 # it prints a `::error::` line naming what failed, what it read, and the end of the server's log,
 # and exits 1.
 #
@@ -31,9 +35,7 @@
 # canceled" in the log) until the store is restarted; when the master answers first, a retry of
 # the write can succeed. The race is rare, not absent: 1 of the 1,066 growths of the 265 shard
 # legs of 200 ci.yaml runs, read from their record artifacts. A growth that no write waits on
-# survives it, since the next heartbeat lists the volume again. So no write may grow a collection,
-# and every collection a write can go into is grown before the first one (step 2 says which they
-# are, and why that needs no rule of the filer's).
+# survives it, since the next heartbeat lists the volume again. So no write may grow a collection.
 #
 # EVERY WAIT HAS A BOUND, AND EVERY BOUND AND CHECK FAILS BY NAME. The script asks the store
 # things in two helpers only, shell and master, each under a bound of its own, and it waits in
@@ -41,21 +43,30 @@
 # its own, and TestOneCollectionFailsWhenTheRuleDoesNotHold (one_collection_test.go) has a case
 # that ends in each.
 #
-# The log lines this reads, and the source lines it cites, are SeaweedFS 3.97's (at its tag 3.97),
-# which .github/ci-images.yaml pins by digest for both images; whoever moves that row reads them
-# again.
+# The log lines this reads are SeaweedFS 3.97's: the images .github/ci-images.yaml pins by digest,
+# and the release archives MODULE.bazel pins for opted-in Go tests; whoever moves either reads
+# them again.
 set -eu
 
 usage() {
-  echo "::error::usage: one-collection.sh prepare|check <server log> <collection>...; it was given: $*" >&2
+  echo "::error::usage: one-collection.sh prepare|check|check-log <collection> <server log> [<master> [<filer>]]; it was given: $*" >&2
   exit 1
 }
-[ $# -ge 3 ] || usage "$@"
+[ $# -ge 3 ] && [ $# -le 5 ] || usage "$@"
 step=$1
-log=$2
-shift 2
-collections=$*
-count=$#
+collection=$2
+log=$3
+master_default=127.0.0.1:${SEAWEED_MASTER_PORT:-9333}
+filer_default=127.0.0.1:${SEAWEED_FILER_PORT:-8888}
+[ -z "${SEAWEED_MASTER_GRPC_PORT:-}" ] || master_default=$master_default.$SEAWEED_MASTER_GRPC_PORT
+[ -z "${SEAWEED_FILER_GRPC_PORT:-}" ] || filer_default=$filer_default.$SEAWEED_FILER_GRPC_PORT
+master=${4:-$master_default}
+filer=${5:-$filer_default}
+# The master's HTTP address, which wget asks: the address without a .<gRPC port> after its port.
+case $master in
+  *:*.*) master_http=${master%.*} ;;
+  *) master_http=$master ;;
+esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -71,8 +82,8 @@ fail() {
   exit 1
 }
 
-# shell <file> <command>...: one `weed shell` running the commands, its output into file. It runs
-# under timeout(1), which both images carry (busybox's in the SeaweedFS image), and each one runs
+# shell <seconds> <file> <command>...: one `weed shell` running the commands, its output into file.
+# It runs under timeout(1), which both images carry (busybox's in the SeaweedFS image), and its calls
 # after registered below has seen a volume server, where it is quick: in each of CI's four shard
 # legs every shell took under 0.2 s by the master's log, and with the
 # store held to a tenth of a CPU on a dev box the slowest took 1.8 s. A shell still running at 60 s
@@ -80,11 +91,14 @@ fail() {
 # at the shard job's timeout-minutes or go test's -timeout. It is ended by KILL: weed shell catches
 # TERM and exits 0, and busybox's timeout answers its program's own exit, so a shell ended by TERM
 # read as one that succeeded in the SeaweedFS image.
+run_shell() {
+  shell_seconds=$1 out=$2
+  shift 2
+  printf '%s\n' "$@" | timeout -s KILL "$shell_seconds" weed shell -master="$master" -filer="$filer" > "$out" 2>&1
+}
+
 shell() {
-  out=$1
-  shift
-  printf '%s\n' "$@" | timeout -s KILL 60 weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 > "$out" 2>&1 ||
-    fail "weed shell could not run" "$out"
+  run_shell "$@" || fail "weed shell could not run" "$2"
 }
 
 # master <path> <file>: one request to the master's HTTP port, its answer and any error into file.
@@ -95,7 +109,7 @@ shell() {
 # as for a shell, and the file says so; the wait that sent it tries again until its own seconds
 # run out.
 master() {
-  timeout -s KILL 10 wget -q -O - "http://127.0.0.1:9333$1" > "$2" 2>&1 || {
+  timeout -s KILL 10 wget -q -O - "http://$master_http$1" > "$2" 2>&1 || {
     status=$?
     echo "(no answer: exit $status; 137 is the 10 s bound ending it)" >> "$2"
     return "$status"
@@ -139,88 +153,122 @@ registered() {
   within "$1" "the master lists no volume server, so the store cannot take a write" "$work/status.txt" listed
 }
 
-# 2. Each collection of the list, grown by `/vol/grow` to one volume before anything is written.
-# These are every collection a write of the store goes into, so no write needs a rule of the
-# filer's, and the store's preparation waits on no event of the filer's subscription to put one
-# in force. With no rule and no collection asked for, the filer writes a bucket's objects into the
-# collection of the bucket's name (filer_server_handlers_write.go:257-261 and :273), and the S3
-# gateway asks for a collection only with a filer group, which neither server has
-# (s3api_object_handlers_put.go:288-292); it writes its own log files into its -filer.collection
-# (filer_notify_append.go:53-56, filer.go:75), which each caller starts the server with as one of
-# the list. A collection is grown only once its bucket is made, which is the caller's: S3's
-# PutBucket refuses a bucket whose name an existing collection has, and makes the bucket's folder
-# alone, leaving the collection to its first write (s3api_bucket_handlers.go:113-138 and
-# :150-151). One volume a collection is enough: a write's assign asks for growth only where its
-# layout has no writable volume (volume_layout.go:303-313, master_grpc_server_assign.go:91-101),
-# and the master's own pass every five minutes grows a layout only toward a volume count an assign
-# last asked it for, which a write with no rule asks as none (assign_file_id.go:264,
-# master_grpc_server_assign.go:82, volume_layout.go:353-357, master_grpc_server_volume.go:61-78),
-# or where a rack holds no writable volume short of 90 per cent full (the same file's :83-98,
-# volume_layout.go:263 and :368-379). Every volume preallocates the master's 1 GiB volume size
-# (-master.volumePreallocate, the image's flag), so one is what each collection costs of the disk.
-# It is retried because a volume server started with `-volume.max=0`, as both are, registers with
-# room for no volume: it learns the volume size limit from the master's first answer, works out
-# its room from it, and only then reports it (store.go's MaybeAdjustVolumeMax), and until then the
-# master answers 406. It reports it at once, or failing that in its next heartbeat, 5 s later
-# (constants.VolumePulseSeconds): 10 s of tries, a second apart, cover two of those. In the 33
-# server logs of the first runs of this script, the first grow after step 1 succeeded every time.
+# 2. The collection's seven volumes, made by `/vol/grow` before anything is written. It runs
+# before the rule of step 3 exists: the filer writes a file of its own log about a minute after it
+# starts, and once the rule is in force that file goes into the collection too, so the collection
+# must hold its volumes before the rule can send any write to it. It names the collection itself,
+# so it needs no rule. It is retried because a volume server started with `-volume.max=0`, as both
+# are, registers with room for no volume: it learns the volume size limit from the master's first
+# answer, works out its room from it, and only then reports it (store.go's MaybeAdjustVolumeMax),
+# and until then the master answers 406. It reports it at once, or failing that in its next
+# heartbeat, 5 s later (constants.VolumePulseSeconds): 10 s of tries, a second apart, cover two of
+# those. In the 33 server logs of the first runs of this script, the first grow after step 1
+# succeeded every time.
 grow() {
-  for c in $collections; do
-    within 10 "the master grew no volumes for $c" "$work/grow.txt" master "/vol/grow?collection=$c&count=1" "$work/grow.txt"
-  done
+  within 10 "the master grew no volumes for $collection" "$work/grow.txt" master "/vol/grow?collection=$collection&count=7" "$work/grow.txt"
+}
+
+# 3. The rule: every path into the collection, so each bucket and the filer's own files share
+# it. Then a directory under /etc/seaweedfs, made after the rule, which step 5 waits for.
+configure() {
+  marker="rule-in-force-$$"
+  shell 60 "$work/rule.txt" "fs.configure -locationPrefix=/ -collection=$collection -apply" "fs.mkdir /etc/seaweedfs/$marker"
+}
+
+# 4. The rule, read back. `weed shell` exits 0 when a command inside it fails, and fs.configure
+# returns success on a flag it cannot parse, so neither says whether the rule was stored. The
+# filer's configuration as fs.configure prints it must hold the rule instead.
+read_back() {
+  shell 60 "$work/configuration.txt" fs.configure
+  tr -d ' \t\n' < "$work/configuration.txt" | grep -qF "{\"locationPrefix\":\"/\",\"collection\":\"$collection\"," ||
+    fail "the filer holds no rule putting every path into $collection" "$work/rule.txt" "$work/configuration.txt"
+}
+
+# 5. The rule in force. fs.configure stores the rule and returns; the filer puts it in force only
+# when it processes that change, in order with every change under /etc/seaweedfs, and it logs
+# each one (filer_on_meta_event.go's "procesing", spelt so). Measured on a dev box, that came
+# 0.2 s after a readiness write that had started at once, so the write grew a collection of its
+# bucket's name. Once the marker's line is logged, the rule before it is in force.
+# SeaweedFS 3.97 can append an event between the subscription's empty read and its wait, missing
+# the reader's wakeup. Reissue mkdir each poll while the marker is absent: updating the same
+# directory emits another event without growing volumes or rewriting the rule. Cap the command
+# at the remaining wait. If it fails or is killed, let the marker wait report its own failure.
+marker_logged() {
+  grep -q "procesing.*name:\"$marker\"" "$log"
+}
+marker_in_force() {
+  marker_logged && return 0
+  remaining=$(( deadline - $(date +%s) ))
+  [ "$remaining" -gt 0 ] || return 1
+  run_shell "$remaining" "$work/marker.txt" "fs.mkdir /etc/seaweedfs/$marker" || :
+  marker_logged
+}
+
+wait_in_force() {
+  within 60 "the filer did not put the rule for $collection in force within a minute" "$work/rule.txt" marker_in_force
 }
 
 # collection.list into collections.txt: one line per collection, `collection:"<name>"` and then
 # its counts, after the shell's prompt.
 list() {
-  shell "$work/collections.txt" collection.list
+  shell 60 "$work/collections.txt" collection.list
 }
 
-# alone <pattern>: collections.txt lists as many collections as the list holds, and the line of
-# each one of the list, `collection:"<name>"`, goes on to match pattern.
 alone() {
-  [ "$(grep -c 'collection:"' "$work/collections.txt")" = "$count" ] || return 1
-  for c in $collections; do
-    grep -q "collection:\"$c\"$1" "$work/collections.txt" || return 1
-  done
+  [ "$(grep -c 'collection:"' "$work/collections.txt")" = 1 ] && grep -q "$1" "$work/collections.txt"
 }
 
-# 3. The collections alone, each with its volumes, before any write. Before anything is written a
+# 6. The collection alone, with its volumes, before any write. Before anything is written a
 # collection can exist only because step 2 made it, so a grow that is missing, aimed at another
 # collection or made nothing fails here, on the plain store, and not only on the rare run where
 # the race comes.
 alone_before_writes() {
   list
-  alone "[[:space:]]*volumeCount:[1-9]" ||
-    fail "before the first write the store holds no volumes of $collections alone" "$work/collections.txt"
+  alone "collection:\"$collection\"[[:space:]]*volumeCount:[1-9]" ||
+    fail "before the first write the store holds no volumes of $collection alone" "$work/collections.txt"
 }
 
-# After writes: no write grew storage, and the collections of the list are still the store's only
-# ones. The master logs `volume grow &{...}` (master_grpc_server_volume.go:141) only for a growth
-# that an assign asked for because the layout had no writable volume, which is a write waiting on
-# storage being made; the grow of step 2 logs `volumeGrowHandler received` instead
-# (master_server_handlers_admin.go:82). A log that is missing or empty is a failure, not a pass:
-# nothing could be read from it. The log is read before the store is asked anything, so a growth
-# is named even when the store has stopped since.
-check() {
+# After writes: no write grew storage, and the collection is still the store's only one. The
+# master logs `volume grow &{...}` (master_grpc_server_volume.go) only for a growth that an
+# assign asked for because the layout had no writable volume, which is a write waiting on storage
+# being made; the grow of step 2 logs `volumeGrowHandler received` instead. A log that is missing
+# or empty is a failure, not a pass: nothing could be read from it. The log is read before the
+# store is asked anything, so a growth is named even when the store has stopped since.
+#
+# check-log is that read of the log alone, for a run that a stop signal ended and that reached the
+# store as well. A signal to the process group that holds the store, as Bazel's timeout sends to a
+# test's, stops the store too: SeaweedFS 3.97's master then drops its volume server at once
+# ("remove volume server ..., online volume server: map[]") while the volume server waits 10 s
+# before it exits, so a master asked then lists no volume server, and check would name a stopped
+# store for what was the run's own stop. A growth written before the signal is in the log all the
+# same.
+check_log() {
   [ -s "$log" ] || fail "the server's log $log is missing or empty, so no growth can be read from it"
   if grep 'volume grow &' "$log" > "$work/growths.txt"; then
     fail "a write grew the store's storage: the master grew a collection for a write that found no writable volume" "$work/growths.txt"
   fi
+}
+
+check() {
+  check_log
   registered 0
   list
-  alone "" ||
-    fail "the store holds a collection other than $collections, so a write grew one" "$work/collections.txt"
+  alone "collection:\"$collection\"" ||
+    fail "the store holds a collection other than $collection, so a write grew one" "$work/collections.txt"
 }
 
 prepare() {
   registered 60
   grow
+  configure
+  read_back
+  wait_in_force
   alone_before_writes
 }
 
 case $step in
   prepare) prepare ;;
   check) check ;;
-  *) usage "$step" "$log" "$@" ;;
+  check-log) check_log ;;
+  *) usage "$@" ;;
 esac

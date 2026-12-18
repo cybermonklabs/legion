@@ -213,6 +213,7 @@ export function parseDispatchRef(ref: string): ParsedDispatchRef | null {
 
   // `activity` is the Activity tab's spelling of the same event list `log` has always named, so
   // both read the issue's events; it is no kind of its own. A view tab is a `tab` of the issue.
+  // `decisions`, the issue's Decisions page, names the issue, as the server reads it.
   const issueReference = ref.match(issueReferencePattern);
   if (!issueReference) return null;
   const [, issue, spec, log, children, comments, tab, artifact, version, ask, comment, message] =

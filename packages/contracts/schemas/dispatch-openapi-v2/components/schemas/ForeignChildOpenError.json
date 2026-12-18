@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "issues": {
+      "items": {
+        "$ref": "#/components/schemas/ForeignChildOpen"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "code",
+    "error",
+    "issues"
+  ],
+  "type": "object"
+}

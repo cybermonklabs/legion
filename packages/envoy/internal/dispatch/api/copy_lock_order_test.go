@@ -6,8 +6,6 @@
 
 package api
 
-//ci:builds packages/envoy ./cmd/dispatch buildCopyLockGraph go list -deps -export ./cmd/dispatch in packages/envoy
-
 import (
 	"bytes"
 	"encoding/json"
@@ -28,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // lockEffect is a lock a function's own statements, or the functions it calls, take in the
@@ -230,13 +230,15 @@ type lockGraph struct {
 	implementations map[*types.Func][]*lockFunction
 }
 
-// listedPackage is the part of `go list -json` the guard reads.
+// listedPackage is the part of `go list -json` the guards read. DepOnly marks a package go list
+// read only as a dependency of the patterns it was given.
 type listedPackage struct {
 	ImportPath string
 	Dir        string
 	GoFiles    []string
 	Export     string
 	Module     *struct{ Main bool }
+	DepOnly    bool
 }
 
 // moduleImporter type-checks this module's packages from source, recording their syntax and type
@@ -291,46 +293,13 @@ func copyLockGraph(t *testing.T) *lockGraph {
 // buildCopyLockGraph reads the packages from its own go list and the files on disk, which
 // `go test -overlay` does not reach: a mutation probe of the guard edits the file itself.
 func buildCopyLockGraph() (*lockGraph, error) {
-	root, err := filepath.Abs("../../..")
+	root, modules, err := listModule(&types.Info{
+		Defs:       map[*ast.Ident]types.Object{},
+		Uses:       map[*ast.Ident]types.Object{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}, "./cmd/dispatch")
 	if err != nil {
 		return nil, err
-	}
-	command := exec.Command("go", "list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export,Module", "./cmd/dispatch")
-	command.Dir = root
-	var stderr strings.Builder
-	command.Stderr = &stderr
-	output, err := command.Output()
-	if err != nil {
-		return nil, fmt.Errorf("list the Dispatch server's packages: %w\n%s", err, stderr.String())
-	}
-	listed := map[string]listedPackage{}
-	decoder := json.NewDecoder(bytes.NewReader(output))
-	for {
-		var pkg listedPackage
-		if err := decoder.Decode(&pkg); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return nil, fmt.Errorf("decode go list: %w", err)
-		}
-		listed[pkg.ImportPath] = pkg
-	}
-	fset := token.NewFileSet()
-	modules := &moduleImporter{
-		fset:   fset,
-		listed: listed,
-		exported: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
-			pkg, ok := listed[path]
-			if !ok || pkg.Export == "" {
-				return nil, fmt.Errorf("no export data for %s", path)
-			}
-			return os.Open(pkg.Export)
-		}),
-		checked: map[string]*types.Package{},
-		info: &types.Info{
-			Defs:       map[*ast.Ident]types.Object{},
-			Uses:       map[*ast.Ident]types.Object{},
-			Selections: map[*ast.SelectorExpr]*types.Selection{},
-		},
 	}
 	if _, err := modules.Import("github.com/sjawhar/envoy/cmd/dispatch"); err != nil {
 		return nil, fmt.Errorf("type-check the Dispatch server: %w", err)
@@ -377,10 +346,57 @@ func buildCopyLockGraph() (*lockGraph, error) {
 	return graph, nil
 }
 
+// listModule runs `go list -deps -export` over patterns in the envoy module's root in the checkout
+// and returns that root with the importer of what it listed: each package of the module is
+// type-checked from its source when imported, recording into info, and every other package is
+// imported from its export data. Nothing is checked until a caller imports a package.
+func listModule(info *types.Info, patterns ...string) (string, *moduleImporter, error) {
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return "", nil, err
+	}
+	root, err := filepath.Abs(filepath.Join(dir, "../../.."))
+	if err != nil {
+		return "", nil, err
+	}
+	command := exec.Command("go", append([]string{"list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export,Module,DepOnly"}, patterns...)...)
+	command.Dir = root
+	var stderr strings.Builder
+	command.Stderr = &stderr
+	output, err := command.Output()
+	if err != nil {
+		return "", nil, fmt.Errorf("list %s: %w\n%s", strings.Join(patterns, " "), err, stderr.String())
+	}
+	listed := map[string]listedPackage{}
+	decoder := json.NewDecoder(bytes.NewReader(output))
+	for {
+		var pkg listedPackage
+		if err := decoder.Decode(&pkg); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return "", nil, fmt.Errorf("decode go list: %w", err)
+		}
+		listed[pkg.ImportPath] = pkg
+	}
+	fset := token.NewFileSet()
+	return root, &moduleImporter{
+		fset:   fset,
+		listed: listed,
+		exported: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+			pkg, ok := listed[path]
+			if !ok || pkg.Export == "" {
+				return nil, fmt.Errorf("no export data for %s", path)
+			}
+			return os.Open(pkg.Export)
+		}),
+		checked: map[string]*types.Package{},
+		info:    info,
+	}, nil
+}
+
 // newLockGraph builds the call graph over the packages modules type-checked from source, as the
-// copy-lock guard (buildCopyLockGraph) and the spec-writer guard's planted module
-// (plantedSpecWriterGraph) both read it: the module's concrete types, the candidates for an
-// interface method call; every function, method and function literal (addFile); and the
+// copy-lock guard (buildCopyLockGraph) reads it: the module's concrete types, the candidates for
+// an interface method call; every function, method and function literal (addFile); and the
 // functions each variable and struct field stores (addStored). It reads no lock: what each
 // function takes is the copy-lock guard's own pass over the graph.
 func newLockGraph(root string, modules *moduleImporter, constants map[string]string) *lockGraph {
@@ -534,26 +550,47 @@ func (g *lockGraph) addStored(source moduleSource) {
 	})
 }
 
-// functionValue is what calling value would run: a function literal, or a function or method
-// named as a value.
-func (g *lockGraph) functionValue(value ast.Expr) []*lockFunction {
-	switch v := ast.Unparen(value).(type) {
+// resolve answers the object expr names beside its bodies because its callers count from that
+// object: functionValue counts no variable, and lockGraph.callees reads the function to leave out
+// what Go and AfterFunc run on another goroutine.
+func (g *lockGraph) resolve(expr ast.Expr) ([]*lockFunction, types.Object) {
+	expr = ast.Unparen(expr)
+	switch generic := expr.(type) {
+	case *ast.IndexExpr:
+		expr = ast.Unparen(generic.X)
+	case *ast.IndexListExpr:
+		expr = ast.Unparen(generic.X)
+	}
+	var object types.Object
+	switch e := expr.(type) {
 	case *ast.FuncLit:
-		return g.literal(v)
+		return g.literal(e), nil
 	case *ast.Ident:
-		if fn, ok := g.info.Uses[v].(*types.Func); ok {
-			return g.funcTargets(fn)
-		}
+		object = g.info.Uses[e]
 	case *ast.SelectorExpr:
-		if selection, ok := g.info.Selections[v]; ok {
-			if fn, ok := selection.Obj().(*types.Func); ok && selection.Kind() != types.FieldVal {
-				return g.funcTargets(fn)
-			}
-		} else if fn, ok := g.info.Uses[v.Sel].(*types.Func); ok {
-			return g.funcTargets(fn)
+		if selection, ok := g.info.Selections[e]; ok {
+			object = selection.Obj()
+		} else {
+			object = g.info.Uses[e.Sel]
 		}
 	}
-	return nil
+	switch named := object.(type) {
+	case *types.Func:
+		return g.funcTargets(named), named
+	case *types.Var:
+		return g.stored[named.Origin()], named
+	}
+	return nil, nil
+}
+
+// A route table names its handler, and lockGraph.callees counts a function passed to a call, only
+// where the function is written in place, so functionValue counts nothing a variable or field stores.
+func (g *lockGraph) functionValue(value ast.Expr) []*lockFunction {
+	bodies, object := g.resolve(value)
+	if _, variable := object.(*types.Var); variable {
+		return nil
+	}
+	return bodies
 }
 
 // literal is the body lit runs. addFile registers every literal in the module's files, so none
@@ -645,68 +682,19 @@ func (g *lockGraph) calls(fn *lockFunction) [][]*lockFunction {
 	return calls
 }
 
-// callees is what call runs on its caller's goroutine (see
-// TestCopyLockComesBeforeEveryPendingRowAndEvent): what it names, and the functions it is passed
-// unless it runs them on a goroutine of its own.
+// callees leaves out a function a call hands to Go or AfterFunc, whose locks are another
+// goroutine's (TestCopyLockComesBeforeEveryPendingRowAndEvent). The named bodies are copied, since
+// funcTargets and stored hand out the slices they keep.
 func (g *lockGraph) callees(call *ast.CallExpr) []*lockFunction {
-	var callees []*lockFunction
-	var named *types.Func
-	fun := ast.Unparen(call.Fun)
-	switch generic := fun.(type) {
-	case *ast.IndexExpr:
-		fun = generic.X
-	case *ast.IndexListExpr:
-		fun = generic.X
-	}
-	switch f := fun.(type) {
-	case *ast.FuncLit:
-		callees = append(callees, g.literal(f)...)
-	case *ast.Ident:
-		switch object := g.info.Uses[f].(type) {
-		case *types.Func:
-			named = object
-		case *types.Var:
-			callees = append(callees, g.stored[object.Origin()]...)
-		}
-	case *ast.SelectorExpr:
-		if selection, ok := g.info.Selections[f]; ok {
-			switch object := selection.Obj().(type) {
-			case *types.Func:
-				named = object
-			case *types.Var:
-				callees = append(callees, g.stored[object.Origin()]...)
-			}
-		} else {
-			switch object := g.info.Uses[f.Sel].(type) {
-			case *types.Func:
-				named = object
-			case *types.Var:
-				callees = append(callees, g.stored[object.Origin()]...)
-			}
-		}
-	}
-	async := false
-	if named != nil {
-		callees = append(callees, g.funcTargets(named)...)
-		async = named.Name() == "Go" ||
-			(named.Name() == "AfterFunc" && named.Pkg() != nil && slices.Contains(afterFuncPackages, named.Pkg().Path()))
-	}
+	direct, object := g.resolve(call.Fun)
+	callees := slices.Clone(direct)
+	named, _ := object.(*types.Func)
+	async := named != nil && (named.Name() == "Go" ||
+		(named.Name() == "AfterFunc" && named.Pkg() != nil && slices.Contains(afterFuncPackages, named.Pkg().Path())))
 	if !async {
 		for _, argument := range call.Args {
 			callees = append(callees, g.functionValue(argument)...)
 		}
-	}
-	return callees
-}
-
-// calleesAndPassed is what call runs as callees resolves it, and every function call is passed,
-// whatever call does with it: a function handed to a Go method or to an AfterFunc of
-// afterFuncPackages too, which callees leaves out as another goroutine's. The keyed-write guard (keyedWriteGuard.callees) and
-// the spec-writer guard (specWriterWalk.step) follow a call this way.
-func (g *lockGraph) calleesAndPassed(call *ast.CallExpr) []*lockFunction {
-	callees := g.callees(call)
-	for _, argument := range call.Args {
-		callees = append(callees, g.functionValue(argument)...)
 	}
 	return callees
 }

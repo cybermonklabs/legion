@@ -30,7 +30,7 @@ func dispatchEventJSON(t *testing.T, eventType string, actor, payload map[string
 func decodeEvent(t *testing.T, eventType string, actor, payload map[string]any) decodedMessage {
 	t.Helper()
 	event := dispatchEventJSON(t, eventType, actor, payload)
-	decoded, err := decodeMessage("notifications.dispatch.issue.LEGION-7."+eventType, "LEGION", nil, envelopeJSON(t, "dispatch-40", "dispatch", string(event)))
+	decoded, err := decodeMessage("notifications.dispatch.issue.LEGION-7."+eventType, "LEGION", nil, nil, envelopeJSON(t, "dispatch-40", "dispatch", string(event)), nil)
 	if err != nil {
 		t.Fatalf("decode %s: %v, want no poison", eventType, err)
 	}
@@ -58,6 +58,64 @@ func TestACallbackReplyDecodesAsTheReplyItIs(t *testing.T) {
 		}
 		if plain := decodeEvent(t, eventType, architect, map[string]any{"id": "comment-2"}); plain.Fact != nil {
 			t.Fatalf("%s on no ask decoded to %#v, want no fact", eventType, plain.Fact)
+		}
+	}
+}
+
+// The answer loop posts its answer on an ask's thread in a stopped agent's name, closed with its
+// own marker (AnswerMarker). That comment is nobody's act on the ask, so it decodes to no fact at
+// all, whichever turn it leaves the ask on and whichever of the two comment events carries it:
+// nothing of the loop's own posting moves the ask's mirror row or the root's wait. The same
+// comment without the marker is the agent's reply, which does.
+func TestTheAnswerLoopsOwnReplyIsNoFact(t *testing.T) {
+	t.Parallel()
+	tester := map[string]any{"kind": "session", "id": "ses_tester"}
+	for _, eventType := range []string{"comment.created", "comment.answered"} {
+		for _, turn := range []string{"human", "agent"} {
+			answer := decodeEvent(t, eventType, tester, map[string]any{"id": "comment-1", "ask_id": "ask-q", "ask_state": "open",
+				"ask_waiting_on": turn, "body": "Because B.\n\n" + AnswerMarker + "dispatch:comment-9 -->"})
+			if answer.Fact != nil || len(answer.Unread) != 0 {
+				t.Fatalf("%s carrying the loop's marker on the %s's turn decoded to %#v, unread %q; want no fact",
+					eventType, turn, answer.Fact, answer.Unread)
+			}
+			reply := decodeEvent(t, eventType, tester, map[string]any{"id": "comment-1", "ask_id": "ask-q", "ask_state": "open",
+				"ask_waiting_on": turn, "body": "Because B."})
+			want := DispatchAskReply{Key: "LEGION-7", Ask: "ask-q", WaitingOn: turn,
+				Actor: dispatch.Actor{Kind: "session", ID: "ses_tester"}, Mark: askEventMark, Comment: "comment-1"}
+			if !reflect.DeepEqual(reply.Fact, want) {
+				t.Fatalf("%s without the marker on the %s's turn decoded to %#v, want %#v", eventType, turn, reply.Fact, want)
+			}
+		}
+	}
+}
+
+// The marker is the loop's only where a session wrote the comment, as the loop's own thread read
+// holds it (answerloop's holdsAnswer): the loop posts in a stopped agent's session and in no one
+// else's name. A person's reply that holds the marker, such as one that quotes the loop's reply,
+// is that person's reply on the ask, on the live stream and from the event log alike, and moves
+// the ask's turn as their reply does; a session's reply that holds it is still no fact.
+func TestAPersonsReplyHoldingTheLoopsMarkerIsTheirReply(t *testing.T) {
+	t.Parallel()
+	person := map[string]any{"kind": "user", "id": "alice"}
+	tester := map[string]any{"kind": "session", "id": "ses_tester"}
+	body := "Go ahead. You wrote:\n> Because B.\n> " + AnswerMarker + "dispatch:comment-9 -->"
+	decoders := map[string]func(*testing.T, string, map[string]any, map[string]any) decodedMessage{
+		"the live stream": decodeEvent, "the event log": decodeLoggedEvent,
+	}
+	for from, decode := range decoders {
+		for _, eventType := range []string{"comment.created", "comment.answered"} {
+			payload := map[string]any{"id": "comment-5", "ask_id": "ask-q", "ask_state": "open", "ask_waiting_on": "agent", "body": body}
+			reply := decode(t, eventType, person, payload)
+			want := DispatchAskReply{Key: "LEGION-7", Ask: "ask-q", WaitingOn: "agent",
+				Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: askEventMark, Comment: "comment-5"}
+			if !reflect.DeepEqual(reply.Fact, want) || len(reply.Unread) != 0 {
+				t.Errorf("from %s, a person's %s holding the loop's marker decoded to %#v, unread %q; want %#v",
+					from, eventType, reply.Fact, reply.Unread, want)
+			}
+			if own := decode(t, eventType, tester, payload); own.Fact != nil || len(own.Unread) != 0 {
+				t.Errorf("from %s, a session's %s holding the loop's marker decoded to %#v, unread %q; want no fact",
+					from, eventType, own.Fact, own.Unread)
+			}
 		}
 	}
 }
@@ -120,7 +178,7 @@ func TestADeletedReplyDecodesAsItsReplyAndACorrectionAsNoFact(t *testing.T) {
 	}
 }
 
-// Settlement restoring a decision block it retracted appends the ask's event again — ask.answered
+// Settlement restoring an ask block it retracted appends the ask's event again — ask.answered
 // with the answer given before the retraction, or ask.opened with the block's original author —
 // marked restored: nobody asked or answered anything, so each decodes to the ask's state alone,
 // never the act the same event without the mark decodes as.
@@ -329,6 +387,31 @@ func TestADeclinedResolutionDecodesAsADecline(t *testing.T) {
 	}
 }
 
+// On a closed issue, Dispatch's delete of a document rewrites each ask the close withdrew to
+// document_deleted, and its restore rewrites each back to withdrawn, each with an ask.resolved
+// marked quiet: the ask was closed before the event and stays closed, so the event decodes as no
+// fact, and nothing in it is unread. The same event not marked quiet is the close of an open ask.
+func TestAQuietResolutionDecodesAsNoFact(t *testing.T) {
+	t.Parallel()
+	person := map[string]any{"kind": "user", "id": "alice"}
+	payload := func(quiet bool) map[string]any {
+		resolved := map[string]any{"id": "ask-q", "kind": "question", "state": "resolved", "thread_logins": []any{},
+			"resolution": map[string]any{"kind": "document_deleted", "reason": "Withdrawn by the delete of design.md."}}
+		if quiet {
+			resolved["quiet"] = true
+		}
+		return resolved
+	}
+	if decoded := decodeEvent(t, "ask.resolved", person, payload(true)); decoded.Fact != nil || len(decoded.Unread) != 0 {
+		t.Fatalf("a quiet ask.resolved decoded to %#v, unread %q; want no fact and nothing unread", decoded.Fact, decoded.Unread)
+	}
+	want := DispatchAskClosed{Key: "LEGION-7", Ask: "ask-q", Kind: "question", State: "resolved",
+		Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: askEventMark}
+	if decoded := decodeEvent(t, "ask.resolved", person, payload(false)); !reflect.DeepEqual(decoded.Fact, want) {
+		t.Fatalf("an ask.resolved not marked quiet decoded to %#v, want %#v", decoded.Fact, want)
+	}
+}
+
 // An issue event carries the issue's claim: a holder, null for none, or nothing at all from a
 // Dispatch that predates claims, which says nothing of the claim. A claim that names no actor is
 // unknown and reported, never poison: the issue event is one the workflow acts on.
@@ -352,8 +435,8 @@ func TestADispatchIssueEventCarriesItsClaimHolder(t *testing.T) {
 		{name: "a claim naming no actor", claim: `,\"claim\":{\"actor\":{\"kind\":\"user\",\"id\":\"\"}}`, unread: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories,
-				[]byte(strings.Replace(original, anchor, anchor+tc.claim, 1)))
+			decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, nil,
+				[]byte(strings.Replace(original, anchor, anchor+tc.claim, 1)), nil)
 			if err != nil {
 				t.Fatalf("decode: %v, want no poison", err)
 			}

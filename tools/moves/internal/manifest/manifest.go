@@ -33,6 +33,13 @@ const (
 	GoDeclExtract Kind = "go_decl_extract"
 )
 
+// SymbolsScope is which text of a file_rename's NonGoTargets its Symbols keys may rewrite.
+type SymbolsScope string
+
+// ScopeModule scopes each Symbols key to the module of the map's sources; Parse refuses any
+// other value.
+const ScopeModule SymbolsScope = "module"
+
 // Manifest is one move's map. Paths are repository-relative slash paths. Reads, Writes and
 // NonGoTargets hold patterns (Match): an exact path stands for itself and everything under it.
 type Manifest struct {
@@ -45,15 +52,31 @@ type Manifest struct {
 	Sources      []string `json:"sources"`
 	Destinations []string `json:"destinations"`
 	// NonGoTargets selects the non-Go files whose text a file_rename rewrites: each source
-	// path, each old import path and each key of Symbols, matched at path boundaries.
+	// path, each old import path and each key of Symbols, matched at path boundaries, a key of
+	// a map with SymbolsScope only in text relative to the sources' module.
 	NonGoTargets []string `json:"non_go_targets,omitempty"`
-	// Symbols maps an old name to its new one. A file_rename rewrites each key in its
-	// NonGoTargets as it rewrites a source path, for references written relative to a module,
-	// such as a package path in a CI legs file.
+	// Symbols maps an old name to its new one, for references written relative to a module,
+	// such as a package path in a CI legs file. Without SymbolsScope a file_rename rewrites each
+	// key in every one of its NonGoTargets wherever it starts and ends at a path boundary, as it
+	// rewrites a source path. With "symbols_scope": "module" it rewrites a key only in text
+	// relative to the module of the sources. A .yaml or .yml file is module-keyed where one of
+	// its top-level keys (the text before the first ':' of a line that starts with no space, tab,
+	// '#' or line end, trimmed of spaces and of one pair of matching quotes) names a module
+	// directory ("." for the root module); in a module-keyed file a key is rewritten only in the
+	// section of the sources' module, and every other top-level section, whether its key names a
+	// module or not, and the lines above the first top-level key are left alone; a '#' comment
+	// line at column 0 ends no section and stays in the section above it. In any file, a key is
+	// left alone where another module owns the match, as tools/moves/README.md, "The map", states
+	// the rule.
 	Symbols map[string]string `json:"symbols,omitempty"`
-	// Splitter is a file_split's command, run from the map's registry directory, and Settle the
+	// SymbolsScope is unset or "module" (ScopeModule), and set only beside Symbols. A build that
+	// predates the field refuses a map holding it as an unknown field.
+	SymbolsScope SymbolsScope `json:"symbols_scope,omitempty"`
+	// Splitter is a file_split's command, run from the map's registry directory, Joiner the
+	// command, run the same way, that joins a split back into the shared file, and Settle the
 	// rules it declares for overlaps that only touch comments or add identical entries.
 	Splitter []string `json:"splitter,omitempty"`
+	Joiner   []string `json:"joiner,omitempty"`
 	Settle   []string `json:"settle,omitempty"`
 	// SourcePackage, DestPackage, Types, Funcs, Consts and Aliases describe a go_decl_extract.
 	SourcePackage string   `json:"source_package,omitempty"`
@@ -76,8 +99,9 @@ var idPattern = regexp.MustCompile(`^([0-9]{14})-[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // Parse reads one map and refuses: an unknown field, an unknown kind, an ID that is not 14 UTC
 // digits naming a real second, a dash and a slug, an empty writes, an empty sources or
-// destinations, a path that is empty, absolute, unclean or leaves the tree, and a file_rename
-// whose sources and destinations differ in length.
+// destinations, a path that is empty, absolute, unclean or leaves the tree, a symbols_scope other
+// than "module" or on a map with no symbols, and a file_rename whose sources and destinations
+// differ in length.
 func Parse(data []byte) (Manifest, error) {
 	var m Manifest
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -108,14 +132,14 @@ func Parse(data []byte) (Manifest, error) {
 			return Manifest{}, fmt.Errorf("%s is empty", field)
 		}
 		for _, p := range paths {
-			if err := checkPath(p); err != nil {
+			if err := CheckPath(p); err != nil {
 				return Manifest{}, fmt.Errorf("%s: %w", field, err)
 			}
 		}
 	}
 	for field, patterns := range map[string][]string{"writes": m.Writes, "reads": m.Reads, "non_go_targets": m.NonGoTargets} {
 		for _, p := range patterns {
-			if err := checkPath(p); err != nil {
+			if err := CheckPath(p); err != nil {
 				return Manifest{}, fmt.Errorf("%s: %w", field, err)
 			}
 		}
@@ -125,19 +149,27 @@ func Parse(data []byte) (Manifest, error) {
 			return Manifest{}, fmt.Errorf("symbols: %q to %q is no rename: each name and its new name are non-empty and differ", old, new)
 		}
 	}
+	switch m.SymbolsScope {
+	case "", ScopeModule:
+	default:
+		return Manifest{}, fmt.Errorf("symbols_scope %q is not %q, the one scope a map may name", m.SymbolsScope, ScopeModule)
+	}
+	if m.SymbolsScope != "" && len(m.Symbols) == 0 {
+		return Manifest{}, fmt.Errorf("symbols_scope %q is set on a map with no symbols: it scopes the symbols keys, so drop it or add the symbols", m.SymbolsScope)
+	}
 	if m.Kind == FileRename {
 		if len(m.Sources) != len(m.Destinations) {
 			return Manifest{}, fmt.Errorf("a file_rename pairs sources with destinations, and it has %d sources and %d destinations", len(m.Sources), len(m.Destinations))
 		}
 		for i, source := range m.Sources {
-			if destination := m.Destinations[i]; under(destination, source) {
+			if destination := m.Destinations[i]; Under(destination, source) {
 				return Manifest{}, fmt.Errorf("destinations: %s is %s or under it, so the move would not be the same on a tree it already moved", refuse.Path(destination), refuse.Path(source))
 			}
 		}
 		for field, paths := range map[string][]string{"sources": m.Sources, "destinations": m.Destinations} {
 			for i, a := range paths {
 				for _, b := range paths[i+1:] {
-					if under(a, b) || under(b, a) {
+					if Under(a, b) || Under(b, a) {
 						return Manifest{}, fmt.Errorf("%s: %s and %s overlap, so one path would move twice", field, refuse.Path(a), refuse.Path(b))
 					}
 				}
@@ -147,12 +179,15 @@ func Parse(data []byte) (Manifest, error) {
 	return m, nil
 }
 
-// under reports whether p is dir or a path below it.
-func under(p, dir string) bool {
+// Under reports whether p is dir or a path below it.
+func Under(p, dir string) bool {
 	return p == dir || strings.HasPrefix(p, dir+"/")
 }
 
-func checkPath(p string) error {
+// CheckPath refuses a path that is not a clean repository-relative slash path: one that is empty
+// or ".", absolute, unclean, or leaves the tree. Any bytes are a path's name, as git's tree holds
+// them: a path need not be valid UTF-8.
+func CheckPath(p string) error {
 	if p == "" || p == "." || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") {
 		return fmt.Errorf("%s is not a clean repository-relative path", refuse.Path(p))
 	}
@@ -322,7 +357,7 @@ func unordered(commit string, ids []string, why string) error {
 // it, but not that directory itself.
 func Match(pattern, p string) bool {
 	if !strings.ContainsAny(pattern, "*?[") {
-		return under(p, pattern)
+		return Under(p, pattern)
 	}
 	return matchSegments(strings.Split(pattern, "/"), strings.Split(p, "/"))
 }

@@ -1,3 +1,5 @@
+/** @stack real opens the document's live room; where a result's commit stands is the server's
+ *  comparison with the PR head */
 import {
   createIssue,
   createIssueArtifact,
@@ -240,12 +242,14 @@ A result at another commit of the linked repository names that repository.
   });
   // Neither commit is the issue's own repository's, so each is taken as the linked repository's,
   // whose open pull request the issue links, and the first record's read-through teaches the
-  // server that pull request's head.
+  // server that pull request's head. Each check is before_merge, so each pass states its
+  // negative control (400 NEGATIVE_CONTROL_REQUIRED without one).
   await recordCheckResult(
     issue.key,
     {
       check: "c-linked-head",
       commit: linkedHead,
+      negative_control: "Moved the linked pull request's head and this result was left behind.",
       observed: "41 passed",
       role: "tester",
       verdict: "pass",
@@ -257,6 +261,7 @@ A result at another commit of the linked repository names that repository.
     {
       check: "c-linked-other",
       commit: linkedOther,
+      negative_control: "Opened a pull request at this commit and the result stood at its head.",
       observed: "41 passed",
       role: "tester",
       verdict: "pass",
@@ -325,6 +330,7 @@ A result at the head is a pass that stands.
     {
       check: "c-past",
       commit: firstHead,
+      negative_control: "Kept the head where it was and the result stood at it.",
       observed: "41 passed",
       role: "tester",
       verdict: "pass",
@@ -348,6 +354,7 @@ A result at the head is a pass that stands.
     {
       check: "c-head",
       commit: secondHead,
+      negative_control: "Moved the head again and this result was left behind too.",
       observed: "41 passed",
       role: "tester",
       verdict: "pass",
@@ -414,6 +421,7 @@ A retracted pass stands for nothing.
     {
       check: "c-both",
       commit: secondHead,
+      negative_control: "Recorded the fail alone and no pass stood.",
       observed: "41 passed, 0 failed",
       role: "tester",
       verdict: "pass",
@@ -437,6 +445,7 @@ A retracted pass stands for nothing.
     {
       check: "c-retracted",
       commit: secondHead,
+      negative_control: "Left the pass unretracted and it stood.",
       observed: "41 passed",
       role: "tester",
       verdict: "pass",
@@ -690,6 +699,7 @@ End.
     {
       check: "c-old",
       commit: secondHead,
+      negative_control: "Broke the list and the run failed.",
       observed: "41 passed",
       role: "tester",
       verdict: "pass",
@@ -743,6 +753,105 @@ End.
       await expect(rows.filter({ hasText: `refused check ${id}: ${rule}` })).toHaveCount(1);
     }
     await expect(rows.filter({ hasText: "refused check c-fresh" })).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds a project, its default repository, an issue with one check, a merged pull
+// request and an open pull request in the fake GitHub, and two recorded results whose record routes
+// read through to that fake, before one load of the Verification tab.
+test("a merged pull request's head reads as the final head of a merged pull request on the Verification tab", async ({
+  browser,
+}) => {
+  await createProject({ key: "VER", name: "Verification" });
+  await putProjectDefaultRepository("VER", repository);
+  const issue = await createIssue({ project: "VER", spec, title: "Merged pull request head" });
+  await putIssueRoleHolders(issue.key, [{ role: "tester", session: tester.actor.id }]);
+  await seedFakeGithub({
+    [repository]: {
+      commit_pulls: { [firstHead]: [7], [secondHead]: [8] },
+      contents: "read",
+      installation_id: 256,
+      pull_requests: "read",
+      pulls: {
+        "7": {
+          head_sha: firstHead,
+          merge_commit_sha: "3".repeat(40),
+          merged: true,
+          merged_at: "2026-11-20T12:00:00Z",
+          state: "closed",
+          title: `${issue.key} merged head`,
+        },
+        "8": {
+          head_sha: secondHead,
+          state: "open",
+          title: `${issue.key} open head`,
+        },
+      },
+    },
+  });
+  await createIssueArtifact(issue.key, {
+    content: `How ${issue.key} is proved.
+
+:::check{#c-merged serves="dispatch://${issue.key}/spec#b-r1" surface="browser" run="bun run e2e -- e2e/verification.e2e.ts" negative_control="Drop basis.merged and the tab calls it a plain head."}
+The tab names a merged pull request's head as its final head.
+:::
+`,
+    name: "verification.md",
+  });
+  await recordCheckResult(
+    issue.key,
+    {
+      check: "c-merged",
+      commit: firstHead,
+      negative_control: "Dropped basis.merged and it read as an open head.",
+      observed: "Recorded on merged PR #7 final head.",
+      role: "tester",
+      run: "bun run e2e -- e2e/verification.e2e.ts",
+      surface: "browser",
+      verdict: "pass",
+    },
+    tester
+  );
+  await recordCheckResult(
+    issue.key,
+    {
+      check: "c-merged",
+      commit: secondHead,
+      negative_control: "Dropped basis.merged and it read as an open head.",
+      observed: "Recorded on open PR #8 head.",
+      role: "tester",
+      run: "bun run e2e -- e2e/verification.e2e.ts",
+      surface: "browser",
+      verdict: "pass",
+    },
+    tester
+  );
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/verification`);
+    const check = page.getByTestId("verification-check");
+    await expect(check).toHaveCount(1);
+
+    const comparedWith = check.getByTestId("verification-check-compared-with");
+    await expect(comparedWith).toContainText(
+      `the final head of merged pull request 7 ${firstHead}`
+    );
+    await expect(comparedWith).toContainText(`the head of pull request 8 ${secondHead}`);
+
+    const results = check.getByTestId("verification-result");
+    await expect(results).toHaveCount(2);
+    const atMerged = results.filter({ hasText: "Recorded on merged PR #7 final head." });
+    await expect(atMerged.getByTestId("verification-result-commit-stands")).toContainText(
+      `At the final head of merged pull request 7 ${firstHead}`
+    );
+    const atOpen = results.filter({ hasText: "Recorded on open PR #8 head." });
+    await expect(atOpen.getByTestId("verification-result-commit-stands")).toContainText(
+      `At the head of pull request 8 ${secondHead}`
+    );
   } finally {
     await alice.close();
   }

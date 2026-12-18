@@ -67,7 +67,6 @@ host.test("untilRunning resolves once the pid runs the program", async () => {
   expect(realpathSync(`/proc/${child.pid}/exe`)).toBe(realpathSync(hostTool("sleep") ?? "sleep"));
 });
 
-// The end a row gives it is the only bound: a short one here, so the row reads the failure soon.
 host.test(
   "untilRunning fails at the end it is given, not before, naming the pid, the program and what the pid runs, when the pid never runs the program",
   async () => {
@@ -90,7 +89,6 @@ host.test(
   }
 );
 
-// An end that has passed before the wait begins still gets one look, as until_true's does.
 host.test("untilRunning looks once even at an end that has passed", async () => {
   const child = Bun.spawn(ownGroup(["sleep", "60"]), { stdout: "ignore", stderr: "ignore" });
   started.push(child.pid);

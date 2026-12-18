@@ -9,9 +9,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/crafted"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 )
 
 // A crafted client can write a tree outside the schema through the room's CRDT without passing
@@ -25,21 +24,25 @@ func TestSettlementSkipsACraftedTreeOutsideTheSchema(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name  string
-		write func(t *testing.T, doc *crdt.Doc, transact func(func(*crdt.Transaction))) error
+		write func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) error
 	}{
-		{"a tree over the depth bound", func(t *testing.T, doc *crdt.Doc, transact func(func(*crdt.Transaction))) error {
+		{"a tree over the depth bound", func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) error {
 			fragment := doc.GetXmlFragment(fragmentName)
 			transact(func(txn *crdt.Transaction) {
-				docstest.WriteDeepChain(txn, fragment, pmdoc.MaxTreeDepth+1, "a")
+				crafted.WriteDeepChain(txn, fragment, pmdoc.MaxTreeDepth+1, "a")
 			})
 			return nil
 		}},
-		{"a mark nested past the bound", func(t *testing.T, doc *crdt.Doc, _ func(func(*crdt.Transaction))) error {
+		{"a mark nested past the bound", func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) error {
 			peer := crdt.New()
 			if err := crdt.ApplyUpdateV1(peer, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
 				return err
 			}
-			return crdt.ApplyUpdateV1(doc, docstest.NestedLinkUpdate(t, peer, crafted.NestedValue(100)), "peer")
+			update, err := crafted.NestedLinkUpdate(peer, crafted.NestedValue(100))
+			if err != nil {
+				return err
+			}
+			return crdt.ApplyUpdateV1(doc, update, "peer")
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -51,7 +54,7 @@ func TestSettlementSkipsACraftedTreeOutsideTheSchema(t *testing.T) {
 			// Apply's, which then reports no changes of its own.
 			var writeErr error
 			if err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
-				writeErr = test.write(t, doc, transact)
+				writeErr = test.write(doc, transact)
 			}); (err != nil && !errors.Is(err, websocket.ErrNoChanges)) || writeErr != nil {
 				t.Fatalf("write crafted CRDT tree: %v %v", err, writeErr)
 			}
@@ -130,7 +133,7 @@ func TestMarkWalksTellATreeDeepenedSinceTheirReadAsOutsideTheSchema(t *testing.T
 			service.inServiceTransaction = func(txn *crdt.Transaction) {
 				if !deepened {
 					deepened = true
-					docstest.WriteDeepChain(txn, fragment, pmdoc.MaxTreeDepth+1, "deep")
+					crafted.WriteDeepChain(txn, fragment, pmdoc.MaxTreeDepth+1, "deep")
 				}
 			}
 			if err := test.write(service, artifactID); !errors.Is(err, ErrDocSchema) {

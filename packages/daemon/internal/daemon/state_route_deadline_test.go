@@ -18,6 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -28,8 +30,8 @@ import (
 // does when a query of it is cut short, and what the production failure looked like from the
 // route — a read inside an open transaction that never came back. Released, it answers an empty
 // state, which is all the second read of the test needs. api.StateSource is an interface, so the
-// route takes this in the daemon's own source's place (daemon.go's source). Its observed view is
-// held and released the same way.
+// route takes this in the daemon's own source's place (daemon_state.go's source). Its observed view
+// is held and released the same way.
 type heldState struct {
 	held atomic.Bool
 }
@@ -42,12 +44,22 @@ func (s *heldState) State(ctx context.Context, _ pgx.Tx) (api.State, []supervise
 	return api.State{}, nil, ctx.Err()
 }
 
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (s *heldState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return s.State(ctx, tx)
+}
+
 func (s *heldState) ObservedState(ctx context.Context, _ pgx.Tx) (api.State, []supervise.Claim, error) {
 	if !s.held.Load() {
 		return api.State{}, nil, nil
 	}
 	<-ctx.Done()
 	return api.State{}, nil, ctx.Err()
+}
+
+// Claim answers no claim: the state this source answers holds none.
+func (*heldState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
 }
 
 // stateTargets is the state route's two answers, the whole state and the observed view, which
@@ -130,7 +142,7 @@ func TestTheStateRouteEndsItsTransactionAtItsDeadline(t *testing.T) {
 
 	state := &heldState{}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
-		State: state, StateTransactions: st.Pool(), StateReadBound: bound, Log: quietLogger(),
+		State: state, StateTransactions: st.Pool(), StateReadBound: bound, OperatorToken: testOperatorToken, Log: quietLogger(),
 	}).Handler
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
@@ -139,7 +151,7 @@ func TestTheStateRouteEndsItsTransactionAtItsDeadline(t *testing.T) {
 	for _, target := range stateTargets {
 		state.held.Store(true)
 		started := time.Now()
-		response, err := client.Get(server.URL + target)
+		response, err := operatorGet(context.Background(), client, server.URL+target)
 		if err != nil {
 			t.Fatalf("the held read of %s did not answer within the client's %s: %v", target, clientPatience, err)
 		}
@@ -165,7 +177,7 @@ func TestTheStateRouteEndsItsTransactionAtItsDeadline(t *testing.T) {
 		// And the connection is back: the daemon's pool has exactly one, so a read that is served
 		// at all is served on the connection the held read gave up.
 		state.held.Store(false)
-		next, err := client.Get(server.URL + target)
+		next, err := operatorGet(context.Background(), client, server.URL+target)
 		if err != nil {
 			t.Fatalf("the read of %s after the held one: %v", target, err)
 		}

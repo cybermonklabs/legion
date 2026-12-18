@@ -8,8 +8,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -51,7 +53,7 @@ func tokenlessStorage(t *testing.T, answer http.HandlerFunc) (location string, c
 func artifactAPI(t *testing.T, handler http.HandlerFunc) (string, *Client) {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: handler})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -105,6 +107,31 @@ func TestArtifactZipCarriesTheTokenToGitHubAndNoneToStorage(t *testing.T) {
 	followed.Body.Close()
 	if followed.StatusCode != http.StatusUnauthorized || carried() != 1 {
 		t.Fatalf("the control followed Go's redirect to %d with %d requests carrying the header, want storage's 401 to the one", followed.StatusCode, carried())
+	}
+}
+
+func TestArtifactZipCountsGitHubButNotStorage(t *testing.T) {
+	var downloads atomic.Int64
+	location, _ := tokenlessStorage(t, func(w http.ResponseWriter, _ *http.Request) {
+		downloads.Add(1)
+		_, _ = w.Write([]byte("zip"))
+	})
+	base := githubtest.Server(t, githubtest.Spec{Handle: redirectTo(t, location)})
+	counter := githubrate.NewCounter()
+	counter.Register("ghs_installation", "7")
+	var calls []githubrate.Call
+	counter.SetRecorder(func(call githubrate.Call) { calls = append(calls, call) })
+	_, pemText := githubtest.Key(t)
+	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base, WithRateCounter(counter))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, status, _, err := client.ArtifactZip(t.Context(), "ghs_installation", "acme", "web", 7, 1<<20)
+	if err != nil || status != http.StatusOK || string(body) != "zip" || downloads.Load() != 1 {
+		t.Fatalf("ArtifactZip = %q, %d, %v; storage downloads = %d", body, status, err, downloads.Load())
+	}
+	if len(calls) != 1 || calls[0].Installation != "7" || calls[0].StatusClass != "3xx" {
+		t.Fatalf("recorded calls = %+v; want only GitHub's installation 7 redirect", calls)
 	}
 }
 
@@ -170,8 +197,17 @@ func TestArtifactZipRefusesAnotherAnswerAndNamesNoLocation(t *testing.T) {
 	redirecting, _ := tokenlessStorage(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/elsewhere?"+artifactSignature, http.StatusFound)
 	})
-	gone := githubtest.Serve(t, githubtest.Spec{Handle: func(http.ResponseWriter, *http.Request) {}})
-	gone.Close()
+	// silent closes each connection before it answers. It listens until the test ends: a server
+	// closed here would free its port for the GitHub stand-ins below to take, and a read of storage
+	// would then reach one of them.
+	silent := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("storage that answers nothing could not take its connection: %v", err)
+			return
+		}
+		conn.Close()
+	}})
 	for _, row := range []struct {
 		name   string
 		github http.HandlerFunc
@@ -179,7 +215,7 @@ func TestArtifactZipRefusesAnotherAnswerAndNamesNoLocation(t *testing.T) {
 	}{
 		{"storage refuses the read", redirectTo(t, refusing), "storage answered status 403"},
 		{"storage redirects again", redirectTo(t, redirecting), "storage answered status 302"},
-		{"storage answers nothing", redirectTo(t, gone.URL+"/blobs/7?"+artifactSignature), "ask storage for artifact 7 of acme/web"},
+		{"storage answers nothing", redirectTo(t, silent+"/blobs/7?"+artifactSignature), "ask storage for artifact 7 of acme/web"},
 		{"GitHub answers 200", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("PK")) }, "not a redirect"},
 		{"GitHub names no location", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusFound) }, "naming no location"},
 	} {

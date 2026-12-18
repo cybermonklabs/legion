@@ -1,0 +1,5 @@
+kind: Fixed
+body: Retro retains the full immutable commit ID from the last worker step as its cleanliness baseline. Deleting the issue bookmark no longer breaks the check. Tracked changes and invalid baselines still cannot count as clean.
+time: 2026-12-12T00:55:38.016528534Z
+custom:
+    Issue: pr9067
