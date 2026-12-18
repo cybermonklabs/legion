@@ -70,10 +70,11 @@ export function StatusGlyph({
 
 /** A decorative rings icon in its status's colour, inside a slot of another colour - a pill's
  *  or a column heading's ink - so work in progress reads yellow there as it does on a
- *  reference. */
+ *  reference. The words beside it say the status, so the whole slot is hidden from assistive
+ *  technology. */
 function TonedGlyph({ status }: { readonly status: string }): ReactNode {
   return (
-    <span className={`inline-flex shrink-0 ${statusTone(status)}`}>
+    <span aria-hidden="true" className={`inline-flex shrink-0 ${statusTone(status)}`}>
       <StatusGlyph decorative status={status} />
     </span>
   );
