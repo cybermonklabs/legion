@@ -124,9 +124,6 @@ class ChildrenUnread(Exception):
     """A process's children could not be read, so a walk saw only part of the tree."""
 
 
-# The errors of a read of /proc/<pid>/... whose process or thread is gone: its files gone before the
-# open (FileNotFoundError) or under it (ProcessLookupError). Any other error is a file of a live
-# process that could not be read (EACCES, EIO), which ChildrenUnread reports.
 GONE = (FileNotFoundError, ProcessLookupError)
 
 
@@ -468,7 +465,6 @@ def run(argv: list[str], limit_kb: int) -> int:
             f"race memory: this kernel lists no process's children (/proc/{process.pid}/task/"
             f"{process.pid}/children), so each walk finds the command's descendants with pgrep -P"
         )
-    # Walks that could not read a process's children (ChildrenUnread).
     unread = 0
     while True:
         try:
