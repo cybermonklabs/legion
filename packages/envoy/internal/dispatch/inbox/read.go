@@ -94,6 +94,9 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	if askPage.snapshot != threadPage.snapshot {
 		return Page{}, fmt.Errorf("the inbox read's halves read two snapshots, %s and %s", askPage.snapshot, threadPage.snapshot)
 	}
+	if _, err := readHalf(exportCtx, exporter, asks); err != nil {
+		return Page{}, err
+	}
 	return mergeHalves(askPage, threadPage), nil
 }
 
