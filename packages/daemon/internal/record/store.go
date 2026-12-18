@@ -198,25 +198,19 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 // label is off (Issue.LabelOff). The recorded walk is the fast path for what the daemon itself
 // saw move: the chain verdict is the whole rule, a closed unlabelled ancestor's stop among it, and
 // the recorded walk reads no label of a closed root, whose handed_over a record from before
-// migration 0022 can hold false for a root Dispatch still labels.
+// migration 0022 can hold false for a root Dispatch still labels. A status that holds work is
+// written as HoldStatus reads it, a status out of the workflow other than done.
 var ancestorStoppedColumn = builtSQL(`(issues.chain_stopped or exists (with recursive up(key) as (select issues.parent union select p.parent from issues p join up on p.key = up.key)
-	select 1 from up join issues a on a.key = up.key where a.status in (` + sqlTexts(holdStatuses()) + `)
-	or (a.key = a.tree and not a.handed_over and a.status not in (` + sqlTexts(OutOfWorkflowStatuses) + `))))`)
+	select 1 from up join issues a on a.key = up.key where (a.status in (` + outOfWorkflowSQL + `) and a.status <> '` + DoneStatus + `')
+	or (a.key = a.tree and not a.handed_over and a.status not in (` + outOfWorkflowSQL + `))))`)
 
-// holdStatuses is the statuses HoldStatus answers true for, from OutOfWorkflowStatuses.
-func holdStatuses() []string {
-	return slices.DeleteFunc(slices.Clone(OutOfWorkflowStatuses), func(status string) bool { return !HoldStatus(status) })
-}
-
-// sqlTexts is values written as a list of SQL text literals, for a statement built once from the
-// package's own constant lists (ancestorStoppedColumn); no value holds a quote.
-func sqlTexts(values []string) string {
-	quoted := make([]string, len(values))
-	for i, value := range values {
-		quoted[i] = "'" + value + "'"
-	}
-	return strings.Join(quoted, ", ")
-}
+// outOfWorkflowSQL is OutOfWorkflowStatuses written as a list of SQL text literals, for the one
+// statement that cannot take the list as a parameter (ancestorStoppedColumn, a column of every read
+// of issues). It is a constant, because the inventory of the statements that read claims reads
+// every statement's text and cannot read the exported list, which store calls hand on as a
+// parameter (textcheck's claims walk refuses a package collection with an escaping alias).
+// TestOutOfWorkflowSQLIsTheList holds it to OutOfWorkflowStatuses, so the rule stays one list.
+const outOfWorkflowSQL = `'triage', 'icebox', 'backlog', 'done'`
 
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
 // computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where those

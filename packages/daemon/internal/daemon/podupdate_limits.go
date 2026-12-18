@@ -161,7 +161,7 @@ func (sweep *podUpdateSweep) reposts(issue, round string) (podUpdateOpening, boo
 }
 
 // held names every issue a limit held back at this sweep, with the limit that held it, for the
-// one line the sweep logs of them (reconcilePodUpdates).
+// one line the sweep logs of them (walkPodUpdates).
 func (sweep podUpdateSweep) held() []string {
 	named := make([]string, len(sweep.waiting))
 	for i, h := range sweep.waiting {

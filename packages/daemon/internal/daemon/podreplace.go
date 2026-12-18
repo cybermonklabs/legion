@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -464,7 +465,8 @@ func (s *supervision) endTakenRounds(ctx context.Context, issue string, took []s
 func (s *supervision) endRecordedRound(ctx context.Context, group []supervise.Claim, r store.PodReplacement, rec replacementRecord) (store.PodReplacementFinish, bool) {
 	earlierWork := s.roundPodHoldsEarlierWork(ctx, r.Issue, rec.Round)
 	lost := lostClaims(group, rec.Round, earlierWork)
-	return s.roundReplaced(ctx, r.Issue, rec.Round, r.PodUID, rec.Reasons, roundEnd{}, lost, lost, rec.read(r.PodUID), group, earlierWork, r, false)
+	finish, over, _ := s.roundReplaced(ctx, r.Issue, rec.Round, r.PodUID, rec.Reasons, roundEnd{}, lost, lost, rec.read(r.PodUID), group, earlierWork, r, false)
+	return finish, over
 }
 
 // endTakenRound ends the round of r, a round's record that the finish of another act took already,
@@ -506,7 +508,11 @@ func (s *supervision) endTakenRound(ctx context.Context, group []supervise.Claim
 // runtime's call, whose last word comes under it (recordedDue). So a turn another holds is an act
 // that may be under way, and its record stands for a later sweep; a turn that is free is one under
 // which no act of the record's runs, and what the runtime reads then is how the act ended. A record
-// is forgotten under that turn, in a short write that waits for no turn.
+// is forgotten under that turn, in a short write that waits for no turn. A replacement this daemon
+// runs now (activePodReplacements, a round's or a quiet one) can still be outside that turn, before
+// its call takes it, so the finish reads which issues have one before it reads any record, and
+// leaves each such issue's records standing, and the issue held, for the whole pass, even where the
+// replacement ends during it.
 //
 //   - A round's record that a launch made as the round's own (viaLaunch) is the walk's to finish,
 //     while this daemon remembers that launch (launchReplaced, endRoundALaunchReplaced).
@@ -555,11 +561,12 @@ func (s *supervision) endTakenRound(ctx context.Context, group []supervise.Claim
 //
 // A runtime that reads no act leaves every record standing; such a runtime replaces no pod.
 func (s *supervision) finishReplacements(ctx context.Context, claims []supervise.Claim) (map[string]bool, error) {
+	active := s.activePodReplacements()
 	standing, err := s.supervisor.store.PodReplacements(ctx, s.plan.project)
 	if err != nil {
 		return nil, err
 	}
-	held := map[string]bool{}
+	held := maps.Clone(active)
 	decided := map[actKey]targetDecided{}
 	// went is every record a finish at this sweep took, by operation; a launch's finish ended the
 	// round of each round's record it took (endTakenRounds).
@@ -603,10 +610,10 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 				continue
 			}
 		}
-		// A quiet replacement's call runs on its own goroutine (runQuietReplacements): its record
-		// can stand before the call takes the pod's launch turn, and is read as held then.
+		// A replacement of the issue's pod runs now, on its own goroutine (activePodReplacements):
+		// its record can stand before its call takes the pod's launch turn, and is read as held.
 		var state runtime.ActState
-		if rec.Quiet && s.quietCallRuns(r.Issue, false, false) {
+		if active[r.Issue] {
 			err = runtime.ErrTurnBusy
 		} else {
 			state, err = s.readAct(ctx, r)
