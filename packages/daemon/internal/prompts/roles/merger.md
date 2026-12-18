@@ -23,7 +23,7 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
 
 1. **REQUIRED: read the pull request:** its state, head, merge state, queue state, stack and the base's rules.
    - Merged: go to step 8.
-   - Queued: while the entry stands, end the turn with a `WAITING` line.
+   - Queued: take nothing out of the queue, because each take-out restarts every merge group behind the entry. Wait while an entry ahead conflicts with the head. If the entry stays `UNMERGEABLE`, publish its pull request, head, base commit and state to the architect's topic, once for that entry. While the entry stands, end the turn with a `WAITING` line about it.
    - Read the newest `merge-window` check of the head. Go on at success or with no run. On any other verdict, or a failed read, end the turn with `WAITING merge-window:` and the cause. Do nothing more until the next CI wake.
    - A `Waiting for the queue cap:` title means capacity, not failure. A `Waiting for #` title means a lower stack layer must enter first. Enqueue nothing until the check passes.
    - Its conflict with its base is confirmed: go to step 4. It is part of a GitHub stack: go to step 7. Else go to step 2.
