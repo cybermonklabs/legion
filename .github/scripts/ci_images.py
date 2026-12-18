@@ -10,7 +10,9 @@ work on, from that repository's root (with
 revision's copy, staged under .ci-image-run-reader, by absolute path. Its working directory
 stays at the built checkout, so the manifest, Dockerfile, context and workflow recipe inputs
 come from BUILT_SHA. It hashes that recipe with recipe_sha256, the hash the gate's rule 10
-reads back from the published image's label. The `record` step takes the tag from row_tag. One
+reads back from the published image's label. The step then imports the same staged copy and checks
+the answer against its BUILT_IMAGES entry for the Dockerfile, so a run revision's module defines
+what its answer must hold. The `record` step takes the tag from row_tag. One
 module, because the gate and the copy must read a row the same way: a row the gate counts as the
 library/golang row and the copy did not would escape the copy's Go check, and a row one reader
 counts as built and another as copied would be `crane copy`'d from a Dockerfile or held to an

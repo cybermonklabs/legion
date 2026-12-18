@@ -37,9 +37,11 @@
 # and the publication record body from .github/workflows/ci-image-build.yaml. They run under
 # /usr/bin/bash -e, GitHub's shell for a Linux step that names none, with case-owned command
 # files and a controlled crane on PATH. An import-only historical reader and derivatives of a
-# real complete answer must be refused before GITHUB_OUTPUT receives any bytes. Other cases
-# distinguish staged run-reader code from built-tree data, exercise first publication and recipe
-# reuse, and check named standalone reader errors separately from consumer refusals.
+# real complete answer must be refused before GITHUB_OUTPUT receives any bytes. The step reads
+# each image's registration from the staged run reader's BUILT_IMAGES, so every registered image
+# is accepted and an answer for another one is not. Other cases distinguish staged run-reader code
+# from built-tree data, exercise first publication and recipe reuse, and check named standalone
+# reader errors separately from consumer refusals.
 #
 # Run from anywhere: .github/scripts/check-ci-images.test.sh
 # CI runs it as the Bazel test //.github/scripts:check_ci_images_test.
@@ -1695,13 +1697,18 @@ RUN_REGISTRY=ghcr.io/example/legion/ci
 # digest, makes none: a merge of main mends a built tree older than the run's reader, not a
 # field that is wrong.
 MERGE_MAIN='[Mm]erge.*\bmain\b'
+# The tar-build image's recipe label, and the digest its built row names where a case writes one.
+TAR_BUILD_LABEL=legion.tar-build-image.source-sha256
+TAR_BUILD=sha256:8293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f9
 # Each registered image: its Dockerfile, its context, its recipe label, its platforms as the
 # reader prints them, its image key, and the digest its built row names where a case writes one.
 image_rows=$(printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
   .github/docker/browser.Dockerfile .github/docker "$BROWSER_LABEL" '["linux/amd64"]' \
   browser "$BROWSER" \
   "$PGVECTOR_DOCKERFILE" "${PGVECTOR_DOCKERFILE%/*}" "$PGVECTOR_LABEL" \
-  '["linux/amd64", "linux/arm64"]' pgvector-textsearch "$PGVECTOR_TEXTSEARCH")
+  '["linux/amd64", "linux/arm64"]' pgvector-textsearch "$PGVECTOR_TEXTSEARCH" \
+  .github/tar-build/tar-build.Dockerfile .github/tar-build "$TAR_BUILD_LABEL" '["linux/amd64"]' \
+  tar-build "$TAR_BUILD")
 image_row="$work/image-row"
 steps_dir="$image_row/steps"
 records="$image_row/records"
@@ -1721,7 +1728,7 @@ import re
 import sys
 from pathlib import Path
 
-import ci_router_outputs as expressions
+import workflow_expressions as expressions
 
 # The steps the cases run: the prepare job's row and decide steps, and the publish job's record
 # step, which reports the row's digest when decide published nothing.
@@ -1964,12 +1971,14 @@ stage_run_reader() {
   place_reader "$staged/.github/scripts/ci_images.py" "$2"
   case "$3" in
     same)
-      cp -R "$1/.github/docker" "$1/${PGVECTOR_DOCKERFILE%/*}" "$staged/.github/"
+      cp -R "$1/.github/docker" "$1/${PGVECTOR_DOCKERFILE%/*}" "$1/.github/tar-build" \
+        "$staged/.github/"
       cp "$1/.github/ci-images.yaml" "$staged/.github/ci-images.yaml"
       cp "$1/$BUILT_WORKFLOW" "$staged/$BUILT_WORKFLOW"
       ;;
     other)
-      mkdir -p "$staged/.github/docker" "$staged/${PGVECTOR_DOCKERFILE%/*}"
+      mkdir -p "$staged/.github/docker" "$staged/${PGVECTOR_DOCKERFILE%/*}" \
+        "$staged/.github/tar-build"
       cat > "$staged/.github/ci-images.yaml" <<YAML
 registry: $RUN_REGISTRY
 
@@ -1980,11 +1989,16 @@ images:
   - built: $PGVECTOR_DOCKERFILE
     tag: pgvector-textsearch-5f607182
     digest: $GOLANG_NEXT
+  - built: .github/tar-build/tar-build.Dockerfile
+    tag: tar-build-3d4e5f60
+    digest: $GOLANG
 YAML
       echo 'FROM scratch AS the-run-commits-browser-image' \
         > "$staged/.github/docker/browser.Dockerfile"
       echo 'FROM scratch AS the-run-commits-pgvector-textsearch-image' \
         > "$staged/$PGVECTOR_DOCKERFILE"
+      echo 'FROM scratch AS the-run-commits-tar-build-image' \
+        > "$staged/.github/tar-build/tar-build.Dockerfile"
       cat > "$staged/$BUILT_WORKFLOW" <<'YAML'
 name: Build CI Image
 on: [workflow_dispatch]
@@ -2199,11 +2213,23 @@ derive() {
 
 # answer_with <root> <record>: makes the reader in both places of the tree a stand-in that prints
 # <record> and exits 0, as the captured reader exits 0, so the row step meets an answer whose
-# content alone is wrong.
+# content alone is wrong. Imported, the stand-in gives the real reader's BUILT_IMAGES, the run
+# revision's registrations the row step checks that answer against.
 answer_with() {
   local stand_in="$image_row/readers/${2##*/}.py"
-  printf 'import sys\nfrom pathlib import Path\n\nsys.stdout.write(Path(%s).read_text())\n' \
-    "'$2'" > "$stand_in"
+  cat > "$stand_in" <<PY
+import importlib.util
+import sys
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location("real_reader", "$real_reader")
+_real = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_real)
+BUILT_IMAGES = _real.BUILT_IMAGES
+
+if __name__ == "__main__":
+    sys.stdout.write(Path("$2").read_text())
+PY
   place_reader "$1/.github/scripts/ci_images.py" "$stand_in"
   place_reader "$1/$RUN_READER/.github/scripts/ci_images.py" "$stand_in"
 }
@@ -2261,24 +2287,27 @@ for key in registry label platforms image-key source; do
   row_refused "a whitespace-only $key" "$key"
 done
 
-# Nonblank values still have to satisfy the existing six-key protocol.
-while read -r -u 3 key invalid; do
-  echo "case: the row step meets an answer whose $key is invalid"
-  derive "answer-invalid-$key" "$key" "$invalid"
-  answer_with "$root" "$records/answer-invalid-$key"
-  run_prepare "answer-invalid-$key" "$root" .github/docker/browser.Dockerfile .github/docker
+# Nonblank values still have to satisfy the existing six-key protocol, and the label and image key
+# must be the browser image's own: another registered image's are refused too.
+while read -r -u 3 name key invalid; do
+  echo "case: the row step meets an answer whose $key is $invalid"
+  derive "answer-invalid-$name" "$key" "$invalid"
+  answer_with "$root" "$records/answer-invalid-$name"
+  run_prepare "answer-invalid-$name" "$root" .github/docker/browser.Dockerfile .github/docker
   row_refused "an invalid $key" "$key"
 done 3<<'LIST'
-registry ghcr.io/INVALID/ci
-digest sha256:notadigest
-label unregistered.recipe-label
-image-key unregistered
-source not-a-recipe-hash
+registry registry ghcr.io/INVALID/ci
+digest digest sha256:notadigest
+label label unregistered.recipe-label
+another-label label legion.pgvector-textsearch-image.source-sha256
+image-key image-key unregistered
+another-image-key image-key pgvector-textsearch
+source source not-a-recipe-hash
 LIST
 
-# Platforms the build matrix cannot expand into legs on the runners the build job names: an empty
-# list, a value that is no JSON, a JSON value that is no list, and a platform no Dockerfile is
-# registered for.
+# Platforms the build matrix cannot expand into legs on the runners the build job names, or that
+# are not the browser image's: an empty list, a value that is no JSON, a JSON value that is no
+# list, a platform no Dockerfile is registered for, and the pgvector-textsearch image's platforms.
 while read -r -u 3 name platforms; do
   echo "case: the row step meets platforms=$platforms"
   derive "answer-platforms-$name" platforms "$platforms"
@@ -2290,6 +2319,7 @@ empty-list []
 not-json ["linux/amd64"
 not-a-list "linux/amd64"
 unregistered ["linux/s390x"]
+another-image ["linux/amd64", "linux/arm64"]
 LIST
 
 echo "case: a duplicated digest key"
@@ -2521,23 +2551,26 @@ sed -i 's|- built: .github/docker/browser.Dockerfile|- buil: .github/docker/brow
   "$root/.github/ci-images.yaml"
 reader_refuses "$root" "a row whose built key is misspelled" built row-without-kind no-merge
 
-echo "case: both registered images, each with its built row and that row's recipe published"
-root=$(fixture image-row-both-images)
+echo "case: every registered image, each with its built row and that row's recipe published"
+root=$(fixture image-row-every-image)
 browser_row "$root"
 cat >> "$root/.github/ci-images.yaml" <<YAML
   - built: $PGVECTOR_DOCKERFILE
     tag: pgvector-textsearch-718293a4
     digest: $PGVECTOR_TEXTSEARCH
+  - built: .github/tar-build/tar-build.Dockerfile
+    tag: tar-build-8293a4b5
+    digest: $TAR_BUILD
 YAML
 stage_run_reader "$root" "$real_reader" other
-configs="$image_row/both-images.configs"
+configs="$image_row/every-image.configs"
 : > "$configs"
 while IFS=$'\t' read -r -u 3 dockerfile _ label _ _ digest; do
   crane_config "$configs" "$REGISTRY@$digest" linux/amd64 "$label" "$(recipe "$root" "$dockerfile")"
 done 3<<<"$image_rows"
 while IFS=$'\t' read -r -u 3 dockerfile build_context label platforms key digest; do
   echo "case: $dockerfile, with its built row"
-  run_prepare "both-images-$key" "$root" "$dockerfile" "$build_context" "$configs"
+  run_prepare "every-image-$key" "$root" "$dockerfile" "$build_context" "$configs"
   check "the row step succeeds" "$(is "$row_status" 0)"
   answers_row "$label" "$platforms" "$key" "$digest" "$(recipe "$root" "$dockerfile")"
   check "decide succeeds" "$(is "$decide_status" 0)"

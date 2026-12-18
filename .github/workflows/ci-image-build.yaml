@@ -7,7 +7,7 @@ name: Build CI Image
 # .github/scripts/ci_images.py's BUILT_IMAGES lists the registered Dockerfiles and platforms.
 # Prepare stages that reader from github.sha at .ci-image-run-reader and runs its absolute path.
 # Its working directory stays at BUILT_SHA for the manifest, Dockerfile, context and workflow bytes.
-# The staged code is outside both image contexts. The report checkout stays after prepare's reads.
+# The staged code is outside every image context. The report checkout stays after prepare's reads.
 # A push that changes a recipe builds and pushes its image, and a later push writes the digest
 # this run prints into the row. A published digest is reused only when its label matches this
 # tree's recipe.
@@ -108,10 +108,12 @@ jobs:
           output=$(python3 "$GITHUB_WORKSPACE/.ci-image-run-reader/.github/scripts/ci_images.py" "$DOCKERFILE" "$CONTEXT")
           # Check the answer here too: a reader with no CLI can exit 0 without any output.
           ROW_OUTPUT="$output" python3 - <<'PY'
+          import importlib.util
           import json
           import os
           import re
           import sys
+          from pathlib import Path
 
           required = ("registry", "digest", "label", "platforms", "image-key", "source")
           values, invalid = {}, []
@@ -121,6 +123,25 @@ jobs:
                   invalid.append(key or "<blank line>")
               values[key] = value
           missing = [key for key in required if key not in values]
+
+          # What the run revision registers for this Dockerfile, read from the staged reader's
+          # BUILT_IMAGES rather than from its answer: every registered image is accepted, and an
+          # answer for another image is not.
+          dockerfile = os.environ["DOCKERFILE"]
+          registered = None
+          try:
+              sys.dont_write_bytecode = True
+              spec = importlib.util.spec_from_file_location("run_reader", Path(
+                  os.environ["GITHUB_WORKSPACE"], ".ci-image-run-reader/.github/scripts/ci_images.py"
+              ))
+              reader = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(reader)
+              image = reader.BUILT_IMAGES[dockerfile]
+              registered = (image.label, list(image.platforms))
+          # Any failure to read the registration is a refusal with its reason, never a traceback.
+          except Exception as error:
+              print(f"::error::The run revision's reader registers no image for {dockerfile}: "
+                    f"{type(error).__name__}: {error}", file=sys.stderr)
 
           # The repository part of ci_images.py's reference grammar, without a tag or digest.
           parts = values.get("registry", "").split("/")
@@ -140,13 +161,13 @@ jobs:
               "digest": values.get("digest", "") == "" or re.fullmatch(
                   r"sha256:[0-9a-f]{64}", values["digest"]
               ) is not None,
-              "label": values.get("label") in (
-                  "legion.browser-image.source-sha256", "legion.pgvector-textsearch-image.source-sha256"
-              ),
-              "platforms": isinstance(platforms, list) and bool(platforms) and all(
+              "label": registered is not None and values.get("label") == registered[0],
+              # The build job's runs-on names a native runner for these two platforms alone.
+              "platforms": registered is not None and isinstance(platforms, list) and bool(platforms)
+              and platforms == registered[1] and all(
                   platform in ("linux/amd64", "linux/arm64") for platform in platforms
               ),
-              "image-key": values.get("image-key") in ("browser", "pgvector-textsearch"),
+              "image-key": registered is not None and values.get("image-key") == Path(dockerfile).stem,
               "source": re.fullmatch(r"[0-9a-f]{64}", values.get("source", "")) is not None,
           }
           invalid.extend(key for key, valid in checks.items() if key in values and not valid)
