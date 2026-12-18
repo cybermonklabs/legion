@@ -7905,7 +7905,7 @@ export const SITES: Site[] = [
   },
   {
     id: "ask-rewrite-apply",
-    site: "api.applyAskRewritePrepared, once the model answered the rewrite (POST /api/v2/asks/{id}/rewrites), on the auxiliary server",
+    site: "api.writeRunRewritePrepared, once the model answered the rewrite (POST /api/v2/asks/{id}/rewrites), on the auxiliary server",
     lock: "owner",
     key: issueKey,
     setup: ["issue", "ask"],

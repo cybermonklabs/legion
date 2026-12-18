@@ -86,6 +86,11 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 			"the mark's statement reads the name of its personal token from agent_tokens through a cast of its id, so it reads that table whole: one row per token a person minted (POST /api/v1/me/agent-tokens, no cap, none deleted), " +
 			"about 35 rows a page, so at 0.687 ms a page read cold it reaches 5 s only past about 250,000 tokens; " +
 			"an earlier build's owner row is tried and waited for outside it (the route's held rounds); no network call; no statement_timeout"}},
+	"internal/dispatch/api.(*server).writeRunRewritePrepared": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
+		why: "a Rewrite's first rewrite and its refine alike: the ask's owner lock is held before BEGIN (beginAskHolding: the owner read on the pool, then held); " +
+			"inside it reads the ask, whether its documents are deleted and the run's ask_rewrites row, by key, and writes the ask's edit, a decision block's document version among them, through the document's prepared write " +
+			"(docs.Service.WithPrepared: a preparation another write made stale rolls it back, and it prepares and writes again), and the run's row by key in the commit's batch; " +
+			"an earlier build's owner row is tried and waited for outside it (store.RetryHeld); no network call; no statement_timeout"}},
 	"internal/dispatch/delivery.upsertPullRequestHeadOnce": {way: "Pool.BeginTx", bound: transactionBound{text: "none",
 		why: "the delivery's claim, then the pull request's head link read lock and the locked read of its head row's issue, each a try (refs.TryPullRequestHeadLock; store.TryWriteRows, lock_timeout 1 ms); " +
 			"a drop of a row stored under a second spelling tries both rows (dropRowsTry) and the owners of its move (store.TryOwnerLocks), and the copy of the head row's issue to the delivery row, its last statement, is a try of that row (store.TryWrite): " +

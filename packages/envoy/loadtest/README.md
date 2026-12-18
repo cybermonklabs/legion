@@ -7197,6 +7197,14 @@ stages a merged head with a record. Its Go test is
 `TestTheKeptCIRunsOfAMergedHeadWaitForTheHeadsLockOutsideTheirTransaction`, which holds the head's
 lock as the build before this one takes it, inside its transaction.
 
+The Rewrite's refine (`api.applyAskRewriteRefine`, the run's write of the rewrite that read the
+asking session's answer to its side question) is not driven. It writes through
+`api.writeRunRewritePrepared` under the same owner hold as `ask-rewrite-apply`, which that drive
+drives; a drive of its own would need a live session whose host advertises btw to answer the side
+question, and no drive stages one. Its Go tests are the `ask-rewrite/applyAskRewriteRefine` rows
+of `TestUndrivenDirectOwnerWaitsStayOutsideTheirTransactions` and
+`TestEverySeamBesideAnEarlierBuildWaitsForTheBusyRowOutsideItsTransaction`.
+
 ### Additional distinct entry points
 
 `project-proven-sessions` creates a project for each attempt before its held PUT.
