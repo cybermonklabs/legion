@@ -288,6 +288,18 @@ func TestGithubGroupsStandIn(t *testing.T) {
 		})
 	}
 
+	// other-app-success plants only a merge-bot success from another App: a foreign run that
+	// fails plants nothing, so the run is UNKNOWN before any staging, not a control that passed.
+	t.Run("fault other-app-success whose foreign run fails is UNKNOWN", func(t *testing.T) {
+		fastGroupsBounds(t, 300*time.Millisecond)
+		s := newGroupsStandIn(t)
+		s.foreignFails = true
+		code, out, _ := runGroupsAgainst(t, s, "--fault", "other-app-success")
+		if code != 3 || len(s.stagingPushes) != 0 || len(s.merged()) != 0 || !strings.Contains(out, "so other-app-success planted nothing") {
+			t.Fatalf("exit %d, staging pushes %d, merged %v; want UNKNOWN naming the plant before any staging: %s", code, len(s.stagingPushes), s.merged(), out)
+		}
+	})
+
 	// A staging ref that starts no workflow run leaves the route's own test missing: UNKNOWN,
 	// live and on replay, with no merge-bot posted on a member head and nothing merged.
 	t.Run("a staging ref that starts no run is UNKNOWN", func(t *testing.T) {
