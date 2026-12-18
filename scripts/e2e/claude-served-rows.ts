@@ -95,6 +95,7 @@ import {
   handoffMainDispatch,
   undecidedLive,
 } from "./lib/served-rows-notlost";
+import { givenUpView, stopWaitView } from "./lib/served-rows-notlost-view";
 import { Provider } from "./lib/served-rows-provider";
 import {
   unrecordedLocalStop,
@@ -244,6 +245,24 @@ const ROWS: Row[] = [
       "(12) L2 and Layout: undecided at its bound, its cannot-be-told reply under the held line with no Failed: headline, through a reload and past the deadline",
     hooks: "no: Claude Code is frozen through every claim",
     run: undecidedLive,
+  },
+  {
+    name: "stop-wait-view",
+    check: "c-not-lost-local",
+    procedure:
+      "row Stop-wait, the browser part: a Stop with no result by its bound gives F back; F is never shown withdrawn, goes again only once claude-envoy acknowledged its new row (also across a claude-envoy restart), runs once in its order, and is drawn once, linked to its card from the first draw, also after a restart",
+    hooks:
+      "no: Claude Code is frozen from the press to past the Stop's bound, and F's claims follow its give-back",
+    run: stopWaitView,
+  },
+  {
+    name: "given-up-view",
+    check: "c-not-lost-local",
+    procedure:
+      "the given-up group, the live-view part: a Send a hook blocks, or Claude Code refuses at its prompt check, at every offer, a mixed history, a failed first post owed and posted again while the session lives and at the next start, a card given up, and a card held back legacy_unknown",
+    hooks:
+      "yes, by design: the row's own UserPromptSubmit hook blocks or holds each offer, beside the role plugin's, which fails at once",
+    run: givenUpView,
   },
   {
     name: "answer-idless",
@@ -801,6 +820,13 @@ const CONTROLS: Record<string, string[]> = {
   "handoff-before-queue": ["gone-never-handed"],
   "handoff-held-on-no-route": ["handoff-main-dispatch"],
   "layout-waiting-beside": ["undecided-live"],
+  "rehand-written-before-ack": ["stop-wait-view"],
+  "given-up-posts-nothing": ["given-up-view"],
+  "given-up-first-drop": ["given-up-view"],
+  "given-up-owed-warns": ["given-up-view"],
+  "card-given-up-posts-nothing": ["given-up-view"],
+  "card-cannot-tell-posts-nothing": ["given-up-view"],
+  "card-cannot-tell-waiting-line": ["given-up-view"],
   "idless-rejected": ["answer-idless"],
   "idless-new-identity": ["answer-idless"],
   "recovery-active-leaf": ["answer-idless"],
