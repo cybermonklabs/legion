@@ -278,12 +278,13 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 		}
 	}
 	top := unit[len(unit)-1]
+	branch := seen.snapshot.DefaultBranch
 	if len(unit) > 1 || prs[top.Number].Stack != nil {
-		return false, "", l.mergeStack(ctx, unit, ids)
+		return l.mergeStack(ctx, unit, ids, mainAt, branch)
 	}
 	commit, err := l.writes.SquashMerge(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head)
 	if err != nil {
-		return false, "", l.mergeFailed(ctx, ids, top.Number, err)
+		return l.mergeFailed(ctx, unit, ids, mainAt, branch, err)
 	}
 	if err := l.store.ConfirmMerge(ctx, ids[0], commit); err != nil {
 		return false, "", err
@@ -293,41 +294,56 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 
 // mergeStack asks GitHub to merge the stack whose layers unit holds, journalled as ids, and reads
 // the request once. The next step settles it (settle) and confirms the layers (landed).
-func (l *landing) mergeStack(ctx context.Context, unit []Member, ids []int64) error {
+func (l *landing) mergeStack(ctx context.Context, unit []Member, ids []int64, mainAt, branch string) (bool, string, error) {
 	top := unit[len(unit)-1]
 	request, err := l.writes.MergeStack(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head)
 	if err != nil {
-		return l.mergeFailed(ctx, ids, top.Number, err)
+		return l.mergeFailed(ctx, unit, ids, mainAt, branch, err)
 	}
 	for _, id := range ids {
 		if err := l.store.RecordStackMerge(ctx, id, top.Number, request); err != nil {
-			return err
+			return false, "", err
 		}
 	}
 	found, err := l.settle(ctx)
 	if err != nil || found.failed == "" {
-		return err
+		return false, "", err
 	}
-	return l.fail(ctx, found.failed)
+	return false, "", l.fail(ctx, found.failed)
 }
 
 // mergeFailed handles a merge of unit, journalled as ids, that GitHub refused or whose outcome is
-// unknown: merge-bot goes back to failure on each head, and a refusal ends the landing. A merge of
-// unknown outcome that GitHub applied is the bot's own at the next step (landed).
-func (l *landing) mergeFailed(ctx context.Context, ids []int64, top int, err error) error {
+// unknown. GitHub refuses the bot's merge of a pull request it merged already, as auto-merge does
+// the moment merge-bot passes on the head: where the unit merged as the bot would have (landed),
+// the merge is the bot's own. Otherwise merge-bot goes back to failure on each head, and a refusal
+// ends the landing. A merge of unknown outcome that GitHub applied is the bot's own at the next
+// step (landed).
+func (l *landing) mergeFailed(ctx context.Context, unit []Member, ids []int64, mainAt, branch string, err error) (bool, string, error) {
 	var refusal *MergeRefusal
 	if !errors.As(err, &refusal) {
-		return l.revokeAfter(ctx, ids, err)
+		return false, "", l.revokeAfter(ctx, ids, err)
+	}
+	merges, readErr := l.store.Merges(ctx, l.s.Repo, l.s.ID)
+	if readErr != nil {
+		return false, "", readErr
+	}
+	switch state, commit, landErr := l.landed(ctx, merges, unit, mainAt, branch); {
+	case landErr != nil:
+		return false, "", landErr
+	case state == unitLanded:
+		return true, commit, nil
+	case state == unitStopped:
+		return false, "", nil
 	}
 	for _, id := range ids {
 		if recordErr := l.store.RefuseMerge(ctx, id, refusal.Reason); recordErr != nil {
-			return recordErr
+			return false, "", recordErr
 		}
 	}
 	if revokeErr := l.revokeAfter(ctx, ids, nil); revokeErr != nil {
-		return revokeErr
+		return false, "", revokeErr
 	}
-	return l.fail(ctx, fmt.Sprintf("GitHub refused the merge of #%d: %s", top, refusal.Reason))
+	return false, "", l.fail(ctx, fmt.Sprintf("GitHub refused the merge of #%d: %s", unit[len(unit)-1].Number, refusal.Reason))
 }
 
 // revokeAfter sets merge-bot back to failure on the heads of the journal rows ids, after cause
@@ -376,6 +392,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 		if a.settled() {
 			continue
 		}
+		failed := ""
 		if a.Request != "" && a.Failure == "" {
 			state, read := requests[a.Request]
 			if !read {
@@ -390,14 +407,12 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				found.waiting = true
 				continue
 			case StackMergeFailed:
-				a.Failure = fmt.Sprintf("GitHub failed the stack merge of #%d: %s", a.Top, state.Message)
-				if err := store.RefuseMerge(ctx, a.ID, a.Failure); err != nil {
-					return settlement{}, err
-				}
-				found.failed = a.Failure
+				failed = fmt.Sprintf("GitHub failed the stack merge of #%d: %s", a.Top, state.Message)
 			}
 		}
-		if a.Failure == "" && judge {
+		// A layer that merged anyway, as auto-merge merges it once merge-bot passes, is landed's to
+		// judge.
+		if judge {
 			pull, err := reads.PullRequest(ctx, repo, a.Number)
 			if err != nil {
 				return settlement{}, err
@@ -405,6 +420,12 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			if pull.Merged {
 				continue
 			}
+		}
+		if failed != "" {
+			if err := store.RefuseMerge(ctx, a.ID, failed); err != nil {
+				return settlement{}, err
+			}
+			found.failed = failed
 		}
 		if err := b.revoke(ctx, store, writes, repo, a, "the merge did not complete"); err != nil {
 			return settlement{}, err

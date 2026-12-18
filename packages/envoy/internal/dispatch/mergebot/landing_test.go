@@ -50,6 +50,9 @@ type landingGitHub struct {
 	// onMerge runs, holding the stand-in's lock, right after GitHub applies a merge.
 	onMerge   func()
 	failStack bool
+	// autoMerge is a pull request with GitHub's auto-merge on: GitHub merges it the moment the
+	// App's merge-bot passes on its head.
+	autoMerge map[int]bool
 }
 
 type landingPull struct {
@@ -149,6 +152,13 @@ func (g *landingGitHub) PostCheck(_ context.Context, _ string, post githubapp.Ch
 	}
 	g.record("post #%d %s %s", g.numberOf(post.HeadSHA), post.HeadSHA, post.Conclusion)
 	g.checks[post.HeadSHA] = post.Conclusion
+	if n := g.numberOf(post.HeadSHA); post.Conclusion == "success" && g.autoMerge[n] && !g.pulls[n].merged {
+		g.record("auto-merge #%d", n)
+		g.apply(n)
+		if g.onMerge != nil {
+			g.onMerge()
+		}
+	}
 	return int64(len(g.calls)), nil
 }
 
@@ -252,7 +262,7 @@ func (g *landingGitHub) check(head string) string {
 func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 	g := &landingGitHub{stagingReads: r.g, main: "base", commits: map[string]mergebot.Commit{"base": {Tree: "base-tree"}},
 		pulls: map[int]*landingPull{}, stacks: map[int][]int{}, checks: map[string]string{}, requests: map[string]*stackRequest{},
-		refuse: map[int]string{}, fail: map[int]bool{}, lose: map[int]bool{}, failPostFor: map[string]bool{}}
+		refuse: map[int]string{}, fail: map[int]bool{}, lose: map[int]bool{}, failPostFor: map[string]bool{}, autoMerge: map[int]bool{}}
 	for _, layers := range stacks {
 		g.stacks[layers[len(layers)-1]] = layers
 	}
@@ -555,6 +565,38 @@ func TestMergeBotLandCountsAMergeAlreadyDoneAsItsOwn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// GitHub's auto-merge merges a pull request the moment the bot's merge-bot success passes on its
+// head, so GitHub refuses the bot's own merge of it. That merge, at the tested head with main
+// standing at it on the commit the landing expected, is the bot's own, and the group lands. Where
+// main moved past it before the bot read it, it is none of the bot's, and the landing ends.
+func TestMergeBotLandCountsAnAutoMergeOnItsPostAsItsOwn(t *testing.T) {
+	t.Run("main at the auto-merge", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.autoMerge[2] = true
+		r.step(t)
+		want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
+		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) || !slices.Contains(g.calls, "auto-merge #2") {
+			t.Fatalf("auto-merge: merges=%v want %v staging=%+v failure=%q calls=%v", got, want, r.first(t), landingFailure(t, r), g.calls)
+		}
+	})
+	t.Run("main moved past the auto-merge", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.autoMerge[2] = true
+		g.onMerge = func() {
+			if g.applied[len(g.applied)-1] == 2 {
+				g.commitN++
+				sha := fmt.Sprintf("outside-%d", g.commitN)
+				g.commits[sha] = mergebot.Commit{Tree: "outside", Parents: []string{g.main}}
+				g.main = sha
+			}
+		}
+		r.step(t)
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) || landed(t, r) || landingFailure(t, r) == "" {
+			t.Fatalf("auto-merge then a push: merges=%v staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
+		}
+	})
 }
 
 // After the last merge main's tree must be the tested tree; where it is not, the staging ends
