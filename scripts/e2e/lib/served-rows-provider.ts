@@ -15,8 +15,13 @@ export type Plan =
   // Nothing until the row releases the token, then the plan `after` (a text answer by default).
   | { kind: "hold"; after?: Plan }
   // A tool call: Bash running `command`, with `description`; the request that carries its result
-  // gets `next` where given, else "OK <token>".
+  // gets `next` where given, else "OK <token>". A `next` that is a tool call or a subagent with a
+  // `next` of its own goes on so, one result at a time.
   | { kind: "tool"; command: string; background?: boolean; description?: string; next?: Plan }
+  // A subagent: Claude Code's Agent tool (Task where the request names no Agent tool), its child
+  // given `prompt`, whose own request is answered from the plan of a token the prompt carries;
+  // the request that carries the subagent's result gets `next` where given, else "OK <token>".
+  | { kind: "agent"; prompt: string; next?: Plan }
   // A text answer of `bytes` bytes, in deltas of 64 KiB.
   | { kind: "large"; bytes: number }
   // A text answer whose first bytes go at once and whose end waits until the row releases the
@@ -186,7 +191,8 @@ export class Provider {
     if (planned !== undefined) {
       this.used.add(planned);
       plan = this.plans.get(planned) as Plan;
-      if (plan.kind === "tool" && plan.next) this.nexts.set(planned, plan.next);
+      if ((plan.kind === "tool" || plan.kind === "agent") && plan.next)
+        this.nexts.set(planned, plan.next);
     }
     const next =
       record.main && toolResult
@@ -195,6 +201,8 @@ export class Provider {
     if (next !== undefined) {
       plan = this.nexts.get(next) as Plan;
       this.nexts.delete(next);
+      if ((plan.kind === "tool" || plan.kind === "agent") && plan.next)
+        this.nexts.set(next, plan.next);
     }
     record.plan = plan.kind;
     if (plan.kind === "hold" && planned !== undefined) {
@@ -219,13 +227,15 @@ export class Provider {
         this.write({ kind: "released", seq: record.seq, token: planned });
       });
     }
-    return this.respond(record, plan, field(body, "model"), stalled);
+    const toolNames = Array.isArray(tools) ? tools.map((tool) => String(field(tool, "name"))) : [];
+    return this.respond(record, plan, field(body, "model"), toolNames, stalled);
   }
 
   private respond(
     record: ProviderRequest,
     plan: Plan,
     model: unknown,
+    toolNames: string[],
     stalled?: Promise<void>
   ): Response {
     const id = `msg_sr_${record.seq}`;
@@ -244,6 +254,22 @@ export class Provider {
       });
       blocks.push({
         start: { type: "tool_use", id: `toolu_sr_${record.seq}`, name: "Bash", input: {} },
+        deltas: [{ type: "input_json_delta", partial_json: input }],
+      });
+    } else if (plan.kind === "agent") {
+      stopReason = "tool_use";
+      const input = JSON.stringify({
+        description: "served rows subagent",
+        prompt: plan.prompt,
+        subagent_type: "general-purpose",
+      });
+      blocks.push({
+        start: {
+          type: "tool_use",
+          id: `toolu_sr_${record.seq}`,
+          name: toolNames.includes("Agent") ? "Agent" : "Task",
+          input: {},
+        },
         deltas: [{ type: "input_json_delta", partial_json: input }],
       });
     } else {

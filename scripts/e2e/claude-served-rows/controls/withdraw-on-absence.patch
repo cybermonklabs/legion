@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+index 2b44c7a..3487265 100644
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -1155,10 +1155,6 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
+ 		b.log.Printf("the restart keeps attempt %s owed: the stop that targeted it has not answered", a.UUID)
+ 		s.outcome = recoveredOwed
+ 	case s.stopIntent():
+-		if why := b.absenceUnproved(s, read); why != "" {
+-			b.leaveUndecided(s, d, "a stop targeted it, and its absence proves no withdrawal without the capture's witness: "+why)
+-			return
+-		}
+ 		b.withdrawStopped(s, d)
+ 	// Its person was told it never ran: the give-up's error reply its client or the bridge posted,
+ 	// or the error reply its client posts at the refused line of a Send answered transcript_unread,

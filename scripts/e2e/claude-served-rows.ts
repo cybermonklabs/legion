@@ -56,6 +56,20 @@ import {
   watch65,
 } from "./lib/served-rows-held-reply";
 import {
+  heldCutFinal,
+  heldDrainKeeps,
+  legacyUnknown,
+  stopFault,
+  stopFrozenRestart,
+  stopOwed,
+  stopPending,
+  stopStartedCrash,
+  stopTakenRepair,
+  stopTakenTool,
+  unreadAbsent,
+  unreadWritten,
+} from "./lib/served-rows-held-restart";
+import {
   heldStale,
   heldStaleRestart,
   heldStopUndecided,
@@ -638,6 +652,105 @@ const ROWS: Row[] = [
     hooks: "no: the claim is of which process sent each held report",
     run: heldWriter,
   },
+  {
+    name: "stop-taken-repair",
+    check: "c-held-status-view",
+    procedure:
+      "S5g's taken variant and its agent-message variant, decision 3's taken case (c): a Stop before the model answers, a crash, the transcript restored without the stopped turn's rows; the start writes the frame's row and the interrupt row, nothing is replayed",
+    hooks:
+      "no: the frame is taken from its echo at the Stop's abort, and the claims are of the restart's repair and decision",
+    run: stopTakenRepair,
+  },
+  {
+    name: "stop-taken-tool",
+    check: "c-held-status-view",
+    procedure:
+      "S5g's tool variant, its no-replay assertion: a Stop during the turn's tool call, a crash, the transcript restored; taken with its turn incomplete, never replayed",
+    hooks: "no: the Stop comes while the turn's tool runs, and the claims are of the restart",
+    run: stopTakenTool,
+  },
+  {
+    name: "stop-fault",
+    check: "c-held-status-view",
+    procedure:
+      "S5g's fault variant, decision 3's Stop-fault case (a): a crash before the Stop's records are durable, the journal not writable and the store stalled; stopped within its bound, replayed once at most",
+    hooks:
+      "no: the Stop comes while the turn's model answer is held, and the claims are of its answer and the restart",
+    run: stopFault,
+  },
+  {
+    name: "stop-started-crash",
+    check: "c-held-status-view",
+    procedure:
+      "S5g-started and its no-take companion, with the companion's capture-off and agent-message variants: a crash before the Stop's bound with no take recorded",
+    hooks: "no: Claude Code is stopped (SIGSTOP) from before the press to the crash",
+    run: stopStartedCrash,
+  },
+  {
+    name: "stop-frozen-restart",
+    check: "c-held-status-view",
+    procedure:
+      "S6-agent: a Stop of a frozen Claude Code answered not_taken, then decision 13(a)'s restart: an agent's message, a notice, a person's Send by C1 and on a failed read, and the undecided repeat",
+    hooks: "no: Claude Code is frozen from before the handoff to the restart",
+    run: stopFrozenRestart,
+  },
+  {
+    name: "stop-owed",
+    check: "c-held-status-view",
+    procedure:
+      "Stop-owed: a failed-read restart leaves F owed, a Stop during G's turn records an intent for F, F is withdrawn late at the first good read; the plugin-restart, kill, subagent, stopRecording and deferred repeats",
+    hooks: "no: the Stop comes while G's model answer, tools or handover record hold its turn",
+    run: stopOwed,
+  },
+  {
+    name: "stop-pending",
+    check: "c-held-status-view",
+    procedure:
+      "Stop-pending: as Stop-owed, the store stalled past the Stop's 1 s wait, so a good read decides F before its intent is durable",
+    hooks: "no: as stop-owed",
+    run: stopPending,
+  },
+  {
+    name: "unread-written",
+    check: "c-held-status-view",
+    procedure:
+      "Unread-written: a Send answered transcript_unread, taken by a restart's replay and by a later read, with the plugin-restart and kill repeats, and its later withdrawal by a Stop with its kill repeats",
+    hooks: "no: the claims follow the bridge's receipts lines and the plugin's posts",
+    run: unreadWritten,
+  },
+  {
+    name: "unread-absent",
+    check: "c-held-status-view",
+    procedure:
+      "Unread-absent: a Send answered transcript_unread whose good read finds no row stays owed, then C1 replays it once at the restart; a Stop's cancel drop withdraws it, with its kill repeats",
+    hooks:
+      "no: Claude Code is stopped until the cancel drop, and the claims follow the bridge's records",
+    run: unreadAbsent,
+  },
+  {
+    name: "legacy-unknown",
+    check: "c-held-status-view",
+    procedure:
+      "Legacy-unknown: a line answered legacy_unknown beside an earlier release's line (a stand-in through claude-envoy's own inbox notifier), and a Send queued before the first snapshot",
+    hooks: "no: Claude Code is stopped, or the bridge never writes the Send",
+    run: legacyUnknown,
+  },
+  {
+    name: "held-cut-final",
+    check: "c-held-status-view",
+    procedure:
+      "E: the store cut after the final response's record, so the take cannot be recorded; held line and session line, written only once the take is in the store",
+    hooks: "no: the take is the echo's, after the model's answer",
+    run: heldCutFinal,
+  },
+  {
+    name: "held-drain-keeps",
+    check: "c-held-status-view",
+    procedure:
+      "H: output held and drained while an owed Send's undecided hold stays, with its line",
+    hooks: "no: the holds are the capture's and the restart's",
+    run: heldDrainKeeps,
+  },
 ];
 
 // Each control is a patch under claude-served-rows/controls/ that the shell applies to the
@@ -651,7 +764,11 @@ const CONTROLS: Record<string, string[]> = {
   "stop-targets-nothing": ["stop-bound-durable", "stop-bound-durable-intent"],
   "not-taken-withdraws-queue": ["stop-bound-durable", "stop-bound-durable-intent"],
   "not-taken-plugin-withdraws": ["stop-bound-durable", "stop-bound-durable-intent"],
-  "released-ignored-at-restart": ["stop-bound-durable", "stop-bound-durable-intent"],
+  "released-ignored-at-restart": [
+    "stop-bound-durable",
+    "stop-bound-durable-intent",
+    "stop-frozen-restart",
+  ],
   "restart-drops-stop-intent": ["stop-bound-durable", "stop-bound-durable-intent"],
   "behind-line-missing": ["held-undecided-behind", "held-chain"],
   "behind-line-everywhere": ["held-taken-no-line"],
@@ -682,11 +799,11 @@ const CONTROLS: Record<string, string[]> = {
   "restored-rows-hold": ["load-stream"],
   "rows-hold-every-take": ["load-never-written"],
   "stop-interrupt-before-records": ["stop-writable", "stop-restart"],
-  "stop-no-press-bound": ["stop-stall", "stop-rewrite"],
+  "stop-no-press-bound": ["stop-stall", "stop-rewrite", "stop-fault"],
   "rewrite-not-started": ["stop-rewrite"],
   "recovery-reads-nothing": ["transcript-survives"],
   "started-frame-bounded": ["held-started-no-bound"],
-  "record-line-missing": ["held-record-unsaved"],
+  "record-line-missing": ["held-record-unsaved", "held-cut-final"],
   "exit-keeps-count": ["held-exit-count"],
   "output-line-drops-count": ["held-output-count"],
   "held-event-ignored": ["held-event"],
@@ -718,6 +835,28 @@ const CONTROLS: Record<string, string[]> = {
   "held-report-not-resent": ["held-resend"],
   "watch-cap-64": ["watch-65"],
   "plugin-held-writer": ["held-writer"],
+  "taken-stop-replayed": ["stop-taken-repair", "stop-taken-tool"],
+  "repair-frame-row-only": ["stop-taken-repair"],
+  "stop-intent-cancelled-only": ["stop-started-crash"],
+  "stop-target-owed-forever": ["stop-started-crash"],
+  "withdraw-on-absence": ["stop-started-crash"],
+  "withdraw-agent-frame": ["stop-started-crash"],
+  "stop-withdraws-every-target": ["stop-frozen-restart"],
+  "stop-no-owed-intent": ["stop-owed"],
+  "owed-decided-at-restart-only": ["stop-owed"],
+  "watch-in-memory": ["stop-owed", "unread-written"],
+  "recording-stop-no-intent": ["stop-owed"],
+  "deferred-stop-intent": ["stop-owed"],
+  "subagent-rows-all-count": ["stop-owed"],
+  "intent-learned-when-durable": ["stop-pending"],
+  "unread-no-settled-line": ["unread-written"],
+  "reads-skip-owed-send": ["unread-written"],
+  "ack-before-save": ["unread-written"],
+  "refused-line-never-took": ["unread-written"],
+  "decide-late-refuses-absent": ["unread-absent"],
+  "cancel-drop-no-withdrawal": ["unread-absent"],
+  "coded-reply-no-reason": ["legacy-unknown"],
+  "drain-clears-holds": ["held-drain-keeps"],
 };
 
 function flag(args: string[], name: string): string | undefined {

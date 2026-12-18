@@ -1,0 +1,18 @@
+diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
+index 1700075..4096882 100644
+--- a/packages/claude-envoy/src/user-turn-router.ts
++++ b/packages/claude-envoy/src/user-turn-router.ts
+@@ -2209,12 +2209,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
+     if (!state.writeUnknown(key)) return
+     const taken = takenReports.get(key)
+     if (taken === undefined) {
+-      await errorReplyRecorded(
+-        delivery,
+-        NATIVE_WRITE_UNKNOWN_REPLY,
+-        recordReply,
+-        cannotTell.has(key) || state.rowUnsynced(key) ? "transcript_unread" : undefined,
+-      )
++      await errorReplyRecorded(delivery, NATIVE_WRITE_UNKNOWN_REPLY, recordReply, undefined)
+     } else {
+       // Evidence other than the Send's row proves the take, so the person reads that the session
+       // took it, in the bridge's report, and never that it cannot be told.

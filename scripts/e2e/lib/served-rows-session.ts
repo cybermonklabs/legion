@@ -55,6 +55,10 @@ export interface SessionOptions {
   // runs on, and refuses, holds or slows a prompt holding words the row names in its directory
   // (served-rows-held-kit.ts, promptHook).
   promptHook?: boolean;
+  // The bridge's stdout read by the driver, as the shim reads it, and copied to rpc-<n>.jsonl,
+  // where pauseShim stops that read: a shim that falls behind, which keeps the bridge from reading
+  // Claude Code's output and defers a Stop behind it. By default the bridge writes that file itself.
+  pausableShim?: boolean;
 }
 
 type SeamName = "journal" | "rewrite" | "transcript";
@@ -201,6 +205,9 @@ export class Session {
   // The seams as the row last set them, which every later launch of the seam bridge starts with.
   private seamModes: Partial<Record<SeamName, SeamMode>> = {};
   private built: LaunchSpec | undefined;
+  // A pausable shim's read paused (pauseShim), and the call that lets it read again.
+  private shimPaused = false;
+  private shimResumed: (() => void) | undefined;
 
   constructor(
     private readonly stack: Stack,
@@ -264,10 +271,16 @@ export class Session {
     return join(this.dir, "managed");
   }
 
-  /** Sets the seam bridge's seam `seam` (journal, rewrite or transcript) to `mode`. */
+  /** Sets the seam bridge's seam `seam` (journal, rewrite or transcript) to `mode`; while no bridge
+   *  of the session runs, the mode its next launch starts with, as after a crash ended a fault. */
   async seamMode(seam: SeamName, mode: SeamMode): Promise<void> {
     if (!this.options.seam)
       throw new Error("the session runs the release bridge, which has no seams");
+    if (!this.bridge || !alive(this.bridge)) {
+      this.seamModes[seam] = mode;
+      this.record.emit({ kind: "seam", session: this.id, seam, mode, nextLaunch: true });
+      return;
+    }
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     let answered = "";
     await Bun.connect({
@@ -297,18 +310,49 @@ export class Session {
     return jsonLines(join(this.evidence, `rpc-${this.generation}.jsonl`));
   }
 
+  /** Copies a pausable shim's reads of the bridge's stdout to `path`, reading nothing while paused. */
+  private async pumpShim(out: ReadableStream<Uint8Array>, path: string): Promise<void> {
+    const reader = out.getReader();
+    for (;;) {
+      while (this.shimPaused) {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        this.shimResumed = resolve;
+        await promise;
+      }
+      const { done, value } = await reader.read();
+      if (done) return;
+      appendFileSync(path, value);
+    }
+  }
+
+  /** Stops a pausable shim's read of the bridge's stdout, so its frames back up unread. */
+  pauseShim(): void {
+    if (!this.options.pausableShim) throw new Error("the session was started without pausableShim");
+    this.shimPaused = true;
+    this.record.emit({ kind: "shim-paused", session: this.id });
+  }
+
+  /** Lets a paused shim read the bridge's stdout again. */
+  resumeShim(): void {
+    this.shimPaused = false;
+    this.shimResumed?.();
+    this.shimResumed = undefined;
+    this.record.emit({ kind: "shim-resumed", session: this.id });
+  }
+
   /** How many turns the bridge of the current generation has reported ended (`agent_end`). */
   turnsEnded(): number {
     return this.rpcFrames().filter((frame) => frame.type === "agent_end").length;
   }
 
-  /** The transcript Claude Code writes, `<config>/projects/<cwd>/<session>.jsonl`, once it exists. */
+  /** The transcript Claude Code writes, `<config>/projects/<cwd>/<session>.jsonl`, once it exists:
+   *  a regular file, never a directory a row puts in another project to fail the bridge's reads. */
   get transcriptPath(): string | undefined {
     const projects = join(this.config, "projects");
     if (!existsSync(projects)) return undefined;
     for (const project of readdirSync(projects)) {
       const file = join(projects, project, `${this.id}.jsonl`);
-      if (existsSync(file)) return file;
+      if (existsSync(file) && statSync(file).isFile()) return file;
     }
     return undefined;
   }
@@ -525,13 +569,16 @@ export class Session {
       join(this.evidence, `launch-${this.id.slice(0, 8)}-${generation}.json`),
       `${JSON.stringify({ ...plan.record, bridge: seam ? { binary: "seam", seam: seam.name, rewriteEvery: seam.rewriteEvery ?? null } : { binary: "release" } }, null, 2)}\n`
     );
+    const rpc = join(this.evidence, `rpc-${generation}.jsonl`);
+    const pausable = this.options.pausableShim === true;
     const child = Bun.spawn(["setsid", ...command], {
       cwd: this.cwd,
       env,
       stdin: "pipe",
-      stdout: Bun.file(join(this.evidence, `rpc-${generation}.jsonl`)),
+      stdout: pausable ? "pipe" : Bun.file(rpc),
       stderr: "pipe",
     });
+    if (pausable && child.stdout instanceof ReadableStream) void this.pumpShim(child.stdout, rpc);
     this.stdin = child.stdin;
     this.exited = child.exited;
     const bridge = owned(child.pid);

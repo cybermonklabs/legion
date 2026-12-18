@@ -1,0 +1,16 @@
+diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
+index 1700075..02f65ee 100644
+--- a/packages/claude-envoy/src/user-turn-router.ts
++++ b/packages/claude-envoy/src/user-turn-router.ts
+@@ -1124,10 +1124,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
+   }
+   const lateWrites = new Map<string, LateWatch>()
+ 
+-  const persistLateWrites = (): Promise<void> =>
+-    state.saveLateWrites(
+-      [...lateWrites].map(([uuid, { key, row, take }]): LateWrite => ({ key, uuid, row, take })),
+-    )
++  const persistLateWrites = (): Promise<void> => state.saveLateWrites([])
+ 
+   const saveLateWrites = (): void => {
+     void persistLateWrites().catch((error: unknown) => {

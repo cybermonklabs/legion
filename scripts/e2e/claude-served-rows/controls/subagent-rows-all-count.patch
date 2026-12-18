@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+index 2b44c7a..faeeb4c 100644
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -1398,7 +1398,7 @@ func (b *bridge) replayBar(s *attemptState, read recoveryRead) string {
+ func (b *bridge) absenceUnproved(s *attemptState, read recoveryRead) string {
+ 	h := s.handover
+ 	switch {
+-	case read.sidechainBetween(h.At, b.journal.captureStartAfter(h.Seq)):
++	case read.sidechainBetween(h.At, time.Time{}):
+ 		return "a sidechain file of the session holds a row written at or after its handover and before any later capture's start, which may be of a turn it began"
+ 	case s.output:
+ 		return "the journal holds output or a failed write of its turn"

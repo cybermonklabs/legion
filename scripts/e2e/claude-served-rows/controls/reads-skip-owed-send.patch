@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+index 2b44c7a..9838c84 100644
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -1020,7 +1020,7 @@ func (b *bridge) rereadOwed() {
+ 	if !b.recovered || b.recoverRetry != nil {
+ 		return
+ 	}
+-	if len(b.owedAttempts()) == 0 && !b.lateOwedWaits() && !b.syncedTakeWaits() && !b.handedUndecided() {
++	if len(b.owedAttempts()) == 0 && !b.syncedTakeWaits() {
+ 		b.owedReads = 0
+ 		return
+ 	}

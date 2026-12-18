@@ -1,0 +1,13 @@
+diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
+index 1700075..6e299f7 100644
+--- a/packages/claude-envoy/src/user-turn-router.ts
++++ b/packages/claude-envoy/src/user-turn-router.ts
+@@ -1273,7 +1273,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
+     const attempt = late === undefined ? undefined : parseAttemptKey(late.key)
+     if (late === undefined || attempt === undefined) return
+     const target = messageReplyTarget({ id: attempt.messageId, attempt: attempt.attempt })
+-    const text = withdrawn ? bridgeWithdrewReply(reason) : NATIVE_WRITE_REFUSED_REPLY
++    const text = NATIVE_WRITE_REFUSED_REPLY
+     const posted = async (): Promise<boolean> => {
+       if (!late.restored) return false
+       const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)

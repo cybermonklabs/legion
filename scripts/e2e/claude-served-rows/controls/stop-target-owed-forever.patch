@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+index 2b44c7a..2453873 100644
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -1159,7 +1159,8 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
+ 			b.leaveUndecided(s, d, "a stop targeted it, and its absence proves no withdrawal without the capture's witness: "+why)
+ 			return
+ 		}
+-		b.withdrawStopped(s, d)
++		b.log.Printf("the restart keeps attempt %s owed: a stop targeted it", a.UUID)
++		s.outcome = recoveredOwed
+ 	// Its person was told it never ran: the give-up's error reply its client or the bridge posted,
+ 	// or the error reply its client posts at the refused line of a Send answered transcript_unread,
+ 	// which settles the attempt (decideLate). So it is not handed over again even on complete
