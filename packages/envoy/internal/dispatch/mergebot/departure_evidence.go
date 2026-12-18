@@ -10,15 +10,6 @@ type removalRead struct {
 	found bool
 }
 
-// readRemoval reads the removal of h's merge group for its departure evidence. It journals none:
-// who removed one of the bot's entries is the landing's to name (settleEntryRemoval).
-func (b *Bot) readRemoval(ctx context.Context, repo string, h *endedHead, state *outcomeState) (removalRead, error) {
-	return readOutcome(ctx, state, func(readCtx context.Context) (removalRead, error) {
-		event, found, err := b.GitHub.RemovalEvent(readCtx, repo, h.entry.Number, h.group)
-		return removalRead{event: event, found: found}, err
-	})
-}
-
 // associateDeparture freezes the authority and run choice before any cause
 // download. A successful missing-evidence read is a decision too, not a retry.
 func (b *Bot) associateDeparture(ctx context.Context, repo string, h *endedHead, state *outcomeState, reads map[string]groupRunRead) error {
@@ -30,7 +21,10 @@ func (b *Bot) associateDeparture(ctx context.Context, repo string, h *endedHead,
 			h.decision = &departureDecision{associated: true}
 			return nil
 		}
-		removal, err := b.readRemoval(ctx, repo, h, state)
+		removal, err := readOutcome(ctx, state, func(readCtx context.Context) (removalRead, error) {
+			event, found, err := b.GitHub.RemovalEvent(readCtx, repo, h.entry.Number, h.group)
+			return removalRead{event: event, found: found}, err
+		})
 		if err != nil {
 			return err
 		}
