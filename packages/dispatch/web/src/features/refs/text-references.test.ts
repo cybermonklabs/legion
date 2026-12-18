@@ -9,10 +9,11 @@ import { readTextReferences } from "./text-references";
 const origin = "https://dispatch.test";
 const origins = [origin];
 
-/** The references a reading names, in order of first appearance, as a row's `refs` lists them. */
+/** The references a reading names, in order of first appearance, as a row's `refs` lists them.
+ *  A row's body is a whole text, as the server reads it. */
 function cited(body: string, facts: Parameters<typeof readTextReferences>[1]): string[] {
   const seen = new Set<string>();
-  for (const found of readTextReferences(body, facts).references) {
+  for (const found of readTextReferences(body, facts, { wholeText: true }).references) {
     if (found.reference !== undefined) {
       seen.add(found.reference);
     }
@@ -23,11 +24,11 @@ function cited(body: string, facts: Parameters<typeof readTextReferences>[1]): s
 /** The references a reading reads in a code context, in order of first appearance and each
  *  once, as a row's `inCode` lists them. A reference the text also writes outside code is none
  *  of them: that occurrence names its party, so the column names only what nothing outside code
- *  names (the server's `inCodeRefs`). */
+ *  names (the server's `inCodeRefs`). A row's body is a whole text, as the server reads it. */
 function citedInCode(body: string, facts: Parameters<typeof readTextReferences>[1]): string[] {
   const inCode: string[] = [];
   const outside = new Set<string>();
-  for (const found of readTextReferences(body, facts).references) {
+  for (const found of readTextReferences(body, facts, { wholeText: true }).references) {
     if (found.reference === undefined) {
       continue;
     }
@@ -85,6 +86,19 @@ test("each occurrence of a reference is marked where it stands", () => {
   );
 
   expect(references.map((found) => found.inCode)).toEqual([true, false]);
+});
+
+// A piece of a text - a block of the editor, a run of rendered text nodes - keeps a U+FEFF it
+// starts with as its first character, as the server reads it where the piece stands inside its
+// whole text, so a key right after it stands against it and is none. Read as a whole text, the
+// mark is a byte order mark the reader drops, and the key right after it stands at the start.
+test("a key right after a leading byte order mark stands alone in a whole text only", () => {
+  const body = "\ufeffCORE-1 is next.";
+  expect(readTextReferences(body, { origins }).references).toEqual([]);
+  const whole = readTextReferences(body, { origins }, { wholeText: true });
+  expect(whole.references.map(({ start, text }) => ({ start, text }))).toEqual([
+    { start: 1, text: "CORE-1" },
+  ]);
 });
 
 // What a caller that has asked the server nothing would have to ask: the distinct keys, whether

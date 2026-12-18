@@ -1,0 +1,26 @@
+package mergebot_test
+
+import (
+	"os"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+)
+
+// TestMain runs the bot's tests that record, each on a database of its own (storetest.Open), four
+// at once (storetest.DefaultParallel); the rules' tests open none.
+func TestMain(m *testing.M) {
+	storetest.SetDefaultParallel()
+	os.Exit(storetest.Main(m))
+}
+
+// requireDatabaseInCI uses storetest's direct or indirect database setting. It
+// skips a missing database locally and fails in CI, where a skip would hide it.
+func requireDatabaseInCI(t *testing.T) {
+	t.Helper()
+	from := os.Getenv(storetest.DatabaseURLFromEnv)
+	if (from == "" || os.Getenv(from) == "") && os.Getenv(storetest.DatabaseURLEnv) == "" {
+		testdb.SkipOutsideCI(t, "set %s or a populated variable named by %s to run this test", storetest.DatabaseURLEnv, storetest.DatabaseURLFromEnv)
+	}
+}

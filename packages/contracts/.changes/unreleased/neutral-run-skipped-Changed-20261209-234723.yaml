@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    The checks settlement fixture (`fixtures/checks-settlement/listener-rules.json`) expects the
+    listener to name the run GitHub concluded `neutral` in `skipped`, beside the `skipped` run,
+    since neither proves a pass: a `neutral` run ran and proved nothing, and a `skipped` one ran
+    nothing. The README says the same of a settlement's `skipped` group, and that a listener of an
+    earlier release puts a `neutral` run in `passed`.
+time: 2026-12-09T23:47:23Z
+custom:
+    Issue: neutral-run-skipped

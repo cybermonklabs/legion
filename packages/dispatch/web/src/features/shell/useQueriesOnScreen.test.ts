@@ -93,3 +93,34 @@ test("one component whose ref is on two elements is on while either is near, and
   }
   expect(state()).toBeUndefined();
 });
+
+// A page in a background tab is not laid out, and the browser reports no intersection until the
+// page is shown again. A card drawn there stands off screen until its first report, so the refresh
+// the shown page owes reads only the cards the browser then reports near, not every card the page
+// holds.
+test("a component mounted while the page is hidden stands off screen until the browser first reports it", () => {
+  const screen = installIntersectionObserver();
+  const queryClient = new QueryClient();
+  const key = ["ask-thread", "ask-1"];
+  const state = () => queryScreenState(queryClient, hashKey(key));
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  const card = renderHook(() => useQueriesOnScreen([key]), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children),
+  });
+  const element = document.createElement("div");
+  const unwatch = card.result.current[1](element);
+  try {
+    expect(card.result.current[0]).toBe(false);
+    expect(state()).toBe("off");
+    Reflect.deleteProperty(document, "visibilityState");
+    act(() => screen.show(element));
+    expect(card.result.current[0]).toBe(true);
+    expect(state()).toBe("on");
+  } finally {
+    Reflect.deleteProperty(document, "visibilityState");
+    card.unmount();
+    unwatch?.();
+    screen.restore();
+  }
+});

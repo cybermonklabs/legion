@@ -56,12 +56,13 @@ var documentRouteXidWindows = []routeXidWindowCase{
 	},
 	{
 		name: "the document removal route", route: "DELETE /api/v1/artifacts/{id} (removeArtifact)",
-		ready: readyArtifactRemoval, window: storetest.XidWindowOf(16,
-			"the eleven deletes of the document's rows in other tables - its versions, updates, snapshots, "+
-				"checkpoints, search row, compaction debt, search-term queue, threads, "+
-				"references, grammar debt with its excerpt freshness, and excerpt backoff - the node write "+
-				"stating the document's node gone, the delete of its own row, the dispatch_doc_removed notify, "+
-				"the batch appending artifact.removed and the gone statement it causes, and the COMMIT ending them"),
+		ready: readyArtifactRemoval, window: storetest.XidWindowOf(19,
+			"the fourteen deletes of the document's rows in other tables - its versions, updates, snapshots, "+
+				"checkpoints, search row, compaction debt, search-term queue, threads, embedding windows, "+
+				"whole-text embedding, window state, references, grammar debt with its excerpt freshness, and "+
+				"excerpt backoff - the node write stating the document's node gone, the delete of its own row, "+
+				"the dispatch_doc_removed notify, the batch appending artifact.removed and the gone statement it "+
+				"causes, and the COMMIT ending them"),
 	},
 	{
 		name: "the project file upload route", route: "POST /api/v1/projects/{key}/artifacts on a file it has (storeArtifact)",

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { LegionCapabilityReportBody, LegionCapabilityRow } from "@legion/contracts/legion-api";
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors";
+import { withinBudget } from "@legion/pi-shared/daemon-client";
 
 /**
  * The six live capability rows a Legion session measures (LEGION-663): what the daemon's
@@ -21,7 +22,8 @@ import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors";
  * The daemon renders the report and never refuses a session for it, so a failing check is a
  * failing row and never an error its caller has to handle: `measureCapabilities` never throws.
  * Every row's detail leaves cleaned (`cleanDetail`), since a check quotes upstream errors and the
- * report reaches the daemon's unauthenticated state route. Every collaborator a check needs is
+ * report reaches the daemon's state route, which every role of the project reads with its own
+ * secret and Dispatch reads with its read-only bearer. Every collaborator a check needs is
  * behind `CapabilityHost`, so a test fakes it; `ompCapabilityHost()` is the production one.
  */
 
@@ -984,17 +986,6 @@ export function cleanDetail(text: string): string {
  * write theirs (`./capability-schedule`). */
 export function budgetLabel(ms: number): string {
   return ms % 1_000 === 0 ? `${ms / 1_000} s` : `${ms} ms`;
-}
-
-/** `work`'s answer, or `onDeadline()` once `ms` have passed without one. */
-async function withinBudget<T>(work: Promise<T>, ms: number, onDeadline: () => T): Promise<T> {
-  const deadline = Promise.withResolvers<T>();
-  const timer = setTimeout(() => deadline.resolve(onDeadline()), ms);
-  try {
-    return await Promise.race([work, deadline.promise]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 /**

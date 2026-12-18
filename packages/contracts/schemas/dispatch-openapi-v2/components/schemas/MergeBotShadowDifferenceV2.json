@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bot": {
+      "type": "string"
+    },
+    "github": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "github_only",
+        "bot_only",
+        "head",
+        "order",
+        "outcome",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "number",
+    "github",
+    "bot",
+    "reason"
+  ],
+  "type": "object"
+}

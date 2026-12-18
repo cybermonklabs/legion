@@ -373,29 +373,33 @@ func TestAnUnsealedRequestIsRefusedEvenWhenTheHubHasGivenUpOnIt(t *testing.T) {
 	require.Equal(t, 2, strings.Count(lines, "unsealed=1"), "the late request in the clear was not in the closing line:\n%s", lines)
 }
 
-// A session's own grant refuses it the authorization subject. Two layers make that so: the
-// service's guard, which refuses any grant naming a system subject (admit, held by
-// TestAGrantNamingASystemSubjectIsRefused), and, from nats-server 2.15.3, the server itself, which
-// denies $SYS.REQ.USER.AUTH and its reply subjects to every user the callout admits
-// (server/auth_callout.go, denyAuthCalloutSubjects, applied in auth.go and again at each
-// permission reload in client.go). So the second row, a stand-in holding the service's keys that
-// answers with a grant naming $SYS.>, past the guard, is refused the same subscribe: the server's
-// deny holds whatever grant the callout answers with.
+// A session's own grant refuses it the authorization subject, and so does the server: from
+// nats-server 2.15.3 it denies every client the callout admits into the callout account both the
+// publish and the subscribe of $SYS.REQ.USER.AUTH and $SYS._INBOX.> (denyAuthCalloutSubjects,
+// v2.15.4 server/auth_callout.go:630-638; 2.15.1 denied only the publish), so a stand-in that
+// answers with a grant naming $SYS.>, past the service's guard, is refused the same subscribe. The
+// guard still matters for every other system subject, which the server takes from no grant: the
+// control is that stand-in's grant serving a subscribe to such a subject, and the guard's own
+// refusal is TestAGrantNamingASystemSubjectIsRefused (decide_test.go).
 func TestASessionCannotSubscribeTheAuthSubject(t *testing.T) {
 	t.Parallel()
+	const otherSystemSubject = "$SYS.ENVOY.PROBE"
 	for _, row := range []struct {
 		name    string
 		standIn bool
+		subject string
+		served  bool
 	}{
-		{"the service's decision", false},
-		{"a stand-in granting $SYS.>, past the guard: the server's own deny", true},
+		{"the service's decision", false, authSubject, false},
+		{"the server's own deny, past the guard: a stand-in granting $SYS.>", true, authSubject, false},
+		{"control: a stand-in granting $SYS.>, on a system subject the server does not deny", true, otherSystemSubject, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			keys := testnats.NewCalloutKeys(t)
 			url := testnats.StartWithCallout(t, keys)
 			a, b := newSession(t, "ses_a", 15*time.Minute), newSession(t, "ses_b", 15*time.Minute)
 			if row.standIn {
-				standIn := standInGranting(t, url, keys, []string{"_INBOX.>"}, []string{bus.DeliverSubject(a.id), "$SYS.>"})
+				standIn := standInGranting(t, url, keys, []string{"_INBOX.>", otherSystemSubject}, []string{bus.DeliverSubject(a.id), "$SYS.>"})
 				defer standIn.Close()
 			} else {
 				startService(t, url, keys, Deps{Introspect: introspector(a, b)}, Decide)
@@ -404,10 +408,17 @@ func TestASessionCannotSubscribeTheAuthSubject(t *testing.T) {
 			errs := make(chan error, 16)
 			nc, err := connectSession(t, url, a, errs)
 			require.NoError(t, err)
-			_, err = nc.SubscribeSync(authSubject)
+			received, err := nc.SubscribeSync(row.subject)
 			require.NoError(t, err)
 			require.NoError(t, nc.Flush())
-			awaitViolation(t, errs, authSubject)
+			if !row.served {
+				awaitViolation(t, errs, row.subject)
+				return
+			}
+			require.NoError(t, nc.Publish(row.subject, []byte("a probe")))
+			msg, err := received.NextMsg(5 * time.Second)
+			require.NoError(t, err, "the control's grant did not serve the subscribe to %s", row.subject)
+			require.Equal(t, "a probe", string(msg.Data))
 		})
 	}
 }

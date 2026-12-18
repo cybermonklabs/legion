@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -44,7 +45,7 @@ func TestShutdownSettlesARoomWithAnEditorConnectedBeforeClosingIt(t *testing.T) 
 	settleCurrentGeneration(t, service, artifactID)
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
-	editor := connectPeer(t, httpServer.URL, artifactID, "alice")
+	editor := connectWriter(t, httpServer.URL, artifactID, "alice")
 	if err := editor.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +288,7 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 		first.let()
 		second.let()
 	})
-	editor := connectPeer(t, httpServer.URL, artifactID, "alice")
+	editor := connectWriter(t, httpServer.URL, artifactID, "alice")
 	if err := editor.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
@@ -494,7 +495,7 @@ func newShutdownTestServiceOn(t *testing.T, database *store.Store, appends Versi
 	t.Helper()
 	service := New(Deps{
 		Store: database, Persistence: appends, Events: events.NewBroker(),
-		Identity: identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
+		Identity: identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Settle:   time.Hour,
 		Clock:    serviceClock,
 		Logger:   logger,
@@ -542,6 +543,16 @@ func typeOver(t *testing.T, peer *docstest.Peer, old, replacement string) {
 	}); err != nil || changeErr != nil {
 		t.Fatalf("type over %q: %v %v", old, err, changeErr)
 	}
+}
+
+// Replacing the whole document through editAsBrowser strips server-owned block attributes
+// (parseReplacing, asUploaded); the one-node keystroke must keep them.
+func typeOverRecorded(t *testing.T, service *Service, artifactID string, peer *docstest.Peer, old, replacement string) {
+	t.Helper()
+	recorded, unsubscribe := observeBrowserUpdate(t, service, artifactID, peer)
+	defer unsubscribe()
+	typeOver(t, peer, old, replacement)
+	testwait.Receive(t, "the room to record the browser's keystroke", recorded)
 }
 
 // waitForSettlementOwed waits for the document's pending-settlement row.

@@ -209,7 +209,7 @@ const redirectFixture = [
     module: "route-redirect.tsx",
     component: "RouteRedirect",
     load: "eager",
-    redirectTo: buildInboxPath({ filters: { type: ["reply"] } }),
+    redirectTo: buildInboxPath({ filters: { type: ["comment", "message"] } }),
   },
   {
     id: "fixture-dismissed",
@@ -217,14 +217,15 @@ const redirectFixture = [
     module: "route-redirect.tsx",
     component: "RouteRedirect",
     load: "eager",
-    redirectTo: buildInboxPath({ show: "dismissed" }),
+    redirectTo: buildInboxPath({ show: "done" }),
   },
 ] as const satisfies readonly RouteEntry[];
 
 const expectedRedirectTargets: Readonly<Partial<Record<string, string>>> = {
-  replies: buildInboxPath({ filters: { type: ["reply"] } }),
-  "fixture-replies": buildInboxPath({ filters: { type: ["reply"] } }),
-  "fixture-dismissed": buildInboxPath({ show: "dismissed" }),
+  answers: buildInboxPath({ show: "done" }),
+  replies: buildInboxPath({ filters: { type: ["comment", "message"] } }),
+  "fixture-replies": buildInboxPath({ filters: { type: ["comment", "message"] } }),
+  "fixture-dismissed": buildInboxPath({ show: "done" }),
 };
 
 const redirectGroups = [

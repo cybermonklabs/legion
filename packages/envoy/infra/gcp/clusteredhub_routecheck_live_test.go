@@ -92,7 +92,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		args.RouteAuthorization = routeAuthorization(stage)
 		renders[stage] = renderClusteredHubArgs(t, keys, args)
 	}
-	natsServer := installTools(t, t.TempDir(), liveTool{natsServerTool, "nats-server"})[0]
+	natsServer := installTools(t, t.TempDir(), natsServerTool)[0]
 	password := "routePassword" + strings.Repeat("Ef", 16)
 	ctx := context.Background()
 	record := func(t *testing.T, h *stagedHub) routes.Record {
@@ -265,15 +265,9 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		for _, s := range h.servers {
 			before, _, ok := strings.Cut(s.proc.Output.String(), "[INF] Reloaded: cluster\n")
 			require.True(t, ok, "%s's log has the authorization reload's line", s.name)
-			// The peer's route connections at the hub's servers are the ones they dialed at the
-			// address it advertises, and nats-server 2.15.3 ends such a line with that address
-			// (server/route.go:2110-2113); the peer's own dials come from 127.0.0.1 (startPeer).
 			for _, line := range strings.Split(before, "\n") {
-				if _, after, ok := strings.Cut(line, "] 127.0.0.3:"); ok {
-					port, _, _ := strings.Cut(after, " - rid:")
-					if strings.HasSuffix(after, " - Route connection created (127.0.0.3:"+port+")") {
-						named++
-					}
+				if strings.Contains(line, "127.0.0.3:") && strings.Contains(line, " - Route connection created") {
+					named++
 				}
 			}
 		}
@@ -525,9 +519,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		}
 	}
 	// awaitLine waits until s's output holds line as a line of its own.
-	// nats-server v2.15.3 appends ", Host: <host>:<port>" after a route's remote name
-	// (client.go:2146-2153). The name fixtures below end with a newline so that this tag
-	// occupies a continuation, leaving the lines these rows judge whole.
 	awaitLine := func(t *testing.T, s *stagedServer, line string) {
 		t.Helper()
 		within(t, 10*time.Second, s.name+" logging a forged line", func() error {
@@ -546,6 +537,8 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		now := time.Now().UTC()
 		otherPID := serverLine("4141", now, "INF", removedRouteLine("notThePassword"))
 		stale := serverLine(strconv.Itoa(s.proc.Cmd.Process.Pid), now.Add(-time.Hour), "INF", removedRouteLine("notThePassword"))
+		// From nats-server 2.15.3 the close line ends with ", Host: <host>" after the name, so the
+		// name ends with a line break for its last forged line to stand whole.
 		f := dialFakeRoute(t, "127.0.0.5", s.route, "", "", "x\n"+otherPID+"\n"+stale+"\n")
 		f.awaitPong(t)
 		f.close()
@@ -702,13 +695,13 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		rec := record(t, h)
 		s := h.servers[0]
 		name := "x [INF] 10.66.6.6:6222 - rid:1 - Route connection created"
-		f := dialFakeRoute(t, "127.0.0.9", s.route, "", "", name+"\n")
+		f := dialFakeRoute(t, "127.0.0.9", s.route, "", "", name)
 		f.awaitPong(t)
 		defer f.close()
 		h.reload(t, "routes")
 		h.reload(t, "authorization")
 		within(t, 10*time.Second, "the authorization reload closing the fake route", func() error {
-			if !strings.Contains(s.proc.Output.String(), " - Remote: "+name+"\n") {
+			if out := s.proc.Output.String(); !strings.Contains(out, " - Remote: "+name+"\n") && !strings.Contains(out, " - Remote: "+name+", Host: ") {
 				return fmt.Errorf("%s has not closed the fake route yet", s.name)
 			}
 			return nil

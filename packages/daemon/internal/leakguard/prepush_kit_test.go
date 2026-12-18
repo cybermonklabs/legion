@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // The variables a push carries for the harness: the stand-in's log directory, the wrappers and the
@@ -79,7 +80,7 @@ var prepushZero = strings.Repeat("0", 40)
 
 // prepushKit is a legion built from the head for the harness, and the files its link names and the
 // pushes run: the trusted list it reads (prepushRepositoriesFile), the hooks directory whose
-// prepush-check it execs (prepushCheckPath), with prepush-work beside it, beside a copy of the
+// prepush-check it runs (prepushCheckPath), with prepush-work beside it, beside a copy of the
 // pod's pre-push hook pointed at that legion, and copies of the pod's git and jj wrappers in bin,
 // pointed at that legion, that hooks directory and the real git and jj. bound is the bound its
 // copy of prepush-check holds.
@@ -104,16 +105,19 @@ var prepushProductionBound = prepushBound{bound: 240, work: 215, grace: 10, each
 
 // prepushScaledBound is the bound of the kits whose cases wait for the bound (boundKit, gitKit), so
 // that each such case takes seconds and not four minutes. Its parts keep the script's own order of
-// events: work 16 s, past the 10-second merge-base timeout of the stand-in bazel/prepush.sh
-// (testdata/prepush-standin/prepush.sh) with room for its start, so a git that hangs in its merge
-// base still leaves the commit incomplete inside the work (TestPushStepBoundsItsOwnGit); grace 3 s,
-// time enough to see the work alive between the bound's SIGTERM and timeout's SIGKILL
-// (workLivesAtBound); each 3 s and kill 1 s, the cleanup's own; and bound 34 s, which leaves the
-// cleanup the production bound's window: its deadline (deadline, 32 s) comes 13 s after timeout's
-// SIGKILL at work + grace (19 s), as 238 s comes after 225 s, room for the wait of up to each
+// events: work 10 s, 6 s past the 4-second merge-base timeout of the stand-in bazel/prepush.sh
+// (testdata/prepush-standin/prepush.sh), room for its start, so a git that hangs in its merge base
+// still leaves the commit incomplete inside the work (TestPushStepBoundsItsOwnGit), and twice what a
+// clean commit's run takes before the next commit starts when its own git worktree remove runs to
+// its timeout's kill (4 s; TestPushStepBoundsItsOwnGit's two worktrees left at the bound); grace
+// 3 s, time enough to see the work alive between the bound's SIGTERM and timeout's SIGKILL
+// (workLivesAtBound); each 3 s and kill 1 s, the cleanup's own; and bound 28 s, which leaves the
+// cleanup the production bound's window: its deadline (deadline, 26 s) comes 13 s after timeout's
+// SIGKILL at work + grace (13 s), as 238 s comes after 225 s, room for the wait of up to each
 // seconds after the session's SIGTERM, a worktree command that runs to its kill and the removal of
-// the registrations and the directory after it (TestPushStepEndsEveryProcessOfTheSession).
-var prepushScaledBound = prepushBound{bound: 34, work: 16, grace: 3, each: 3, kill: 1}
+// the registrations and the directory after it (TestPushStepEndsEveryProcessOfTheSession). Each
+// second of work is a second of every case that waits for the bound.
+var prepushScaledBound = prepushBound{bound: 28, work: 10, grace: 3, each: 3, kill: 1}
 
 // line is the line of prepush-check that names b.
 func (b prepushBound) line() string {
@@ -273,7 +277,8 @@ type kitBuild struct {
 // rest as b says. Its hooks directory holds the head's prepush-check and prepush-work, since
 // prepush-check runs the prepush-work beside it, each copied byte for byte but for the line of
 // prepush-check that names its bound, which must be the production bound's line exactly once
-// (prepushProductionBound) and which a kit on another bound rewrites to that bound's.
+// (prepushProductionBound) and which a kit on another bound rewrites to that bound's. Its copy of
+// the jj wrapper names the kit's git wrapper in the wrapper's force word as well (prepushJJForce).
 func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	t.Helper()
 	k := &prepushKit{
@@ -294,9 +299,7 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 		list = b.list
 	}
 	ldflags := leakguardtest.LegionLinkFlags(filepath.Join(dir, "role-state"), filepath.Join(dir, "tls-stamps"), list, filepath.Join(k.hooks, "prepush-check"), b.deadline)
-	build := exec.Command("go", "build", "-ldflags", ldflags, "-o", k.legion, "github.com/sjawhar/legion/daemon/cmd/legion")
-	build.Dir = testcheckout.Dir(t)
-	if out, err := build.CombinedOutput(); err != nil {
+	if out, err := buildLegion(testcheckout.Dir(t), ldflags, k.legion); err != nil {
 		t.Fatalf("go build legion: %v\n%s", err, out)
 	}
 	bound := b.bound
@@ -317,17 +320,59 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	}
 	leakguard.RepointedCopy(t, "githooks/pre-push", filepath.Join(k.hooks, "pre-push"), 0o755, [2]string{"exec '/opt/legion/bin/legion'", execs})
 	leakguard.RepointedCopy(t, "git", filepath.Join(k.bin, "git"), 0o755,
-		[2]string{"real=/usr/bin/git", "real=" + k.git},
-		[2]string{"hooks=/opt/legion/githooks", "hooks=" + k.hooks},
-		[2]string{"legion=/opt/legion/bin/legion", "legion=" + k.legion},
+		[2]string{"real=/usr/bin/git", "real=" + shellprefix.Literal(k.git)},
+		[2]string{"hooks=/opt/legion/githooks", "hooks=" + shellprefix.Literal(k.hooks)},
+		[2]string{"legion=/opt/legion/bin/legion", "legion=" + shellprefix.Literal(k.legion)},
 	)
+	gitWrapper := filepath.Join(k.bin, "git")
+	if n := strings.Count(prepushFile(t, "../../docker/jj"), prepushJJForce); n != 1 {
+		t.Fatalf("docker/jj holds %q %d times, want once: the harness repoints that one assignment", prepushJJForce, n)
+	}
 	leakguard.RepointedCopy(t, "jj", filepath.Join(k.bin, "jj"), 0o755,
-		[2]string{"real=/usr/local/bin/jj", "real=" + k.jj},
-		[2]string{"wrapper=/opt/legion/bin/git", "wrapper=" + filepath.Join(k.bin, "git")},
-		[2]string{"legion=/opt/legion/bin/legion", "legion=" + k.legion},
+		[2]string{"real=/usr/local/bin/jj", "real=" + shellprefix.Literal(k.jj)},
+		[2]string{"wrapper=/opt/legion/bin/git", "wrapper=" + shellprefix.Literal(gitWrapper)},
+		[2]string{"legion=/opt/legion/bin/legion", "legion=" + shellprefix.Literal(k.legion)},
+		[2]string{prepushJJForce, "force=" + shellprefix.Literal("--config=git.executable-path="+workspace.TOMLString(gitWrapper))},
 	)
 	return k
 }
+
+// legionCompiled holds every build of legion behind the first one that succeeds: that build
+// compiles the packages legion is built from into the go command's build cache, so each build after
+// it, which differs in its link flags alone, compiles package main and links. Two first builds at
+// once would each compile all of those packages, since the go command shares no compile between
+// processes, and every test of the binary that needs a kit would wait on both.
+var legionCompiled struct {
+	mu   sync.Mutex
+	done bool
+}
+
+// buildLegion builds legion with ldflags to out in dir, the checkout, and answers what go build
+// printed. A build runs alone until one has succeeded (legionCompiled), and beside the others after.
+func buildLegion(dir, ldflags, out string) ([]byte, error) {
+	build := func() ([]byte, error) {
+		command := exec.Command("go", "build", "-ldflags", ldflags, "-o", out, "github.com/sjawhar/legion/daemon/cmd/legion")
+		command.Dir = dir
+		return command.CombinedOutput()
+	}
+	legionCompiled.mu.Lock()
+	if legionCompiled.done {
+		legionCompiled.mu.Unlock()
+		return build()
+	}
+	defer legionCompiled.mu.Unlock()
+	printed, err := build()
+	legionCompiled.done = err == nil
+	return printed, err
+}
+
+// prepushJJForce is docker/jj's assignment of its force word, the `--config=git.executable-path=`
+// layer it gives every jj it runs. The pod's script writes $wrapper between two quotes, which is
+// the TOML string of its own /opt/legion/bin/git but of no path that holds a `"` or a `\`, as a
+// kit's git wrapper under the test's TMPDIR may: jj then refuses the value before the push. So
+// buildKit's copy assigns the word as one single-quoted shell word whose value is the kit's git
+// wrapper as one TOML basic string (workspace.TOMLString), which jj reads back byte for byte.
+const prepushJJForce = `force="--config=git.executable-path=\"$wrapper\""`
 
 // writeExecutable writes body to path as a program under the fork lock (testexec.WriteFile), since
 // the harness's tests run beside each other (docs/testing.md, "A file a test runs").

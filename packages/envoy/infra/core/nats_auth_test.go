@@ -71,21 +71,23 @@ func TestStartScriptMatchesTheReferenceGolden(t *testing.T) {
 	require.Equal(t, golden(t, "start-script.golden"), script)
 }
 
-// nonCanonicalKeys have valid nkeys checksums but are not canonical user public keys
-// (U and 55 base32 characters with a valid checksum). nkeys.Decode skips line breaks, reads a key
-// of any length and masks the prefix byte's low three bits. IsValidPublicUserKey in v0.4.17
-// refuses the last two (strkey.go:232-258), but still accepts the line break.
-func nonCanonicalKeys(t *testing.T) map[string]string {
+// lenientKeys are three strings nkeys v0.4's IsValidPublicUserKey accepts that are not a user
+// public key (U and 55 base32 characters with a valid checksum): its base32 decoder skips line
+// breaks, it reads a key of any length, and it masks the prefix byte's low three bits (v0.4.16
+// strkey.go:133-169, 235-238). nats-server 2.15.3 and older link it. nkeys v0.5.1, this module's,
+// refuses all three, and core refuses them by their shape whichever nkeys reads them. Each is built
+// here with a valid checksum, so only the shape refuses it.
+func lenientKeys(t *testing.T) map[string]string {
 	t.Helper()
 	user, err := nkeys.CreateUser()
 	require.NoError(t, err)
 	public, err := user.PublicKey()
 	require.NoError(t, err)
-	raw, err := nkeys.Decode(nkeys.PrefixByteUser, []byte(public))
-	require.NoError(t, err)
+	require.True(t, nkeys.IsValidPublicUserKey(public) && nkeysV04AcceptsUserKey(public),
+		"nkeys and the reading of nkeys v0.4 must both accept a user key nkeys makes")
 	short, err := nkeys.Encode(nkeys.PrefixByteUser, make([]byte, 16))
 	require.NoError(t, err)
-	masked := append([]byte{byte(nkeys.PrefixByteUser) | 1}, raw...)
+	masked := append([]byte{byte(nkeys.PrefixByteUser) | 1}, make([]byte, 32)...)
 	masked = binary.LittleEndian.AppendUint16(masked, crc16XMODEM(masked))
 	keys := map[string]string{
 		"a line break inside the key": public[:28] + "\n" + public[28:],
@@ -93,18 +95,29 @@ func nonCanonicalKeys(t *testing.T) map[string]string {
 		"a prefix byte with low bits": base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(masked),
 	}
 	for name, key := range keys {
-		_, err := nkeys.Decode(nkeys.PrefixByteUser, []byte(key))
-		require.NoError(t, err, "nkeys.Decode must read %s so its checksum does not cause the refusal", name)
-		require.Equal(t, name == "a line break inside the key", nkeys.IsValidPublicUserKey(key),
-			"nkeys v0.4.17 accepts only the line-break row as a user public key: %s", name)
+		require.True(t, nkeysV04AcceptsUserKey(key), "nkeys v0.4 must accept %s for the row to mean anything", name)
 	}
 	return keys
 }
 
+// nkeysV04AcceptsUserKey reads key as nkeys v0.4.16's IsValidPublicUserKey does: base32 with no
+// padding, which skips line breaks and ignores the last letter's unused bits, at least four bytes,
+// a CRC-16/XMODEM little-endian in the last two, and the user prefix in the first byte's top five
+// bits.
+func nkeysV04AcceptsUserKey(key string) bool {
+	raw, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(key)
+	if err != nil || len(raw) < 4 {
+		return false
+	}
+	n := len(raw)
+	return crc16XMODEM(raw[:n-2]) == binary.LittleEndian.Uint16(raw[n-2:]) &&
+		nkeys.PrefixByte(raw[0]&248) == nkeys.PrefixByteUser
+}
+
 // crc16XMODEM is the nkeys checksum, written out here so a test can build a key nkeys would make
-// no other way. It stays independent of core's own, which is unexported: nonCanonicalKeys checks
-// every key it builds with nkeys.Decode, so this copy is held to nkeys rather than to the code
-// under test.
+// no other way. It stays independent of core's own, which is unexported: lenientKeys checks it
+// against a key nkeys itself makes, so this copy is held to nkeys rather than to the code under
+// test.
 func crc16XMODEM(data []byte) uint16 {
 	var crc uint16
 	for _, b := range data {
@@ -131,6 +144,13 @@ func TestValidateRefuses(t *testing.T) {
 	accountKey, err := account.PublicKey()
 	require.NoError(t, err)
 	listenerKey := placeholder().Users[0].NKey
+	// The all-zero ed25519 key, of small order, spelled as nkeys writes a user key: canonical base32,
+	// the user prefix byte and a checksum that holds, so only nkeys' own check refuses it, as
+	// nats-server 2.15.4 does when it loads a configuration naming it.
+	smallOrder, err := nkeys.Encode(nkeys.PrefixByteUser, make([]byte, 32))
+	require.NoError(t, err)
+	require.True(t, nkeysV04AcceptsUserKey(string(smallOrder)), "the small-order key is not spelled as nkeys writes a key")
+	require.False(t, nkeys.IsValidPublicUserKey(string(smallOrder)), "nkeys takes the small-order key")
 
 	type row struct {
 		name   string
@@ -165,6 +185,7 @@ func TestValidateRefuses(t *testing.T) {
 		// The listener's key ends in O; the last character carries the checksum's high bits.
 		{"a key whose checksum fails", nkey(listenerKey[:55] + "A"), `users[0] "example-listener": nkey`},
 		{"a lower-case key", nkey(strings.ToLower(listenerKey)), `users[0] "example-listener": nkey`},
+		{"a key of small order", nkey(string(smallOrder)), `users[0] "example-listener": nkey`},
 		{"an empty publish allow", func(a *core.Authorization) { listener(a).Publish.Allow = nil }, `users[0] "example-listener": publish.allow`},
 		{"an empty subscribe allow", func(a *core.Authorization) { listener(a).Subscribe.Allow = []string{} }, `users[0] "example-listener": subscribe.allow`},
 		{"an empty entry", subscribe(""), `users[0] "example-listener": subscribe.allow[1]`},
@@ -200,8 +221,8 @@ func TestValidateRefuses(t *testing.T) {
 		{"a pending fallback", func(a *core.Authorization) { a.NoAuthUser = "example-pending" }, `noAuthUser "example-pending"`},
 		{"a fallback with a seed", func(a *core.Authorization) { a.Users[2].HasSeed = true }, `noAuthUser "example-fallback"`},
 	}
-	for name, key := range nonCanonicalKeys(t) {
-		rows = append(rows, row{name, nkey(key), `users[0] "example-listener": nkey`})
+	for name, key := range lenientKeys(t) {
+		rows = append(rows, row{"nkeys accepts " + name, nkey(key), `users[0] "example-listener": nkey`})
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
