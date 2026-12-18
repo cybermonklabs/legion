@@ -45,6 +45,49 @@ func TestLean_event_get_put(t *testing.T)     { wire.Check(t, "Notice.event_get_
 func TestLean_effect_get_put(t *testing.T)    { wire.Check(t, "Notice.effect_get_put") }
 func TestLean_noticeRun_get_put(t *testing.T) { wire.Check(t, "Notice.noticeRun_get_put") }
 
+var conflictRows = leanlink.NewTheorems(project, "Cores.Notice.ConflictRows",
+	"Notice.ConflictRows.live_reached", "Notice.ConflictRows.not_delivered_publishes_again",
+	"Notice.ConflictRows.holder_refusal_to_controller", "Notice.ConflictRows.denied_to_controller",
+	"Notice.ConflictRows.no_session_to_controller", "Notice.ConflictRows.released_delivers_and_starts",
+	"Notice.ConflictRows.paused_to_controller", "Notice.ConflictRows.paused_with_controller_to_outage",
+	"Notice.ConflictRows.pause_order")
+
+func TestLean_ConflictRows_live_reached(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.live_reached")
+}
+
+func TestLean_ConflictRows_not_delivered_publishes_again(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.not_delivered_publishes_again")
+}
+
+func TestLean_ConflictRows_holder_refusal_to_controller(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.holder_refusal_to_controller")
+}
+
+func TestLean_ConflictRows_denied_to_controller(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.denied_to_controller")
+}
+
+func TestLean_ConflictRows_no_session_to_controller(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.no_session_to_controller")
+}
+
+func TestLean_ConflictRows_released_delivers_and_starts(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.released_delivers_and_starts")
+}
+
+func TestLean_ConflictRows_paused_to_controller(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.paused_to_controller")
+}
+
+func TestLean_ConflictRows_paused_with_controller_to_outage(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.paused_with_controller_to_outage")
+}
+
+func TestLean_ConflictRows_pause_order(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.pause_order")
+}
+
 // fault is a planted fault's module: refutes proves the plant breaks a statement, and control that
 // the model meets the same instance.
 func fault(name string, theorems ...string) *leanlink.Theorems {
