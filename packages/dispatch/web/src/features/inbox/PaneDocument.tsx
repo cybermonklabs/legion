@@ -88,6 +88,7 @@ import { loadedEngine } from "../refs/markdown-engine";
 import type { DocumentOwner as ProjectDocument } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
 import { AskFactsUnknown } from "./AskCard";
+import { hasPendingAskThreadInvalidation } from "./ask-thread-freshness";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { decisionReadinessQuery, readinessNode, retirementOf } from "./decision-readiness";
 import {
@@ -1235,16 +1236,29 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   // of the ask, and an event can change either. An answer of either composed before such a change
   // is read again: until the item's early form has drawn on this visit, the column takes the
   // decision as still out, so no footer is chosen and no result is completed from facts already
-  // gone. A form already drawn stays until the newer answer lands. An ask whose read has failed
-  // holds nothing, since no newer answer of it is coming.
+  // gone. A form already drawn stays until the newer answer lands. An ask event that came while
+  // the Inbox's list read was out, before the ask's thread was cached, marked nothing on it but
+  // the feed's record (`hasPendingAskThreadInvalidation`), so the ask seeded from that list counts
+  // as superseded until a read of it lands on this visit. An ask whose read failed on this visit
+  // holds nothing, since no newer answer of it is coming, and the form cannot be stranded; one
+  // that failed on an earlier visit is read again. The observer's key is the item's, so the reads
+  // since it moved to the ask (`isFetchedAfterMount`) are this visit's.
   const readinessSuperseded = useSupersededAnswer(
     decisionReadinessQuery(artifactId, blockId).queryKey
   );
   const askSuperseded = useSupersededAnswer(askThreadQuery(decision?.ask.id ?? item).queryKey);
+  const queryClient = useQueryClient();
+  const askPending =
+    decision !== undefined &&
+    !askThread.isFetchedAfterMount &&
+    hasPendingAskThreadInvalidation(queryClient, decision.ask);
   const formUndrawn =
     decision !== undefined && !(visit.item === item && visit.drawn) && keptFooter === undefined;
   const readinessHeld = formUndrawn && readinessSuperseded;
-  const askHeld = formUndrawn && askSuperseded && !askThread.isError;
+  const askHeld =
+    formUndrawn &&
+    (askSuperseded || askPending) &&
+    !(askThread.isError && askThread.isFetchedAfterMount);
   const readinessAnswer = readinessHeld || askHeld ? undefined : readiness.data;
   // An early form waiting on a newer answer reads it itself, at once, rather than when the second
   // the scheduler holds its own read to ends: a read begun after the change settles the change's
