@@ -696,7 +696,7 @@ test("an update refusal reads the document again and says the edit was not saved
     expect(editors[0]?.access).toBe("read");
     expect(connections[0]?.destroyed).toBe(false);
     await act(async () => {
-      dropped.resolve({ changed: true, dropped: 3, kept: 3 });
+      dropped.resolve({ changed: true, dropped: 3, kept: 3, keptInTab: 0 });
       await dropped.promise;
     });
     await waitFor(() => expect(connections).toHaveLength(2));
@@ -710,7 +710,7 @@ test("an update refusal reads the document again and says the edit was not saved
 
     // A refusal that dropped edits never backs off: each reads the document again at once.
     for (const count of [2, 3, 4, 5, 6]) {
-      const settled = Promise.resolve({ changed: true, dropped: 1, kept: 1 });
+      const settled = Promise.resolve({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
       await act(async () => {
         refuseUpdate(settled);
         await settled;
@@ -784,7 +784,7 @@ test("an update refusal keeps the old editor frozen across an access refresh and
     expect(old.destroyed).toBe(false);
 
     await act(async () => {
-      dropped.resolve({ changed: true, dropped: 1, kept: 1 });
+      dropped.resolve({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
       await dropped.promise;
     });
     await waitFor(() => expect(connections).toHaveLength(2));
@@ -796,7 +796,7 @@ test("an update refusal keeps the old editor frozen across an access refresh and
     });
     expect(views[1]?.editable).toBe(true);
   } finally {
-    dropped.resolve({ changed: true, dropped: 1, kept: 1 });
+    dropped.resolve({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
     view.unmount();
   }
 });
@@ -836,6 +836,7 @@ test("an update refusal that trimmed only a recovery row reads the document agai
         changed: true,
         dropped: 0,
         kept: 0,
+        keptInTab: 0,
       });
       // Every timer scheduled during the refusal is held; re-admission still opens immediately.
       await waitFor(() => expect(connections).toHaveLength(count + 1));
@@ -862,6 +863,7 @@ test("an update refusal that changed nothing reads the document again on the ref
         changed: false,
         dropped: 0,
         kept: 0,
+        keptInTab: 0,
       });
       expect(refusal.delays).toEqual([delay]);
       expect(connections).toHaveLength(index + 1);
@@ -870,8 +872,14 @@ test("an update refusal that changed nothing reads the document again on the ref
       act(() => fake.sync());
     }
     expect(
-      (await refuseUpdateHoldingTimers(refuseUpdate, { changed: false, dropped: 0, kept: 0 }))
-        .delays
+      (
+        await refuseUpdateHoldingTimers(refuseUpdate, {
+          changed: false,
+          dropped: 0,
+          kept: 0,
+          keptInTab: 0,
+        })
+      ).delays
     ).toEqual([]);
     expect(
       await within(view.container).findByText(
@@ -886,9 +894,9 @@ test("an update refusal that changed nothing reads the document again on the ref
   }
 });
 
-// A refusal whose store could not be read changes nothing, so the page backs off, and it still
-// names the edit the refusal cost, which the browser keeps none of.
-test("an update refusal that changed nothing but cost an edit says the edit was not saved and could not be kept, and backs off", async () => {
+// A refusal whose store transaction failed changes nothing the store sends, so the page backs off,
+// and it still names the edit the refusal cost, which only this tab's memory keeps.
+test("an update refusal that changed nothing but cost an edit says the edit was not saved and is kept in this tab, and backs off", async () => {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const { connections, pending, refuseUpdate, status, sync, toolbar, view } = renderProofDocument({
     fake,
@@ -900,7 +908,8 @@ test("an update refusal that changed nothing but cost an edit says the edit was 
     const refusal = await refuseUpdateHoldingTimers(refuseUpdate, {
       changed: false,
       dropped: 1,
-      kept: 0,
+      kept: 1,
+      keptInTab: 1,
     });
     expect(refusal.delays).toEqual([0]);
     expect(connections).toHaveLength(1);
@@ -908,7 +917,31 @@ test("an update refusal that changed nothing but cost an edit says the edit was 
     await waitFor(() => expect(connections).toHaveLength(2));
     act(() => status("connected"));
     expect(toolbarNotice(toolbar)).toBe(
-      "Your last edit was not saved: it holds content this document does not take. It could not be kept in this browser."
+      "Your last edit was not saved: it holds content this document does not take. It is kept in this tab."
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+// A refusal on a store it could not read, a connection the browser closed, keeps the refused edit
+// in this tab's memory: the page reads the document again at once and says the edit is kept in
+// this tab.
+test("an update refusal on a store that cannot be read reads the document again at once and says the edit is kept in this tab", async () => {
+  const { connections, pending, refuseUpdate, status, sync, toolbar, view } = renderProofDocument();
+  try {
+    await sync();
+    act(() => status("connected"));
+    act(() => pending({ count: 1, kept: 0, readOnly: false, stored: true }));
+    const settled = Promise.resolve({ changed: true, dropped: 1, kept: 1, keptInTab: 1 });
+    await act(async () => {
+      refuseUpdate(settled);
+      await settled;
+    });
+    await waitFor(() => expect(connections).toHaveLength(2));
+    act(() => status("connected"));
+    expect(toolbarNotice(toolbar)).toBe(
+      "Your last edit was not saved: it holds content this document does not take. It is kept in this tab."
     );
   } finally {
     view.unmount();

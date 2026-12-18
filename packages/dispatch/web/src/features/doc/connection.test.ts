@@ -1264,6 +1264,36 @@ test("the notice of an update refusal says how many of its edits are kept where 
   );
 });
 
+// An edit only this tab's memory keeps is lost at a reload, so the notice says it is kept in this
+// tab, and an edit the store keeps that it is kept in this browser.
+test("the notice of an update refusal says which of its edits are kept in this tab and which in this browser", () => {
+  const state = { count: 0, kept: 0, readOnly: false, stored: true };
+  const first = "Your last edit was not saved: it holds content this document does not take.";
+  expect(
+    pendingNotice("connected", { ...state, refused: 1, refusedKept: 1, refusedKeptInTab: 1 })
+  ).toBe(`${first} It is kept in this tab.`);
+  expect(
+    pendingNotice("connected", { ...state, refused: 2, refusedKept: 2, refusedKeptInTab: 2 })
+  ).toBe(
+    `${first} 1 later edit that builds on it was not saved either. Both are kept in this tab.`
+  );
+  expect(
+    pendingNotice("connected", { ...state, refused: 3, refusedKept: 2, refusedKeptInTab: 2 })
+  ).toBe(
+    `${first} 2 later edits that build on it were not saved either. 2 of them are kept in this tab.`
+  );
+  expect(
+    pendingNotice("connected", { ...state, refused: 3, refusedKept: 3, refusedKeptInTab: 1 })
+  ).toBe(
+    `${first} 2 later edits that build on it were not saved either. 2 of them are kept in this browser and 1 in this tab.`
+  );
+  expect(
+    pendingNotice("connected", { ...state, refused: 2, refusedKept: 2, refusedKeptInTab: 0 })
+  ).toBe(
+    `${first} 1 later edit that builds on it was not saved either. Both are kept in this browser.`
+  );
+});
+
 // The notices of edits still at risk come before the refusal's, which reports edits already lost.
 test("the notice of edits still at risk comes before the notice of an update refusal", () => {
   const state = { count: 2, kept: 1, readOnly: false, stored: true, refused: 1 };
@@ -1384,7 +1414,7 @@ test("a refused update stops the connection, which parks the refused row, its pa
 
     expect(refused).toHaveLength(1);
     const answered = await refused[0];
-    expect(answered).toEqual({ changed: true, dropped: 3, kept: 3 });
+    expect(answered).toEqual({ changed: true, dropped: 3, kept: 3, keptInTab: 0 });
     const dropped = answered?.dropped;
     const rows = await rowsOf(artifact);
     const sendable = await sendableKeys(artifact);
@@ -1440,7 +1470,7 @@ test("a refused reconnect SyncStep2 that holds every row parks what the refusal 
 
     refuseUpdate(second, artifact, [[1001, refusedAt]]);
 
-    expect(await refused[0]).toEqual({ changed: true, dropped: 3, kept: 3 });
+    expect(await refused[0]).toEqual({ changed: true, dropped: 3, kept: 3, keptInTab: 0 });
     const rows = await rowsOf(artifact);
     const sendable = await sendableKeys(artifact);
     expect(sendable).toContainEqual(keys.a);
@@ -1475,7 +1505,7 @@ test("a close with another code, a 4413 with another reason and a refusal close 
       third.closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_UPDATE_REFUSED_CLOSE_REASON);
 
       expect(refused).toHaveLength(1);
-      expect(await refused[0]).toEqual({ changed: false, dropped: 0, kept: 0 });
+      expect(await refused[0]).toEqual({ changed: false, dropped: 0, kept: 0, keptInTab: 0 });
       expect(await rowsOf(artifact)).toEqual(kept);
       await settle();
       expect(OpenSocket.opened).toHaveLength(3);
@@ -1499,7 +1529,7 @@ test("a page that restores another tab's refused row sends it once, parks it at 
     serveInYgoOrder(first, server, "read-write", artifact);
     await waitFor(() => expect(syncPayloads(first, artifact, 2)).toEqual([refusedRow]));
     refuseUpdate(first, artifact, [[9001, 0]]);
-    expect(await refused[0]).toEqual({ changed: true, dropped: 1, kept: 1 });
+    expect(await refused[0]).toEqual({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
   });
   await withProvider(artifact, async ({ outsideSchema, refused, socket, synced }) => {
     const next = await socket(0);
@@ -1636,7 +1666,7 @@ test("the editor's repair of a requirement a restored row broke is never written
 
       refuseUpdate(second, artifact, [[9101, 0]]);
 
-      expect(await refused[0]).toEqual({ changed: true, dropped: 1, kept: 1 });
+      expect(await refused[0]).toEqual({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
       const rows = await (await storeFor(artifact, -1)).restoreRows();
       const recovery = rows.find((row) => row.kind === "recovery");
       const recovered = browserDoc(9103, server);
@@ -1709,7 +1739,7 @@ test("a second tab on the document receives nothing of an update the server refu
 
       refuseUpdate(first, artifact, [[doc.clientID, refusedAt]]);
 
-      expect(await refused[0]).toEqual({ changed: true, dropped: 1, kept: 1 });
+      expect(await refused[0]).toEqual({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
       await settle();
       expect(other.doc.getXmlFragment("prosemirror").toString()).not.toContain("refused");
       expect(syncPayloads(second, artifact, 2)).toEqual([]);
@@ -1786,7 +1816,7 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
       first.receive(syncStatusFrame(false, artifact));
       refuseUpdate(first, artifact, [[client, refusedAt]]);
       const answered = await refused[0];
-      expect(answered).toEqual({ changed: true, dropped: 2, kept: 2 });
+      expect(answered).toEqual({ changed: true, dropped: 2, kept: 2, keptInTab: 0 });
       dropped = answered?.dropped;
       // The page reads the document again, still showing this connection's last state.
       const state = pending.at(-1);
@@ -1964,7 +1994,7 @@ test("an edit typed while the refusal's IndexedDB transaction is held open is in
       await release?.();
 
       const answered = await refused[0];
-      expect(answered).toEqual({ changed: true, dropped: 1, kept: 1 });
+      expect(answered).toEqual({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
       const dropped = answered?.dropped;
       const rows = await (await storeFor(artifact, -1)).restoreRows();
       expect(rows.some((row) => carries(row.update, client, typedAt))).toBe(false);

@@ -4,6 +4,7 @@ import * as Y from "yjs";
 
 import {
   discardPendingEdits,
+  keepInMemory,
   listKeptDocuments,
   memoryPendingEdits,
   newFormKey,
@@ -409,6 +410,23 @@ test("the kept documents name each document holding rows once, in either form, w
   expect(oldRows.map((row) => [row.key, row.login, row.document, row.deletes])).toEqual([
     [[oldOnly, 81, 1], undefined, undefined, undefined],
   ]);
+});
+
+// A refusal on a store it could not read keeps each refused edit in this tab's memory under its
+// own key, which the store may hold too: the kept rows list that edit once, the stored row first.
+test("a key both IndexedDB and this tab's memory hold is listed once, as the stored row", async () => {
+  const artifact = artifactId();
+  const writer = await open(artifact, 84, 0, alice);
+  const update = edit(84, "kept twice");
+  await writer.record(update).written;
+  const key = newFormKey(artifact, 84, 1);
+  await keepInMemory(artifact, [{ key, update }], 0, alice);
+
+  const read = await readKeptRows(artifact, "alice");
+  const listed = (await listKeptDocuments("alice")).find((entry) => entry.artifactId === artifact);
+
+  expect(read.map((row) => [row.key, row.parked])).toEqual([[key, false]]);
+  expect(listed?.rows.map((row) => [row.key, row.parked])).toEqual([[key, false]]);
 });
 
 test("discarding deletes exactly the keys it is given, in either form", async () => {
