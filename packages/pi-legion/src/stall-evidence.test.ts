@@ -1,5 +1,6 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -192,6 +193,32 @@ test("a machine whose /proc cannot be read records that, never an empty tree", a
     expect(record.tree).toEqual({ read: false, reason: scan.reason });
   } finally {
     rmSync(path.dirname(absent), { recursive: true, force: true });
+  }
+});
+
+test("a /proc listing that names each pid twice reads each process's stat once", async () => {
+  // gVisor's /proc repeats pid names within one listing (google/gvisor#15504); here every name of
+  // this pod's real listing comes twice.
+  const realReaddir = fsPromises.readdir;
+  const listing = spyOn(fsPromises, "readdir").mockImplementation((async (
+    ...args: Parameters<typeof realReaddir>
+  ) => {
+    const names = (await realReaddir(...args)) as string[];
+    return [...names, ...names];
+  }) as typeof realReaddir);
+  const reads = spyOn(fsPromises, "readFile");
+  try {
+    const scan = await readStallProcesses();
+    if (!scan.read) throw new Error(`this pod's /proc could not be read: ${scan.reason}`);
+    const stats = reads.mock.calls
+      .map(([file]) => String(file))
+      .filter((file) => /^\/proc\/\d+\/stat$/.test(file));
+    expect(listing).toHaveBeenCalled();
+    expect(stats.length).toBeGreaterThan(0);
+    expect(stats.length).toBe(new Set(stats).size);
+  } finally {
+    listing.mockRestore();
+    reads.mockRestore();
   }
 });
 

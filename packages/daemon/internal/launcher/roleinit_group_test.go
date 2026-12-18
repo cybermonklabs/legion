@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -194,6 +195,8 @@ func onlyChildOf(parent int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// gVisor's /proc can list a pid twice (google/gvisor#15504); ReadDir sorts, so repeats are adjacent.
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	var children []int
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())

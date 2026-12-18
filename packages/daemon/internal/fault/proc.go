@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -80,6 +81,23 @@ const ProcUnsupported = "unsupported"
 // result and keep going, just as on success; every other error ends the pass.
 func ProcWaitError(err error) *Error {
 	return classifyProc(ProcAlive, procWait, err)
+}
+
+// ProcEntries is entries, os.ReadDir's listing of a /proc root, with each name once. gVisor's
+// /proc names a pid more than once where one listing takes several getdents64 calls and the pids
+// have gaps, and it leaves none out (google/gvisor#15504): a gVisor pod of 407 processes gave
+// os.ReadDir 1,396 names. os.ReadDir sorts its listing, so each repeat sits beside the name it
+// repeats. A reader that walks a whole listing takes it through this or ProcNames, so it counts,
+// signals, waits on and reads each process once.
+func ProcEntries(entries []os.DirEntry) []os.DirEntry {
+	return slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
+}
+
+// ProcNames is names, os.File.Readdirnames' listing of a /proc root in the directory's own order,
+// sorted and with each name once (ProcEntries).
+func ProcNames(names []string) []string {
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 // ProcDescendantWaitError sorts a wait on one of role-init's listed children.

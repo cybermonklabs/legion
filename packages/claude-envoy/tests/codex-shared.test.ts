@@ -98,9 +98,10 @@ interface Deregistration {
   readonly instance: string | null
 }
 
-/** The pids of the processes whose parent is `parent`, from /proc. */
+/** The pids of the processes whose parent is `parent`, from /proc, each once: gVisor's /proc can
+ *  list a pid twice (google/gvisor#15504). */
 function childrenOf(parent: number): number[] {
-  return readdirSync("/proc").flatMap((name) => {
+  return [...new Set(readdirSync("/proc"))].flatMap((name) => {
     if (!/^\d+$/.test(name)) return []
     try {
       const stat = readFileSync(`/proc/${name}/stat`, "utf8")
@@ -122,11 +123,11 @@ function isSeparateStandby(pid: number): boolean {
 }
 
 /** The separate standbys of the app server that is process `pid`, started at `started`
- *  (`--codex-standby <pid> <started>`), from /proc: the start tells it from a later process that
- *  took the pid. One a plugin server starts itself (`spawnCodexEnvoyStandby`) is detached, so it is
- *  no child of the app. */
+ *  (`--codex-standby <pid> <started>`), from /proc, each once (childrenOf): the start tells it from
+ *  a later process that took the pid. One a plugin server starts itself (`spawnCodexEnvoyStandby`)
+ *  is detached, so it is no child of the app. */
 function standbysOf(pid: number, started: string): number[] {
-  return readdirSync("/proc").flatMap((name) => {
+  return [...new Set(readdirSync("/proc"))].flatMap((name) => {
     if (!/^\d+$/.test(name)) return []
     try {
       const args = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0")

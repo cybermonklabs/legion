@@ -1261,6 +1261,8 @@ func liveDescendants(root int) []*Process {
 	if err != nil {
 		return []*Process{procs[root]}
 	}
+	// gVisor's /proc can list a pid twice (google/gvisor#15504); ReadDir sorts, so repeats are adjacent.
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	children := map[int][]int{}
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())

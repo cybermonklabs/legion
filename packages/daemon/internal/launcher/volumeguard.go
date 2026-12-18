@@ -97,7 +97,7 @@ func readUsedPathsWithClock(procRoot string, under []string, clock fault.ProcRea
 		return used
 	}
 	lines := bufio.NewReaderSize(nil, procMapsReadBytes)
-	for _, entry := range entries {
+	for _, entry := range fault.ProcEntries(entries) {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || slices.Contains(own, pid) {
 			continue

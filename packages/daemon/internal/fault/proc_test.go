@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -140,6 +141,37 @@ func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 	}
 	t.Run("memory guard scan reads", testProcScanReads)
 	t.Run("probes waits and signals", testProcErrnos)
+}
+
+// TestAProcListingThatRepeatsANameGivesEachNameOnce: gVisor's /proc repeats pid names within one
+// listing (google/gvisor#15504), so each reader of a whole listing takes it through ProcEntries or
+// ProcNames. The entries are a real os.ReadDir listing with names repeated as gVisor repeats them.
+func TestAProcListingThatRepeatsANameGivesEachNameOnce(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for _, name := range []string{"1", "12", "204", "self"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"1", "12", "204", "self"}
+	// os.ReadDir's order, sorted by name, so each repeat is beside its first.
+	repeated := []os.DirEntry{listed[0], listed[0], listed[1], listed[2], listed[2], listed[2], listed[3]}
+	var got []string
+	for _, entry := range fault.ProcEntries(repeated) {
+		got = append(got, entry.Name())
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("ProcEntries of a listing that repeats 1 and 204 = %q, want %q", got, want)
+	}
+	// Readdirnames' order, the directory's own, where a repeat can come anywhere.
+	if got := fault.ProcNames([]string{"204", "1", "self", "12", "204", "1"}); !slices.Equal(got, want) {
+		t.Errorf("ProcNames of a listing that repeats 1 and 204 = %q, want %q", got, want)
+	}
 }
 
 // procCapture keeps a stat row and the two commands' output, separated from

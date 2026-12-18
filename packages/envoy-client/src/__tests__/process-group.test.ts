@@ -25,10 +25,11 @@ test("a watched command spawned without a group of its own kills nothing of its 
   const caller = `
 import { readdirSync, readFileSync } from "node:fs";
 import { groupWatchedBy } from ${JSON.stringify(path.resolve(import.meta.dir, "../process-group.ts"))};
-/** How many live processes other than this one are in its group, which it leads. */
+/** How many live processes other than this one are in its group, which it leads: each /proc name
+ *  once, since gVisor's /proc can list a pid twice (google/gvisor#15504). */
 const others = () => {
   let live = 0;
-  for (const entry of readdirSync("/proc")) {
+  for (const entry of new Set(readdirSync("/proc"))) {
     if (!/^[0-9]+$/.test(entry) || Number(entry) === process.pid) continue;
     let stat;
     try {

@@ -740,6 +740,26 @@ func TestTheHostQuerySeesARealWriterProcessUnderEachOfItsNamesUntilItEnds(t *tes
 	}
 }
 
+// gVisor's /proc can name a pid twice in one listing (google/gvisor#15504), and a glob sorts, so a
+// repeat comes beside its first. The host query reads each name once: with its glob replaced by a
+// listing that names a running stand-in writer twice, it lists the writer and counts it once.
+func TestTheHostQueryReadsAProcessTheListingRepeatsOnce(t *testing.T) {
+	process := startStandIn(t, "envoy-listener")
+	dir := "/proc/" + strconv.Itoa(process.Process.Pid)
+	query := hostQuery(fence{}.writerProcesses())
+	if !strings.Contains(query, "/proc/[0-9]*") {
+		t.Fatalf("the host query lists no /proc/[0-9]*: %s", query)
+	}
+	out, err := exec.Command("sh", "-c", strings.Replace(query, "/proc/[0-9]*", dir+" "+dir, 1)).Output()
+	if err != nil {
+		t.Fatalf("run the host query: %v", err)
+	}
+	want := strconv.Itoa(process.Process.Pid) + " envoy-listener\nprocesses=1\n" + hostQueryDone + "\n"
+	if string(out) != want {
+		t.Fatalf("the host query over a listing that names pid %d twice printed %q, want %q", process.Process.Pid, out, want)
+	}
+}
+
 // startStandIn runs a copy of sleep named name for the test's length, a stand-in for a writer the
 // host query reads by name, and returns it.
 func startStandIn(t *testing.T, name string) *exec.Cmd {

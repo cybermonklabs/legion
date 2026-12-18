@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -195,6 +196,8 @@ func childrenOfThisProcess(t *testing.T, word string) []string {
 	if err != nil {
 		t.Fatalf("list the processes of /proc: %v", err)
 	}
+	// gVisor's /proc can list a pid twice (google/gvisor#15504); ReadDir sorts, so repeats are adjacent.
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	self := strconv.Itoa(os.Getpid())
 	var children []string
 	for _, entry := range entries {

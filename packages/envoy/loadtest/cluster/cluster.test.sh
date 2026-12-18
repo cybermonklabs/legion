@@ -280,11 +280,12 @@ own_steps() {
   done < <(pgrep -f -- "$cluster step --namespace $ns ")
 }
 
-# Expand the glob before grep forks so grep is not among the processes it reads.
+# Expand the glob before grep forks so grep is not among the processes it reads. The glob sorts,
+# so uniq drops a pid that gVisor's /proc lists twice (google/gvisor#15504).
 # Poll again after TERM because a process can still make a call while it handles the signal.
 part_processes_gone() {
   local action=$1 proc pid cmdline pending=0
-  grep -lszxF -- "CLUSTER_TEST_MARK=$mark" /proc/[0-9]*/environ >"$scan" || true
+  { grep -lszxF -- "CLUSTER_TEST_MARK=$mark" /proc/[0-9]*/environ || true; } | uniq >"$scan"
   while IFS= read -r proc; do
     pid=${proc#/proc/}
     pid=${pid%/environ}
@@ -1751,10 +1752,13 @@ readonly other_run=lt-20261028t080000-beef
 # session_live SID: each live process (no zombie) of session SID, "pid command line" a line; true
 # when there is one. A daemon cluster.sh starts under setsid leads a session of its own, its pid
 # the session's id, and every child it starts, its role loops and their kubectl execs among them,
-# stays in it.
+# stays in it. Each pid is read once: gVisor's /proc can list one twice (google/gvisor#15504), and
+# a glob sorts, so a repeat is adjacent.
 session_live() {
-  local stat line state sid pid found=1
+  local stat line state sid pid last= found=1
   for stat in /proc/[0-9]*/stat; do
+    [ "$stat" != "$last" ] || continue
+    last=$stat
     { read -r line <"$stat"; } 2>/dev/null || continue
     read -r state _ _ sid _ <<<"${line##*) }"
     if [ "$sid" != "$1" ] || [ "$state" = Z ]; then continue; fi

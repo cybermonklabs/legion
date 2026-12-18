@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -103,6 +104,8 @@ func holdProcessesUnderHome(home string) ([]heldProcess, error) {
 	if err != nil {
 		return nil, err
 	}
+	// gVisor's /proc can list a pid twice (google/gvisor#15504); ReadDir sorts, so repeats are adjacent.
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	want := []byte("HOME=" + home)
 	var held []heldProcess
 	for _, entry := range entries {

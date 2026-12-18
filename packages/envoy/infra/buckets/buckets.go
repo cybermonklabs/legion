@@ -773,9 +773,10 @@ const hostQueryDone = "envoy-buckets-host-query-done"
 
 // hostQuery is the shell the host query runs: each process whose name is a writer's, its pid and
 // name, then how many processes it read and hostQueryDone. A process's name (/proc/<pid>/comm) is
-// readable whoever runs the query, where its executable is not.
+// readable whoever runs the query, where its executable is not. It reads each pid once: gVisor's
+// /proc can list one twice (google/gvisor#15504), and a glob sorts, so a repeat is adjacent.
 func hostQuery(names []string) string {
-	return `n=0; for d in /proc/[0-9]*; do read -r c < "$d/comm" 2>/dev/null || continue; n=$((n+1)); case "$c" in ` +
+	return `n=0; l=; for d in /proc/[0-9]*; do [ "$d" != "$l" ] || continue; l=$d; read -r c < "$d/comm" 2>/dev/null || continue; n=$((n+1)); case "$c" in ` +
 		strings.Join(names, "|") + `) echo "${d#/proc/} $c";; esac; done; echo "processes=$n"; echo ` + hostQueryDone
 }
 

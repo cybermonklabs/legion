@@ -1204,9 +1204,10 @@ step_text=${step_text//'${{ matrix.leg }}'/1}
 
 # marked: the PIDs of every process whose environment holds this case's CI_LEG_TEST_MARK, one a
 # line: each process the step started inherits it, so one left behind is found wherever it went.
+# The glob sorts, so uniq drops a pid that gVisor's /proc lists twice (google/gvisor#15504).
 marked() {
   local file pid
-  for file in $(grep -lsxzF -- "CI_LEG_TEST_MARK=$mark" /proc/[0-9]*/environ 2> /dev/null || true); do
+  for file in $({ grep -lsxzF -- "CI_LEG_TEST_MARK=$mark" /proc/[0-9]*/environ 2> /dev/null || true; } | uniq); do
     pid=${file#/proc/}
     echo "${pid%/environ}"
   done

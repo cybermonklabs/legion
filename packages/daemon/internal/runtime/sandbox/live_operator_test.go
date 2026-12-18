@@ -343,9 +343,11 @@ func (r *liveRig) checkProviderKey() error {
 	return nil
 }
 
-// agentPid is the pid of a claim's stub agent, `exec sleep infinity`, which the loop finds.
+// agentPid is the pid of a claim's stub agent, `exec sleep infinity`, which the loop finds, each pid
+// once: gVisor's /proc can list one twice (google/gvisor#15504), and a glob sorts, so a repeat is
+// adjacent.
 func (r *liveRig) agentPid(c *liveClaim) (string, error) {
-	const findAgent = `for d in /proc/[0-9]*; do [ "$(tr '\0' ' ' 2>/dev/null <"$d/cmdline")" = "sleep infinity " ] && echo "${d#/proc/}"; done; true`
+	const findAgent = `l=; for d in /proc/[0-9]*; do [ "$d" != "$l" ] || continue; l=$d; [ "$(tr '\0' ' ' 2>/dev/null <"$d/cmdline")" = "sleep infinity " ] && echo "${d#/proc/}"; done; true`
 	pid, err := r.exec(c, "sh", "-c", findAgent)
 	if err != nil {
 		return "", err

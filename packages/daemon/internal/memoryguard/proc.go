@@ -132,7 +132,7 @@ func Scan(proc string) (*Table, error) {
 	}
 	t := &Table{proc: proc, byPID: map[int]*Process{}, children: map[int][]*Process{}, unread: map[int]error{}}
 	cmdline := make([]byte, classifierArgsBytes)
-	for _, entry := range entries {
+	for _, entry := range fault.ProcEntries(entries) {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || pid <= 0 {
 			continue
