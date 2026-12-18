@@ -391,9 +391,11 @@ type Store interface {
 	// its repository and number, in place of the row the record holds for them in any spelling of
 	// the repository, whose issue it keeps; pr.Task and pr.Linked are read and never written
 	// (PullRequest.Task, PullRequest.Linked). Draft, DraftAt and DraftChangedAt belong to
-	// SetPullRequestDraft, so a stale copy cannot undo a newer GitHub observation. It refuses a
-	// record that a list read or a row read made, which loads none of that memory
-	// (PullRequest.SettledHeads).
+	// SetPullRequestDraft, so a stale copy cannot undo a newer GitHub observation. A record that does
+	// not say merged, written onto a row that merged, writes nothing: GitHub merges a pull request
+	// once, so it was read before the merge. A merged record written onto a row that merged keeps
+	// where the row merged (MergedIntoIssueBase). It refuses a record that a list read or a row read
+	// made, which loads none of that memory (PullRequest.SettledHeads).
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
 	// SetPullRequestDraft fences GitHub's draft observation by its updated_at, accepting an equal
 	// time or none and retaining the recorded clock where at is zero. Where the flag changes, it
