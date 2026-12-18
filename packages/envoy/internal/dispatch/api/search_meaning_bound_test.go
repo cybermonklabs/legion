@@ -2104,13 +2104,6 @@ func TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinIts
 // that the hedge started it. The meaning answer is then let go. The bound is an hour, so no bound
 // ends either statement however long a loaded machine takes over these steps.
 //
-// The search that first reads the world's full answer runs before the server hedges
-// (Deps.SearchHedgeAfter is set once it has answered), so it starts no keyword read. The hold at
-// the keyword statement's start holds every statement of that text, and a keyword read that the
-// first search's hedge started outlives that search's answer (the control row leaves it running):
-// it could reach the hold in the place of the held search's, and the test would then let the
-// meaning answer go before the held search's hedge, so that search would start no keyword read.
-//
 // The control row is the same search on a server that leaves the losing keyword read running
 // (server.keepLosingKeywordRead): there the backend still waits on the lock once the search has
 // answered, so a row that reads it stopped reads the cancel and not the test's own release.
@@ -2124,12 +2117,19 @@ func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsIts
 		{"the control: the keyword read is left running", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			w := newHedgeWorld(t, 0)
+			w := newHedgeWorld(t, 100*time.Millisecond)
 			w.served.keepLosingKeywordRead = row.keep
 			meaning, keyword := hedgeStatements()
+			// The first search runs with the hedge off. On a loaded runner its meaning statement can
+			// run past the 100 ms hedge, and the control row leaves the keyword read that hedge starts
+			// running; that read's statement could then reach the start hold below in place of the
+			// measured search's, and the measured search would answer before its own hedge, naming no
+			// fallback (#10274's merge-group run 50303898259).
+			hedgeAfter := w.served.deps.SearchHedgeAfter
+			w.served.deps.SearchHedgeAfter = 0
 			healthy := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
 			requireSearchAnswered(t, healthy, "", w.issue)
-			w.served.deps.SearchHedgeAfter = 100 * time.Millisecond
+			w.served.deps.SearchHedgeAfter = hedgeAfter
 			endSearchStatementsAt(t, w.served, time.Hour)
 			logged := captureLog(t)
 
