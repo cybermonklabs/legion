@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A hook no longer exits in the middle of a refresh of this machine's device login. Such a refresh
+  has already spent the login's refresh token, so an exit before it saved the new one ended the
+  login at the next refresh made more than five minutes later. The answers hook, which Claude Code
+  and Codex stop at its 5 s `timeout`, no longer trades the device login itself: it leaves that
+  read to the detached refresher it already starts for a `!` token command. No host waits on that
+  refresher or stops it, and it now exits only once the login's lock is let go. The answers hook
+  still prints within 800 ms and exits at once. Codex's session-start hook now waits, as the
+  open-asks and turn-end hooks already did, for a refresh that still holds the lock once its
+  output is out. Those three hooks get an 80 s `timeout` in place of 20 s: the lock's longest hold
+  is 60 s, the trade's 30 s attempt and then a refresh of two 15 s sends.
+time: 2026-12-18T17:31:22Z
+custom:
+  Issue: LINUX-2709

@@ -13,6 +13,7 @@ import type { Server, Subprocess } from "bun"
 import { OPEN_ASKS_TIMEOUT_MS } from "../hooks/open-asks-bounds"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import { markUpdateAnswered } from "../src/update-answered-marker"
+import { KEPT_ON_SECOND_SEND, keptLogin, loginRefreshedOnSecondSend } from "./device-login-hooks"
 import type { Census } from "./hook-timed-waits"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -393,6 +394,36 @@ test("a hanging broker credential trade with no device-login lock is cut on exit
   expect(trade).toBeDefined()
   expect(trade?.outcome).toBe("armed")
   expect(census.exitedAt).toBeLessThan(20_000)
+})
+
+// A hook whose own trade refreshes this machine's device login holds the login's lock until it has
+// kept what the refresh answered. Here the first refresh's answer never reaches the hook, whose read
+// gives up within its 3 s: only a hook still running when the refresh's own bound sends it again,
+// at half the trade attempt named here (6 s), keeps the login and lets go of the lock, which the
+// timeout hooks.json gives the hook leaves room for.
+test("a hook holding the device-login lock once its output is out exits only after it kept the refreshed login", async () => {
+  const scratch = makeScratch("held-refresh")
+  const login = join(scratch, "legion", "device-login.json")
+  const { broker, refreshToken, env } = await loginRefreshedOnSecondSend(login, 12_000)
+  try {
+    const dispatch = serveDispatch(snapshotOf("ses-held", "2026-12-01T12:00:00.000Z", []))
+    const result = await runStopHook(
+      { session_id: "ses-held", stop_hook_active: false },
+      {
+        HOME: scratch,
+        DISPATCH_STATE_DIR: join(scratch, "state"),
+        DISPATCH_URL: dispatch.base,
+        ...env,
+      },
+    )
+    expect(result.exitCode).toBe(0)
+    // The read gave up on its credential while the refresh was unanswered.
+    expect(result.stdout).toBe("")
+    expect(result.stderr).toStartWith("envoy: the turn-end stale-ask check sent no reminder — ")
+    expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
+  } finally {
+    broker.stop()
+  }
 })
 
 test("exits 0 with empty stdout when Dispatch is off, or when stdin or session_id is invalid", async () => {

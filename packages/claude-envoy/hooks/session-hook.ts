@@ -69,19 +69,24 @@
 // file for the next hook, and exits 0 whatever happened. Dispatch is resolved without running a
 // `!` token command first (`commands: "kept"`). A fresh process has kept none, so when that
 // resolution is off with an error the hook starts this bundle again, detached, in mode
-// `answers-refresh` (never named by hooks.json): that process resolves Dispatch with commands run,
-// reads the list with a long deadline, which writes `answers.json`, and leaves what it read in
+// `answers-refresh` (never named by hooks.json). It does the same when the resolution's credential
+// is a trade of this machine's device login (`tradesDeviceLogin`): that trade may refresh the
+// login, spending its refresh token and holding its lock for up to a minute, which a process the
+// host kills at its 5 s must not start. The refresher resolves Dispatch with commands run, reads
+// the list with a long deadline, which writes `answers.json`, and leaves what it read in
 // `answers-refresh.json` beside it, with the Dispatch URL it targeted (`sessionDispatchUrl`, which
 // runs no command), its failure line included when the command failed and the read's notice when
 // it gave one. The hook carries that when
 // it lands by the print deadline and names the Dispatch URL envoy.json names to the hook now, and
 // otherwise the last list read from that URL (resolved the same way; a list another Dispatch
 // answered never stands in) or the failure line: the refresher is in its own
-// session with no stdio of the hook's, so the command always runs to its end or its 10 s timeout
-// inside `envoy-config`'s own run, which kills its process group and removes its temporary output,
-// and the next hook carries the list it read. One refresher runs per session at a time
-// (`answers-refresh.lock`, holding its pid), so a burst of SubagentStart hooks runs the command
-// once; a refresher started while envoy.json named another Dispatch answers no hook.
+// session with no stdio of the hook's, so no host waits on it or kills it with the hook. The
+// command always runs to its end or its 10 s timeout inside `envoy-config`'s own run, which kills
+// its process group and removes its temporary output, a refresh of the device login runs to its
+// end (`endOnceWritten`), and the next hook carries the list it read. One refresher runs per
+// session at a time (`answers-refresh.lock`, holding its pid), so a burst of SubagentStart hooks
+// runs the command, or trades the login, once; a refresher started while envoy.json named another
+// Dispatch answers no hook.
 //
 // stop-open-asks (every `Stop` of the main conversation, in Claude Code and, with `--host codex`,
 // in Codex): the turn-end stale-ask check, the Claude Code and Codex host of the one Oh My Pi runs
@@ -99,7 +104,8 @@
 // replaced. Dispatch resolves as open-asks resolves it, so a `!` token command runs under
 // envoy-config's own 10 s, and the read is bounded at `OPEN_ASKS_TIMEOUT_MS`. Every failure is one
 // `envoy:` line on stderr and an empty stdout, and the hook always exits 0, through
-// `endOnceWritten`, so a broker trade still pending does not hold it past its 20 s timeout.
+// `endOnceWritten`, so a broker trade still pending holds it past its read only while the trade
+// holds the device-login lock, which the 80 s hooks.json gives the hook outlasts.
 //
 // The name a person gave the session is recorded by a bundle of its own,
 // `hooks/session-title-hook.ts`: it runs before every user prompt, with the prompt blocked on it,
@@ -109,7 +115,7 @@
 import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { deviceLoginFile, loginLockHeldBy } from "@legion/cipher-client/device-login-file"
+import { IDENTITY_DEVICE_LOGIN, IDENTITY_VAR } from "@legion/cipher-client/environment"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
 import { urlForText } from "@legion/contracts/log-text"
 import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
@@ -161,7 +167,7 @@ import { shorterInterval } from "../src/shorter-interval"
 import { readTakenMessages } from "../src/taken-messages"
 import { updateAnsweredMarked } from "../src/update-answered-marker"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
-import { endOnceWritten } from "./end-once-written"
+import { endOnceWritten, holdsDeviceLoginLock } from "./end-once-written"
 import { parseHookArguments } from "./hook-arguments"
 import {
   JJ_BASE_CHAIN_TIMEOUT_MS,
@@ -618,18 +624,34 @@ type Refreshed =
     }
   | { readonly reason: string }
 
+/** Whether a read of Dispatch as `dispatch` trades this machine's device login at the secrets
+ *  broker: a credential under `DPoP`, which in a hook is only the broker's (`brokerCredential`; the
+ *  token files that are the other are the `dispatch` command's alone), for the identity
+ *  `AGENT_SECRETS_MACHINE_IDENTITY` names. Such a trade may refresh the login, which spends its
+ *  refresh token and holds the login's lock until the answer is kept: up to a minute, past the 5 s
+ *  hosts give the answers hook before they kill it and drop its output. */
+function tradesDeviceLogin(dispatch: ActiveDispatchConfig): boolean {
+  return (
+    dispatch.credential.scheme === "DPoP" &&
+    (process.env[IDENTITY_VAR] ?? "").trim() === IDENTITY_DEVICE_LOGIN
+  )
+}
+
 /** Starts the session's refresher unless one is running, and waits until `by` for what it reads.
  *  `startedAt` is when this process started (epoch ms): an outcome from before then is not this
  *  hook's. The hook carries an outcome only when the Dispatch URL its refresher targeted is
  *  `dispatchUrl`, the one envoy.json names to this hook, a failed token command's error included;
  *  any other is a refresher started while envoy.json named another, and the hook carries none of
- *  it: a hook after the refresher this one started carries the list of the Dispatch named now. */
+ *  it: a hook after the refresher this one started carries the list of the Dispatch named now.
+ *  `leftToRefresher` names what the refresher does in this hook's place, for the reason the hook
+ *  gives when it lands by no deadline. */
 async function refreshedAnswers(
   session: string,
   cwd: string,
   dispatchUrl: string,
   startedAt: number,
   by: number,
+  leftToRefresher: string,
 ): Promise<Refreshed> {
   let directory: string
   try {
@@ -691,7 +713,7 @@ async function refreshedAnswers(
     const now = performance.now()
     if (Math.round(by - now) <= 0) {
       return {
-        reason: `a "!" command in envoy.json had not finished ${Math.round(by)} ms after the hook started`,
+        reason: `${leftToRefresher} had not finished ${Math.round(by)} ms after the hook started`,
       }
     }
     await Bun.sleep(armedWait("refresher", by, { capMs: REFRESH_POLL_MS, at: now }))
@@ -746,16 +768,31 @@ async function answersMessage(
     session,
   })
   let dispatchUrl: string | undefined
-  if (!dispatch.enabled && dispatch.error !== null) {
+  let leftToRefresher: string | undefined
+  if (dispatch.enabled) {
+    if (tradesDeviceLogin(dispatch)) {
+      dispatchUrl = dispatch.url
+      leftToRefresher =
+        "the read with this machine's device login, which a process of its own makes,"
+    }
+  } else if (dispatch.error !== null) {
     // The configured URL alone, no command run. With none (envoy.json unreadable, Dispatch off or
     // no URL), no token command can name one either: the hook starts no refresher and carries the
     // failure line naming why, never a list read for some URL.
     dispatchUrl = await sessionDispatchUrl(file, process.env, { cwd })
-    if (dispatchUrl !== undefined) {
-      const refreshed = await refreshedAnswers(session, cwd, dispatchUrl, startedAt, by)
-      if ("text" in refreshed) return answersAfterTakes(refreshed, session)
-      dispatch = offWithError(refreshed.reason)
-    }
+    leftToRefresher = `a "!" command in envoy.json`
+  }
+  if (dispatchUrl !== undefined && leftToRefresher !== undefined) {
+    const refreshed = await refreshedAnswers(
+      session,
+      cwd,
+      dispatchUrl,
+      startedAt,
+      by,
+      leftToRefresher,
+    )
+    if ("text" in refreshed) return answersAfterTakes(refreshed, session)
+    dispatch = offWithError(refreshed.reason)
   }
   const read = await readSessionAnswers({
     session,
@@ -819,7 +856,7 @@ async function answers(text: string): Promise<never> {
  *  writes `answers.json`) and writes what it read, and for which Dispatch URL, to
  *  `answers-refresh.json` for the hooks waiting on it. A second refresher for the session exits at
  *  once. Nothing reads its output. */
-async function answersRefresh(session: string, cwd: string): Promise<never> {
+async function answersRefresh(session: string, cwd: string): Promise<void> {
   const directory = sessionDirectory(process.env, session)
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const lock = join(directory, REFRESH_LOCK)
@@ -853,23 +890,11 @@ async function answersRefresh(session: string, cwd: string): Promise<never> {
       rmSync(lock, { force: true })
     }
   }
-  process.exit(0)
-}
-
-/** Whether this process holds the machine's device-login lock: `<login>.lock`, beside the login at
- *  the path cipher-client keeps it (`deviceLoginFile`: `AGENT_SECRETS_DEVICE_LOGIN_FILE`, else
- *  `$HOME/.config/legion/device-login.json`), whose first word is its holder's pid. cipher-client
- *  reads it, synchronously (`loginLockHeldBy`, as `endOnceWritten` needs): a named pipe or a link
- *  there is read as no lock, at once, so it cannot hold the hook open. */
-function holdsDeviceLoginLock(): boolean {
-  let login: string
-  try {
-    login = deviceLoginFile(process.env)
-  } catch {
-    // Neither the variable nor HOME names a place: this machine keeps no login, so holds no lock.
-    return false
-  }
-  return loginLockHeldBy(login, process.pid)
+  // Its read may give up while its trade of the machine's device login still holds the login's
+  // lock, refreshing it: that refresh runs to its end, which no host waits on.
+  await endOnceWritten([process.stdout, process.stderr], holdsDeviceLoginLock, (code) =>
+    process.exit(code),
+  )
 }
 
 if (mode === "answers-refresh") {
@@ -878,27 +903,28 @@ if (mode === "answers-refresh") {
     throw new Error("session-hook: answers-refresh takes a session id and a directory")
   }
   await answersRefresh(session, cwd)
-}
-if (
-  mode !== "open-asks" &&
-  mode !== "dispatch-first" &&
-  mode !== "answers" &&
-  mode !== "stop-open-asks"
-) {
-  throw new Error(
-    `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, and stop-open-asks at a turn's end`,
-  )
-}
-const text = await Bun.stdin.text()
-if (mode === "answers") await answers(text)
-if (mode === "dispatch-first") {
-  await dispatchFirst(JSON.parse(text))
 } else {
-  if (mode === "stop-open-asks") await stopOpenAsks(text)
-  else await openAsks(JSON.parse(text))
-  // Both modes can leave a broker trade pending past the hook's timeout; a hook holding the
-  // device-login lock is left to finish its refresh.
-  await endOnceWritten([process.stdout, process.stderr], holdsDeviceLoginLock, (code) =>
-    process.exit(code),
-  )
+  if (
+    mode !== "open-asks" &&
+    mode !== "dispatch-first" &&
+    mode !== "answers" &&
+    mode !== "stop-open-asks"
+  ) {
+    throw new Error(
+      `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, and stop-open-asks at a turn's end`,
+    )
+  }
+  const text = await Bun.stdin.text()
+  if (mode === "answers") await answers(text)
+  if (mode === "dispatch-first") {
+    await dispatchFirst(JSON.parse(text))
+  } else {
+    if (mode === "stop-open-asks") await stopOpenAsks(text)
+    else await openAsks(JSON.parse(text))
+    // Both modes can leave a broker trade pending once their output is out; a hook holding the
+    // device-login lock is left to finish its refresh.
+    await endOnceWritten([process.stdout, process.stderr], holdsDeviceLoginLock, (code) =>
+      process.exit(code),
+    )
+  }
 }

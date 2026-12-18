@@ -11,7 +11,10 @@
 // here, as plain output, which Codex adds to the model's context (measured on 0.154.0). The
 // dispatch-first skill and the answers list come from `dist/session-hook.js`, which
 // `codex/hooks/hooks.json` runs beside this. At SessionEnd it leaves the session's ended marker.
-// It always exits 0: a session must start without Envoy.
+// It always exits 0: a session must start without Envoy. It exits once its output is out, unless
+// its open-asks read's trade still holds this machine's device-login lock (`endOnceWritten`):
+// that trade may be refreshing the login, and the 80 s `codex/hooks/hooks.json` gives the hook
+// outlasts the lock's longest hold.
 
 import { rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -42,11 +45,13 @@ import {
 } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-standby"
 import { processStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { endOnceWritten, holdsDeviceLoginLock } from "./end-once-written"
 
 /** How long the open-asks read may take before the summary says it is unavailable. */
 const OPEN_ASKS_TIMEOUT_MS = 3_000
 
-/** Limit gate acquisition so the hook can report failure before Codex's 20-second timeout. */
+/** Limit gate acquisition so the hook can report failure within the 20 s its own work gets of
+ *  Codex's timeout. */
 const SHARED_RECORD_TIMEOUT_MS = 3_000
 
 /** What every Dispatch request of this hook names it as: the program and the release of the
@@ -231,5 +236,7 @@ if (import.meta.main) {
   } catch (error) {
     process.stderr.write(`envoy: codex-hook: ${messageFor(error)}\n`)
   }
-  process.exit(0)
+  await endOnceWritten([process.stdout, process.stderr], holdsDeviceLoginLock, (code) =>
+    process.exit(code),
+  )
 }

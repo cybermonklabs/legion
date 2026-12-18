@@ -25,6 +25,12 @@ import {
   OPEN_ASKS_TIMEOUT_VARIABLE,
 } from "../hooks/open-asks-bounds"
 import { version as packageVersion } from "../package.json" with { type: "json" }
+import {
+  KEPT_ON_SECOND_SEND,
+  keptLogin,
+  LONGEST_DEVICE_LOGIN_HOLD_MS,
+  loginRefreshedOnSecondSend,
+} from "./device-login-hooks"
 import type { Census, TimedWait } from "./hook-timed-waits"
 import { reachedModules, type WaitSite, waitSites } from "./hook-wait-sites"
 import { collected, rowStarted } from "./row-deadline"
@@ -267,6 +273,70 @@ test.each([
     await rm(scratch, { recursive: true, force: true })
   }
 })
+
+/** The trade attempt the held-refresh rows name: a device login's refresh is sent again at half of
+ *  it (`BROKER_REQUEST_MS`), 6 s after the first send, when the read that started the trade has
+ *  given up on its credential within its 3 s (`OPEN_ASKS_TIMEOUT_MS`) and the hook has printed. */
+const HELD_REFRESH_ATTEMPT_MS = 12_000
+
+// A hook whose own trade refreshes this machine's device login spends the login's refresh token
+// and holds the login's lock until it has kept what the refresh answered (cipher-client's
+// device-login.ts). Here the first refresh's answer never reaches the hook, whose read gives up and
+// prints: only a hook still running when the refresh's own bound sends it again keeps the login
+// and lets go of the lock. One that exits once its output is out leaves the spent token unsaved
+// and its lock behind, for every other process of the machine to wait out.
+test.each([
+  [
+    "the open-asks hook",
+    (env: Record<string, string> & { readonly HOME: string }) => runHook(hookInput, env),
+  ],
+  [
+    "the Codex session-start hook",
+    (env: Record<string, string> & { readonly HOME: string }) =>
+      hookOutcome(
+        Bun.spawn(
+          ["bun", resolve(import.meta.dir, "..", "hooks", "codex-hook.ts"), "session-start"],
+          {
+            env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
+            stdin: new TextEncoder().encode(JSON.stringify({ session_id: "s-1", cwd: env.HOME })),
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        ),
+        "the Codex session-start hook",
+      ),
+  ],
+] as const)(
+  "%s, holding the device-login lock once its output is out, exits only after it kept the refreshed login",
+  async (_what, run) => {
+    const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-held-refresh-"))
+    const dispatch = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => new Response("not found", { status: 404 }),
+    })
+    const login = join(scratch, "legion", "device-login.json")
+    const { broker, refreshToken, env } = await loginRefreshedOnSecondSend(
+      login,
+      HELD_REFRESH_ATTEMPT_MS,
+    )
+    try {
+      const result = await run({
+        HOME: scratch,
+        DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
+        ...env,
+      })
+      expect(result.exitCode).toBe(0)
+      // The read gave up on its credential while the refresh was unanswered.
+      expect(result.stdout).toContain("Dispatch authored-ask summary unavailable: ")
+      expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
+    } finally {
+      broker.stop()
+      dispatch.stop(true)
+      await rm(scratch, { recursive: true, force: true })
+    }
+  },
+)
 
 // A replayed agent's read-only broker token carries a cut, and Dispatch answers the hook's open-asks
 // read at that cut whatever it sends: it names the cut in `Dispatch-As-Of` and leaves out the person
@@ -1339,10 +1409,13 @@ const HOOK_START_ALLOWANCE_MS = 2_000
 // Claude Code kills the open-asks hook at the timeout hooks.json gives it, and the session then
 // loses its exports and its summary. After Bun's start-up the hook runs three waits one after the
 // other: jj's config chain, the resolution of Dispatch (a `!` dispatch.token command runs for up
-// to `COMMAND_TIMEOUT_MS`), and the Dispatch read. Their bounds and the start-up must end inside
-// that timeout together: a fact of the constants and the file, which no clock of this machine's
-// could show. The rows below hold that the hook's own waits are these and run to these bounds.
-test("the hook's start-up and its jj, token command and Dispatch bounds end inside the timeout hooks.json gives open-asks", async () => {
+// to `COMMAND_TIMEOUT_MS`), and the Dispatch read. A hook whose own trade still holds the
+// device-login lock once its output is out then runs until the lock is let go
+// (`endOnceWritten`), for at most `LONGEST_DEVICE_LOGIN_HOLD_MS`. Their bounds and the start-up
+// must end inside that timeout together: a fact of the constants and the file, which no clock of
+// this machine's could show. The rows below hold that the hook's own waits are these and run to
+// these bounds.
+test("the hook's start-up, its jj, token command and Dispatch bounds and the device-login lock's longest hold end inside the timeout hooks.json gives open-asks", async () => {
   const config = JSON.parse(
     await readFile(resolve(import.meta.dir, "..", "hooks", "hooks.json"), "utf8"),
   ) as { hooks: Record<string, { hooks: { args?: string[]; timeout?: number }[] }[]> }
@@ -1357,6 +1430,7 @@ test("the hook's start-up and its jj, token command and Dispatch bounds end insi
     jj: JJ_BASE_CHAIN_TIMEOUT_MS,
     tokenCommand: COMMAND_TIMEOUT_MS,
     dispatchRead: OPEN_ASKS_TIMEOUT_MS,
+    deviceLoginHold: LONGEST_DEVICE_LOGIN_HOLD_MS,
   }
   const total = Object.values(spent).reduce((sum, ms) => sum + ms, 0)
   expect(total, JSON.stringify(spent)).toBeLessThan((timeouts[0] ?? 0) * 1000)
@@ -2557,7 +2631,8 @@ test(
   "every place the open-asks hook's code can wait on a process, a fetch, a socket or a stream carries a bound the census sees, or a reviewed one",
   async () => {
     const modules = reachedModules(hookEntry, repositoryRoot)
-    // A bound counts only up to the hook's budget, the timeout hooks.json gives open-asks.
+    // A bound counts only up to the hook's budget for its own work: the timeout hooks.json gives
+    // open-asks, less the room it leaves for a trade's hold of the device-login lock.
     const config = JSON.parse(
       await readFile(resolve(import.meta.dir, "..", "hooks", "hooks.json"), "utf8"),
     ) as { hooks: Record<string, { hooks: { args?: string[]; timeout?: number }[] }[]> }
@@ -2570,7 +2645,7 @@ test(
       modules,
       repositoryRoot,
       packageTsconfig,
-      (budgetSeconds ?? 0) * 1000,
+      (budgetSeconds ?? 0) * 1000 - LONGEST_DEVICE_LOGIN_HOLD_MS,
       SCAN_ROW_LIMIT_MS,
     )
     expect(
