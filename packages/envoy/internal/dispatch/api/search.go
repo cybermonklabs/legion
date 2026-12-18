@@ -1352,9 +1352,9 @@ func (p searchParameters) readScan(scan []string) []string {
 // capped count's bitmap of the GIN index (searchBM25Totals) of every project's rows that hold a
 // word of the query stays exact: lossy, it makes the count test the words again on every row of
 // each lossy block. The setting lasts the statement's whole transaction, so it also raises the
-// scan-memory cap of the meaning arms' HNSW walks. cmd/dispatch/README.md's keyword search section
-// holds the measurement, the choice of 16 MB, why a search of every project keeps the default and
-// the memory it can take.
+// scan-memory cap of the meaning arms' HNSW walks. The keyword search section of
+// docs/site/src/content/docs/dispatch/server/search.md holds the measurement, the choice of 16 MB,
+// why a search of every project keeps the default and the memory it can take.
 const searchCountWorkMemSize = "16MB"
 
 // searchCountWorkMem is the setting of searchCountWorkMemSize (searchParameters.readScan).

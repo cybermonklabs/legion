@@ -1019,9 +1019,9 @@ keyword_finds() {
 
 # The search by meaning is a search at a past time, at a cut taken after the row's last write: after
 # the upload's windows are embedded, after the mark, and after the mark is cleared. Meaning search of
-# the present reads no document window (packages/envoy/cmd/dispatch/README.md), so only a search at
-# a cut can find the document by meaning or leave it out. /api/v1 alone searches at a cut: /api/v2
-# declares no as_of, so its search is read at the present.
+# the present reads no document window (docs/site/src/content/docs/dispatch/server/search.md), so
+# only a search at a cut can find the document by meaning or leave it out. /api/v1 alone searches
+# at a cut: /api/v2 declares no as_of, so its search is read at the present.
 
 # search_at QUERY CUT: the search for QUERY in the row's project at the cut CUT, at /api/v1. A
 # search at a cut that the keyword fill has not reached answers 409 AS_OF_SEARCH_NOT_FILLED, and the

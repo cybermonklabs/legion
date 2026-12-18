@@ -1,3 +1,4 @@
+-- replaces: 20261206090012_check_states.up.sql sha256:8dc0a0ee2538159424c159028b69103e723858229fe0b23d2a9c413dc52ee6a5
 -- 20261206090012_check_states.up.sql
 --
 -- The state of each `before_merge` check at each open head of an issue's open pull requests, and
@@ -87,9 +88,9 @@
 --                                  of its pull request.
 --
 -- New tables and functions: nothing existing is read or rewritten, and the release before this
--- one neither reads nor writes them, so it rolls beside this one (cmd/dispatch/README.md,
--- "Database migrations"). The foreign keys to issues take SHARE ROW EXCLUSIVE on issues for the
--- catalog write.
+-- one neither reads nor writes them, so it rolls beside this one
+-- (internal/dispatch/store/README.md, "Rolling releases"). The foreign keys to issues take SHARE
+-- ROW EXCLUSIVE on issues for the catalog write.
 create table check_states_owed (
     id bigint generated always as identity primary key,
     issue_key text not null, -- no foreign key: a mark takes no lock on the issue's row

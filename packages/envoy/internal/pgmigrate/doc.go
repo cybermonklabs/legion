@@ -110,12 +110,13 @@
 //
 // # Checking edits before merge
 //
-// The envoy-go-build job builds ./internal/pgmigrate/cmd/edited-migrations and runs it with
-// --base <commit>. [CheckEdits] compares the base and head files of each version in both stores.
-// It refuses a removed version or a changed file whose replaces lines do not begin with the
-// base's lines in order followed by the base file's own name and checksum. This includes a
-// comment edit or its revert: a database may already have applied the edited text. The compiled
-// command exits 2 if it could not check; go run reports that as exit 1.
+// The Bazel test //packages/envoy:edited_migrations runs the Bazel-built
+// ./internal/pgmigrate/cmd/edited-migrations with --base <commit>. [CheckEdits] compares the base
+// and head files of each version in both stores. It refuses a removed version or a changed file
+// whose replaces lines do not begin with the base's lines in order followed by the base file's own
+// name and checksum. This includes a comment edit or its revert: a database may already have
+// applied the edited text. The built command exits 2 if it could not check; go run reports that
+// as exit 1.
 //
 // .github/scripts/edited-migrations-base.sh uses the checked-out commit's first parent for a
 // pull-request run, and the merge base with main for a merge-group run.

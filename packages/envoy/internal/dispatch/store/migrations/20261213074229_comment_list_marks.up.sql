@@ -1,4 +1,5 @@
 -- 20261213074229_comment_list_marks.up.sql
+-- replaces: 20261213074229_comment_list_marks.up.sql sha256:fb60de8785ce74bb87c05b0b24bf54233ab143c64ac2a89b23f231b58b8114f2
 --
 -- A comment list's watermark (20261106020619) says that its list changed, not which comments did,
 -- so every read after a change builds the whole list again: on an issue of three thousand
@@ -123,6 +124,10 @@ end $$;
 -- in this mode (api's commentListStorageSQL), until this migration's five ENABLE ALWAYS statements
 -- run again. The three on the comment tables come before the guards, which lock
 -- comment_watermarks (the lock order above).
+-- PostgreSQL does not disable the five on a logical replication subscriber: its apply worker
+-- writes under session_replication_role = replica, so they fire on the rows it applies, beside the
+-- watermarks and marks the publisher sends with them. An operator who subscribes a database to
+-- this one disables the five triggers on the subscriber before it applies changes.
 alter table comments enable always trigger comments_watermark;
 alter table comment_mentions enable always trigger comment_mentions_watermark;
 alter table comment_deliveries enable always trigger comment_deliveries_watermark;

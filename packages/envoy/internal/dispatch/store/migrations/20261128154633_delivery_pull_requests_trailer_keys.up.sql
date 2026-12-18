@@ -39,9 +39,12 @@
 -- and the backfill stores only while the row holds the updated_at it listed
 -- (delivery.StoreAttributionInputs). A read of a row with stored inputs that GitHub answers gone
 -- (404, or no installation) stores those inputs back, an empty array in place of a null trailer
--- column, which ends the mark (delivery.StoreAttributionInputs again); only a row whose inputs
--- were never read is marked unfetchable (delivery.MarkPullRequestUnfetchable, whose condition is
--- unchanged). The constant default writes the catalog alone.
+-- column (delivery.StoreGoneAttributionInputs), so the timeline's metrics keep reading a complete
+-- row and the backfill does not ask again. A row whose inputs are stale is the exception: it keeps
+-- them and its mark, stays unread, and the issue the newer write gave stands until a read of
+-- GitHub answers again (20261215043907 backs such a row off). Only a row whose inputs were never
+-- read is marked unfetchable (delivery.MarkPullRequestUnfetchable, whose condition is unchanged).
+-- The constant default writes the catalog alone.
 --
 -- The ALTER takes ACCESS EXCLUSIVE on delivery_pull_requests, and the runner's one transaction
 -- holds it until the commit, so every read and write of the table waits through the `drop index`

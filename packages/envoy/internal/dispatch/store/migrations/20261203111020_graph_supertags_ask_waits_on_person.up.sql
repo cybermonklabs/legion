@@ -12,6 +12,11 @@
 -- on a person. Roll back the image alone: leave the new node value and tuple in the store.
 -- A migration that makes another type wait on a person must also replace search_document_text,
 -- which strips :::ask{…} blocks from search text by name.
+-- It requires 20261201193844_graph_supertags_version_15 applied first. The server applies it
+-- before it installs the store's block schema. Before it applies, the sizing census takes the
+-- embedded manifest's waiting types for ask_copy where the store marks none.
+-- TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema applies the migrations
+-- over the release before it and holds the migrated nodes and tuples to the file.
 
 update graph_nodes
 set attributes = '{"block_type": true, "content": "paragraph+ bullet_list?", "render": "host", "version": 15, "position": 1, "waits_on_person": true}'::jsonb

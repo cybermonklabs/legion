@@ -422,9 +422,14 @@ The repair is a repack: `pg_repack` (version 1.5.2 on Cloud SQL) copies the rows
 Before it:
 
 - No other build on `search_items` runs, nor any other large rewrite of the database, and no deploy that changes `search_items` runs until the repack ends: pg_repack 1.5.2 holds only `ACCESS SHARE` between its two locks, so DDL can run beside it.
+
 - Free disk is at least twice `pg_total_relation_size('search_items')`, read from Cloud Monitoring's disk bytes used against the disk's size: the new copy, and WAL of about its size.
+
 - The login is a member of `cloudsqlsuperuser` and of the role that owns `search_items` (`select tableowner from pg_tables where tablename = 'search_items'`).
-- No index on `search_items` is `INVALID`: pg_repack refuses such a table. Let `api.RunSearchIndexBuild` finish its build, or drop the leftover.
+
+- No index on `search_items` is `INVALID`: pg_repack refuses such a table.
+  Let `api.RunSearchIndexBuild` finish its build, or drop the leftover.
+
 - The client is the extension's version: pg_repack refuses a client and a library that differ.
 
 The command, from a host that reaches the instance, after `create extension if not exists pg_repack` as that login:

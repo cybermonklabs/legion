@@ -66,12 +66,15 @@
 -- the issue page, and reads the highest-ranked candidates up to `attributionCandidateBound`.
 --
 -- The same rule picks the head's `issue_key` (`headAttribution`) and the stored delivery row's
--- issue (`AttributePullRequests`, which rejudges from the database alone). GitHub supplies the
--- delivery row's inputs at the merge and again through the backfill after an `edited` envelope
--- marks them stale. `delivery.ForgetAttributionInputs` does this under the name the envelope gives
--- the repository before the head write; failure hands the envelope back as a failed head write
--- would. That lets a merged pull request's title or body edit change both attributions rather than
--- the head row alone.
+-- issue (`AttributePullRequests`, which judges a merged pull request again from its stored inputs
+-- alone; nothing else reads a merged row from GitHub again). The head row's `issue_key` is the
+-- pull request's issue, and the delivery row is its copy (`followHeadIssue`,
+-- `storeCompletedPullRequest`). GitHub supplies the delivery row's inputs at the merge and again
+-- through the backfill after an `edited` envelope marks them stale.
+-- `delivery.ForgetAttributionInputs` marks every delivery row of the pull request, the repository
+-- compared without case, before the head write; failure hands the envelope back as a failed head
+-- write would. That lets a merged pull request's title or body edit change both attributions
+-- rather than the head row alone.
 -- Raising `delivery.AttributionRuleVersion` rejudges stored open and merged rows, as rule 10 did
 -- when it stopped at the first naming source. No write un-merges a merged row.
 --

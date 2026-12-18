@@ -1,3 +1,4 @@
+-- replaces: 20261206162945_handoffs_check_states_serial.up.sql sha256:54edcec5be7d23ff8c5a17e5de7e0f18d59ff72a5b0852933b1344ea1f11140b
 -- 20261206162945_handoffs_check_states_serial.up.sql
 --
 -- Gives each handoff the serial of its issue's check states (check_state_serials,
@@ -11,9 +12,9 @@
 --
 -- A nullable column with no default, so the alter writes no row and the release before this one,
 -- which neither reads nor writes it, keeps inserting handoffs beside this one unchanged
--- (cmd/dispatch/README.md, "Database migrations"). The column and its check are two statements:
--- an inline check is validated at once, which reads every row of the table under the alter's
--- ACCESS EXCLUSIVE lock, while a check added `not valid` writes the catalog alone and still
+-- (internal/dispatch/store/README.md, "Rolling releases"). The column and its check are two
+-- statements: an inline check is validated at once, which reads every row of the table under the
+-- alter's ACCESS EXCLUSIVE lock, while a check added `not valid` writes the catalog alone and still
 -- refuses every row written or updated after it. No stored row breaks it, since every one holds
 -- null.
 alter table handoffs add column check_states_serial bigint;
