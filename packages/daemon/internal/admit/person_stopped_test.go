@@ -36,16 +36,18 @@ func rowsOf(t *testing.T, pool *pgxpool.Pool, key string) []effect {
 //
 // A root whose label a person took off leaves the waiting line, and the tree running under it is
 // stopped as a move to backlog stops it (INFRA-3570 scope item 12, design row 31; rule 2 of
-// INFRA-6532's tree model): its member at work is paused — its save is queued, it keeps its status
-// and, until the save and the close of its pod give it back, the slot it started on.
+// INFRA-6532's tree model): its member at work is paused — it keeps its status, the close of its
+// pod is queued, and the slot it started on comes back at once, since the move saves nothing
+// (design row 30). A release that finds no slot free leaves the released member admitted.
 func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	t.Parallel()
 	const parkedTree, parkedMember = "LEGION-700", "LEGION-701"
 	const labelOffRoot, labelOffMember = "LEGION-710", "LEGION-711"
 	const closedTreeOfItsOwn, closedMember = "LEGION-720", "LEGION-721"
+	const waitingRoot = "LEGION-730"
 	pool := migratedPool(t)
 	// Two slots, both held: the live tree's root and the member at work under the label-off root,
-	// so a record this pass moved would have to take a slot that is not there.
+	// whose slot the pass gives back.
 	admission := quiet(t, 2)
 	seedOpenTree(t, pool, liveTree)
 
@@ -127,8 +129,18 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	}
 	assertWaiting(t, pool, nil)
 
+	// A root of its own tree comes to wait, ranked after every issue a person stopped, and the next
+	// pass gives it the slot the pause gave back: were any of them free to start, that slot would be
+	// theirs before it is this one's. Both slots are held again when the release comes.
+	putIssue(t, pool, queuedRoot(waitingRoot, "", "E", 1))
+	applyFact(t, pool, admission, "tick-after-the-pause", intake.ControllerTick{})
+	if got := slots(t, pool); len(got) != len(slotsBefore) || !slices.ContainsFunc(got, func(slot record.Slot) bool { return slot.Issue == waitingRoot }) {
+		t.Fatalf("slots after the next pass = %#v, want %s holding the slot %s gave back", got, waitingRoot, labelOffMember)
+	}
+
 	// The one act that moves any of them: the live tree's architect takes the closed tree's
-	// member. The two a person stopped stand where they stood.
+	// member, which finds no slot free and stays admitted. The two a person stopped stand where
+	// they stood.
 	if refusal := releaseInto(t, pool, admission, "release", liveTree,
 		intake.AdoptedChild{Issue: closedMember, Parent: liveTree}); refusal != nil {
 		t.Fatalf("the release of %s = %#v, want it accepted", closedMember, refusal)
@@ -143,7 +155,8 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	}
 	assertHeld(t, pool, admission, record.HeldTreeParked, parkedMember)
 	assertHeld(t, pool, admission, record.HeldLabelOff, labelOffRoot)
-	if writes := dispatchWrites(t, pool); writes != 0 {
-		t.Fatalf("Dispatch writes = %d, want none: C5 writes no status for a held issue, and the adoption writes the record alone", writes)
+	// The waiting root's start writes its status; nothing else does.
+	if writes, started := dispatchWrites(t, pool), dispatchWrites(t, pool, waitingRoot); writes != started {
+		t.Fatalf("Dispatch writes = %d, %d of them for %s, want none but the waiting root's: C5 writes no status for a held issue, and the adoption writes the record alone", writes, started, waitingRoot)
 	}
 }
