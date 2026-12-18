@@ -86,6 +86,7 @@ spec:
         - {name: BJ_LANE, value: "@LANE@"}
         - {name: BJ_CACHE, value: "@CACHE@"}
         - {name: BJ_CACHE_SAVE, value: "@CACHE_SAVE@"}
+        - {name: BJ_REUSE_TEST_RESULTS, value: "@REUSE_TEST_RESULTS@"}
         - {name: BJ_BUCKET, value: "@BUCKET@"}
         - {name: BJ_CACHE_OBJECT, value: "@CACHE_OBJECT@"}
         - {name: BJ_PATCH_OBJECT, value: "@PATCH_OBJECT@"}

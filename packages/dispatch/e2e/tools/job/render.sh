@@ -8,7 +8,7 @@
 #   BJ_OWNER, BJ_PROJECT, BJ_SESSION, BJ_TITLE   the Job's owner, project, session and its title
 #   BJ_DEADLINE, BJ_CPU, BJ_MEM, BJ_DISK          seconds, cores, and memory and claim in Gi
 #   BJ_COMMIT, BJ_TARGETS, BJ_BUILD, BJ_LANE      the run (pod.sh says what each does)
-#   BJ_PATCH, BJ_SELECT, BJ_CACHE_SAVE            0 or 1
+#   BJ_PATCH, BJ_SELECT, BJ_CACHE_SAVE, BJ_REUSE_TEST_RESULTS   0 or 1
 #   BJ_CACHE, BJ_CACHE_OBJECT, BJ_PATCH_OBJECT, BJ_OUT_OBJECT   names, each empty where unused
 #   BJ_RUN                      the run's name, the Job's browser-job-run label
 # Exit 0 with the manifest on stdout, 2 naming the first value of another shape.
@@ -42,6 +42,7 @@ check BJ_LANE 'full|pull-request'
 check BJ_PATCH '[01]'
 check BJ_SELECT '[01]'
 check BJ_CACHE_SAVE '[01]'
+check BJ_REUSE_TEST_RESULTS '[01]'
 check BJ_CACHE '[A-Za-z0-9._-]*'
 check BJ_CACHE_OBJECT '[A-Za-z0-9._/-]*'
 check BJ_PATCH_OBJECT '[A-Za-z0-9._/-]*'
@@ -61,7 +62,7 @@ awk -v pod="$here/pod.sh" '
   }
   {
     if (index($0, "runtimeClassName: @RUNTIME_CLASS@") > 0 && ENVIRON["BJ_RUNTIME_CLASS"] == "") next
-    n = split("IMAGE OPTIONS NAMESPACE LABEL_DOMAIN CLASS RUNTIME_CLASS BUCKET OWNER PROJECT SESSION TITLE DEADLINE CPU MEM DISK COMMIT TARGETS BUILD LANE PATCH SELECT CACHE_SAVE CACHE CACHE_OBJECT PATCH_OBJECT OUT_OBJECT RUN", names, " ")
+    n = split("IMAGE OPTIONS NAMESPACE LABEL_DOMAIN CLASS RUNTIME_CLASS BUCKET OWNER PROJECT SESSION TITLE DEADLINE CPU MEM DISK COMMIT TARGETS BUILD LANE PATCH SELECT CACHE_SAVE REUSE_TEST_RESULTS CACHE CACHE_OBJECT PATCH_OBJECT OUT_OBJECT RUN", names, " ")
     for (k = 1; k <= n; k++) $0 = swap($0, "@" names[k] "@", ENVIRON["BJ_" names[k]])
     print
   }

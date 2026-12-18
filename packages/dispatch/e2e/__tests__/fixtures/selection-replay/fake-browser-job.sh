@@ -9,7 +9,8 @@
 #   packages/envoy/      two real-stack groups selected and executed
 #   docs/broken*         the selection fails, as targets.py's UNKNOWN refusal does
 #   anything else        nothing selected
-# --no-cache executes every selected target. The fill (no --select) executes every target, copies
+# --no-cache, or a run without --reuse-test-results (the real one then runs every target), executes
+# every selected target. The fill (no --select) executes every target, copies
 # FAKE_POPULATION to build/ for --build, tags each target FAKE_EXTERNAL names `external` in its
 # BEP's targetConfigured events, as Bazel tags the alone and bus step targets, and fails each
 # target FAKE_FILL_FAILED names; a selecting run executes each of those two kinds whenever it
@@ -21,7 +22,7 @@
 # parent's process id (the replay's) to `hanging` and waits, and a SIGTERM makes it write
 # `terminated` and exit 2, as the real one's trap deletes its Job and exits.
 set -euo pipefail
-out='' patch='' selecting=0 no_cache=0 build=''
+out='' patch='' selecting=0 no_cache=0 reuse=0 build=''
 while [ "$#" -gt 0 ]; do
   case $1 in
     --out) out=$2; shift 2 ;;
@@ -29,6 +30,7 @@ while [ "$#" -gt 0 ]; do
     --build) build=$2; shift 2 ;;
     --select) selecting=1; shift ;;
     --no-cache) no_cache=1; shift ;;
+    --reuse-test-results) reuse=1; shift ;;
     --commit | --targets | --cache | --lane | --via) shift 2 ;;
     *) shift ;;
   esac
@@ -99,7 +101,7 @@ elif touches docs/broken; then
   echo "::error::UNKNOWN: the change touches 1 file(s)" > "$out/select-cause"
   exit 0
 fi
-[ "$no_cache" = 0 ] || executed=$selected
+[ "$no_cache" = 0 ] && [ "$reuse" = 1 ] || executed=$selected
 executed="$executed ${FAKE_EXTERNAL:-} ${FAKE_FILL_FAILED:-}"
 echo 0 > "$out/select-exit"
 printf '%s\n' $selected | sed '/^$/d' | sort > "$out/selected.txt"

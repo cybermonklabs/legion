@@ -663,8 +663,10 @@ interface Runs {
 }
 
 /** One browser-job.sh run, its records in `dir`: its exit and, where it failed, its last line.
- *  The run is in `runs` while it lasts, so a signal to this tool can end it; once a signal
- *  stopped this tool, no run starts. */
+ *  Every run passes `--reuse-test-results`: the fill must keep its test results in the cache, and
+ *  each later run counts a result the cache serves as reused, as CI's remote cache serves it. The
+ *  run is in `runs` while it lasts, so a signal to this tool can end it; once a signal stopped
+ *  this tool, no run starts. */
 async function browserJob(
   script: string,
   args: readonly string[],
@@ -674,7 +676,7 @@ async function browserJob(
 ) {
   if (runs.stopped !== undefined) return { cause: `not started: ${runs.stopped}`, exit: 2 };
   mkdirSync(dir, { recursive: true });
-  const proc = Bun.spawn(["bash", script, ...args, "--out", dir], {
+  const proc = Bun.spawn(["bash", script, ...args, "--reuse-test-results", "--out", dir], {
     env: { ...process.env, BROWSER_JOB_DEADLINE: String(deadline) },
     stderr: Bun.file(join(dir, "browser-job.err")),
     stdout: Bun.file(join(dir, "browser-job.out")),
