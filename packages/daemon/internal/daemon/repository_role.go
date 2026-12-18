@@ -114,11 +114,12 @@ type repositoryRoles struct {
 }
 
 // roleListing is one listing of a branch's role files: the names of the roles they define at
-// commit, each file's size in bytes as GitHub lists it (sizes; unsized for a symlink, whose listed
-// size is its target's name), whether the listing holds as many entries as GitHub lists of a
-// directory and so may leave files out (full), and whether GitHub's 404 for the directory said
-// neither that the commit holds no such directory nor that GitHub knows no such commit (unsure), a
-// listing none keeps (definedRoleListing).
+// commit, each file's size in bytes as GitHub lists it (sizes; a symlink's is the length of its
+// target's name, below any bound, so its file is read and held to the bound once read), whether
+// the listing holds as many entries as GitHub lists of a directory and so may leave files out
+// (full), and whether GitHub's 404 for the directory said neither that the commit holds no such
+// directory nor that GitHub knows no such commit (unsure), a listing none keeps
+// (definedRoleListing).
 type roleListing struct {
 	commit string
 	names  []claim.Role
@@ -126,10 +127,6 @@ type roleListing struct {
 	full   bool
 	unsure bool
 }
-
-// unsized is a listed file's size where the listing does not give it: a symlink's. Its file is
-// read, and its prompt held to prompts.MostRoleFileBytes once read.
-const unsized = -1
 
 // roleFileHeadTrust is how long a launch takes the commit the daemon learned a branch stands at
 // without reading the branch's head again. A push the daemon never hears would otherwise leave
@@ -528,12 +525,11 @@ const mostListedEntries = 1000
 // (/contents/.legion/roles?ref=<commit>), asked once more after roleFileRecheckWait where GitHub
 // says it knows no such commit, as a role file is (readRoleFileAt). It keeps every file a direct
 // read of its path would find: an entry of type symlink is a file, since GitHub's read of the path
-// follows it, and its size, the length of its target's name, is not the file's (unsized); a
-// `.legion/roles` that is a file, which GitHub answers as one object, lists none; and a listing of
-// mostListedEntries entries is full, so its reader reads a name it lacks directly. GitHub's 404
-// for a directory the commit does not hold (roleFileMissing) lists none, and so does a 404 that
-// says neither that nor that GitHub knows no such commit, which is unsure and kept by no listing,
-// as a role file's is (fetch). Any other refusal fails the read.
+// follows it; a `.legion/roles` that is a file, which GitHub answers as one object, lists none;
+// and a listing of mostListedEntries entries is full, so its reader reads a name it lacks
+// directly. GitHub's 404 for a directory the commit does not hold (roleFileMissing) lists none,
+// and so does a 404 that says neither that nor that GitHub knows no such commit, which is unsure
+// and kept by no listing, as a role file's is (fetch). Any other refusal fails the read.
 func (r *repositoryRoles) listRoleFilesAt(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, commit string) (roleListing, error) {
 	listing := roleListing{commit: commit, sizes: map[claim.Role]int{}}
 	var answer json.RawMessage
@@ -576,11 +572,7 @@ func (r *repositoryRoles) listRoleFilesAt(ctx context.Context, github githubrest
 			continue
 		}
 		listing.names = append(listing.names, claim.Role(name))
-		size := entry.Size
-		if entry.Type == "symlink" {
-			size = unsized
-		}
-		listing.sizes[claim.Role(name)] = size
+		listing.sizes[claim.Role(name)] = entry.Size
 	}
 	slices.Sort(listing.names)
 	return listing, nil

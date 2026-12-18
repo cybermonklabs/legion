@@ -394,11 +394,11 @@ func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
 		names = append(names, claim.Role(name))
 	}
 	numbered := claim.NumberedAgentRoles(own, names)
-	for _, name := range own {
+	for i, name := range own {
 		if of, ok := numbered[name]; ok {
 			found.add(numberedRole, "", func() string {
 				return fmt.Sprintf("%s, the name Legion gives a second or later agent of the role %s, so an agent of each role would hold one claim.",
-					planRole(d, name), quoted(string(of)))
+					planRole(name, i >= len(p.Roles)), quoted(string(of)))
 			})
 		}
 	}
@@ -406,7 +406,7 @@ func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
 
 // roleNames is the name of each role p defines, in the order of its role blocks, then each role d
 // has not read yet (Deployment.Unread), in the order the steps name them: the roles whose names the
-// checks of a name judge.
+// checks of a name judge. A name at a place of len(p.Roles) or later is one not read yet.
 func roleNames(p Plan, d Deployment) []string {
 	names := make([]string, 0, len(p.Roles)+len(d.Unread))
 	for _, role := range p.Roles {
@@ -415,12 +415,10 @@ func roleNames(p Plan, d Deployment) []string {
 	return append(names, d.Unread...)
 }
 
-// planRole is how a reason names the role name: one the plan defines, or one a step names that d
-// has not read yet (Deployment.Unread), for which no reason claims a definition. A reason's words
-// are made only for the reasons named (reasons.add), at most MostReasons of a kind, so its scan of
-// d.Unread stays within that bound.
-func planRole(d Deployment, name string) string {
-	if d.unread(name) {
+// planRole is how a reason names the role name: one the plan defines, or, where unread, one a step
+// names that the plan has not read yet (roleNames), for which no reason claims a definition.
+func planRole(name string, unread bool) string {
+	if unread {
 		return "the plan names the role " + quoted(name)
 	}
 	return "the plan defines the role " + quoted(name)
@@ -489,11 +487,11 @@ func ghReasons(p Plan, d Deployment, agents []planAgent, found *reasons) {
 	for _, agent := range agents {
 		others[string(agent.name)] = true
 	}
-	for _, name := range roleNames(p, d) {
+	for i, name := range roleNames(p, d) {
 		if n, ok := strings.CutSuffix(name, claim.GHDirSuffix); ok && others[n] {
 			found.add(ghDirectory, "", func() string {
 				return fmt.Sprintf("%s, the name of the GitHub directory the tmux runtime keeps for the agent %s beside its files: "+
-					"the claim of that role would write its file where the directory is, and the later of the two to launch fails.", planRole(d, name), quoted(n))
+					"the claim of that role would write its file where the directory is, and the later of the two to launch fails.", planRole(name, i >= len(p.Roles)), quoted(n))
 			})
 		}
 	}

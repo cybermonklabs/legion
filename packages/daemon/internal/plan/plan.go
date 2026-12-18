@@ -291,11 +291,6 @@ type Deployment struct {
 	Unread []string
 }
 
-// unread is whether name is one of d's unread roles (Deployment.Unread).
-func (d Deployment) unread(name string) bool {
-	return slices.Contains(d.Unread, name)
-}
-
 // Source is whose definition a role's name takes for one issue (RoleOf).
 type Source int
 
