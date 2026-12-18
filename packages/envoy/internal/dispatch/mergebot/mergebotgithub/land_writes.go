@@ -235,13 +235,16 @@ func (c grantCall) failure(err error) error {
 
 // mergeFailure is err, an error of a merge call, as the landing reads it: GitHub's answer of a 4xx
 // status is a refusal that merged nothing (mergebot.MergeRefusal), its reason GitHub's body with
-// the credentials taken out before the body is cut, and a rate limit, a 5xx, a timeout or an answer
-// that names no merge leaves the merge's outcome unknown (failure).
+// the credentials taken out before the body is cut. A rate limit, a 5xx, a timeout, an answer that
+// names no merge, and a 407, which the airlock proxy answers inside an open tunnel when the grant it
+// was opened with has ended and which never reached GitHub, leave the merge's outcome unknown
+// (failure): a later step merges again, once the broker has released a new grant.
 func (c grantCall) mergeFailure(err error) error {
 	var limited *githubapp.RateLimitError
 	var status *githubapp.StatusError
 	if err != nil && !errors.As(err, &limited) && errors.As(err, &status) &&
-		status.Status >= http.StatusBadRequest && status.Status < http.StatusInternalServerError && status.Status != http.StatusTooManyRequests {
+		status.Status >= http.StatusBadRequest && status.Status < http.StatusInternalServerError &&
+		status.Status != http.StatusTooManyRequests && status.Status != http.StatusProxyAuthRequired {
 		return &mergebot.MergeRefusal{Reason: githubapp.StatusText(status.Status, c.redact(status.Body))}
 	}
 	return c.failure(err)

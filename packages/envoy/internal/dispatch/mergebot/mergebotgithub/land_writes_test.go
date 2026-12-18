@@ -191,3 +191,34 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 		t.Fatalf("a 502 = %v, want an error of unknown outcome", err)
 	}
 }
+
+// The airlock proxy answers 407 GRANT_NOT_LIVE inside a tunnel it already opened when the grant has
+// ended since; GitHub saw nothing, so a merge so answered is of unknown outcome, never a refusal that
+// would end the group, and the next step merges with a new grant. A 405 from GitHub stays a refusal.
+func TestLandWritesTakeAnEndedGrantsProxyAnswerAsUnknown(t *testing.T) {
+	status := http.StatusProxyAuthRequired
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		if status == http.StatusProxyAuthRequired {
+			_, _ = fmt.Fprint(w, `{"code":"GRANT_NOT_LIVE","message":"the grant this tunnel was opened with has ended"}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"message":"Required status check \"merge-bot\" is expected."}`)
+	})
+	writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
+	merges := map[string]func() error{
+		"squash merge": func() error { _, err := writes.SquashMerge(t.Context(), repo, 7, head, false); return err },
+		"stack merge":  func() error { _, err := writes.MergeStack(t.Context(), repo, 8, head, false); return err },
+	}
+	for name, merge := range merges {
+		var refusal *mergebot.MergeRefusal
+		status = http.StatusProxyAuthRequired
+		if err := merge(); err == nil || errors.As(err, &refusal) {
+			t.Fatalf("%s answered 407 GRANT_NOT_LIVE = %v; want an error of unknown outcome", name, err)
+		}
+		status = http.StatusMethodNotAllowed
+		if err := merge(); !errors.As(err, &refusal) {
+			t.Fatalf("%s answered 405 = %v; want a refusal", name, err)
+		}
+	}
+}
