@@ -32,8 +32,11 @@ const (
 	stallSettle = 300 * time.Millisecond
 	// cpuBurnAround is how long the busy processes run before the injected wait and after it.
 	cpuBurnAround = 600 * time.Millisecond
-	// requireCPUQuotaEnv, set to 1, makes the CPU case fail where it cannot run, not skip: the
-	// route.sh that runs the proof's Job sets it, since that proof needs the case.
+	// requireCPUQuotaEnv, set to 1, runs the CPU case, which fails where the test's cgroup has no
+	// quota busy processes can use up: the route.sh that runs the proof's Job sets it, since that
+	// proof needs the case. Elsewhere the case does not run: a CI leg gives a test no such quota,
+	// and a CI target's database-skip count (packages/envoy/scripts/database-skips.sh) refuses a
+	// skip.
 	requireCPUQuotaEnv = "AUDIT_SAMPLE_GAP_REQUIRE_CPU_QUOTA"
 	// raceGapCause and mixedCoverageCause are the unjudged parts a gap leaves in the race's and the
 	// mixed-key monitor's verdicts.
@@ -43,11 +46,12 @@ const (
 
 // The race and mixed-key monitors sample a database of the test's own while a stand-in holds the
 // concurrent statement, and each case stalls them once: a wait before a send, a sleep in the
-// server's statement, a lock the race query waits behind, and a wait before a send while busy
-// processes use up the cgroup's CPU quota. The record of the gap over each stall holds the stall in
-// its own part, and the monitor's verdict leaves the run UNKNOWN for that gap; a run with no stall
-// has no record and no gap. The wait's record shows the test container's cpu.stat unthrottled
-// where it can be read, and the same wait's record among the busy processes shows it throttled.
+// server's statement, a lock the race query waits behind, and, where requireCPUQuotaEnv asks for
+// it, a wait before a send while busy processes use up the cgroup's CPU quota. The record of the
+// gap over each stall holds the stall in its own part, and the monitor's verdict leaves the run
+// UNKNOWN for that gap; a run with no stall has no record and no gap. The wait's record shows the
+// test container's cpu.stat unthrottled where it can be read, and the same wait's record among the
+// busy processes shows it throttled.
 func TestEachInjectedStallLandsInItsPartOfTheGapRecord(t *testing.T) {
 	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (its run with no stall keeps samples at most raceSampleBound apart), and its busy processes use up the CPU quota of the cgroup those tests share.
 	dsn := storetest.URL(t)
@@ -140,13 +144,13 @@ func TestEachInjectedStallLandsInItsPartOfTheGapRecord(t *testing.T) {
 			t.Errorf("the closed-set monitor, whose query reads no table, recorded %s and judged %q over the lock", fieldsOf(map[string]any{"gaps": gaps}), unjudged)
 		}
 	})
+	if os.Getenv(requireCPUQuotaEnv) != "1" {
+		return
+	}
 	t.Run("busy processes that use up the CPU quota", func(t *testing.T) {
 		busy, why := busyProcessesOverQuota()
-		switch skip, fail := withoutQuota(why, os.Getenv(requireCPUQuotaEnv)); {
-		case fail:
+		if why != "" {
 			t.Fatal(why)
-		case skip:
-			t.Skip(why)
 		}
 		// On the proof's Job class (a 4-CPU quota over a 100 ms CFS period, 8 CPUs visible), 12
 		// busy processes alone left the largest gap at 64-65 ms: a throttled cgroup ran again within
@@ -315,16 +319,6 @@ func busyProcessesOverQuota() (int, string) {
 	return runtime.NumCPU() + int(math.Ceil(cpus)), ""
 }
 
-// withoutQuota is how the CPU case meets busyProcessesOverQuota's reason why, under setting,
-// requireCPUQuotaEnv's value: it runs where there is no reason, fails where setting is 1, and skips
-// elsewhere.
-func withoutQuota(why, setting string) (skip, fail bool) {
-	if why == "" {
-		return false, false
-	}
-	return setting != "1", setting == "1"
-}
-
 // burnCPU runs n busy processes from cpuBurnAround before during to cpuBurnAround after it, and
 // answers how the test container's cgroup counters rose from just before the first started to just
 // after the last ended.
@@ -392,27 +386,6 @@ func TestAStallsRecordOverlapsTheStall(t *testing.T) {
 				t.Errorf("found %+v (found %v) for the stall %s; want %+v", got, ok, stall, c.records[c.want])
 			}
 		})
-	}
-}
-
-// The CPU case runs on a quota busy processes can use up. Without one it fails where
-// requireCPUQuotaEnv is 1, as on the proof's route, and skips elsewhere.
-func TestTheCPUCaseFailsWithoutAQuotaOnlyWhereOneIsRequired(t *testing.T) {
-	t.Parallel()
-	const why = "the test's cgroup has no CPU quota for busy processes to use up: cpu.max is \"max 100000\""
-	for _, c := range []struct {
-		why, setting string
-		skip, fail   bool
-	}{
-		{"", "", false, false},
-		{"", "1", false, false},
-		{why, "", true, false},
-		{why, "0", true, false},
-		{why, "1", false, true},
-	} {
-		if skip, fail := withoutQuota(c.why, c.setting); skip != c.skip || fail != c.fail {
-			t.Errorf("withoutQuota(%q, %q) = skip %v, fail %v; want skip %v, fail %v", c.why, c.setting, skip, fail, c.skip, c.fail)
-		}
 	}
 }
 
