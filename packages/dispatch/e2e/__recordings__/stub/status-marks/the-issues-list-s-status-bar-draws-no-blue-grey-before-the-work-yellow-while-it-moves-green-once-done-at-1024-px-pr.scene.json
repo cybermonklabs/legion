@@ -1,0 +1,21 @@
+{
+  "asks": {
+    "blocking": "fb1d621f-7998-4513-b157-87ad12e37d69",
+    "high": "f6991336-2878-4d85-9e6a-e5838c4b361d",
+    "med": "2aad765a-9eb5-435e-9695-b4a86a32f761",
+    "low": "77a68132-8fa0-4eef-9522-12073b17b631"
+  },
+  "project": "CORE",
+  "source": "CORE-10",
+  "targets": {
+    "triage": "CORE-1",
+    "icebox": "CORE-2",
+    "backlog": "CORE-3",
+    "todo": "CORE-4",
+    "in_progress": "CORE-5",
+    "testing": "CORE-6",
+    "needs_review": "CORE-7",
+    "retro": "CORE-8",
+    "done": "CORE-9"
+  }
+}
