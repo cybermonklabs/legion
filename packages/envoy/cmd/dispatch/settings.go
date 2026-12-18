@@ -309,6 +309,17 @@ func mergeBotModes(env settingValues, repos []string) (mergebot.Modes, error) {
 	return modes, nil
 }
 
+// mergeWindowCIGate is DISPATCH_MERGE_WINDOW_CI_GATE as the boot takes it, each repository one of
+// repos, DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergewindow.ParseCIGate): unset,
+// no repository is gated, and a refused entry refuses the start, naming the setting.
+func mergeWindowCIGate(env settingValues, repos []string) ([]string, error) {
+	gated, err := mergewindow.ParseCIGate(env.get("DISPATCH_MERGE_WINDOW_CI_GATE"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_CI_GATE: %w", err)
+	}
+	return gated, nil
+}
+
 // mergeBotGroupSizes requires a fixed N for each repository whose bot records.
 func mergeBotGroupSizes(env settingValues, repos []string, modes mergebot.Modes) (mergebot.GroupSizes, error) {
 	sizes, err := mergebot.ParseGroupSizes(env.get("DISPATCH_MERGE_BOT_GROUP_SIZES"), repos, modes)
