@@ -116,12 +116,30 @@ func HistoryOf(gitDir string, hashSize int) ([]HistoryFile, error) {
 	return files, err
 }
 
-// UnlistedRefs is each file under the git directory gitDir's refs that HistoryOf leaves out (a ref
-// whose name CacheEntry refuses, such as tmp_<name>, or one that is no regular file), by its
-// slash-separated path: a ref git reads that no digest names, so a git directory that holds one
-// does not hold the history a digest names.
+// UnlistedRefs is each ref of the git directory gitDir that HistoryOf leaves out, by its
+// slash-separated path: every file under refs that WalkCacheEntries does not visit (one whose own
+// name or whose directory's name CacheEntry refuses, such as tmp_<name>, or one that is no regular
+// file), and HEAD or packed-refs where either is there and no regular file. git reads such a ref
+// all the same, so a git directory that holds one does not hold the history a digest names.
 func UnlistedRefs(gitDir string) ([]string, error) {
 	var unlisted []string
+	for _, name := range []string{"HEAD", "packed-refs"} {
+		info, err := os.Lstat(filepath.Join(gitDir, name))
+		if err == nil && !info.Mode().IsRegular() {
+			unlisted = append(unlisted, name)
+		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
+	listed := map[string]bool{}
+	if err := WalkCacheEntries(gitDir, func(name string, entry fs.DirEntry) error {
+		if !entry.IsDir() {
+			listed[name] = true
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
 	err := filepath.WalkDir(filepath.Join(gitDir, "refs"), func(file string, entry fs.DirEntry, err error) error {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -133,7 +151,7 @@ func UnlistedRefs(gitDir string) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		if name := filepath.ToSlash(relative); !entry.Type().IsRegular() || !CacheEntry(name, false) {
+		if name := filepath.ToSlash(relative); !listed[name] {
 			unlisted = append(unlisted, name)
 		}
 		return nil

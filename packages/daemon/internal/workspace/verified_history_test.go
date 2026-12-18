@@ -145,26 +145,36 @@ func TestAFillTakesOnlyTheHistoryTheCacheVouchedFor(t *testing.T) {
 	}
 }
 
-// A clone that holds a ref no digest names, one CacheEntry refuses, is not the history the cache
-// vouched for, whatever the digest of what the digest does name: git reads that ref, so the fill
-// runs `git fsck`, which refuses a ref of a missing object.
+// A clone that holds a ref no digest names, one whose own name or whose directory's name
+// CacheEntry refuses, is not the history the cache vouched for, whatever the digest of what the
+// digest does name: git reads that ref, so the fill runs `git fsck`, which refuses a ref of a
+// missing object.
 func TestAFillWithARefNoDigestNamesRunsTheCheck(t *testing.T) {
 	t.Parallel()
-	run := newLocalRunner(t)
-	streamed := cacheOf(t, run.remote)
-	gitDir := filepath.Join(t.TempDir(), "widgets.git")
-	runSetup(t, filepath.Dir(gitDir), "git", "init", "--bare", "--quiet", gitDir)
-	if err := os.WriteFile(filepath.Join(gitDir, "refs", "heads", "tmp_local"), []byte(strings.Repeat("ab", 20)+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cache := &fakeCache{body: cacheTar(t, streamed), verified: historyDigestOf(t, streamed)}
+	for _, ref := range []string{"refs/heads/tmp_local", "refs/heads/tmp_dir/main", "refs/heads/incoming-dir/main"} {
+		t.Run(ref, func(t *testing.T) {
+			t.Parallel()
+			run := newLocalRunner(t)
+			streamed := cacheOf(t, run.remote)
+			gitDir := filepath.Join(t.TempDir(), "widgets.git")
+			runSetup(t, filepath.Dir(gitDir), "git", "init", "--bare", "--quiet", gitDir)
+			planted := filepath.Join(gitDir, filepath.FromSlash(ref))
+			if err := os.MkdirAll(filepath.Dir(planted), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(planted, []byte(strings.Repeat("ab", 20)+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cache := &fakeCache{body: cacheTar(t, streamed), verified: historyDigestOf(t, streamed)}
 
-	report, err := StreamCache(context.Background(), run, cacheStream(cache.serve(t), newTestClock(), func(string) {}), gitDir)
-	if err == nil || !strings.Contains(err.Error(), "the repository cache's history is not whole") {
-		t.Fatalf("StreamCache = %v, want git fsck's refusal", err)
-	}
-	if report.VouchedHistory != "" || !strings.Contains(report.VouchMissed, "refs/heads/tmp_local") {
-		t.Errorf("StreamCache reported the vouched history %q and the miss %q, want none taken and the ref named", report.VouchedHistory, report.VouchMissed)
+			report, err := StreamCache(context.Background(), run, cacheStream(cache.serve(t), newTestClock(), func(string) {}), gitDir)
+			if err == nil || !strings.Contains(err.Error(), "the repository cache's history is not whole") {
+				t.Fatalf("StreamCache = %v, want git fsck's refusal", err)
+			}
+			if report.VouchedHistory != "" || !strings.Contains(report.VouchMissed, ref) {
+				t.Errorf("StreamCache reported the vouched history %q and the miss %q, want none taken and %s named", report.VouchedHistory, report.VouchMissed, ref)
+			}
+		})
 	}
 }
 

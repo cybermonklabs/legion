@@ -39,7 +39,7 @@ var verifyTimeout = 2 * time.Hour
 // exactly that snapshot; HashSize is the length of the clone's object names, which the checksums
 // Digest reads have; Packs is each of its packs, as "<name> <trailing checksum>", and Tips the
 // object each of its refs names, which the next check starts from where the clone still holds
-// every one of those packs, byte for byte (historyChecked).
+// every one of those packs, by name and trailing checksum (historyChecked).
 type verifiedHistory struct {
 	Digest   string   `json:"digest"`
 	HashSize int      `json:"hashSize"`
@@ -152,23 +152,31 @@ func (c *cache) verifyHistory(ctx context.Context) {
 
 // historyChecked answers the snapshot of what /tar streams of the clone, checked whole, and how it
 // was checked: "" where it is the recorded one and needed no check. Where the repository of what
-// /tar streams holds every pack of the recorded snapshot, byte for byte, the check is `git rev-list
-// --objects` from its refs with the recorded refs' history taken as there: it reads every object
-// the new refs reach and the recorded ones do not, and fails on the first that is missing, as git's
-// own check of a fetch does: "since <digest>". Otherwise, or where that check fails, `git fsck
-// --connectivity-only` checks the whole history, as an issue pod does: "the whole history".
+// /tar streams holds every pack of the recorded snapshot, by name and trailing checksum, the check
+// is `git rev-list --objects` from its refs with the recorded refs' history taken as there: it
+// reads every object the new refs reach and the recorded ones do not, and fails on the first that
+// is missing, as git's own check of a fetch does: "since <digest>". Otherwise, or where that check
+// fails, `git fsck --connectivity-only` checks the whole history, as an issue pod does: "the whole
+// history".
 func (c *cache) historyChecked(ctx context.Context, recorded *verifiedHistory) (verifiedHistory, string, error) {
 	hash, err := workspace.ObjectHash(ctx, c.opts.Run, c.dir)
 	if err != nil {
 		return verifiedHistory{}, "", err
 	}
 	snapshot := verifiedHistory{HashSize: hash().Size()}
+	// The clone's streamed files (HistoryOf walks them as /tar does) are the snapshot; the repository
+	// the check runs in holds exactly those files, and no fetch or repack runs while maint is held.
 	files, err := workspace.HistoryOf(c.dir, snapshot.HashSize)
 	if err != nil {
 		return verifiedHistory{}, "", err
 	}
 	if snapshot.Digest = workspace.HistoryDigest(files); recorded != nil && recorded.Digest == snapshot.Digest {
 		return *recorded, "", nil
+	}
+	for _, file := range files {
+		if strings.HasSuffix(file.Name, ".pack") {
+			snapshot.Packs = append(snapshot.Packs, file.Name+" "+file.Sum)
+		}
 	}
 	dir, gitDir, err := c.streamedRepository(ctx, snapshot.HashSize)
 	if err != nil {
@@ -179,15 +187,6 @@ func (c *cache) historyChecked(ctx context.Context, recorded *verifiedHistory) (
 			c.opts.Log("remove the history check at " + dir + ": " + oneLine(err))
 		}
 	}()
-	if files, err = workspace.HistoryOf(gitDir, snapshot.HashSize); err != nil {
-		return verifiedHistory{}, "", err
-	}
-	snapshot.Digest = workspace.HistoryDigest(files)
-	for _, file := range files {
-		if strings.HasSuffix(file.Name, ".pack") {
-			snapshot.Packs = append(snapshot.Packs, file.Name+" "+file.Sum)
-		}
-	}
 	tips, err := workspace.CacheGit(ctx, c.opts.Run, gitDir, "for-each-ref", "--format=%(objectname)")
 	if err != nil {
 		return verifiedHistory{}, "", err
@@ -251,7 +250,11 @@ func (c *cache) streamedRepository(ctx context.Context, hashSize int) (string, s
 			case entry.IsDir():
 				return os.MkdirAll(target, 0o755)
 			case workspace.IsPackEntry(name):
-				return os.Link(source, target)
+				// A volume that takes no hard link takes a symbolic one, which git follows.
+				if err := os.Link(source, target); err != nil {
+					return os.Symlink(source, target)
+				}
+				return nil
 			}
 			body, err := os.ReadFile(source)
 			if err != nil {
