@@ -469,21 +469,32 @@ test("a v36.7.0 row this tab keeps in memory under one login is listed and count
   expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
 });
 
-test("discarding deletes exactly the edits it is given, under either form of their keys", async () => {
+// A new-form key deletes only its row, and an old-form key that holds a row deletes only that row:
+// two rows of one client and seq under the two forms are two entries.
+test("discarding deletes exactly the keys it is given, in either form", async () => {
   const artifact = artifactId();
   await putOldFormRow({ artifactId: artifact, at: 1, clientId: 91, seq: 1, update: edit(91, "a") });
   await putOldFormRow({ artifactId: artifact, at: 1, clientId: 91, seq: 2, update: edit(91, "b") });
+  await putOldFormRow({ artifactId: artifact, at: 1, clientId: 92, seq: 1, update: edit(92, "e") });
+  await putOldFormRow({ artifactId: artifact, at: 1, clientId: 93, seq: 1, update: edit(93, "f") });
   const writer = await open(artifact, 92, 0, alice);
   await writer.record(edit(92, "c")).written;
   await writer.record(edit(92, "d")).written;
+  await (await open(artifact, 93, 0, alice)).record(edit(93, "g")).written;
 
-  await discardPendingEdits([[artifact, 91, 2], newFormKey(artifact, 92, 1)]);
+  await discardPendingEdits([[artifact, 91, 2], newFormKey(artifact, 92, 1), [artifact, 93, 1]]);
 
   expect(
-    (await storedRowsOf(artifact)).map((row) => [row.artifactId === artifact, row.seq])
+    (await storedRowsOf(artifact)).map((row) => [
+      row.artifactId === artifact,
+      row.clientId,
+      row.seq,
+    ])
   ).toEqual([
-    [false, 2],
-    [true, 1],
+    [false, 92, 2],
+    [false, 93, 1],
+    [true, 91, 1],
+    [true, 92, 1],
   ]);
 });
 

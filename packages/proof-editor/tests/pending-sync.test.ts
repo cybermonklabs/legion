@@ -1447,8 +1447,9 @@ for (const refused of ["delete", "open"] as const) {
               ...args: Parameters<IDBObjectStore["delete"]>
             ) {
               const request = original.apply(this, args);
-              // The delete's transaction aborts, as a refused write's does.
-              this.transaction.abort();
+              // Once the Discard has issued its deletes, its transaction aborts, as a refused
+              // write's does.
+              request.addEventListener("success", () => this.transaction.abort(), { once: true });
               return request;
             })
           : spyOn(Object.getPrototypeOf(indexedDB) as IDBFactory, "open").mockImplementation(() => {
@@ -1472,6 +1473,51 @@ for (const refused of ["delete", "open"] as const) {
     }
   });
 }
+
+// A page whose IndexedDB open was refused keeps its rows in memory alone, so a Discard of them
+// while opens keep failing removes them, in a tab that once opened IndexedDB too.
+test("a Discard while IndexedDB refuses to open removes the rows a page whose store is in memory kept through a refusal", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const logged = quietConsoleError();
+  try {
+    expect(await readKeptRows(artifact, undefined)).toEqual([]);
+    const doc = browserDoc(9211, server);
+    const sync = startPendingSync({
+      artifactId: artifact,
+      doc,
+      onChange: () => {},
+      remoteOrigin: SERVER,
+      send: () => {},
+      store: Promise.resolve(undefined),
+    });
+    cleanups.push(() => sync.destroy());
+    await admit(sync, false);
+    const refusedAt = Y.getState(doc.store, doc.clientID);
+    changeOf(doc, (page) => appendParagraph(page, "refused"));
+    expect(await refuse(sync, [[doc.clientID, refusedAt]])).toEqual(outcome(1, true, 1, 1));
+    const key = newFormKey(artifact, doc.clientID, 1);
+    const kept = async () =>
+      (await readKeptRows(artifact, undefined)).filter((row) => row.parked).map((row) => row.key);
+    expect(await kept()).toEqual([key]);
+    sync.destroy();
+
+    const refusing = spyOn(
+      Object.getPrototypeOf(indexedDB) as IDBFactory,
+      "open"
+    ).mockImplementation(() => {
+      throw new DOMException("The backing store failed.", "UnknownError");
+    });
+    try {
+      await discardPendingEdits([key]);
+      expect(await kept()).toEqual([]);
+    } finally {
+      refusing.mockRestore();
+    }
+  } finally {
+    logged.mockRestore();
+  }
+});
 
 test("a refusal keeps, in its recovery row, the content a relay brought that the refused update deleted, and the next restore applies that row before the row typed after the relay", async () => {
   const artifact = artifactId();
