@@ -4586,7 +4586,7 @@ theorem passAttested_held_wait {st : Stepping} {ti : Nat} (hi : ti < st.s.tasks.
     (h : (passAttested st ti).1 = true) :
     ((passAttested st ti).2.s.tasks.getD ti default).wait = WaitAttestation := by
   obtain ⟨M, -, hM, hl, -, -⟩ := passAttested_held hi h
-  obtain ⟨-, -, -, -, ht, -⟩ := waitAttestation_withdraws M ti
+  obtain ⟨-, -, -, -, ht, -⟩ := waitAttestation_withdraws M ti WaitAttestation
   rw [hM, ht]
   simp only [getD_set_self_proof hl]
 
@@ -4687,7 +4687,7 @@ theorem HeldFrame.transW {a b c : Stepping} (h1 : HeldFrame a b) (h2 : HeldFrame
   exact ⟨t2, o2, r2, L2, O2, by rw [e2, e1]⟩
 
 theorem waitAttestation_held (st : Stepping) (ti : Nat) : HeldFrameW st (waitAttestation st ti) := by
-  obtain ⟨-, -, -, ⟨tasks, ra, L, O, hs⟩, -, -⟩ := waitAttestation_withdraws st ti
+  obtain ⟨-, -, -, ⟨tasks, ra, L, O, hs⟩, -, -⟩ := waitAttestation_withdraws st ti WaitAttestation
   exact ⟨tasks, st.s.told, ra, L, O, by rw [hs]⟩
 
 attribute [local irreducible] mergeAttested in
@@ -4869,7 +4869,7 @@ theorem tellEnded_tasks (st : Stepping) (n : Notice) : (tellEnded st n).s.tasks 
   split <;> rfl
 
 theorem waitAttestation_frameAt (st : Stepping) (j : Nat) : FrameAt st.s.tasks (waitAttestation st j).s.tasks j := by
-  obtain ⟨-, -, -, -, ht, -⟩ := waitAttestation_withdraws st j
+  obtain ⟨-, -, -, -, ht, -⟩ := waitAttestation_withdraws st j WaitAttestation
   rw [ht]
   exact frameAt_set _ _ _ rfl
 
@@ -4997,7 +4997,7 @@ theorem keeps_finishAttested (i : Nat) (st : Stepping) : KeepsAt i st (finishAtt
   keeps_doneAt (grows_of_frame (finishAttested_frame st)) ((finishAttested_tasks st).2.2 i)
 
 theorem grows_waitAttestation (st : Stepping) (j : Nat) : Grows st (waitAttestation st j) := by
-  obtain ⟨moots, he, -⟩ := waitAttestation_withdraws st j
+  obtain ⟨moots, he, -⟩ := waitAttestation_withdraws st j WaitAttestation
   exact ⟨moots, he⟩
 
 theorem grows_forgetRunningAgent (st : Stepping) (task : String) : Grows st (forgetRunningAgent st task) := by
@@ -5257,7 +5257,8 @@ theorem clause_gate (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRevie
   simp only [hpass, ↓reduceIte, moveOn_held hg, workedEnd_worked, hwait, readStep, rateStep, hdr, hret, Bool.false_and,
     Bool.false_eq_true]
   obtain ⟨f1, f2, f3, f4, f5, l, hl1, hall⟩ := hF
-  obtain ⟨moots, hme, hwd, ⟨tasks, ra, L, O, hs⟩, htk, -⟩ := waitAttestation_withdraws M (Case.index s r)
+  obtain ⟨moots, hme, hwd, ⟨tasks, ra, L, O, hs⟩, htk, -⟩ :=
+    waitAttestation_withdraws M (Case.index s r) WaitAttestation
   have hmov : (passAttested (stepTaken s t r) (Case.index s r)).2.s.movedAt = t := by
     rw [hP, hs]; exact f4.trans s4
   have hruns : (passAttested (stepTaken s t r) (Case.index s r)).2.s.runs = s.runs := by
@@ -6924,7 +6925,7 @@ theorem waitAttestation_state (st : Stepping) (ti : Nat) :
       (∃ moots, (waitAttestation st ti).effects = st.effects ++ moots ∧
         WithdrawsAt (st.s.tasks.getD ti default) st.s.owed (waitAttestation st ti).s.owed moots) ∧
       (waitAttestation st ti).«at» = st.«at» := by
-  obtain ⟨moots, he, hw, ⟨tasks, ra, L, O, hs⟩, ht, hat⟩ := waitAttestation_withdraws st ti
+  obtain ⟨moots, he, hw, ⟨tasks, ra, L, O, hs⟩, ht, hat⟩ := waitAttestation_withdraws st ti WaitAttestation
   refine ⟨⟨ra, L, O, ?_⟩, ⟨moots, he, hw⟩, hat⟩
   rw [← ht, hs]
 
@@ -7320,7 +7321,8 @@ theorem clause_heldAny (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRe
   obtain ⟨M, hF, hP, hlM, hidM, hatM⟩ := passAttested_held hlen hgate
   have hW := passAttested_held_wait hlen hgate
   obtain ⟨f1, f2, f3, f4, f5, l, hl1, hall⟩ := hF
-  obtain ⟨moots, hme, hwd, ⟨tasks, ra, L0, O, hs⟩, htk, -⟩ := waitAttestation_withdraws M (Case.index s r)
+  obtain ⟨moots, hme, hwd, ⟨tasks, ra, L0, O, hs⟩, htk, -⟩ :=
+    waitAttestation_withdraws M (Case.index s r) WaitAttestation
   have hm := afterTaken_passBase (t := t) hc hl hp
   have hwait := getD_wait_of_noTaskMoves p6 (Case.index s r)
   rw [moveOn_held hgate, workedEnd_worked, hwait] at hm
