@@ -1084,10 +1084,14 @@ step_test(
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",
         "//:contracts_generation_inputs",
+        # contracts/ and scripts/contracts/ as the context keeps them (COPY contracts, COPY
+        # scripts/contracts): the replay recordings and the command's tests among them.
+        "//:contracts_replay_recordings",
         "//packages/contracts:all_files",
         "//packages/dispatch:all_files",
         "//packages/proof-editor:tree",
         "//scripts:assemble-third-party-notices.sh",
+        "//scripts:contracts_context_files",
         "//scripts:go-third-party-notices.sh",
         "//scripts:third-party-notices.ts",
         "//tools:pinned_go_licenses",
