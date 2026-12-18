@@ -463,56 +463,48 @@ func (w *answerWriter) ReadHead(owner, repo, number, sha string) (cistore.HeadRe
 	return w.Writer.ReadHead(owner, repo, number, sha)
 }
 
-// A head whose look before its read finds a verify stop is not stamped from its read, though its
-// answer names its pull request in the repository read and its record waits on no end: the stop is
-// the stop machinery's to end. Another write between the take-up's read and its clear refuses the
-// clear, which leaves the head for the next pass, and that pass reads it again and clears the stop.
-// The control is a stamp rule that leaves out the stop read before the read, under which the head
-// of the refused clear is stamped and no later pass clears its stop.
+// A head whose look before its read finds a verify stop is not stamped from its read, though the
+// take-up clears the stop, the record no webhook marked waits on no end afterwards, and GitHub's
+// answer names the pull request in the repository read: a stop is the stop machinery's to end, and
+// its head keeps the pass's wait, as at main. The controls in the same pass are the one clear the
+// take-up made, which shows it read the stop before the read, and the pass line's
+// listener_marks=true, which shows it ran where a stamp from the answer could happen. The control
+// for the rule is a stamp rule that leaves out the stop read before the read, under which the head
+// is stamped from its answer once its stop is cleared.
 func TestAHeadWithAVerifyStopBeforeItsReadIsNotStampedFromIt(t *testing.T) {
 	t.Parallel()
-	h, _, _, _, _ := stoppedProofHarness(t, true)
+	h, _, _, _, stopped := stoppedProofHarness(t, false)
 	h.github.setPull(gitHubRepository, 7, "open", headSHA)
 	h.github.setCheckSuites(gitHubRepository, headSHA)
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		listsPulls(checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z"), gitHubRepository, 7))
+	// The stop on a record no webhook marked, so a cleared stop leaves records that carry nothing.
+	unmarked := stopped
+	unmarked.Webhook = false
+	h.putProofRecord(unmarked)
 	writer := h.interposeProofWriter()
-	// The race belongs after the take-up's own read, so the passes run as later passes of the
-	// process, after its start read (readStart).
+	// The passes run as later passes of the process, after its start read (readStart).
 	h.reconciler.startRead = true
-	writer.afterCarriage = func(carriage cistore.Carriage) {
-		if !carriage.Stopped {
-			return
-		}
-		writer.afterCarriage = nil
-		state, _, ok := h.record()
-		if !ok {
-			t.Fatal("the stopped record is gone before the race")
-		}
-		h.putProofRecord(state)
-	}
 	var clears []bool
 	writer.afterClear = func(cleared bool) { clears = append(clears, cleared) }
 
 	h.pass()
 
-	if len(clears) != 1 || clears[0] {
-		t.Fatalf("the take-up's clears are %v, want one refused clear", clears)
+	if len(clears) != 1 || !clears[0] {
+		t.Fatalf("the take-up's clears are %v, want one that cleared the stop read before the read", clears)
+	}
+	line := h.passLine()
+	if marks, _ := line["listener_marks"].(bool); !marks {
+		t.Fatalf("the pass line is %v, want listener_marks=true: no stamp from an answer happens beside the older listener", line)
 	}
 	if lines := h.lines(stampedLine); len(lines) != 0 {
-		t.Errorf("a head with a verify stop is stamped from its read: %v", lines)
+		t.Errorf("a head whose stop was read before its read is stamped from it: %v", lines)
 	}
-	if line := h.passLine(); number(t, line, "heads_answered") != 0 {
-		t.Errorf("the pass line is %v, want no head answered", line)
+	if number(t, line, "heads_answered") != 0 || number(t, line, "heads_waiting") != 1 {
+		t.Errorf("the pass line is %v, want no head answered and the head waiting", line)
 	}
 	if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
-		t.Errorf("the head of the refused clear is stamped at %q, want it unread", read)
-	}
-
-	h.advanceSummaryTo(h.ciClock.Now().Add(Interval))
-	h.pass()
-	if len(clears) != 2 || !clears[1] {
-		t.Fatalf("the next pass made the clears %v, want it to read the head again and clear the stop", clears)
+		t.Errorf("the head whose stop the take-up cleared is stamped at %q, want it unread", read)
 	}
 }
 
@@ -520,11 +512,14 @@ func TestAHeadWithAVerifyStopBeforeItsReadIsNotStampedFromIt(t *testing.T) {
 // record between the look before the read, which found none, and the look after the writes -- is
 // not stamped from its read, though its answer names its pull request in the repository read and
 // its record waits on no end: it is left to the pass's wait, where the take-up after it reads the
-// stop before its read. The control is a stamp rule that reads the stop only before the read,
-// under which the head is stamped and no take-up reads its stop until the stamp's deadline.
+// stop before its read. The controls in the same pass are that the take-up cleared nothing, which
+// shows its look before the read found no stop, that the pass wrote the head's runs, after which
+// the stop landed, and the pass line's listener_marks=true. The control for the rule is a stamp
+// rule that reads the stop only before the read, under which the head is stamped and no take-up
+// reads its stop until the stamp's deadline.
 func TestAHeadAVerifyStopReachesDuringItsReadIsNotStampedFromIt(t *testing.T) {
 	t.Parallel()
-	h, _, _, _, stopped := stoppedProofHarness(t, true)
+	h, _, _, _, stopped := stoppedProofHarness(t, false)
 	h.github.setPull(gitHubRepository, 7, "open", headSHA)
 	h.github.setCheckSuites(gitHubRepository, headSHA)
 	h.github.setCheckRuns(gitHubRepository, headSHA,
@@ -537,6 +532,8 @@ func TestAHeadAVerifyStopReachesDuringItsReadIsNotStampedFromIt(t *testing.T) {
 	h.putProofRecord(unstopped)
 	writer := h.interposeProofWriter()
 	h.reconciler.startRead = true
+	var clears []bool
+	writer.afterClear = func(cleared bool) { clears = append(clears, cleared) }
 	writer.afterRuns = func() {
 		writer.afterRuns = nil
 		h.putProofRecord(stoppedUnmarked)
@@ -547,10 +544,17 @@ func TestAHeadAVerifyStopReachesDuringItsReadIsNotStampedFromIt(t *testing.T) {
 	if writer.afterRuns != nil {
 		t.Fatal("the pass wrote no runs of the head, so no stop reached it during its read")
 	}
+	if len(clears) != 0 {
+		t.Fatalf("the take-up made the clears %v, want none: its look before the read must find no stop", clears)
+	}
+	line := h.passLine()
+	if marks, _ := line["listener_marks"].(bool); !marks {
+		t.Fatalf("the pass line is %v, want listener_marks=true: no stamp from an answer happens beside the older listener", line)
+	}
 	if lines := h.lines(stampedLine); len(lines) != 0 {
 		t.Errorf("a head a verify stop reached during its read is stamped from it: %v", lines)
 	}
-	if line := h.passLine(); number(t, line, "heads_answered") != 0 || number(t, line, "heads_waiting") != 1 {
+	if number(t, line, "heads_answered") != 0 || number(t, line, "heads_waiting") != 1 {
 		t.Errorf("the pass line is %v, want no head answered and the head waiting", line)
 	}
 	if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
