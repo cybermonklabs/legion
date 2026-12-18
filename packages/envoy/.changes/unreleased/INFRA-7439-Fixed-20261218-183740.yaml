@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+  A Dispatch block keeps its id through the edits that leave it, and an anchored comment stays
+  on its own text or becomes an orphan. A whole-document upload pairs its blocks with the live
+  ones by a longest common subsequence of what they hold, so a block the upload leaves unchanged
+  keeps its id when the upload moves another block past it or inserts blocks before it, the
+  paragraphs of a typed block that keeps its id included, and a block the upload moves keeps its
+  id where no other block of either text holds the same content. The accept of a suggestion that
+  splits a paragraph leaves the paragraph's id on one half, as a `replace` does. Each block of a
+  past version that the version routes serve carries an id derived from the artifact and the
+  block's content, the same at every read, and an id the writer wrote is kept. At each refresh
+  an anchor takes the id of the block that holds its mark; an orphan whose block is gone loses
+  its block id, which its row and its `comment.anchor_refreshed` or `ask.anchor_refreshed`
+  event record (`cleared_block_id`, beside `orphaned_before`). An upload marks an anchor again
+  only in the block that stands for its own. `backfill-anchor-blocks` pins a row only to the
+  block that holds its own mark. A background pass under the lease
+  `anchor-artifact-spelling-fill` rewrites each anchor whose document id is spelled in a legacy
+  form into its canonical spelling, so a serving process opens one more connection: 129.
+time: 2026-12-18T18:37:40Z
+custom:
+    Issue: INFRA-7439
