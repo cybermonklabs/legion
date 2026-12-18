@@ -535,6 +535,8 @@ type rateLine struct {
 	GraphQLLimit   *int              `json:"graphql_limit"`
 	GraphQLReset   string            `json:"graphql_reset"`
 	GraphQLOwn     map[string]int    `json:"graphql_own"`
+	PointsOwn      map[string]int    `json:"graphql_points_own"`
+	PointsBound    map[string]int    `json:"graphql_points_bound"`
 }
 
 // rateLines is the reading lines of logs, a JSON log, in their order, each line of the log parsed
@@ -616,7 +618,7 @@ func checkErrorLineAt(t *testing.T, line rateLine, want string, beforeReset bool
 	if !strings.Contains(line.Error, want) || line.BeforeReset != beforeReset {
 		t.Errorf("installation %s's line = %+v, want an error naming %q and before_reset %t", line.InstallationID, line, want, beforeReset)
 	}
-	if line.CoreUsed != nil || line.GraphQLUsed != nil || line.CoreOwn != nil || line.GraphQLOwn != nil {
+	if line.CoreUsed != nil || line.GraphQLUsed != nil || line.CoreOwn != nil || line.GraphQLOwn != nil || line.PointsOwn != nil || line.PointsBound != nil {
 		t.Errorf("installation %s's failed line = %+v, want no counter", line.InstallationID, line)
 	}
 }
@@ -628,7 +630,9 @@ func checkErrorLineAt(t *testing.T, line rateLine, want string, beforeReset bool
 // answered them, and the daemon's own calls on each counter by caller kind: the outbox's two REST
 // calls and one GraphQL call on acme's installation before the reading (the bot user its mint read,
 // a pull request read), and the reading's own two REST calls on each installation (its first
-// repository and the workflows read), the second pass reading only the workflows again. GET
+// repository and the workflows read), the second pass reading only the workflows again. The
+// outbox's query is the first GraphQL answer of acme's window, so its line bounds the outbox's
+// GraphQL points by the used count GitHub answered it with and measures none. GET
 // /rate_limit counts for nothing. The review App is on a token_command, holds no key, and is not
 // read, which the reading says once. The pass after the first is due BeforeReset before the core
 // counter's reset, and its lines, read in that counter's last minute, say so. Each line carries the
@@ -717,14 +721,21 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 				t.Errorf("pass %d's line for installation %s says permissions %v, want the list's %v", pass+1, installation.id, line.Permissions, installation.permissions)
 			}
 			wantCore, wantGraphQL := map[string]int{"rate_reading": 2 + pass}, map[string]int{}
+			wantBound := map[string]int{}
 			if installation.id == "77" {
-				wantCore["outbox"], wantGraphQL["outbox"] = 2, 1
+				wantCore["outbox"], wantGraphQL["outbox"], wantBound["outbox"] = 2, 1, graphQLUsed("77")
 			}
 			if !maps.Equal(line.CoreOwn, wantCore) || line.CoreOwn == nil {
 				t.Errorf("pass %d's core_own of installation %s = %v, want %v", pass+1, installation.id, line.CoreOwn, wantCore)
 			}
 			if !maps.Equal(line.GraphQLOwn, wantGraphQL) || line.GraphQLOwn == nil {
 				t.Errorf("pass %d's graphql_own of installation %s = %v, want %v", pass+1, installation.id, line.GraphQLOwn, wantGraphQL)
+			}
+			if len(line.PointsOwn) != 0 || line.PointsOwn == nil {
+				t.Errorf("pass %d's graphql_points_own of installation %s = %v, want present and empty", pass+1, installation.id, line.PointsOwn)
+			}
+			if !maps.Equal(line.PointsBound, wantBound) || line.PointsBound == nil {
+				t.Errorf("pass %d's graphql_points_bound of installation %s = %v, want %v", pass+1, installation.id, line.PointsBound, wantBound)
 			}
 		}
 	}
