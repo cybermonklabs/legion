@@ -16,9 +16,9 @@
  *  of the lane is the stubbed layer, which pays none of that.
  *
  *  Except for the manual-only view-switch timing rows, a row with no `@pr` tag runs on the full
- *  lane, which `ci.yaml` runs for every merge group and
- *  `.github/workflows/dispatch-browser-nightly.yaml` runs daily, so `main` is gated exactly as it
- *  was. What such a full-lane row loses is feedback on the pull request itself.
+ *  lane, which `ci.yaml` runs on a pull request whose change reaches the row's group and for every
+ *  merge group, and `.github/workflows/dispatch-browser-nightly.yaml` runs daily, so `main` is
+ *  gated exactly as it was.
  */
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";

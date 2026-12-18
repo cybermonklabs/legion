@@ -491,22 +491,37 @@ class Routes(unittest.TestCase):
         self.assertNotIn("//a:rig_binary", placed)
         self.assertIn("//a:independent_manual_test", placed)
 
-    def test_a_one_spec_change_keeps_full_browser_shards_for_the_group(self):
+    def test_a_change_that_reaches_full_browser_shards_selects_them_on_a_pull_request(self):
+        # The full browser shards carry no merge-group-placement, as packages/dispatch/BUILD.bazel
+        # tags them, so a pull request whose change reaches them (a Dispatch web file reaches every
+        # group) runs them beside the pull-request lane's shards, each read under its own lane, and
+        # the group runs them too. A change that reaches none selects none, and a test that keeps
+        # merge-group-placement (the two-build work) stays off the pull request.
         full = [f"//packages/dispatch:e2e_full_shard_{i}" for i in range(1, 7)]
         fast = "//packages/dispatch:e2e_pull_request_shard_1"
+        placed = "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test"
+        shard = ["browser", "cpu:4", "exclusive", "no-sandbox"]
         fixture = dict(GRAPH)
         for i, label in enumerate(full, 1):
-            fixture[label] = {"kind": "sh_test", "tags": [
-                "browser", "merge-group-placement", "e2e-lane:full", f"e2e-shard:{i}"]}
-        fixture[fast] = {"kind": "sh_test", "tags": ["browser", "e2e-lane:pull-request", "e2e-shard:1"]}
-        # The graph's reverse dependencies for the changed spec may include all shards.
-        impacted = full + [fast]
+            fixture[label] = {"kind": "sh_test", "tags": [*shard, "e2e-lane:full", f"e2e-shard:{i}"],
+                              "data": [E2E_DATA]}
+        fixture[fast] = {"kind": "sh_test", "tags": [*shard, "e2e-lane:pull-request", "e2e-shard:1",
+                                                     "merge-group-excluded"], "data": [E2E_DATA]}
+        impacted = full + [fast, placed]
         pr = Graph(fixture)
         self.assertEqual(pr.select("pull_request", impacted=impacted).returncode, 0, pr.stderr)
-        self.assertEqual(pr.labels("test-browser"), [fast])
+        self.assertEqual(pr.labels("test-browser"), sorted(full + [fast]))
+        self.assertNotIn(placed, pr.labels("test-x86_64"))
+        expected = json.loads((pr.out / "browser-expected.json").read_text())["targets"]
+        self.assertEqual(sorted((item["lane"], item["shard"]) for item in expected),
+                         [("full", i) for i in range(1, 7)] + [("pull-request", 1)])
         group = Graph(fixture)
         self.assertEqual(group.select("group", impacted=impacted, event="merge_group").returncode, 0, group.stderr)
-        self.assertTrue(set(impacted).issubset(group.labels("test-browser")))
+        self.assertTrue(set(full).issubset(group.labels("test-browser")))
+        self.assertNotIn(fast, group.labels("test-browser"))
+        none = Graph(fixture)
+        self.assertEqual(none.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, none.stderr)
+        self.assertSelected(none, ["//a:arm_test"], [], [])
 
     def test_group_routes_leave_out_merge_group_excluded_and_keep_slow(self):
         for event, ref in (("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc"),
