@@ -1,4 +1,4 @@
-import Cores.Workflow.ProgressEntry
+import Cores.Workflow.ProgressEntryMoves
 
 /-!
 # The review round keeps the invariant within a fact (`settleRound_keeps`)
@@ -20,7 +20,7 @@ set_option linter.unusedSimpArgs false
 
 theorem fr_evidenceOnly {a b : Stepping} (h : EvidenceOnly a b) : Fr a b := by
   obtain ⟨he, hs⟩ := h
-  refine ⟨?_, grows_of_eq he (by rw [hs])⟩
+  refine ⟨?_, ProgressEntry.grows_of_eq he (by rw [hs])⟩
   rw [hs]
   constructor <;> rfl
 
@@ -66,19 +66,19 @@ set_option backward.split false in
 /-- **The review round keeps the invariant within a fact**, from what `moveOn` and `returnWork` keep of the round's
 task, running at a step. -/
 theorem settleRound_keeps_of
-    (hMove : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, Keeps P st → ti < st.s.tasks.length →
+    (hMove : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st → ti < st.s.tasks.length →
       (st.s.tasks.getD ti default).state = TaskRunning →
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
-      ∀ c n w, Keeps P (moveOn st ti c n w))
-    (hRet : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, Keeps P st → ti < st.s.tasks.length →
+      ∀ c n w, ProgressEntry.Keeps P (moveOn st ti c n w))
+    (hRet : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st → ti < st.s.tasks.length →
       (st.s.tasks.getD ti default).state = TaskRunning →
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
-      ∀ c reason n w, Keeps P (returnWork st ti 0 c reason n w))
-    {P : List (String × Int64)} {st : Stepping} {ti : Nat} (h : Keeps P st) (hi : ti < st.s.tasks.length)
+      ∀ c reason n w, ProgressEntry.Keeps P (returnWork st ti 0 c reason n w))
+    {P : List (String × Int64)} {st : Stepping} {ti : Nat} (h : ProgressEntry.Keeps P st) (hi : ti < st.s.tasks.length)
     (hr : (st.s.tasks.getD ti default).state = TaskRunning)
     (hok : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
     (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord) :
-    Keeps P (settleRound st ti row before at' c n w) := by
+    ProgressEntry.Keeps P (settleRound st ti row before at' c n w) := by
   have frj := fr_evidenceOnly (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
   have fra := fr_evidenceOnly (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
   obtain ⟨j1, j2, j3, j4⟩ := fr_task_at frj ti
@@ -102,5 +102,20 @@ theorem settleRound_keeps_of
 
 /-- info: 'Workflow.ProgressReport.settleRound_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleRound_keeps_of
+
+/-- **The review round keeps the invariant within a fact.** -/
+theorem settleRound_keeps {P : List (String × Int64)} {st : Stepping} {ti : Nat} (h : ProgressEntry.Keeps P st)
+    (hi : ti < st.s.tasks.length) (hr : (st.s.tasks.getD ti default).state = TaskRunning)
+    (hok : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
+    (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord) :
+    ProgressEntry.Keeps P (settleRound st ti row before at' c n w) :=
+  settleRound_keeps_of
+    (fun h hi hr hok c n w => moveOn_keeps h hi (Or.inl ⟨hr, hok⟩) (fun _ hx _ => hx) c n w)
+    (fun h hi hr hok c reason n w =>
+      returnWork_keeps h hi ⟨hr, hok⟩ (fun h0 => absurd h0 (by decide)) (fun _ hx _ => hx) c reason n w)
+    h hi hr hok row before at' c n w
+
+/-- info: 'Workflow.ProgressReport.settleRound_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settleRound_keeps
 
 end Workflow.ProgressReport

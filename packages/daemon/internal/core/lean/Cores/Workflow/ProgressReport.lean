@@ -1,4 +1,4 @@
-import Cores.Workflow.ProgressEntry
+import Cores.Workflow.ProgressReportRound
 import Cores.Workflow.ProgressReportTaken
 import Cores.Workflow.ProgressReportFrame
 import Cores.Workflow.ProgressAttestPass
@@ -27,28 +27,28 @@ variable {P : List (String × Int64)}
 
 /-! ## The writes that keep every field the invariant reads -/
 
-theorem same_emit (st : Stepping) (f : Effect) : Same st.s (emit st f).2.s := by constructor <;> rfl
+theorem same_emit (st : Stepping) (f : Effect) : ProgressEntry.Same st.s (emit st f).2.s := by constructor <;> rfl
 
 theorem keeps_emit {st : Stepping} (h : ProgressEntry.Keeps P st) (f : Effect) :
     ProgressEntry.Keeps P (emit st f).2 :=
-  h.frame (same_emit st f) (grows_emit st f)
+  h.frame (same_emit st f) (ProgressEntry.grows_emit st f)
 
 theorem keeps_spend {st : Stepping} (h : ProgressEntry.Keeps P st) (r : Report) :
     ProgressEntry.Keeps P (spend st r) :=
-  h.frame (by constructor <;> rfl) (grows_of_eq rfl rfl)
+  h.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
 
 theorem keeps_rows {st : Stepping} (h : ProgressEntry.Keeps P st) (rows : List Row) :
     ProgressEntry.Keeps P { st with s.rows := rows } :=
-  h.frame (by constructor <;> rfl) (grows_of_eq rfl rfl)
+  h.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
 
 theorem keeps_mergerOwed {st : Stepping} (h : ProgressEntry.Keeps P st) (b : Bool) :
     ProgressEntry.Keeps P { st with s.mergerOwed := b } :=
-  h.frame (by constructor <;> rfl) (grows_of_eq rfl rfl)
+  h.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
 
 theorem keeps_mergerCompleted {st : Stepping} (h : ProgressEntry.Keeps P st) (r : Report) (entry : Run) :
     ProgressEntry.Keeps P (mergerCompleted st r entry) := by
   unfold mergerCompleted
-  exact keeps_emit (h.frame (by constructor <;> rfl) (grows_of_eq rfl rfl)) _
+  exact keeps_emit (h.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)) _
 
 theorem keeps_tellPullRequestAtAnotherHead {st : Stepping} (h : ProgressEntry.Keeps P st) (T : Task)
     (commit : String) (pr : PullRequest) : ProgressEntry.Keeps P (tellPullRequestAtAnotherHead st T commit pr) := by
@@ -77,11 +77,11 @@ theorem keeps_keepAttestations {st : Stepping} (h : ProgressEntry.Keeps P st) (t
   have hX' : ProgressEntry.Keeps P X := by
     rw [← hX]
     exact C5Reach.forIn_keep (fun q : Stepping => ProgressEntry.Keeps P q) h fun _ _ b hb =>
-      hb.frame (by constructor <;> rfl) (grows_of_eq rfl rfl)
+      hb.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
   split
   · exact hX'
   · refine hX'.frame ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-      (grows_of_eq rfl rfl)
+      (ProgressEntry.grows_of_eq rfl rfl)
     show (X.s.tasks.set ti _).map view = X.s.tasks.map view
     rw [List.map_set]
     conv => rhs; rw [← C5Frames.set_getD_self X.s.tasks ti, List.map_set]
@@ -210,7 +210,7 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
   have h0 : ProgressEntry.Keeps P ({ s, effects := [], «at» := t } : Stepping) := ProgressEntry.Keeps.start h
   unfold takenWith
   refine ProgressEntry.closeOwed_keeps_runs ?_ _ _ ?_
-  · exact h0.frame (by constructor <;> rfl) (grows_of_eq rfl rfl)
+  · exact h0.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
   intro o ho hm
   simp only [runMatch, Bool.and_eq_true, beq_iff_eq] at hm
   exact hown o ho hm.1.2
@@ -280,6 +280,21 @@ theorem reportKeeps_of (parts : Parts) : EventKeeps step EventReport := by
 #guard_msgs in #print axioms report_invAt
 /-- info: 'Workflow.ProgressReport.reportKeeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms reportKeeps_of
+
+/-- The lemmas a report reads of the functions it calls (`ProgressEntryMoves`, `ProgressReportRound`,
+`ProgressAttestPass`). -/
+theorem parts : Parts :=
+  ⟨fun _ _ _ c n w h hi hr hok => ProgressEntry.moveOn_keeps h hi (Or.inl ⟨hr, hok⟩) (fun _ hx _ => hx) c n w,
+   fun _ _ _ _ c reason n w h hi hr hok hto =>
+     ProgressEntry.returnWork_keeps h hi ⟨hr, hok⟩ hto (fun _ hx _ => hx) c reason n w,
+   fun _ _ _ row before at' c n w h hi hr hok => settleRound_keeps h hi hr hok row before at' c n w,
+   fun _ st h => settleAttestations_keeps st h⟩
+
+/-- **A report keeps the invariant within a fact** (INFRA-6532): `EventKeeps step EventReport`. -/
+theorem reportKeeps : EventKeeps step EventReport := reportKeeps_of parts
+
+/-- info: 'Workflow.ProgressReport.reportKeeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms reportKeeps
 
 end Workflow.ProgressReport
 

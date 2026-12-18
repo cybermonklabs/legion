@@ -1,4 +1,4 @@
-import Cores.Workflow.ProgressEntry
+import Cores.Workflow.ProgressEntryMoves
 import Cores.Workflow.SettleKeeps
 import Cores.Workflow.ProofsReturn
 import Cores.Workflow.Rows.LastImpl
@@ -296,46 +296,6 @@ theorem releaseHeldRetro_unheld (st : Stepping) (h : ∀ t ∈ st.s.tasks, t.sta
 theorem releaseHeldRetro_inv {P : List (String × Int64)} {st : Stepping} (h : InvAt P st.s) :
     releaseHeldRetro st = st :=
   releaseHeldRetro_unheld st fun t ht => (h.2.1.2.2.2.2.1 t ht).2.1
-
-/-! ## The effects of what holds a start -/
-
-theorem grows_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (n : Notice) :
-    ProgressEntry.Grows st (holdRetro st ti t hold n) := by
-  unfold holdRetro
-  simp only [Id.run]
-  split
-  · refine ProgressEntry.Grows.trans ?_ ((fr_tellEnded _ _).2.trans (ProgressEntry.grows_emit _ _))
-    exact ProgressEntry.grows_of_eq rfl rfl
-  · refine ProgressEntry.Grows.trans ?_ (fr_tellEnded _ _).2
-    exact ProgressEntry.grows_of_eq rfl rfl
-
-theorem grows_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
-    ProgressEntry.Grows st (awaitChildren st ti t mb c n) := by
-  unfold awaitChildren
-  simp only [Id.run]
-  split
-  · refine ProgressEntry.Grows.trans ?_ ((ProgressEntry.grows_emit _ _).trans (ProgressEntry.grows_emit _ _))
-    exact ProgressEntry.grows_of_eq rfl rfl
-  · refine ProgressEntry.Grows.trans ?_ ((ProgressEntry.grows_emit _ _).trans (ProgressEntry.grows_emit _ _))
-    exact ProgressEntry.grows_of_eq rfl rfl
-
-theorem grows_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
-    ProgressEntry.Grows st (holdsStart st t mb c n).2 := by
-  unfold holdsStart
-  simp only [Id.run]
-  split
-  · exact grows_holdRetro _ _ _ _ _
-  · split
-    · exact grows_awaitChildren _ _ _ _ _ _
-    · split
-      · exact ProgressEntry.grows_of_eq rfl rfl
-      · exact ProgressEntry.Grows.refl _
-
-theorem grows_rememberHeldRetroAgent (st : Stepping) (task : String) : ProgressEntry.Grows st (rememberHeldRetroAgent st task) := by
-  obtain ⟨ra, h⟩ := rememberHeldRetroAgent_eq st task
-  rw [h]
-  exact ProgressEntry.grows_of_eq rfl rfl
-
 
 /-! ## The release's effects -/
 
