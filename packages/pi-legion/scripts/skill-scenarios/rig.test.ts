@@ -19,7 +19,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
@@ -32,6 +32,7 @@ import { RIG_WORLD, WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { sha256 } from "./scored-run-fixtures";
 import { RunRow } from "./scored-runs-contracts";
 import { JUDGE_OMP, RIG_STEP, rowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
+import { hostToolsBin } from "./tree-key-fixtures";
 import { mountsOf } from "./visible-world";
 
 /** rig.sh's world variables as its header sets them from rig-world.json, for a row that runs one
@@ -3908,10 +3909,14 @@ interface FakeOmpPlan {
  * bin/omp of this archive, at the archive's digest. */
 let fakeOmpRelease: FakeRelease | undefined;
 
+/** A link to jq itself, first on the pane's PATH: FAKE_OMP runs jq under the pane's HOME and its
+ * lines alone, where a version manager's shim of jq finds no version. */
+const paneTools = hostToolsBin("rig-pane-tools", { jq: hostTool("jq") });
+
 /** launch_rpc on the fake Oh My Pi with PLAN, in a run directory of its own, START's texts as its
  * start files and THEN's as its THEN files, and, with CHECK, rpc_part_done that command, each turn
  * bound to BOUND seconds (30 unless given) and rpc_poll at POLL seconds. PANE's lines go after the
- * run's own, and its bin goes first on the pane's PATH and on the rig's. */
+ * run's own, and its bin goes first on the rig's PATH and on the pane's, behind only paneTools. */
 function rpcRun(
   name: string,
   plan: FakeOmpPlan,
@@ -3939,7 +3944,7 @@ function rpcRun(
     path.join(R, "pane.env"),
     [
       `HOME=${R}`,
-      `PATH=${panePath}`,
+      `PATH=${paneTools}:${panePath}`,
       `SKILL_SCENARIO_RUN=${R}`,
       `FAKE_OMP_PLAN=${path.join(R, "plan.json")}`,
       `FAKE_OMP_EVIDENCE=${evidence}`,

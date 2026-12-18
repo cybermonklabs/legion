@@ -191,7 +191,7 @@ describe("DISPATCH_E2E_SIGNIN", () => {
     "the issuer's port joins the collision check under oidc only",
     async () => {
       const resolve = [
-        "bun",
+        process.execPath,
         "-e",
         `(await import(${JSON.stringify(module("harness-ports.ts"))})).harnessPorts()`,
       ];
