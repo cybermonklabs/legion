@@ -639,7 +639,7 @@ verified_binaries() {
   set -euo pipefail
   mkdir -p "$dgv_verified_dir"
   static_build "$dgv_verified_dir/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/testnats/cmd/natsd
-  CGO_ENABLED=0 go test -c -ldflags='-s -w' -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatch
+  CGO_ENABLED=0 go test -c -tags testhooks -ldflags='-s -w' -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatch
   if [ -d ./internal/testnats/cmd/fixturebuckets ]; then
     static_build "$dgv_verified_dir/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
   else

@@ -1815,9 +1815,9 @@ rig_program() {
     printf '%s\n' "$supplied"
   else
     if [ "$locked" = locked ]; then
-      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -tags testhooks -o "$output" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" -tags testhooks "$pkg") || return 1
     else
-      (cd "$checkout/packages/envoy" && go build -tags testhooks -o "$output" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && go build -o "$output" -tags testhooks "$pkg") || return 1
     fi
     printf '%s\n' "$output"
   fi
