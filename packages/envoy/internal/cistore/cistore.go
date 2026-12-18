@@ -1520,6 +1520,9 @@ func (s *Store) WaitForCacheReady(ctx context.Context) error {
 func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) error {
 	var markedBot bool
 	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, func(st *State) bool {
+		if !s.mergeBotRun(observation) {
+			return s.applyCheckRun(st, observation)
+		}
 		before, held := st.Checks[observation.CheckName]
 		applied := s.applyCheckRun(st, observation)
 		after := st.Checks[observation.CheckName]
@@ -1537,7 +1540,6 @@ func (s *Store) Record(ctx context.Context, observation contracts.CIObservation)
 	return err
 }
 
-// mergeBotRunMarked is the line Record logs when it first marks a run the merge bot's.
 const mergeBotRunMarked = "merge bot run marked"
 
 // recordRuns folds every check run of observations, all of one head, into that head's record as
