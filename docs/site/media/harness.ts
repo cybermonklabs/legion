@@ -134,10 +134,14 @@ async function runHarness<T>(
       .then(
         (started) => started.stop(),
         (error: unknown) => {
-          writeSync(
-            2,
-            `docs/site/media/harness.ts: the harness start ended: ${error instanceof Error ? error.message : String(error)}\n`
-          );
+          try {
+            writeSync(
+              2,
+              `docs/site/media/harness.ts: the harness start ended: ${error instanceof Error ? error.message : String(error)}\n`
+            );
+          } catch {
+            // A diagnostic must not prevent the interrupted run from exiting.
+          }
         }
       )
       .finally(drop)
