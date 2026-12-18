@@ -148,7 +148,8 @@ theorem acts_ok (stepFn : State → Event → State × List Effect)
       (NewAgentAvailable 100 (stepFn answered (NewSettle 100)).1.generation)).2) :
     FactActs stepFn 100 before [] acts := by
   simp only [acts, FactActs]
-  refine ⟨[], [], .readAnswer before 1 lacking, ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ⟨?_, h1, h2⟩⟩ <;> inv_decide
+  refine ⟨[], [], .readAnswer before 1 lacking (by decide +kernel) (by decide +kernel) (by decide +kernel),
+    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ⟨?_, h1, h2⟩⟩ <;> inv_decide
 
 /-- With the plant, `c` is open and has no next move, whatever notices reach: passed, so neither idle nor waiting for
 its agent or a join; its head's read stands, so none is due; `a` is done and no task attests. -/
