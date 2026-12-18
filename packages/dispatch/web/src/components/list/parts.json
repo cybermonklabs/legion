@@ -79,7 +79,7 @@
         "dom-glyph"
       ],
       "signals": [
-        { "module": "theme/classes", "names": ["statusPill", "statusPillDot"] },
+        { "module": "theme/classes", "names": ["statusPill"] },
         { "module": "components/StatusGlyph", "names": "*" },
         { "module": "components/status-glyph", "names": "*" }
       ],

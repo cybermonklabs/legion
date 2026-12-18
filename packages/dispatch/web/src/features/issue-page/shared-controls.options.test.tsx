@@ -1471,11 +1471,13 @@ test("in Details' row every word of the claim wraps, and none is held whole agai
   expect(read.held).toEqual([]);
 });
 
-// Inside `NoTooltips` the priorities' picker trigger in a row of Details is, from `md`, as tall as
-// the controls beside it there (the repository's text and the box it opens, `main`'s input, read
-// from a row of Details), and keeps the 44 px below `md`. Outside, it is the 28 px pill of the
-// issue header's details row from `md` (INFRA-2947).
-test("the priorities' trigger has the height of its siblings in Details", async () => {
+// The priorities' picker trigger in a row of Details is the design language's one control height
+// on both surfaces: 28 px with a mouse and 36 px with a finger, whatever the width. Inside
+// `NoTooltips` the controls beside it (the repository's text and the box it opens, `main`'s input,
+// read from a row of Details) are 28 px from `md` and keep the 44 px below it, so the trigger is
+// as tall as they are with a mouse from `md`. Outside, it is the issue header's details row's
+// control (INFRA-2947).
+test("the priorities' trigger is the one control height, which its siblings in Details have with a mouse from md", async () => {
   const user = userEvent.setup();
   const repository = draw(
     <RepoControl inRow issueKey="CORE-1" project="CORE" repo="acme/api" resolvedRepo="acme/api" />,
@@ -1502,15 +1504,18 @@ test("the priorities' trigger has the height of its siblings in Details", async 
     try {
       await settleReads();
       const trigger = triggerOf(view, surface);
-      // On both surfaces the trigger is a ghost control of the design language's one height,
-      // 28 px from `md` as its siblings' `md:min-h-7` is and 36 px below, with the 44 px press
-      // square `ds-control` gives it (`styles.css`).
-      expect(classOf(trigger)).toEqual(expect.arrayContaining(["ds-control", "h-7", "max-md:h-9"]));
+      // On both surfaces the trigger is a ghost control of the design language's one height, set
+      // by the pointer and not the width, with the 44 px press square `ds-control` gives it
+      // (`styles.css`).
+      expect(classOf(trigger)).toEqual(
+        expect.arrayContaining(["ds-control", "h-7", "pointer-coarse:h-9"])
+      );
+      expect(classOf(trigger)).not.toContain("max-md:h-9");
       if (surface === "outside") {
         // Outside, it is the square its "+" needs, the `group` its hover keys, and on a phone,
         // after a chip, it stands 8 px after it (`PRIORITY_TRIGGER_AFTER_CHIP`).
         expect(classOf(trigger)).toEqual(
-          expect.arrayContaining(["group", "w-7", "max-md:w-9", "justify-center", "px-0"])
+          expect.arrayContaining(["group", "w-7", "pointer-coarse:w-9", "justify-center", "px-0"])
         );
         expect(trigger.getAttribute("class")).toContain(PRIORITY_TRIGGER_AFTER_CHIP);
       }

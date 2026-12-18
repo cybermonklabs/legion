@@ -60,7 +60,8 @@ test("a card's head names each urgency's word as the urgency, Blocking red and H
       expect(tones(drawn)).toEqual([expected[urgency]]);
       expect(drawn).toHaveAttribute("data-ask-urgency", urgency);
       expect(drawn.className).toContain("h-7");
-      expect(drawn.className).toContain("max-md:h-9");
+      expect(drawn.className).toContain("pointer-coarse:h-9");
+      expect(drawn.className).not.toContain("max-md:h-9");
     } finally {
       view.unmount();
     }

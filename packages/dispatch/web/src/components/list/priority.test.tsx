@@ -775,7 +775,7 @@ test("the design variant draws a ghost control: the bars and the level, or P0's 
     try {
       const control = trigger();
       expect(control.className.split(" ")).toEqual(
-        expect.arrayContaining(["ds-control", "h-7", "max-md:h-9"])
+        expect.arrayContaining(["ds-control", "h-7", "pointer-coarse:h-9"])
       );
       expect(control.textContent).toBe(`P${priority}`);
       expect(control.querySelectorAll("rect").length).toBe(mark === "square" ? 1 : 3);

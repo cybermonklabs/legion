@@ -5,12 +5,11 @@ import {
   badgeLow,
   hasFocusVisibleRing,
   statusPill,
-  statusPillDot,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import { borderDefault } from "../../theme/shell-classes";
 import { Pill } from "../Pill";
-import { type PageWords, usePageWords } from "../tooltips";
+import type { PageWords } from "../tooltips";
 import {
   GLYPH_BOX,
   GLYPH_VIEW_BOX,
@@ -49,6 +48,7 @@ export function StatusGlyph({
 }): ReactNode {
   const shapes = statusShapes(status).map((shape, index) => {
     const Shape = shape.tag;
+    // biome-ignore lint/suspicious/noArrayIndexKey: a status's shapes are one fixed list in one fixed order (`statusShapes`), so the index names the same shape on every render of that status.
     return <Shape key={index} {...reactAttributes(shape)} />;
   });
   return (

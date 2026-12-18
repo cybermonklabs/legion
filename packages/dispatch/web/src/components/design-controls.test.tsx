@@ -20,24 +20,26 @@ import {
 
 const tokens = (className: string) => className.split(/\s+/u).filter(Boolean);
 
-// Every control of the design language is one height for the width: 28 px from 768 px up (`h-7`)
-// and 36 px below (`max-md:h-9`), and carries `ds-control`, which keeps that height under the
-// 44 px floor and gives a finger a 44 px press square (`styles.css`). A value trigger's height is
+// Every control of the design language is one height at every width, set by the primary pointer:
+// 28 px with a mouse (`h-7`) and 36 px with a finger (`pointer-coarse:h-9`), and carries
+// `ds-control`, which keeps that height under the 44 px floor and gives a finger a 44 px press
+// square (`styles.css`). No look's height reads the window's width. A value trigger's height is
 // a floor, so a long value wraps inside its card rather than run past it.
-test("each control look is 28 px from 768 px up and 36 px below, with the 44 px press square", () => {
+test("each control look is 28 px with a mouse and 36 px with a finger, with the 44 px press square", () => {
   const fixed = { dsControlBox, dsGhostControl, dsGhostControlStart, dsGhostTrigger, dsTextAction };
   for (const [name, look] of Object.entries(fixed)) {
     expect({ name, has: tokens(look) }).toEqual({
       name,
-      has: expect.arrayContaining(["ds-control", "h-7", "max-md:h-9"]),
+      has: expect.arrayContaining(["ds-control", "h-7", "pointer-coarse:h-9"]),
     });
-    expect({ name, floor: tokens(look).filter((token) => token.startsWith("min-h-")) }).toEqual({
+    expect({
       name,
-      floor: [],
-    });
+      floor: tokens(look).filter((token) => token.startsWith("min-h-")),
+      width: tokens(look).filter((token) => /^(max-)?(sm|md|lg|xl):(min-)?h-/u.test(token)),
+    }).toEqual({ name, floor: [], width: [] });
   }
   expect(tokens(dsGhostTriggerValue)).toEqual(
-    expect.arrayContaining(["ds-control", "min-h-7", "max-md:min-h-9"])
+    expect.arrayContaining(["ds-control", "min-h-7", "pointer-coarse:min-h-9"])
   );
   expect(tokens(dsGhostTriggerValue)).not.toContain("h-7");
 });

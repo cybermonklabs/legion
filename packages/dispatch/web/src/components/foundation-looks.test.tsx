@@ -40,7 +40,9 @@ test("the page's ghost switch draws no border, the muted words at rest and the m
 
 test("an approval pill of the control size is the one control height, a floor its words may wrap past", () => {
   const control = approvalPillClassName("approved", "control").split(" ");
-  expect(control).toEqual(expect.arrayContaining(["ds-control", "min-h-7", "max-md:min-h-9"]));
+  expect(control).toEqual(
+    expect.arrayContaining(["ds-control", "min-h-7", "pointer-coarse:min-h-9"])
+  );
   expect(control).not.toContain("h-7");
   const compact = approvalPillClassName("approved", "compact").split(" ");
   expect(compact).not.toContain("ds-control");

@@ -477,8 +477,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     if (!open && wasOpen.current && focusLost()) triggerRef.current?.focus();
     wasOpen.current = open;
   }, [open]);
-  // An inline list has no anchored panel to hand the focus in as it opens: it takes the focus
-  // itself (`focusKeys`), unless the host hands it in (`focusOnOpen`).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: an inline list has no anchored panel to hand the focus in as it opens, so it takes the focus itself (`focusKeys`) unless the host hands it in (`focusOnOpen`), as it opens alone; `focusKeys` is a new function each render, and `inline` and `focusOnOpen` are read as they stand at the opening, so a render or a change of either while the list is open never moves the focus again.
   useLayoutEffect(() => {
     if (open && inline && focusOnOpen) focusKeys();
   }, [open]);
@@ -568,7 +567,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   if (drawsFoot !== footKept) setFootKept(drawsFoot);
   // The text box stuck to the list's top, and the Clear foot stuck to its bottom while it is
   // drawn: the rows scroll under both.
-  const headRef = useRef<HTMLDivElement>(null);
+  const headRef = useRef<HTMLLabelElement>(null);
   const footRef = useRef<HTMLDivElement>(null);
   // The part of the list's box, in the window, that shows a row whole: from the text box's bottom
   // (or the box's top where the list holds none) to the Clear foot's top (or the box's bottom,
@@ -669,6 +668,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // PageDown, or any key while the focus is in the list but not in its search box; and the focus
   // reaching a row, which the panel scrolls into view. Heard on the list's box in the capture
   // phase, before anything inside can stop them, and passively, so no scroll waits on them.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs as the list opens and closes alone; `listBox` and `showOption` are new functions each render that read the current boxes through refs, and a run on each render would replace the observer and the listeners this keeps for the one opening.
   useEffect(() => {
     const head = headRef.current;
     const box = listBox();

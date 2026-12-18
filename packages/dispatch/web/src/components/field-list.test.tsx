@@ -28,10 +28,10 @@ test("a field's value reads Any while nothing is picked, else the values whole",
   }
 });
 
-test("a field row stands on the label, value and mark tracks at the bar's height", () => {
+test("a field row stands on the label, value and mark tracks at the one control height", () => {
   const tokens = (open: boolean) => fieldRowClass(open).split(/\s+/u);
   expect(tokens(false)).toEqual(
-    expect.arrayContaining(["grid-cols-[88px_140px_16px]", "bar-control"])
+    expect.arrayContaining(["grid-cols-[88px_140px_16px]", "field-control"])
   );
   // Filled while its choices are open, as a hovered row is.
   expect(tokens(true)).toContain("bg-surface-muted");

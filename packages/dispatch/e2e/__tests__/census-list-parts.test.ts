@@ -174,7 +174,7 @@ function fixture(ledger = false): Fixture {
     files["features/inbox/Inbox.tsx"] +=
       `\nimport { ListFrame } from "../../components/list/ListFrame";\nimport { ShortRowFrame } from "../../components/list/InboxRowFrame";\nexport const Inbox = () => <ListFrame box={${INBOX_FRAME_BOX}}><ShortRowFrame/></ListFrame>;\n`;
     files["components/list/status.tsx"] +=
-      'import {statusPill, statusPillDot} from "../../theme/classes"; export const statusDrawing = () => <span className={statusPill.bg}><i className={statusPillDot}/></span>;\n';
+      'import {statusPill} from "../../theme/classes"; export const statusDrawing = () => <span className={statusPill.bg}><i className={statusPill.text}/></span>;\n';
     files["components/list/priority.tsx"] +=
       'import {priorityBadge} from "../../theme/classes"; export const priorityDrawing = () => <span className={priorityBadge[1]}/>;\n';
     files["components/list/urgency.tsx"] +=
@@ -537,7 +537,7 @@ const cases: {
   {
     name: "a namespace raw status import fails",
     source:
-      'import * as theme from "../../theme/classes"; export const Wrong = theme.statusPillDot;',
+      'import * as theme from "../../theme/classes"; export const Wrong = theme.statusPill.bg;',
     hits: ["outside-the-set status"],
   },
   {

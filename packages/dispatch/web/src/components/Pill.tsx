@@ -205,9 +205,9 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
  * outline in that page's colours (`pageApprovalPill`).
  *
  * `control` is the size of a host whose pill is a button in the design language: the one control
- * height, 28 px and 36 px below 768 px, with the 44 px press square every control of that
- * language carries (`ds-control`, Part 3, 15.1). The height is a floor, not a cap: a label the
- * column is too narrow for wraps inside the pill's border, with `main`'s 4 px padding. */
+ * height, 28 px with a mouse and 36 px with a finger, with the 44 px press square every control of
+ * that language carries (`ds-control`, Part 3, 15.1). The height is a floor, not a cap: a label
+ * the column is too narrow for wraps inside the pill's border, with `main`'s 4 px padding. */
 export function approvalPillClassName(
   state: ArtifactApproval["state"],
   size: "compact" | "control" | "default" = "default",
@@ -215,7 +215,7 @@ export function approvalPillClassName(
 ): string {
   const height =
     size === "control"
-      ? "ds-control min-h-7 py-1 max-md:min-h-9"
+      ? "ds-control min-h-7 py-1 pointer-coarse:min-h-9"
       : size === "compact"
         ? "min-h-6 py-0 leading-[18px]"
         : "py-1";

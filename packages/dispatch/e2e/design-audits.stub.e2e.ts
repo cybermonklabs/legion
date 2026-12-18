@@ -97,6 +97,21 @@ test("an audit that reads nothing says so, and is no pass @pr", async ({ page })
   expect(await designFindings(page, ROOT, "presses")).toEqual([
     "nothing read: the window has no coarse pointer, so no press square stands",
   ]);
+  // A part that is drawn but holds nothing of an audit's kind - no control, no icon, no words -
+  // gives that audit nothing to read, and it says so; the audits of boxes read the box.
+  const empty = pageOf().replace(
+    /<main data-audit-root[\s\S]*<\/main>/u,
+    '<main data-audit-root style="width: 16px; height: 16px"></main>'
+  );
+  expect(await read(page, empty)).toEqual({
+    controls: [`nothing read: no drawn control under ${ROOT}`],
+    dots: [`nothing read: no drawn words under ${ROOT}`],
+    glued: [`nothing read: no drawn words under ${ROOT}`],
+    icons: [`nothing read: no drawn icon under ${ROOT}`],
+    overflow: [],
+    spacing: [],
+    type: [`nothing read: no drawn words or field under ${ROOT}`],
+  });
 });
 
 // The four faults spec R4's audits are held to, and one for each of the script checks besides:
@@ -126,6 +141,23 @@ const FAULTS: readonly { audit: DesignAudit; name: string; parts: Parts; finds: 
     name: "a 1,500 px box in a 1,000 px column",
     parts: {
       extra: '<div style="width: 1000px"><div style="width: 1500px; height: 8px"></div></div>',
+    },
+  },
+  {
+    audit: "overflow",
+    finds: "scrolls sideways, 500 px past its box 1000 px wide",
+    name: "a 1,000 px column that scrolls a 1,500 px box sideways",
+    parts: {
+      extra:
+        '<div style="width: 1000px; overflow-x: auto"><div style="width: 1500px; height: 8px"></div></div>',
+    },
+  },
+  {
+    audit: "overflow",
+    finds: "the page scrolls sideways: 560 px past the window's 1440 px",
+    name: "a part that runs 2,000 px across the page",
+    parts: {
+      extra: '<div style="position: absolute; left: 0; width: 2000px; height: 8px"></div>',
     },
   },
   {
@@ -187,10 +219,10 @@ test("with a finger at 390 px, a 36 px design control with its press square pass
     audits
   );
   expect(fired(short)).toEqual(["controls"]);
-  // A surface that draws no design control has no press square to read, and the audit says so
-  // rather than passing on nothing.
-  await page.setContent(narrow(pageOf({ button: "height: 36px" })));
+  // A part that draws no control has no press square to read, and the audit says so rather than
+  // passing on nothing.
+  await page.setContent(narrow(pageOf().replace(/<button [^>]*>Save<\/button>/u, "")));
   expect(await designFindings(page, ROOT, "presses")).toEqual([
-    `nothing read: no drawn design control under ${ROOT}`,
+    `nothing read: no drawn control under ${ROOT}`,
   ]);
 });

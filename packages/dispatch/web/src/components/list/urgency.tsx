@@ -62,10 +62,10 @@ export function UrgencyBadge({ urgency }: { urgency: AskUrgency | null }): React
   );
 }
 
-/** The ask's urgency in a card's head: one word on the head's line of controls, 28 px tall and
- *  36 px below 768 px, Blocking in red, High in the page's ink and the others muted; an image
- *  named "Urgency: High". Inside `NoTooltips` it carries the mark of the page's own words. Rows
- *  find it by `data-ask-urgency`. */
+/** The ask's urgency in a card's head: one word on the head's line of controls, at the one
+ *  control height (28 px with a mouse, 36 px with a finger), Blocking in red, High in the page's
+ *  ink and the others muted; an image named "Urgency: High". Inside `NoTooltips` it carries the
+ *  mark of the page's own words. Rows find it by `data-ask-urgency`. */
 export function UrgencyHeadWord({ urgency }: { urgency: AskUrgency }): ReactNode {
   const page = usePageWords();
   const tone =
@@ -73,7 +73,7 @@ export function UrgencyHeadWord({ urgency }: { urgency: AskUrgency }): ReactNode
   return (
     <span
       aria-label={`${ASK_CARD_WORDS.urgency} ${URGENCY_LABELS[urgency]}`}
-      className={`inline-flex h-7 shrink-0 items-center text-xs font-semibold max-md:h-9 ${tone}`}
+      className={`inline-flex h-7 shrink-0 items-center text-xs font-semibold pointer-coarse:h-9 ${tone}`}
       data-ask-urgency={urgency}
       data-list-part="urgency"
       data-list-form="head"

@@ -48,9 +48,10 @@ import { useTooltips } from "./tooltips";
  * sheet draw their fields in (the panels design, 4.2). A field row is 12 px of inset, the label
  * track (88 px, which holds the longest label, "Thread order"), 8 px, the value track (140 px),
  * 8 px, the mark track (16 px, the chevron or a ×) and 12 px of inset: 284 px, the panel's own
- * width inside its 4 px inset and 1 px edge (`PanelTrigger`'s `fields`). Every row is the bar's
- * height (`bar-control`, `styles.css`): 28 px with a fine pointer and 36 px with a coarse one,
- * whatever its words.
+ * width inside its 4 px inset and 1 px edge (`PanelTrigger`'s `fields`). Every row stands on the
+ * design language's one control height (`field-control`, `styles.css`): at least 28 px with a fine
+ * pointer and 36 px with a coarse one, growing where a choice's words wrap, with a 44 px press
+ * square under a finger.
  *
  * A list's choices stand on one grid of their own: a 20 px mark column on the content edge, 8 px,
  * the words, then a count on the right edge. The search line, a note, an error, Retry and Clear
@@ -79,9 +80,10 @@ const ON_PAGE = {
 /** The three tracks of a field row: label, value and mark, 8 px apart. */
 const FIELD_TRACKS = "grid grid-cols-[88px_140px_16px] items-center gap-x-2";
 
-/** What every row of the list shares: the bar's height (`bar-control`), the content edge 16 px
- *  from the panel's (12 px inside the panel's 4 px inset), a 6 px radius, and the keyboard's ring. */
-const ROW = `bar-control w-full rounded-md px-3 text-left outline-none focus-visible:ring-2 ${focusVisibleRing}`;
+/** What every row of the list shares: the one control height as a floor (`field-control`), the
+ *  content edge 16 px from the panel's (12 px inside the panel's 4 px inset), a 6 px radius, and
+ *  the keyboard's ring. */
+const ROW = `field-control w-full rounded-md px-3 text-left outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 
 /** A field row's class: the label, value and mark tracks, filled while its choices are open, as a
  *  hovered row is. `data-field-row` on the row is what the panel's arrows walk. A field row stands
@@ -94,7 +96,7 @@ export function fieldRowClass(open: boolean): string {
 }
 
 /** A row of the list that is no field: a held section's row, which takes no press. */
-export const FIELD_STILL_ROW = `bar-control w-full shrink-0 ${FIELD_TRACKS} px-3`;
+export const FIELD_STILL_ROW = `field-control w-full shrink-0 ${FIELD_TRACKS} px-3`;
 
 /** The shape of one choice: the mark column on the content edge, the words 28 px in, and a count
  *  on the right edge. */
@@ -350,8 +352,11 @@ function SearchMark(): ReactNode {
 
 /**
  * The list's search line on the choices' grid: the magnifier in the mark column and the text box
- * over a rule in the words column (the panels design, 4.4), at the bar's height. In a popover it
- * sticks to the top of the list's box, on the panel's ground, so the choices scroll under it.
+ * over a rule in the words column (the panels design, 4.4), at the bar's height (`bar-control`).
+ * The line is the box's `label`, so a press anywhere on it, the magnifier's included, lands in the
+ * box, and under a finger its square (`field-search`, `styles.css`) reaches up to 44 px. In a
+ * popover it sticks to the top of the list's box, on the panel's ground, so the choices scroll
+ * under it.
  */
 export function FieldSearch({
   headRef,
@@ -359,15 +364,15 @@ export function FieldSearch({
   inputRef,
   sticky,
 }: {
-  headRef: Ref<HTMLDivElement>;
+  headRef: Ref<HTMLLabelElement>;
   input: InputHTMLAttributes<HTMLInputElement>;
   inputRef: Ref<HTMLInputElement>;
   sticky: boolean;
 }): ReactNode {
   const tooltips = useTooltips();
   return (
-    <div
-      className={`${FIELD_NOTE} items-center py-0 ${sticky ? `sticky top-0 z-10 ${tooltips ? card : ON_PAGE.panel}` : ""}`}
+    <label
+      className={`field-search ${FIELD_NOTE} items-center py-0 ${sticky ? `sticky top-0 z-10 ${tooltips ? card : ON_PAGE.panel}` : "relative"}`}
       ref={headRef}
     >
       <SearchMark />
@@ -376,7 +381,7 @@ export function FieldSearch({
         className={`bar-control block w-full border-b text-sm outline-none ${focusBorder} ${tooltips ? borderStrong : ON_PAGE.search}`}
         ref={inputRef}
       />
-    </div>
+    </label>
   );
 }
 

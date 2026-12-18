@@ -290,7 +290,7 @@ export function IssuePriorityLine({
       // readers' browsers.
       triggerAriaLabel={triggerName}
       // A ghost control at the design language's one control height (`dsGhostControl`: 28 px
-      // from 768 px up, 36 px below, with the 44 px press square of `ds-control`), never an
+      // with a mouse, 36 px with a finger, with the 44 px press square of `ds-control`), never an
       // outlined 22 px square among ghost controls (the design's Part 5, rule 3). With no words
       // it is the square its mark needs; where it starts the line with its words ("Add a
       // priority", with no chip before it) it hangs its own padding outside the line, so its
@@ -300,8 +300,8 @@ export function IssuePriorityLine({
       // in the page's own colours, with no fill until the pointer is on it.
       triggerClassName={
         page === null
-          ? `${dsGhostControl} group w-7 justify-center px-0 max-md:relative max-md:w-9 ${PRIORITY_TRIGGER_AFTER_CHIP}`
-          : `ds-control inline-flex h-7 shrink-0 items-center rounded-md px-2 text-sm whitespace-nowrap outline-none max-md:h-9 ${addWords === null ? "" : "-ml-2 "}${pageMutedText} ${pageRowHoverBg} hover:text-page-ink`
+          ? `${dsGhostControl} group w-7 justify-center px-0 max-md:relative pointer-coarse:w-9 ${PRIORITY_TRIGGER_AFTER_CHIP}`
+          : `ds-control inline-flex h-7 shrink-0 items-center rounded-md px-2 text-sm whitespace-nowrap outline-none pointer-coarse:h-9 ${addWords === null ? "" : "-ml-2 "}${pageMutedText} ${pageRowHoverBg} hover:text-page-ink`
       }
     >
       {page === null ? (

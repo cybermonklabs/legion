@@ -4,14 +4,15 @@ import { dsGhostHoverOnHead, dsGhostRefused } from "../theme/classes";
 import { focusVisibleRing, linkHoverText, linkText } from "../theme/shell-classes";
 
 /**
- * The design language's controls (the design's Part 3 and Part 5, rule 3): one height, 28 px from
- * 768 px up and 36 px on a phone; the ghost look, words that fill with the hairline grey under the
+ * The design language's controls (the design's Part 3 and Part 5, rule 3): one height at every
+ * width, set by the primary pointer, 28 px with a mouse and 36 px with a finger
+ * (`pointer-coarse:`); the ghost look, words that fill with the hairline grey under the
  * pointer while the control can be pressed and take the disabled shade, with no fill, while it
  * cannot (`disabled` or `aria-disabled`, `refused:` in `styles.css`); and `ds-control`, which
- * keeps that height at every width and gives a finger a 44 px press square that takes no room in
- * the layout (`styles.css`).
+ * keeps that height under the 44 px floor and gives a finger a 44 px press square that takes no
+ * room in the layout (`styles.css`).
  */
-export const dsGhostControl = `ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 ${focusVisibleRing} ${dsGhostHoverOnHead} ${dsGhostRefused}`;
+export const dsGhostControl = `ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 pointer-coarse:h-9 ${focusVisibleRing} ${dsGhostHoverOnHead} ${dsGhostRefused}`;
 
 /** A ghost control that starts a line: the same box, pulled left by its own 8 px of padding, so
  *  its words begin at the content edge with the words under them. A control after something
@@ -21,11 +22,11 @@ export const dsGhostControlStart = `${dsGhostControl} -ml-2`;
 /** The box of a filled or outlined send - Answer, Ask back, Approve, Reply - at the one height,
  *  with the room its words need around them. Each look adds its weight and its colours. */
 export const dsControlBox =
-  "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9";
+  "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm pointer-coarse:h-9";
 
 /** A text action: words in the link colour that do one thing, with no box around them, at the
  *  one height. */
-export const dsTextAction = `ds-control inline-flex h-7 items-center text-sm font-medium max-md:h-9 ${linkText} ${linkHoverText}`;
+export const dsTextAction = `ds-control inline-flex h-7 items-center text-sm font-medium pointer-coarse:h-9 ${linkText} ${linkHoverText}`;
 
 /** The trigger of the shared list (`components/MultiSelect.tsx`) where a ghost control stands:
  *  the same look as `dsGhostControl`, narrowing with the row it is in. */
@@ -39,7 +40,7 @@ export const dsGhostTriggerFace = "flex items-center";
 /** The same trigger for a value a reader wrote - the login a question is asked of - rather than
  *  the page's own words: it shrinks with its row and grows past one line where the value is
  *  longer than the room, so the value wraps inside its card rather than runs past it. */
-export const dsGhostTriggerValue = `ds-control inline-flex min-h-7 min-w-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:min-h-9 ${focusVisibleRing} ${dsGhostHoverOnHead} ${dsGhostRefused}`;
+export const dsGhostTriggerValue = `ds-control inline-flex min-h-7 min-w-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 pointer-coarse:min-h-9 ${focusVisibleRing} ${dsGhostHoverOnHead} ${dsGhostRefused}`;
 
 /** A 16 px stroke icon, the design language's one icon size, hidden from assistive technology:
  *  the control that holds it names it. */

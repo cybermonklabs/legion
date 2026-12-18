@@ -864,8 +864,9 @@ html:has([data-issue-page]) {
 }
 
 /* The design language's controls, each marked `ds-control` (`components/design-controls.tsx`).
-   Each draws at its own classes' height at every width - 28 px from 768 px up, 36 px below - so
-   the 44 px floor above gives way to it, and a text box keeps its 14 px words under a mouse. With
+   Each draws at its own classes' height at every width - 28 px with a fine primary pointer and
+   36 px with a coarse one (`pointer-coarse:`) - so the 44 px floor above gives way to it, and a
+   text box keeps its 14 px words under a mouse. With
    a finger the press lands on a box of at least 44 by 44 px centred on the control, which its
    `::after` draws and which takes no room in the layout (WCAG 2.2's 2.5.5); a text box takes it
    from the `label` around it, which carries the class. Each selector below names the element's
@@ -1009,17 +1010,51 @@ html:has([data-issue-page]) {
   }
 }
 
-/* A bar button that is also a design control (`ds-control`) takes the design language's one
-   control height for the width, 28 px from 768 px and 36 px below it, whichever pointer the
-   device has, where the bar above sets its own controls' height by the primary pointer (the
-   design's Part 3). */
-:is(a, button).ds-control.bar-control:not([hidden]) {
-  --bar-control-height: 28px;
+/* A row of the field list (`components/field-list.tsx`): a choice, Clear, Retry, a field row, a
+   held row. Its height is a floor, the design language's one control height by the primary
+   pointer - 28 px, and 36 px with a coarse one - with 4 px above and below its words, so a choice
+   whose words wrap grows to hold them rather than spill over the rows beside it. The rule takes
+   off the 44 px floor a button takes below 1280 px with a coarse pointer, and gives back the
+   display the row's own classes set (its grid or its flex row), where the floor's `inline-flex`
+   would lay its tracks out as a line of boxes: `revert-layer` rolls back to Tailwind's layer. */
+.field-control:not([hidden]) {
+  display: revert-layer;
+  min-height: 28px;
+  min-width: 0;
+  padding-block: 4px;
+  position: relative;
 }
 
-@media (width < 48rem) {
-  :is(a, button).ds-control.bar-control:not([hidden]) {
-    --bar-control-height: 36px;
+@media (pointer: coarse) {
+  .field-control:not([hidden]) {
+    min-height: 36px;
+  }
+}
+
+@media (any-pointer: coarse) {
+  /* With a finger a row's press square is at least 44 px tall, the row's own width, and takes no
+     room in the layout. It is drawn under every row (`z-index: -1`, in the stacking context of the
+     panel that holds the list, which `AnchoredPanel` draws fixed at a z-index of its own), so
+     where two rows meet a press lands on the row drawn there and never on the square of the one
+     beside it, and the square reaches past the list's first and last rows onto the panel's inset. */
+  .field-control:not([hidden])::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    inset-block: min(0px, calc(50% - 22px));
+    z-index: -1;
+  }
+
+  /* The list's search line (`FieldSearch`), the `label` of its text box: a press on the line is a
+     press on the box. Its square reaches up past the line's top to 44 px, onto the panel's inset,
+     and not down, where the first choice stands above the line's own square: the line sticks
+     over the choices (`z-10`), so a square reaching down would take the first choice's press. */
+  .field-search::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: min(0px, calc(100% - 44px));
+    bottom: 0;
   }
 }
 

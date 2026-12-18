@@ -5,7 +5,6 @@ import * as P from "./palette";
 import {
   badgeBlocking,
   calloutDangerBg,
-  calloutWarningBg,
   focusVisibleRing,
   pageInkText,
   primaryButtonBg,
@@ -672,7 +671,7 @@ registerText("decision pill: blocking", BADGE_BLOCKING_TEXT, ASK_BLOCK_PILL_BLOC
 registerText("danger text on danger callout", DANGER_TEXT, CALLOUT_DANGER_BG);
 registerText("danger text on warning callout", DANGER_TEXT, CALLOUT_WARNING_BG);
 registerText("danger text on surface-recessed", DANGER_TEXT, SURFACE_RECESSED);
-/** The issue header's Status pick is a neutral control: its solid dot carries the state signal
+/** The issue header's Status pick is a neutral control: its rings icon carries the state signal
  * while its label remains readable without requiring users to distinguish hues. */
 export const STATUS_PILL_BG = THEME_COLORS["surface-muted"];
 export const STATUS_PILL_TEXT = THEME_COLORS["status-pill-ink"];
@@ -680,8 +679,6 @@ export const statusPill = {
   bg: "bg-surface-muted",
   text: "text-status-pill-ink",
 };
-/** Decorative status-state dot inside `statusPill`; the adjacent selected value is its label. */
-export const statusPillDot = "bg-ink-muted";
 
 registerText("issue-status pill", STATUS_PILL_TEXT, STATUS_PILL_BG);
 
