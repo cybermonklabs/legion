@@ -135,7 +135,7 @@ var unionKinds = []string{"bodyStateUnion", "bodyKindUnion"}
 
 // unreadFields are the fields of a route declaration the rule reads a route's key, its handler and
 // its request from.
-var unreadFields = []string{routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldTestHook, routes.FieldVersions, routes.FieldOfINFRA979, routes.FieldBody, routes.FieldShape}
+var unreadFields = []string{routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldTestHook, routes.FieldVersions, routes.FieldOfINFRA979, routes.FieldNoRequestKey, routes.FieldBody, routes.FieldShape}
 
 func run(pass *analysis.Pass, census Census) error {
 	result := pass.ResultOf[program.Analyzer].(*program.Result)

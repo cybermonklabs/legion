@@ -45,17 +45,81 @@ const APIPackage = report.ModulePath + "/internal/dispatch/api"
 
 // The fields of a declaration the reader reads, which an Unread names.
 const (
-	FieldMethod      = "Method"
-	FieldPattern     = "Pattern"
-	FieldHandler     = "Handler"
-	FieldOAuthScopes = "OAuthScopes"
-	FieldTestHook    = "TestHook"
-	FieldVersions    = "Versions"
-	FieldOfINFRA979  = "OfINFRA979"
-	FieldQuery       = "Query"
-	FieldBody        = "Body"
-	FieldShape       = "Shape"
+	FieldMethod       = "Method"
+	FieldPattern      = "Pattern"
+	FieldHandler      = "Handler"
+	FieldOAuthScopes  = "OAuthScopes"
+	FieldTestHook     = "TestHook"
+	FieldVersions     = "Versions"
+	FieldOfINFRA979   = "OfINFRA979"
+	FieldQuery        = "Query"
+	FieldBody         = "Body"
+	FieldShape        = "Shape"
+	FieldNoRequestKey = "NoRequestKey"
 )
+
+// readFields is each field of routeDecl and routeRow the reader reads into a declaration.
+var readFields = map[string][]string{
+	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldTestHook},
+	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey},
+}
+
+// Unmodelled is each field of routeDecl and routeRow the reader leaves unread, by its struct, with
+// why no rule about routes depends on it: none changes a route's method, pattern, handler or
+// scopes, the versions that serve it, whether the decoder reads it, its query and body types, or
+// whether register keys it. The reader lists as unreadable each field of either struct that it
+// neither reads nor names here, so a field that comes to decide one of those, as NoRequestKey
+// decides keyedMethod, is reported by every rule about routes until the reader reads it.
+var Unmodelled = map[string]map[string]string{
+	"routeDecl": {
+		"Auth":                "who may call the route, which its handler checks",
+		"Description":         "the route's prose",
+		"VariesOnAsks":        "that its answer depends on the Dispatch-Asks header",
+		"Successor":           "the /api/v2 route its Link header names",
+		"WriteClass":          "the write class the project check reads",
+		"ID":                  "what the {id} of its pattern names",
+		"Read":                "the read class of a GET route",
+		"ResultsScope":        "that a results token may call it",
+		"CreatesCredential":   "that a box sign-in with approve cannot call it",
+		"ApproveOnly":         "that an approve-only token may call it",
+		"ApproveState":        "the state an approve-only token may send its successor",
+		"ApproveApprovalAsks": "that an approve-only token may answer an approval request",
+	},
+	"routeRow": {
+		"Auth":                    "who may call the route, which its handler checks",
+		"Description":             "the route's prose",
+		"VariesOnAsks":            "that its answer depends on the Dispatch-Asks header",
+		"Resource":                "the noun its path names",
+		"Kind":                    "what its resource is",
+		"Key":                     "the path segments that name one item",
+		"TimeFields":              "the time fields a windowed read takes",
+		"Position":                "the field a log's after and before read",
+		"CrossProject":            "that it reads across projects",
+		"Refusals":                "the refusals it answers",
+		"List":                    "a list's limit bounds",
+		"Authorities":             "the scopes one value of a request needs beside OAuthScopes",
+		"CreatesCredential":       "that a box sign-in with approve cannot call it",
+		"CreatesCredentialStates": "the states of it a box sign-in with approve cannot call",
+		"Scope":                   "the write class the project check reads",
+		"ProjectOf":               "the path object whose project its write belongs to",
+		"SessionPath":             "the path value that names the session its write belongs to",
+		"IDs":                     "what the {id} of its pattern names",
+		"Read":                    "the read class of a GET route",
+		"CallerIntrospection":     "that every credential class reaches it",
+		"CLI":                     "the commands that call it",
+		"NoCommand":               "why no command calls it",
+		"DataChecks":              "the checks its handler makes on the data, for clients",
+		"BodyLimit":               "the largest body it reads",
+		"RefusesClosedOwner":      "that an owner's closed state refuses its upload",
+		"Replay":                  "how a repeat of its keyed write is answered",
+		"Reread":                  "how a repeat of its keyed write is read again",
+		"Resumes":                 "that its keyed write commits its steps one by one",
+		"RefuseKey":               "how its keyed write refuses a key",
+		"KeyedFor":                "the recovery a body variant of its keyed write selects",
+		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
+		"DocumentOwner":           "whose documents its path looks a slug up among",
+	},
+}
 
 // Analyzer reads the route table of package api, and carries it to every package that imports
 // one carrying it.
@@ -73,7 +137,8 @@ var Analyzer = &analysis.Analyzer{
 type Table struct {
 	Declarations []Declaration
 	// Unreadable is each call of declareRoute or declareRow the reader could not read as a
-	// declaration at all, and each of the two functions the package does not declare.
+	// declaration at all, each of the two functions the package does not declare, and each field of
+	// routeDecl and routeRow the reader neither reads nor names in Unmodelled.
 	Unreadable []Unread
 }
 
@@ -114,6 +179,8 @@ type Declaration struct {
 	OfINFRA979 bool
 	// OnlyV2 is a routeRow whose Versions is onlyV2, served at /api/v2 alone.
 	OnlyV2 bool
+	// NoRequestKey is a routeRow declared with NoRequestKey, which register never keys.
+	NoRequestKey bool
 	// Query is the type of the struct the route's query keys are declared by, as
 	// types.TypeString writes it: a routeDecl's Shape.Params, a routeRow's Query; "" for none.
 	Query string
@@ -151,10 +218,10 @@ func (d *Declaration) Unknown(field string) bool {
 }
 
 // Unread is each call of declareRoute or declareRow the reader could not read as a declaration at
-// all, and each of the two functions the package does not declare (Table.Unreadable), then each
-// field it could not read of each declaration of the table that is one of fields, in the table's
-// order and then each declaration's: what a rule that reads those fields reports, never passing a
-// row over.
+// all, each of the two functions the package does not declare and each field of routeDecl and
+// routeRow it neither reads nor names in Unmodelled (Table.Unreadable), then each field it could
+// not read of each declaration of the table that is one of fields, in the table's order and then
+// each declaration's: what a rule that reads those fields reports, never passing a row over.
 func (t *Table) Unread(fields ...string) iter.Seq[Unread] {
 	return func(yield func(Unread) bool) {
 		for _, unread := range t.Unreadable {
@@ -184,7 +251,7 @@ func (d *Declaration) String() string {
 	for _, mark := range []struct {
 		on   bool
 		name string
-	}{{d.TestHook, "hook"}, {d.OfINFRA979, "979"}, {d.OnlyV2, "onlyV2"}, {d.Multipart, "multipart"}} {
+	}{{d.TestHook, "hook"}, {d.OfINFRA979, "979"}, {d.OnlyV2, "onlyV2"}, {d.NoRequestKey, "nokey"}, {d.Multipart, "multipart"}} {
 		if mark.on {
 			text.WriteString(" " + mark.name)
 		}
@@ -273,9 +340,12 @@ func (r Route) V2Bound() bool {
 	return r.V2 && r.Decoded()
 }
 
-// Keyed is keyedMethod: a POST or a PATCH, and a PUT or a DELETE of a route the rules of /api/v2
-// bind.
+// Keyed is keyedMethod: never a routeRow declared with NoRequestKey; otherwise a POST or a PATCH,
+// and a PUT or a DELETE of a route the rules of /api/v2 bind.
 func (r Route) Keyed() bool {
+	if r.Declaration.NoRequestKey {
+		return false
+	}
 	switch r.Method {
 	case http.MethodPost, http.MethodPatch:
 		return true
@@ -460,9 +530,36 @@ func (r *reader) table() {
 	for index := range r.result.Declared {
 		r.result.Declared[index].Declaration = &r.result.Table.Declarations[index]
 	}
+	for _, name := range []string{"routeDecl", "routeRow"} {
+		r.coverFields(name)
+	}
 }
 
-// unreadable lists a declaration the reader could not read at all.
+// coverFields lists as unreadable each field of the package's struct name that the reader neither
+// reads (readFields) nor names in Unmodelled, at the field. A package that declares no such
+// struct lists nothing here: its declare function's absence, or its declarations', says so.
+func (r *reader) coverFields(name string) {
+	declared, ok := r.pass.Pkg.Scope().Lookup(name).(*types.TypeName)
+	if !ok {
+		return
+	}
+	shape, ok := declared.Type().Underlying().(*types.Struct)
+	if !ok {
+		return
+	}
+	for index := range shape.NumFields() {
+		field := shape.Field(index)
+		if _, unmodelled := Unmodelled[name][field.Name()]; unmodelled || slices.Contains(readFields[name], field.Name()) {
+			continue
+		}
+		r.unreadable(field.Pos(), fmt.Sprintf("%s's field %s is one the route reader neither reads nor names in routes.Unmodelled: "+
+			"read it into the declaration where it changes what a rule about routes reads of a route, as NoRequestKey decides whether register keys it, "+
+			"or name it in routes.Unmodelled with why no such rule depends on it", name, field.Name()))
+	}
+}
+
+// unreadable lists what the reader could not read at all: a declaration, a declare function the
+// package lacks, or a field of routeDecl or routeRow it neither reads nor names in Unmodelled.
 func (r *reader) unreadable(at token.Pos, why string) {
 	r.result.Table.Unreadable = append(r.result.Table.Unreadable, Unread{Site: r.site(at), Why: why, pos: at})
 }
@@ -591,6 +688,11 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 		if marked, ok := fields[FieldOfINFRA979]; ok {
 			if declaration.OfINFRA979, ok = r.boolean(marked); !ok {
 				unread(FieldOfINFRA979, marked, "an OfINFRA979 that is no constant")
+			}
+		}
+		if exempt, ok := fields[FieldNoRequestKey]; ok {
+			if declaration.NoRequestKey, ok = r.boolean(exempt); !ok {
+				unread(FieldNoRequestKey, exempt, "a NoRequestKey that is no constant")
 			}
 		}
 		if query, ok := fields[FieldQuery]; ok {

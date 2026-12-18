@@ -37,12 +37,12 @@ type routeDecl struct {
 }
 
 type routeRow struct {
-	Method     string
-	Pattern    string
-	Handler    http.HandlerFunc
-	Versions   routeVersions
-	OfINFRA979 bool
-	Body       requestBody
+	Method                   string
+	Pattern                  string
+	Handler                  http.HandlerFunc
+	Versions                 routeVersions
+	OfINFRA979, NoRequestKey bool
+	Body                     requestBody
 }
 
 func declareRoute(route routeDecl) routeDecl { return route }
@@ -109,3 +109,7 @@ var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/replie
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/drafts", Handler: (*server).postDraft, Shape: routeShape{Request: commentInput{}}})
 
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/pins", Handler: (*server).postPin})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/projects/{key}/rank", Handler: s.postRank, NoRequestKey: true, Body: requestBody{Kind: bodyJSON, Type: commentInput{}}}
+})
