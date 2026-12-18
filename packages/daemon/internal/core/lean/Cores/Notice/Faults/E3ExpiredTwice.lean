@@ -47,9 +47,9 @@ theorem refutes : ¬ EscalatedAtMostOnce step := by
     intro i' h1 h2
     obtain rfl | rfl | rfl : i' = 3 ∨ i' = 4 ∨ i' = 5 := by omega
     all_goals decide
-  have h4 : effectsAt step l evs 4 = [.escalate 1 2] := by decide
-  have h5 : effectsAt step l evs 5 = [.escalate 1 3] := by decide
-  exact absurd (h.2 l evs 2 1 r1 .plain 0 4 2 5 3 (by decide) (by decide) hfresh (by decide)
+  have h4 : effectsAt step l evs 4 = [.escalate 1 2 10] := by decide
+  have h5 : effectsAt step l evs 5 = [.escalate 1 3 9] := by decide
+  exact absurd (h.2 l evs 2 1 r1 .plain 0 4 2 10 5 3 9 (by decide) (by decide) hfresh (by decide)
     (by decide) (by rw [h4]; simp) (by rw [h5]; simp)) (by decide)
 
 /--
@@ -59,7 +59,7 @@ info: 'Notice.Faults.E3ExpiredTwice.refutes' depends on axioms: [propext, Quot.s
 
 /-- The model meets the same instance of clause 2: it publishes the notice to the controller at the
 first dead letter, and the second changes nothing. -/
-theorem control : effectsAt Notice.step l evs 4 = [.escalate 1 2] ∧
+theorem control : effectsAt Notice.step l evs 4 = [.escalate 1 2 10] ∧
     effectsAt Notice.step l evs 5 = [] ∧
     (stateAt Notice.step l evs 6).notices = (stateAt Notice.step l evs 5).notices := by
   decide
@@ -77,10 +77,10 @@ theorem refutes_late : ¬ EscalatedAtMostOnce step := by
     intro i' h1 h2
     obtain rfl | rfl | rfl : i' = 3 ∨ i' = 4 ∨ i' = 5 := by omega
     all_goals decide
-  have h4 : effectsAt step l evsLate 4 = [.escalate 1 2] := by decide
-  have h5 : effectsAt step l evsLate 5 = [.escalate 1 3] := by decide
-  exact absurd (h.2 l evsLate 2 1 r1 .plain 0 4 2 5 3 (by decide) (by decide) hfresh (by decide)
-    (by decide) (by rw [h4]; simp) (by rw [h5]; simp)) (by decide)
+  have h4 : effectsAt step l evsLate 4 = [.escalate 1 2 10] := by decide
+  have h5 : effectsAt step l evsLate 5 = [.escalate 1 3 7] := by decide
+  exact absurd (h.2 l evsLate 2 1 r1 .plain 0 4 2 10 5 3 7 (by decide) (by decide) hfresh
+    (by decide) (by decide) (by rw [h4]; simp) (by rw [h5]; simp)) (by decide)
 
 /--
 info: 'Notice.Faults.E3ExpiredTwice.refutes_late' depends on axioms: [propext, Quot.sound]
@@ -89,7 +89,7 @@ info: 'Notice.Faults.E3ExpiredTwice.refutes_late' depends on axioms: [propext, Q
 
 /-- The model meets the same instance of clause 2: it publishes the notice to the controller at the
 bound, and the late dead letter changes nothing. -/
-theorem control_late : effectsAt Notice.step l evsLate 4 = [.escalate 1 2] ∧
+theorem control_late : effectsAt Notice.step l evsLate 4 = [.escalate 1 2 10] ∧
     effectsAt Notice.step l evsLate 5 = [] ∧
     (stateAt Notice.step l evsLate 6).notices = (stateAt Notice.step l evsLate 5).notices := by
   decide

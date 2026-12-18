@@ -29,6 +29,9 @@ row of the Go core's table, checked by `decide` over the copy, under the keep of
 - `holder_dead_letter_escalates`: a publish answered 200 `holder` whose holder lost the role before
   it acknowledged the frame, so the takeover's copy on the kept lane expires: its dead letter sends
   the notice to the controller.
+- `republish_keeps_time_left`, `no_publish_without_keep_left`: at the recipient, a republish asks
+  Envoy for the keep left, and none goes once that is gone (#10368).
+- `controller_republish_keeps_time_left`: the same at the controller (LEGION's rule (2)).
 - `controller_dead_letter`: the controller's dead letter writes the notice into the outage item,
   and the bound there does so where no dead letter comes.
 - `taken_at_controller`: Envoy's receipt that a controller session took the controller's copy ends
@@ -55,7 +58,7 @@ def waiting (es : List Event) : List (Id × Target) :=
 /-- Envoy drops role 1's kept copy and its dead letter comes at 12, before the bound at 15. The core
 sends the notice to the controller then (attempt 2); the bound at 15 changes nothing. -/
 theorem dead_letter_in_time :
-    lastEffects (kept ++ [.expired 1 r1 12]) = [.escalate 1 2] ∧
+    lastEffects (kept ++ [.expired 1 r1 12]) = [.escalate 1 2 10] ∧
     waiting (kept ++ [.expired 1 r1 12]) = [(1, .controller)] ∧
     lastEffects (kept ++ [.expired 1 r1 12, .tick 15]) = [] ∧
     waiting (kept ++ [.expired 1 r1 12, .tick 15]) = [(1, .controller)] := by
@@ -89,7 +92,7 @@ theorem envoy_down_bound :
     lastEffects (kept ++ [.tick 10]) = [] ∧
     lastEffects (kept ++ [.tick 14]) = [] ∧
     waiting (kept ++ [.tick 14]) = [(1, r1)] ∧
-    lastEffects (kept ++ [.tick 15]) = [.escalate 1 2] ∧
+    lastEffects (kept ++ [.tick 15]) = [.escalate 1 2 10] ∧
     waiting (kept ++ [.tick 15]) = [(1, .controller)] := by
   decide
 
@@ -156,10 +159,10 @@ frame: Envoy's takeover copied the frame onto role 1's kept lane, and that copy 
 session taking it. Its dead letter at 12 sends the notice to the controller (attempt 2), and the
 bound at 15 then changes nothing. Where no dead letter comes, the bound at 15 does so. -/
 theorem holder_dead_letter_escalates :
-    lastEffects (atHolder ++ [.expired 1 r1 12]) = [.escalate 1 2] ∧
+    lastEffects (atHolder ++ [.expired 1 r1 12]) = [.escalate 1 2 10] ∧
     waiting (atHolder ++ [.expired 1 r1 12]) = [(1, .controller)] ∧
     lastEffects (atHolder ++ [.expired 1 r1 12, .tick 15]) = [] ∧
-    lastEffects (atHolder ++ [.tick 15]) = [.escalate 1 2] := by
+    lastEffects (atHolder ++ [.tick 15]) = [.escalate 1 2 10] := by
   decide
 
 /--
@@ -193,15 +196,34 @@ theorem no_publish_without_keep_left :
     waiting [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 10] = [(1, r1)] ∧
     lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 10, .tick 14] = [] ∧
     lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 10, .tick 15] =
-      [.escalate 1 2] ∧
+      [.escalate 1 2 10] ∧
     lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 10, .expired 1 r1 12] =
-      [.escalate 1 2] := by
+      [.escalate 1 2 10] := by
   decide
 
 /--
 info: 'Notice.ExpiryRows.no_publish_without_keep_left' does not depend on any axioms
 -/
 #guard_msgs in #print axioms no_publish_without_keep_left
+
+/-- At the controller, a republish asks Envoy for the keep left there too (LEGION's rule (2)): the
+notice goes to the controller at 15, the bound at its recipient, asking for the whole keep, 10; its
+publish there fails at 18, and the republish asks for 7, the time left of the keep from 15; with
+the failure at 25, no keep left, it publishes nothing and waits for the controller bound at 30,
+which writes the outage. -/
+theorem controller_republish_keeps_time_left :
+    lastEffects (kept ++ [.tick 15]) = [.escalate 1 2 10] ∧
+    lastEffects (kept ++ [.tick 15, .result 1 2 .failed 18]) = [.escalate 1 3 7] ∧
+    lastEffects (kept ++ [.tick 15, .result 1 2 .failed 25]) = [] ∧
+    waiting (kept ++ [.tick 15, .result 1 2 .failed 25]) = [(1, .controller)] ∧
+    lastEffects (kept ++ [.tick 15, .result 1 2 .failed 25, .tick 29]) = [] ∧
+    lastEffects (kept ++ [.tick 15, .result 1 2 .failed 25, .tick 30]) = [.outage 1] := by
+  decide
+
+/--
+info: 'Notice.ExpiryRows.controller_republish_keeps_time_left' does not depend on any axioms
+-/
+#guard_msgs in #print axioms controller_republish_keeps_time_left
 
 /-- At the controller, sent there at 12: Envoy's dead letter of the controller's copy at 25 writes
 the notice into the outage item; where none comes, the bound at 27, the publish's time plus the keep
@@ -243,7 +265,7 @@ theorem dead_letter_while_awaiting :
     lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .expired 1 r1 12, .result 1 1 .held 13] =
       [] ∧
     lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .expired 1 r1 12, .result 1 1 .held 13,
-      .tick 15] = [.escalate 1 2] := by
+      .tick 15] = [.escalate 1 2 10] := by
   decide
 
 /--

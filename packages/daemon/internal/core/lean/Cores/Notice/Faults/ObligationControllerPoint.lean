@@ -59,7 +59,7 @@ the notice still waits at its recipient after it. The plant sends it to the cont
 theorem control : ¬ MovesOn 1 r1 .plain (effectsAt Notice.step Limits.default evs 3) ∧
     MayWait (stateAt Notice.step Limits.default evs 4) r1 .plain ∧
     effectsAt Notice.step Limits.default evs 3 = [] ∧
-    effectsAt step Limits.default evs 3 = [.escalate 1 2] ∧
+    effectsAt step Limits.default evs 3 = [.escalate 1 2 3_600_000] ∧
     MayWait (stateAt step Limits.default evs 4) r1 .plain := by
   decide
 

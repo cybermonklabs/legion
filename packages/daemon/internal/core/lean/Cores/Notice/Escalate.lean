@@ -103,11 +103,11 @@ theorem runOf_sentLe (l : Limits) (s : State) (evs : List Event) (h : SentLe s) 
 /-- A decision that publishes `x` to the controller leaves it there, plain, or ends it into the
 outage item. -/
 def EscOk (x : Notice) (p : Option Notice × List Effect) : Prop :=
-  ∀ a, Effect.escalate x.id a ∈ p.2 →
+  ∀ a kf, Effect.escalate x.id a kf ∈ p.2 →
     (p.1 = none ∧ Effect.outage x.id ∈ p.2) ∨ ∃ y, p.1 = some y ∧ y.target = .controller ∧ y.kind = .plain
 
 theorem escOk_moveOn (l : Limits) (σ : State) (x : Notice) : EscOk x (moveOn l σ x) := by
-  intro a ha
+  intro a kf ha
   rcases moveOn_cases l σ x with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ |
       ⟨hk, -, -, he⟩ <;> rw [he] at ha ⊢
   · simp at ha
@@ -119,40 +119,40 @@ theorem escOk_publish (l : Limits) (σ : State) (x : Notice) : EscOk x (publish 
   cases hc : canSend σ x
   · rw [publish_of_not hc]; exact escOk_moveOn l σ x
   · rw [publish_of_canSend hc]
-    intro a ha
+    intro a kf ha
     rcases List.mem_append.mp ha with ha | ha
     · have ht := escalate_sendTo (x := bump x) ha
       exact Or.inr ⟨bump x, rfl, ht, plain_of_canSend_controller hc ht⟩
-    · exact absurd ha ((startFor_not σ _ _).2.2.2 a)
+    · exact absurd ha ((startFor_not σ _ _).2.2.2 a kf)
 
 theorem escOk_settle (l : Limits) (σ : State) (x : Notice) : EscOk x (settle l σ x) := by
   cases hm : mustMove l σ x
-  · rw [settle_of_stay hm]; intro a ha; simp at ha
+  · rw [settle_of_stay hm]; intro a kf ha; simp at ha
   · rw [settle_of_move hm]; exact escOk_moveOn l σ x
 
 theorem escOk_evolve (l : Limits) (s : State) (e : Event) (x : Notice) : EscOk x (evolve l s e x) := by
   rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ | ⟨t, tm, -, he⟩ <;> rw [he]
-  · intro a ha; simp at ha
+  · intro a kf ha; simp at ha
   · cases o with
-    | stored => intro a ha; simp [onResult] at ha
-    | held => intro a ha; simp [onResult] at ha
+    | stored => intro a kf ha; simp [onResult] at ha
+    | held => intro a kf ha; simp [onResult] at ha
     | refused _ => exact escOk_moveOn l _ x
     | failed =>
       rcases failed_cases l (clocked s e) x with ⟨-, hf⟩ | ⟨hc, -, -, hf⟩ | ⟨-, -, -, hf⟩ <;> rw [hf]
       · exact escOk_moveOn l _ x
       · rw [← publish_of_canSend (l := l) hc]; exact escOk_publish l _ x
-      · intro a ha; simp at ha
+      · intro a kf ha; simp at ha
   · exact escOk_moveOn l _ x
-  · intro a ha; simp at ha
+  · intro a kf ha; simp at ha
 
 /-- A publish to the controller leaves the notice held there, plain, under a keep that started at or
 before the step's time, or writes it into the outage item in the same step. -/
-theorem escalate_after {l : Limits} {s : State} {e : Event} {n : Id} {a : Nat} (hu : Unique s)
-    (hle : SentLe s) (h : Effect.escalate n a ∈ (step l s e).2) :
+theorem escalate_after {l : Limits} {s : State} {e : Event} {n : Id} {a : Nat} {kf : Time}
+    (hu : Unique s) (hle : SentLe s) (h : Effect.escalate n a kf ∈ (step l s e).2) :
     Effect.outage n ∈ (step l s e).2 ∨
       ∃ y, find n (step l s e).1.notices = some y ∧ y.target = .controller ∧ y.kind = .plain ∧
         y.sent ≤ max s.now e.time := by
-  have hs : ∀ t, Effect.escalate n a ≠ .start n t := by intro t h; cases h
+  have hs : ∀ t, Effect.escalate n a kf ≠ .start n t := by intro t h; cases h
   have hpost := step_sentLe l s e hle
   have hpn := step_now l s e
   -- `y` held after the step: its keep started by the step's time
@@ -162,7 +162,7 @@ theorem escalate_after {l : Limits} {s : State} {e : Event} {n : Id} {a : Nat} (
     ⟨y, hy, ht, hk, by rw [← hpn]; exact hpost y (find_some hy).1⟩
   -- the decision `q` on the notice publishes it to the controller; the settle follows
   have core : ∀ (w : Notice) (q : Option Notice × List Effect), w.id = n → Keeps w q → EscOk w q →
-      Effect.escalate n a ∈ q.2 → (∀ g ∈ q.2, g ∈ (step l s e).2) →
+      Effect.escalate n a kf ∈ q.2 → (∀ g ∈ q.2, g ∈ (step l s e).2) →
       find n (step l s e).1.notices = q.1.bind (fun z => (settle l (mid l s e).1 z).1) →
       (∀ z, q.1 = some z → ∀ g ∈ (settle l (mid l s e).1 z).2, g ∈ (step l s e).2) →
       Effect.outage n ∈ (step l s e).2 ∨
@@ -170,7 +170,7 @@ theorem escalate_after {l : Limits} {s : State} {e : Event} {n : Id} {a : Nat} (
           y.sent ≤ max s.now e.time := by
     intro w q hwn hkq hok hq hsubq hf hsubz
     rw [← hwn] at hq
-    rcases hok a hq with ⟨-, ho⟩ | ⟨y, hy, hyt, hyk⟩
+    rcases hok a kf hq with ⟨-, ho⟩ | ⟨y, hy, hyt, hyk⟩
     · exact Or.inl (hwn ▸ hsubq _ ho)
     · have hyn : y.id = n := (hkq.1 y hy).1.trans hwn
       rw [hy] at hf
@@ -178,7 +178,7 @@ theorem escalate_after {l : Limits} {s : State} {e : Event} {n : Id} {a : Nat} (
       · exact Or.inr (held y (by rw [hf]; simp [hst]) hyt hyk)
       · exact Or.inl (hsubz y hy _ (by rw [hst, hyn]; simp))
   -- the settle itself publishes to the controller
-  have viaSettle : ∀ z, z.id = n → Effect.escalate n a ∈ (settle l (mid l s e).1 z).2 →
+  have viaSettle : ∀ z, z.id = n → Effect.escalate n a kf ∈ (settle l (mid l s e).1 z).2 →
       (∀ g ∈ (settle l (mid l s e).1 z).2, g ∈ (step l s e).2) →
       ((settle l (mid l s e).1 z).1 = none ∨ find n (step l s e).1.notices = (settle l (mid l s e).1 z).1) →
       Effect.outage n ∈ (step l s e).2 ∨
@@ -186,7 +186,7 @@ theorem escalate_after {l : Limits} {s : State} {e : Event} {n : Id} {a : Nat} (
           y.sent ≤ max s.now e.time := by
     intro z hzn h' hsub hf
     rw [← hzn] at h'
-    rcases escOk_settle l (mid l s e).1 z a h' with ⟨-, ho⟩ | ⟨y, hy, hyt, hyk⟩
+    rcases escOk_settle l (mid l s e).1 z a kf h' with ⟨-, ho⟩ | ⟨y, hy, hyt, hyk⟩
     · exact Or.inl (hzn ▸ hsub _ ho)
     · rcases hf with hf | hf
       · rw [hy] at hf; cases hf
@@ -215,11 +215,11 @@ theorem escalate_after {l : Limits} {s : State} {e : Event} {n : Id} {a : Nat} (
 /-- A decision on a notice at its recipient that publishes it to the controller is a move on: it
 leaves it at the controller under a keep that starts at the decision's clock. -/
 def RoleEscOk (σ : State) (x : Notice) (p : Option Notice × List Effect) : Prop :=
-  ∀ a, Effect.escalate x.id a ∈ p.2 →
+  ∀ a kf, Effect.escalate x.id a kf ∈ p.2 →
     p.1 = some (toController σ x) ∧ x.kind = .plain ∧ σ.controller.takes = true
 
 theorem roleEscOk_moveOn (l : Limits) (σ : State) (x : Notice) : RoleEscOk σ x (moveOn l σ x) := by
-  intro a ha
+  intro a kf ha
   rcases moveOn_cases l σ x with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ |
       ⟨hk, -, hc, he⟩ <;> rw [he] at ha ⊢
   · simp at ha
@@ -232,14 +232,14 @@ theorem roleEscOk_publish (l : Limits) (σ : State) (x : Notice) (ht : x.target 
   cases hc : canSend σ x
   · rw [publish_of_not hc]; exact roleEscOk_moveOn l σ x
   · rw [publish_of_canSend hc]
-    intro a ha
+    intro a kf ha
     rcases List.mem_append.mp ha with ha | ha
     · exact absurd (escalate_sendTo (x := bump x) ha) ht
-    · exact absurd ha ((startFor_not σ _ _).2.2.2 a)
+    · exact absurd ha ((startFor_not σ _ _).2.2.2 a kf)
 
 theorem roleEscOk_settle (l : Limits) (σ : State) (x : Notice) : RoleEscOk σ x (settle l σ x) := by
   cases hm : mustMove l σ x
-  · rw [settle_of_stay hm]; intro a ha; simp at ha
+  · rw [settle_of_stay hm]; intro a kf ha; simp at ha
   · rw [settle_of_move hm]; exact roleEscOk_moveOn l σ x
 
 /-- The settle, in `mid`, of a notice a decision put at the controller: it awaits the answer to that
@@ -251,23 +251,23 @@ theorem settle_after_toController {l : Limits} {s : State} {e : Event} {w : Noti
 /-- The first publish to the controller of a notice held at its recipient: the notice is held at the
 controller under a keep that starts at the step's time. -/
 theorem role_escalate {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice} {a : Nat}
-    (hu : Unique s) (hx : find n s.notices = some x) (ht : x.target ≠ .controller)
-    (h : Effect.escalate n a ∈ (step l s e).2) :
+    {kf : Time} (hu : Unique s) (hx : find n s.notices = some x) (ht : x.target ≠ .controller)
+    (h : Effect.escalate n a kf ∈ (step l s e).2) :
     ∃ y, find n (step l s e).1.notices = some y ∧ y.target = .controller ∧ y.kind = .plain ∧
       y.sent = max s.now e.time := by
-  have hs : ∀ t, Effect.escalate n a ≠ .start n t := by intro t h; cases h
+  have hs : ∀ t, Effect.escalate n a kf ≠ .start n t := by intro t h; cases h
   have hxn := (find_some hx).2
   obtain ⟨hf, -, -, -⟩ := step_held (l := l) (e := e) hu hx
   obtain ⟨hr, hsrc⟩ := named_held (l := l) (e := e) hu hx h rfl hs
   have hmn := mid_now l s e
   -- the settle, in `mid`, of a notice at `x`'s target
   have atRole : ∀ z, (evolve l s e x).1 = some z → z.target ≠ .controller → z.id = n →
-      Effect.escalate n a ∈ (settle l (mid l s e).1 z).2 →
+      Effect.escalate n a kf ∈ (settle l (mid l s e).1 z).2 →
       ∃ y, find n (step l s e).1.notices = some y ∧ y.target = .controller ∧ y.kind = .plain ∧
         y.sent = max s.now e.time := by
     intro z hz _ hzn h'
     rw [← hzn] at h'
-    obtain ⟨hsome, hk, -⟩ := roleEscOk_settle l (mid l s e).1 z a h'
+    obtain ⟨hsome, hk, -⟩ := roleEscOk_settle l (mid l s e).1 z a kf h'
     exact ⟨_, by rw [hf, hz]; exact hsome, toController_target _ _,
       by simpa [toController] using hk, by show (mid l s e).1.now = _; exact hmn⟩
   have viaMove : evolve l s e x = moveOn l (clocked s e) x →
@@ -276,7 +276,7 @@ theorem role_escalate {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice}
     intro he
     rcases hsrc with h' | ⟨z, hz, h'⟩
     · rw [he, ← hxn] at h'
-      obtain ⟨hsome, hk, -⟩ := roleEscOk_moveOn l (clocked s e) x a h'
+      obtain ⟨hsome, hk, -⟩ := roleEscOk_moveOn l (clocked s e) x a kf h'
       exact ⟨toController (clocked s e) x, by rw [hf, he, hsome]; simp [settle_after_toController],
         toController_target _ _, by simpa [toController] using hk, rfl⟩
     · rw [he] at hz
@@ -303,7 +303,7 @@ theorem role_escalate {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice}
     · rw [he] at h'
       rcases List.mem_append.mp h' with h'' | h''
       · exact absurd (escalate_sendTo (x := bump x) h'') ht
-      · exact absurd h'' ((startFor_not _ _ _).2.2.2 a)
+      · exact absurd h'' ((startFor_not _ _ _).2.2.2 a kf)
     · rw [he] at hz; simp at hz
       exact atRole z (by rw [he, ← hz]) (by rw [← hz]; exact ht) (by rw [← hz]; exact hxn) h'
   · rcases hsrc with h' | ⟨z, hz, h'⟩
@@ -314,8 +314,8 @@ theorem role_escalate {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice}
 
 /-- The first publish to the controller of a plain notice a raise addresses to a role. -/
 theorem role_escalate_new {l : Limits} {s : State} {n : Id} {r : Role} {k : Kind} {tm : Time}
-    {a : Nat} (hu : Unique s) (hn : find n s.notices = none)
-    (h : Effect.escalate n a ∈ (step l s (.raise n (.role r) k tm)).2) :
+    {a : Nat} {kf : Time} (hu : Unique s) (hn : find n s.notices = none)
+    (h : Effect.escalate n a kf ∈ (step l s (.raise n (.role r) k tm)).2) :
     ∃ y, find n (step l s (.raise n (.role r) k tm)).1.notices = some y ∧ y.target = .controller ∧
       y.kind = .plain ∧ y.sent = max s.now tm := by
   obtain ⟨hf, -, -, -⟩ := step_new (l := l) (t := .role r) (k := k) (tm := tm) hu hn
@@ -324,7 +324,7 @@ theorem role_escalate_new {l : Limits} {s : State} {n : Id} {r : Role} {k : Kind
     rw [fresh_target]; simp
   rcases named_new (l := l) hu hn h rfl with h' | ⟨z, hz, h'⟩
   · obtain ⟨hsome, hk, -⟩ := roleEscOk_publish l (clocked s (.raise n (.role r) k tm))
-        (fresh (clocked s (.raise n (.role r) k tm)) n (.role r) k) hft a h'
+        (fresh (clocked s (.raise n (.role r) k tm)) n (.role r) k) hft a kf h'
     exact ⟨toController (clocked s (.raise n (.role r) k tm))
         (fresh (clocked s (.raise n (.role r) k tm)) n (.role r) k),
       by rw [hf, hsome]; simp [settle_after_toController], toController_target _ _,
@@ -338,10 +338,10 @@ theorem role_escalate_new {l : Limits} {s : State} {n : Id} {r : Role} {k : Kind
       · rw [hst] at h'; simp at h'
     · rw [publish_of_canSend hc] at hz
       simp at hz; subst hz
-      have h'' : Effect.escalate (bump (fresh (clocked s (.raise n (.role r) k tm)) n (.role r) k)).id a ∈
+      have h'' : Effect.escalate (bump (fresh (clocked s (.raise n (.role r) k tm)) n (.role r) k)).id a kf ∈
           (settle l (mid l s (.raise n (.role r) k tm)).1
             (bump (fresh (clocked s (.raise n (.role r) k tm)) n (.role r) k))).2 := h'
-      obtain ⟨hsome, hk, -⟩ := roleEscOk_settle l _ _ a h''
+      obtain ⟨hsome, hk, -⟩ := roleEscOk_settle l _ _ a kf h''
       exact ⟨_, by rw [hf, publish_of_canSend hc]; exact hsome, toController_target _ _,
         by simpa [toController] using hk, by show (mid l s _).1.now = _; rw [hmn]; rfl⟩
 

@@ -87,7 +87,7 @@ info: 'Notice.Faults.H1HolderReached.refutes_reach' depends on axioms: [propext,
 /-- The model meets the same instance of clause 6: it sends the notice to the controller at the
 dead letter (event 4). The plant drops it at the answer and does nothing at the dead letter. -/
 theorem control_reach : MovesOn 1 r1 .plain (effectsAt Notice.step l evs 4) ∧
-    effectsAt Notice.step l evs 4 = [.escalate 1 2] ∧
+    effectsAt Notice.step l evs 4 = [.escalate 1 2 10] ∧
     effectsAt step l evs 3 = [] ∧ (stateAt step l evs 4).notices = [] ∧
     effectsAt step l evs 4 = [] ∧ effectsAt step l evs 5 = [] := by
   decide

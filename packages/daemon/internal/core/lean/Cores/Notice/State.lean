@@ -202,19 +202,23 @@ def Event.time : Event → Time
   `keepFor`: the time left of the notice's keep at that role, its first publish there plus
   `Limits.keep` less the clock (ProtocolModels' Quint model, #10368, as LEGION relayed its fault
   and chose the fix on 2026-12-18).
-  Each publish asks for the time left, never the full keep again, so no copy Envoy keeps outlives
-  the notice's bound at that role (`Cores.Notice.Spec.KeptWithinBound`).
 - `start`: a session of `t` is wanted for notice `n` (design row 21: "A session started for a
   message stays wanted until its first turn ends").
-- `escalate`: publish `attempt` of notice `n` to the project's controller.
+- `escalate`: publish `attempt` of notice `n` to the project's controller, asking Envoy to keep it
+  for `keepFor`, the time left of the notice's keep at the controller: the whole keep at its first
+  publish there, and what is left of it at each republish (LEGION's rule (2) of 2026-12-18 covers
+  the controller stage too).
 - `issue`: write notice `n` on its issue as a Dispatch message.
 - `alert`: the deployment's alert route takes one alert of notice `n`, or the daemon writes the
   log line where no alert topic is set.
-- `outage`: write notice `n` into the project's outage item (R14's person stage). -/
+- `outage`: write notice `n` into the project's outage item (R14's person stage).
+
+Each publish asks for the time left, never the full keep again, so no copy Envoy keeps outlives the
+notice's bound at its target (`Cores.Notice.Spec.KeptWithinBound`). -/
 inductive Effect where
   | deliver (n : Id) (r : Role) (attempt : Nat) (keepFor : Time)
   | start (n : Id) (t : Target)
-  | escalate (n : Id) (attempt : Nat)
+  | escalate (n : Id) (attempt : Nat) (keepFor : Time)
   | issue (n : Id)
   | alert (n : Id)
   | outage (n : Id)

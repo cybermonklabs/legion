@@ -486,7 +486,7 @@ MODULES = {
         "Cores.Notice.Cases",
     ],
     "Cores.Notice.ExpiryProofs": [
-        "Cores.Notice.RunProofs",
+        "Cores.Notice.KeptProofs",
     ],
     "Cores.Notice.ExpiryRows": [
         "Cores.Notice.Cases",

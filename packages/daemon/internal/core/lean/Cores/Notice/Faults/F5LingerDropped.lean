@@ -53,7 +53,7 @@ theorem control : find 1 before.notices = some waiting ∧
     (find 1 (Notice.step l before treeDone).1.notices = none →
       Ends waiting treeDone (Notice.step l before treeDone).2) ∧
     find 1 (Notice.step l before treeDone).1.notices ≠ none ∧
-    (Notice.step l before treeDone).2 = [.escalate 1 2] ∧
+    (Notice.step l before treeDone).2 = [.escalate 1 2 10] ∧
     find 1 (step l before treeDone).1.notices = none ∧ (step l before treeDone).2 = [] := by
   decide
 

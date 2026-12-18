@@ -52,7 +52,7 @@ The plant publishes it to the controller beside the role's copy. -/
 theorem control : find 1 before.notices = some waiting ∧
     find 1 (Notice.step l before tick).1.notices = some waiting ∧
     (Notice.step l before tick).2 = [] ∧
-    (step l before tick).2 = [.escalate 1 2] := by
+    (step l before tick).2 = [.escalate 1 2 10] := by
   decide
 
 /--

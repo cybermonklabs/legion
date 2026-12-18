@@ -50,7 +50,7 @@ info: 'Notice.Faults.F4EndedDropped.refutes' depends on axioms: [propext]
 plant holds nothing and writes nothing. -/
 theorem control : find 1 before.notices = none ∧
     find 1 (Notice.step l before raise).1.notices ≠ none ∧
-    (Notice.step l before raise).2 = [.escalate 1 1] ∧
+    (Notice.step l before raise).2 = [.escalate 1 1 10] ∧
     find 1 (step l before raise).1.notices = none ∧ (step l before raise).2 = [] := by
   decide
 

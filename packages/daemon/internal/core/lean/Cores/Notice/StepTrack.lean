@@ -152,9 +152,10 @@ theorem step_track_new {l : Limits} {s : State} {n : Id} {t : Target} {k : Kind}
 def MoveEff (n : Id) (t : Target) (g : Effect) : Prop :=
   g = .issue n ∨ g = .outage n ∨ (t ≠ .controller ∧ g.escalates n = true)
 
-theorem escalates_eq {n : Id} {g : Effect} (h : g.escalates n = true) : ∃ a, g = .escalate n a := by
+theorem escalates_eq {n : Id} {g : Effect} (h : g.escalates n = true) :
+    ∃ a kf, g = .escalate n a kf := by
   cases g <;> simp [Effect.escalates] at h
-  subst h; exact ⟨_, rfl⟩
+  subst h; exact ⟨_, _, rfl⟩
 
 theorem moveEff_of_movesOn {n : Id} {t : Target} {k : Kind} {effs : List Effect}
     (h : MovesOn n t k effs) : ∃ g ∈ effs, MoveEff n t g := by
@@ -170,7 +171,7 @@ theorem moveEff_id {n : Id} {t : Target} {g : Effect} (h : MoveEff n t g) :
   rcases h with rfl | rfl | ⟨-, h⟩
   · exact ⟨rfl, by intro t' h; cases h⟩
   · exact ⟨rfl, by intro t' h; cases h⟩
-  · obtain ⟨a, rfl⟩ := escalates_eq h
+  · obtain ⟨a, kf, rfl⟩ := escalates_eq h
     exact ⟨rfl, by intro t' h; cases h⟩
 
 /-- A publish under `canSend` moves nothing on from its target. -/
@@ -181,13 +182,13 @@ theorem moveEff_not_send {l : Limits} {σ : State} {y : Notice} {g : Effect}
   · rcases h with rfl | rfl | ⟨ht, he⟩
     · exact (sendTo_not l σ y y.id).1 hg
     · exact (sendTo_not l σ y y.id).2.2 hg
-    · obtain ⟨a, rfl⟩ := escalates_eq he
+    · obtain ⟨a, kf, rfl⟩ := escalates_eq he
       exact ht (escalate_sendTo hg)
   · rcases h with rfl | rfl | ⟨-, he⟩
     · exact (startFor_not σ y y.id).1 hg
     · exact (startFor_not σ y y.id).2.2.1 hg
-    · obtain ⟨a, rfl⟩ := escalates_eq he
-      exact (startFor_not σ y y.id).2.2.2 a hg
+    · obtain ⟨a, kf, rfl⟩ := escalates_eq he
+      exact (startFor_not σ y y.id).2.2.2 a kf hg
 
 /-- A move on from its target happens only where the target no longer takes the notice, at a
 refusal of its current publish, at Envoy's dead letter of the copy for that target, or at or past

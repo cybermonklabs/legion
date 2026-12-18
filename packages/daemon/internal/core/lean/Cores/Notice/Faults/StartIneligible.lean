@@ -54,7 +54,7 @@ info: 'Notice.Faults.StartIneligible.refutes' depends on axioms: [propext]
 
 /-- The model starts nothing for the ineligible holder and sends the notice to the controller; the
 plant delivers it and starts the holder. -/
-theorem control : (Notice.step l before raise).2 = [.escalate 1 1] ∧
+theorem control : (Notice.step l before raise).2 = [.escalate 1 1 10] ∧
     (step l before raise).2 = [.deliver 1 1 1 10, .start 1 r1] := by
   decide
 

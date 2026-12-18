@@ -62,7 +62,9 @@ theorem sends_named {y : Notice} {effs : List Effect} (h : Sends y effs) :
   · obtain ⟨f, hf, hd⟩ := h
     obtain ⟨kf, rfl⟩ := deliversAttempt_eq hd
     exact ⟨_, hf, rfl, by intro t h'; cases h'⟩
-  · exact ⟨_, h, rfl, by intro t h'; cases h'⟩
+  · obtain ⟨f, hf, hd⟩ := h
+    obtain ⟨kf, rfl⟩ := escalatesAttempt_eq hd
+    exact ⟨_, hf, rfl, by intro t h'; cases h'⟩
 
 /-- Clause 1: with one notice of each id, a step that publishes a notice leaves it awaiting the
 answer. -/
