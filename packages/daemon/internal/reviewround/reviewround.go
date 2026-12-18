@@ -134,21 +134,6 @@ func Split(task string) (body, sentences string, named bool) {
 	return task[:at], task[at:], true
 }
 
-// IsHead says whether commit is spelled as GitHub spells every head of a SHA-1 repository:
-// exactly 40 lowercase hexadecimal characters. Nothing shorter is compared with a head, since a
-// prefix names a commit only by chance.
-func IsHead(commit string) bool {
-	if len(commit) != 40 {
-		return false
-	}
-	for _, c := range []byte(commit) {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 // MovedHeadFix is the clause that ends the failure of a reviewer's launch refused, past the bound
 // of its wait, because GitHub answers the pull request its architect assigned at another head than
 // the one assigned (the daemon's readReviewBase): the head GitHub answers is the architect's to
