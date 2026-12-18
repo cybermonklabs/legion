@@ -27,6 +27,7 @@ bun_test(
 # --diagnostic-level=warn --max-diagnostics=none scripts/owner-proxy` from the root).
 bun_script_test(
     name = "lint",
+    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
     command = [
         "bun",
         "x",
@@ -45,6 +46,7 @@ bun_script_test(
 # from the root).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
     command = [
         "bun",
         "x",
