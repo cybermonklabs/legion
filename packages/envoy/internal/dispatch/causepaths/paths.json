@@ -728,7 +728,7 @@
       "id": "meaning-default-lock",
       "role": "moved-wait",
       "wait": "meaning-default",
-      "title": "the meaning vectors' default partition, which a partition attach takes in access exclusive mode NOWAIT (store.attachMeaningVectorPartitionInTx); no write of a project without a partition of its own copies into it (migration 20261216010614); the vector trigger's delete for a source that lost its owner, through the queue's writes, and the owner repair's delete phase for an owner that is gone read it under a 1 ms lock_timeout",
+      "title": "the meaning vectors' default partition, which a partition attach takes in access exclusive mode NOWAIT (store.attachMeaningVectorPartitionInTx); no write of a project without a partition of its own copies into it (migration 20261216010614); the vector trigger's delete for a source that lost its owner, through the queue's writes, and the owner repair's delete phase for an owner that is gone read it under a 1 ms lock_timeout; the index pass's drain of a default partition past an attach's size (store.drainMeaningVectorsDefault) takes it in share update exclusive mode under a 2 s lock_timeout, which no read or write waits behind, and then in share mode NOWAIT to mark its walk, so no write whose plan keeps the partition waits behind a waiting share request, reads it under a 1 ms lock_timeout in each batch of its walk, and takes it in access exclusive mode NOWAIT to truncate it",
       "kinds": [],
       "statements": [
         "\\block\\s+table\\s+(?:only\\s+)?public\\.meaning_vectors_default\\b",
@@ -741,6 +741,9 @@
         "embedqueue.retryPending",
         "store.Store.BuildMeaningVectorIndexes",
         "store.Store.attachMeaningVectorPartition",
+        "store.Store.markMeaningVectorsDefaultWalk",
+        "store.Store.queueMeaningVectorsDefaultOwners",
+        "store.Store.truncateMeaningVectorsDefault",
         "store.repairMeaningVectorOwnerBatch"
       ]
     },
