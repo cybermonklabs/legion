@@ -17,7 +17,10 @@ body: |-
   no Idempotency-Key whose caller does not resolve is refused 401 by the router (503
   `SIGNIN_UNAVAILABLE` for a sign-in that could not be renewed) where the handler answered 403
   `ACCEPT_FORBIDDEN` or `REPLY_FORBIDDEN`; a person at a browser whose sign-in resolves still gets
-  that 403. The document socket reads its caller's sign-in once per upgrade.
+  that 403. On the Legion daemon's step, plan and role-holder writes, a personal token that holds
+  `person` gets the rule's own `403 STEP_WRITER` or `403 ROLE_HOLDER_FORBIDDEN` where Dispatch
+  answered `404 ISSUE_NOT_FOUND` first. The document socket reads its caller's sign-in once per
+  upgrade.
 time: 2026-12-18T17:55:00Z
 custom:
   Issue: INFRA-7328
