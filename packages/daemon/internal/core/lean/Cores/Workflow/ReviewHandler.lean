@@ -27,13 +27,21 @@ A GitHub review of a pull request reaches the engine, not the core: `Engine.revi
    moved there first where it is the reviewer's own review of the entry that stands (`recordReview`,
    `workflow/review_round.go:367-386`, `record/phase_rows.go` `RecordReview`; `:1181-1187`). The round is settled
    (`:1194`).
-5. The settle (`settleReview`, `:1737-1809`): a rejection, where the tree does not linger, fails the attested input of a
-   task that implements nothing on an attesting plan (`rejectedAttestation`, `workflow/attestation.go:420-466`) and
-   returns the work (`transition`, `workflow/engine_transition.go:47-186`); an approval attests (`approveAttestation`,
-   `attestation.go:165-211`) and moves on; a round stuck on the merge state writes its told marks and tells
-   (`tellStuckMergeState`, `:1830-1861`, `markStuckTold` `:1867-1877`); a round stuck undecided clears a deferral of
-   another head (`clearDeferredReview`, `workflow/deferred_review.go:80-88`, `:1784-1793`), and tells unless it is stuck as
-   before or the tree lingers (`:1800-1806`, `tellStuckReview` `deferred_review.go:117-133`).
+5. The settle (`settleReview`, `:1737-1809`): a rejection fails the attested input of a task that implements nothing on
+   an attesting plan (`rejectedAttestation`, `workflow/attestation.go:420-466`) and returns the work (`transition`,
+   `workflow/engine_transition.go:56-353`); an approval attests (`approveAttestation`, `attestation.go:165-211`) and
+   moves on; a round stuck on the merge state writes its told marks and tells (`tellStuckMergeState`, `:1830-1861`,
+   `markStuckTold` `:1867-1877`); a round stuck undecided clears a deferral of another head (`clearDeferredReview`,
+   `workflow/deferred_review.go:80-88`, `:1784-1793`), and tells unless it is stuck as before (`:1800-1806`,
+   `tellStuckReview` `deferred_review.go:117-133`).
+
+Where a decided rule changes the review path's Go, the handler follows the rule, and says which: LEGION's decision of
+2026-12-17 22:45Z removing the seven obsolete holds deletes the linger guards (`review.go:1754-1756`, `:1803-1805`,
+`:1836-1838`, `attestation.go:174-176`, `engine_transition.go:89-91`) and the transition's children's and retro's holds
+(`no-obsolete-hold-for-go.md`); LEGION's decision of 2026-12-18 15:01Z deletes the stop of a task with no step to return
+to (that note's §8, `engine_transition.go:111`). A decided rule whose Go note changes only the core (the on-main gate of
+15:49Z, `main-gate-for-go.md`; #9982's cover and the on-main needs, `attest-coverage-for-go.md`; the revocable returns,
+`input-return-for-go.md`, `rule-2-for-go.md`) does not change the review path, which keeps the engine's own readings.
 
 What the copy's state cannot hold is carried by the fact (`ReviewFact`), each field the value of the engine's own
 reading: the author and submission (`byReviewApp`, `byReviewer`, `reviewersAnswer`, `reviewHead`, `RefusesRound`), the
@@ -48,10 +56,15 @@ Joins: at 1f57adef plan validation refuses every join (`plan/validate_steps.go:1
 `reviewRoundStands` (`joinsReview`, `scope.go:123-125`), of `reviewerRunsAt` (`scope.go:93-100`) and of the settle
 (`review.go:1743-1751`, `:1763-1765`, `:1772-1774`) are unreachable and the copy's lines hold none.
 
-The transition's moves are the copy's `returnWork` and `moveOn`, the core's copies of the engine's (`returnAttested`,
-`attestation.go:224-353`; the pass's head, `engine_transition.go:136-163`; the merge's gate, `:164-172`), as ProgressProof's
-`engineMove` reads them; the engine's tells to the architect and the reviewer are returned as effects, as the copy's
-moves return theirs.
+The transition's moves follow Go's `transition` at 1f57adef (ProgressProof's FactNext §5): no run, owed start, agent's
+wait or occupant is written and no core effect minted, since the start is handed off (`keepCore`, `engineEnter`); the
+merge's gate is the engine's (`engineMergeAttested`: every other task record-done, no pass on main); only passed inputs
+return (`engineReturnAttested`); a task with no step to return to runs its step again (the 15:01Z rule); the finish is
+the engine's (`engineFinishAttested`: needs record-done, a merged pull request at the joined head covers it). A read Go
+cannot ask, and a return with no failed input or no implementation step, err, and the fact rolls back (`none`). The
+engine's tells are returned as effects with no id. Not modelled here, and left to the fact's closing `Settle`: the start
+of tasks the move readies (`startReady`, `engine_transition.go:350-352`) and the issue's leave at done (`:347-349`); and
+a step of a role the deployment no longer defines (`stopLostRole`, `:127-129`), which the copy's state cannot hold.
 
 `handler_leaves_unstood` is the route `WorkNotStanding` names: the reviewer's own request for changes, before it
 completes, leaves the task that implements nothing waiting for its attestation at a row that is not completed and holds
@@ -195,25 +208,214 @@ def engineRejectedAttestation (st : Stepping) (t : Task) (row : Row) : Bool × S
                                   verdict := VerdictFail, report := row.record }
   return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })
 
-/-- The engine's `approveAttestation` (`attestation.go:165-211`): no attested input, ready; a lingering tree, not
-(`:174-176`); else the copy's `approveAttestation`, which reads the rest as the engine does (`:177-210`). -/
-def engineApproveAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping :=
-  if (attestedInputs st.s t t.«at»).length == 0 then (true, st)
-  else if st.s.lingers then (false, st)
-  else approveAttestation st t row
+/-- The engine's tell to the architect or to the reviewer (a notice, an enqueued role message): a write to the engine's
+outbox, so it mints no effect of the core's (FactNext §5 item 1): it is listed with no id, and `lastEffect` stays. -/
+def engineTell (st : Stepping) (e : Effect) : Stepping := { st with effects := st.effects ++ [e] }
 
-/-- A move of the engine's marks the issue moved (`arrive`, `engine_transition.go:459`): `movedAt` is the fact's time
-where a task's place or state changed. -/
-def markMoved (before : State) (st : Stepping) : Stepping :=
-  if before.tasks.map (fun t => (t.«at», t.state)) != st.s.tasks.map (fun t => (t.«at», t.state)) then
-    { st with s.movedAt := st.«at» }
-  else st
+/-- `after`, a write of a copy's function, with what Go's transition writes none of put back as in `before`: `runs`,
+`owed`, `agentWaiters`, `runningAgents`, the core's effect allocator and its effects (FactNext §5 item 1: the start is
+handed off, `workflow/effects_starts.go:152-153`, `effects_tasks.go:83-93`, and its run opens at the start,
+`record.StartRun`). -/
+def keepCore (before after : Stepping) : Stepping :=
+  { after with s.runs := before.s.runs, s.owed := before.s.owed, s.agentWaiters := before.s.agentWaiters,
+               s.runningAgents := before.s.runningAgents, s.lastEffect := before.s.lastEffect,
+               effects := before.effects }
 
-/-- `seeReview` (`review.go:1305-1311`): a review with an id that is fresh is consumed, its order written as the pull
-request's `ReviewSeen`, no field of the copy's, by a write that is news and marks the issue moved
-(`pullrequest.go:139`, `:312-325`). -/
-def seeReview (st : Stepping) (v : ReviewFact) : Stepping :=
-  if v.hasId && v.fresh then { st with s.movedAt := st.«at» } else st
+/-- A task the record holds done (`record.TaskDone`): the loader reads it as done, or verifying where its issue's close
+waits (`corerun/workflowcore/line.go:213-217`). A task that left (`record.TaskLeft`) also loads as done (`:218-219`),
+which the copy's state cannot tell apart. -/
+def recordDone (t : Task) : Bool := t.state == TaskDone || t.state == TaskVerifying
+
+/-- The engine's `inputsDone` (`workflow/attestation.go:75-83`): each need is record-done (FactNext §5 item 5); not the
+copy's `inputDone`, which also counts a need standing on main. LEGION's on-main reading (2026-12-16 22:42Z) and #9982's
+change it in the core (`attest-coverage-for-go.md`: `core/workflow/attest.go`), not on the review path. -/
+def engineInputsDone (tasks : List Task) (t : Task) : Bool :=
+  t.needs.all fun id => (taskOf tasks id).2 && recordDone (taskOf tasks id).1
+
+/-- The engine's `ownHeadCovered` (`attestation.go:98-103`): a read of the joined head stands, or the task's own pull
+request merged at that head (FactNext §5 item 5). #9982's "model first" (`attest-coverage-for-go.md`, row 1) drops the
+merge in the core's `attest.go`, not on the review path. -/
+def engineOwnHeadCovered (t : Task) : Bool :=
+  t.joinedHead != "" && (headOf t.joinedInputs ("head:" ++ t.id) == t.joinedHead ||
+    t.pullState == PullRequestMerged && t.pullHead == t.joinedHead)
+
+/-- The engine's `passedHeadCurrent` (`attestation.go:106-113`), its pull request the task's own
+(`scopePullRequestRow`). -/
+def enginePassedHeadCurrent (t : Task) : Bool :=
+  t.joinedHead != "" && (t.pullState == "" || t.pullHead == t.joinedHead) && engineOwnHeadCovered t
+
+/-- The engine's `queueAttestationRead` (`attestation.go`, at 1f57adef): the read of `t`'s head is due where its needs
+are record-done and no cover of its own head stands with its join current and its attestation heads held. Where it is
+due and no run of `t` at its place is stored, the read errs ("its current run is not stored") and the fact's transaction
+rolls back. [INFERENCE: `LatestRun` reads the place's latest run of any generation; the copy's `runs` hold the current
+generation's.] The read itself is an outbox write. -/
+def engineReadDue (s : State) (t : Task) : Bool :=
+  engineInputsDone s.tasks t &&
+    !(t.joinedHead != "" && joinedCurrent s.tasks t && containsAttestationHeads s t && engineOwnHeadCovered t)
+
+/-- One round of the engine's `finishAttested` (`attestation.go:115-160`, FactNext §5 item 5): each passed task's
+attested heads told (`tellAttestedHeads`, the told marks the core loads), its read asked, and each passed task whose
+needs are record-done, whose join is current, attested and covered, and whose passed head is current by the engine's
+cover, made done. `none` where a read errs. -/
+def engineFinishPass (st : Stepping) : Option Stepping := do
+  let round := st.s
+  let mut st := st
+  for t in round.tasks do
+    if !implements t || !stepsPassed t then
+      continue
+    for a in round.evidence do
+      if a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass then
+        st := keepCore st (tellInputHead st t.id t.passedHead "passed" a.readHead)
+  let mut i := 0
+  for t in round.tasks do
+    if t.state != TaskPassed then
+      i := i + 1
+      continue
+    if engineReadDue round t && !(latestRunAt round.runs t.id t.«at»).2 then
+      failure
+    if !engineInputsDone round.tasks t || !joinedCurrent round.tasks t || !taskAttested round t.id ||
+        !attesterCovered round t || !containsAttestationHeads round t || !enginePassedHeadCurrent t then
+      i := i + 1
+      continue
+    let done := st.s.tasks.getD i default
+    st := { st with s.tasks := putTask st.s.tasks i { done with state := TaskDone, wait := "" } }
+    i := i + 1
+  return st
+
+def engineFinishRounds : Nat → Stepping → Option Stepping
+  | 0, st => some st
+  | fuel + 1, st => do
+    let next ← engineFinishPass st
+    if doneTasks next.s.tasks == doneTasks st.s.tasks then some next else engineFinishRounds fuel next
+
+/-- The engine's `finishAttested`: rounds until one makes no task done. -/
+def engineFinishAttested (st : Stepping) : Option Stepping :=
+  engineFinishRounds (st.s.tasks.length + 1) st
+
+/-- The engine's `mergeAttested` (`attestation.go:367-397`, FactNext §5 item 2): finish, then every other task
+record-done, with no pass for a task on main; then the task's own cover by the engine's readings. LEGION's decision of
+2026-12-18 15:49Z (a task on main passes its gate whatever the other tasks) is changed by `main-gate-for-go.md` in the
+core's `mergeAttested` (`core/workflow/attest.go:762-776`), which is not the review path's gate, so it is not read
+here. -/
+def engineMergeAttested (st : Stepping) (ti : Nat) : Option (Bool × Stepping) := do
+  if !st.s.attests then
+    return (true, st)
+  let st ← engineFinishAttested st
+  let t := st.s.tasks.getD ti default
+  for u in st.s.tasks do
+    if u.id != t.id && !recordDone u then
+      return (false, st)
+  if engineReadDue st.s t && !(latestRunAt st.s.runs t.id t.«at»).2 then
+    failure
+  return (enginePassedHeadCurrent t && engineInputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
+    taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t, st)
+
+/-- The engine's `waitAttestation` (`attestation.go:339-353`): the task's step waits for its attestation; nothing
+else of the core's is written (no owed start withdrawn, no occupant forgotten: FactNext §5 item 1). -/
+def engineWait (st : Stepping) (ti : Nat) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  if t.wait == WaitAttestation then st
+  else { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitAttestation } }
+
+/-- A move's arrive marks the issue moved (`arrive`, `engine_transition.go:459`). -/
+def arrived (st : Stepping) : Stepping := { st with s.movedAt := st.«at» }
+
+/-- What `startMove` (`engine_transition.go:333-338`) writes of the core's on the task at `ti`, which has just moved to
+its place: the starting role's handoff cleared (`clearHandoff`, the copy's `enteredRow`), and with it a linked pull
+request's decision on an entry into reviewing (`review.go:1134-1136`); and the take of a merge already made into
+verifying (`takesMergeAtMove`). The start itself is handed off and writes nothing of the core's (FactNext §5 item 1).
+LEGION's decision of 2026-12-17 22:45Z, the seven obsolete holds, deletes the children's and the retro's holds of the
+move (`no-obsolete-hold-for-go.md`: `engine_transition.go:211-261`), so none holds it. -/
+def engineEnter (st : Stepping) (ti : Nat) : Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let (step, ok) := stepAt t t.«at»
+  if !ok then
+    return st
+  let mut st := st
+  let (row, stands) := enteredRow st.s t step
+  if stands then
+    st := { st with s.rows := putRow st.s.rows row }
+  if step.role == Reviewer then
+    st := { st with s.linked := withoutLinkedDecisions st.s.linked }
+  if step.phase == Merging && takesMergeAtMove st.s then
+    let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
+    st := { st with s.mergerOwed := ran && entry.given,
+                    s.tasks := putTask st.s.tasks ti { t with state := TaskVerifying } }
+  return st
+
+/-- `transition(TriggerReviewApproved)` (`engine_transition.go:56-353`) on the task at `ti`, `row` its reviewer's row:
+the pass's head recorded at its last implementation step or its last step (`:130-163`); at the step before its merge the
+engine's gate (`:164-172`, `engineMergeAttested`), shut leaving the task waiting for its attestation; else the task
+arrives at its next place, or passes its last (`doneState`), and the start of that place is handed off
+(`engineEnter`). No linger guard (`:89-91`, deleted by the holds' note). `none` where Go errs. -/
+def engineMoveOn (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
+  let mut st := st
+  let mut t := st.s.tasks.getD ti default
+  let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
+  let implemented := t.«at» == lastImplementation t
+  if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
+    let mut head := if decisionHeld row.decision then row.decision.head else row.commit
+    if head == "" && t.pullState != "" then
+      head := t.pullHead
+    if implemented || !implements t then
+      t := { t with passedHead := head }
+    t := { t with joinedHead := head }
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+  if st.s.attests && merges t && lastStep && t.«at» < Int64.ofNat t.line.length then
+    let (ready, gated) ← engineMergeAttested st ti
+    st := gated
+    if !ready then
+      return engineWait st ti
+  t := st.s.tasks.getD ti default
+  if t.«at» + 1 > Int64.ofNat t.line.length then
+    st := { st with s.tasks := putTask st.s.tasks ti { t with state := doneState st.s t, wait := "" } }
+    return arrived st
+  st := { st with s.tasks := putTask st.s.tasks ti { t with «at» := t.«at» + 1, wait := "" } }
+  return engineEnter (arrived st) ti
+
+/-- The engine's `returnAttested` (`attestation.go:224-337`) on the attester at `ti`: no failed input of its reviewer's
+entry errs (`:262-264`); else it waits for its attestation, each failed input's head is told (`tellInputHead`, the told
+marks the core loads), and each failed input whose record state is passed, and only such (`:293-296`, FactNext §5
+item 3), is returned to its last implementation step, its pass counted (`recordPass`), its start handed off; one with
+no implementation step errs (`:297-300`). The core's revocable returns (`input-return-for-go.md`, `rule-2-for-go.md`)
+change the core's `returnAttested`, not the review path's; the children's hold of a returned input (`:307-325`) is
+deleted by the holds' note. -/
+def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
+  let t := st.s.tasks.getD ti default
+  let (entry, _) := entryRun st.s.runs t.id t.«at» row.role
+  let failed := failedInputs st.s t t.«at» entry.entry
+  if failed.isEmpty then
+    failure
+  let mut st := engineWait st ti
+  for id in failed do
+    let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
+    st := keepCore st (tellInputHead st id a.sourceHead "failed" a.readHead)
+  for id in failed do
+    let (ii, _) := taskIndex st.s.tasks id
+    let input := st.s.tasks.getD ii default
+    if input.state != TaskPassed then
+      continue
+    let place := lastImplementation input
+    if place == 0 then
+      failure
+    let returned := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
+    st := { st with s.tasks := putTask st.s.tasks ii returned }
+    st := engineEnter (arrived st) ii
+  return st
+
+/-- `transition(TriggerReviewRejected)` (`engine_transition.go:56-129`, `:187-236`, `:268-338`) on the task at `ti`: an
+attester on an attesting plan returns its failed inputs (`:103-105`, `engineReturnAttested`); any other task returns to
+the implementation step before its review (`returnOf`, `workflow/line.go:767-783`), its pass counted. Where none comes
+before it, Go stops the task (`:109-111`, `stopUnreturned`); LEGION's decision of 2026-12-18 15:01Z (R7: the step runs
+again itself, as one return) deletes that stop on this path (`no-obsolete-hold-for-go.md` §8: `engine_transition.go:111`,
+`line.go:767-783`), so the step runs again at its own place (`returnPlace`, FactNext §5 item 4). No linger guard. -/
+def engineReturnWork (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
+  let t := st.s.tasks.getD ti default
+  if st.s.attests && !implements t && (attestedInputs st.s t t.«at»).length > 0 then
+    return (← engineReturnAttested st ti row)
+  let back := { t with «at» := returnPlace t 0, pass := t.pass + 1, wait := "" }
+  let st := { st with s.tasks := putTask st.s.tasks ti back }
+  return engineEnter (arrived st) ti
 
 /-- `recordReview` (`review_round.go:367-386`): an issue whose key names no claim keeps the head as the row's reviewed
 commit; any other also files it in the row's history under the run's claim at the run's entry (`RecordReview`,
@@ -223,9 +425,15 @@ def recordReview (s : State) (row : Row) (run : Run) (head : String) : Row :=
   else { row with reviews := putReviewRead row.reviews { claim := run.claim, head, entry := run.entry },
                   reviewedHead := head }
 
-/-- `tellStuckMergeState` (`review.go:1830-1861`): told already, or a lingering tree, nothing; else the reviewer's role
-message, the told mark on the decision the round is stuck on (`markStuckTold`, `:1867-1877`), and the notice, whose
-summary `said` is the fact that wrote it. -/
+/-- `seeReview` (`review.go:1305-1311`): a review with an id that is fresh is consumed, its order written as the pull
+request's `ReviewSeen`, no field of the copy's, by a write that is news and marks the issue moved
+(`pullrequest.go:139`, `:312-325`). -/
+def seeReview (st : Stepping) (v : ReviewFact) : Stepping :=
+  if v.hasId && v.fresh then { st with s.movedAt := st.«at» } else st
+
+/-- `tellStuckMergeState` (`review.go:1830-1861`): told already, nothing; else the reviewer's role message, the told
+mark on the decision the round is stuck on (`markStuckTold`, `:1867-1877`), and the notice, whose summary `said` is the
+fact that wrote it. Its linger guard (`:1836-1838`) is deleted by the holds' note. -/
 def engineTellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) (said : String) : Stepping := Id.run do
   let mut st := st
   let mut d := row.decision
@@ -235,29 +443,29 @@ def engineTellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round)
   if r.hold != "" then
     finding := { state := "", hold := r.hold }
   let findings := toldFindings d r.head
-  if findings.contains finding || st.s.lingers then
+  if findings.contains finding then
     return st
   let reviewer := reviewerClaim st.s t
   if reviewer != "" && isIssueKey st.s.issue then
-    st := (emit st { (default : Effect) with
+    st := engineTell st { (default : Effect) with
       kind := EffectRoleMessage
-      message := { «to» := reviewer, role := Reviewer, body := stuckRoleMessageWords r.reason } }).2
+      message := { «to» := reviewer, role := Reviewer, body := stuckRoleMessageWords r.reason } }
   d := { d with toldHead := r.head, toldState := r.state, told := findings ++ [finding] }
   if r.other > 0 then
     let linked := st.s.linked
     st := { st with s.linked := linked.set (r.other - 1) { linked.getD (r.other - 1) default with decision := d } }
   else
     st := { st with s.rows := putRow st.s.rows { row with decision := d } }
-  st := (emit st { (default : Effect) with
+  st := engineTell st { (default : Effect) with
     kind := EffectNotice
     notice := { (default : Notice) with
-      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := said, why := r.reason } }).2
+      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := said, why := r.reason } }
   return st
 
 /-- `settleReview`'s round stuck other than on the merge state (`review.go:1780-1806`): undecided and not the
 reviewer's answer, a deferral of this head waits, one of another head is cleared (`clearDeferredReview`), and a reviewed
-head in conflict owed a merge forward waits; a round stuck as before, or a lingering tree, tells nothing; else the
-architect hears (`tellStuckReview`, `deferred_review.go:117-133`). -/
+head in conflict owed a merge forward waits; a round stuck as before tells nothing; else the architect hears
+(`tellStuckReview`, `deferred_review.go:117-133`). Its linger guard (`:1803-1805`) is deleted by the holds' note. -/
 def engineStuckRound (st : Stepping) (t : Task) (row : Row) (before r : Round) (answered : Bool) (said : String) :
     Stepping := Id.run do
   let mut st := st
@@ -273,41 +481,42 @@ def engineStuckRound (st : Stepping) (t : Task) (row : Row) (before r : Round) (
       st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
     if reviewedConflictingHead row stuck && owedMergeForward st.s stuck (engineStanding t) then
       return st
-  if r.stuckAs before || st.s.lingers then
+  if r.stuckAs before then
     return st
   let mut topic := ""
   let reviewer := reviewerClaim st.s t
   if reviewer != "" && isIssueKey st.s.issue then
     topic := roleTopicPrefix ++ reviewer
-  st := (emit st { (default : Effect) with
+  st := engineTell st { (default : Effect) with
     kind := EffectNotice
     notice := { (default : Notice) with
       to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := said, why := r.reason,
-      topic } }).2
+      topic } }
   return st
 
-/-- `settleReview` (`review.go:1737-1809`), no join at 1f57adef. -/
+/-- `settleReview` (`review.go:1737-1809`), no join at 1f57adef. Its moves follow Go's `transition` (FactNext §5):
+a rejection fails the input of an attester on an attesting plan (`engineRejectedAttestation`, `:1757-1762`) and returns
+the work (`engineReturnWork`, `:1766`); an approval attests (the copy's `approveAttestation`, whose engine twin's linger
+guard the holds' note deletes, `attestation.go:174-176`) and moves on (`engineMoveOn`, `:1775`). The rejection's linger
+guard (`:1754-1756`) is deleted by the holds' note (LEGION 2026-12-17 22:45Z). `none` where Go errs, so the fact's
+transaction rolls back. -/
 def engineSettleReview (st : Stepping) (ti : Nat) (row : Row) (before : Round) (said : String) (answered : Bool) :
-    Stepping := Id.run do
+    Option Stepping := do
   let t := st.s.tasks.getD ti default
   let r := engineReviewRound st.s t row st.«at»
-  let carried : Handoff := { word := "", version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
   if r.outcome == .roundRejected then
-    if st.s.lingers then
-      return st
     let mut st := st
     if st.s.attests && !implements t then
-      let (ready, st') := engineRejectedAttestation st t row
+      let (ready, failedAt) := engineRejectedAttestation st t row
       if !ready then
-        return st'
-      st := st'
-    return markMoved st.s (returnWork st ti 0 carried r.body default default)
+        return failedAt
+      st := failedAt
+    return (← engineReturnWork st ti row)
   else if r.outcome == .roundApproved then
-    let (ready, st) := engineApproveAttestation st t row
+    let (ready, approved) := approveAttestation st t row
     if !ready then
-      return st
-    return markMoved st.s (moveOn st ti carried default default)
+      return approved
+    return (← engineMoveOn approved ti row)
   else if r.outcome == .roundStuck then
     if r.cause == .stuckMergeState then
       return engineTellStuckMergeState st t row r said
@@ -366,8 +575,9 @@ def reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) : State × L
         let pr := st.s.linked.getD (v.pull - 1) default
         if pr.decision.state == "" then
           st := { st with s.linked := st.s.linked.set (v.pull - 1) { pr with decision := { pr.decision with refused } } }
-    st := engineSettleReview st ti row before said v.answered
-    return (st.s, st.effects)
+    match engineSettleReview st ti row before said v.answered with
+    | some settled => return (settled.s, settled.effects)
+    | none => return (s, [])
   st := seeReview st v
   if !reviewRoundStands t then
     return (st.s, st.effects)
@@ -380,8 +590,9 @@ def reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) : State × L
       row := recordReview s row entry v.head
     row := { row with decision }
     st := { st with s.rows := putRow st.s.rows row }
-  st := engineSettleReview st ti row before said v.answered
-  return (st.s, st.effects)
+  match engineSettleReview st ti row before said v.answered with
+  | some settled => return (settled.s, settled.effects)
+  | none => return (s, [])
 
 /-- One fact of the review handler: its write, then the fact's close, the core's `Settle` at the same time. -/
 def reviewFact (s : State) («at» : Core.Time) (v : ReviewFact) : State :=
@@ -512,6 +723,12 @@ def refusedRow : Row :=
     task := "m", place := 1, role := Reviewer,
     decision := { (default : ReviewDecision) with refused := "posted at another head" } }
 
+/-- `a` done (not passed) when `m`'s reviewer requests changes. -/
+def doneInputReviewing : State := { reviewing with tasks := [{ inputA with state := TaskDone }, reviewer] }
+
+/-- The handler alone on the route. -/
+def routeWrite : State × List Effect := reviewHandler reviewing 200 changesRequested
+
 /-- The table:
 
 1. the guard reads holds: a review of `m` held at its review writes the decision, and the round, not open, moves
@@ -530,7 +747,11 @@ def refusedRow : Row :=
 7. on a passed task, which stands in done (`record/plan.go:767-769`), no round stands or is open: the reviewer's request
    for changes is consumed (`seeReview`, the issue marked moved) and writes nothing else (`:1159`, `:1172-1174`); a
    refusal that lasts is kept on the reviewer's row (`:1140-1146`) and the round, not open, moves nothing (`:1156`,
-   `:1739`). -/
+   `:1739`);
+8. the transition (FactNext §5): the route's return of `a` writes no run, no owed start, no agent's wait or occupant and
+   mints no core effect (item 1); an input done, not passed, is failed but not returned, and the attester waits
+   (item 3, `attestation.go:293-296`); on a plan that does not attest, `m`, with no implementation step before its
+   review, runs its step again, its pass counted, as LEGION decided at 15:01Z (item 4). -/
 theorem handler_cases :
     (rowAt (reviewHandler heldReviewing 200 changesRequested).1.rows "m" 1 Reviewer).decision.state =
       DecisionChangesRequested ∧
@@ -551,7 +772,17 @@ theorem handler_cases :
     (evidenceOf (reviewHandler mergedReviewing 200 changesRequested).1.evidence "a" "m" 1).1.verdict = VerdictFail ∧
     (rowAt (reviewHandler deferredReviewing 200 comment).1.rows "m" 1 Reviewer).decision = default ∧
     reviewHandler passedReviewing 200 changesRequested = ({ passedReviewing with movedAt := 200 }, []) ∧
-    reviewHandler passedReviewing 200 refusedReview = ({ passedReviewing with rows := [refusedRow] }, []) := by
+    reviewHandler passedReviewing 200 refusedReview = ({ passedReviewing with rows := [refusedRow] }, []) ∧
+    routeWrite.1.runs = reviewing.runs ∧ routeWrite.1.owed = reviewing.owed ∧
+    routeWrite.1.agentWaiters = reviewing.agentWaiters ∧ routeWrite.1.runningAgents = reviewing.runningAgents ∧
+    routeWrite.1.lastEffect = reviewing.lastEffect ∧ routeWrite.2 = [] ∧
+    (routeWrite.1.tasks.getD 0 default).pass = 1 ∧
+    ((reviewHandler doneInputReviewing 200 changesRequested).1.tasks.getD 0 default).state = TaskDone ∧
+    ((reviewHandler doneInputReviewing 200 changesRequested).1.tasks.getD 1 default).wait = WaitAttestation ∧
+    (evidenceOf (reviewHandler doneInputReviewing 200 changesRequested).1.evidence "a" "m" 1).1.verdict =
+      VerdictFail ∧
+    ((reviewHandler { reviewing with attests := false } 200 changesRequested).1.tasks.getD 1 default) =
+      { reviewer with pass := 1 } := by
   decide +kernel
 
 /-- info: 'Workflow.ReviewHandler.handler_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
