@@ -30,6 +30,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+// baseGrammar is the grammar the release before sums a kept section in (decisionread.TextSum).
+const baseGrammar = false
+
 // goneDecisions is what the test reads of GET /api/v1/issues/{key}/decisions: the node entries and
 // the members the release before reads.
 type goneDecisions struct {
@@ -291,7 +294,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 
 	// A person keeps a heading of the document, as the release before keeps it.
 	linkedHeadingID, linkedSection := headingSection(t, held, decisions, linkedHeading, linkedBody)
-	if kept := keepAnswer(t, held, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); kept.status != http.StatusOK {
+	if kept := keepAnswer(t, held, decisions, linkedHeadingID, decisionread.TextSum(linkedSection, baseGrammar)); kept.status != http.StatusOK {
 		t.Fatalf("a Keep of the heading %q answered %s, want 200", linkedHeading, kept)
 	}
 	var keeps int
@@ -417,7 +420,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 					*entry.KeptTextSum, entry.TextSHA256)
 			}
 			t.Logf("the decision node of the kept section carries %s's Keep at kept_text_sum %s, its own text sum (the heading was kept at %s)",
-				*entry.KeptBy, *entry.KeptTextSum, decisionread.TextSum(linkedSection))
+				*entry.KeptBy, *entry.KeptTextSum, decisionread.TextSum(linkedSection, baseGrammar))
 			keptNodeBlock, keptNodeDocument, keptNodeSum = entry.Document.BlockID, entry.Document.ArtifactID, entry.TextSHA256
 		}
 	}
@@ -432,7 +435,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if member, present := healthzMembers(t, current)["decisions_step_owed"]; present {
 		t.Fatalf("/healthz answers decisions_step_owed %v while the step is held for the route checks, want no such member", member)
 	}
-	if retiredKeep := keepAnswer(t, current, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); retiredKeep.status != http.StatusNotFound || retiredKeep.code() != "TARGET_NOT_FOUND" {
+	if retiredKeep := keepAnswer(t, current, decisions, linkedHeadingID, decisionread.TextSum(linkedSection, baseGrammar)); retiredKeep.status != http.StatusNotFound || retiredKeep.code() != "TARGET_NOT_FOUND" {
 		t.Fatalf("a Keep on a heading of the retired document answered %s, want 404 TARGET_NOT_FOUND", retiredKeep)
 	}
 	if nodeKeep := keepAnswer(t, current, keptNodeDocument, keptNodeBlock, keptNodeSum); nodeKeep.status != http.StatusOK {

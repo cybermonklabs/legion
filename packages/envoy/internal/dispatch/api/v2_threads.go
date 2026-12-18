@@ -600,7 +600,7 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		current = "resolved"
 	}
 	if unchanged(current, commentStateSetter(comment)) {
-		shaped := newShapedComment(comment, wantsDisplayTrees(r))
+		shaped := s.newShapedComment(r.Context(), comment, wantsDisplayTrees(r))
 		if state == "accepted" {
 			WriteJSON(w, http.StatusOK, acceptedComment{shapedComment: shaped})
 			return
@@ -681,13 +681,16 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	reader := s.readDisplayTrees(r.Context(), trees)
 	reads := shapedComments(listed.Items, reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	encoded, err := encodeListAnswer(newPage(reads, listed.Total, query.pageQuery))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeListAnswer(w, kept, encoded, basis.keeps())
+	s.writeListAnswer(w, kept, encoded, withoutValidator(w, basis.keeps(), reader.degradedAnswer()))
 }
 
 // commentPageV2 is the page query asks for of owner's comments, oldest first, artifactFilter

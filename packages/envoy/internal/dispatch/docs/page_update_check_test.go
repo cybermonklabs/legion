@@ -276,7 +276,7 @@ func TestAPageUpdateThatInsertsWhatTheSchemaNeverAdmitsHasNoEffect(t *testing.T)
 			s, room, page, other, logs := pageCheckRoom(t, row.seed)
 			before := crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil)
 			rows := storedRows(t, s.store, room)
-			text, err := s.Text(context.Background(), room)
+			text, _, err := s.Text(context.Background(), room)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -331,7 +331,7 @@ func TestAPageUpdateThatInsertsWhatTheSchemaNeverAdmitsHasNoEffect(t *testing.T)
 				t.Fatal("refused update changed room bytes")
 			}
 			requireRowsAsStored(t, s.store, room, rows)
-			after, e := s.Text(context.Background(), room)
+			after, _, e := s.Text(context.Background(), room)
 			if e != nil || !reflect.DeepEqual(after, text) {
 				t.Fatalf("API read changed: %v %v", after, e)
 			}

@@ -15,6 +15,7 @@ function text(markdown: string): ComparedRead {
       markdown,
       named: false,
       number: 1,
+      renderer_version: null,
       summary: null,
     },
     isError: false,

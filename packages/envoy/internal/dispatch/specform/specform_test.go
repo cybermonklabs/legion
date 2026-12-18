@@ -423,7 +423,7 @@ func TestTheRefusalHeadCountsTheTextsThatBreak(t *testing.T) {
 // definition that breaks the form cannot pass because its line has another form. Control: the
 // same definition in the term line's form gets findings of its own rules.
 func TestADefinitionLineInAnotherFormIsNotPassedInSilence(t *testing.T) {
-	control, err := ExtractDocument("terms.md", 1, "# Terms\n\n- **beacon**: A seamless signal that each session spins up; it repeats. It stops. It starts.\n")
+	control, err := ExtractDocument("terms.md", 1, "# Terms\n\n- **beacon**: A seamless signal that each session spins up; it repeats. It stops. It starts.\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +432,7 @@ func TestADefinitionLineInAnotherFormIsNotPassedInSilence(t *testing.T) {
 	}
 	extracted, err := ExtractDocument("terms.md", 1, "# Terms\n\n- **lease**: The time for which a session holds an issue.\n"+
 		"- **beacon** — A seamless signal that each session spins up; it repeats. It stops. It starts.\n"+
-		"- **drift:** The slow change of the clock of one machine; it is robust.\n")
+		"- **drift:** The slow change of the clock of one machine; it is robust.\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

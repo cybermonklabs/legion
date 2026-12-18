@@ -330,11 +330,11 @@ func heaviestAdmitted(build admittedBuild) (_ string, _ int, err error) {
 		if err != nil {
 			return false, nil
 		}
-		rendered, err := pmdoc.Render(tree)
+		rendered, math, err := pmdoc.RenderWritingMath(tree)
 		if err != nil {
 			return false, fmt.Errorf("render %d units: %w", units, err)
 		}
-		return !pmdoc.MeasureDocument(rendered).TooHeavy(), nil
+		return !pmdoc.MeasureDocument(rendered, math).TooHeavy(), nil
 	}
 	// endsTheSearch is whether the search would end on units as it ends, high-low == 1 with low
 	// admitted and high refused: units admitted, and one unit more refused.

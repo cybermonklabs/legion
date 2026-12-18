@@ -2,8 +2,8 @@
 
 // The live proof's driver of a plan task's size, its estimate as a whole number of minutes, at the
 // size pull request's head: Dispatch reads it from block schema version 16 and creates it only from
-// 19, the plan document writes it as a base-10 integer (size="90"), and each API read of a typed
-// block's attributes gives it as a JSON number. Until 19, a size that a version-16 build of the
+// 20, the plan document writes it as a base-10 integer (size="90"), and each API read of a typed
+// block's attributes gives it as a JSON number. Until 20, a size that a version-16 build of the
 // release before stored as its total minutes followed by one `m` (size="90m") reads as that count,
 // and a write sets, changes and keeps a size in that build's grammar (45m, 2h, 1h30m) and as the
 // plain count (90), which that build refuses, writing each back in that form, as the settlement
@@ -54,12 +54,12 @@ import (
 )
 
 // sizeSince and sizeCreatableSince are the block schema versions that read and create a plan
-// task's size: every build from 16 reads it, and the build of 19, the version that creates check's
+// task's size: every build from 16 reads it, and the build of 20, the version that creates check's
 // branches, is the first that creates it, so no build creates a size before every build serving
 // the store reads one.
 const (
 	sizeSince          = 16
-	sizeCreatableSince = 19
+	sizeCreatableSince = 20
 )
 
 // sizeMost is the most minutes a write may set a size to, Dispatch's contracts.MinutesAttributeMax;

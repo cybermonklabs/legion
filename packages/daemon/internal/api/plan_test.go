@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/steprecord"
@@ -349,6 +350,183 @@ func TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable(t *te
 	}
 	if got, want := facts.recorded(), slices.Repeat(given, 3); !reflect.DeepEqual(got, want) {
 		t.Fatalf("facts = %#v, want %#v: one for each registration of the one version", got, want)
+	}
+}
+
+// A legacy row has no grammar provenance. register_plan reconstructs the held version before it
+// records its comparison fact, keeping the returned text and grammar together and binding them
+// to the exact old text and version. A failed required read records no fact. The response still
+// exposes only task ids and steps, never the internal text or grammar.
+func TestRegisterPlanReconstructsLegacyGrammarBeforeRecordingItsFact(t *testing.T) {
+	h, facts, statuses := planHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPlan(ctx, tx,
+			record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 1, Source: record.PlanSourceOwner,
+				ArtifactID: planDoc, GivenBy: architect.token, GivenAt: time.Now().UTC()},
+			[]record.PlanTask{{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "$x$", State: record.TaskWaiting}}, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	current := taskBlock("a", "implementer reviewer")
+	current.Text, current.Math = "$x$", true
+	statuses.givePlan(planDoc, 4, current)
+	// Version 1 is deliberately absent, while version 4 is readable.
+	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE",
+		planDoc+" at version 1 is not a document of LEGION-208")
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("the missing held version recorded %+v, want no comparison fact", got)
+	}
+	var marked bool
+	if err := h.store.Pool().QueryRow(t.Context(), "select exists (select 1 from processed_events where source = 'api' and event_id = $1)",
+		"plan:LEGION-208:1:"+planDoc+":4").Scan(&marked); err != nil || marked {
+		t.Fatalf("failed acquisition marked the fact=%t, error %v; want false", marked, err)
+	}
+	earlier := current
+	earlier.Text, earlier.Math = `\$x\$`, false
+	statuses.givePlan(planDoc, 1, earlier)
+	got := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
+	if got.Code != http.StatusOK || strings.Contains(got.Body.String(), "Math") || strings.Contains(got.Body.String(), "$x$") {
+		t.Fatalf("register the reconstructed snapshot = %d %s, want the unchanged public answer", got.Code, got.Body)
+	}
+	recorded := facts.recorded()
+	if len(recorded) != 1 {
+		t.Fatalf("facts = %+v, want one after successful acquisition", recorded)
+	}
+	fact := recorded[0].(intake.PlanGiven)
+	want := []intake.HeldTaskText{{Task: "a", Version: 1, StoredText: "$x$", Text: `\$x\$`, Math: false}}
+	if !reflect.DeepEqual(fact.HeldTexts, want) || !fact.Plan.Tasks[0].Math {
+		t.Fatalf("fact = %+v, want bound held snapshot %+v and current math=true", fact, want)
+	}
+}
+
+// passOverEarlierPlan stores version passed of document as the child's plan at generation 1, given
+// by the sub-architect, its task a stored with no grammar provenance (a legacy row holding a
+// dollar), and makes the sub-architect's issue leave the tree: its architect is then an earlier
+// owner, so before the issue's work the workflow passes that plan over.
+func passOverEarlierPlan(t *testing.T, w planWorld, document string, passed int) {
+	t.Helper()
+	if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPlan(ctx, tx,
+			record.PlanVersion{Issue: "LEGION-209", Generation: 1, Version: passed, Source: record.PlanSourceOwner,
+				ArtifactID: document, GivenBy: w.sub.token, GivenAt: time.Now().UTC()},
+			[]record.PlanTask{{Issue: "LEGION-209", Generation: 1, Task: "a", PlanVersion: passed, BlockText: "$x$", State: record.TaskWaiting}}, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.leaves(t, "LEGION-211")
+}
+
+// lastGiven is the last fact the route recorded, which must be a PlanGiven.
+func lastGiven(t *testing.T, w planWorld) intake.PlanGiven {
+	t.Helper()
+	recorded := w.facts.recorded()
+	given, ok := recorded[len(recorded)-1].(intake.PlanGiven)
+	if !ok {
+		t.Fatalf("the last fact = %+v, want a PlanGiven", recorded[len(recorded)-1])
+	}
+	return given
+}
+
+// A later version of a passed-over plan's document is the one give a workflow that no longer
+// passes the plan over, its tree having changed before the fact, compares tasks for, so the read
+// takes the passed-over version as it takes a plan in force: its tasks, for their part, parent and
+// owner, and a legacy task's text from the version that wrote it. The faults are a fact that names
+// the version without its tasks, which such a workflow would compare without them, and one that
+// holds no version, which such a workflow refuses though the read saw the version.
+func TestRegisterPlanHoldsAPassedOverVersionItReadsWithItsTasks(t *testing.T) {
+	t.Run("passed over at the fact", func(t *testing.T) {
+		w := newPlanWorld(t, true)
+		passOverEarlierPlan(t, w, childDoc, 1)
+
+		w.taken(t, w.root, 2, "the earlier owner's plan is passed over")
+
+		given := lastGiven(t, w)
+		wantHeld := intake.HeldPlan{ArtifactID: childDoc, Version: 1, Tasks: []intake.HeldBlock{{ID: "a"}}}
+		wantTexts := []intake.HeldTaskText{{Task: "a", Version: 1, StoredText: "$x$", Text: "Do the change.", Math: false}}
+		if !reflect.DeepEqual(given.Held, wantHeld) || !reflect.DeepEqual(given.HeldTexts, wantTexts) {
+			t.Fatalf("the fact holds %+v with texts %+v, want %+v with %+v", given.Held, given.HeldTexts, wantHeld, wantTexts)
+		}
+		if got, want := w.versionsOf(t, 1), []versionRow{ownersVersion(2, w.root)}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the stored versions = %+v, want %+v: the earlier owner's plan is replaced", got, want)
+		}
+	})
+	t.Run("its giver back in the tree before the fact", func(t *testing.T) {
+		w := newPlanWorld(t, true)
+		passOverEarlierPlan(t, w, childDoc, 1)
+		w.h.handoffs.planRead = func(artifactID string, version int) {
+			if artifactID == childDoc && version == 1 {
+				seedMember(t, w.h, "LEGION-211", "LEGION-208")
+			}
+		}
+
+		w.takenAnswer(t, w.root, 2, planAnswer(2, "", ""), "the workflow compares version 2 with version 1's tasks")
+
+		if got, want := w.versionsOf(t, 1), []versionRow{ownersVersion(1, w.sub), ownersVersion(2, w.root)}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the stored versions = %+v, want %+v: version 2 follows version 1", got, want)
+		}
+	})
+}
+
+// That read answers nothing when it fails: the fact then holds no version, which a workflow that
+// still passes the plan over never reads, so an earlier owner's legacy plan that Dispatch cannot
+// serve does not keep the replacement out, and one that no longer passes it over refuses rather
+// than compare tasks without their part, parent and owner. The fault is the give refused for the
+// failed read, as a plan in force's failed read refuses it.
+func TestRegisterPlanTakesAReplacementOfAPassedOverPlanItCannotRead(t *testing.T) {
+	w := newPlanWorld(t, true)
+	passOverEarlierPlan(t, w, childDoc, 1)
+	current := taskBlock("a", "implementer reviewer")
+	current.Text, current.Math = "$x$", true
+	w.h.handoffs.givePlan(childDoc, 2, current)
+	delete(w.h.handoffs.plans, planVersion(childDoc, 1))
+
+	w.taken(t, w.root, 2, "the earlier owner's unreadable plan is passed over")
+
+	if given := lastGiven(t, w); !reflect.DeepEqual(given.Held, intake.HeldPlan{}) || given.HeldTexts != nil {
+		t.Fatalf("the fact holds %+v with texts %+v, want no version", given.Held, given.HeldTexts)
+	}
+	if got, want := w.versionsOf(t, 1), []versionRow{ownersVersion(2, w.root)}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the stored versions = %+v, want %+v: the earlier owner's plan is replaced", got, want)
+	}
+}
+
+// Every other give over a passed-over plan, the same version, an older one or another document,
+// is taken or refused by the workflow without its tasks, so the read names the version it saw
+// and reads none of its blocks. The faults are a fact that holds no version, whose refusal after a
+// change of the tree would say the read saw none, and a read of Dispatch no give needs (a give of
+// the same version reads that version as the plan given).
+func TestRegisterPlanNamesAPassedOverVersionItDoesNotCompare(t *testing.T) {
+	const otherDoc = "9d4a3f6b-5e0a-4b8d-8fb4-6a7b8c9d0e13"
+	for _, c := range []struct {
+		name     string
+		passed   int
+		document string
+		version  int
+	}{
+		{name: "the same version", passed: 1, document: childDoc, version: 1},
+		{name: "an older version", passed: 2, document: childDoc, version: 1},
+		{name: "another document", passed: 1, document: otherDoc, version: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.h.handoffs.documents[otherDoc] = "LEGION-209"
+			w.h.handoffs.approvals[otherDoc] = dispatch.Approval{State: "none", LatestVersion: 1}
+			w.h.handoffs.givePlan(otherDoc, 1, taskBlock("a", "implementer reviewer"))
+			passOverEarlierPlan(t, w, childDoc, c.passed)
+
+			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", c.document, c.version)
+			if want := planAnswer(c.version, addsA, ""); answer.Code != http.StatusOK || strings.TrimSpace(answer.Body.String()) != want {
+				t.Fatalf("the give = %d %s, want 200 with %s", answer.Code, answer.Body, want)
+			}
+			if given, want := lastGiven(t, w), (intake.HeldPlan{ArtifactID: childDoc, Version: c.passed}); !reflect.DeepEqual(given.Held, want) {
+				t.Fatalf("the fact holds %+v, want %+v", given.Held, want)
+			}
+			sameVersion := c.document == childDoc && c.version == c.passed
+			if read := "plan:" + planVersion(childDoc, c.passed); !sameVersion && slices.Contains(w.h.handoffs.reads, read) {
+				t.Fatalf("Dispatch reads = %v, want no read of the passed-over version", w.h.handoffs.reads)
+			}
+		})
 	}
 }
 

@@ -56,6 +56,13 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 			By:   actor,
 		}, *input.Quote, input.Occurrence)
 		if err != nil {
+			// A quote whose text stands where no mark of the anchor's kind may (an ask's in a code
+			// block, any anchor's in the front matter or inside a formula's source) is the
+			// caller's anchor to move, in the refusal's own words.
+			var notAllowed *pmdoc.MarkNotAllowedError
+			if errors.As(err, &notAllowed) {
+				return &anchor, artifact.Name, nil, errorf(apicode.InvalidAnchor, "anchor quote %q: %s", *input.Quote, notAllowed.Error())
+			}
 			return &anchor, artifact.Name, nil, err
 		}
 	} else {

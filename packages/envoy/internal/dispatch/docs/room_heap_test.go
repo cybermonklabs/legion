@@ -219,7 +219,7 @@ func prepareHeapFixture(t *testing.T, service *Service, issueNumber int, markdow
 	if err := service.warmLiveDocument(ctx, docID); err != nil {
 		t.Fatalf("load fixture template room %s: %v", docID, err)
 	}
-	canonical, err := service.Text(ctx, docID)
+	canonical, _, err := service.Text(ctx, docID)
 	if err != nil {
 		t.Fatalf("read canonical text of fixture template %s: %v", docID, err)
 	}
@@ -450,7 +450,7 @@ func checkBlocksRead(t *testing.T, service *Service, docID string) {
 
 func checkEditedTextRead(t *testing.T, service *Service, docID string) {
 	t.Helper()
-	text, err := service.Text(context.Background(), docID)
+	text, _, err := service.Text(context.Background(), docID)
 	if err != nil {
 		t.Fatalf("Text read on edited room %s: %v", docID, err)
 	}

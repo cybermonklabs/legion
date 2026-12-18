@@ -60,8 +60,9 @@ import (
 // growth is what one write leaves a document, as refuseGrowth weighs it. The live state it leaves
 // is checked apart (refuseUndecodable), once the write has let go of the tree before it.
 type growth struct {
-	before, after string
-	unchanged     bool
+	before, after         string
+	beforeMath, afterMath bool
+	unchanged             bool
 	// margin is the margin records the write changed, and anchors the actor ids its anchor marks
 	// gained.
 	margin  *marginWatch
@@ -88,15 +89,15 @@ func refuseGrowth(g growth) error {
 		return err
 	}
 	if !g.unchanged && !g.serverState() {
-		if err := weighRendering(g.before, g.after); err != nil {
+		if err := weighRendering(g.before, g.beforeMath, g.after, g.afterMath); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func weighRendering(before, after string) error {
-	return weigh(renderingOf(before), renderingOf(after))
+func weighRendering(before string, beforeMath bool, after string, afterMath bool) error {
+	return weigh(renderingOf(before, beforeMath), renderingOf(after, afterMath))
 }
 
 type rendering struct {
@@ -104,8 +105,8 @@ type rendering struct {
 	measured func() pmdoc.DocumentSize
 }
 
-func renderingOf(markdown string) rendering {
-	return rendering{bytes: len(markdown), measured: sync.OnceValue(func() pmdoc.DocumentSize { return pmdoc.MeasureDocument(markdown) })}
+func renderingOf(markdown string, math bool) rendering {
+	return rendering{bytes: len(markdown), measured: sync.OnceValue(func() pmdoc.DocumentSize { return pmdoc.MeasureDocument(markdown, math) })}
 }
 
 // size is what an upload's parse measures of r.

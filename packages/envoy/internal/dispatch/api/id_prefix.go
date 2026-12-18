@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -26,19 +27,34 @@ import (
 // A caller that asked for the trees (wantsDisplayTrees) is given each candidate's first line with
 // its tree beside it, as every other stored text is given, read in the mode of the text it was cut
 // from (texttrees.ModeOfKind). A document's first line is its file's name, which the dashboard
-// draws as the characters it is, so it has none. A first line is a cut, which the table holds no
-// row of, so the ten candidates at most are read where they stand (shapeBuilt). A first line is
-// read by the rule it was cut by (refs.Candidate.FirstLinePiece): an item's line that starts at
-// its body's first byte as the whole text it starts, and a document block's, cut from inside its
-// document's markdown, or an item's that starts past its body's first byte, as a piece, so a
-// U+FEFF it starts with is read as the character it is there (pmdoc.PieceMarkdown).
+// draws as the characters it is, so it has none. A block's first line is cut from its stored
+// text, so it is read in the grammar of the version that text was cut from, which the read of the
+// candidates read with it (refs.Candidate.FirstLineMath). A block ask's question is its block's
+// flat text, read in the base grammar (refs.Candidate.FirstLineFlat); every other ask's, a
+// comment's and a message's first line is authored, read in the input grammar. A first line is a
+// cut, which the table holds no row of, so the ten candidates at most are read where they stand
+// (shapeBuilt).
+// A first line is read by the rule it was cut by (refs.Candidate.FirstLinePiece): an item's line
+// that starts at its body's first byte as the whole text it starts, and a document block's, cut
+// from inside its document's markdown, or an item's that starts past its body's first byte, as a
+// piece, so a U+FEFF it starts with is read as the character it is there (pmdoc.Text.Piece).
 func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.ErrPrefixAmbiguous) {
 	candidates := ambiguous.Candidates
 	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
 		for index := range candidates {
-			if candidate := &candidates[index]; candidate.Kind != "artifact" {
-				reader.firstLineIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, candidate.FirstLine, candidate.FirstLinePiece)
+			candidate := &candidates[index]
+			if candidate.Kind == "artifact" {
+				// A document's first line is its file's name, drawn as the characters it is.
+				continue
 			}
+			line := unstampedText(candidate.FirstLine, candidate.FirstLineFlat)
+			if candidate.Kind == "block" {
+				line = pmdoc.RenderedText(candidate.FirstLine, candidate.FirstLineMath)
+			}
+			if candidate.FirstLinePiece {
+				line = line.Piece()
+			}
+			reader.textIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, line.Cut())
 		}
 	})
 	code, status := refusalPair(r, apicode.IDAmbiguous)

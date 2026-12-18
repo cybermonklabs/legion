@@ -113,14 +113,14 @@ func TestAnUploadOverAnOpenAnchorKeepsTheSizeItsTaskHolds(t *testing.T) {
 				t.Fatalf("mark %q: %v", quote, err)
 			}
 			insertAnchorRow(t, service, artifactID, "comment", rowID, markID, quote)
-			current, err := service.Text(context.Background(), artifactID)
+			current, _, err := service.Text(context.Background(), artifactID)
 			if err != nil || !strings.Contains(current, test.written) {
 				t.Fatalf("the document reads %q (%v), want task a holding %s", current, err, test.written)
 			}
 			if _, err := joinedReplaceText(service, artifactID, strings.Replace(current, "Notes.", "More notes.", 1), alice); err != nil {
 				t.Fatalf("the upload repeating %s over an open anchor = %v, want it taken", test.written, err)
 			}
-			after, err := service.Text(context.Background(), artifactID)
+			after, _, err := service.Text(context.Background(), artifactID)
 			if err != nil || !strings.Contains(after, test.written) || !strings.Contains(after, "More notes.") {
 				t.Errorf("after the upload the document reads %q (%v), want task a holding %s and the changed paragraph", after, err, test.written)
 			}
@@ -143,7 +143,7 @@ func TestABuildThatCreatesSizeRefusesTheMFormOnlyInTheTextAWriteBrings(t *testin
 	seedServiceText(t, service, artifactID, ":::plan_task{#a}\nDraft the plan.\n:::\n\nNotes.\n")
 	setLiveAttribute(t, service, artifactID, "a", "size", float64(90))
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	current, err := service.Text(context.Background(), artifactID)
+	current, _, err := service.Text(context.Background(), artifactID)
 	if err != nil || !strings.Contains(current, `{#a size="90"}`) {
 		t.Fatalf("the document reads %q (%v), want task a holding size=\"90\"", current, err)
 	}
@@ -213,13 +213,13 @@ func TestAnEditBesideASizedTaskWhoseIDIsRepeatedKeepsTheSizes(t *testing.T) {
 				t.Fatalf("the edit of another paragraph = %v, want it taken", err)
 			}
 			requireTaskSizes(t, service, artifactID, "the edit")
-			if text, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(text, "More notes.") {
+			if text, _, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(text, "More notes.") {
 				t.Errorf("after the edit the document reads %q (%v), want the changed paragraph", text, err)
 			}
 			if err := edit(model.EditOp{Op: "retype", Block: "a", Type: "plan_task", Attributes: map[string]any{"size": float64(30)}}); err != nil {
 				t.Fatalf("the edit changing task a's size to 30 = %v, want it taken", err)
 			}
-			if text, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(text, `{#a size="30m"}`) || !strings.Contains(text, ` size="45m"}`) {
+			if text, _, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(text, `{#a size="30m"}`) || !strings.Contains(text, ` size="45m"}`) {
 				t.Errorf("after the retype the document reads %q (%v), want task a holding size=\"30m\" and the copy size=\"45m\"", text, err)
 			}
 		})
@@ -252,7 +252,7 @@ func TestWritesBesideACopiedTaskOfAnotherSizeKeepBothSizes(t *testing.T) {
 		t.Fatalf("mark %q: %v", quote, err)
 	}
 	insertAnchorRow(t, service, artifactID, "comment", rowID, markID, quote)
-	current, err := service.Text(context.Background(), artifactID)
+	current, _, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,7 @@ func TestWritesBesideACopiedTaskOfAnotherSizeKeepBothSizes(t *testing.T) {
 		t.Fatalf("the upload repeating both sizes over an open comment = %v, want it taken", err)
 	}
 	requireTaskSizes(t, service, artifactID, "the upload")
-	uploaded, err := service.Text(context.Background(), artifactID)
+	uploaded, _, err := service.Text(context.Background(), artifactID)
 	if err != nil || !strings.Contains(uploaded, "Notes, uploaded.") {
 		t.Errorf("after the upload the document reads %q (%v), want the changed paragraph", uploaded, err)
 	}
@@ -276,7 +276,7 @@ func TestWritesBesideACopiedTaskOfAnotherSizeKeepBothSizes(t *testing.T) {
 	if _, err := joinedReplaceText(service, artifactID, changed, alice); err != nil {
 		t.Fatalf("the upload changing both sizes = %v, want it taken", err)
 	}
-	if after, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(after, `{#a size="30m"}`) || !strings.Contains(after, ` size="60m"}`) {
+	if after, _, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(after, `{#a size="30m"}`) || !strings.Contains(after, ` size="60m"}`) {
 		t.Errorf("after the upload changing both sizes the document reads %q (%v), want task a holding size=\"30m\" and the copy size=\"60m\"", after, err)
 	}
 }
@@ -290,7 +290,7 @@ func TestAnUploadGivingACopysSizeToATaskThatHoldsNoneIsTaken(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, sizedTasks)
 	repeatSizedTask(t, service, artifactID, nil, 45)
-	current, err := service.Text(context.Background(), artifactID)
+	current, _, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +301,7 @@ func TestAnUploadGivingACopysSizeToATaskThatHoldsNoneIsTaken(t *testing.T) {
 	if _, err := joinedReplaceText(service, artifactID, changed, model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("the upload giving both tasks size 45m = %v, want it taken", err)
 	}
-	if after, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(after, `{#a size="45m"}`) || strings.Count(after, ` size="45m"}`) != 2 {
+	if after, _, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(after, `{#a size="45m"}`) || strings.Count(after, ` size="45m"}`) != 2 {
 		t.Errorf("after the upload the document reads %q (%v), want task a and the copy each holding size=\"45m\"", after, err)
 	}
 }
@@ -316,7 +316,7 @@ func TestAnUploadBesideASizedTasksCopyGivesTheCopyAnIDOfItsOwn(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, sizedTasks)
 	repeatSizedTask(t, service, artifactID, new(float64(90)), 90)
-	before, err := service.Text(context.Background(), artifactID)
+	before, _, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}

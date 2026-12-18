@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const (
@@ -102,7 +103,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		)
 		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
 		       `+askItemRefExpression+` as ref,
-		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at,
+		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at, a.block_id, a.block_artifact_id::text,
 		       i.key, i.title, ar.project_key, ar.slug, ar.name, `+askedOfPersonExpression+` as waiting_on_person,
 		       count(*) over () as total, i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)")+`
 		from mine m
@@ -118,11 +119,15 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	response := displaymodel.MyAnswersResponse{Rows: []displaymodel.MyAnswerRow{}, Limit: limit, Offset: offset}
+	// blocks is each row's ask's block, by the row's index: a block ask's question is the flat
+	// text of its document's block (displayTreeReader.blockAsk).
+	var blocks []model.Ask
 	// unscoped is, by row, the personal token of each answer whose act recorded no scopes, whose
 	// scopes are then the token's own (myAnswerTokens).
 	unscoped := map[int]string{}
 	for rows.Next() {
 		var row displaymodel.MyAnswerRow
+		var block model.Ask
 		var answer, askAnswer, nodeAnswer, act []byte
 		var askState string
 		var replyID *string
@@ -153,6 +158,8 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			&askAnswer,
 			&nodeAnswer,
 			&editedAt,
+			&block.BlockID,
+			&block.BlockArtifactID,
 			&issueKey,
 			&issueTitle,
 			&project,
@@ -212,6 +219,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		row.Current = row.Answer != nil && answerIsCurrent(row.Answer.At, ask)
 		response.Total = int(total)
 		response.Rows = append(response.Rows, row)
+		blocks = append(blocks, block)
 	}
 	if err := rows.Err(); err != nil {
 		return displaymodel.MyAnswersResponse{}, fmt.Errorf("list my answers: %w", err)
@@ -220,23 +228,29 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		return displaymodel.MyAnswersResponse{}, err
 	}
 	// Each row's texts are registered once the page is whole: the question the answer was given
-	// to, the text written with it and each label it chose, and the body of a reply, all of them
-	// stored texts the table holds the trees of. The reply is a comment, so its body is read in
-	// the body mode its write stored (displayTreeReader.body); the rest are an ask's, read in the
-	// latest one. A row of a slice still being appended to is a row the reader must not hold the
-	// address of.
+	// to - a block ask's from its block (displayTreeReader.blockAsk) - the text written with it
+	// and each label it chose, and the body of a reply, all of them stored texts the table holds
+	// the trees of. The reply is a comment, so its body is read in the body mode its write stored
+	// (displayTreeReader.body); the rest are an ask's, read in the latest one. A row of a slice
+	// still being appended to is a row the reader must not hold the address of.
 	for index := range response.Rows {
-		row := &response.Rows[index]
-		reader.text(&row.QuestionTree, row.Question)
+		row, block := &response.Rows[index], blocks[index]
+		if block.InBlock() {
+			reader.blockAskFields(block.BlockArtifactID, *block.BlockID, &row.QuestionTree, row.Question, nil)
+		} else {
+			reader.text(&row.QuestionTree, pmdoc.InputText(row.Question))
+		}
 		if row.Answer != nil {
-			reader.textOf(&row.Answer.TextTree, row.Answer.Text)
-			registerChosenLabels(reader, row.Answer)
+			reader.textOf(&row.Answer.TextTree, row.Answer.Text, pmdoc.InputText)
+			registerChosenLabels(reader, row.AskID, block.InBlock(), nil, row.Answer)
 		}
 		if row.Reply != nil {
-			reader.body(&row.Reply.BodyTree, row.Reply.Body)
+			reader.body(&row.Reply.BodyTree, pmdoc.InputText(row.Reply.Body))
 		}
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return displaymodel.MyAnswersResponse{}, err
+	}
 	return response, nil
 }
 

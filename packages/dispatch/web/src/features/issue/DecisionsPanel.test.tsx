@@ -5,10 +5,17 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
-import { displayTree } from "../../__tests__/display-trees";
+import { beforeEngineDraw, displayTree } from "../../__tests__/display-trees";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
+import {
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TEXT_WORDS,
+  READING_MATH_TREE,
+  READING_MATH_WORDS,
+} from "../../__tests__/reading-math";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -648,17 +655,22 @@ test("a person's answer is drawn from the reading the server sent with it, parsi
   }
 });
 
-// An answer that chose options and wrote nothing holds no stored text: the tab draws the labels
-// chosen as the words they are, as the Answers page draws a chosen label, and parses nothing.
+// This field is literal: syntax in one selected label must not affect a neighbouring label.
 test("an answer of chosen options alone is drawn as their labels' words, parsing nothing", async () => {
+  const selected = ["$u", "v$", READING_MATH_TEXT, "# $x$", "A **bold** name"];
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
-    answeredView({ answer: null, selected: ["Notices", "A **bold** name"] })
+    answeredView({ answer: null, selected })
   );
   const parse = countParses();
   try {
     renderPanel();
     const mine = await screen.findByRole("region", { name: "Your decisions" });
-    expect(await within(mine).findByText("Notices, A **bold** name")).toBeDefined();
+    await waitFor(() => {
+      const bodies = mine.querySelectorAll("[data-decision-text] .dispatch-markdown");
+      expect(bodies.length).toBe(1);
+      expect(bodies[0]?.textContent).toBe(selected.join(", "));
+    });
+    expect(mine.querySelectorAll("[data-math], [data-math-error]").length).toBe(0);
     expect(parse).not.toHaveBeenCalled();
   } finally {
     parse.mockRestore();
@@ -717,6 +729,54 @@ test("an open question and the Change's name read their text's plain-text projec
   } finally {
     read.mockRestore();
     summary.mockRestore();
+  }
+});
+
+// An open question's link is uncut, so it holds every formula of the question: the inline one in
+// its line, then both display formulas and the fence, each a block of its own. While the projection
+// has not answered, the link holds the question as written.
+test("issue-open-question: the question holds all four formula sources in order and its written text before projection", async () => {
+  const path = `/issues/CORE-1/asks/${questionId}`;
+  for (const [tree, expected] of [
+    [READING_MATH_TREE, READING_MATH_WORDS],
+    [READING_MATH_TEXT_TREE, READING_MATH_TEXT_WORDS],
+  ] as const) {
+    const answer: IssueDecisions = {
+      decisions: [],
+      document: null,
+      entries: [
+        entry({
+          answer_state: "open",
+          block: "q1",
+          kind: "person",
+          node: { id: questionId, kind: "ask" },
+          question: READING_MATH_TEXT,
+          ref: `dispatch://CORE-1/ask/${questionId}`,
+          text: READING_MATH_TEXT,
+          text_tree: tree,
+        }),
+      ],
+      open_questions: [],
+    };
+    const read = spyOn(api, "getIssueDecisions").mockResolvedValue(answer);
+    const pending: string[] = [];
+    const draw = beforeEngineDraw(() => {
+      const link = document.querySelector(`a[href="${path}"]`);
+      if (link !== null) pending.push(link.textContent ?? "");
+    });
+    try {
+      renderPanel();
+      const open = await screen.findByRole("region", { name: "Open questions" });
+      await waitFor(() =>
+        expect(open.querySelector(`a[href="${path}"]`)?.textContent).toBe(expected)
+      );
+      expect(pending).toContain(READING_MATH_TEXT);
+      expect(open.querySelector("[data-math]")).toBeNull();
+    } finally {
+      cleanup();
+      draw.mockRestore();
+      read.mockRestore();
+    }
   }
 });
 

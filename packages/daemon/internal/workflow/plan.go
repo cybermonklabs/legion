@@ -223,7 +223,7 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 // numbered role name instead. Starts use that stored name (record.StepRunClaim).
 func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
-	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
+	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.", Math: new(false),
 		StepsByDefault: true, State: record.TaskWaiting}
 	steps := record.NameAgents(earlier, held, claims, planSteps(e.cfg.Deployment.Roles, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps))
 	return version, []record.PlanTask{task}, steps
@@ -543,12 +543,6 @@ func (e *Engine) spendLateHandoff(ctx context.Context, tx pgx.Tx, fact intake.Ha
 	}
 	row.LastHandoff = fact.HandoffRecord
 	return e.store.PutPhase(ctx, tx, row)
-}
-
-// beforeItsWork says whether issue stands before its first step: admitted, or a root waiting
-// there on a person (enterAwaiting). Its task has not started, so a first plan takes it.
-func beforeItsWork(issue record.Issue) bool {
-	return issue.Phase == phase.Admitted || issue.Phase == phase.AwaitingPerson
 }
 
 // planRatingRefusal is the rule of which completion carries the rating of the plan, judged where

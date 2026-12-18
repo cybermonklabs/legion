@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import type { QueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import type { Ask } from "../../api/types";
@@ -63,4 +64,13 @@ export function bodyOf(container: HTMLElement): HTMLElement {
   const body = bodies[0];
   if (body === undefined) throw new Error("no ask body was drawn");
   return body;
+}
+
+/** `client` with what its cache holds kept fresh, so the body reads nothing. */
+export function heldReads(client: QueryClient): QueryClient {
+  client.setDefaultOptions({
+    mutations: { retry: false },
+    queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+  });
+  return client;
 }

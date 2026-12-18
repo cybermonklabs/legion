@@ -28,7 +28,8 @@ func (s *server) loadAskEditsByAsk(ctx context.Context, q queryer, askIDs []stri
 	}
 	from, filter := askEventsSource(ctx)
 	rows, err := q.Query(ctx, `
-		select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
+		select e.payload->>'id', e.payload->'previous', e.payload->'previous_sources', e.payload->>'block_id' is not null,
+			e.payload->'edited_by', e.created_at
 		from `+from+`
 		where e.type = 'ask.edited' and `+filter+`
 		order by e.payload->>'id', e.id
@@ -39,12 +40,13 @@ func (s *server) loadAskEditsByAsk(ctx context.Context, q queryer, askIDs []stri
 	defer rows.Close()
 	for rows.Next() {
 		var askID string
-		var previous, editedBy []byte
+		var previous, sources, editedBy []byte
+		var block bool
 		var at time.Time
-		if err := rows.Scan(&askID, &previous, &editedBy, &at); err != nil {
+		if err := rows.Scan(&askID, &previous, &sources, &block, &editedBy, &at); err != nil {
 			return nil, fmt.Errorf("scan ask edit: %w", err)
 		}
-		edit, err := askEditOf(previous, editedBy, at)
+		edit, err := askEditOf(previous, sources, block, editedBy, at)
 		if err != nil {
 			return nil, err
 		}
@@ -57,11 +59,17 @@ func (s *server) loadAskEditsByAsk(ctx context.Context, q queryer, askIDs []stri
 }
 
 // askEditOf decodes one rewording of an ask from its ask.edited event: the wording the edit
-// replaced, who edited, and when.
-func askEditOf(previous, editedBy []byte, at time.Time) (model.AskEdit, error) {
-	var edit model.AskEdit
+// replaced, the native sources of that wording where the event kept them (a JSON null or none
+// keeps none), whether the ask is a block ask (block), who edited, and when.
+func askEditOf(previous, sources []byte, block bool, editedBy []byte, at time.Time) (model.AskEdit, error) {
+	edit := model.AskEdit{InBlock: block}
 	if err := json.Unmarshal(previous, &edit.Previous); err != nil {
 		return model.AskEdit{}, fmt.Errorf("decode ask edit previous: %w", err)
+	}
+	if len(sources) > 0 {
+		if err := json.Unmarshal(sources, &edit.Sources); err != nil {
+			return model.AskEdit{}, fmt.Errorf("decode ask edit previous sources: %w", err)
+		}
 	}
 	if err := json.Unmarshal(editedBy, &edit.EditedBy); err != nil {
 		return model.AskEdit{}, fmt.Errorf("decode ask edit editor: %w", err)

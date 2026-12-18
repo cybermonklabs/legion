@@ -309,7 +309,7 @@ func previousPageSetsSize(t *testing.T, builds *twoBuilds, artifactID, want, id 
 }
 
 // The previous build cannot give a size to a document that holds none once this tree's migrations
-// have made the store create size from 19: its own check refuses the first size of a document
+// have made the store create size from 20: its own check refuses the first size of a document
 // (refuseUncreatable), 400 INVALID_MARKDOWN. That is the cost this tree cannot remove, and the row
 // checks it first, for a previous build whose own manifest creates size. A page of the previous
 // build then gives task a of a plan this tree wrote with no size 30 minutes, as a person does, and

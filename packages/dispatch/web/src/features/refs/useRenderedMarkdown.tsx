@@ -4,6 +4,7 @@ import {
   type ProseMirrorNode,
 } from "@legion/proof-editor/display";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
+import { drawMath } from "@legion/proof-editor/math";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -133,6 +134,23 @@ export type PaintMarkdown = (
   taskComments: TaskCommentScope,
   beforeAttach?: BeforeMarkdownAttach
 ) => void;
+
+/** A display formula in a line of inline content, as a paint of one line writes it: the
+ *  children of the serializer's `math_block` shell in a `span` placed as an inline formula and
+ *  marked `data-math-display`, which `drawMath` draws in KaTeX's display mode, since KaTeX draws
+ *  a display-only environment such as `equation` in no other. `@legion/proof-editor`'s
+ *  `math-katex.css` lays that drawing in the line. */
+export function inlineDisplayFormula(
+  node: ProseMirrorNode,
+  serializer: DOMSerializer
+): HTMLElement {
+  const block = serializer.serializeNode(node);
+  const inline = document.createElement("span");
+  inline.dataset.math = "inline";
+  inline.dataset.mathDisplay = "";
+  inline.append(...Array.from(block.childNodes));
+  return inline;
+}
 
 export interface RenderedMarkdown {
   /** The references the element's portals were last drawn from, where the caller asked for them
@@ -848,6 +866,7 @@ export function useRenderedMarkdown(
             (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
         );
         setAnchors(prepared ?? portalAnchors(element, decorate, references, host));
+        const stopMath = drawMath(element);
         const stopHighlighting = drawCodeHighlights(element);
         // After the highlighter's pass, so a snippet that draws from a kept answer here colours
         // its own lines once (`drawGitHubSnippets`).
@@ -864,6 +883,7 @@ export function useRenderedMarkdown(
           cellLines.current = { element, stop: drawCellLineWidths(element) };
         }
         drawing.current = () => {
+          stopMath();
           stopHighlighting();
           stopSnippets();
           stopDiagrams();

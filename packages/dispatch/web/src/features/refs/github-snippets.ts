@@ -33,6 +33,7 @@
 import type { GitHubAccountStatus, GitHubSnippetLines } from "@legion/contracts";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import type { LinkPreviewDrawer } from "@legion/proof-editor";
+import { drawMath } from "@legion/proof-editor/math";
 
 import { api } from "../../api/client";
 import {
@@ -503,9 +504,11 @@ export function requestGitHubSnippet(
  * list item, which holds the paragraph's words itself, the link alone is, with the emphasis it is
  * drawn in (`outer`), so the item, its box and the list around it stay as they were. Each figure
  * is a drawing of what it replaced (`drawnSources`), so a repaint that keeps that keeps the figure,
- * and its lines are coloured as a code block of the file's language is. `request` is
- * `requestGitHubSnippet`, which a test names a stand-in for. Answers the cancel of every answer and
- * colouring still owed.
+ * and its lines are coloured as a code block of the file's language is. A figure a repaint kept is
+ * put back as what it replaced before its link is read again, and each formula there whose drawing
+ * had not finished is drawn again (`drawMath`). `request` is `requestGitHubSnippet`, which a test
+ * names a stand-in for. Answers the cancel of every answer, colouring and formula drawing still
+ * owed.
  */
 export function drawGitHubSnippets(
   root: HTMLElement,
@@ -515,7 +518,11 @@ export function drawGitHubSnippets(
   // A preserving repaint can retain a figure but cancels its previous subscription.
   for (const figure of root.querySelectorAll("figure[data-github-snippet]")) {
     const source = drawnSources.get(figure);
-    if (source !== undefined) figure.replaceWith(source);
+    if (source === undefined) continue;
+    figure.replaceWith(source);
+    // The paint's formula pass ran while the figure stood here, after the repaint had cancelled
+    // any drawing of this source's formulas that had not finished.
+    cancels.push(drawMath(source));
   }
   for (const holder of root.querySelectorAll(PARAGRAPH_HOLDERS)) {
     const standalone = standaloneGitHubLineLink(holder);

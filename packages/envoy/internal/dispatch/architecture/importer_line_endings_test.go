@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -155,5 +156,43 @@ func TestAnImportProjectsProseWithItsLoneCRsAsLineFeeds(t *testing.T) {
 	}
 	if again := componentFacts(t, database); !reflect.DeepEqual(again, facts) {
 		t.Errorf("the component facts after the import again are %+v, want %+v as they were", again, facts)
+	}
+}
+
+// On a build that creates math, a note's prose keeps every byte of its display formula's body, a
+// CR LF and a lone carriage return among them, and is projected with each other lone carriage
+// return a line feed and each other CR LF as committed (pmdoc.DisplayGrammar.LoneCRLineFeeds): the
+// component's row holds that text, and the display read of it draws the formula with the source
+// the note wrote. Such a build stores no text_trees row for a text holding a `$`
+// (pmdoc.DisplayGrammar.CanStore), so a reader reads the prose itself.
+func TestAnImportKeepsEachCarriageReturnOfAProseDisplayFormula(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes pmdoc's process-wide creation policy.
+	defer pmdoc.CreateStagedForTest()()
+	ctx := context.Background()
+	files := map[string]string{"formula.md": "---\ntitle: Formula\n---\nLead.\r\r$$\ra\r\nb\rc\n$$\r\nAfter.\r"}
+	const want = "Lead.\n\n$$\na\r\nb\rc\n$$\r\nAfter.\n"
+	fake := &fakeSource{t: t, files: files, treeShaFollowsCommit: true}
+	importer, database := newImporterFixture(t, fake)
+	fake.commit = commitOne
+	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+		t.Fatalf("import %s: %v", commitOne, err)
+	}
+	var prose string
+	if err := database.Pool.QueryRow(ctx,
+		`select prose from components where project_key = 'CORE' and id = 'formula'`).Scan(&prose); err != nil {
+		t.Fatalf("read the formula component's prose: %v", err)
+	}
+	if prose != want {
+		t.Fatalf("the component's row holds the prose %q, want %q", prose, want)
+	}
+	var sources []string
+	pmdoc.Walk(pmdoc.ReadForDisplay(want, pmdoc.DisplayLatest), func(node *pmdoc.Node) bool {
+		if node.Type == "math_block" {
+			sources = append(sources, pmdoc.MathSource(node))
+		}
+		return true
+	})
+	if wanted := []string{"a\r\nb\rc"}; !slices.Equal(sources, wanted) {
+		t.Errorf("the prose %q draws the display sources %q, want %q", want, sources, wanted)
 	}
 }

@@ -254,7 +254,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	s.publish(r.Context(), *event)
-	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, s.newShapedComment(r.Context(), comment, wantsDisplayTrees(r)))
 }
 
 // editCommentInput is the body of PATCH /api/v1/comments/{id} and of PATCH /api/v2/comments/{id}
@@ -306,12 +306,18 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 // (commentBodyUnchanged), and it answers the body it wrote under its new ETag, read in its own
 // transaction once its writes have run.
 func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) {
-	// An edit stores line feeds alone, as a comment's creation does (writeComment): the
+	// An edit stores line feeds alone, as a comment's creation does (writeComment), but in the body
+	// of a display formula, whose bytes are the formula's (pmdoc.DisplayGrammar.LineFeeds): the
 	// display read ends a line at a carriage return too, but a body that holds one draws
 	// differently in every other reader of the stored text. The carried offsets below are the
-	// dashboard editor's, and a ProseMirror document holds no carriage return, so no offset this
-	// normalisation shortens is one a caller sent.
-	input.Body = pmdoc.LineFeeds(input.Body)
+	// dashboard editor's, whose document holds a carriage return only in a formula's source, which
+	// this normalisation keeps, so no offset it shortens is one a caller sent.
+	lineFed, err := pmdoc.InputText(input.Body).LineFeeds()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	input.Body = lineFed
 	if strings.TrimSpace(input.Body) == "" {
 		writeError(w, r, apicode.InvalidComment, "comment body is required")
 		return
@@ -474,7 +480,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	s.publish(r.Context(), *event)
 	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
-	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, s.newShapedComment(r.Context(), comment, wantsDisplayTrees(r)))
 }
 
 // planCommentChangedForRun plans the write of comment's node that names it changed at at by by,
@@ -836,7 +842,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		// change after this write's version was rendered and before it reached the room, which is
 		// past undoing (LEGION-269). The accept stands and says so.
 		lost, known := ledger.LostOps(comment.Anchor.ArtifactID)
-		accepted := acceptedComment{shapedComment: newShapedComment(comment, wantsDisplayTrees(r))}
+		accepted := acceptedComment{shapedComment: s.newShapedComment(r.Context(), comment, wantsDisplayTrees(r))}
 		if known {
 			gone := len(lost) > 0
 			accepted.Lost = &gone
@@ -844,7 +850,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		WriteJSON(w, http.StatusOK, accepted)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, s.newShapedComment(r.Context(), comment, wantsDisplayTrees(r)))
 }
 
 // acceptedComment is the accept route's response: the comment, plus whether the live document

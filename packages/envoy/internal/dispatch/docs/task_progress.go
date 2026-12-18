@@ -20,7 +20,9 @@ import (
 // and not the block schema, the renderer or the display tree's cache. Every count this build
 // writes stamps it, beside the version it counted, in issue_task_progress_rules (migration
 // 20261209152803), and a count stamped with another rule is counted again (TaskProgressDrift). A
-// change of what a count reads is a new label.
+// change of what a count reads is a new label. Reading a version in the grammar of its renderer
+// stamp (pmdoc.CountTasksMarkdown) is no change of the label: only a build that reads that stamp
+// writes a version stamped to read math, so no count stamped with this label read one otherwise.
 const TaskProgressRule = "paragraph-task-markers-v1"
 
 // RecordTaskProgress stores on the issue owning artifactID, when that artifact is the issue's
@@ -75,10 +77,11 @@ const stampTaskProgress = `
 // RecordTaskProgressMarkdown is RecordTaskProgress for a caller that holds the canonical markdown
 // it has just stored as the document's version rather than the tree: issue creation and an upload
 // insert their version row themselves, after the document write, and record the count once the
-// row exists so tasks_version names it. The markdown is read for its task items alone
-// (pmdoc.CountTasksMarkdown): a count never needs the whole document to fit the Proof schema.
-func RecordTaskProgressMarkdown(ctx context.Context, tx pgx.Tx, artifactID, markdown string) error {
-	progress, err := pmdoc.CountTasksMarkdown(markdown)
+// row exists so tasks_version names it. stamp is that row's renderer_version. The markdown is read
+// by that stamp for its task items alone (pmdoc.CountTasksMarkdown): a count never needs the whole
+// document to fit the Proof schema.
+func RecordTaskProgressMarkdown(ctx context.Context, tx pgx.Tx, artifactID, markdown string, stamp *int) error {
+	progress, err := pmdoc.CountTasksMarkdown(markdown, stamp)
 	if err != nil {
 		return fmt.Errorf("count the stored document's task items: %w", err)
 	}
@@ -329,26 +332,34 @@ func (s *Service) reconcileTaskProgressBatch(ctx context.Context, after string, 
 }
 
 // taskProgressIssue is one issue of a snapshot, and the count taken of it: its key, the latest
-// version of its primary document, that version's markdown (empty where it holds none), and the
-// count the count phase takes of that markdown.
+// version of its primary document, the markdown of its newest version that holds markdown (empty
+// where none does) and that version's renderer stamp, and the count the count phase takes of that
+// markdown in that stamp's grammar.
 type taskProgressIssue struct {
 	key      string
 	version  int
 	markdown string
+	stamp    *int
 	progress pmdoc.TaskProgress
 }
 
 // taskProgressSnapshot reads at most $2 drifted issues after the key $1, in key order, each with
 // the latest version of its primary document and the markdown of its newest version that holds
-// markdown, or the empty text. The drift predicate filters the issues before the select list is
-// read, so an issue whose count is current costs the predicate's index reads and no markdown.
+// markdown, or the empty text, with that version's renderer stamp. The drift predicate filters the
+// issues before the select list is read, so an issue whose count is current costs the predicate's
+// index reads and no markdown.
 const taskProgressSnapshot = `
 	select i.key, ` + latestPrimaryVersion + `,
 	       coalesce((
 	         select v.markdown from artifacts a join artifact_versions v on v.artifact_id = a.id
 	         where a.issue_key = i.key and a.is_primary and v.markdown is not null
 	         order by v.number desc limit 1
-	       ), '')
+	       ), ''),
+	       (
+	         select v.renderer_version from artifacts a join artifact_versions v on v.artifact_id = a.id
+	         where a.issue_key = i.key and a.is_primary and v.markdown is not null
+	         order by v.number desc limit 1
+	       )
 	from issues i
 	where ` + TaskProgressDrift + ` and i.key > $1
 	order by i.key
@@ -365,7 +376,7 @@ func (s *Service) snapshotTaskProgress(ctx context.Context, after string, page i
 		}
 		snapshot, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (taskProgressIssue, error) {
 			var issue taskProgressIssue
-			err := row.Scan(&issue.key, &issue.version, &issue.markdown)
+			err := row.Scan(&issue.key, &issue.version, &issue.markdown, &issue.stamp)
 			return issue, err
 		})
 		if err != nil {
@@ -377,7 +388,7 @@ func (s *Service) snapshotTaskProgress(ctx context.Context, after string, page i
 }
 
 // countTaskProgress is a batch's count phase: each snapshot issue's task items, read from its
-// markdown alone, with no transaction open.
+// markdown alone in its stamp's grammar, with no transaction open.
 func (s *Service) countTaskProgress(snapshot []taskProgressIssue) []taskProgressIssue {
 	for index := range snapshot {
 		issue := &snapshot[index]
@@ -387,7 +398,7 @@ func (s *Service) countTaskProgress(snapshot []taskProgressIssue) []taskProgress
 		// The markdown is read for its task items alone, so a spec the Proof schema refuses
 		// elsewhere (a table row wider than its header) is still counted, and only markdown the
 		// reader cannot read at all is counted as none.
-		progress, err := pmdoc.CountTasksMarkdown(issue.markdown)
+		progress, err := pmdoc.CountTasksMarkdown(issue.markdown, issue.stamp)
 		if err != nil {
 			s.log().Warn("dispatch: issue task progress reconciliation cannot read the spec; counting none",
 				"issue", issue.key, "error", LoggedError(err))

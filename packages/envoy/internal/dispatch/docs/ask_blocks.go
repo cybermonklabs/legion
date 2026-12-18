@@ -515,14 +515,14 @@ func wroteAnswerWords(found pmdoc.BlockValues, node *pmdoc.Node) bool {
 // withheld goes to logger, the settling service's (logTo).
 //
 // kept for one release: roll-window-attributes
-func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logger, artifactID string, tree *pmdoc.Node, before string) {
+func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logger, artifactID string, tree *pmdoc.Node, before string, beforeMath bool) {
 	if len(r.inStep) == 0 {
 		return
 	}
-	after, err := renderTree(tree)
+	after, afterMath, err := renderTreeWritingMath(tree)
 	rendered := err == nil
 	if rendered {
-		if err = weighRendering(before, after); err == nil {
+		if err = weighRendering(before, beforeMath, after, afterMath); err == nil {
 			return
 		}
 	}
@@ -533,7 +533,7 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 	}
 	returned := make([]bool, len(r.inStep))
 	if rendered {
-		r.returnAnswersWithRoom(tree, before, returned)
+		r.returnAnswersWithRoom(tree, before, beforeMath, returned)
 	}
 	withheld := 0
 	droppedRepairs, droppedEvents := map[int]bool{}, map[int]bool{}
@@ -564,12 +564,12 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 // adds to its block's own rendering (grownBy).
 //
 // kept for one release: roll-window-attributes
-func (r *settlementReconciliation) returnAnswersWithRoom(tree *pmdoc.Node, before string, returned []bool) {
-	left, err := renderTree(tree)
+func (r *settlementReconciliation) returnAnswersWithRoom(tree *pmdoc.Node, before string, beforeMath bool, returned []bool) {
+	left, math, err := renderTreeWritingMath(tree)
 	if err != nil {
 		return
 	}
-	document, was := renderingOf(left), renderingOf(before)
+	document, was := renderingOf(left, math), renderingOf(before, beforeMath)
 	for index, answer := range r.inStep {
 		withheld := *answer.node
 		withheld.Attrs.Block = maps.Clone(answer.node.Attrs.Block)
@@ -790,12 +790,16 @@ func deleteWithdrawn(ask model.Ask) bool {
 // and an ask opened from that typing would write the block_refs rows of the retired document all
 // the same, its block's shaped ties (writeOpenedAskTies). Every other branch reads a retired
 // document as it reads a live one.
+//
+// before is the document's latest version as the settlement read it, which the ask.edited of a
+// reconciled edit reads the sources of the replaced wording from (editedSources).
 func (s *Service) reconcileAskBlocks(
 	ctx context.Context,
 	tx pgx.Tx,
 	artifactID string,
 	owner artifactOwner,
 	tree *pmdoc.Node,
+	before latestVersionRow,
 	credit settlementVersionCredit,
 	issueClosed bool,
 ) (settlementReconciliation, error) {
@@ -932,6 +936,7 @@ func (s *Service) reconcileAskBlocks(
 			reconciled.copiedFrom[block.id] = source.ask.ID
 		}
 	}
+	previousSources := editedSources{tx: tx, artifactID: artifactID, before: before}
 	for _, block := range blocks {
 		ask, exists := rows[block.id]
 		if !exists {
@@ -1108,13 +1113,11 @@ func (s *Service) reconcileAskBlocks(
 			if err := write(ctx, tx, parts); err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index the parts of reconciled ask %s: %w", ask.ID, err)
 			}
-			reconciled.events = append(reconciled.events, documentAskEvent(
-				owner,
-				artifactID,
-				"ask.edited",
-				actor,
-				model.NewAskEditEventPayload(ask, previous, actor, changes, artifactID),
-			))
+			edited := model.NewAskEditEventPayload(ask, previous, actor, changes, artifactID)
+			if edited.PreviousSources, err = previousSources.of(ctx, block.id, previous); err != nil {
+				return settlementReconciliation{}, err
+			}
+			reconciled.events = append(reconciled.events, documentAskEvent(owner, artifactID, "ask.edited", actor, edited))
 		}
 		repaired := documentAskEvent(
 			owner,

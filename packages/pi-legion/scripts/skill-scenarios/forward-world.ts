@@ -312,7 +312,7 @@ export function readForwardWorld(dir: string): ForwardWorld {
  * empty one, is a before_merge check, as Dispatch serves it
  * (packages/envoy/internal/dispatch/docs/ci_check.go, CheckBlockOf). */
 function checkBlocks(markdown: string): { id: string; when: string; ciCheck: string }[] {
-  return typedBlockOpeners(markdown).flatMap(({ type, opener }) => {
+  return typedBlockOpeners(markdown, false).flatMap(({ type, opener }) => {
     if (type !== "check") return [];
     const id = askOpenerBlockId(opener);
     const when = /\bwhen="([^"]*)"/.exec(opener)?.[1] || "before_merge";

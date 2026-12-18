@@ -152,7 +152,9 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	// before's, which keeps no freshness (recordExcerptsBeforeFreshness); on one with that table
 	// and no reference_excerpt_owed (excerptOwed), that of the releases between the two
 	// migrations, which deletes no owed row (recordExcerptsBeforeOwed). They are queued after the
-	// reconciliation, whose rows the update reads (refs.QueueRecordExcerpts).
+	// reconciliation, whose rows the update reads (refs.QueueRecordExcerpts). The version rows
+	// above store no renderer_version, which reads as the base grammar (pmdoc.StampReadsMath), so
+	// the record takes that grammar for the version.
 	excerpts := refs.MentionExcerpts(latest.markdown, latest.blocks, located, seedOrigins)
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		replacement.SettlingForms().Queue(b)
@@ -162,7 +164,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		case !r.excerptOwed:
 			queueRecordExcerptsBeforeOwed(b, document.ID, document.Versions, excerpts)
 		default:
-			refs.QueueRecordExcerpts(b, document.ID, document.Versions, excerpts)
+			refs.QueueRecordExcerpts(b, document.ID, document.Versions, pmdoc.StampReadsMath(nil), excerpts)
 		}
 		return nil
 	}); err != nil {
@@ -175,7 +177,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	// (recordTaskProgressBeforeRules).
 	if document.Primary {
 		if r.taskProgressRules {
-			err = docs.RecordTaskProgressMarkdown(ctx, tx, document.ID, latest.markdown)
+			err = docs.RecordTaskProgressMarkdown(ctx, tx, document.ID, latest.markdown, nil)
 		} else {
 			err = recordTaskProgressBeforeRules(ctx, tx, document.ID, document.Versions, latest.markdown)
 		}
@@ -195,7 +197,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 // writes is current to them; a release that carries the table counts it again once it migrates
 // the database, as it counts every count an earlier build wrote.
 func recordTaskProgressBeforeRules(ctx context.Context, tx pgx.Tx, artifactID string, version int, markdown string) error {
-	progress, err := pmdoc.CountTasksMarkdown(markdown)
+	progress, err := pmdoc.CountTasksMarkdown(markdown, nil)
 	if err != nil {
 		return fmt.Errorf("count the stored document's task items: %w", err)
 	}

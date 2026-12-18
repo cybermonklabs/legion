@@ -212,11 +212,14 @@ type commentThreadRow struct {
 }
 
 // commentThreadPage is the issue comment route's activity answer. Its before and remaining
-// refer to threads, not the individual comments and replies.
+// refer to threads, not the individual comments and replies. degraded says its read drew a copy of
+// a block ask's text as the flat text it is after a read of its sources failed
+// (displayTreeReader.degradedAnswer): such a page is kept by no one and goes out with no validator.
 type commentThreadPage struct {
 	Threads   []commentThreadRow `json:"threads"`
 	Before    *string            `json:"before"`
 	Remaining int                `json:"remaining"`
+	degraded  bool
 }
 
 // commentThreadPageQuery selects a page of root IDs for readCommentThreadPage. Writers
@@ -276,7 +279,10 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 	reader := s.readDisplayTrees(ctx, trees)
 	reads := shapedComments(comments, reader)
 	// Resolve the trees before copying shaped comments into their threads.
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return commentThreadPage{}, err
+	}
+	result.degraded = reader.degradedAnswer()
 	for _, read := range reads {
 		if read.ReplyTo == nil {
 			result.Threads[indexes[read.ID]].Comment = read
@@ -476,6 +482,8 @@ func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []
 			return nil, err
 		}
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return nil, err
+	}
 	return rows, nil
 }

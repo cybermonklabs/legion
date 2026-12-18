@@ -83,9 +83,13 @@ func (e *UnreadableError) Finding() Finding {
 	}
 }
 
-// ExtractDocument reads the texts of The Spec in version of the markdown of document. It reads the
-// tree that every reader of a document's typed blocks reads (pmdoc.ParseRendering), so a block is
-// a text of The Spec wherever the application reads one, also in a block quote, a list item or a
+// ExtractDocument reads the texts of The Spec in version of the markdown of document, a stored
+// rendering whose version's renderer_version is stamp, nil where no renderer stamped it. It reads
+// the tree that every reader of a stored version reads (pmdoc.ParseStoredRendering): in the
+// grammar that the version's renderer wrote and never in the one this build creates, so a dollar
+// that a base-grammar rendering spells bare stays text on a build that creates math, and a formula
+// that a math-grammar rendering writes stays a formula on a build that does not. A block is a text
+// of The Spec wherever the application reads one, also in a block quote, a list item or a
 // callout, and nothing in code is. Each text is the text that a person reads (inline): a link is
 // its words, an image its alternative text, a character reference its character and a hard break
 // a space. Its Body keeps code in code font, for the rules of a sentence and ste-lint, and its
@@ -111,11 +115,11 @@ func (e *UnreadableError) Finding() Finding {
 // blocks of its own container (container). Each text's Where is "<document> version <n>". A
 // document that the parser refuses is an *UnreadableError: the application reads no block of it
 // either.
-func ExtractDocument(document string, version int, markdown string) (Extracted, error) {
+func ExtractDocument(document string, version int, markdown string, stamp *int) (Extracted, error) {
 	if !utf8.ValidString(markdown) {
 		return Extracted{}, &UnreadableError{document, version, errors.New("it is not valid UTF-8")}
 	}
-	tree, err := pmdoc.ParseRendering(markdown)
+	tree, err := pmdoc.ParseStoredRendering(markdown, stamp)
 	if err != nil {
 		return Extracted{}, &UnreadableError{document, version, err}
 	}

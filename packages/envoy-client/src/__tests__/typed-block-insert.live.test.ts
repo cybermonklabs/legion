@@ -68,10 +68,13 @@ describe.skipIf(!dispatchStackEnabled)(
       const spec = `/api/v1/artifacts/${issue.primary_artifact_id}`;
       const { markdown } = await asPerson<{ markdown: string }>("GET", `${spec}/text`);
       const blocks = await asPerson<ArtifactBlock[]>("GET", `${spec}/blocks`);
+      // A block's from and to count UTF-8 bytes of the markdown, not string indexes.
+      const bytes = new TextEncoder().encode(markdown);
       const paragraph = blocks.find(
         (block) =>
           block.type === "paragraph" &&
-          markdown.slice(block.from, block.to).trim() === "The read succeeds."
+          new TextDecoder().decode(bytes.subarray(block.from, block.to)).trim() ===
+            "The read succeeds."
       );
       if (paragraph === undefined)
         throw new Error(`no paragraph of ${markdown} reads the requirement`);

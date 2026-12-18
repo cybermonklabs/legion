@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -511,14 +512,15 @@ func verificationOf(ctx context.Context, q queryer, issue string) (model.Artifac
 // their retractions, as the results route loads them (checkBlocksOf, loadCheckResults,
 // loadCheckResultRetractions). A check of another `when` has no state.
 func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, error) {
-	markdown, err := c.docs.Text(ctx, artifact.ID)
+	markdown, math, err := c.docs.Text(ctx, artifact.ID)
 	if err != nil {
 		return nil, fmt.Errorf("read the Verification document %s: %w", artifact.ID, err)
 	}
-	all, err := checkBlocksOfRendering(artifact.ID, markdown, nil, nil)
+	tree, err := pmdoc.ParseRendered(markdown, math)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read the check blocks of document %s: %w", artifact.ID, err)
 	}
+	all := checkBlocksOfRendering(artifact.ID, tree, nil, nil)
 	type indexed struct {
 		version int
 		sha256  string

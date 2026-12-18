@@ -408,13 +408,16 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events.Items, reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	encoded, err := encodeListAnswer(events)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeListAnswer(w, kept, encoded, true)
+	s.writeListAnswer(w, kept, encoded, withoutValidator(w, true, reader.degradedAnswer()))
 }
 
 // listArtifactEventsV2 answers GET /api/v2/artifacts/{id}/events: one page of a project document's
@@ -452,7 +455,10 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events.Items, reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, events)
 }
 

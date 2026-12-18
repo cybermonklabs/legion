@@ -72,7 +72,7 @@ func frozenFindAllRunes(haystack, needle []rune) []int {
 }
 
 func frozenImageAlt(alt string, context inlineContext) string {
-	written := escapeTablePipes(strings.ReplaceAll(strings.ReplaceAll(alt, "]", "\\]"), "\r", "&#13;"), context.tableCell)
+	written := escapeTablePipes(strings.ReplaceAll(strings.ReplaceAll(alt, "]", "\\]"), "\r", "&#13;"), context.boundaries.cell)
 	writtenDepth := altReadsBack(written, alt, context)
 	if writtenDepth == 2 {
 		return written
@@ -84,14 +84,14 @@ func frozenImageAlt(alt string, context inlineContext) string {
 			out.WriteString("&#10;")
 		case alt[index] == '\r':
 			out.WriteString("&#13;")
-		case isASCIIPunctuation(alt[index]) && (alt[index] != '|' || !context.tableCell):
+		case isASCIIPunctuation(alt[index]) && (alt[index] != '|' || !context.boundaries.cell):
 			out.WriteString(escaped(rune(alt[index])))
 		default:
 			// A pipe in a table cell is escaped with the others below.
 			out.WriteByte(alt[index])
 		}
 	}
-	fallback := escapeTablePipes(out.String(), context.tableCell)
+	fallback := escapeTablePipes(out.String(), context.boundaries.cell)
 	if altReadsBack(fallback, alt, context) > writtenDepth {
 		return fallback
 	}
@@ -479,7 +479,7 @@ func FuzzImageAltMatchesFrozen(f *testing.F) {
 		if len(alt) > 256 {
 			return
 		}
-		for _, context := range []inlineContext{{startsLine: true}, {heading: true}, {tableCell: true}} {
+		for _, context := range []inlineContext{{startsLine: true}, {boundaries: boundaryBlock{heading: true}}, {boundaries: boundaryBlock{cell: true}}} {
 			if got, want := imageAlt(alt, context), frozenImageAlt(alt, context); got != want {
 				t.Fatalf("imageAlt(%q, %+v) = %q, frozen %q", alt, context, got, want)
 			}

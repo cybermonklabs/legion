@@ -359,7 +359,9 @@ export function renderedAskOf(
   markdown: string | undefined,
   blockId: string
 ): ServedAsk | undefined {
-  const openers = markdown === undefined ? [] : askOpeners(askOpenerLines(markdown), blockId);
+  // A Dispatch of the release before writes no math, so its live text is read in the base grammar.
+  const openers =
+    markdown === undefined ? [] : askOpeners(askOpenerLines(markdown, false), blockId);
   const ask = openers.length === 1 ? askOpenerAttributes(openers[0]) : undefined;
   return ask?.state === undefined ? undefined : { rendered: recordedAnswer(ask) };
 }

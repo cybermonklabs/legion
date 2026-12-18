@@ -164,7 +164,7 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	if saved != 2 {
 		t.Fatalf("the document holds %d versions after the upload, want its first and the upload's", saved)
 	}
-	if text, err := service.Text(ctx, artifactID); err != nil || text != written.Markdown {
+	if text, _, err := service.Text(ctx, artifactID); err != nil || text != written.Markdown {
 		t.Fatalf("the document reads %d bytes (%v), want the upload's %d", len(text), err, len(written.Markdown))
 	}
 

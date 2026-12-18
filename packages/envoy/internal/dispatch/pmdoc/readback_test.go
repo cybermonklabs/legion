@@ -352,7 +352,9 @@ func documentAdding(doc, block *Node) *Node {
 // another spelling and a list written with the other marker among them, except where either side
 // holds `[^`: literal text shaped like a footnote reference, escaped because its document defines
 // the label, and a reference to that label read alone as one, though the two documents that hold
-// them read as two trees.
+// them read as two trees. Each side is read in its own grammar: `$y$` in the math grammar is a
+// formula and in the base grammar text, so the two never read as one, while `\$x\$` in the math
+// grammar and `$x$` in the base grammar are one text.
 func TestAStoredTextReadsAsAnotherSpellingOfTheSameTree(t *testing.T) {
 	const unclosed = ":::callout{#b7 kind=\"note\" title=\"T\"}\nBody.\n"
 	const unknown = ":::future_block{#b1}\nBody.\n:::\n"
@@ -381,16 +383,36 @@ func TestAStoredTextReadsAsAnotherSpellingOfTheSameTree(t *testing.T) {
 		{"a list written with the other marker whose items differ", "* a\n* b\n\n* c", "* a\n\n* b\n\n* d", false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := readsAsRendering(test.stored, test.rendering); got != test.reads {
+			if got := readsAsRendering(test.stored, false, test.rendering, false); got != test.reads {
 				t.Fatalf("readsAsRendering(%q, %q) = %t, want %t", test.stored, test.rendering, got, test.reads)
 			}
-			if got := FragmentReadsAs(test.stored, test.rendering); got != test.fragmentReads {
+			if got := FragmentReadsAs(test.stored, false, test.rendering, false); got != test.fragmentReads {
 				t.Fatalf("FragmentReadsAs(%q, %q) = %t, want %t", test.stored, test.rendering, got, test.fragmentReads)
 			}
 		})
 	}
+	for _, test := range []struct {
+		name                 string
+		stored               string
+		storedMath           bool
+		rendering            string
+		renderingMath, reads bool
+	}{
+		{"a formula and the same bytes as text", "$y$", true, "$y$", false, false},
+		{"text and the same bytes as a formula", "$y$", false, "$y$", true, false},
+		{"escaped dollars and bare dollars of one text", "\\$x\\$", true, "$x$", false, true},
+		{"bare dollars and escaped dollars of one text", "$x$", false, "\\$x\\$", true, true},
+		{"one formula in one grammar", "$y$", true, "$y$", true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := FragmentReadsAs(test.stored, test.storedMath, test.rendering, test.renderingMath); got != test.reads {
+				t.Fatalf("FragmentReadsAs(%q in math %t, %q in math %t) = %t, want %t",
+					test.stored, test.storedMath, test.rendering, test.renderingMath, got, test.reads)
+			}
+		})
+	}
 	for _, stored := range []string{unclosed, unknown} {
-		if rendering, read, err := RenderingOf(stored); read || err == nil || rendering != "" {
+		if rendering, _, read, err := RenderingOf(stored, false); read || err == nil || rendering != "" {
 			t.Errorf("RenderingOf(%q) = %q, read %t, %v; want nothing read and the refusal", stored, rendering, read, err)
 		}
 	}
@@ -439,7 +461,7 @@ func TestAMarksMarkerIsLeftOutOfTheReadBack(t *testing.T) {
 	linked := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 		text("beta", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://a.example"), Title: Null[string]()}}}),
 	}}}}
-	if verdict, err := RefuseMisreadStored(nil, "", linked, "[beta](https://b.example)\n"); err != nil || verdict.Refusal == nil {
+	if verdict, err := RefuseMisreadStored(nil, "", false, linked, "[beta](https://b.example)\n", WritesMath(linked)); err != nil || verdict.Refusal == nil {
 		t.Errorf("another link address was judged %v, %v, want refusal", verdict.Refusal, err)
 	}
 }
@@ -457,7 +479,7 @@ func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.
 	aligned := attrsOf[TableCellAttrs](browserAligned.Attrs.Core)
 	aligned.Alignment = Some("center")
 	browserAligned.Attrs.Core = aligned
-	previous, err := Render(before)
+	previous, previousMath, err := RenderWritingMath(before)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -479,15 +501,78 @@ func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.
 	if alignment := attrsOf[TableCellAttrs](cellIn(doc.Children[0].Children[3]).Attrs.Core).Alignment; alignment != Null[string]() {
 		t.Errorf("SettleDerived changed its input's new cell to %v", alignment)
 	}
-	rendered, err := Render(settled)
+	rendered, math, err := RenderWritingMath(settled)
 	if err != nil {
 		t.Fatal(err)
 	}
-	verdict, err := RefuseMisreadStored(before, previous, settled, rendered)
+	verdict, err := RefuseMisreadStored(before, previous, previousMath, settled, rendered, math)
 	if err != nil || verdict.Refusal != nil {
 		t.Fatalf("the settled text %q was refused: %v, %v", rendered, verdict.Refusal, err)
 	}
 	if want := []StoredMisread{{Block: browserAligned.ID(), Kind: "table_cell alignment"}}; !slices.Equal(verdict.Excused, want) {
 		t.Errorf("excused %+v, want only the old alignment %+v", verdict.Excused, want)
 	}
+}
+
+// The base reading of the display formula's list-shaped source changes the block count. It
+// must not hide the old cell-alignment mismatch from the previous read or invent new mismatches
+// in the after read. Both sides use their writer's grammar, not this build's input grammar.
+func TestStoredReadBackUsesEachRenderingGrammarOnANonCreatingBuild(t *testing.T) {
+	// Not parallel: the expected input grammar is the process-wide non-creating one.
+	before, err := ParseRendered("$$\n- y\n$$\n\n| h |\n| :- |\n| old |\n| kept |\n\n- [ ] Done\n\nPay $y$ now.\n\nBody.\n", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnsureBlockIDs(before)
+	cell := before.Children[1].Children[2].Children[0]
+	attrs := cell.Attrs.Core.(TableCellAttrs)
+	attrs.Alignment = Some("center")
+	cell.Attrs.Core = attrs
+	previous, previousMath, err := RenderWritingMath(before)
+	if err != nil || !previousMath {
+		t.Fatalf("the previous rendering is %q in math %t (%v)", previous, previousMath, err)
+	}
+	after := cloneNode(before)
+	after.Children[4].Children = []*Node{{Type: "text", Text: "Changed."}}
+	markdown, afterMath, err := RenderWritingMath(after)
+	if err != nil || !afterMath {
+		t.Fatalf("the after rendering is %q in math %t (%v)", markdown, afterMath, err)
+	}
+	for _, row := range []struct {
+		name                    string
+		previousMath, afterMath bool
+		refused                 bool
+	}{
+		{"both writer grammars", previousMath, afterMath, false},
+		{"previous in the input grammar", false, afterMath, true},
+		{"after in the input grammar", previousMath, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			verdict, err := RefuseMisreadStored(before, previous, row.previousMath, after, markdown, row.afterMath)
+			if err != nil || (verdict.Refusal != nil) != row.refused {
+				t.Fatalf("stored-text verdict=%+v error=%v, want refusal %t", verdict, err, row.refused)
+			}
+			if !row.refused && !slices.Equal(verdict.Excused, []StoredMisread{{Block: cell.ID(), Kind: "table_cell alignment"}}) {
+				t.Fatalf("the accepted edit excused %+v, want only the old cell alignment", verdict.Excused)
+			}
+		})
+	}
+	t.Run("a new misread", func(t *testing.T) {
+		damaged := cloneNode(after)
+		item := damaged.Children[2].Children[0]
+		item.Children[0].Children = nil
+		markdown, math, err := RenderWritingMath(damaged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verdict, err := RefuseMisreadStored(before, previous, previousMath, damaged, markdown, math)
+		if err != nil || verdict.Refusal == nil || verdict.Block != item.ID() {
+			t.Fatalf("the new task mismatch gave %+v, %v, want refusal of %s", verdict, err, item.ID())
+		}
+	})
+	t.Run("a math-holding block read alone", func(t *testing.T) {
+		if back := ReadBackBlock(before.Children[0]); back.Read != nil || back.Shape != nil {
+			t.Fatalf("the formula's block read back as %+v, want its own shape", back)
+		}
+	})
 }

@@ -34,10 +34,11 @@ export function AskOptionList({
   }
   return (
     <ul aria-label={ASK_RECORD_WORDS.options} className="mt-2 space-y-1">
-      {options.map((option) => (
+      {/* Two options can share a label, so a row is keyed by its place. */}
+      {options.map((option, index) => (
         <AskRecordRow
           className={rowClassName}
-          key={option.label}
+          key={index}
           option={option}
           palette={palette}
           renderText={renderText}

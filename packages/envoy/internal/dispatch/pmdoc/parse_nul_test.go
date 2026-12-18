@@ -84,7 +84,7 @@ func TestRenderingOutlineCountsTheCallersBytes(t *testing.T) {
 	const callout = ":::callout{#c kind=\"note\" title=\"\"}\n\x00 in the callout.\n\n## B\n:::"
 	const list = "- \x00 item.\n\n  ## D\n\n- Other \x00."
 	markdown := "\x00\x00 first.\n\n# A \x00\n\n" + callout + "\n\n## C\n\n" + list + "\n"
-	outline, err := RenderingOutline(markdown)
+	outline, err := RenderingOutline(markdown, false)
 	if err != nil {
 		t.Fatalf("RenderingOutline(%q): %v", markdown, err)
 	}

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The skill-scenario replay returns the served build's renderer stamp with each document-version read, including the stamp of a rendering returned with blocks. Newly written versions keep their writer's stamp; builds that stamp no versions return null.
+time: 2026-12-12T03:03:52Z
+custom:
+  Issue: LINUX-2768

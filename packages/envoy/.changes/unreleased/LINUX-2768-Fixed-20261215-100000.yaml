@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    A graph excerpt decides which empty task comments to hide in the grammar its tree is drawn
+    in: a task whose first block is a display formula hides its comment where the excerpt's
+    version reads the formula as math, and shows it, as the words of its paragraph, where the
+    dollars are text, on a build that creates math and on one that does not.
+time: 2026-12-15T10:00:00Z
+custom:
+    Issue: LINUX-2768

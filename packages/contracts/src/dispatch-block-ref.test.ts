@@ -238,26 +238,30 @@ test("the shared corpus of the two block scanners is not empty", () => {
   expect(SCANNER_CORPUS.length).toBeGreaterThan(0);
 });
 
+// The corpus holds no `$`, so the math grammar reads each row as the base grammar does, as Go's
+// test of the same file holds QuestionBlocks in both.
 test.each([...SCANNER_CORPUS])("askOpenerLines: $name", ({ lines, ids, why }) => {
-  const openers = askOpenerLines(lines.join("\n"));
-  // Each opener is its line from the directive's first colon on, past the containers' markers.
-  for (const line of openers) {
-    expect(line, why).toMatch(/^:{3,}ask\{/);
+  for (const math of [false, true]) {
+    const openers = askOpenerLines(lines.join("\n"), math);
+    // Each opener is its line from the directive's first colon on, past the containers' markers.
+    for (const line of openers) {
+      expect(line, why).toMatch(/^:{3,}ask\{/);
+      expect(
+        lines.some((original) => original.endsWith(line)),
+        why
+      ).toBe(true);
+    }
+    // The blocks Go's scanner reads are the ones that name an id.
     expect(
-      lines.some((original) => original.endsWith(line)),
-      why
-    ).toBe(true);
+      openers.flatMap((line) => askOpenerBlockId(line) ?? []),
+      `${why} (math ${math})`
+    ).toEqual([...ids]);
   }
-  // The blocks Go's scanner reads are the ones that name an id.
-  expect(
-    openers.flatMap((line) => askOpenerBlockId(line) ?? []),
-    why
-  ).toEqual([...ids]);
 });
 
 test("askOpenerLines reads lines that end in a carriage return and a line feed", () => {
   const lines = ["```", opener("a"), "```", opener("b"), ""];
-  expect(askOpenerLines(lines.join("\r\n"))).toEqual([opener("b")]);
+  expect(askOpenerLines(lines.join("\r\n"), false)).toEqual([opener("b")]);
 });
 
 // A pattern with two runs of spaces and tabs side by side tries each split of a long run between
@@ -269,7 +273,7 @@ test("askOpenerLines reads lines of 50,000 tabs in under one second", () => {
   const tabs = "\t".repeat(50_000);
   const lines = ["Some text.", `${tabs}|`, `|-${tabs}x|`, tabs, opener("a"), `:${tabs}x`, ":::"];
   const start = performance.now();
-  const openers = askOpenerLines(lines.join("\n"));
+  const openers = askOpenerLines(lines.join("\n"), false);
   expect(performance.now() - start).toBeLessThan(1000);
   expect(openers).toEqual([opener("a")]);
 });

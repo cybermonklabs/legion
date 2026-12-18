@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -151,7 +152,9 @@ func (s *server) writeRefusal(w http.ResponseWriter, r *http.Request, refusal *i
 //
 // The fact also carries the plan in force as the route reads it before the fact (heldAt): a later
 // version is compared with it under the fact lock, where no read of Dispatch runs, and the part,
-// the parent and the owner of each of its tasks are its document's alone, which no row stores.
+// the parent and the owner of each of its tasks are its document's alone, which no row stores, as
+// is the text of each task whose grammar its row does not know (heldTaskTexts). The route reads
+// them only for the plan the workflow will compare with.
 //
 // The fact's id is the issue, the generation the plan is given at, the document and the version.
 // No id decides whether a registration is one already taken (intake.ApplyFact applies every
@@ -160,8 +163,13 @@ func (s *server) writeRefusal(w http.ResponseWriter, r *http.Request, refusal *i
 // registration was answered. Only an architect of the issue's tree gives a plan (planOwner, and
 // the workflow's judgement of the owner under the fact lock). The answer to a give taken again is
 // read as the first one is, so both read what the version added and where the tasks stand by one
-// path. A read that fails is answered 500 RECORD_UNAVAILABLE, with the version taken, and the same
-// registration given again reads it again.
+// path. A failed read of the plan in force before the fact answers 500 RECORD_UNAVAILABLE and
+// takes nothing. A held document version answers through planDocument: 502 PLAN_UNREADABLE for
+// missing blocks, 404 ARTIFACT_NOT_ON_ISSUE for a missing version or another issue's document,
+// 409 PLAN_VERSION_STORED_FILE for stored bytes, or refuseDispatchRead for another failed read;
+// none takes the version. A failed read after the fact answers 500 RECORD_UNAVAILABLE with the
+// version taken; giving the same registration again reads what it added and where its tasks stand
+// again.
 func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	var req PlanRegisterRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -214,12 +222,12 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
-	held, ok := s.heldAt(w, r, req.Issue, generation, given, reference)
+	held, texts, ok := s.heldAt(w, r, req.Issue, generation, given, reference)
 	if !ok {
 		return
 	}
 	if !s.factTaken(w, r, fmt.Sprintf("plan:%s:%d:%s:%d", req.Issue, generation, artifactID, req.Version),
-		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held}) {
+		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held, HeldTexts: texts}) {
 		return
 	}
 	running, added, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
@@ -233,51 +241,111 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 
 // heldAt is the plan in force of issue at generation as register_plan reads it before the fact
 // (intake.HeldPlan), given being the version the owner gives and reference its document as
-// planAt read it. It reads the version in force, the issue_plans row of that generation
-// (versionInForce), and where given is a later version of the same document, reads the version in
-// force through the path the version given was read by (planAt: dispatch.Client.PlanDocument,
+// planAt read it, with the text of each of its tasks whose grammar the record does not know
+// (heldTaskTexts). It reads the plan the workflow will compare given with (planComparison), and
+// where given is a later version of its document, reads the version in force through the path
+// the version given was read by (planDocument and planOf: dispatch.Client.PlanDocument,
 // plan.FromBlocks), for the part, the parent and the owner of each of its tasks. No other give
-// needs them: the workflow answers a give of the version in force taken, and refuses a version of
-// another document or one not later, before it compares any task; and version 0 of the default
-// steps names no document, whose tasks have no part, parent or owner. The workflow refuses a give
-// whose plan in force changed after this read (intake.HeldPlanChanged), so a give races no other.
-// A read of the record that fails is answered 500 RECORD_UNAVAILABLE and a read of Dispatch as
-// planAt answers it, each recording nothing.
-func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, generation uint64, given plan.Plan, reference string) (intake.HeldPlan, bool) {
-	inForce, err := s.versionInForce(r.Context(), issue, generation)
+// needs them: the workflow answers a give of the version in force taken, refuses a version of
+// another document or one not later, and passes over a plan only earlier owners gave, before it
+// compares any task; and version 0 of the default steps names no document, whose tasks have no
+// part, parent or owner. The workflow refuses a give whose plan in force changed after this read
+// (intake.HeldPlanChanged), so a give races no other. A read of the record that fails is answered
+// 500 RECORD_UNAVAILABLE and a read of Dispatch as planAt answers it, each recording nothing,
+// except the read of a plan the workflow passes over (passedOverHeld), which answers nothing.
+func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, generation uint64, given plan.Plan, reference string) (intake.HeldPlan, []intake.HeldTaskText, bool) {
+	comparison, stored, err := s.planComparison(r.Context(), issue, generation, given)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
 			"Legion could not read the plan in force of %s, which a later version is compared with; nothing was recorded. Give register_plan the same version again", issue))
-		return intake.HeldPlan{}, false
+		return intake.HeldPlan{}, nil, false
 	}
-	if inForce == nil || inForce.ArtifactID == "" {
-		return intake.HeldPlan{}, true
+	if passed := comparison.PassedOver; passed != nil {
+		// The workflow passes this plan over too and compares no task, unless the tree changes
+		// before the fact so that it no longer does. Only where given is a later version of its
+		// document does such a workflow compare tasks, so only there is the version read; any
+		// other relation is taken or refused without its tasks, and the fact names the version
+		// this read saw.
+		if passed.ArtifactID == given.ArtifactID && passed.Version < given.Version {
+			held, texts := s.passedOverHeld(r.Context(), issue, reference, stored)
+			return held, texts, true
+		}
+		return intake.HeldPlan{ArtifactID: passed.ArtifactID, Version: passed.Version}, nil, true
 	}
-	if inForce.ArtifactID != given.ArtifactID || inForce.Version >= given.Version {
-		return intake.HeldPlan{ArtifactID: inForce.ArtifactID, Version: inForce.Version}, true
+	if stored == nil || stored.Version.ArtifactID == "" {
+		return intake.HeldPlan{}, nil, true
 	}
-	read, ok := s.planAt(w, r, inForce.ArtifactID, reference, inForce.Version, issue)
+	inForce := stored.Version
+	if comparison.Relation != record.PlanIsLaterVersion {
+		return intake.HeldPlan{ArtifactID: inForce.ArtifactID, Version: inForce.Version}, nil, true
+	}
+	document, ok := s.planDocument(w, r, inForce.ArtifactID, inForce.Version, issue)
 	if !ok {
-		return intake.HeldPlan{}, false
+		return intake.HeldPlan{}, nil, false
 	}
-	return intake.HeldPlanOf(read), true
+	read, ok := s.planOf(w, r, document, inForce.ArtifactID, reference, inForce.Version)
+	if !ok {
+		return intake.HeldPlan{}, nil, false
+	}
+	texts, ok := s.heldTaskTexts(w, r, issue, stored, document)
+	if !ok {
+		return intake.HeldPlan{}, nil, false
+	}
+	return intake.HeldPlanOf(read), texts, true
 }
 
-// versionInForce is the version of the plan in force of issue at generation, the issue_plans row
-// of the highest version there (record.Store.Plan), read in one short read-only transaction
-// (store.ReadOnly); nil where the generation holds no plan.
-func (s *server) versionInForce(ctx context.Context, issue string, generation uint64) (*record.PlanVersion, error) {
+// planComparison is the plan the workflow will compare given with, of issue at generation, and how
+// given stands to it (record.PlanComparisonOf), read in one short read-only transaction from one
+// snapshot (repeatable read), since the plan's version, its tasks and steps and the issue's record
+// are separate reads; the zero comparison where the generation holds no plan. stored is the plan
+// in force read, which the comparison leaves out where the workflow passes it over.
+func (s *server) planComparison(ctx context.Context, issue string, generation uint64, given plan.Plan) (record.PlanComparison, *record.StoredPlan, error) {
 	if s.pool == nil || s.records == nil {
-		return nil, errors.New("record dependencies are unavailable")
+		return record.PlanComparison{}, nil, errors.New("record dependencies are unavailable")
 	}
-	return store.ReadOnly(ctx, s.pool, "read the plan in force of "+issue,
-		func(ctx context.Context, tx pgx.Tx) (*record.PlanVersion, error) {
-			stored, err := s.records.Plan(ctx, tx, issue, generation)
-			if err != nil || stored == nil {
-				return nil, err
-			}
-			return &stored.Version, nil
-		})
+	var comparison record.PlanComparison
+	var stored *record.StoredPlan
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stored, err = s.records.Plan(ctx, tx, issue, generation)
+		if err != nil || stored == nil {
+			return err
+		}
+		recorded, err := s.records.Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		comparison, err = record.PlanComparisonOf(ctx, s.records, tx, recorded, stored, given)
+		return err
+	})
+	return comparison, stored, err
+}
+
+// passedOverHeld is heldAt's read of stored, a plan the workflow passes over, where the plan given
+// is a later version of its document: the one relation in which a workflow that no longer passes
+// it over compares tasks, so the version is read as heldAt reads a plan in force, with each task's
+// part, parent and owner and the text of each task whose grammar the record does not know. It
+// answers nothing: where a read fails the fact holds no version, which a workflow that still
+// passes the plan over never reads and one that does not refuses (intake.HeldPlanChanged), so an
+// earlier owner's plan that this build cannot read never keeps a replacement out.
+func (s *server) passedOverHeld(ctx context.Context, issue, reference string, stored *record.StoredPlan) (intake.HeldPlan, []intake.HeldTaskText) {
+	version := func(number int) (dispatch.DocumentVersion, bool) {
+		document, err := s.dispatch.PlanDocument(ctx, stored.Version.ArtifactID, number)
+		return document, err == nil && document.IssueKey == issue
+	}
+	document, ok := version(stored.Version.Version)
+	if !ok {
+		return intake.HeldPlan{}, nil
+	}
+	read, err := planFromDocument(document, stored.Version.ArtifactID, reference, stored.Version.Version)
+	if err != nil {
+		return intake.HeldPlan{}, nil
+	}
+	texts, missing, ok := heldTextsOf(stored, document, version)
+	if !ok || missing != nil {
+		return intake.HeldPlan{}, nil
+	}
+	return intake.HeldPlanOf(read), texts
 }
 
 // takenAt reads running tasks and the tasks added by a plan version in one snapshot.
@@ -300,6 +368,55 @@ func (s *server) takenAt(ctx context.Context, issue string, generation uint64, a
 		return err
 	})
 	return running, added, err
+}
+
+// heldTaskTexts reconstructs legacy task text before the comparison fact is recorded: each task of
+// stored, the plan the workflow will compare with, whose row does not know its text's grammar
+// (record.PlanTask.MathKnown), as the version of the document that wrote it renders it. held is
+// the version in force as heldAt read it; any other version a task names is read once through
+// planDocument, outside the workflow transaction. Each text keeps its grammar beside it. The fact
+// binds the reconstruction to the stored text and version; if another writer changes either
+// before apply, the workflow compares nothing and the registration can be retried.
+func (s *server) heldTaskTexts(w http.ResponseWriter, r *http.Request, issue string, stored *record.StoredPlan, held dispatch.DocumentVersion) ([]intake.HeldTaskText, bool) {
+	texts, missing, ok := heldTextsOf(stored, held, func(version int) (dispatch.DocumentVersion, bool) {
+		return s.planDocument(w, r, stored.Version.ArtifactID, version, issue)
+	})
+	if ok && missing != nil {
+		s.refuseDispatchRead(w, r, fmt.Sprintf("task %s of %s at version %d", missing.Task, stored.Version.ArtifactID, missing.PlanVersion), registerPlanRoute)
+		return nil, false
+	}
+	return texts, ok
+}
+
+// heldTextsOf is the text, with its grammar, of each task of stored whose row does not know its
+// text's grammar, from that task's block in the version of the document it names: held for
+// stored's own version, any other read once through version. ok is false where version fails;
+// missing is the first task whose block its version does not hold.
+func heldTextsOf(stored *record.StoredPlan, held dispatch.DocumentVersion, version func(int) (dispatch.DocumentVersion, bool)) (texts []intake.HeldTaskText, missing *record.PlanTask, ok bool) {
+	versions := map[int]dispatch.DocumentVersion{stored.Version.Version: held}
+	for i := range stored.Tasks {
+		task := &stored.Tasks[i]
+		if task.MathKnown() {
+			continue
+		}
+		document, read := versions[task.PlanVersion]
+		if !read {
+			if document, read = version(task.PlanVersion); !read {
+				return nil, nil, false
+			}
+			versions[task.PlanVersion] = document
+		}
+		at := slices.IndexFunc(document.Blocks, func(block dispatch.DocumentBlock) bool {
+			return block.ID == task.Task && block.Type == plan.TaskBlockType
+		})
+		if at < 0 {
+			return nil, task, true
+		}
+		block := document.Blocks[at]
+		texts = append(texts, intake.HeldTaskText{Task: task.Task, Version: task.PlanVersion, StoredText: task.BlockText,
+			Text: block.Text, Math: block.Math})
+	}
+	return texts, nil, true
 }
 
 // planOwner authorizes register_plan for an architect of the issue's tree, and answers the
@@ -379,47 +496,64 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	s.applyFact(w, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
 }
 
-// planAt is the plan in version of the document artifactID, which documentOfIssue already held
-// to issue: its blocks as Dispatch gives them for that version (dispatch.Client.PlanDocument),
-// read as a plan (plan.FromBlocks) against reference, the document as a reference to one of its
-// blocks names it (dispatch.DocumentRef). So a `parent` puts a block under a block of this
-// document alone, and a `needs` word names an element of this document alone. A block the plan's
-// grammar cannot read, a `parent` that is not one reference among them, is a refused plan whose
-// one reason names the block; a Dispatch that gives no blocks cannot show Legion a plan at all. A
-// version Dispatch serves as a stored file's bytes (dispatch.ErrStoredFile) is 409
-// PLAN_VERSION_STORED_FILE naming that version: a read of it again answers the same bytes, so the
-// refusal asks for a version written as Markdown, where a failed read asks for the same call again.
-// Every refusal records nothing.
+// planAt reads the plan in version of document artifactID through planDocument and parses it
+// (planOf). Every refusal records nothing.
 func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, reference string, version int, issue string) (plan.Plan, bool) {
+	document, ok := s.planDocument(w, r, artifactID, version, issue)
+	if !ok {
+		return plan.Plan{}, false
+	}
+	return s.planOf(w, r, document, artifactID, reference, version)
+}
+
+// planOf parses document, version of document artifactID as planDocument read it, as a plan
+// (plan.FromBlocks) against reference, the document as a reference to one of its blocks names it
+// (dispatch.DocumentRef). A parent and each needs word therefore name elements of this document
+// alone. A block the plan's grammar cannot read is a refused plan with a reason naming the block,
+// which records nothing.
+func (s *server) planOf(w http.ResponseWriter, r *http.Request, document dispatch.DocumentVersion, artifactID, reference string, version int) (plan.Plan, bool) {
+	given, err := planFromDocument(document, artifactID, reference, version)
+	if err != nil {
+		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: err.Error() + "."}}))
+		return plan.Plan{}, false
+	}
+	return given, true
+}
+
+// planFromDocument is document's blocks read as a plan (plan.FromBlocks), as planOf reads them.
+func planFromDocument(document dispatch.DocumentVersion, artifactID, reference string, version int) (plan.Plan, error) {
+	blocks := make([]plan.Block, len(document.Blocks))
+	for i, block := range document.Blocks {
+		blocks[i] = plan.Block(block)
+	}
+	return plan.FromBlocks(artifactID, reference, version, blocks)
+}
+
+// planDocument reads one exact document version and classifies a failed read before any fact is
+// recorded. The proposed plan, the plan in force and reconstructed held tasks use these refusals.
+// A stored file needs a version written as Markdown, not another attempt to read the same stored
+// bytes.
+func (s *server) planDocument(w http.ResponseWriter, r *http.Request, artifactID string, version int, issue string) (dispatch.DocumentVersion, bool) {
 	document, err := s.dispatch.PlanDocument(r.Context(), artifactID, version)
 	switch {
 	case errors.Is(err, dispatch.ErrNoBlocks):
 		s.writeFailure(w, r, http.StatusBadGateway, "PLAN_UNREADABLE", fmt.Sprintf(
 			"Dispatch gave version %d of %s without its blocks, so Legion cannot read a plan from it: that Dispatch predates the plan's blocks. Nothing was recorded; give the plan again once Dispatch is upgraded",
 			version, artifactID))
-		return plan.Plan{}, false
+		return dispatch.DocumentVersion{}, false
 	case dispatch.Missing(err), err == nil && document.IssueKey != issue:
-		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s is not a document of %s", artifactID, issue))
-		return plan.Plan{}, false
+		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s at version %d is not a document of %s", artifactID, version, issue))
+		return dispatch.DocumentVersion{}, false
 	case errors.Is(err, dispatch.ErrStoredFile):
 		s.writeFailure(w, r, http.StatusConflict, "PLAN_VERSION_STORED_FILE", fmt.Sprintf(
 			"Dispatch serves version %d of %s as a stored file's bytes, not as Markdown, so Legion cannot read a plan from it. Nothing was recorded; give register_plan a version of the plan written as Markdown",
 			version, artifactID))
-		return plan.Plan{}, false
+		return dispatch.DocumentVersion{}, false
 	case err != nil:
 		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute)
-		return plan.Plan{}, false
+		return dispatch.DocumentVersion{}, false
 	}
-	blocks := make([]plan.Block, len(document.Blocks))
-	for i, block := range document.Blocks {
-		blocks[i] = plan.Block{ID: block.ID, Type: block.Type, Attributes: block.Attributes, Text: block.Text}
-	}
-	given, err := plan.FromBlocks(artifactID, reference, version, blocks)
-	if err != nil {
-		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: err.Error() + "."}}))
-		return plan.Plan{}, false
-	}
-	return given, true
+	return document, true
 }
 
 // registeredPlan is given as register_plan answers it: the tasks the version added (added, as the

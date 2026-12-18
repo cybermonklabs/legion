@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -73,6 +74,53 @@ func TestFindPlainMatchesTheTextAloneOverlapsIncluded(t *testing.T) {
 			if _, err := FindQuote(doc, row.marked, nil, nil); err != nil {
 				t.Fatalf("control: Find reads %q in %q as the text it stands for: %v", row.marked, row.markdown, err)
 			}
+		})
+	}
+}
+
+func TestFindPlainNativeFormulaVisibleQuote(t *testing.T) {
+	// Not parallel: onMathBuild changes the process-wide creation policy.
+	firstLine, _, _ := strings.Cut(fixtureNamed(t, "math-reading-walk").Markdown, "\n")
+	var native *Node
+	onMathBuild(true, func() {
+		var err error
+		native, err = ParseForWrite(firstLine+"\n", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, build := range mathBuilds {
+		t.Run("anchor-quote: a visible native formula quote resolves on the "+build.name, func(t *testing.T) {
+			onMathBuild(build.creating, func() {
+				finder := NewQuoteFinder(native)
+				for _, quote := range []string{"Compare x^2 first.", "Compare  x^2  first."} {
+					if got, err := finder.FindPlain(quote, nil); err != nil || got != (Range{From: 1, To: 21}) {
+						t.Fatalf("FindPlain(%q) = %v, %v; want {1 21}, nil", quote, got, err)
+					}
+				}
+				if _, err := finder.FindPlain("Compare   x^2 first.", nil); !errors.Is(err, ErrTargetNotFound) {
+					t.Fatalf("whitespace not held by either reading = %v, want ErrTargetNotFound", err)
+				}
+				twice := &Node{Type: "doc", Children: []*Node{native.Children[0], native.Children[0]}}
+				for _, quote := range []string{"Compare x^2 first.", "Compare  x^2  first."} {
+					repeated := NewQuoteFinder(twice)
+					if got, err := repeated.FindPlain(quote, new(1)); err != nil || got != (Range{From: 23, To: 43}) {
+						t.Fatalf("second FindPlain(%q) = %v, %v; want {23 43}, nil", quote, got, err)
+					}
+					var ambiguous *ErrTargetAmbiguous
+					if _, err := repeated.FindPlain(quote, nil); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
+						t.Fatalf("ambiguous FindPlain(%q) = %v; want two candidates", quote, err)
+					}
+				}
+				literal, err := Parse("Compare x^2 first.\n")
+				if err != nil {
+					t.Fatal(err)
+				}
+				mixed := &Node{Type: "doc", Children: []*Node{native.Children[0], literal.Children[0]}}
+				if got, err := NewQuoteFinder(mixed).FindPlain("Compare x^2 first.", nil); err != nil || got != (Range{From: 23, To: 41}) {
+					t.Fatalf("existing exact text match = %v, %v; want {23 41}, nil", got, err)
+				}
+			})
 		})
 	}
 }

@@ -344,7 +344,7 @@ func taskFormNearRefusesHTML(name string) bool {
 
 func expectTaskFormSource(t *testing.T, markdown string, oracle *Node) {
 	t.Helper()
-	blocks, err := VersionSource(markdown)
+	blocks, err := VersionSource(markdown, nil)
 	if err != nil {
 		t.Fatalf("VersionSource: %v", err)
 	}
@@ -395,6 +395,7 @@ func TestTaskFormInventory(t *testing.T) {
 	excluded := map[string]string{
 		"paragraph":   "the inventory covers blocks other than a paragraph",
 		"frontmatter": "only the document's opening prelude is read as front matter",
+		"math_block":  "only the build that creates math reads it: TestATaskFormBeforeADisplayFormulaReadsAsTheBrowserReadsIt",
 	}
 	coreFixtures := map[string]string{
 		"heading": "heading", "blockquote": "quote", "bullet_list": "bullet-list",
@@ -628,7 +629,7 @@ func TestTaskFormReadings(t *testing.T) {
 						}
 						t.Run("VersionSource", func(t *testing.T) {
 							if refused {
-								if _, err := VersionSource(spelling.markdown); !errors.Is(err, ErrBlockHTML) {
+								if _, err := VersionSource(spelling.markdown, nil); !errors.Is(err, ErrBlockHTML) {
 									t.Fatalf("VersionSource = %v, want ErrBlockHTML", err)
 								}
 								return
@@ -758,7 +759,7 @@ func TestTaskHeadingBoxReadsAsText(t *testing.T) {
 					}
 				})
 			}
-			if got, err := CountTasksMarkdown(fx.Markdown); err != nil || got != (TaskProgress{}) {
+			if got, err := CountTasksMarkdown(fx.Markdown, nil); err != nil || got != (TaskProgress{}) {
 				t.Errorf("CountTasksMarkdown = %+v, %v; want 0/0", got, err)
 			}
 		})
@@ -802,6 +803,15 @@ var taskBoxQuoteMisses = []struct {
 	{"corpus/inline-drawing-after-checked-at-the-answer-head-cut", []int{1, 0}, []string{"- [x]  AFTER", "- [X]  AFTER"}},
 	{"corpus/inline-drawing-after-checked-at-the-item-head-cut", []int{1, 0}, []string{"- [x]  AFTER", "- [X]  AFTER"}},
 	{"corpus/inline-drawing-after-unchecked", []int{0, 0}, []string{"- [ ]  AFTER"}},
+	{"corpus/math-task-form-checked", []int{0, 0}, []string{
+		"- [x]  $$ x^2 + y^2 $$", "- [X]  $$ x^2 + y^2 $$",
+		"- [x] <!-- --> $$ x^2 + y^2 $$", "- [X] <!-- --> $$ x^2 + y^2 $$",
+	}},
+	{"corpus/math-task-form-unchecked", []int{0, 0}, []string{"- [ ]  $$ x^2 + y^2 $$", "- [ ] <!-- --> $$ x^2 + y^2 $$"}},
+	{"corpus/math-task-form-upper", []int{0, 0}, []string{
+		"- [x]  $$ x^2 + y^2 $$", "- [X]  $$ x^2 + y^2 $$",
+		"- [x] <!-- --> $$ x^2 + y^2 $$", "- [X] <!-- --> $$ x^2 + y^2 $$",
+	}},
 	{"corpus/task-form-noblank-empty-ordered-first-item-checked", []int{0, 0}, []string{
 		"- [x]  1. 2. nested CHARLIE", "- [X]  1. 2. nested CHARLIE",
 		"- [x] <!-- --> 1. 2. nested CHARLIE", "- [X] <!-- --> 1. 2. nested CHARLIE",
@@ -862,7 +872,7 @@ func TestTaskBoxQuotesAgree(t *testing.T) {
 					t.Fatal(err)
 				}
 				fromTree := CountTasks(doc)
-				if got, err := CountTasksMarkdown(fx.Markdown); err != nil || got != fromTree {
+				if got, err := CountTasksMarkdown(fx.Markdown, nil); err != nil || got != fromTree {
 					t.Errorf("CountTasksMarkdown = %+v, %v; CountTasks = %+v", got, err, fromTree)
 				}
 				finder := NewQuoteFinder(doc)

@@ -8,6 +8,7 @@ import { unified } from "unified";
 import { dispatchMarkHandler } from "../src/dispatch-marks";
 import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../src/document-json";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
+import { mathCreatable } from "../src/math";
 import { applySerializerRemarkPlugins } from "../src/remark-plugins";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
@@ -268,10 +269,11 @@ function nestedDocument(row: Nested): DocumentJSON {
 test("the shared cases cover every serializer escape in plain paragraph text", () => {
   // State.unsafe starts with mdast-util-to-markdown's defaultUnsafe and appends the extensions
   // remark-stringify receives from applySerializerRemarkPlugins. Capture it in a real paragraph,
-  // so scope filtering uses the writer's stack, not a second list of constructs or characters.
+  // so scope filtering uses the writer's stack, not a second list of constructs or characters,
+  // in the grammar the engine above writes in: the one its block schema lets it create.
   const characters = new Set<string>();
   let captured = false;
-  applySerializerRemarkPlugins(unified())
+  applySerializerRemarkPlugins(unified(), { math: mathCreatable(serverBlockSchema) })
     .use(remarkStringify, {
       handlers: {
         text(node, parent, state, info) {

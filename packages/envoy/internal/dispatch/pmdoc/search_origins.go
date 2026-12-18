@@ -39,6 +39,9 @@ type htmlSourceRead struct {
 	qualify    bool
 	candidates map[*ast.RawHTML]bool
 	comments   []htmlSourceSpan
+	// noTree says the display read drew the text as literal text (readForDisplay), which holds no
+	// comment and, where its line endings could not be read, no line-fed text to map back.
+	noTree bool
 }
 
 func (read *htmlSourceRead) spans(body int, _ []textRange) { read.body = body }
@@ -100,7 +103,7 @@ func (read *htmlSourceRead) drawn(root ast.Node, source []byte, offset int) {
 	})
 }
 
-func (read *htmlSourceRead) literal() { read.comments = nil }
+func (read *htmlSourceRead) literal() { read.comments, read.noTree = nil, true }
 
 // htmlNodeSpans associates the collector with converted nodes before highlighting. The converted
 // paragraph, not a second inline parse, decides sole-content status. A highlight-created HTML
@@ -133,14 +136,16 @@ func htmlNodeSpans(tree *Node, spans []htmlSourceSpan) (map[*Node]htmlSourceSpan
 }
 
 // DisplaySearchSnippetJSON returns exactly DisplaySnippetJSON's tree plus eligible ordinals among
-// only its exact TaskFormComment HTML nodes. It parses the actual snippet once, and each needed
-// authored piece once per hit. It never reconstructs task context from the cut's list shape.
-func DisplaySearchSnippetJSON(cut SearchCut, window, start, stop string, mode DisplayMode, source SearchSource) (json.RawMessage, []int, error) {
+// only its exact TaskFormComment HTML nodes. It parses the actual snippet once, in grammar cut as
+// a snippet is, and each needed authored piece once per hit, in grammar itself, the grammar of the
+// text the piece is. It never reconstructs task context from the cut's list shape.
+func DisplaySearchSnippetJSON(cut SearchCut, window, start, stop string, mode DisplayMode, grammar DisplayGrammar, source SearchSource) (json.RawMessage, []int, error) {
 	if mode == DisplayBody || source.Text == "" || !strings.Contains(cut.Markdown, TaskFormComment) {
-		return DisplaySnippetJSON(cut.Markdown, start, stop, mode), nil, nil
+		return DisplaySnippetJSON(cut.Markdown, start, stop, mode, grammar), nil, nil
 	}
 	read := htmlSourceRead{}
-	tree := displayModeSteps(readForDisplay(cut.Markdown, mode, &read), mode)
+	doc, lineFed := readForDisplay(cut.Markdown, mode, grammar.Cut(), &read)
+	tree := displayModeSteps(doc, mode)
 	placed, err := htmlNodeSpans(tree, read.comments)
 	if err != nil {
 		return nil, nil, err
@@ -149,7 +154,11 @@ func DisplaySearchSnippetJSON(cut SearchCut, window, start, stop string, mode Di
 	var origins *searchOrigins
 	var eligible []int
 	ordinal := 0
-	back, mark := offsetsBack(cut.Markdown)
+	var back []int
+	var mark int
+	if !read.noTree {
+		back, mark = offsetsBack(cut.Markdown, lineFed)
+	}
 	pieces := cut.sourcePieces()
 	Walk(tree, func(node *Node) bool {
 		if node.Type != "html" || attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value() != TaskFormComment {
@@ -175,7 +184,7 @@ func DisplaySearchSnippetJSON(cut SearchCut, window, start, stop string, mode Di
 			return true
 		}
 		if origins == nil {
-			origins, err = newSearchOrigins(window, source)
+			origins, err = newSearchOrigins(window, source, grammar)
 			if err != nil {
 				return true
 			}
@@ -220,7 +229,11 @@ type searchOriginPiece struct {
 }
 
 type searchOrigins struct {
-	source      SearchSource
+	source SearchSource
+	// grammar is the grammar each authored piece is read in: the grammar of the text the hit is,
+	// unless grammars names each piece's own (DisplaySearchPiecesJSON).
+	grammar     DisplayGrammar
+	grammars    []DisplayGrammar
 	windowStart int
 	alignment   []sourcePiece
 	pieces      []searchOriginPiece
@@ -238,32 +251,26 @@ func runeByteAt(text string, character int) (int, bool) {
 	return at, character == 0
 }
 
-func newSearchOrigins(window string, source SearchSource) (*searchOrigins, error) {
+func newSearchOrigins(window string, source SearchSource, grammar DisplayGrammar) (*searchOrigins, error) {
 	start, ok := runeByteAt(source.Text, source.WindowStart-1)
 	if !ok {
 		return nil, fmt.Errorf("search snippet origin: invalid PostgreSQL character start %d", source.WindowStart)
 	}
-	end, _ := runeByteAt(source.Text[start:], SearchWindowChars)
-	raw := source.Text[start : start+end]
-	origins := &searchOrigins{source: source, windowStart: start}
-	// search_text inserts spaces only. Match the original bytes in order and record runs
-	// of bytes that really came from raw; unmatched normalized spaces map nowhere.
-	rawAt, run, rawRun := 0, 0, 0
-	for at := range len(window) {
-		if rawAt < len(raw) && window[at] == raw[rawAt] {
-			rawAt++
-			continue
+	// The window is the bounded one, SearchWindowChars from start, or the whole text from start
+	// where the statement keeps the whole source for a reading that may hold math (api's
+	// searchSnippetSourceSQL). It is matched against the bounded text first, so a space search_text
+	// inserted at the bounded window's end is not taken for a space of the source after it, and
+	// then against the whole text.
+	bounded, _ := runeByteAt(source.Text[start:], SearchWindowChars)
+	raw := source.Text[start:]
+	origins := &searchOrigins{source: source, grammar: grammar, windowStart: start}
+	alignment, err := alignedWindow(window, raw[:bounded])
+	if err != nil {
+		if alignment, err = alignedWindow(window, raw); err != nil {
+			return nil, err
 		}
-		if window[at] != ' ' {
-			return nil, fmt.Errorf("search snippet origin: normalized SQL window is not an insertion-only reading at byte %d", at)
-		}
-		origins.alignment = appendPiece(origins.alignment, run, at, rawRun)
-		run, rawRun = at+1, rawAt
 	}
-	origins.alignment = appendPiece(origins.alignment, run, len(window), rawRun)
-	if rawAt != len(raw) {
-		return nil, fmt.Errorf("search snippet origin: normalized SQL window lost source bytes")
-	}
+	origins.alignment = alignment
 	texts := source.Pieces
 	if texts == nil {
 		origins.pieces = []searchOriginPiece{{to: len(source.Text)}}
@@ -284,6 +291,30 @@ func newSearchOrigins(window string, source SearchSource) (*searchOrigins, error
 	return origins, nil
 }
 
+// alignedWindow is where the bytes of window, search_text's reading of raw, came from in raw:
+// search_text inserts spaces only, so the bytes of raw are matched in order and each run of bytes
+// that came from raw is recorded, and an unmatched space maps nowhere. A window that holds a byte
+// raw does not, or that leaves a byte of raw unmatched, is no reading of raw.
+func alignedWindow(window, raw string) ([]sourcePiece, error) {
+	var alignment []sourcePiece
+	rawAt, run, rawRun := 0, 0, 0
+	for at := range len(window) {
+		if rawAt < len(raw) && window[at] == raw[rawAt] {
+			rawAt++
+			continue
+		}
+		if window[at] != ' ' {
+			return nil, fmt.Errorf("search snippet origin: normalized SQL window is not an insertion-only reading at byte %d", at)
+		}
+		alignment = appendPiece(alignment, run, at, rawRun)
+		run, rawRun = at+1, rawAt
+	}
+	if rawAt != len(raw) {
+		return nil, fmt.Errorf("search snippet origin: normalized SQL window lost source bytes")
+	}
+	return appendPiece(alignment, run, len(window), rawRun), nil
+}
+
 func (origins *searchOrigins) form(at int) (bool, error) {
 	rawAt, ok := contiguousSource(origins.alignment, at, at+len(TaskFormComment))
 	if !ok {
@@ -302,12 +333,20 @@ func (origins *searchOrigins) form(at int) (bool, error) {
 				text = origins.source.Pieces[index]
 			}
 			read := htmlSourceRead{qualify: true}
-			tree := displayModeSteps(readForDisplay(text, DisplayLatest, &read), DisplayLatest)
+			grammar := origins.grammar
+			if origins.grammars != nil {
+				grammar = origins.grammars[index]
+			}
+			doc, lineFed := readForDisplay(text, DisplayLatest, grammar, &read)
+			tree := displayModeSteps(doc, DisplayLatest)
 			placed, err := htmlNodeSpans(tree, read.comments)
 			if err != nil {
 				return false, err
 			}
-			back, mark := offsetsBack(text)
+			if read.noTree {
+				return false, nil
+			}
+			back, mark := offsetsBack(text, lineFed)
 			for _, span := range placed {
 				if span.form && span.start >= 0 {
 					if piece.forms == nil {

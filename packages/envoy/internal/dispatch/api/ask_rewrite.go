@@ -372,7 +372,9 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		return
 	}
 	edit := model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: run.person}
-	applied, reason, err := s.applyAskRewrite(ctx, run, subject.Text, rewritten.Text, edit)
+	// The model rewrote the question as the record holds it: for a decision block, the block's
+	// question as a render wrote it, whose rewrite is read back in that render's grammar.
+	applied, reason, err := s.applyAskRewrite(ctx, run, subject.Text, rewritten.Text, record.Text.BodyRead, edit)
 	switch {
 	case err != nil:
 		s.failAskRewrite(ctx, run, "Dispatch could not write the rewrite")
@@ -401,14 +403,16 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	refine, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, side.answer)
 	calls = append(calls, refine.Calls...)
 	s.recordAskRewriteCalls(ctx, run, calls)
-	refined = s.refineAskRewrite(ctx, run, applied, side, refine, err)
+	// The refine is the model's rewrite of the same record, so its bytes are in the same grammar.
+	refined = s.refineAskRewrite(ctx, run, applied, side, refine, record.Text.BodyRead, err)
 }
 
 // refineAskRewrite writes the run's refine, the rewrite that read the asking session's answer
-// (side), over the run's applied rewrite, and answers when it was written. A refine that cannot
-// be made, or that the ask no longer takes (applyAskRewriteRefine), writes nothing a person sees:
-// it logs why and answers the zero time, and the run stays rewritten.
-func (s *server) refineAskRewrite(ctx context.Context, run askRewriteRun, applied askRewriteWrite, side sideAnswer, refine reviewer.Rewritten, made error) time.Time {
+// (side), over the run's applied rewrite, and answers when it was written. questionRead is how the
+// record the refine rewrote read the question (writeRunRewrite). A refine that cannot be made, or
+// that the ask no longer takes (applyAskRewriteRefine), writes nothing a person sees: it logs why
+// and answers the zero time, and the run stays rewritten.
+func (s *server) refineAskRewrite(ctx context.Context, run askRewriteRun, applied askRewriteWrite, side sideAnswer, refine reviewer.Rewritten, questionRead pmdoc.RenderingRead, made error) time.Time {
 	reason, _ := rewriteTrouble(run.askID, refine, made)
 	var (
 		written askRewriteWrite
@@ -419,7 +423,7 @@ func (s *server) refineAskRewrite(ctx context.Context, run askRewriteRun, applie
 			By: model.RewriteByPerson, AskedBy: run.person, AgentAnswer: true, QuestionMessage: side.message,
 			Original: &applied.original,
 		}
-		written, reason, err = s.applyAskRewriteRefine(ctx, run, applied, refine.Text, edit)
+		written, reason, err = s.applyAskRewriteRefine(ctx, run, applied, refine.Text, questionRead, edit)
 	}
 	switch {
 	case err != nil:
@@ -655,8 +659,8 @@ type askRewriteRunRow struct {
 // writes nothing, and answers why, where the ask is no longer open or its wording is no longer
 // read, the wording the run read. The run's row becomes rewritten, with when its words were
 // stored.
-func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, rewrite reviewer.Text, record model.AskRewriteEdit) (askRewriteWrite, string, error) {
-	return s.writeRunRewrite(ctx, run, rewrite, record, func(ask model.Ask, row askRewriteRunRow) (bool, string) {
+func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, rewrite reviewer.Text, questionRead pmdoc.RenderingRead, record model.AskRewriteEdit) (askRewriteWrite, string, error) {
+	return s.writeRunRewrite(ctx, run, rewrite, questionRead, record, func(ask model.Ask, row askRewriteRunRow) (bool, string) {
 		switch {
 		case row.run != run.run || row.state != model.RewriteRewriting:
 			return false, ""
@@ -677,8 +681,8 @@ func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, r
 // answers why. The run's row keeps when the refine was stored. The refine is an edit like any
 // other: an answer to the wording before it is refused ASK_EDITED, since the person did not read
 // the refine.
-func (s *server) applyAskRewriteRefine(ctx context.Context, run askRewriteRun, applied askRewriteWrite, refined reviewer.Text, record model.AskRewriteEdit) (askRewriteWrite, string, error) {
-	return s.writeRunRewrite(ctx, run, refined, record, func(ask model.Ask, row askRewriteRunRow) (bool, string) {
+func (s *server) applyAskRewriteRefine(ctx context.Context, run askRewriteRun, applied askRewriteWrite, refined reviewer.Text, questionRead pmdoc.RenderingRead, record model.AskRewriteEdit) (askRewriteWrite, string, error) {
+	return s.writeRunRewrite(ctx, run, refined, questionRead, record, func(ask model.Ask, row askRewriteRunRow) (bool, string) {
 		return refineTake(run, applied, ask, row)
 	}, func(written askRewriteWrite) (string, []any) {
 		return `update ask_rewrites set refined_at = $3 where ask_id = $1 and run = $2`, []any{run.askID, run.run, written.at}
@@ -718,14 +722,16 @@ func (s *server) refineTakes(ctx context.Context, run askRewriteRun, applied ask
 
 // writeRunRewrite writes rewrite into the ask as an edit of the run's, in one transaction with the
 // run's row: through rewriteDecisionBlock for a decision block, else through the edit route's
-// writer (writeAskEdit), as Dispatch's quiet edit carrying record. takes reads the ask and the
-// run's row and says whether the edit is written, and else why not, "" for no reason. A refusal of
-// the edit path, the document's or the route's own (askRewriteRefusal), is a reason too, and so is
-// the 410 ARTIFACT_DELETED of a document a delete marked during the run. mark answers the
-// statement that marks the run's row in the same transaction, and its arguments, from what was
-// written. Everything up to Commit is the read phase (Docs.Join): the edit and the run's row queue
-// their writes on the ledger, and Commit sends them as one batch.
-func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite reviewer.Text, record model.AskRewriteEdit,
+// writer (writeAskEdit), as Dispatch's quiet edit carrying record. questionRead is how the record
+// read the question rewrite rewrote (reviewer.Text.BodyRead), which a decision block's rewritten
+// question is read back as. takes reads the ask and the run's row and says whether the edit is
+// written, and else why not, "" for no reason. A refusal of the edit path, the document's or the
+// route's own (askRewriteRefusal), is a reason too, and so is the 410 ARTIFACT_DELETED of a
+// document a delete marked during the run. mark answers the statement that marks the run's row in
+// the same transaction, and its arguments, from what was written. Everything up to Commit is the
+// read phase (Docs.Join): the edit and the run's row queue their writes on the ledger, and Commit
+// sends them as one batch.
+func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite reviewer.Text, questionRead pmdoc.RenderingRead, record model.AskRewriteEdit,
 	takes func(model.Ask, askRewriteRunRow) (bool, string), mark func(askRewriteWrite) (string, []any)) (askRewriteWrite, string, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -776,9 +782,13 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 		event     *model.Event
 	)
 	if ask.BlockID != nil {
-		rewritten, event, err = s.rewriteDecisionBlock(documentCtx, tx, ledger, ask, scope, rewrite, record)
+		rewritten, event, err = s.rewriteDecisionBlock(documentCtx, tx, ledger, ask, scope, rewrite, questionRead, record)
 	} else {
-		rewritten, _, event, err = s.writeAskEdit(documentCtx, tx, ledger, ask, scope, rewriteWording(rewrite), reviewerActor, &record)
+		var wording askWording
+		if wording, err = rewriteWording(rewrite); err != nil {
+			return askRewriteWrite{}, "", err
+		}
+		rewritten, _, event, err = s.writeAskEdit(documentCtx, tx, ledger, ask, scope, wording, reviewerActor, &record)
 	}
 	if reason := s.askRewriteRefusal(err); reason != "" {
 		return askRewriteWrite{}, reason, nil
@@ -829,34 +839,48 @@ func sameAskWording(ask model.Ask, read reviewer.Text) bool {
 // question is written back as markdown, its pictures, links and marks with it, while the row takes
 // the plain text the block parses back to; a rewrite that would drop a picture or a link the block
 // holds is refused, as *docs.ErrAskBlockUnrepresentable, which askRewriteRefusal gives as the reason
-// it was not applied. ctx is the document context of tx's ledger (docs.API.Join), whose writes
-// the rewrite queues on ledger, and the caller has taken the ask's owner's lock and read the ask
-// under it; it publishes the event once its Commit has run the write phase.
-func (s *server) rewriteDecisionBlock(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, rewrite reviewer.Text, record model.AskRewriteEdit) (model.Ask, *model.Event, error) {
+// it was not applied. The markdown is read back as questionRead says the record read the question
+// it rewrote: in the grammar the render of that question wrote, so a formula the rewrite kept stays
+// a formula, or, where the record kept the row's wording, as request input. ctx is the document
+// context of tx's ledger (docs.API.Join), whose writes the rewrite queues on ledger, and the caller
+// has taken the ask's owner's lock and read the ask under it; it publishes the event once its
+// Commit has run the write phase.
+func (s *server) rewriteDecisionBlock(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, rewrite reviewer.Text, questionRead pmdoc.RenderingRead, record model.AskRewriteEdit) (model.Ask, *model.Event, error) {
 	if ask.BlockID == nil {
 		return model.Ask{}, nil, fmt.Errorf("ask %q is no decision block", ask.ID)
 	}
-	wording := rewriteWording(rewrite)
-	wording.QuestionMarkdown = true
+	wording, err := rewriteWording(rewrite)
+	if err != nil {
+		return model.Ask{}, nil, err
+	}
+	wording.QuestionMarkdown, wording.QuestionRead = true, questionRead
 	rewritten, _, event, err := s.writeAskEdit(ctx, tx, ledger, ask, scope, wording, reviewerActor, &record)
 	return rewritten, event, err
 }
 
-// rewriteWording is a rewrite's wording as an edit of an ask writes it: its question, with the
-// line feeds a block's text reaches the parser with (pmdoc.LineFeeds), its choice, and, where it
-// names them, its options' labels and descriptions with no id, since a stored ask's option ids
-// are the index's to mint.
-func rewriteWording(rewrite reviewer.Text) askWording {
-	question, multiple := pmdoc.LineFeeds(rewrite.Body), rewrite.Multiple
+// rewriteWording is a rewrite's wording as an edit of an ask writes it: its question, read for
+// display as the ask's question is (texttrees.VisitAskTexts), so with line feeds alone but in the
+// body of a display formula, whose bytes are the formula's (displayLineFeedsIn), which a decision
+// block is written with line feeds alone (writeAskEdit); its choice; and, where it names them, its
+// options' labels and descriptions, read the same way, with no id, since a stored ask's option ids
+// are the index's to mint. A read of their line endings that panicked is the error, pmdoc.ErrPanic.
+func rewriteWording(rewrite reviewer.Text) (askWording, error) {
+	question, multiple := rewrite.Body, rewrite.Multiple
+	if err := displayLineFeedsIn(&question); err != nil {
+		return askWording{}, err
+	}
 	wording := askWording{Question: &question, Multiple: &multiple}
 	if rewrite.Options != nil {
 		options := make([]model.AskOption, len(rewrite.Options))
 		for i, option := range rewrite.Options {
-			options[i] = model.AskOption{Label: pmdoc.LineFeeds(option.Label), Description: pmdoc.LineFeeds(option.Description)}
+			options[i] = model.AskOption{Label: option.Label, Description: option.Description}
+		}
+		if err := displayOptionLineFeeds(options); err != nil {
+			return askWording{}, err
 		}
 		wording.Options = &options
 	}
-	return wording
+	return wording, nil
 }
 
 // handlerRefusal is how a route would answer a handler's error: its status, and the code and the

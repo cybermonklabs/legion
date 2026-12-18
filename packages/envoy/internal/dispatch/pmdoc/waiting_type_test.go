@@ -15,7 +15,10 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 		}
 	})
 	t.Run("version-11", func(t *testing.T) {
-		raw, err := json.Marshal(asOfVersion(embedded.schema, 11))
+		// Nodes and marks are this build's own, projected beside the types as Install does.
+		projected := asOfVersion(embedded.schema, 11)
+		projected.Nodes, projected.Marks = embeddedElements(11)
+		raw, err := json.Marshal(projected)
 		if err != nil {
 			t.Fatal(err)
 		}

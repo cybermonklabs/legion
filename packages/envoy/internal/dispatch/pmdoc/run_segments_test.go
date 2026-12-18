@@ -18,7 +18,7 @@ func deepestWholeSpelling(nodes []*Node, final bool) int {
 	fused := r.writeInlineRun(nodes, "", context, runSpelling{})
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(0))
 	labels, signature := referencedLabels(nodes), inlineSignature(nodes)
-	deepest := readsBackUnder(r.b.Bytes(), "", labels, signature)
+	deepest := readsBackUnder(r.b.Bytes(), "", labels, signature, r.math)
 	spellings := runSpellings(needs)
 	every := append(spellings, lastResorts(needs, spellings)...)
 	if final {
@@ -29,7 +29,7 @@ func deepestWholeSpelling(nodes []*Node, final bool) int {
 		if r.writeInlineRun(nodes, "", context, spelling) && spelling.discardsFused() {
 			continue
 		}
-		deepest = max(deepest, readsBackUnder(r.b.Bytes(), "", labels, signature))
+		deepest = max(deepest, readsBackUnder(r.b.Bytes(), "", labels, signature, r.math))
 	}
 	return deepest
 }
@@ -73,7 +73,7 @@ func TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes(t *testing.
 	if again, err := Render(doc); err != nil || again != markdown {
 		t.Fatalf("second Render = %q, %v, want %q", again, err, markdown)
 	}
-	if reading, refused, err := storedMisread(doc, markdown); reading.misread().reason != "" || refused != nil || err != nil {
+	if reading, refused, err := storedMisread(doc, markdown, layout.WritesMath()); reading.misread().reason != "" || refused != nil || err != nil {
 		t.Fatalf("%q reads back otherwise: %q, %v, %v", markdown, reading.misread().reason, refused, err)
 	}
 	for _, edit := range []struct {
@@ -90,7 +90,7 @@ func TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes(t *testing.
 		// The blocks the edit keeps are doc's own, as Splice's caller guarantees: a fresh parse
 		// would give them other block ids, which the block offsets Splice answers carry.
 		next := replaceBlocks(doc, map[int]*Node{edit.block: parsed.Children[edit.block]})
-		spliced, _, _, ok := layout.Splice(markdown, offsets, changedRuns(len(doc.Children), []int{edit.block}), func(index int) (*Node, error) { return next.Children[index], nil })
+		spliced, _, splicedLayout, ok := layout.Splice(markdown, offsets, changedRuns(len(doc.Children), []int{edit.block}), func(index int) (*Node, error) { return next.Children[index], nil })
 		if !ok {
 			t.Fatalf("%s: Splice did not answer", edit.name)
 		}
@@ -107,7 +107,7 @@ func TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes(t *testing.
 				t.Errorf("%s: block %d and those before it changed bytes: %q", edit.name, index, spliced)
 			}
 		}
-		if reading, refused, err := storedMisread(next, spliced); reading.misread().reason != "" || refused != nil || err != nil {
+		if reading, refused, err := storedMisread(next, spliced, splicedLayout.WritesMath()); reading.misread().reason != "" || refused != nil || err != nil {
 			t.Errorf("%s: %q reads back otherwise: %q, %v, %v", edit.name, spliced, reading.misread().reason, refused, err)
 		}
 	}
@@ -123,7 +123,7 @@ func TestALargeRunNoOneSpellingReadsBackIsReadBackAFewTimesItsLength(t *testing.
 	read := 0
 	readBackObserver = func(markdown string, _ inlineReader) { read += len(markdown) }
 	defer func() { readBackObserver = nil }()
-	rendered, err := Render(doc)
+	rendered, math, err := RenderWritingMath(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestALargeRunNoOneSpellingReadsBackIsReadBackAFewTimesItsLength(t *testing.
 	if limit := 6 * len(rendered); read > limit {
 		t.Errorf("rendering %d bytes read back %d bytes, want at most %d", len(rendered), read, limit)
 	}
-	if reading, refused, err := storedMisread(doc, rendered); reading.misread().reason != "" || refused != nil || err != nil {
+	if reading, refused, err := storedMisread(doc, rendered, math); reading.misread().reason != "" || refused != nil || err != nil {
 		t.Errorf("the rendering reads back otherwise: %q, %v, %v", reading.misread().reason, refused, err)
 	}
 }

@@ -33,16 +33,24 @@ export function isOutlineContainer(node: Node): boolean {
   return node.type.name === "doc" || node.type.name === "blockquote" || isList(node);
 }
 
+/** `$pos`, or, where it lies in an inline formula's source, the position before the formula, in
+ *  the textblock that holds it: the outline reads a caret in the source as one beside the formula,
+ *  in the block that holds the formula. */
+export function outsideFormula($pos: ResolvedPos): ResolvedPos {
+  return $pos.parent.type.name === "math_inline" ? $pos.doc.resolve($pos.before()) : $pos;
+}
+
 export function itemAt($pos: ResolvedPos): OutlineNode | undefined {
-  for (let depth = 1; depth <= $pos.depth; depth++) {
-    const node = $pos.node(depth);
+  const $at = outsideFormula($pos);
+  for (let depth = 1; depth <= $at.depth; depth++) {
+    const node = $at.node(depth);
     if (!isOutlineContainer(node) && node.type.name !== "list_item" && !node.isTextblock) {
       return undefined;
     }
   }
-  for (let depth = $pos.depth; depth > 0; depth--) {
-    if ($pos.node(depth).type.name === "list_item") {
-      return { node: $pos.node(depth), pos: $pos.before(depth) };
+  for (let depth = $at.depth; depth > 0; depth--) {
+    if ($at.node(depth).type.name === "list_item") {
+      return { node: $at.node(depth), pos: $at.before(depth) };
     }
   }
   return undefined;

@@ -74,7 +74,7 @@ func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 			return values
 		},
 		"stored version source": func(t *testing.T) []model.BlockAttributeValue {
-			blocks, err := VersionSource(issueTask)
+			blocks, err := VersionSource(issueTask, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -133,7 +133,7 @@ func TestTheIssueAttributeIsUnknownToABuildOneVersionBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(restore)
-	if _, err := VersionSource(issueTask); !errors.Is(err, ErrUnknownElement) {
+	if _, err := VersionSource(issueTask, nil); !errors.Is(err, ErrUnknownElement) {
 		t.Fatalf("old version reader = %v", err)
 	}
 }

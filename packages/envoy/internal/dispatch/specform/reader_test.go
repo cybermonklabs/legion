@@ -79,7 +79,7 @@ func TestTheRulesReadTheTextThatThePersonReads(t *testing.T) {
 			nil, "two", KindStatement, year + "\nDispatch shows it."},
 	} {
 		stored := storedMarkdown(t, test.markdown)
-		extracted, err := ExtractDocument("spec.md", 1, stored)
+		extracted, err := ExtractDocument("spec.md", 1, stored, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", test.name, err)
 		}
@@ -103,7 +103,7 @@ func TestATextIsNamedByTheIDOfTheStoredBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := tree.Children[0].ID()
-	got, err := ExtractDocument("spec.md", 1, stored)
+	got, err := ExtractDocument("spec.md", 1, stored, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestATextIsNamedByTheIDOfTheStoredBlock(t *testing.T) {
 // A document that the parser refuses is refused here too, with the document's name: the form
 // judges nothing that the application does not read.
 func TestADocumentThatTheParserRefusesIsAnError(t *testing.T) {
-	if _, err := ExtractDocument("spec.md", 3, "<div>\nblock HTML\n</div>\n"); err == nil {
+	if _, err := ExtractDocument("spec.md", 3, "<div>\nblock HTML\n</div>\n", nil); err == nil {
 		t.Fatal("ExtractDocument of block HTML: no error, want the parser's refusal")
 	}
 }

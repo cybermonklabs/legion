@@ -507,8 +507,9 @@ func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key,
 // carrying its row (loadReferenceRowsV2): every row of members, and a row of links whose node is
 // a document. A document of links the read named and whose row is gone since is the server's
 // fault: /api/v2 answers it 500, as /api/v1 does. With trees, each row's name carries its tree,
-// read where it stands as newIssueReferencesRead reads /api/v1's.
-func referenceRowsV2(ctx context.Context, q queryer, relation string, links []model.ReferenceLink, trees bool) ([]referenceRowV2, error) {
+// read where it stands as newIssueReferencesRead reads /api/v1's (registerReferenceName,
+// sourcedDisplayTrees).
+func (s *server) referenceRowsV2(ctx context.Context, q queryer, relation string, links []model.ReferenceLink, trees bool) ([]referenceRowV2, error) {
 	rows := make([]referenceRowV2, len(links))
 	var documentRows []int
 	var ids []string
@@ -519,11 +520,13 @@ func referenceRowsV2(ctx context.Context, q queryer, relation string, links []mo
 			ids = append(ids, link.Node.ID)
 		}
 	}
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+	if err := s.shapeSourced(ctx, trees, func(reader *displayTreeReader) {
 		for index := range rows {
-			reader.textIn(graphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
+			registerReferenceName(reader, rows[index].ReferenceLink, &rows[index].NameTree)
 		}
-	})
+	}); err != nil {
+		return nil, err
+	}
 	documents, err := loadReferenceRowsV2(ctx, q, ids)
 	if err != nil {
 		return nil, err
@@ -804,8 +807,11 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if parts.issue.Components.Mode == "none" {
 		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-		reader.textOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason)
-		reader.resolve()
+		reader.textOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason, pmdoc.InputText)
+		if err := reader.resolve(); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
@@ -940,7 +946,10 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees.resolve()
+	if err := trees.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, coverage)
 }
 
@@ -975,7 +984,10 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	answer := issueDecisionsV2{page: pageOf(decisions, query.pageQuery), Document: document}
 	if slices.Contains(query.Include, "open_questions") {
 		questions := []askV2{}
@@ -1076,7 +1088,7 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	listed := pageOf(links, query.pageQuery)
-	rows, err := referenceRowsV2(r.Context(), s.deps.Store.Pool, query.Relation, listed.Items, wantsDisplayTrees(r))
+	rows, err := s.referenceRowsV2(r.Context(), s.deps.Store.Pool, query.Relation, listed.Items, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1118,7 +1130,10 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	// Each check's tree is filled in the row the read registered it in, so the rows are copied
 	// into the page's shape only once it is.
-	trees.resolve()
+	if err := trees.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	checks := make([]checkV2, len(read.Checks))
 	for index, check := range read.Checks {
 		checks[index] = checkV2{CheckBlock: check, ComparedNothing: comparedNothingV2(r.Context(), reader, check)}

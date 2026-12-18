@@ -199,22 +199,8 @@ func validateNode(n *Node, depth int) error {
 	if manifest.nodes[n.Type] && n.Attrs.Block != nil {
 		return fmt.Errorf("%w: core node %q cannot hold typed block attributes", ErrSchema, n.Type)
 	}
-	if n.Type != "text" && len(n.Marks) != 0 {
-		return fmt.Errorf("%w: node %q cannot have marks", ErrSchema, n.Type)
-	}
-	for _, m := range n.Marks {
-		if !manifest.marks[m.Type] {
-			return unknownElement(fmt.Errorf("%w: mark %q", ErrSchema, m.Type), m.Type)
-		}
-		if m.Attrs.Core != nil {
-			c, ok := markAttrCodecs[m.Type]
-			if !ok || !c.accepts(m.Attrs.Core) {
-				return fmt.Errorf("%w: mark %q cannot hold %T", ErrSchema, m.Type, m.Attrs.Core)
-			}
-		}
-		if err := attrNestingError("mark", m.Type, maxMarkAttrNesting, nil, m.Attrs.carried); err != nil {
-			return err
-		}
+	if err := validateMarks(n.Type, n.Marks); err != nil {
+		return err
 	}
 	if err := attrNestingError("node", n.Type, maxNodeAttrNesting, n.Attrs.Block, n.Attrs.carried); err != nil {
 		return err
@@ -275,6 +261,15 @@ func validateNode(n *Node, depth int) error {
 		if !childrenAre(n.Children, "paragraph") || len(n.Children) != 1 {
 			return fmt.Errorf("%w: %s requires one paragraph", ErrSchema, n.Type)
 		}
+	case "math_inline", "math_block":
+		if !childrenAre(n.Children, "text") {
+			return fmt.Errorf("%w: math requires text children", ErrSchema)
+		}
+		for _, child := range n.Children {
+			if len(child.Marks) != 0 {
+				return fmt.Errorf("%w: math source cannot carry marks", ErrSchema)
+			}
+		}
 	case "frontmatter":
 		if !childrenAre(n.Children, "text") {
 			return fmt.Errorf("%w: frontmatter requires text children", ErrSchema)
@@ -286,6 +281,33 @@ func validateNode(n *Node, depth int) error {
 	default:
 		if typ, typed := typedBlock(n.Type); typed {
 			return validateTypedBlock(n, typ)
+		}
+	}
+	return nil
+}
+
+// validateMarks judges the marks a node of type nodeType carries: the one rule of a node's marks,
+// which validateNode and CheckAttribute apply.
+func validateMarks(nodeType string, marks []Mark) error {
+	if nodeType != "text" && nodeType != "math_inline" && len(marks) != 0 {
+		return fmt.Errorf("%w: node %q cannot have marks", ErrSchema, nodeType)
+	}
+	manifest := active.Load()
+	for _, m := range marks {
+		if nodeType == "math_inline" && m.Type == "inlineCode" {
+			return fmt.Errorf("%w: inline math cannot carry inline code", ErrSchema)
+		}
+		if !manifest.marks[m.Type] {
+			return unknownElement(fmt.Errorf("%w: mark %q", ErrSchema, m.Type), m.Type)
+		}
+		if m.Attrs.Core != nil {
+			c, ok := markAttrCodecs[m.Type]
+			if !ok || !c.accepts(m.Attrs.Core) {
+				return fmt.Errorf("%w: mark %q cannot hold %T", ErrSchema, m.Type, m.Attrs.Core)
+			}
+		}
+		if err := attrNestingError("mark", m.Type, maxMarkAttrNesting, nil, m.Attrs.carried); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -812,7 +834,7 @@ func misplacedBlock(children []*Node) error {
 
 func isInlineNodeType(typeName string) bool {
 	switch typeName {
-	case "text", "hardbreak", "image", "html", "footnote_reference":
+	case "text", "hardbreak", "image", "html", "footnote_reference", "math_inline":
 		return true
 	default:
 		return false

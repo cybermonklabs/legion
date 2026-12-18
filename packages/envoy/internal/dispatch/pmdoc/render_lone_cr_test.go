@@ -17,7 +17,7 @@ var storedTreeReaders = []struct {
 	{"Parse", Parse},
 	{"ParseRendering", ParseRendering},
 	{"ParseRenderingWithBlockIDs", func(markdown string) (*Node, error) {
-		return ParseRenderingWithBlockIDs(markdown, counterBlockIDs())
+		return ParseRenderingWithBlockIDs(markdown, nil, counterBlockIDs())
 	}},
 	{"ParseWithSourceStarts", func(markdown string) (*Node, error) {
 		tree, _, err := ParseWithSourceStarts(markdown)

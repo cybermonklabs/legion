@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -449,6 +450,326 @@ func TestReplaceAcrossAMarkedSpansEdgeIsRefused(t *testing.T) {
 	}
 }
 
+// A replace's find across the bold span around an inline formula is refused, and the find the
+// refusal names in its place is one the op resolves as it resolves its own find (findKeepingRange).
+// That find writes the formula between dollars, which a build that creates math reads as the
+// formula and a build that may only read math reads as text. So the reading build's refusal names
+// the bold span and no find, and the creating build's names the find, which, sent back with its
+// occurrence, replaces the text the refused find matched. A find that ends at the formula's source
+// holds the whole formula (formulaReach), and the find named for it is matched to that source's
+// edges as the finder matches it (finderRange). Each refusal leaves the live and the stored
+// document as they were.
+func TestRefusedFindAcrossAFormulaSpanNamesAFindOnlyWhereTheBuildReadsItBack(t *testing.T) {
+	// Not parallel: seedRebuildableMath and onMathBuild use pmdoc.CreateStagedForTest, which the
+	// whole process shares.
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for _, build := range mathBuilds {
+		for _, block := range []struct{ name, prefix string }{{"a paragraph", ""}, {"a list item", "- "}} {
+			for _, edit := range []struct{ name, text, find, span, own, changed string }{
+				{"past the formula", "**left $x$** right.", "left x right", "left x", "**left $x$** right", "changed."},
+				{"to the formula's source", "A **b $x$** c.", "A b x", "b x", "A **b $x$**", "changed c."},
+			} {
+				t.Run(build.name+", "+block.name+", "+edit.name, func(t *testing.T) {
+					markdown := block.prefix + edit.text + "\n"
+					service, artifactID, _, _, _ := seedRebuildableMath(t, markdown)
+					// The seed writes only the live tree. Store it as a version, so the stored and
+					// live documents both show what the refused edit leaves.
+					if err := joinedWrite(service, func(ctx context.Context) error {
+						saved, err := service.SnapshotVersion(ctx, artifactID, alice)
+						if err == nil && !saved.Wrote {
+							err = fmt.Errorf("the snapshot wrote no version")
+						}
+						return err
+					}); err != nil {
+						t.Fatalf("store the seeded formula span: %v", err)
+					}
+					onMathBuild(t, build.creating)
+					_, err := joinedApplyOps(service, artifactID, []model.EditOp{{
+						Op: "replace", Find: block.prefix + edit.find, With: "changed",
+					}}, alice, nil)
+					var crossed *ErrFindCrossesSpan
+					if !errors.As(err, &crossed) || crossed.Kind() != "bold" || crossed.Span.Text != edit.span {
+						t.Fatalf("the edit = %v, want it refused for crossing the bold span %q", err, edit.span)
+					}
+					requireDocument(t, service, artifactID, markdown, "the refused formula-span edit")
+					if !build.creating {
+						if crossed.Own.Quote != "" {
+							t.Fatalf("the refusal names the find %q, which this build reads with its dollars as text", crossed.Own.Quote)
+						}
+						return
+					}
+					if want := block.prefix + edit.own; crossed.Own.Quote != want {
+						t.Fatalf("the refusal names the find %q, want %q with its formula and bold span", crossed.Own.Quote, want)
+					}
+					if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{
+						Op: "replace", Find: crossed.Own.Quote, Occurrence: crossed.Own.Occurrence, With: "changed",
+					}}, alice, nil); err != nil {
+						t.Fatalf("resend the named find %q: %v, want it taken", crossed.Own.Quote, err)
+					}
+					read, _, err := service.Text(context.Background(), artifactID)
+					if want := block.prefix + edit.changed + "\n"; err != nil || read != want {
+						t.Fatalf("the resent find left %q (%v), want %q", read, err, want)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A replace inside a bold span that spells the span's markup writes its with outside the span, and
+// is weighed by the writer of the document the batch leaves (runBatch). That document holding a
+// formula keeps the span open into a with that carries it, a link the with opens inside it, so the
+// edit is taken alone, beside an operation that keeps the formula, and before one that writes a
+// document's first formula. An operation of the same batch that removes the only formula leaves a
+// document whose writer writes the link outside the span and splits the span at its spaces, so the
+// batch is refused and the document stays as it was; so is a find that ends at the formula's
+// source, or runs from the span's start through it, whose replace takes the whole formula with it
+// and is weighed over the whole formula's range (findEditQuote). A find inside the formula's source
+// that spells the span's markup edits that source alone and is taken.
+func TestABoldSpanReplaceIsWeighedByTheWriterOfTheDocumentItsBatchLeaves(t *testing.T) {
+	// Not parallel: seedRebuildableMath and onMathBuild use pmdoc.CreateStagedForTest, which the
+	// whole process shares.
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	const markdown = "$y$\n\nSee **Sami said bold** now.\n"
+	split := model.EditOp{Op: "replace", Find: "**said**", With: "[**X**](https://x.example/1)"}
+	for _, row := range []struct {
+		name, markdown string
+		ops            []model.EditOp
+		// want is the document the batch leaves, and span the bold span it is refused for
+		// splitting where want is "".
+		want, span string
+	}{
+		{"alone", markdown, []model.EditOp{split}, "$y$\n\nSee **Sami [X](https://x.example/1) bold** now.\n", ""},
+		{"beside an operation that keeps the formula", markdown, []model.EditOp{split, {Op: "replace", Find: "now", With: "then"}}, "$y$\n\nSee **Sami [X](https://x.example/1) bold** then.\n", ""},
+		{"before an operation that removes the only formula", "Note $y$.\n\nSee **Sami said bold** now.\n", []model.EditOp{split, {Op: "replace", Find: "Note y", With: "Note z"}}, "", "Sami said bold"},
+		{"before an operation that writes the first formula", "See **Sami said bold** now.\n", []model.EditOp{split, {Op: "replace", Find: "now", With: "$z$ now"}}, "See **Sami [X](https://x.example/1) bold** $z$ now.\n", ""},
+		{"a find that ends at the only formula's source", "**left A $x$ right**\n", []model.EditOp{{Op: "replace", Find: "**A x**", With: "**[X](https://x.example/1)**"}}, "", "left A x right"},
+		{"a find from the span's start through the only formula's source", "**left A $x$ right**\n", []model.EditOp{{Op: "replace", Find: "**left A x**", With: "**[X](https://x.example/1)**"}}, "", "left A x right"},
+		{"a find inside a formula's source that spells the span's markup", "See **a $xy$ b** now.\n", []model.EditOp{{Op: "replace", Find: "**x**", With: "z"}}, "See **a $zy$ b** now.\n", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			// The service settles after an hour, so the live document shows what the batch left
+			// and the stored version stays the one before it.
+			service, artifactID, _, _, _ := seedRebuildableMath(t, row.markdown)
+			before, _ := latestVersionOf(t, service.store, artifactID)
+			onMathBuild(t, true)
+			_, err := joinedApplyOps(service, artifactID, row.ops, alice, nil)
+			if row.want != "" {
+				if err != nil {
+					t.Fatalf("the batch = %v, want it taken", err)
+				}
+				if read, _, err := service.Text(context.Background(), artifactID); err != nil || read != row.want {
+					t.Fatalf("the taken batch left %q (%v), want %q", read, err, row.want)
+				}
+				return
+			}
+			var crossed *ErrFindCrossesSpan
+			if !errors.As(err, &crossed) || crossed.Kind() != "bold" || crossed.Span.Text != row.span {
+				t.Fatalf("the batch = %v, want it refused for splitting the bold span %q", err, row.span)
+			}
+			requireUnchanged(t, service, artifactID, before, row.markdown, "the refused batch")
+		})
+	}
+}
+
+// A find inside an inline formula's source edits that source alone, but an edit that leaves the
+// source empty in canonical form leaves the document no formula there (formulaSourceSplice), so it
+// is weighed as a removal of the whole formula that writes no text (findEditQuote). In a link that
+// holds only the formula, a delete, or a replace whose with is empty in canonical form, is refused
+// where its find spells the link with another URL, as a delete of a plain link's text is, naming no
+// find (TestARefusalOfAnEmptyingSourceEditGivesAdviceThatHolds); the edit is taken where its find
+// spells the link as it is or no link, and an edit that leaves a source is taken whatever URL its
+// find spells. Inside bold markup the find spells, the emptying with lands in the source, so it
+// writes no text beside the span's parts. A formula an earlier operation of the batch emptied is
+// gone from the tree every later operation reads (formulaSourceSplice), so a link it shared with
+// the formula a later operation empties is removed whole, and a link whose other text is its own
+// address is that address's link: a later edit of part of the address is refused, and one over all
+// of it writes its with with no link, where the with is words.
+func TestAnEditThatEmptiesAFormulaIsWeighedAsRemovingItWhole(t *testing.T) {
+	// Not parallel: seedRebuildableMath and onMathBuild use pmdoc.CreateStagedForTest, which the
+	// whole process shares.
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	const linked = "See [$x$](https://a.example/1) now.\n"
+	for _, build := range mathBuilds {
+		for _, row := range []struct {
+			name, markdown string
+			ops            []model.EditOp
+			// want is the document the batch leaves, "" where it is refused for the link, for the
+			// reason crossing says, naming no find where emptied says the refused operation
+			// empties a formula's source.
+			want     string
+			crossing pmdoc.Crossing
+			emptied  bool
+		}{
+			{"a delete that spells another URL", linked, []model.EditOp{{Op: "delete", Find: "[x](https://b.example/2)"}}, "", pmdoc.SpellsAnotherLinkAlone, true},
+			{"an empty replace that spells another URL", linked, []model.EditOp{{Op: "replace", Find: "[x](https://b.example/2)", With: " "}}, "", pmdoc.SpellsAnotherLinkAlone, true},
+			{"a delete that spells the link as it is", linked, []model.EditOp{{Op: "delete", Find: "[x](https://a.example/1)"}}, "See  now.\n", 0, false},
+			{"an empty replace that spells the link as it is", linked, []model.EditOp{{Op: "replace", Find: "[x](https://a.example/1)", With: " "}}, "See  now.\n", 0, false},
+			{"a delete that spells no link", linked, []model.EditOp{{Op: "delete", Find: "x"}}, "See  now.\n", 0, false},
+			{"a replace that leaves a source and spells another URL", "See [$xy$](https://a.example/1) now.\n", []model.EditOp{{Op: "replace", Find: "[x](https://b.example/2)", With: "z"}}, "See [$zy$](https://a.example/1) now.\n", 0, false},
+			{"a comment that empties part of a source", "See [$%foo$](https://a.example/1) now.\n", []model.EditOp{{Op: "replace", Find: "[foo](https://b.example/2)", With: "q\n"}}, "", pmdoc.SpellsAnotherLinkAlone, true},
+			{"an empty replace inside bold markup", "See **a $x$ b** now.\n", []model.EditOp{{Op: "replace", Find: "**x**", With: " "}}, "See **a  b** now.\n", 0, false},
+			{"a delete after one that empties the formula beside it", "See [$x$$y$](https://a.example/1) now.\n", []model.EditOp{{Op: "delete", Find: "x"}, {Op: "delete", Find: "[y](https://b.example/2)"}}, "", pmdoc.SpellsAnotherLinkAlone, true},
+			{"a cut address after one that empties the formula before it", selfAddressed, []model.EditOp{{Op: "delete", Find: "z"}, {Op: "replace", Find: "1", With: "2"}}, "", pmdoc.CutsLinkWrittenAsItsText, false},
+			{"a whole address after one that empties the formula before it", selfAddressed, []model.EditOp{{Op: "delete", Find: "z"}, {Op: "replace", Find: "https://a.example/1", With: "home"}}, "See home now.\n", 0, false},
+			{"an address and the text after it after one that empties the formula before it", selfAddressed, []model.EditOp{{Op: "delete", Find: "z"}, {Op: "replace", Find: "https://a.example/1 now", With: "https://b.example/2 then"}}, "See https://b.example/2 then.\n", 0, false},
+		} {
+			t.Run(build.name+", "+row.name, func(t *testing.T) {
+				// The service settles after an hour, so the live document shows what the edit left
+				// and the stored version stays the one before it.
+				service, artifactID, _, _, _ := seedRebuildableMath(t, row.markdown)
+				before, _ := latestVersionOf(t, service.store, artifactID)
+				onMathBuild(t, build.creating)
+				_, err := joinedApplyOps(service, artifactID, row.ops, alice, nil)
+				if row.want != "" {
+					if err != nil {
+						t.Fatalf("the edit = %v, want it taken", err)
+					}
+					if read, _, err := service.Text(context.Background(), artifactID); err != nil || read != row.want {
+						t.Fatalf("the taken edit left %q (%v), want %q", read, err, row.want)
+					}
+					return
+				}
+				var crossed *ErrFindCrossesSpan
+				if !errors.As(err, &crossed) || crossed.Kind() != "link" || crossed.Crossing != row.crossing {
+					t.Fatalf("the edit = %v, want it refused for the link (crossing %v)", err, row.crossing)
+				}
+				requireUnchanged(t, service, artifactID, before, row.markdown, "the refused edit")
+				if row.emptied && crossed.Own.Quote != "" {
+					t.Fatalf("the refusal names the find %q, want none", crossed.Own.Quote)
+				}
+			})
+		}
+	}
+}
+
+// The refusal of an edit that empties a formula's source in a link it spells with another URL names
+// no find. It says to write the link as it is in find, which over the same text is taken and
+// empties the source as the edit meant to, in a build that only reads math as in one that creates
+// it; it never says that no find is taken.
+func TestARefusalOfAnEmptyingSourceEditGivesAdviceThatHolds(t *testing.T) {
+	// Not parallel: seedRebuildableMath and onMathBuild use pmdoc.CreateStagedForTest, which the
+	// whole process shares.
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	const linked = "See [$x$](https://a.example/1) now.\n"
+	for _, build := range mathBuilds {
+		for _, row := range []struct {
+			name, markdown string
+			op             model.EditOp
+			// asItIs is op's find with the link written as it is, over the same text.
+			asItIs string
+		}{
+			{"a delete", linked, model.EditOp{Op: "delete", Find: "[x](https://b.example/2)"}, "[x](https://a.example/1)"},
+			{"a comment over the whole source", linked, model.EditOp{Op: "replace", Find: "[x](https://b.example/2)", With: "%c\n"}, "[x](https://a.example/1)"},
+			{"a comment over part of a source", "See [$%foo$](https://a.example/1) now.\n", model.EditOp{Op: "replace", Find: "[foo](https://b.example/2)", With: "q\n"}, "[foo](https://a.example/1)"},
+		} {
+			t.Run(build.name+", "+row.name, func(t *testing.T) {
+				service, artifactID, _, _, _ := seedRebuildableMath(t, row.markdown)
+				onMathBuild(t, build.creating)
+				_, err := joinedApplyOps(service, artifactID, []model.EditOp{row.op}, alice, nil)
+				var crossed *ErrFindCrossesSpan
+				if !errors.As(err, &crossed) || crossed.Kind() != "link" {
+					t.Fatalf("the edit = %v, want it refused for the link", err)
+				}
+				if crossed.Own.Quote != "" {
+					t.Fatalf("the refusal names the find %q, want none", crossed.Own.Quote)
+				}
+				if strings.Contains(err.Error(), "read the document again") {
+					t.Fatalf("the refusal %q says no find is taken", err)
+				}
+				asItIs := row.op
+				asItIs.Find = row.asItIs
+				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{asItIs}, alice, nil); err != nil {
+					t.Fatalf("the edit with find %q = %v, want it taken", asItIs.Find, err)
+				}
+				if read, _, err := service.Text(context.Background(), artifactID); err != nil || read != "See  now.\n" {
+					t.Fatalf("the edit with find %q left %q (%v), want %q", asItIs.Find, read, err, "See  now.\n")
+				}
+			})
+		}
+	}
+}
+
+// selfAddressed is a link to https://a.example/1 over a formula and that address, as the document
+// writes it: the address it shows is its own text, written as an autolink.
+const selfAddressed = "See [$z$](https://a.example/1)<https://a.example/1> now.\n"
+
+// A live document can hold an empty inline formula, which the browser editor removes only once its
+// caret leaves it. The live read drops that formula (pmdoc's readChildren), so an edit batch and a
+// suggestion's accept each read the document as their write leaves it, and a link whose other text
+// is its own address is that address's link: a replace or an accept over all of the address writes
+// words with no link, as over a link that never held a formula.
+func TestAWriteReadsALiveEmptyFormulaAsItsWriteLeavesIt(t *testing.T) {
+	// Not parallel: seedRebuildableMath and onMathBuild use pmdoc.CreateStagedForTest, which the
+	// whole process shares.
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for _, build := range mathBuilds {
+		for _, write := range []struct {
+			name  string
+			apply func(service *Service, artifactID string) error
+		}{
+			{"an edit", func(service *Service, artifactID string) error {
+				_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "https://a.example/1", With: "home"}}, alice, nil)
+				return err
+			}},
+			{"a suggestion's accept", func(service *Service, artifactID string) error {
+				spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+				if _, err := joinedMarkQuote(service, artifactID, spec, "https://a.example/1", nil); err != nil {
+					return fmt.Errorf("mark the suggestion: %w", err)
+				}
+				return joinedAcceptSuggestion(service, artifactID, "s1", "home", alice)
+			}},
+		} {
+			t.Run(build.name+", "+write.name, func(t *testing.T) {
+				service, artifactID, _, _, _ := seedRebuildableMath(t, selfAddressed)
+				onMathBuild(t, build.creating)
+				browserEmptiesFormula(t, service, artifactID)
+				if err := write.apply(service, artifactID); err != nil {
+					t.Fatalf("the write = %v, want it taken", err)
+				}
+				if read, _, err := service.Text(context.Background(), artifactID); err != nil || read != "See home now.\n" {
+					t.Fatalf("the write left %q (%v), want %q", read, err, "See home now.\n")
+				}
+			})
+		}
+	}
+}
+
+// browserEmptiesFormula deletes the source of the live document's only inline formula, as a person
+// does in the browser editor with the caret inside it, which leaves the formula empty there.
+func browserEmptiesFormula(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	emptied := false
+	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		fragment := doc.GetXmlFragment(fragmentName)
+		transact(func(txn *crdt.Transaction) {
+			var empty func(parent *crdt.YXmlFragment)
+			empty = func(parent *crdt.YXmlFragment) {
+				for _, child := range parent.Children() {
+					element, ok := child.(*crdt.YXmlElement)
+					if !ok {
+						continue
+					}
+					if element.NodeName != "math_inline" {
+						empty(&element.YXmlFragment)
+						continue
+					}
+					for _, held := range element.Children() {
+						if source, ok := held.(*crdt.YXmlText); ok {
+							source.Delete(txn, 0, source.Len())
+							emptied = true
+						}
+					}
+				}
+			}
+			empty(fragment)
+		})
+	})
+	if err != nil || !emptied {
+		t.Fatalf("empty the live formula: emptied %t, %v", emptied, err)
+	}
+}
+
 // A replace's find that runs past a span's edge and spells the span's own markup over all of the
 // span's text it covers is taken, whatever the span: a link, bold, italic or code each take the
 // one rule (pmdoc.TextblockAt.CrossedSpan). The with is written over the text the find covers,
@@ -745,7 +1066,7 @@ func TestAcceptedSuggestionInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 				t.Fatalf("accept %q over %q: %v", test.accepted, test.quote, err)
 			}
 			stored := storedMarkdown(t, service.store, artifactID)
-			read, err := service.Text(context.Background(), artifactID)
+			read, _, err := service.Text(context.Background(), artifactID)
 			if err != nil {
 				t.Fatalf("read the document: %v", err)
 			}

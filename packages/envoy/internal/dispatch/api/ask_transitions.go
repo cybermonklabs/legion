@@ -72,10 +72,11 @@ type answerOptions struct {
 // the document's latest settled version, since every version write moves the open request to it
 // (docs.MoveApprovalAsk) and stamps edited_at, so the revision, which the answer route requires,
 // refuses an answer to a version the human was not shown (ASK_EDITED). Questions accept their
-// configured options. text comes with line feeds alone, as each caller reads it (recordAnswer,
-// recordReview): a block ask's answer is written into its document, where text reaches the parser
-// with line feeds alone (pmdoc.LineFeeds), and the ask's row takes the same text, so settlement,
-// which writes the row's answer onto the block, agrees with it.
+// configured options. text comes with line feeds alone but in the body of a display formula, whose
+// bytes are the formula's, as each caller reads it (answerLineFeeds: recordAnswer, recordReview): a
+// block ask's answer is written into its document, where text reaches the parser with line feeds
+// alone outside its formulas, and the ask's row takes the same text, so settlement, which writes
+// the row's answer onto the block, agrees with it.
 func answerTransition(actor model.Actor, selected []string, text *string, options answerOptions) askTransition {
 	var previousAnswer *model.AskAnswer
 	return askTransition{
@@ -166,6 +167,34 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 	}
 }
 
+// answerLineFeeds is an answer's text as its ask stores it, nil for none: with line feeds alone
+// but in the body of a display formula, whose bytes are the formula's
+// (pmdoc.DisplayGrammar.LineFeeds), or the error of a read of its line endings that panicked.
+func answerLineFeeds(text *string) (*string, error) {
+	if text == nil {
+		return nil, nil
+	}
+	lined, err := pmdoc.InputText(*text).LineFeeds()
+	if err != nil {
+		return nil, err
+	}
+	return &lined, nil
+}
+
+// reviewReasonOf is a review's reason as the review stores it, nil for none or for a blank one:
+// trimmed, then read as an answer's text is (trimmedDisplayLineFeeds). A read of its line endings
+// that panicked is the error.
+func reviewReasonOf(text *string) (*string, error) {
+	if text == nil {
+		return nil, nil
+	}
+	lined, err := trimmedDisplayLineFeeds(*text)
+	if err != nil || lined == "" {
+		return nil, err
+	}
+	return &lined, nil
+}
+
 // parseAnswerPrecondition decodes one of an answer's tri-state precondition fields, named field.
 // Absent → (nil, false): no precondition. JSON null → (nil, true): the precondition is that the
 // value is unset. A string → it. Anything else → 400 INVALID_ANSWER.
@@ -228,7 +257,12 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+	read, err := s.newShapedAsk(r.Context(), ask, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, read)
 }
 
 // recordAnswer answers the ask the path names as input says, for actor, once the route has read
@@ -244,15 +278,23 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if !ok {
 		return model.Ask{}, false
 	}
-	// The answer's text with line feeds alone (pmdoc.LineFeeds), read once: the ask's row, a block
-	// ask's document, the parties it names and an approval's review all take this one text, and
-	// every reader is shown it as the tree the server reads it into. It is bounded so, before the
-	// transition opens its own transaction: it rides the ask.answered event beside the ask's
-	// wording, so it takes the same bound.
+	// The answer's text with line feeds alone but in the body of a display formula, whose bytes are
+	// the formula's (answerLineFeeds), as sent, untrimmed: the ask's row, a block ask's document and
+	// the parties it names take this text, and every reader is shown it as the tree the server
+	// reads it into. An approval's review takes the text as a review stores it instead, trimmed
+	// and then read (reviewReasonOf, from the text as sent), since a trim can change which lines
+	// are a formula. A read of its line endings that fails refuses the answer. It is bounded so,
+	// before the transition opens its own transaction: it rides the ask.answered event beside the
+	// ask's wording, so it takes the same bound.
+	raw := input.Text
 	if input.Text != nil {
-		lined := pmdoc.LineFeeds(*input.Text)
-		input.Text = &lined
-		if length := itemblocks.Units16(lined); length > contracts.DispatchEventBodyMax {
+		lined, err := answerLineFeeds(input.Text)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
+		}
+		input.Text = lined
+		if length := itemblocks.Units16(*lined); length > contracts.DispatchEventBodyMax {
 			capExceeded(w, r, "text", length, contracts.DispatchEventBodyMax)
 			return model.Ask{}, false
 		}
@@ -328,7 +370,14 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		if err := approvalAnswerRefusal(ask, actor); err != nil {
 			return model.Ask{}, err
 		}
-		return applyAnswer(ctx, tx, ledger, ask, held)
+		answered, err := applyAnswer(ctx, tx, ledger, ask, held)
+		if err != nil {
+			return model.Ask{}, err
+		}
+		if err := s.queueChosenLabelSources(ctx, ledger, answered); err != nil {
+			return model.Ask{}, err
+		}
+		return answered, nil
 	}
 	// An approval ask's answer is a review of every document it names, each pinned to the version
 	// its question named: that document's latest settled one, which every version write moves the
@@ -341,7 +390,14 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		if ask.Kind != "approval" {
 			return nil, nil
 		}
-		state, reason, err := reviewFromAnswer(input.Selected, input.Text)
+		// The review's reason is the answer's text as a review stores it (reviewReasonOf), read
+		// from the text as sent, since a trim of the answer's stored text can read its formulas
+		// otherwise.
+		text, err := reviewReasonOf(raw)
+		if err != nil {
+			return nil, err
+		}
+		state, reason, err := reviewFromAnswer(input.Selected, text)
 		if err != nil {
 			return nil, err
 		}
@@ -421,7 +477,12 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+	read, err := s.newShapedAsk(r.Context(), ask, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, read)
 }
 
 // recordResolution resolves or retracts the ask the path names without an answer, for actor, once
@@ -433,9 +494,13 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor model.Actor, kind, reason string, readBack askReadBack) (model.Ask, bool) {
 	kind = strings.TrimSpace(kind)
 	// The reason is markdown every reader of the resolution is shown as the tree the server reads
-	// it into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is,
-	// before any rule below reads it.
-	reason = strings.TrimSpace(pmdoc.LineFeeds(reason))
+	// it into, so it is stored trimmed and with line feeds alone but in the body of a display
+	// formula (trimmedDisplayLineFeeds), as a comment's body is, before any rule below reads it.
+	reason, err := trimmedDisplayLineFeeds(reason)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
+	}
 	if kind != "retracted" && kind != "resolved" {
 		writeError(w, r, apicode.InvalidResolution,
 			`resolution kind must be "retracted" or "resolved", not `+strconv.Quote(kind))
@@ -541,7 +606,12 @@ func (s *server) declineAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+	read, err := s.newShapedAsk(r.Context(), ask, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, read)
 }
 
 // recordDecline declines the ask the path names for actor, a person, once the route has read its
@@ -557,10 +627,15 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	if !ok {
 		return model.Ask{}, false
 	}
-	// Read with line feeds alone, as recordResolution reads a reason (pmdoc.LineFeeds).
+	// Read as recordResolution reads a reason (trimmedDisplayLineFeeds).
 	note := ""
 	if input.Note != nil {
-		note = strings.TrimSpace(pmdoc.LineFeeds(*input.Note))
+		lined, err := trimmedDisplayLineFeeds(*input.Note)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
+		}
+		note = lined
 	}
 	// The note is the resolution's reason and rides the ask.resolved event, so it takes the
 	// event's bound; before the transition opens its transaction, so nothing is written.
@@ -832,6 +907,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 	if err := applyOpenedEventIDs([]*model.Ask{&ask}, opened); err != nil {
 		return model.Ask{}, nil, "", err
 	}
+	block.stampAsk(&ask)
 	ledger.SeedNow(now)
 	if ask.BlockArtifact != nil && blockName != nil {
 		ledger.RegisterArtifactOwner(ask.BlockArtifact.ID, docs.ArtifactOwnerRow{

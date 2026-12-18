@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,20 +31,41 @@ const eventPayloadPrefix = "payload"
 // mode eventPayloadTexts names for it, the one the publish path stores it in
 // (storeEventDisplayTrees), rather than in the reader's: a comment's, a suggestion's or a
 // message's body in the body mode its own row's tree is read in (shapedComment.shape), and every
-// other text in the latest mode.
+// other text in the latest mode. A block ask's question and options draw from its document's
+// block as an ask read draws them (displayTreeReader.blockAsk), and so does the question a
+// reply's event carries, where its ask is a block ask (displayTreeReader.askCopy).
 func attachEventTrees(events []model.Event, reader *displayTreeReader) {
 	if reader == nil {
 		return
 	}
 	for index := range events {
 		event := &events[index]
-		eventPayloadTexts(events[index], func(path, text string, mode pmdoc.DisplayMode) {
-			reader.into(mode, func(tree json.RawMessage) {
+		assign := func(path string) func(json.RawMessage) {
+			return func(tree json.RawMessage) {
 				if event.Trees == nil {
 					event.Trees = make(map[string]json.RawMessage, 1)
 				}
 				event.Trees[path] = tree
-			}, text)
+			}
+		}
+		eventPayloadTexts(events[index], eventTextSink{
+			field: assign,
+			text: func(path string, mode pmdoc.DisplayMode, text pmdoc.Text) {
+				reader.into(mode, assign(path), text)
+			},
+			askQuestion: func(path, askID, text string) {
+				reader.askCopy(pmdoc.DisplayLatest, askRef{ask: askID, part: askQuestionPart}, text, assign(path))
+			},
+			blockAsk: func(artifactID *string, blockID string, question blockAskText, options []blockAskOption) {
+				reader.blockAsk(pmdoc.DisplayLatest, artifactID, blockID, question, options)
+			},
+			chosen: func(askID string, block bool, answer model.AskAnswer, paths []string) {
+				reader.chosenLabels(pmdoc.DisplayLatest, askID, block, nil, answer, func(index int, tree json.RawMessage) {
+					if paths[index] != "" {
+						assign(paths[index])(tree)
+					}
+				})
+			},
 		})
 	}
 }
@@ -52,24 +74,40 @@ func attachEventTrees(events []model.Event, reader *displayTreeReader) {
 // by that text's path: the body a comment or a message event carries, the question of the ask a
 // comment event replies to, and an ask event's question, options, answer text and resolution
 // reason, the question and options an edit replaced and the text and chosen labels of the answer
-// a change replaced among them. The texts themselves are found by eventPayloadTexts, which the
-// publish path reads the same payload with to store those trees (storeEventDisplayTrees).
+// a change replaced among them. Chosen labels come from immutable answer sources; the other
+// texts come from the payload fields visited by eventPayloadTexts.
 //
-// It reads each text where it stands rather than from the table: its one caller is a live
-// frame, which is no request and has no reader of its own, and whose event the publish path is
-// storing the trees of at that moment.
+// The live encoder supplies a source-backed reader only after the event's transaction committed.
 //
 // The map is made on the first text there is a tree for, so an event with no text, and one whose
 // every text failed to encode, answers nil and costs no map.
-func eventDisplayTrees(event model.Event) map[string]json.RawMessage {
-	reader := builtDisplayTrees(true)
+func eventDisplayTrees(event model.Event, reader *displayTreeReader) (map[string]json.RawMessage, error) {
 	events := []model.Event{event}
 	attachEventTrees(events, reader)
-	reader.resolve()
-	return events[0].Trees
+	if err := reader.resolve(); err != nil {
+		return nil, err
+	}
+	return events[0].Trees, nil
 }
 
-// eventPayloadTexts calls visit for every stored text the event's payload carries, under that
+// eventTextSink is what a walk of one event's payload texts calls (eventPayloadTexts): text for
+// each stored text with the mode it is read in, the text carrying the grammar it is read in,
+// askQuestion for the question of the ask a reply's event carries, which draws as that ask's
+// question does, blockAsk for a block ask's question and options, whose trees its document's
+// block can give (displayTreeReader.blockAsk), and chosen for each answer whose labels the payload
+// carries, with the path of each selected slot's tree and whether its ask is a block ask. field is
+// what takes the tree of the text at a path, nil for a walk that takes no trees; a block ask's
+// text whose tree another text gives (a chosen label's option, whose tree is the answer's) is
+// handed to blockAsk with no field, which still compares it with its document.
+type eventTextSink struct {
+	field       func(path string) func(json.RawMessage)
+	text        func(path string, mode pmdoc.DisplayMode, text pmdoc.Text)
+	askQuestion func(path, askID, text string)
+	blockAsk    func(artifactID *string, blockID string, question blockAskText, options []blockAskOption)
+	chosen      func(askID string, block bool, answer model.AskAnswer, paths []string)
+}
+
+// eventPayloadTexts walks every stored text the event's payload carries into sink, under that
 // text's path rooted at the envelope: the body a comment or a message event carries, the
 // question of the ask a comment event replies to (`ask_question`, model.CommentEventPayload),
 // and an ask event's question, options, answer text and resolution reason, the question and
@@ -88,8 +126,10 @@ func eventDisplayTrees(event model.Event) map[string]json.RawMessage {
 // generically, as a map of raw members - was the warm read's largest cost. An event of a type
 // that can hold no stored text is not read at all. A field the payload does not hold, or holds as
 // null or as anything but a string, is read as the empty string, which is no text: it is never
-// visited.
-func eventPayloadTexts(event model.Event, visit func(path, text string, mode pmdoc.DisplayMode)) {
+// visited. sink.chosen takes each answer whose labels the payload carries in place of text, with
+// the path of each selected slot's tree: an option's label for the current answer, empty where no
+// option of the payload carries it, and the slot itself for the answer a change replaced.
+func eventPayloadTexts(event model.Event, sink eventTextSink) {
 	ask := strings.HasPrefix(event.Type, "ask.")
 	if !ask && !eventTypeHoldsBody(event.Type) {
 		return
@@ -99,13 +139,22 @@ func eventPayloadTexts(event model.Event, visit func(path, text string, mode pmd
 		return
 	}
 	if ask {
-		askEventPayloadTexts(payload, visit)
+		askEventPayloadTexts(payload, sink)
 		return
 	}
 	question := !strings.HasPrefix(event.Type, "message.")
-	body, askQuestion := eventBodyTexts(payload, question)
-	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix, "body", body)
-	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "ask_question", askQuestion)
+	body, askID, askQuestion := eventBodyTexts(payload, question)
+	if body != "" {
+		sink.text(eventPayloadPrefix+".body", pmdoc.DisplayBody, pmdoc.InputText(body))
+	}
+	switch {
+	case askQuestion == "":
+	case askID == "":
+		// A question no ask id stands beside names no ask to read the grammar of.
+		sink.text(eventPayloadPrefix+".ask_question", pmdoc.DisplayLatest, pmdoc.InputText(askQuestion))
+	default:
+		sink.askQuestion(eventPayloadPrefix+".ask_question", askID, askQuestion)
+	}
 }
 
 // eventTypeHoldsBody reports whether an event of this type can carry a stored body. The comment
@@ -131,9 +180,10 @@ func eventTypeHoldsBody(eventType string) bool {
 // would be a key this path never answered and a tree no reader of the feed takes.
 type askEventTexts struct {
 	model.Ask
-	Body           string                 `json:"body"`
-	Previous       *model.AskEditPrevious `json:"previous"`
-	PreviousAnswer *model.AskAnswer       `json:"previous_answer"`
+	Body            string                 `json:"body"`
+	Previous        *model.AskEditPrevious `json:"previous"`
+	PreviousSources *model.AskEditSources  `json:"previous_sources"`
+	PreviousAnswer  *model.AskAnswer       `json:"previous_answer"`
 }
 
 // askEventPayloadTexts visits the stored texts of an ask event: the ask's own, the ones an edit
@@ -141,11 +191,15 @@ type askEventTexts struct {
 // comment is hundreds of them, and its texts stand in five places, so its payload is decoded in
 // one pass into the fields that can hold one rather than scanned for each.
 //
-// The superseded answer's texts are its text and each label it chose, under
-// `payload.previous_answer.selected.<n>`, which the Activity tab's `was:` line draws: such a
-// label can name an option the ask no longer holds, so no option's tree in the same payload
-// stands for it. The current answer's labels are not visited, because the tab draws the option
-// each one names, from that option's own tree.
+// The superseded answer's labels stand under `payload.previous_answer.selected.<n>`, which the
+// Activity tab's `was:` line draws: such a label can name an option the ask no longer holds, so
+// no option's tree in the same payload stands for it. The current answer's labels take the path
+// of the option each one names, the tab's drawing of the chosen option. Both read the rendering
+// their own answer stored, else the label's own text (chosen).
+//
+// A block ask's question and options are its block's flat text, which sink.blockAsk takes, and
+// the question and options an edit of it replaced draw from the sources the edit kept, else as
+// flat text (editPreviousText). Its answer's text and its resolution's reason are a request's own.
 //
 // A payload no text can be read from - one that is not a JSON object, which no payload Dispatch
 // appends is - decodes to no texts, and a field of an unexpected type is left as it stood, which
@@ -155,40 +209,77 @@ type askEventTexts struct {
 // Every text here is an ask's and is visited in the latest mode an ask's texts are read in
 // everywhere, the `body` member included: no ask payload carries one, and the body mode is for the
 // posts that do (eventPayloadTexts).
-func askEventPayloadTexts(raw json.RawMessage, visit func(path, text string, mode pmdoc.DisplayMode)) {
+func askEventPayloadTexts(raw json.RawMessage, sink eventTextSink) {
 	var payload askEventTexts
 	_ = json.Unmarshal(raw, &payload)
-	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "body", payload.Body)
-	visitAskContentTexts(visit, eventPayloadPrefix, texttrees.AskContentOf(payload.Ask))
+	block := payload.InBlock()
+	var paths []string
+	if payload.Answer != nil && len(payload.Answer.Selected) > 0 {
+		paths = make([]string, len(payload.Answer.Selected))
+		for index, label := range payload.Answer.Selected {
+			for optionIndex, option := range payload.Options {
+				if option.Label == label {
+					paths[index] = eventPayloadPrefix + ".options." + strconv.Itoa(optionIndex) + ".label"
+					break
+				}
+			}
+		}
+		sink.chosen(payload.ID, block, *payload.Answer, paths)
+	}
+	if payload.Body != "" {
+		sink.text(eventPayloadPrefix+".body", pmdoc.DisplayLatest, pmdoc.InputText(payload.Body))
+	}
+	var question blockAskText
+	var options []blockAskOption
+	if block {
+		options = make([]blockAskOption, len(payload.Options))
+	}
+	texttrees.VisitAskTexts(texttrees.AskContentOf(payload.Ask), func(text texttrees.AskText) {
+		path := text.Path(eventPayloadPrefix)
+		shown := !slices.Contains(paths, path)
+		if !block || text.Field == texttrees.AskAnswerText || text.Field == texttrees.AskResolutionReasonText {
+			if shown {
+				sink.text(path, pmdoc.DisplayLatest, pmdoc.InputText(text.Text))
+			}
+			return
+		}
+		read := blockAskText{text: text.Text}
+		if shown && sink.field != nil {
+			read.assign = sink.field(path)
+		}
+		switch text.Field {
+		case texttrees.AskQuestionText:
+			question = read
+		case texttrees.AskOptionLabelText:
+			options[text.Option].label = read
+		case texttrees.AskOptionDescriptionText:
+			options[text.Option].description = read
+		}
+	})
+	if block {
+		var artifactID *string
+		if payload.BlockArtifact != nil {
+			artifactID = &payload.BlockArtifact.ID
+		}
+		sink.blockAsk(artifactID, *payload.BlockID, question, options)
+	}
 	if payload.Previous != nil {
-		visitAskContentTexts(
-			visit, eventPayloadPrefix+".previous", texttrees.AskEditPreviousContent(*payload.Previous),
-		)
+		texttrees.VisitAskTexts(texttrees.AskEditPreviousContent(*payload.Previous), func(text texttrees.AskText) {
+			sink.text(text.Path(eventPayloadPrefix+".previous"), pmdoc.DisplayLatest, editPreviousText(text, payload.PreviousSources, block))
+		})
 	}
 	if previous := payload.PreviousAnswer; previous != nil {
-		if previous.Text != nil {
-			visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".previous_answer", "text", *previous.Text)
+		if previous.Text != nil && *previous.Text != "" {
+			sink.text(eventPayloadPrefix+".previous_answer.text", pmdoc.DisplayLatest, pmdoc.InputText(*previous.Text))
 		}
-		for index, label := range previous.Selected {
-			visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".previous_answer.selected", strconv.Itoa(index), label)
+		if len(previous.Selected) > 0 {
+			paths := make([]string, len(previous.Selected))
+			for index := range paths {
+				paths[index] = eventPayloadPrefix + ".previous_answer.selected." + strconv.Itoa(index)
+			}
+			sink.chosen(payload.ID, block, *previous, paths)
 		}
 	}
-}
-
-// visitAskContentTexts visits the texts of one ask-shaped object standing at path, each under
-// the path its field answers by (texttrees.AskText.Path) and in the latest mode.
-func visitAskContentTexts(visit func(path, text string, mode pmdoc.DisplayMode), path string, content texttrees.AskContent) {
-	texttrees.VisitAskTexts(content, func(text texttrees.AskText) { visit(text.Path(path), text.Text, pmdoc.DisplayLatest) })
-}
-
-// visitText visits text under "<path>.<name>" in mode, where there is something in it. A field
-// the payload does not hold, or holds as null or as anything but a string, decoded to the empty
-// string, which has no tree to read or store.
-func visitText(visit func(path, text string, mode pmdoc.DisplayMode), mode pmdoc.DisplayMode, path, name, text string) {
-	if text == "" {
-		return
-	}
-	visit(path+"."+name, text, mode)
 }
 
 // eventPayloadJSON is the event's payload as JSON, whatever it is held as: the JSON the database
@@ -206,24 +297,26 @@ func eventPayloadJSON(event model.Event) json.RawMessage {
 	return encoded
 }
 
-// quotedBodyName and quotedAskQuestionName are the members a comment's or a message's text and
-// the question of the ask a comment replies to stand in, as the payload writes them: the scan
-// below compares a member's name against these bytes, which costs it no string of its own.
-// Neither Postgres's jsonb nor Go's encoder writes an escape in a name of ASCII letters and
-// underscores, so the two are the same bytes wherever the member is there at all.
+// quotedBodyName, quotedAskIDName and quotedAskQuestionName are the members a comment's or a
+// message's text, the id of the ask a comment replies to and that ask's question stand in, as the
+// payload writes them: the scan below compares a member's name against these bytes, which costs
+// it no string of its own. Neither Postgres's jsonb nor Go's encoder writes an escape in a name of
+// ASCII letters and underscores, so they are the same bytes wherever the member is there at all.
 const (
 	quotedBodyName        = `"body"`
+	quotedAskIDName       = `"ask_id"`
 	quotedAskQuestionName = `"ask_question"`
 )
 
 // eventBodyTexts is the text the payload's body member holds and, when question is set, the
-// text its ask_question member holds, each the empty string where the payload holds none. It
-// reads the payload only as far as it must: a message's, which holds no question, as far as its
-// body, and a comment's as far as both, so a comment that replies to no ask is read to its end.
-// Every member read past is skipped as bytes, never decoded, so even that read allocates nothing
-// but the two texts. The order the members stand in is not relied on: Postgres's jsonb puts them
-// by the length of their names, a write's type by its fields, and a map's encoding by name.
-func eventBodyTexts(raw json.RawMessage, question bool) (body, askQuestion string) {
+// id and the question its ask_id and ask_question members hold, each the empty string where the
+// payload holds none. It reads the payload only as far as it must: a message's, which holds no
+// question, as far as its body, and a comment's as far as all three, so a comment that replies to
+// no ask is read to its end. Every member read past is skipped as bytes, never decoded, so even
+// that read allocates nothing but the texts. The order the members stand in is not relied on:
+// Postgres's jsonb puts them by the length of their names, a write's type by its fields, and a
+// map's encoding by name.
+func eventBodyTexts(raw json.RawMessage, question bool) (body, askID, askQuestion string) {
 	scanner, held := eventPayloadScanners.Get().(*eventPayloadScanner)
 	if !held {
 		scanner = &eventPayloadScanner{}
@@ -235,37 +328,39 @@ func eventBodyTexts(raw json.RawMessage, question bool) (body, askQuestion strin
 	// A payload that is not a JSON object - no payload Dispatch appends is anything else - holds
 	// no member at all, and the opening brace is read past so the members follow.
 	if scanner.decoder.PeekKind() != '{' {
-		return "", ""
+		return "", "", ""
 	}
 	if _, err := scanner.decoder.ReadToken(); err != nil {
-		return "", ""
+		return "", "", ""
 	}
-	foundBody, foundQuestion := false, !question
-	for scanner.decoder.PeekKind() == '"' && !(foundBody && foundQuestion) {
+	foundBody, foundAsk, foundQuestion := false, !question, !question
+	for scanner.decoder.PeekKind() == '"' && !(foundBody && foundAsk && foundQuestion) {
 		name, err := scanner.decoder.ReadValue()
 		if err != nil {
-			return body, askQuestion
+			return body, askID, askQuestion
 		}
 		var into *string
 		switch {
 		case string(name) == quotedBodyName:
 			into, foundBody = &body, true
+		case question && string(name) == quotedAskIDName:
+			into, foundAsk = &askID, true
 		case question && string(name) == quotedAskQuestionName:
 			into, foundQuestion = &askQuestion, true
 		default:
 			if err := scanner.decoder.SkipValue(); err != nil {
-				return body, askQuestion
+				return body, askID, askQuestion
 			}
 			continue
 		}
 		value, err := scanner.decoder.ReadValue()
 		if err != nil {
-			return body, askQuestion
+			return body, askID, askQuestion
 		}
-		// A member of an unexpected type is read as no text, and the scan goes on to the other.
+		// A member of an unexpected type is read as no text, and the scan goes on to the others.
 		_ = json.Unmarshal(value, into)
 	}
-	return body, askQuestion
+	return body, askID, askQuestion
 }
 
 // eventPayloadScanner reads one payload's members in the order they stand, far enough to answer

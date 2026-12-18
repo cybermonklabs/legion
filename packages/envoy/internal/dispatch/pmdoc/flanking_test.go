@@ -27,19 +27,19 @@ func FuzzReadBackSkips(f *testing.F) {
 		if withLabel {
 			labels = []string{"a"}
 		}
-		editorNodes, editorDiverged, editorErr := parseInlineWithDefinitions(markdown, labels, inlineMarkdown)
+		editorNodes, editorDiverged, editorErr := parseInlineWithDefinitions(markdown, labels, inlineMarkdown, createsMath())
 		if !strings.Contains(markdown, "~") {
-			storedNodes, storedDiverged, storedErr := parseInlineWithDefinitions(markdown, labels, storedMarkdown)
+			storedNodes, storedDiverged, storedErr := parseInlineWithDefinitions(markdown, labels, storedMarkdown, createsMath())
 			sameRead(t, markdown, labels, "inlineMarkdown", editorNodes, editorErr, "storedMarkdown", storedNodes, storedErr)
 			if storedDiverged != editorDiverged {
 				t.Fatalf("%q with labels %q: storedMarkdown reports divergence %v, inlineMarkdown %v", markdown, labels, storedDiverged, editorDiverged)
 			}
 		}
-		storedNodes, storedDiverged, storedErr := parseInlineWithDefinitions(markdown, labels, storedMarkdown)
+		storedNodes, storedDiverged, storedErr := parseInlineWithDefinitions(markdown, labels, storedMarkdown, createsMath())
 		if storedDiverged {
 			return
 		}
-		flankingNodes, flankingDiverged, flankingErr := parseInlineWithDefinitions(markdown, labels, flankingMarkdown)
+		flankingNodes, flankingDiverged, flankingErr := parseInlineWithDefinitions(markdown, labels, flankingMarkdown, createsMath())
 		sameRead(t, markdown, labels, "storedMarkdown", storedNodes, storedErr, "flankingMarkdown", flankingNodes, flankingErr)
 		if flankingDiverged {
 			t.Fatalf("%q with labels %q: flankingMarkdown reports divergence", markdown, labels)
@@ -84,7 +84,7 @@ func TestFlankingDivergenceIsReportedOnlyWhereTheRulesDiffer(t *testing.T) {
 	}{{"inlineMarkdown", inlineMarkdown}, {"storedMarkdown", storedMarkdown}} {
 		for _, labels := range [][]string{nil, {"a"}} {
 			for _, test := range tests {
-				if _, diverged, err := parseInlineWithDefinitions(test.markdown, labels, reader.reader); err != nil || diverged != test.diverged {
+				if _, diverged, err := parseInlineWithDefinitions(test.markdown, labels, reader.reader, createsMath()); err != nil || diverged != test.diverged {
 					t.Errorf("%s reads %q with labels %q: diverged %v (%v), want %v", reader.name, test.markdown, labels, diverged, err, test.diverged)
 				}
 			}

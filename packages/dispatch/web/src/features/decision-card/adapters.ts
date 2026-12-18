@@ -39,6 +39,10 @@ function deciderOf(decider: NonNullable<DecisionEntry["decided_by"]>): Actor {
  * the tie is the read's own word (`changed_since_tie`). An ask's text, its answer or the labels
  * chosen, is read as a whole stored text, as the server reads an ask's parts, and an agent's
  * decision's own content as a piece cut from inside its document (`whole_text`).
+ * A statement's words are the read's stored excerpt of it (`to.text`), drawn by the server's
+ * reading of them (`to.text_tree`) where the read sends one, which reads them in the grammar of
+ * the version they were cut from, so the card then never reads that grammar from the excerpt's
+ * characters, the decision's own document or this page's input grammar.
  */
 export function fromEntry(entry: DecisionEntry): CardDecision {
   const ask = entry.node.kind === "ask";
@@ -64,6 +68,7 @@ export function fromEntry(entry: DecisionEntry): CardDecision {
               ref: link.to.ref,
               stale: link.stale,
               text: link.to.text,
+              ...(link.to.text_tree === undefined ? {} : { text_tree: link.to.text_tree }),
             },
           ]
     ),
@@ -81,10 +86,12 @@ export function fromEntry(entry: DecisionEntry): CardDecision {
 }
 
 /** `card` with the words of each statement it shaped that the decision's read holds none for -
- *  the bare read sends none today - from the caller's one batched read of the statements' names
- *  (`statementOf`: `useStatementExcerpts`, or Dashboard's names read), which gives none until it
- *  answers for one, so the card reads no statement of its own and draws the card's word for a
- *  statement it shaped (`DECISION_LINK_WORDS.statement`) until then. */
+ *  one whose block the read finds no stored excerpt of, as where its document still owes its
+ *  block index - from the caller's one batched read of the statements' names (`statementOf`:
+ *  `useStatementExcerpts`, or Dashboard's names read), which gives none until it answers for one,
+ *  so the card reads no statement of its own and draws the card's word for a statement it shaped
+ *  (`DECISION_LINK_WORDS.statement`) until then. A statement the read names keeps its words and
+ *  the server's reading of them. */
 export function withStatementTexts(
   card: CardDecision,
   statementOf: (reference: string) => StatementWords

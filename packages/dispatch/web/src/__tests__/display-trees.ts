@@ -7,6 +7,7 @@
  * writes is pinned by the fixture `pmdoc`'s `TestWebDisplayFixture` writes
  * (`features/refs/__fixtures__/display-trees.json`).
  */
+import { spyOn } from "bun:test";
 
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 
@@ -51,6 +52,18 @@ export function countEngineParses(): EngineParses {
       counted.parse = own;
     },
   };
+}
+
+export function beforeEngineDraw(observe: () => void) {
+  const engine = loadedEngine();
+  if (engine === undefined) {
+    throw new Error("the Markdown engine did not load");
+  }
+  const ownDraw = engine.draw;
+  return spyOn(engine, "draw").mockImplementation((...args) => {
+    observe();
+    return ownDraw.apply(engine, args);
+  });
 }
 
 /**

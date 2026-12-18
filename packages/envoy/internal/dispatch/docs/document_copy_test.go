@@ -116,7 +116,7 @@ func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T
 		if service.srv.GetDoc(artifactID) != nil {
 			t.Fatal("the document's room is resident before the read")
 		}
-		if text, err := service.Text(ctx, artifactID); err != nil || text != want {
+		if text, _, err := service.Text(ctx, artifactID); err != nil || text != want {
 			t.Fatalf("read the stored history: %d bytes (%v), want the browser's %d", len(text), err, len(want))
 		}
 	})
@@ -245,13 +245,13 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 		if err := state.failure(); err != nil {
 			t.Fatalf("the browser's update failed the room: %v", err)
 		}
-		if text, err := service.Text(ctx, artifactID); err != nil || text != want {
+		if text, _, err := service.Text(ctx, artifactID); err != nil || text != want {
 			t.Fatalf("the room renders %d bytes (%v), want the browser's %d", len(text), err, len(want))
 		}
 		if err := service.Evict(ctx, artifactID); err != nil {
 			t.Fatalf("evict the room: %v", err)
 		}
-		if text, err := service.Text(ctx, artifactID); err != nil || text != want {
+		if text, _, err := service.Text(ctx, artifactID); err != nil || text != want {
 			t.Fatalf("the stored history renders %d bytes (%v), want the browser's %d", len(text), err, len(want))
 		}
 	})

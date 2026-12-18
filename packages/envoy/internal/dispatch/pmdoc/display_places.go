@@ -27,6 +27,9 @@ type displayPlaces struct {
 	// fences is each fenced code block's opening line, in order: no text of the read, but where a
 	// fenced block opens it draws a code block, so that one holding no line still draws code there.
 	fences []textRange
+	// math holds complete formulas, including their fences, so a window cannot
+	// join delimiters from different formulas or render only part of a source.
+	math []textRange
 	// blocks is the text's top-level blocks, in order, every byte of the text in one of them but
 	// the byte order mark the read drops (text.WithoutLeadingMark), which belongs to no block: the
 	// front matter, and each block of the body from where it opens to where the next one opens
@@ -36,14 +39,28 @@ type displayPlaces struct {
 	marks int
 }
 
-// drawsCode reports whether the read draws any code: a code text, or a fenced block that may hold
-// none.
-func (places displayPlaces) drawsCode() bool {
-	return len(places.code) > 0 || len(places.fences) > 0
+// drawsVerbatim reports whether the read draws code or a formula whose source a
+// window must not change.
+func (places displayPlaces) drawsVerbatim() bool {
+	return len(places.code) > 0 || len(places.fences) > 0 || len(places.math) > 0
 }
 
-// readDisplayPlaces is the places of markdown's display read in mode, read by ReadForDisplay's own
-// driver (readForDisplay), which hands placesRead each tree it draws, and the matches the tree
+func (places displayPlaces) cutsMath(cuts []textRange) bool {
+	holding := 0
+	for _, cut := range cuts {
+		for holding < len(places.math) && places.math[holding].stop <= cut.start {
+			holding++
+		}
+		if holding < len(places.math) && places.math[holding].start < cut.stop {
+			return true
+		}
+	}
+	return false
+}
+
+// readDisplayPlaces is the places of markdown's display read in mode and grammar, the grammar of
+// the text a search hit's snippet is cut from (SearchSnippet), read by ReadForDisplay's own driver
+// (readForDisplay), which hands placesRead each tree it draws, and the matches the tree
 // ReadForDisplay answers marks, start and stop being the sentinels each match opens and closes
 // with: the drawn tree is finished with the mode's steps (displayModeSteps) and its matches are
 // counted by the walk that marks them for DisplaySnippetJSON (highlightSnippet), which rewrites
@@ -51,18 +68,20 @@ func (places displayPlaces) drawsCode() bool {
 // whole or a panic, is literal text: it draws no code and is one block, past the byte order mark
 // the read drops, and its marks are the literal text's. Each offset of the read is mapped back to
 // the byte of markdown it stands for (offsetsBack).
-func readDisplayPlaces(markdown string, mode DisplayMode, start, stop string) displayPlaces {
+func readDisplayPlaces(markdown string, mode DisplayMode, grammar DisplayGrammar, start, stop string) displayPlaces {
 	var read placesRead
-	_, marks := highlightSnippet(displayModeSteps(readForDisplay(markdown, mode, &read), mode), start, stop, false)
+	doc, lineFed := readForDisplay(markdown, mode, grammar, &read)
+	_, marks := highlightSnippet(displayModeSteps(doc, mode), start, stop, false)
 	if read.noTree {
 		_, begin := text.WithoutLeadingMark(markdown)
 		return displayPlaces{blocks: []textRange{{begin, len(markdown)}}, marks: marks}
 	}
-	back, shift := offsetsBack(markdown)
+	back, shift := offsetsBack(markdown, lineFed)
 	return displayPlaces{
 		code:    mergedRanges(mappedBack(read.code, back, shift)),
 		skipped: mergedRanges(mappedBack(read.skipped, back, shift)),
 		fences:  mergedRanges(mappedBack(read.fences, back, shift)),
+		math:    mappedBack(read.math, back, shift),
 		blocks:  mappedBack(read.blocks, back, shift),
 		marks:   marks,
 	}
@@ -72,8 +91,8 @@ func readDisplayPlaces(markdown string, mode DisplayMode, start, stop string) di
 // text the read reads, at its offsets.
 type placesRead struct {
 	// body is where the body starts, past the front matter.
-	body                          int
-	code, skipped, fences, blocks []textRange
+	body                                int
+	code, skipped, fences, blocks, math []textRange
 	// pieces is the pieces of the code text read last (sourcePiece), its array reused for the next.
 	pieces []sourcePiece
 	// noTree says the read left no tree, and the places are none.
@@ -114,12 +133,26 @@ func (read *placesRead) appendDisplayCode(root ast.Node, body []byte, shift int)
 			return ast.WalkContinue, nil
 		}
 		switch node := node.(type) {
+		case *mathInline:
+			if !insideImage(node) {
+				read.math = append(read.math, textRange{shift + node.from, shift + node.to})
+			}
+			return ast.WalkSkipChildren, nil
+		case *mathBlock:
+			read.math = append(read.math, textRange{shift + node.Pos(), shift + node.end})
+			return ast.WalkSkipChildren, nil
 		case *ast.CodeSpan:
 			if !insideImage(node) {
 				read.appendCodeSpan(node, body, shift)
 			}
 			return ast.WalkSkipChildren, nil
 		case *ast.FencedCodeBlock:
+			if formula, _ := node.Attribute(mathFenceAttr); formula == true {
+				if end, ok := node.Attribute(fenceEndAttr); ok {
+					read.math = append(read.math, textRange{shift + node.Pos(), shift + end.(int)})
+				}
+				return ast.WalkSkipChildren, nil
+			}
 			if start := node.Pos(); start >= 0 && start < len(body) {
 				end := len(body)
 				if feed := bytes.IndexByte(body[start:], '\n'); feed >= 0 {
@@ -173,25 +206,28 @@ func (read *placesRead) skip(opened int) {
 	}
 }
 
-// offsetsBack is, for markdown as ReadForDisplay writes it (text.WithoutLeadingMark, LineFeeds,
-// then nulAsReplacement), where the written text stands in markdown: mark, the bytes of the byte
-// order mark the read drops, 3 or 0, and back, the byte of markdown each byte of the written text
-// stands for and the end of markdown after them. The written text holds no mark, so each of its
-// bytes stands mark bytes later in markdown. The line feed a CR LF is written as stands for the
-// carriage return, so a range that holds it holds both bytes, and each of the three bytes of the
-// U+FFFD a U+0000 is written as stands for the U+0000. A lone carriage return is written as one
-// line feed, which stands at its own offset. back is nil where markdown holds no CR LF and no
-// U+0000: mark alone then moves every byte (mappedBack), so a text that starts with the mark and
-// holds neither builds no table.
-func offsetsBack(markdown string) (back []int, mark int) {
+// offsetsBack is, for markdown as ReadForDisplay writes it (lineFed: past the byte order mark the
+// read drops, text.WithoutLeadingMark, its line endings as the read reads them,
+// DisplayGrammar.LineFeeds, then nulAsReplacement), where the written text stands in markdown:
+// mark, the bytes of the byte order mark the read drops, 3 or 0, and back, the byte of markdown
+// each byte of the written text stands for and the end of markdown after them. The written text
+// holds no mark, so each of its bytes stands mark bytes later in markdown. lineFed is markdown past
+// the mark with CR LFs written as one line feed, each the carriage return's, and lone carriage
+// returns as line feeds in place, and holds every other byte as markdown does, a display formula's
+// CR LF among them, so a CR LF of markdown is one line feed where lineFed holds a line feed in its
+// place: a range that holds that line feed holds both bytes. Each of the three bytes of the U+FFFD
+// a U+0000 is written as stands for the U+0000. back is nil where every byte of lineFed stands at
+// its own offset past the mark: mark alone then moves every byte (mappedBack), so a text that
+// starts with the mark and holds no CR LF and no U+0000 builds no table.
+func offsetsBack(markdown, lineFed string) (back []int, mark int) {
 	unmarked, mark := text.WithoutLeadingMark(markdown)
-	if !strings.Contains(unmarked, "\r\n") && strings.IndexByte(unmarked, 0) < 0 {
+	if len(lineFed) == len(unmarked) && strings.IndexByte(unmarked, 0) < 0 {
 		return nil, mark
 	}
-	back = make([]int, 0, len(unmarked)+2*strings.Count(unmarked, "\x00")+1)
-	for at := 0; at < len(unmarked); at++ {
+	back = make([]int, 0, len(lineFed)+2*strings.Count(unmarked, "\x00")+1)
+	for at, fed := 0, 0; at < len(unmarked); at, fed = at+1, fed+1 {
 		switch {
-		case unmarked[at] == '\r' && at+1 < len(unmarked) && unmarked[at+1] == '\n':
+		case unmarked[at] == '\r' && at+1 < len(unmarked) && unmarked[at+1] == '\n' && lineFed[fed] == '\n':
 			back = append(back, mark+at)
 			at++
 		case unmarked[at] == 0:
@@ -339,13 +375,26 @@ func pieceSpelled(markdown string, pieces []sourcePiece) (string, []sourcePiece)
 }
 
 // drawsOutside reports whether drawn, the places of an answer that pieces map into the source held
-// is the places of, draws code that is not the source's code byte for byte (drawsCodeOutside): its
+// is the places of, draws a formula that is not a whole source formula, or code
+// that is not the source's code byte for byte (drawsCodeOutside): its
 // code text where held draws no code text, a code text it joins across bytes it leaves out of it
 // where held has bytes between them that its read does not leave out of a code text, a byte it
 // leaves out of the middle of a code text where held draws one (skipsCode), or a fenced block it
 // opens where held draws neither code text nor a fence's opening line. taken is the ranges of the
 // source the balancer took out (takenFrom).
 func (held displayPlaces) drawsOutside(drawn displayPlaces, pieces []sourcePiece, taken []textRange) bool {
+	for _, formula := range drawn.math {
+		mapped := sourceRanges([]textRange{formula}, pieces)
+		if len(mapped) != 1 {
+			return true
+		}
+		at, found := slices.BinarySearchFunc(held.math, mapped[0].start, func(span textRange, start int) int {
+			return cmp.Compare(span.start, start)
+		})
+		if !found || held.math[at] != mapped[0] {
+			return true
+		}
+	}
 	if drawsCodeOutside(drawn.code, drawn.skipped, pieces, held.code, held.skipped, taken) ||
 		skipsCode(drawn.skipped, pieces, held.code) {
 		return true
@@ -502,9 +551,18 @@ func (places displayPlaces) in(pieces []sourcePiece) displayPlaces {
 		code:    sourceRanges(places.code, pieces),
 		skipped: sourceRanges(places.skipped, pieces),
 		fences:  sourceRanges(places.fences, pieces),
+		math:    mappedFormulaRanges(places.math, pieces),
 		blocks:  blocks,
 		marks:   places.marks,
 	}
+}
+
+func mappedFormulaRanges(formulas []textRange, pieces []sourcePiece) []textRange {
+	var mapped []textRange
+	for _, formula := range formulas {
+		mapped = append(mapped, sourceRanges([]textRange{formula}, pieces)...)
+	}
+	return mapped
 }
 
 // sourceRanges is ranges, ranges of a text in order, as the bytes of a source that pieces map them

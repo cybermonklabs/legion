@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -161,7 +162,12 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusCreated, withSuggestions(newShapedAsk(ask, wantsDisplayTrees(r)), advice, suggestions))
+	read, err := s.newShapedAsk(r.Context(), ask, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusCreated, withSuggestions(read, advice, suggestions))
 }
 
 // askReadBack reads, on q, what a /api/v2 write of an ask answers of the ask id names: on the
@@ -206,10 +212,16 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 func (s *server) openAsk(
 	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack,
 ) (model.Ask, *writeAdvice, *model.Suggestions, bool) {
-	input.Question = pmdoc.LineFeeds(input.Question)
-	for index := range input.Options {
-		input.Options[index].Label = pmdoc.LineFeeds(input.Options[index].Label)
-		input.Options[index].Description = pmdoc.LineFeeds(input.Options[index].Description)
+	// The question and each option's label and description are read for display as the trees the
+	// server reads them into (texttrees.VisitAskTexts), so each is stored with line feeds alone but
+	// in the body of a display formula, whose bytes are the formula's (displayLineFeedsIn).
+	if err := displayLineFeedsIn(&input.Question); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
+	}
+	if err := displayOptionLineFeeds(input.Options); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -491,7 +503,12 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+	read, err := s.newShapedAsk(r.Context(), ask, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, read)
 }
 
 // rewordAsk rewords the open ask the path names as input asks, once the route has read its body:
@@ -504,16 +521,23 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		writeError(w, r, apicode.InvalidAsk, "ask edit requires at least one field")
 		return model.Ask{}, false
 	}
-	// A block ask's text is written into its document, where text reaches the parser with line
-	// feeds alone (pmdoc.LineFeeds); the ask's row takes the same text.
+	// The question and the options are read for display as the trees the server reads them into
+	// (texttrees.VisitAskTexts), so each is read with line feeds alone but in the body of a display
+	// formula, whose bytes are the formula's (displayLineFeedsIn). A block ask's `:::ask` block is
+	// written them with line feeds alone, as it reads them back (writeAskEdit).
 	if input.Question != nil {
-		question := pmdoc.LineFeeds(*input.Question)
+		question := *input.Question
+		if err := displayLineFeedsIn(&question); err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
+		}
 		input.Question = &question
 	}
 	if input.Options != nil {
-		options := make([]model.AskOption, len(*input.Options))
-		for index, option := range *input.Options {
-			options[index] = model.AskOption{Label: pmdoc.LineFeeds(option.Label), Description: pmdoc.LineFeeds(option.Description)}
+		options := slices.Clone(*input.Options)
+		if err := displayOptionLineFeeds(options); err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
 		}
 		input.Options = &options
 	}
@@ -654,13 +678,18 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 // askWording is a rewording of an ask: the fields an edit names, nil for each it leaves as it
 // is. Urgency is already normalized (normalizeAskUrgency). QuestionMarkdown is whether Question is
 // markdown, which a decision block's rewrite alone writes (rewriteDecisionBlock,
-// docs.AskBlockEdit.QuestionMarkdown); every other edit's question is plain text.
+// docs.AskBlockEdit.QuestionMarkdown); every other edit's question is plain text. QuestionRead is
+// how such a markdown question is read: as a rendering in the grammar of the block's question the
+// rewrite rewrote, where the record read that question as a render wrote it
+// (reviewer.Text.BodyRead, docs.AskBlockEdit.QuestionRead), else as request input, the zero
+// read.
 type askWording struct {
 	Question         *string
 	Options          *[]model.AskOption
 	Multiple         *bool
 	Urgency          *string
 	QuestionMarkdown bool
+	QuestionRead     pmdoc.RenderingRead
 }
 
 // applyTo is ask with the wording's named fields in place of its own.
@@ -680,6 +709,40 @@ func (wording askWording) applyTo(ask model.Ask) model.Ask {
 	return ask
 }
 
+// blockMayReadMath reports whether the document of the block ask ask may read math: unless the
+// stamp its transition read beside it (model.Ask.BlockReadsMath, which every transition read
+// takes) says that the document's newest version reads none. Only such a document can give a
+// write's texts or labels a formula.
+func blockMayReadMath(ask model.Ask) bool {
+	return ask.BlockReadsMath == nil || *ask.BlockReadsMath
+}
+
+// editPreviousSources is what the block of ask, a block ask whose document is artifactID, holds of
+// an edit's previous wording (docs.AskBlockRendering.EditSources), read before the block is
+// written. Only a document that may read math by its stamp can hold a previous text with a
+// formula, so only such a document is read (blockMayReadMath); a document that does not, and one
+// the document service did not read, give none, so data main wrote reads no document and the edit
+// is refused for no read main does not make. The document is read on the edit's transaction, so a
+// store or room failure of that read is returned: the edit fails under that name rather than
+// later, as a transaction a failed statement aborted.
+func (s *server) editPreviousSources(ctx context.Context, ask model.Ask, artifactID string, previous model.AskEditPrevious) (*model.AskEditSources, error) {
+	blockID := *ask.BlockID
+	if !blockMayReadMath(ask) {
+		return nil, nil
+	}
+	renderings, err := s.deps.Docs.AskRenderings(ctx, artifactID, []string{blockID})
+	switch {
+	case errors.Is(err, docs.ErrAskBlocksNotRead):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("read the document of an edited block ask: %w", err)
+	}
+	if block, held := renderings[blockID]; held {
+		return block.EditSources(previous), nil
+	}
+	return nil, nil
+}
+
 // writeAskEdit writes wording into the open ask as actor's edit, in tx, whose document context
 // is ctx and whose writes queue on ledger (docs.API.Join): the edit route's one path (rewordAsk),
 // which a Rewrite takes too (writeRunRewrite, rewriteDecisionBlock). The caller has taken the
@@ -695,6 +758,10 @@ func (wording askWording) applyTo(ask model.Ask) model.Ask {
 // event names as its question map's (model.AskEventPayload.ScopeArtifactID).
 func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, wording askWording, actor model.Actor, rewrite *model.AskRewriteEdit) (model.Ask, model.AskEditPrevious, *model.Event, error) {
 	previous := model.NewAskEditPrevious(ask)
+	// previousSources is what the block held of the previous wording, read before the block is
+	// written: the edit history draws each previous text that held a formula from it, since the
+	// row keeps the previous wording as flat text alone.
+	var previousSources *model.AskEditSources
 	ask = wording.applyTo(ask)
 	// The block is the text's source of truth. Write it first, then take the row's values from
 	// what the block parses back to, so trimming can never leave the two disagreeing and the
@@ -706,9 +773,19 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		if err != nil {
 			return model.Ask{}, previous, nil, err
 		}
+		if previousSources, err = s.editPreviousSources(ctx, ask, blockArtifact, previous); err != nil {
+			return model.Ask{}, previous, nil, err
+		}
+		// The block holds the question and the options as text, written as text or, for a
+		// rewrite's question, as paragraphs alone, so no display formula stands in them, and it
+		// reads each carriage return of them back as a line feed (docs' parseAskBlockLeniently).
+		// So the block is written them with line feeds alone (pmdoc.LineFeeds), and the row takes
+		// what the block parses back to.
 		edit := docs.AskBlockEdit{
-			Question: wording.Question, Options: wording.Options, Multiple: wording.Multiple, Urgency: wording.Urgency,
+			Question: lineFeedsOf(wording.Question), Options: optionLineFeedsOf(wording.Options),
+			Multiple: wording.Multiple, Urgency: wording.Urgency,
 			QuestionMarkdown: wording.QuestionMarkdown,
+			QuestionRead:     wording.QuestionRead,
 		}
 		stored, err := s.deps.Docs.SetAskBlockText(ctx, blockArtifact, *ask.BlockID, edit, actor)
 		if err != nil {
@@ -794,6 +871,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		}
 	}
 	payload := model.NewAskEditEventPayload(ask, previous, actor, askChanges, scope)
+	payload.PreviousSources = previousSources
 	if rewrite != nil {
 		payload.Rewrite, payload.Quiet = rewrite, true
 	}
@@ -832,11 +910,22 @@ type askDocument struct {
 	slug, name *string
 	deletedAt  *time.Time
 	deletedBy  []byte
+	// readsMath is whether the document's newest version reads math by its stamp
+	// (documentReadsMathSQL), read for the block's document alone (askDocumentTargets).
+	readsMath bool
 }
 
 // targets are the scan destinations of askDocument's five columns, in readAskForTransition's order.
 func (document *askDocument) targets() []any {
 	return []any{&document.found, &document.slug, &document.name, &document.deletedAt, &document.deletedBy}
+}
+
+// stampAsk records on ask, a block ask, whether its block's document reads math, the stamp read
+// beside the ask (askForTransitionSelect), where document is that block's document.
+func (document *askDocument) stampAsk(ask *model.Ask) {
+	if ask.BlockArtifactID != nil {
+		ask.BlockReadsMath = &document.readsMath
+	}
 }
 
 // deletedError is the refusal of a write to the ask that would write document, a document its
@@ -1140,7 +1229,7 @@ func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, row
 	// answered twice shows the superseded one here.
 	for index := range rows {
 		thread := threads[rows[index].ID]
-		thread.Answers = askAnswerReads(answers[rows[index].ID], reader)
+		thread.Answers = askAnswerReads(rows[index].ID, rows[index].InBlock(), answers[rows[index].ID], reader)
 		rows[index].Thread = &thread
 	}
 	return nil
@@ -1251,13 +1340,16 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	read := askRead{askThread: askThread{
 		Replies:   shapedComments(replies, reader),
 		Edits:     askEditReads(edits, reader),
-		Answers:   askAnswerReads(answers, reader),
+		Answers:   askAnswerReads(ask.ID, ask.InBlock(), answers, reader),
 		Followers: followers,
 		askReach:  reaches[ask.ID],
 	}}
 	read.Ask.Ask = ask
 	read.Ask.shape(reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if atCut {
 		if err := s.threadsAtTheCut(r.Context(), []*askThread{&read.askThread}, []string{""}, trees); err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1547,6 +1639,7 @@ func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string)
 	if err != nil {
 		return model.Ask{}, nil, "", err
 	}
+	block.stampAsk(&ask)
 	if err := s.attachOpenedEventIDs(ctx, tx, []*model.Ask{&ask}); err != nil {
 		return model.Ask{}, nil, "", err
 	}
@@ -1555,13 +1648,18 @@ func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string)
 
 // askForTransitionSelect and askForTransitionFrom are readAskForTransition's statement either side
 // of where a caller adds a column of its own: the ask's row, the two documents a write of it could
-// write (its block's and its approval request's, each with its deleted mark, askDocumentTargets)
-// and its scope, $1 the ask's id.
+// write (its block's and its approval request's, each with its deleted mark, and whether the
+// block's reads math by its stamp, askDocumentTargets) and its scope, $1 the ask's id. The stamp
+// is one probe of artifact_versions' unique (artifact_id, number) index, run for a block ask alone
+// so that every other ask reads no version, and read here so that a write of a block ask on a
+// document that reads no math, all of main's data, makes no statement of its own to learn that it
+// reads no document (TestTheAskTransitionReadProbesOneVersionOfABlockAsksDocumentAlone).
 var (
 	askForTransitionSelect = `
 		select ` + askRowColumns + `,
 			ba.id is not null, ba.slug, ba.name, ba_deletion.deleted_at, ba_deletion.deleted_by,
 			pa.id is not null, pa.slug, pa.name, pa_deletion.deleted_at, pa_deletion.deleted_by,
+			case when ba.id is null then false else ` + documentReadsMathSQL("ba.id") + ` end,
 			` + askScopeColumn
 	askForTransitionFrom = `
 		` + askRowFrom + askScopeJoin + `
@@ -1572,9 +1670,9 @@ var (
 )
 
 // askDocumentTargets are the scan destinations of askForTransitionSelect's two documents, block's
-// columns and then approval's.
+// columns, then approval's, then whether block's reads math.
 func askDocumentTargets(block, approval *askDocument) []any {
-	return append(block.targets(), approval.targets()...)
+	return append(append(block.targets(), approval.targets()...), &block.readsMath)
 }
 
 // documentOfAsk is the document a write of ask would write, of the two read beside it: its block's

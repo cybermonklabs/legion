@@ -107,7 +107,7 @@ func TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument(t *testi
 	ctx := context.Background()
 	for _, document := range owed {
 		settle(t, database, document)
-		live, _, err := service.TextWithBlocks(ctx, document)
+		live, _, _, err := service.TextWithBlocks(ctx, document)
 		if err != nil {
 			t.Fatalf("read the live text of %s: %v", document, err)
 		}

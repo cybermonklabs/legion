@@ -149,13 +149,13 @@ type lineMachine struct {
 	// leaves the containers such a line does not reach open (document.js, writeToChild).
 	lazy map[int]bool
 	// flowHeld is, by line, whether a flow construct holds the line, so that its line ending is
-	// no blank line's however blank the line looks: a code or HTML block's lines, and the lines
-	// indented code keeps past where goldmark ends it (codeHeldAttr).
+	// no blank line's however blank the line looks: a code, HTML or display formula block's lines,
+	// and the lines indented code keeps past where goldmark ends it (codeHeldAttr).
 	flowHeld map[int]bool
 	// fenceClosing is, by line, the typed block whose closing fence stands there.
 	fenceClosing map[int]*typedDirective
-	// openFence is, by the line after a fenced code block no fence closed, how many containers
-	// stood around it: it takes every line after it for as long as they go on.
+	// openFence is, by the line after a fenced code block or a display formula no fence closed,
+	// how many containers stood around it: it takes every line after it for as long as they go on.
 	openFence map[int]int
 	// endsInLineEnding is whether the source ends with a line ending, so that micromark reads one
 	// more line past its last.
@@ -264,6 +264,16 @@ func newLineMachine(root ast.Node, lines sourceLines) *lineMachine {
 			if entering {
 				machine.markFlow(node)
 				if _, closed := node.Attribute(fenceClosedAttr); !closed {
+					machine.openFence[machine.lastLine(node)+1] = depth
+				}
+			}
+			return ast.WalkSkipChildren, nil
+		case *mathBlock:
+			// A display formula's lines are its source, as a code fence's are, blank ones too:
+			// micromark's math flow holds them inside its construct, so none spaces a list.
+			if entering {
+				machine.markFlow(node)
+				if !node.closed {
 					machine.openFence[machine.lastLine(node)+1] = depth
 				}
 			}

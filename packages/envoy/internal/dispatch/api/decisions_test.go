@@ -12,13 +12,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// baseGrammar is the grammar the release before sums a kept section in (decisionread.TextSum).
+const baseGrammar = false
 
 // The Decisions read reads the store alone. Its entries are held
 // by decision_entries_test.go: the order, the shaped links and their staleness, and the review state
@@ -227,8 +229,8 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 		"markdown": ":::decision{#d1 shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWe ship one region first.\n:::\n",
 	})
 
-	byRef := func(view issueDecisions) map[string]displaymodel.Decision {
-		decisions := make(map[string]displaymodel.Decision, len(view.Decisions))
+	byRef := func(view issueDecisions) map[string]decisionRead {
+		decisions := make(map[string]decisionRead, len(view.Decisions))
 		for _, decision := range view.Decisions {
 			decisions[decision.Ref] = decision
 		}
@@ -246,13 +248,13 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 		if _, listed := decisions["dispatch://CORE-1/ask/"+open]; listed {
 			t.Fatalf("%s the old decisions member lists the open ask %s", when, open)
 		}
-		for _, decision := range []displaymodel.Decision{agent, person} {
+		for _, decision := range []decisionRead{agent, person} {
 			if len(decision.Links) != 1 || decision.Links[0].To.ID != spec.address("r1") {
 				t.Errorf("%s %s answers the links %s, want one, to %s, from its shaped tuple",
 					when, decision.Ref, asJSON(t, decision.Links), spec.address("r1"))
 			}
 		}
-		if !agent.WaitingReview || person.WaitingReview || agent.TextSHA256 != decisionread.TextSum(agent.Text) {
+		if !agent.WaitingReview || person.WaitingReview || agent.TextSHA256 != decisionread.TextSum(agent.Text, baseGrammar) {
 			t.Errorf("%s the decision waits %t and the answered ask %t, want true and false, and the decision's sum is its words'",
 				when, agent.WaitingReview, person.WaitingReview)
 		}
@@ -313,10 +315,10 @@ func TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons(t *testing
 	agentUploadAs(t, handler, issue.Key, "agent.md", ":::decision{#a1}\nThe agent decides.\n:::\n", nil)
 	spec := readDecisionDocument(t, database, issue.Key, "spec")
 	requireDecidedBy(t, database, "the person's decision", spec.address("p1"), "alice")
-	read := func() (map[string]displaymodel.Decision, map[string]decisionEntry) {
+	read := func() (map[string]decisionRead, map[string]decisionEntry) {
 		t.Helper()
 		view := readIssueDecisions(t, handler, issue.Key)
-		decisions := make(map[string]displaymodel.Decision, len(view.Decisions))
+		decisions := make(map[string]decisionRead, len(view.Decisions))
 		for _, decision := range view.Decisions {
 			decisions[decision.BlockID] = decision
 		}
@@ -407,9 +409,9 @@ func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T
 		}
 		return count
 	}
-	sum := decisionread.TextSum("## Transport\n\nHTTP it is.")
+	sum := decisionread.TextSum("## Transport\n\nHTTP it is.", baseGrammar)
 
-	changed := dispatchRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": decisionread.TextSum("## Transport\n\nHTTP/2 it is.")}, "alice")
+	changed := dispatchRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": decisionread.TextSum("## Transport\n\nHTTP/2 it is.", baseGrammar)}, "alice")
 	if changed.Code != http.StatusConflict || !strings.Contains(changed.Body.String(), "DECISION_CHANGED") || keeps() != 0 {
 		t.Fatalf("a Keep of words the section does not hold: status=%d body=%s, %d Keeps; want 409 DECISION_CHANGED and none written",
 			changed.Code, changed.Body.String(), keeps())

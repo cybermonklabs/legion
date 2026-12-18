@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -50,6 +51,17 @@ var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 // document's, whose first line is its file's name (api.writeAmbiguousID). It is absent wherever
 // FirstLine is.
 //
+// FirstLineMath is the grammar FirstLine is written in, which no wire shape carries: for a block
+// candidate of an ambiguous id (blockPrefixCandidates), pmdoc.StampReadsMath of the renderer stamp
+// of the version its text was cut from, read in the statement that reads the text, so the API
+// draws FirstLineTree as that version's text reads; false for every other kind, and for a
+// candidate ResolvePrefixes answers, whose first line no reader draws.
+//
+// FirstLineFlat is whether FirstLine is cut from a block ask's question, a copy of its block's
+// flat text (pmdoc.DisplayFlatTextGrammar), read in the statement that reads the question
+// (itemPrefixCandidates); no answer carries it, and a candidate ResolvePrefixes answers leaves it
+// false, its first line drawn by no reader.
+//
 // FirstLinePiece is whether FirstLine is read as a piece of the text it was cut from, a U+FEFF it
 // starts with being its first character, rather than as the whole text it starts, whose leading
 // U+FEFF is a byte order mark: the piece the function FirstLine answers for an item's text, and
@@ -72,6 +84,8 @@ type Candidate struct {
 	FirstLine      string                   `json:"first_line,omitempty"`
 	FirstLinePiece bool                     `json:"-"`
 	FirstLineTree  displaymodel.DisplayTree `json:"first_line_tree,omitempty"`
+	FirstLineMath  bool                     `json:"-"`
+	FirstLineFlat  bool                     `json:"-"`
 	EditedAt       *time.Time               `json:"edited_at,omitempty"`
 	DeletedAt      *time.Time               `json:"deleted_at,omitempty"`
 	DeletedBy      *model.Actor             `json:"deleted_by,omitempty"`
@@ -261,15 +275,16 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 // comment are owned by an issue or by a document (asks_one_owner, comments_one_owner), so either
 // scope narrows the uuid range by the column that owns the row. An item who may not see is none
 // of them, nor is one reads leaves out (Viewer.Projects, itemProject). Its errors name the table
-// it reads, which kind chooses and does not spell (ResolvePrefix).
+// it reads, which kind chooses and does not spell (ResolvePrefix). An ask's row says whether it is
+// a block ask (Candidate.FirstLineFlat).
 func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, reads model.Viewer, origins text.Origins) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
 		return nil, nil
 	}
-	table, column := "asks", "question"
+	table, column, flat := "asks", "question", "item.block_id is not null"
 	if kind == "comment" {
-		table, column = "comments", "body"
+		table, column, flat = "comments", "body", "false"
 	}
 	// The placeholders and the predicate are rendered before the call that sends the statement, in
 	// the order the statement reads them: each appends its argument to args, and Go does not order
@@ -286,7 +301,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	}
 	visible := args.andVisible(who, kind, `item.id::text`) + args.andReads(reads, itemProject)
 	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
-		       `+ItemKind(kind).postMarkColumns("item")+`
+		       `+flat+`, `+ItemKind(kind).postMarkColumns("item")+`
 		from `+table+` item
 		left join issues issue on issue.key = item.issue_key
 		left join artifacts doc on doc.id = item.artifact_id
@@ -300,14 +315,16 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	for rows.Next() {
 		var id, project, slug, body string
 		var issueKey *string
+		var inBlock bool
 		var marks postMarks
-		if err := rows.Scan(append([]any{&id, &issueKey, &project, &slug, &body}, marks.targets()...)...); err != nil {
+		if err := rows.Scan(append([]any{&id, &issueKey, &project, &slug, &body, &inBlock}, marks.targets()...)...); err != nil {
 			return nil, fmt.Errorf("scan the %s an id prefix names: %w", table, err)
 		}
 		candidate, err := itemCandidate(kind, id, issueKey, project, slug, body, origins, marks)
 		if err != nil {
 			return nil, err
 		}
+		candidate.FirstLineFlat = inBlock
 		found = append(found, candidate)
 	}
 	return found, rows.Err()
@@ -486,6 +503,12 @@ func artifactCandidate(document documentParent, name string, origins text.Origin
 // who may not see is none of them, at its node's id, the document's ref_key, '#' and the block
 // id, whichever version names it, and nor is a block of a document reads leaves out
 // (Viewer.Projects).
+//
+// Each candidate's first line carries the grammar of the text it is cut from
+// (Candidate.FirstLineMath), read in the same statement from the renderer stamp of the version
+// that text was cut from: the excerpt's at the block's changed version, which the block index
+// read the block's text by, and a pinned text's at the version its row records, which can be
+// older than the pinned one.
 func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, reads model.Viewer, origins text.Origins) ([]Candidate, error) {
 	if scope.Document == "" || scope.IssueKey != "" || scope.Version < 0 || scope.Version > math.MaxInt32 {
 		return nil, nil
@@ -500,23 +523,25 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	if scope.Version > 0 {
 		visible := args.andVisible(who, "block", `a.ref_key || '#' || t.block_id`) + args.andReads(reads, `a.project_key`)
 		version := args.param(scope.Version)
-		rows, err = q.Query(ctx, `select t.block_id, t.text, `+documentColumns("a")+`
+		rows, err = q.Query(ctx, `select t.block_id, t.text, v.renderer_version, `+documentColumns("a")+`
 			from artifacts a
 			cross join lateral (
-				select distinct on (b.block_id) b.block_id, b.text
+				select distinct on (b.block_id) b.block_id, b.text, b.version
 				from document_block_texts b
 				where b.artifact_id = a.id and b.version <= `+version+` and starts_with(lower(b.block_id), `+written+`)
 				order by b.block_id, b.version desc
 			) t
+			left join artifact_versions v on v.artifact_id = a.id and v.number = t.version
 			where a.ref_key = `+document+` and t.text is not null
 			  and exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = `+version+`)`+
 			visible+`
 			order by t.block_id limit `+prefixLimit, args.values...)
 	} else {
 		visible := args.andVisible(who, "block", `d.node_id`) + args.andReads(reads, `a.project_key`)
-		rows, err = q.Query(ctx, `select d.block_id, d.excerpt, `+documentColumns("a")+`
+		rows, err = q.Query(ctx, `select d.block_id, d.excerpt, v.renderer_version, `+documentColumns("a")+`
 		from document_blocks d
 		join artifacts a on a.id = d.artifact_id
+		left join artifact_versions v on v.artifact_id = d.artifact_id and v.number = d.changed_version
 		where a.ref_key = `+document+` and starts_with(lower(d.block_id), `+written+`)`+
 			visible+`
 		order by d.block_id limit `+prefixLimit, args.values...)
@@ -528,11 +553,14 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	var found []Candidate
 	for rows.Next() {
 		var blockID, body string
+		var stamp *int
 		var document documentParent
-		if err := rows.Scan(append([]any{&blockID, &body}, document.targets()...)...); err != nil {
+		if err := rows.Scan(append([]any{&blockID, &body, &stamp}, document.targets()...)...); err != nil {
 			return nil, fmt.Errorf("scan the blocks an id prefix names in one document version: %w", err)
 		}
-		found = append(found, blockCandidate(blockID, body, document, origins))
+		candidate := blockCandidate(blockID, body, document, origins)
+		candidate.FirstLineMath = pmdoc.StampReadsMath(stamp)
+		found = append(found, candidate)
 	}
 	return found, rows.Err()
 }

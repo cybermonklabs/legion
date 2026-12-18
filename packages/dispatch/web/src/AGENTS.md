@@ -14,7 +14,9 @@
    `components/CappedGroup.tsx` does this and marks the list `data-layout-group`.
 
 4. Nothing scrolls sideways, and nothing is cut off sideways without an ellipsis.
-   A code block, a picture, a data table, a box marked `data-layout-scroll="board"` and an issue map's own box, marked `data-layout-scroll="map"`, may scroll inside their own box.
+   A code block, a picture, a data table, a display formula, a box marked `data-layout-scroll="board"` and an issue map's own box, marked `data-layout-scroll="map"`, may scroll inside their own box.
+   A display formula scrolls in its own box alone, never a box around it.
+   An inline formula does not scroll: a piece wider than its column is cut with an ellipsis, with its whole source as the preview's title.
 
 5. A header or a row holds an element only when a reader acts on it there, when it says something is wrong now, or when it says where the item sits in a tree or an order, such as its parent or its priority.
    Every other property goes into the component's Details, as a label and a value

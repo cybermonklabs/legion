@@ -72,6 +72,7 @@ export function answerIssuePageReads(
         markdown: "",
         named: false,
         number: Number(params.version),
+        renderer_version: null,
         summary: null,
       } satisfies ArtifactVersionText)
     ),

@@ -143,6 +143,17 @@ test("every row the list does not render says why", () => {
   expect(silent).toEqual([]);
 });
 
+// A credential request's reason is a one-line field, as a version's summary is, so its row ends in
+// the sentence every such field's row ends in, not in words of its own.
+test("the credential request's reason gives the one-line field's reason", () => {
+  const lastSentence = (surface: string) => {
+    const reason = DISPATCH_READING_SURFACES.find((row) => row.surface === surface)?.reason ?? "";
+    return reason.slice(reason.lastIndexOf(". ") + 2);
+  };
+  expect(lastSentence("artifact-version-summary")).not.toBe("");
+  expect(lastSentence("credential-request-reason")).toBe(lastSentence("artifact-version-summary"));
+});
+
 test.each(
   DISPATCH_READING_SURFACES.filter((row) => row.rendered && !row.record).map(
     (row) => [row.surface, row] as const

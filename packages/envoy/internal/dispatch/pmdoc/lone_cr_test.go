@@ -189,7 +189,7 @@ func loneCRReaders() []loneCRReader {
 			return loneCRReading{tree: tree, err: err}
 		}},
 		{name: "ParseRenderingWithBlockIDs", read: func(markdown string) loneCRReading {
-			tree, err := ParseRenderingWithBlockIDs(markdown, counterBlockIDs())
+			tree, err := ParseRenderingWithBlockIDs(markdown, nil, counterBlockIDs())
 			return loneCRReading{tree: tree, err: err}
 		}},
 		{name: "ParseWithSourceStarts", read: func(markdown string) loneCRReading {
@@ -198,7 +198,7 @@ func loneCRReaders() []loneCRReader {
 			return loneCRReading{tree: tree, starts: starts, err: err}
 		}},
 		{name: "RenderingOutline", read: func(markdown string) loneCRReading {
-			outline, err := RenderingOutline(markdown)
+			outline, err := RenderingOutline(markdown, false)
 			if err != nil {
 				return loneCRReading{err: err}
 			}
@@ -686,7 +686,7 @@ func TestCRLFOffsetsCountTheStoredBytes(t *testing.T) {
 					t.Errorf("%q from block %d's start %d is %q, want it to open with %q", row.markdown, index, start, row.markdown[start:], row.opens[index])
 				}
 			}
-			outline, err := RenderingOutline(row.markdown)
+			outline, err := RenderingOutline(row.markdown, false)
 			if err != nil {
 				t.Fatalf("RenderingOutline(%q): %v", row.markdown, err)
 			}

@@ -92,7 +92,7 @@ func newOlderRead(t *testing.T, slug, olderText string, control bool) olderRead 
 	if err := database.Pool.QueryRow(ctx, `select count(*) from doc_settlements_pending where artifact_id = $1`, document).Scan(&pending); err != nil || pending != 0 {
 		t.Fatalf("the document has %d pending settlements (%v), want none", pending, err)
 	}
-	markdown, blocks, err := writer.TextWithBlocks(ctx, document)
+	markdown, blocks, _, err := writer.TextWithBlocks(ctx, document)
 	if err != nil || !strings.Contains(markdown, newerReadWords) || strings.Contains(markdown, olderReadWords) {
 		t.Fatalf("the writer reads %q (%v), want version 2's text", markdown, err)
 	}
@@ -577,7 +577,7 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		document := writeIndexedDocument(t, database, service, slug, first)
 		settle(t, database, document)
 		if versions == 2 {
-			live, _, err := service.TextWithBlocks(ctx, document)
+			live, _, _, err := service.TextWithBlocks(ctx, document)
 			if err != nil {
 				t.Fatalf("read %s: %v", slug, err)
 			}
@@ -634,7 +634,7 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		case document == raced:
 			// Retired below, once the tick's listing has listed it.
 		case document.typing:
-			live, _, err := service.TextWithBlocks(ctx, document.id)
+			live, _, _, err := service.TextWithBlocks(ctx, document.id)
 			if err != nil {
 				t.Fatalf("read %s: %v", document.name, err)
 			}
@@ -902,7 +902,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 				`, d.id).Scan(&stored); err != nil {
 					t.Fatalf("read %s's latest version: %v", d.name, err)
 				}
-				markdown, blocks, hasState, err := reader.textWithBlocksAndState(ctx, d.id)
+				markdown, blocks, _, hasState, err := reader.textWithBlocksAndState(ctx, d.id)
 				if !outcome.is(markdown, blocks, hasState, err, stored) {
 					t.Fatalf("a read of %s answers %q with %d blocks and stored state %t (%v), want %s: this case proves nothing of that read",
 						d.name, markdown, len(blocks), hasState, err, outcome.name)
@@ -937,7 +937,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 				t.Fatalf("the window pass over %s answered windowed=%t (%v), want its latest version's windows written", b.name, windowed, err)
 			}
 			b.assertWindowedByTheRule(t, database, bBefore, "the window pass", "")
-			live, liveBlocks, err := service.TextWithBlocks(ctx, b.id)
+			live, liveBlocks, _, err := service.TextWithBlocks(ctx, b.id)
 			if err != nil || !strings.Contains(live, newerReadWords) {
 				t.Fatalf("%s reads %q (%v), want its latest version's text", b.name, live, err)
 			}
@@ -1196,7 +1196,7 @@ func retireKeepingTyping(t *testing.T, database *store.Store, service *Service, 
 	`, document).Scan(&stored, &pending); err != nil {
 		t.Fatalf("read %s's versions and pending settlement: %v", name, err)
 	}
-	live, _, err := service.TextWithBlocks(ctx, document)
+	live, _, _, err := service.TextWithBlocks(ctx, document)
 	if err != nil || !strings.Contains(live, typed) || stored != versions || pending != 0 {
 		t.Fatalf("after the retired save %s holds %d version(s) and %d pending settlement(s) and reads %q (%v); want %d version(s), none pending and the typing kept",
 			name, stored, pending, live, err, versions)

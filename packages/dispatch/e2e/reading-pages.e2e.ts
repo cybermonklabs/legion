@@ -29,6 +29,9 @@
 import { createComment, patchIssue, putArchitectureSource, syncArchitectureSource } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
+  blockOpeningRecords,
+  type CutReading,
+  expectCutReads,
   expectReadsReferences,
   firstLineForms,
   readingText,
@@ -113,29 +116,33 @@ test("person-node-title: a person page's node line draws every form of a stored 
 }) => {
   const world = await seedReadingWorld();
   // Each comment alice writes is a node she authored (`authored_by`), which her page lists by the
-  // first line of its text, cut by the server to 240 runes: one comment for each group of forms a
-  // first line holds whole (`firstLineForms`, whose groups fit the shorter cut of a thread's
-  // subject, so each fits this one too).
-  const groups = firstLineForms(world);
+  // first line of its text, cut by the server to 240 runes (`refs.FirstLineWithin`): one comment
+  // for each group of forms such a line holds whole, and one for each text whose first line opens
+  // a block form (`blockOpeningRecords`).
+  const groups = firstLineForms(world, 240);
+  const write = async (body: string): Promise<string> =>
+    (await createComment(world.host.key, { body }, { login: "alice" })).id;
   const comments: string[] = [];
   for (const forms of groups) {
-    const comment = await createComment(
-      world.host.key,
-      { body: readingText(world, forms) },
-      { login: "alice" }
-    );
-    comments.push(comment.id);
+    comments.push(await write(readingText(world, forms)));
+  }
+  const opening: { comment: string; cut: CutReading }[] = [];
+  for (const { text, cut } of blockOpeningRecords(world)) {
+    opening.push({ comment: await write(text), cut });
   }
 
   await page.goto("/people/alice");
   const rows = page.getByRole("list", { name: "Person nodes" }).getByRole("listitem");
+  // Each row is found by its Open link, which opens the comment the row lists. The line above it
+  // is the row's one preview, a text a reader reads and no control, so its references are links.
+  const line = (comment: string) =>
+    rows
+      .filter({ has: page.locator(`a[href="/issues/${world.host.key}/comments/${comment}"]`) })
+      .locator("[data-markdown-preview]");
   for (const [index, forms] of groups.entries()) {
-    // Each row is found by its Open link, which opens the comment the row lists. The line above
-    // it is the row's one preview, a text a reader reads and no control, so its references are
-    // links.
-    const row = rows.filter({
-      has: page.locator(`a[href="/issues/${world.host.key}/comments/${comments[index] ?? ""}"]`),
-    });
-    await expectReadsReferences(row.locator("[data-markdown-preview]"), world, "link", forms);
+    await expectReadsReferences(line(comments[index] ?? ""), world, "link", forms);
+  }
+  for (const [index, { comment, cut }] of opening.entries()) {
+    await expectCutReads(line(comment), `the line of block-opening comment ${index + 1}`, cut);
   }
 });

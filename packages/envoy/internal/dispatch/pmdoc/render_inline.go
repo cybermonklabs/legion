@@ -14,38 +14,69 @@ import (
 	"github.com/yuin/goldmark/util"
 )
 
+// mathEdges is which code-point edges of a text the writer writes as character references.
+type mathEdges uint8
+
+const (
+	mathReferenceFirst mathEdges = 1 << iota
+	mathReferenceLast
+)
+
+// mathReaders is which readers see a letter at an attention edge, not whitespace or punctuation.
+type mathReaders uint8
+
+const (
+	mathGoldmarkLetter mathReaders = 1 << iota
+	mathMicromarkLetter
+)
+
 type inlineContext struct {
-	// tableCell reports whether the run is a table cell, whose pipes are syntax.
-	tableCell bool
 	// startsLine reports whether the run begins a markdown line of its own, so that a marker at
 	// the start of its text would open a block.
 	startsLine bool
-	// heading reports whether the run is a heading's text, whose trailing run of `#` would read
-	// as the heading's closing sequence.
-	heading bool
+	// math reports whether the rendering's read-back reads math (renderer.math), so an image
+	// label's dollar cannot pair with a later formula's (imageAlt).
+	math bool
+	// boundaries is how the run's textblock writes its lines (textblockBoundaries): the one model
+	// of them by which the writer, Read and asWritten each write its formulas (formulaBoundaries).
+	// Its cell says whether the run is a table cell's, whose pipes are syntax, and its heading
+	// whether the run is an ATX heading's, whose trailing run of `#` would read as the heading's
+	// closing sequence.
+	boundaries boundaryBlock
 	// paragraph reports whether the run is a paragraph's text, each line of which the browser
 	// editor's reading refuses where it reads as a directive (paragraphDirectiveReason).
 	paragraph bool
+	// mathFlanks is each node's edges, in nodes' order, that a document holding a formula writes
+	// as references beside its attention runs (mathAttentionFlanks).
+	mathFlanks []mathEdges
+	// mathMarkers is each node's strong and emphasis marks, in nodes' order, that a document
+	// holding a formula writes with `_`, their whole written spans (mathAttentionFlanks); nil where
+	// every one is written with `*`. Only a spelling that opens marks as written writes them so.
+	mathMarkers []mathMarkers
+	// formulaAttention reports whether the run is a textblock of a document holding a formula that
+	// holds strong, emphasis or strikethrough (inlineWithEscapes): each of its writings is read back
+	// whole, escapes every `*`, `_` and `~` of its text as the browser editor's writer does, and
+	// tries no spelling that writes a flanking reference beyond the plan's or orders marks otherwise
+	// than as written, which that writer has no counterpart of, so that both writers try the same
+	// candidates (formulaSpellings).
+	formulaAttention bool
 }
 
-// setextInline writes a setext heading's children, each line of which may open a block.
-func (r *renderer) setextInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true})
+// setextInline writes a setext heading's inline nodes on a markdown line of their own, each line
+// of which may open a block.
+func (r *renderer) setextInline(nodes []*Node, prefix string, boundaries boundaryBlock) {
+	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true, math: r.math, boundaries: boundaries})
 }
 
-// paragraphInline writes a paragraph's children.
-func (r *renderer) paragraphInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true, paragraph: true})
+// paragraphInline writes a paragraph's inline nodes on a markdown line of their own.
+func (r *renderer) paragraphInline(nodes []*Node, prefix string, boundaries boundaryBlock) {
+	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true, math: r.math, boundaries: boundaries, paragraph: true})
 }
 
-// headingInline writes a heading's children. The `## ` is already on the line, so nothing in the
-// text can open a block of its own.
-func (r *renderer) headingInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{heading: true})
-}
-
-func (r *renderer) tableCellInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{tableCell: true})
+// inlineAfterSyntax writes an ATX heading's or a table cell's inline nodes. The heading's `## ` or
+// the row's `| ` is already on the line, so nothing in the text can open a block of its own.
+func (r *renderer) inlineAfterSyntax(nodes []*Node, prefix string, boundaries boundaryBlock) {
+	r.inlineWithEscapes(nodes, prefix, inlineContext{math: r.math, boundaries: boundaries})
 }
 
 type inlinePosition struct {
@@ -102,15 +133,16 @@ type markRun struct {
 
 // recordMarkRuns records the delimiter runs that the marks written from from to the markdown's end,
 // their closers ending at closed, wrote beside a text: the run they begin with and the run they end
-// with, where each is a run of `*` or `~`. A run between two of their links' or code spans' syntax
-// has punctuation on both sides, which lets it open and close alike.
+// with, where each is a run of `*`, `~` or, in a document holding a formula, `_` (markRunByte). A
+// run between two of their links' or code spans' syntax has punctuation on both sides, which lets
+// it open and close alike.
 func (r *renderer) recordMarkRuns(from, closed int) {
 	written := r.b.Bytes()
 	to := len(written)
 	if from == to {
 		return
 	}
-	if char := written[from]; char == '*' || char == '~' {
+	if char := written[from]; r.markRunByte(char) {
 		end := from
 		for end < to && written[end] == char {
 			end++
@@ -120,7 +152,7 @@ func (r *renderer) recordMarkRuns(from, closed int) {
 			return
 		}
 	}
-	if char := written[to-1]; char == '*' || char == '~' {
+	if char := written[to-1]; r.markRunByte(char) {
 		start := to - 1
 		for start > from && written[start-1] == char {
 			start--
@@ -153,13 +185,29 @@ func (r *renderer) misflanked(from int) bool {
 	return false
 }
 
+// markRunByte reports whether char is a delimiter a mark writes whose run the writer judges as a
+// mark's (recordMarkRuns, closesAfterPunctuation, flankingAll): `*` or `~`, and `_` in a document
+// holding a formula, where only a mark the writer spells with `_` writes one (mathMarkers).
+// Outside one no mark writes `_`.
+func (r *renderer) markRunByte(char byte) bool {
+	return char == '*' || char == '~' || char == '_' && r.holdsFormula
+}
+
 // closesAfterPunctuation reports whether the markdown written so far ends in a delimiter run with
-// whitespace or punctuation before it, or nothing: a run that closes only before one of them.
+// whitespace or punctuation before it, or nothing: a run that closes only before one of them. A
+// run of `_`, which only a mark written with `_` (mathMarkers) ends the markdown in here in a
+// document holding a formula, is a run of that character alone.
 func (r *renderer) closesAfterPunctuation() bool {
 	written := r.b.Bytes()
 	start := len(written)
-	for start > 0 && (written[start-1] == '*' || written[start-1] == '~') {
-		start--
+	if start > 0 && written[start-1] == '_' && r.markRunByte('_') {
+		for start > 0 && written[start-1] == '_' {
+			start--
+		}
+	} else {
+		for start > 0 && (written[start-1] == '*' || written[start-1] == '~') {
+			start--
+		}
 	}
 	if start == len(written) {
 		return false
@@ -219,6 +267,443 @@ func fusesBeforePunctuation(nodes []*Node, index int, next, following []Mark) bo
 	return !writtenWith(following[shared:], markDelimiter(next[shared])) || flankingNeutral(firstRune(nodes[index+1].Text))
 }
 
+// mathAttentionFlanks is the formula-document spelling of the attention boundaries of one
+// textblock's inline run, its strong, emphasis and strikethrough runs alike: a strikethrough's `~~`
+// is judged by the same flanking as a `*` run, in each reader's own classes, without the widening
+// a `*` run takes beside mark syntax, and never fuses with a `*` or `_` run. A fused run needs
+// equal letter masks in Goldmark and micromark; an unfused mark's edge is referenced on the outside
+// where some reader sees a letter outside and whitespace or punctuation inside. References supply
+// punctuation to both readers, propagating through a one-code-point text and outside its mark. A
+// junction inside a link label is no boundary: the label takes no reference, and a run there that
+// does not hold as written is written outside the label instead (inlineWithEscapes).
+//
+// A reference changes only its own edge, so the boundaries fall into components, joined only by an
+// edge a reference can change: a text's own code point that some reader sees as a letter. A
+// text's edge stands beside one boundary, except that a one-code-point text's two ends are one
+// character, beside the boundaries on both its sides. Syntax, whitespace, punctuation and a
+// reference already written never change, and a longer text's two ends are apart, so none of them
+// joins two components.
+//
+// Each component is one transaction. It keeps the first of these that holds: the closure over all
+// of its boundaries by both readers' letters, completed and checked
+// (mathAttentionClosure.closeBoth); then the first palette of the alternate markers that holds
+// (mathAttentionClosure.tryPalette), its markers and references together. Each stands only where
+// every junction the component owns, and each edge of the run its spans reach, holds in both
+// readers' own classes, whitespace apart from punctuation; a junction that does not hold takes
+// references to its own text edges, and where one cannot hold the whole try is taken back. The
+// browser's flankFusedRuns makes the same tries in the same order. Where every try fails the
+// component keeps none, and its characters stay raw: a reference that reads back as U+FFFD loses
+// its character. A transaction stages each reference it makes and clears every one of them where
+// it fails, so a component never keeps part of a closure, whose other references could break a run
+// the raw writing reads. A closure references only an edge that shows a reader a letter, and such
+// an edge joins every boundary at which it shows one, so no closure sets or clears a reference
+// another component kept; a palette changes only spans whose ends are the component's own
+// boundaries or the run's edges, and a transaction reads no junction another component owns, which
+// that component decides. The components are met in the run's order, as the browser meets them.
+//
+// A transaction whose one failing read is the run's end, while a later component may still
+// reference the character beside that end (mathAttentionClosure.endWaits), holds for now and waits.
+// Once every component has settled, each waiting component, in the run's order, reads the end
+// again: where it holds the transaction stands, and otherwise exactly that transaction is taken
+// back and the component makes its later tries, every other component's choice standing
+// (mathAttentionClosure.resume). Only the main pass lets a transaction wait, so no component waits
+// twice and none is met a third time.
+//
+// Each edge changes at most once in a transaction, and each component makes each of its tries at
+// most once, those after a wait included; the closure's backtracking of one boundary per change
+// keeps its walk linear, and settle meets each junction a bounded number of times.
+func mathAttentionFlanks(nodes []*Node, escapePipes bool) mathAttentionPlan {
+	attention := false
+	for _, node := range nodes {
+		if slices.ContainsFunc(node.Marks, attentionMark) {
+			attention = true
+			break
+		}
+	}
+	if !attention {
+		return mathAttentionPlan{}
+	}
+	plan := mathAttentionPlan{attention: true}
+	if len(nodes) < 2 {
+		return plan
+	}
+	marks := make([][]Mark, len(nodes))
+	for index, node := range nodes {
+		if len(node.Marks) > 0 {
+			var active []Mark
+			if index > 0 {
+				active = marks[index-1]
+			}
+			marks[index] = continuingMarks(active, writtenMarks(node, escapePipes, true, true))
+		}
+	}
+	written := make([]mathEdges, len(nodes))
+	bare := make([]bool, len(nodes))
+	for index := range nodes {
+		written[index] = mathWrittenEdges(nodes, marks, index, escapePipes)
+		bare[index] = mathBareLink(nodes, marks, index)
+	}
+	closure := mathAttentionClosure{nodes: nodes, marks: marks, written: written, bare: bare, boundaries: make([]mathBoundary, len(nodes)), deferring: true}
+	for index := 1; index < len(nodes); index++ {
+		closure.boundaries[index] = mathBoundaryAt(nodes, marks, written, bare, index)
+	}
+	for lo := 1; lo < len(nodes); {
+		hi := closure.extent(lo)
+		closure.decide(lo, hi, mathTryBoth)
+		lo = hi + 1
+	}
+	closure.deferring = false
+	for _, wait := range closure.waits {
+		closure.resume(wait)
+	}
+	if slices.ContainsFunc(closure.references, func(edges mathEdges) bool { return edges != 0 }) {
+		plan.references = closure.references
+	}
+	if slices.ContainsFunc(closure.markers, func(markers mathMarkers) bool { return markers != 0 }) {
+		plan.markers = closure.markers
+	}
+	return plan
+}
+
+// The tries a component makes, in order (mathAttentionFlanks): its closure by both readers'
+// letters (closeBoth), then each palette of mathPalettes (tryPalette).
+const (
+	mathTryBoth    = 0
+	mathTryPalette = 1
+	mathTries      = mathTryPalette + len(mathPalettes)
+)
+
+// mathWait is a component whose transaction holds but for the run's end, which a later
+// component may still make hold (mathAttentionClosure.endWaits): its boundaries lo through hi,
+// its try, and the references and spans that transaction staged, which resume takes back where
+// the end fails once every component has settled.
+type mathWait struct {
+	lo, hi, try int
+	staged      []mathStagedEdge
+	switched    [][2]int
+}
+
+// decide makes the tries of the component of boundaries lo through hi from try from on, in
+// order, until one holds. A transaction that holds but waits for the run's end (settle) stands for
+// now, and the closure keeps what resume needs to take it back.
+func (c *mathAttentionClosure) decide(lo, hi, from int) {
+	for try := from; try < mathTries; try++ {
+		c.waiting = false
+		var holds bool
+		if try == mathTryBoth {
+			holds = c.closeBoth(lo, hi)
+		} else {
+			kind := try - mathTryPalette
+			holds = c.tryPalette(lo, hi, kind, mathPalettes[kind])
+		}
+		if !holds {
+			continue
+		}
+		if c.waiting {
+			wait := mathWait{lo: lo, hi: hi, try: try, staged: slices.Clone(c.staged)}
+			if try != mathTryBoth {
+				wait.switched = slices.Clone(c.switched)
+			}
+			c.waits = append(c.waits, wait)
+		}
+		return
+	}
+}
+
+// resume decides, once every component has settled, the component of a transaction that waited
+// for the run's end: where the end now holds, the transaction stands; otherwise exactly its
+// references and spans are taken back, and the component makes its later tries, which wait no
+// more, every other component's choice standing.
+func (c *mathAttentionClosure) resume(wait mathWait) {
+	if c.junctionHolds(len(c.nodes)) {
+		return
+	}
+	for _, edge := range wait.staged {
+		c.references[edge.index] &^= edge.side
+	}
+	if wait.try != mathTryBoth {
+		palette := mathPalettes[wait.try-mathTryPalette]
+		for _, span := range wait.switched {
+			for index := span[0]; index <= span[1]; index++ {
+				c.markers[index] &^= palette
+			}
+		}
+	}
+	c.decide(wait.lo, wait.hi, wait.try+1)
+}
+
+// mathBoundary is the attention boundary between two nodes of a run as mathAttentionFlanks reads
+// it before its own references: whether a delimiter run of `*` or `~` there closes or opens a
+// mark, and the readers that see a letter at each written edge (mathAttentionEdge). It is the zero
+// mathBoundary where no such run stands, a closing and an opening run there are of two characters,
+// the junction is inside a link label, or a side is unknown. Only a text's own code point shows a
+// letter, so an edge that shows one is an edge a reference can change.
+type mathBoundary struct {
+	closes, opens bool
+	left, right   mathReaders
+}
+
+// mathBoundaryAt is the mathBoundary between nodes[index-1] and nodes[index], each written under
+// its marks. An edge the text writer writes as a reference is already punctuation (written,
+// mathWrittenEdges), and so is a link the writer writes as its address (bare, mathBareLink).
+func mathBoundaryAt(nodes []*Node, marks [][]Mark, written []mathEdges, bare []bool, index int) mathBoundary {
+	before, after := marks[index-1], marks[index]
+	shared := sharedMarks(before, after)
+	if containsMark(before[:shared], "link") {
+		return mathBoundary{}
+	}
+	before, after = before[shared:], after[shared:]
+	closing, opening := attentionRunOf(before), attentionRunOf(after)
+	fused := closing != 0 && closing == opening
+	closes := closing != 0 && (fused || len(after) == 0)
+	opens := opening != 0 && (fused || len(before) == 0)
+	if !closes && !opens {
+		return mathBoundary{}
+	}
+	left, leftKnown := mathAttentionEdge(nodes[index-1], before, true, written[index-1], bare[index-1])
+	right, rightKnown := mathAttentionEdge(nodes[index], after, false, written[index], bare[index])
+	if !leftKnown || !rightKnown {
+		return mathBoundary{}
+	}
+	return mathBoundary{closes: closes, opens: opens, left: left, right: right}
+}
+
+// attentionRunOf is the delimiter of the run that marks, a side of a junction from the junction
+// inward, write at the junction: `*` or `~`, or 0 where the mark there writes no such run.
+func attentionRunOf(marks []Mark) byte {
+	if len(marks) == 0 {
+		return 0
+	}
+	if delimiter := markDelimiter(marks[0]); delimiter == '*' || delimiter == '~' {
+		return delimiter
+	}
+	return 0
+}
+
+// mathAttentionClosure is mathAttentionFlanks's reference closure over one run: each node's
+// written marks, edges referenced before any plan and whether it is a bare link, each boundary,
+// the references and markers kept so far, the edges the transaction running now has referenced,
+// staged until it ends, the run's edges it reads once its own junctions hold (settle), whether the
+// main pass lets a transaction wait for the run's end, whether the one running now waits, and the
+// waiting components (decide), and a palette's working state (tryPalette): the spans it writes with
+// `_`, the junctions it still meets, each span's ends, made at the run's first transaction that
+// reads them, and one junction's syntax.
+type mathAttentionClosure struct {
+	nodes                []*Node
+	marks                [][]Mark
+	written              []mathEdges
+	bare                 []bool
+	boundaries           []mathBoundary
+	references           []mathEdges
+	staged               []mathStagedEdge
+	checkStart, checkEnd bool
+	deferring, waiting   bool
+	waits                []mathWait
+	markers              []mathMarkers
+	switched             [][2]int
+	queue                []int
+	spans                *mathSpans
+	tokens               []mathToken
+}
+
+// mathStagedEdge is the side of nodes[index] that a component's transaction referenced.
+type mathStagedEdge struct {
+	index int
+	side  mathEdges
+}
+
+// extent is the last boundary of the component that begins at boundary lo: the next boundary
+// joins it while the text between them is one code point that some reader sees as a letter beside
+// both, the one edge a reference there changes for both.
+func (c *mathAttentionClosure) extent(lo int) int {
+	hi := lo
+	for hi < len(c.boundaries)-1 && c.boundaries[hi].right != 0 && c.boundaries[hi+1].left != 0 && mathOneCodePoint(c.nodes[hi].Text) {
+		hi++
+	}
+	return hi
+}
+
+// run references the edges that the boundaries lo through hi, one component, need by both readers'
+// letters, and reports whether every one names its character. At the first that does not, it
+// clears every reference it staged and stops: a reference only takes letters away, so the closure
+// selects that edge in whatever order it meets the boundaries. Each staged reference was unset
+// before the run, since pick selects only an edge that shows a letter, never a referenced one, and
+// such an edge belongs to this component alone, so clearing them leaves every reference another
+// component kept.
+func (c *mathAttentionClosure) run(lo, hi int) bool {
+	c.staged = c.staged[:0]
+	for index := lo; index <= hi; {
+		target, side := c.pick(index)
+		if target < 0 {
+			index++
+			continue
+		}
+		char := firstRune(c.nodes[target].Text)
+		if side == mathReferenceLast {
+			char = lastRune(c.nodes[target].Text)
+		}
+		if numericReferenceCharacter(int(char)) != char {
+			c.unstage()
+			return false
+		}
+		if c.references == nil {
+			c.references = make([]mathEdges, len(c.nodes))
+		}
+		c.references[target] |= side
+		c.staged = append(c.staged, mathStagedEdge{target, side})
+		index = max(lo, index-1)
+	}
+	return true
+}
+
+// unstage takes back every reference the transaction running now staged.
+func (c *mathAttentionClosure) unstage() {
+	for _, edge := range c.staged {
+		c.references[edge.index] &^= edge.side
+	}
+	c.staged = c.staged[:0]
+}
+
+// pick is the node and side that the boundary between nodes[index-1] and nodes[index] needs
+// referenced by both readers' letters, or -1. A fused run needs the same letters on both sides,
+// and an unfused mark's inner edge needs every letter outside it, so a side that shows a letter the
+// other lacks is referenced, though never inside an unfused mark. A referenced edge shows no
+// letter.
+func (c *mathAttentionClosure) pick(index int) (int, mathEdges) {
+	boundary := c.boundaries[index]
+	left, right := boundary.left, boundary.right
+	if left != 0 && c.referenced(index-1, mathReferenceLast) {
+		left = 0
+	}
+	if right != 0 && c.referenced(index, mathReferenceFirst) {
+		right = 0
+	}
+	if boundary.opens && left&^right != 0 {
+		return index - 1, mathReferenceLast
+	}
+	if boundary.closes && right&^left != 0 {
+		return index, mathReferenceFirst
+	}
+	return -1, 0
+}
+
+// referenced reports whether the closure writes side of nodes[index] as a reference: that side,
+// or either side of a one-code-point text.
+func (c *mathAttentionClosure) referenced(index int, side mathEdges) bool {
+	if c.references == nil {
+		return false
+	}
+	edges := c.references[index]
+	return edges&side != 0 || edges != 0 && mathOneCodePoint(c.nodes[index].Text)
+}
+
+// mathOneCodePoint reports whether text is one code point, whose two edges are one character.
+func mathOneCodePoint(text string) bool {
+	return text != "" && utf8.RuneLen(firstRune(text)) == len(text)
+}
+
+// mathWrittenDigit is mathReferenceFirst for a text whose first character writeInlineText writes
+// as a reference right after a formula (escapeContext's afterFormula): an ASCII digit, which the
+// formula's closing `$` would not close before, where the formula's written marks are the text's
+// own, so no mark syntax stands between them. The browser writes that reference before it flanks
+// attention runs (writeDigitsAfterFormulas), so the edge is punctuation to both readers.
+func mathWrittenDigit(nodes []*Node, marks [][]Mark, index int) mathEdges {
+	node := nodes[index]
+	if index == 0 || node.Type != "text" || node.Text == "" || node.Text[0] < '0' || node.Text[0] > '9' || nodes[index-1].Type != "math_inline" {
+		return 0
+	}
+	if shared := sharedMarks(marks[index-1], marks[index]); shared != len(marks[index-1]) || shared != len(marks[index]) {
+		return 0
+	}
+	return mathReferenceFirst
+}
+
+// mathWrittenEdges is the edges of nodes[index] that writeInlineText writes as references before
+// any plan: a digit right after a formula (mathWrittenDigit); a space or a tab just inside a
+// delimiter run the text opens or closes there (needsInlineEscape's opener and closer); and, in a
+// table cell (cell), a space or a tab that opens the cell's first node or ends its last, where that
+// node is a text under no mark (needsInlineEscape's line start and unfollowed end). The browser
+// writes each as a reference node before it flanks attention runs (writeCellEdgeWhitespace in
+// math.ts for the cell's), so to both readers each is punctuation.
+func mathWrittenEdges(nodes []*Node, marks [][]Mark, index int, cell bool) mathEdges {
+	edges := mathWrittenDigit(nodes, marks, index)
+	node := nodes[index]
+	if node.Type != "text" || node.Text == "" {
+		return edges
+	}
+	bare := len(marks[index]) == 0 && !HasMark(node, "link")
+	if first := node.Text[0]; first == ' ' || first == '\t' {
+		shared := 0
+		if index > 0 {
+			shared = sharedMarks(marks[index-1], marks[index])
+		}
+		if adjacentDelimiter(marks[index][shared:]) != 0 || cell && bare && index == 0 {
+			edges |= mathReferenceFirst
+		}
+	}
+	if last := node.Text[len(node.Text)-1]; last == ' ' || last == '\t' {
+		shared := 0
+		if index+1 < len(nodes) {
+			shared = sharedMarks(marks[index], marks[index+1])
+		}
+		if adjacentDelimiter(marks[index][shared:]) != 0 || cell && bare && index+1 == len(nodes) {
+			edges |= mathReferenceLast
+		}
+	}
+	return edges
+}
+
+// mathBareLink reports whether nodes[index] is a link's text that the writer writes as its address
+// (writtenMarks), which the browser's writer holds as a link of its own: syntax to both readers'
+// scanners, never a text edge a reference can change.
+func mathBareLink(nodes []*Node, marks [][]Mark, index int) bool {
+	return nodes[index].Type == "text" && HasMark(nodes[index], "link") && !containsMark(marks[index], "link")
+}
+
+// mathAttentionEdge classifies the written edge through the run of `*` or `~` that marks begin
+// with at the junction: the readers that see a letter there, Goldmark judging the rune and
+// micromark one UTF-16 unit, which it classifies as the browser's autolink transform does
+// (transformBoundary). A mark of another delimiter, a link or a code span supplies punctuation,
+// except a tilde inside a `*` run, which is unknown because micromark lets an asterisk beside it
+// flank both ways. A formula, a link written as its address (bare), references and escaped syntax
+// are punctuation to both, never the character they stand for. References keep their whole code
+// point when writeInlineText writes them.
+func mathAttentionEdge(node *Node, marks []Mark, last bool, references mathEdges, bare bool) (letters mathReaders, known bool) {
+	if len(marks) > 0 {
+		run := markDelimiter(marks[0])
+		for _, mark := range marks[1:] {
+			switch delimiter := markDelimiter(mark); {
+			case delimiter == run:
+				continue
+			case delimiter == '~':
+				return 0, false
+			default:
+				return 0, true
+			}
+		}
+	}
+	if node.Type == "math_inline" || bare {
+		return 0, true
+	}
+	if node.Type != "text" || node.Text == "" {
+		return 0, false
+	}
+	char, side := firstRune(node.Text), mathReferenceFirst
+	if last {
+		char, side = lastRune(node.Text), mathReferenceLast
+	}
+	if references&side != 0 || references != 0 && utf8.RuneLen(char) == len(node.Text) {
+		return 0, true
+	}
+	if !flankingNeutral(char) {
+		letters |= mathGoldmarkLetter
+	}
+	if !transformBoundary(char) {
+		letters |= mathMicromarkLetter
+	}
+	return letters, true
+}
+
 // delimiterRunAfter reports whether the markdown written right after the text nodes[index],
 // written under next, begins with a delimiter run: the innermost mark the text closes there, or,
 // where it closes none, the first mark the text after it, written under following, opens.
@@ -242,6 +727,26 @@ func opensLabel(marks, following []Mark, after *Node) bool {
 	}
 	shared := sharedMarks(marks, following)
 	return shared == len(marks) && shared < len(following) && following[shared].Type == "link"
+}
+
+// separatorAfter reports whether the first syntax written after a text, its innermost closing
+// mark or else its first opening one, is a separator's `[`: only a strong, emphasis or
+// strikethrough delimiter takes one, and none inside a link label (writeAttentionDelimiter).
+func separatorAfter(next, following []Mark, common int) bool {
+	marks, index := following, common
+	if common < len(next) {
+		marks, index = next, len(next)-1
+	}
+	if index >= len(marks) || containsMark(marks, "link") {
+		return false
+	}
+	return attentionMark(marks[index])
+}
+
+// attentionMark reports whether mark is one of the attention kinds a document holding a formula
+// plans (mathAttentionFlanks): strong, emphasis or strikethrough.
+func attentionMark(mark Mark) bool {
+	return markDelimiter(mark) != 0
 }
 
 // wwwMayFollow reports whether the markdown written so far ends where the browser editor's engine,
@@ -274,6 +779,11 @@ func (r *renderer) wwwMayFollow() bool {
 // another: an autolink stops at any `<`, and the backslash comes before a `<`, which no closer of
 // raw HTML holds and a tag holds only inside a quoted value.
 //
+// In a math rendering a bare URL's boundary is checked against that writing too: a text dollar
+// after a link is written `\$`, whose backslash the GFM tokenizer reads on into the URL, even
+// where the unescaped dollar could start a formula. Such URLs are written with their boundary
+// explicit (an angle autolink for a protocol URL, a full link for www).
+//
 // A spelling that orders marks otherwise than as written is never kept once it fuses a delimiter
 // run (runSpelling.discardsFused), so its writing is thrown away here and in the search
 // (inlineWithEscapes) - except where the run's segments are recorded (runSegments), whose search
@@ -285,9 +795,36 @@ func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineCo
 	r.openers = r.openers[:0]
 	r.markRuns = r.markRuns[:0]
 	r.segments.reset(from)
-	fused = r.writeInlineNodes(nodes, prefix, context, spelling)
+	fused = r.writeInlineNodes(nodes, prefix, context, spelling, nil)
 	if r.err != nil || fused && spelling.discardsFused() && r.segments == nil {
 		return fused
+	}
+	var bounded map[*Node]bool
+	for index, link := range r.bareLinks {
+		// Include the first byte of the next URL, which is not trailing punctuation, so this
+		// scan decides the boundary without reading the same suffix for every adjacent link.
+		stop := r.b.Len()
+		if index+1 < len(r.bareLinks) {
+			stop = r.bareLinks[index+1].from + 1
+		}
+		length, _ := literalURL(r.b.Bytes()[link.from:stop], &literalDomains{from: -1, end: -1})
+		if length == link.to-link.from {
+			continue
+		}
+		if bounded == nil {
+			bounded = make(map[*Node]bool)
+		}
+		bounded[link.node] = true
+	}
+	if len(bounded) > 0 {
+		r.b.Truncate(from)
+		r.openers = r.openers[:0]
+		r.markRuns = r.markRuns[:0]
+		r.segments.reset(from)
+		fused = r.writeInlineNodes(nodes, prefix, context, spelling, bounded)
+		if r.err != nil || fused && spelling.discardsFused() && r.segments == nil {
+			return fused
+		}
 	}
 	written := r.b.Bytes()
 	var escaped []angleOpener
@@ -304,7 +841,7 @@ func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineCo
 	r.escapedOpeners = escaped
 	r.markRuns = r.markRuns[:0]
 	r.segments.reset(from)
-	fused = r.writeInlineNodes(nodes, prefix, context, spelling)
+	fused = r.writeInlineNodes(nodes, prefix, context, spelling, bounded)
 	r.escapedOpeners = nil
 	return fused
 }
@@ -315,6 +852,12 @@ type angleOpener struct {
 	at     int
 	node   *Node
 	offset int
+}
+
+// bareLinkSpan is a URL written bare in a math rendering, before the following markdown is known.
+type bareLinkSpan struct {
+	from, to int
+	node     *Node
 }
 
 // autolinkAt reports whether markdown written after a `<` closes it into an autolink, as goldmark
@@ -465,12 +1008,55 @@ func (r *renderer) escapesOpener(node *Node, offset int) bool {
 	return true
 }
 
+// escapesBrace reports whether the text `}` at offset in node is the next of the braces the run
+// writes `\}` (escapedBraces), which the writing reaches in order.
+func (r *renderer) escapesBrace(node *Node, offset int) bool {
+	if len(r.escapedBraces) == 0 || r.escapedBraces[0] != (textBrace{node: node, offset: offset}) {
+		return false
+	}
+	r.escapedBraces = r.escapedBraces[1:]
+	return true
+}
+
+// withEscapedBraces is written, the image node's written alt text or, where resource holds, the
+// resource written after node, with a backslash before each of the run's next braces in it
+// (escapedBraces). It keeps the writer's spelling and adds only the protective escapes the line
+// scan requires, which preserve the value, as they preserve prose text.
+func (r *renderer) withEscapedBraces(node *Node, resource bool, written string) string {
+	next := func() bool {
+		return len(r.escapedBraces) > 0 && r.escapedBraces[0].node == node && r.escapedBraces[0].resource == resource
+	}
+	if !next() {
+		return written
+	}
+	var out strings.Builder
+	out.Grow(len(written) + 1)
+	from := 0
+	for next() {
+		at := r.escapedBraces[0].offset
+		out.WriteString(written[from:at])
+		out.WriteByte('\\')
+		from = at
+		r.escapedBraces = r.escapedBraces[1:]
+	}
+	out.WriteString(written[from:])
+	return out.String()
+}
+
 // writeInlineNodes writes nodes in spelling for writeInlineRun, recording each text `<` it writes
 // as it is (angleOpener).
-func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
-	escapePipes := context.tableCell
+func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling, bounded map[*Node]bool) (fused bool) {
+	escapePipes := context.boundaries.cell
+	r.bareLinks = r.bareLinks[:0]
 	r.htmlLine = 0
+	writing := formulaBoundaries(nodes, context.boundaries, bounded)
+	r.escapedBraces, r.explicitWWW = writing.escaped, writing.explicitWWW
+	r.lineSlots, r.lineCode, r.slotLineAt = writing.lines, writing.padded, 0
+	r.codeFences = writing.fences
 	var active []Mark
+	// base is the marks written open before a text in the order a links-inside writing orders them
+	// before it moves a link inside (orderMarks), which can differ from active.
+	var base []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	segment := 0
 	for index, n := range nodes {
@@ -478,28 +1064,42 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			return fused
 		}
 		switch n.Type {
-		case "text":
-			cuts := r.segments.cutsIn(index, segment)
-			first := r.segments.spellingOf(segment, spelling)
-			spelling = r.segments.spellingOf(segment+len(cuts), spelling)
-			textSegment := segment
-			segment += len(cuts)
+		case "text", "math_inline":
+			var cuts []runCut
+			first, textSegment := spelling, segment
+			if r.segments != nil {
+				cuts = r.segments.cutsIn(index, segment)
+				first = r.segments.spellingOf(segment, spelling)
+				spelling = r.segments.spellingOf(segment+len(cuts), spelling)
+				segment += len(cuts)
+			}
 			wwwBare := !spelling.angleURLs
 			// A www link is written bare only where the character written before it is one a www
 			// URL may follow (wwwMayFollow); elsewhere its marks are written again with the link.
 			// Every delimiter a mark closes or opens with ends in punctuation, a symbol or a space,
 			// which a www URL may follow, so the link is written again only where no mark closed or
 			// opened before it: the first writing wrote nothing and changed no state to take back.
-			bareHere := wwwBare
-			var next, following []Mark
+			// A bounded www link is among explicitWWW (formulaBoundaries).
+			bareHere := wwwBare && !r.explicitWWW[n]
+			var next, following, nextBase []Mark
 			var common int
 			var flankFirst bool
 			for {
-				next, following = orderMarks(active, spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling)
+				next, following, nextBase = r.orderMarks(active, base, r.spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling, context.formulaAttention)
+				if spelling.order == marksAsWritten && context.mathMarkers != nil {
+					// Both lists are the writer's own copies (spelledMarks), and every later
+					// analysis of the run's delimiters reads them, so each written span's opener,
+					// closer and the escapes beside them all see its marker.
+					next = withAttentionMarkers(next, context.mathMarkers[index])
+					if index+1 < len(nodes) {
+						following = withAttentionMarkers(following, context.mathMarkers[index+1])
+					}
+				}
 				common = sharedMarks(active, next)
 				marksFrom := r.b.Len()
+				separate := spelling.separateAttention && !containsMark(active, "link")
 				for i := len(active) - 1; i >= common; i-- {
-					r.closeInlineMark(active[i], escapePipes)
+					r.closeInlineMark(active[i], nodes[index-1], escapePipes, separate)
 				}
 				closed := r.b.Len()
 				if fusesRuns(active, next, common) {
@@ -511,12 +1111,16 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				afterRun := len(active) != common && len(next) == common && first.flanking ||
 					fusesRuns(active, next, common) && writtenWith(next[common:], markDelimiter(next[common])) && first.flankingFused
 				flankFirst = afterRun && r.closesAfterPunctuation() && !flankingNeutral(firstRune(n.Text))
+				separate = spelling.separateAttention && !containsMark(next, "link")
 				for _, mark := range next[common:] {
-					r.openInlineMark(mark, nodes, index, spelling.codeAlone)
+					r.openInlineMark(mark, nodes, index, spelling.codeAlone, separate)
 				}
 				r.recordMarkRuns(marksFrom, closed)
-				wroteRun := r.b.Len() > marksFrom && (r.endsWith('*') || r.endsWith('~'))
+				wroteRun := r.b.Len() > marksFrom && r.markRunByte(r.b.Bytes()[r.b.Len()-1])
 				flankFirst = flankFirst || first.flankingAll && wroteRun && !flankingNeutral(firstRune(n.Text))
+				if first.order == marksAsWritten && context.mathFlanks != nil {
+					flankFirst = flankFirst || context.mathFlanks[index]&mathReferenceFirst != 0
+				}
 				if position.atLineStart && (len(active) != common || len(next) != common) {
 					position.afterMarker = true
 				}
@@ -528,9 +1132,19 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			marks := visibleMarks(n.Marks)
 			// An email link the spelling writes as its address is text outside a link to the escapes.
 			hasLink := containsMark(marks, "link") && !(spelling.bareEmails && isBareEmailLink(n, marks))
-			active = next
-			if isAngleURLLink(n, marks, escapePipes) || spelling.angleURLs && isBareURLLink(n, marks, escapePipes) {
-				// An autolink's text is literal to both parsers, so it takes no escape.
+			active, base = next, nextBase
+			if n.Type == "math_inline" {
+				// In a table cell each `|` of the source is written `\|`, as GFM writes one in a code
+				// span, and the cell's reader takes that backslash out again (unescapeTablePipes).
+				r.writeSyntax("$" + escapeTablePipes(MathSource(n), escapePipes) + "$")
+				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
+				continue
+			}
+			address := writtenAsAddress(n, marks, escapePipes, r.holdsFormula)
+			if address && (isAngleURLLink(n, marks, escapePipes) || spelling.angleURLs || bounded[n] || r.holdsFormula) {
+				// An autolink's text is literal to both parsers, so it takes no escape. A document
+				// holding a formula writes each address it writes in brackets, as the browser editor
+				// does, and one the brackets cannot hold as an explicit link (writtenAsAddress).
 				r.writeSyntax("<" + n.Text + ">")
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
@@ -539,14 +1153,19 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			// written as its bytes unless the spelling writes it as text with its scheme colon
 			// escaped (bareURLColons): the tokenizer then reads no URL there, so a delimiter run
 			// written after it stays a delimiter run rather than being read on into the URL, and
-			// the transform, which reads the decoded text, links the URL again.
-			bareURL := isBareURLLink(n, marks, escapePipes) && literalLength(n.Text) != 0
+			// the transform, which reads the decoded text, links the URL again. An address the
+			// branch above leaves is a bare URL (writtenAsAddress, isBareURLLink).
+			bareURL := address && literalLength(n.Text) != 0
 			if bareURL && !spelling.bareURLColons || bareHere && isBareWWWLink(n, marks, escapePipes) {
 				// The tokenizer reads a bare URL's bytes as they are written, a backslash among
 				// them, so its text takes no escape either. A www URL begins only after some
 				// characters; where its run does not read back, the angleURLs spelling writes it as
 				// an explicit link.
+				from := r.b.Len()
 				r.writeSyntax(n.Text)
+				if r.math {
+					r.bareLinks = append(r.bareLinks, bareLinkSpan{from: from, to: r.b.Len(), node: n})
+				}
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
 			}
@@ -554,33 +1173,43 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				spelling.flankingFused && fusesBeforePunctuation(nodes, index, next, following) ||
 				spelling.flankingAll && delimiterRunAfter(nodes, index, next, following)
 			flankLast := beforeRun && !flankingNeutral(lastRune(n.Text))
+			if spelling.order == marksAsWritten && context.mathFlanks != nil {
+				flankLast = flankLast || context.mathFlanks[index]&mathReferenceLast != 0
+			}
 			// The brackets rule follows the marks actually written, not hasLink: an autolink's
 			// link mark is stripped above. The verdict itself was taken when the link opened.
 			label := labelBracketsNone
 			if containsMark(next, "link") {
 				label = r.labelBrackets
 			}
+			// The browser's parser drops a U+FEFF that opens the markdown as a byte-order mark, so a
+			// document holding a formula writes one there as its reference, as the browser does.
+			flankFirst = flankFirst || r.holdsFormula && r.b.Len() == 0 && prefix == "" && !escapePipes && firstRune(n.Text) == '\uFEFF'
+			after := sharedMarks(next, following)
 			text := escapeContext{
 				footnoteLabels: r.footnoteLabels,
+				math:           r.math,
 				tableCell:      escapePipes,
 				label:          label,
 				followed:       index+1 < len(nodes) || len(next) > 0,
-				beforeLabel:    index+1 < len(nodes) && opensLabel(next, following, nodes[index+1]),
-				heading:        context.heading,
-				paragraph:      context.paragraph,
-				marked:         len(next) > 0,
-				opener:         adjacentDelimiter(next[common:]),
-				closer:         adjacentDelimiter(next[sharedMarks(next, following):]),
-				flankFirst:     flankFirst,
-				flankLast:      flankLast,
-				cuts:           cuts,
-				segment:        textSegment,
+				beforeLabel: index+1 < len(nodes) && opensLabel(next, following, nodes[index+1]) ||
+					spelling.separateAttention && separatorAfter(next, following, after),
+				afterFormula: r.math && index > 0 && nodes[index-1].Type == "math_inline",
+				heading:      context.boundaries.heading,
+				paragraph:    context.paragraph,
+				marked:       len(next) > 0,
+				opener:       adjacentDelimiter(next[common:]),
+				closer:       adjacentDelimiter(next[after:]),
+				flankFirst:   flankFirst,
+				flankLast:    flankLast,
+				cuts:         cuts,
+				segment:      textSegment,
 			}
 			text.spell(first, hasLink, bareURL)
 			r.writeInlineText(n, &position, prefix, text)
 		case "hardbreak":
-			r.closeMarks(active, escapePipes)
-			active = nil
+			r.closeMarks(active, nodes[:index], escapePipes, spelling.separateAttention)
+			active, base = nil, nil
 			// A hard break is a backslash or two spaces before the newline. After text that
 			// already ends in a backslash the first form reads as one escaped backslash and a
 			// soft break, losing the line break, so the break is written as two spaces there.
@@ -612,29 +1241,36 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			}
 			position = inlinePosition{atLineStart: true, atTextStart: true, afterLine: true}
 		case "image":
-			r.closeMarks(active, escapePipes)
-			active = nil
+			r.closeMarks(active, nodes[:index], escapePipes, spelling.separateAttention)
+			active, base = nil, nil
 			image := attrsOf[ImageAttrs](n.Attrs.Core)
-			src, alt, title := image.Src.Value(), image.Alt.Value(), image.Title.Value()
-			r.writeSyntax("![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes) + titleSuffix(title, escapePipes) + ")")
+			alt := r.withEscapedBraces(n, false, imageAlt(image.Alt.Value(), context))
+			r.writeSyntax("![" + alt + "](" + r.withEscapedBraces(n, true, imageResource(image, escapePipes, r.holdsFormula)) + ")")
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
-			r.closeMarks(active, escapePipes)
-			active = nil
+			r.closeMarks(active, nodes[:index], escapePipes, spelling.separateAttention)
+			active, base = nil, nil
+			// HTML right after a text space written as a line ending (writeInlineText) stands at the
+			// start of that line, as HTML right after a hard break does, and its line is judged as
+			// that one is. Only an HTML node pays for the check, so text and breaks cost no more.
+			afterSlot := r.slotLineAt > 0 && r.slotLineAt == r.b.Len()
+			if afterSlot {
+				r.htmlLineAt = r.slotLineAt
+			}
 			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
-			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n])
+			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n] || afterSlot)
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
-			r.closeMarks(active, escapePipes)
-			active = nil
+			r.closeMarks(active, nodes[:index], escapePipes, spelling.separateAttention)
+			active, base = nil, nil
 			label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
-			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]")
+			r.writeSyntax("[^" + escapeFootnoteLabel(label, r.math) + "]")
 			position.atLineStart, position.atTextStart = false, false
 		default:
 			r.err = fmt.Errorf("%w: cannot render inline %q", ErrSchema, n.Type)
 		}
 	}
-	r.closeMarks(active, escapePipes)
+	r.closeMarks(active, nodes, escapePipes, spelling.separateAttention)
 	r.endLine(false)
 	return fused
 }
@@ -703,12 +1339,16 @@ func (r *renderer) endLine(continues bool) {
 }
 
 // shiftOffsets moves by bytes each offset the inline run being written recorded past after - a
-// text `<` written as it is (openers), a delimiter run beside a text (markRuns) and a cut of a run
-// whose segments are recorded (runSegments.shift) - where the writer wrote by more bytes at after.
-// Each is recorded in the order it is written, so those past after are the last ones recorded.
+// text `<` (openers), a bare URL span (bareLinks), a mark's delimiter run (markRuns), and recorded
+// cuts (runSegments.shift) - where the writer wrote by more bytes at after. Each is recorded in
+// writing order, so those past after are the last ones recorded.
 func (r *renderer) shiftOffsets(after, by int) {
 	for index := len(r.openers) - 1; index >= 0 && r.openers[index].at > after; index-- {
 		r.openers[index].at += by
+	}
+	for index := len(r.bareLinks) - 1; index >= 0 && r.bareLinks[index].from > after; index-- {
+		r.bareLinks[index].from += by
+		r.bareLinks[index].to += by
 	}
 	for index := len(r.markRuns) - 1; index >= 0 && r.markRuns[index].start > after; index-- {
 		r.markRuns[index].start += by
@@ -740,43 +1380,72 @@ func (r *renderer) refusedByTheBrowserReading(written []byte, lineFrom int, cand
 	return refused
 }
 
-func (r *renderer) closeMarks(marks []Mark, escapePipes bool) {
+// closeMarks closes marks, innermost first, after the last of written, the nodes written so far,
+// which stands under them, and records the delimiter runs it writes (recordMarkRuns). A writing
+// that separates attention (runSpelling.separateAttention) does so outside a link label.
+func (r *renderer) closeMarks(marks []Mark, written []*Node, escapePipes, separateAttention bool) {
 	from := r.b.Len()
+	separate := separateAttention && !containsMark(marks, "link")
 	for i := len(marks) - 1; i >= 0; i-- {
-		r.closeInlineMark(marks[i], escapePipes)
+		r.closeInlineMark(marks[i], written[len(written)-1], escapePipes, separate)
 	}
 	r.recordMarkRuns(from, r.b.Len())
 }
 
-func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone bool) {
+// Link labels suppress padding because nested empty links would become literal text.
+func (r *renderer) writeAttentionDelimiter(mark Mark, separate bool) {
+	separate = separate && attentionMark(mark)
+	if separate {
+		r.writeSyntax("[]()")
+	}
+	r.writeSyntax(openMark(mark))
+	if separate {
+		r.writeSyntax("[]()")
+	}
+}
+
+func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone, separate bool) {
 	if mark.Type == "link" {
 		r.labelBrackets = linkLabelBrackets(linkLabel(nodes, index, mark))
 	}
 	if mark.Type != "inlineCode" {
-		r.writeSyntax(openMark(mark))
+		r.writeAttentionDelimiter(mark, separate)
 		return
 	}
 	if alone {
 		nodes, index = nodes[index:index+1], 0
 	}
 	r.inlineCodeFence, r.inlineCodePadded = inlineCodeFence(nodes, index)
+	if fence := r.codeFences[nodes[index]]; fence != "" {
+		r.inlineCodeFence = fence
+	}
 	r.writeSyntax(r.inlineCodeFence)
-	if r.inlineCodePadded {
+	if len(r.lineCode) > 0 && r.lineCode[0] == nodes[index] {
+		// The span's value stands after a line ending, which the text writer writes, and before a
+		// space: the two are the padding both readers take off it (lineCode).
+		r.inlineCodePadded = true
+	} else if r.inlineCodePadded {
 		r.writeSyntax(" ")
 	}
 }
 
-func (r *renderer) closeInlineMark(mark Mark, escapePipes bool) {
-	if mark.Type != "inlineCode" {
-		r.writeSyntax(closeMark(mark, escapePipes))
-		return
+// closeInlineMark writes what closes mark after last, the node written under it: a link's resource
+// (linkResource), with a backslash before each brace in it the line scan keeps from closing a
+// held group (formulaBoundaries), a code span's fence, or the delimiter that opened another mark.
+func (r *renderer) closeInlineMark(mark Mark, last *Node, escapePipes, separate bool) {
+	switch mark.Type {
+	case "link":
+		r.writeSyntax("](" + r.withEscapedBraces(last, true, linkResource(mark, escapePipes, r.holdsFormula)) + ")")
+	case "inlineCode":
+		if r.inlineCodePadded {
+			r.writeSyntax(" ")
+		}
+		r.writeSyntax(r.inlineCodeFence)
+		r.inlineCodeFence = ""
+		r.inlineCodePadded = false
+	default:
+		r.writeAttentionDelimiter(mark, separate)
 	}
-	if r.inlineCodePadded {
-		r.writeSyntax(" ")
-	}
-	r.writeSyntax(r.inlineCodeFence)
-	r.inlineCodeFence = ""
-	r.inlineCodePadded = false
 }
 
 func inlineCodeFence(nodes []*Node, index int) (string, bool) {
@@ -788,7 +1457,42 @@ func inlineCodeFence(nodes []*Node, index int) (string, bool) {
 		content.WriteString(node.Text)
 	}
 	value := content.String()
-	return strings.Repeat("`", longestRun(value, '`')+1), inlineCodePadding(value)
+	return codeSpanFence(value), inlineCodePadding(value)
+}
+
+// codeSpanFence is the fence the writer writes around a code span whose text is value: one
+// backtick more than its longest run of them, so no run inside closes it.
+func codeSpanFence(value string) string {
+	return strings.Repeat("`", longestRun(value, '`')+1)
+}
+
+// boundaryCodeFence prefers a free one- or two-backtick run, neither of which can open a fenced
+// code block when a boundary slot starts the span's line. If neither is free, use the ordinary
+// fence. Only code spans using a boundary slot take this spelling; base grammar stays unchanged.
+func boundaryCodeFence(value string) string {
+	longest, short := 0, uint8(0)
+	for at := 0; at < len(value); {
+		if value[at] != '`' {
+			at++
+			continue
+		}
+		start := at
+		for at < len(value) && value[at] == '`' {
+			at++
+		}
+		width := at - start
+		longest = max(longest, width)
+		if width <= 2 {
+			short |= 1 << (width - 1)
+		}
+	}
+	if short&1 == 0 {
+		return "`"
+	}
+	if short&2 == 0 {
+		return "``"
+	}
+	return strings.Repeat("`", longest+1)
 }
 
 // inlineCodePadding reports whether a code span's text is written with a space inside each
@@ -858,18 +1562,54 @@ func (r *renderer) writeText(value string) {
 	r.b.WriteString(value)
 }
 
+// withLineSlots is node's text with the run's next line slots, the first of which stands in it,
+// written as line endings. Their offsets do not move: a space and a line feed are each one byte.
+// The text writer's usual escapes protect neighbouring whitespace and a backslash that would make
+// the break hard.
+func (r *renderer) withLineSlots(node *Node) string {
+	var value strings.Builder
+	value.Grow(len(node.Text))
+	written := 0
+	for len(r.lineSlots) > 0 && r.lineSlots[0].node == node {
+		at := r.lineSlots[0].offset
+		value.WriteString(node.Text[written:at])
+		value.WriteByte('\n')
+		written = at + 1
+		r.lineSlots = r.lineSlots[1:]
+	}
+	value.WriteString(node.Text[written:])
+	return value.String()
+}
+
 // leadingMarkReference is what the renderer writes for a U+FEFF of a text where it would be the
 // rendering's first character (writeInlineText): a character reference, which a whole text's
 // reader reads as the character, where it drops a U+FEFF written as itself.
 const leadingMarkReference = "&#xFEFF;"
 
+// leadingMarkReferences are each reference the renderer writes for a U+FEFF of a text where it
+// would be the rendering's first character: leadingMarkReference, and, in a document holding a
+// formula, the decimal reference its flanking writes (flankFirst).
+var leadingMarkReferences = []string{leadingMarkReference, numericEntity('\uFEFF')}
+
 func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix string, context escapeContext) {
-	if HasMark(node, "inlineCode") {
+	// One switch decides a text's kind, so a text that holds no line slot pays nothing for them.
+	value := node.Text
+	switch {
+	case HasMark(node, "inlineCode"):
 		// A code span's text is written as it is; a line feed in it still ends a line. In a table
 		// cell each pipe is written `\|`, which both parsers read back as the code's pipe. Code
 		// holding an odd run of backslashes before a pipe has no spelling there, and tableRow takes
 		// each such pipe out of the code before it reaches here (codePipesOutOfCode).
-		value := escapeTablePipes(node.Text, context.tableCell)
+		value = escapeTablePipes(node.Text, context.tableCell)
+		// A span whose value stands after a line ending (lineCode) writes that line ending first,
+		// and the textblock's prefix after it, as a hard break's next line stands behind it: the
+		// value opens with no whitespace for a container to take in the prefix's place
+		// (codeStartsLine).
+		padLine := len(r.lineCode) > 0 && r.lineCode[0] == node
+		if padLine {
+			value = "\n" + value
+			r.lineCode = r.lineCode[1:]
+		}
 		endsLine := false
 		for {
 			lineEnd := strings.IndexByte(value, '\n')
@@ -880,18 +1620,19 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			r.endLine(true)
 			r.writeText(value[lineEnd : lineEnd+1])
 			value = value[lineEnd+1:]
-			if r.takesCodeLineIndent(value) || codeLineOpensHTML(value) {
+			if padLine || r.takesCodeLineIndent(value) || codeLineOpensHTML(value) {
 				r.writeSyntax(prefix)
 			}
+			padLine = false
 			endsLine, position.afterLine = value == "", true
 		}
 		r.writeText(value)
 		position.atLineStart = endsLine
 		position.atTextStart = position.atLineStart
 		return
+	case len(r.lineSlots) > 0 && r.lineSlots[0].node == node:
+		value = r.withLineSlots(node)
 	}
-
-	value := node.Text
 	context.scan = newForwardScan(value)
 	segmentStart := 0
 	lineStart, textLineStart := -1, -1
@@ -910,7 +1651,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		width := utf8.RuneLen(char)
 		context.textLineStart = textLineStart
 		context.afterMarker = position.afterMarker
-		escape := needsInlineEscape(value, byteOffset, char, context) || char == '<' && r.escapesOpener(node, byteOffset)
+		escape := needsInlineEscape(value, byteOffset, char, context) || char == '<' && r.escapesOpener(node, byteOffset) || char == '}' && r.escapesBrace(node, byteOffset)
 		if lineStart >= 0 && r.heldLineStart == nil {
 			switch lineStartOf(value, lineStart, byteOffset, char, escape, context.paragraph) {
 			case lineStartEscaped:
@@ -924,7 +1665,12 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 				lineStart = -1
 			}
 		}
-		flank := byteOffset == 0 && context.flankFirst || byteOffset+width == len(value) && context.flankLast
+		// A formula's closing `$` followed by a digit does not close it, so a text written right
+		// after a formula's closing `$`, no mark syntax between, writes its first digit as a
+		// reference. A text dollar right before a formula's opener is escaped as any other is
+		// (`\$$x$`): a dollar written as an escape keeps no following `$` from opening a formula.
+		flank := byteOffset == 0 && (context.flankFirst || context.afterFormula && r.endsWith('$') && char >= '0' && char <= '9') ||
+			byteOffset+width == len(value) && context.flankLast
 		if flank {
 			// A character reference is punctuation to the flanking rules, where the letter or
 			// digit it stands for keeps the delimiter run beside it from opening or closing. A
@@ -965,6 +1711,13 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			r.writeText(value[segmentStart:byteOffset])
 			segmentStart = byteOffset
 			r.endLine(true)
+			if node.Text[byteOffset] == ' ' {
+				// A space written as a line ending (withLineSlots): the next line stands behind the
+				// textblock's prefix, as a hard break's next line does.
+				r.writeSyntax("\n" + prefix)
+				r.slotLineAt = r.b.Len()
+				segmentStart = byteOffset + width
+			}
 			lineStart, textLineStart = byteOffset+width, byteOffset+width
 			position.afterLine = true
 		}

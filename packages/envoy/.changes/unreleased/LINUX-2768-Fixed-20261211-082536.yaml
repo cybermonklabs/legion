@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    Expose dispatchblocks.GrammarOf so readers outside Envoy can compare each rendered block body
+    in its effective grammar. It uses Dispatch's shared stamp and grammar rules: missing stamps
+    read as base, math stamps distinguish dollar text, and dollar-free bodies read alike under
+    either grammar.
+time: 2026-12-11T08:25:36Z
+custom:
+    Issue: LINUX-2768

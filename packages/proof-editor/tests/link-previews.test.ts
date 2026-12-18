@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { LinkPreviewDrawer } from "../src/link-previews";
+import { mathBlockSchema } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 
 /** A drawer of every link under example.test: each widget names the address it was drawn for. */
@@ -73,6 +74,27 @@ test("a link alone under emphasis gets a preview, as a rendered body draws it, a
       expect(previews(view).every(({ before }) => before === "P")).toBe(true);
     },
     { drawLinkPreview }
+  );
+});
+
+test("a link whose words are a formula, or hold one, gets a preview, as a rendered body draws it, and a formula beside a link gets none", async () => {
+  const { drawLinkPreview, drawn } = fakeDrawer();
+  await withMarksEditor(
+    [
+      "[$x$](https://example.test/formula)",
+      "[the $x$ case](https://example.test/holds)",
+      "[the parser](https://example.test/beside)$x$",
+      "[$x$](https://example.test/first)[$y$](https://example.test/second)",
+    ].join("\n\n"),
+    ({ view }) => {
+      // A schema that reads no math holds each formula as text, where the row passes without the
+      // formula rule.
+      expect(view.dom.querySelectorAll("[data-math]")).toHaveLength(5);
+      expect(view.dom.querySelectorAll("a [data-math]")).toHaveLength(4);
+      expect(drawn).toEqual(["https://example.test/formula", "https://example.test/holds"]);
+      expect(previews(view).every(({ before }) => before === "P")).toBe(true);
+    },
+    { blockSchema: mathBlockSchema, drawLinkPreview }
   );
 });
 

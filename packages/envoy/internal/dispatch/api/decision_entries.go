@@ -51,10 +51,12 @@ import (
 // (text_changed_event), stale, true when the decision's own words differ from those at the version
 // the tuple was written in and from those at the version that stood when the node's text last
 // changed, and changed_since_tie, true when the node's text changed after the tuple
-// (model.DecisionLink). readings are the `reading` nodes, at any state but gone, whose part_of
-// reaches this node, each with its node state and the far end of its authored_by tuple, null where
-// it holds none; a reading whose own document an earlier build's delete marked is left out, its
-// node and tuples kept (this build marks and restores no document).
+// (model.DecisionLink). Each link's `to` is the spec node with its stored excerpt as text, and for
+// a caller that sent `Dispatch-Trees: 1` that excerpt's tree as text_tree, read in the grammar of
+// the version it was cut from (shapeDecisionLinks). readings are the `reading` nodes, at any state
+// but gone, whose part_of reaches this node, each with its node state and the far end of its
+// authored_by tuple, null where it holds none; a reading whose own document an earlier build's
+// delete marked is left out, its node and tuples kept (this build marks and restores no document).
 type decisionEntry struct {
 	Node     decisionEntryNode      `json:"node"`
 	Ref      string                 `json:"ref"`
@@ -68,7 +70,8 @@ type decisionEntry struct {
 
 	Text string `json:"text"`
 	// TextTree is Text read as the tree a reader is shown, present only for a caller that sent
-	// `Dispatch-Trees: 1`.
+	// `Dispatch-Trees: 1`: a decision's in the grammar the render of its own words wrote, an ask's
+	// question in the input grammar and a block ask's as its question draws (askQuestionPart).
 	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
 	TextSHA256 string                   `json:"text_sha256"`
 
@@ -95,12 +98,12 @@ type decisionEntry struct {
 	KeptBy            *string          `json:"kept_by"`
 	KeptTextSum       *string          `json:"kept_text_sum"`
 
-	Replaced       bool                 `json:"replaced"`
-	Kept           *model.DecisionKeep  `json:"kept"`
-	WaitingReview  bool                 `json:"waiting_review"`
-	ChangedVersion int                  `json:"changed_version"`
-	ChangedAt      *time.Time           `json:"changed_at"`
-	Shaped         []model.DecisionLink `json:"shaped"`
+	Replaced       bool                `json:"replaced"`
+	Kept           *model.DecisionKeep `json:"kept"`
+	WaitingReview  bool                `json:"waiting_review"`
+	ChangedVersion int                 `json:"changed_version"`
+	ChangedAt      *time.Time          `json:"changed_at"`
+	Shaped         []decisionLinkRead  `json:"shaped"`
 	// FromAsk is, for a decision node, the id of each ask its from_ask tuples reach (the questions
 	// it settles, decisionread's Decision.Asks), and [] for an ask's own entry.
 	FromAsk  []string          `json:"from_ask"`
@@ -108,6 +111,12 @@ type decisionEntry struct {
 
 	// openedAt is the ask row's created_at, which orders the open asks among themselves.
 	openedAt time.Time
+	// textMath is the grammar Text is written in, decisionread's displaymodel.Decision.TextMath:
+	// the grammar the render of a decision's own words wrote, false for an ask's question.
+	textMath bool
+	// flatText is whether Text is a block ask's question (asks.block_id), a copy of its block's
+	// flat text.
+	flatText bool
 }
 
 // decisionEntryNode names a node of the store: its kind and its id as graph_nodes keys it.
@@ -296,12 +305,17 @@ func decisionEntriesRead() string {
 // whose stored value does not parse - an answer state or an uncertainty outside its type, a
 // selection or a resolution that is no JSON of its shape, a time that is none, or a value
 // decisionread refuses - is left out and logged, and the read goes on. reader is the answer's
-// own, and each entry registers its text with it once the slice has stopped growing.
+// own, and each entry registers its text with it once the slice has stopped growing, in the
+// grammar its origin gives, a block ask's as its question draws (askQuestionPart). Each entry's
+// links are copied into the dashboard's shape (decisionLinkReads), and GET
+// /api/v1/issues/{key}/decisions alone registers their excerpt trees (shapeDecisionLinks).
 //
 // It answers too the Decisions read's old `decisions` member: decisionread's displaymodel.Decision of
 // each entry that is a decision node or an answered ask, in the order of the entries, a `decision`
 // block a person decided and nobody kept answered kind `person` (compatDecision), so a page of the
-// release before reads what the store holds.
+// release before reads what the store holds. GET /api/v1/issues/{key}/decisions answers each one
+// with its entry's links (decisionReads), and GET /api/v2/issues/{key}/decisions pages it as it
+// stands.
 func (s *server) decisionEntries(ctx context.Context, who model.Actor, key string, reader *displayTreeReader) ([]decisionEntry, []displaymodel.Decision, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -348,6 +362,7 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 		}
 		if entry.Node.Kind == graphstore.KindAsk {
 			entry.Kind, entry.Question, entry.Urgency, entry.Multiple = "person", question, urgency, multiple
+			entry.flatText = askBlock != ""
 			if opened != nil {
 				entry.openedAt = *opened
 			}
@@ -408,13 +423,13 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 		if !found {
 			continue
 		}
-		entry.Ref, entry.Text, entry.TextSHA256 = decision.Ref, decision.Text, decision.TextSHA256
+		entry.Ref, entry.Text, entry.TextSHA256, entry.textMath = decision.Ref, decision.Text, decision.TextSHA256, decision.TextMath
 		entry.Replaced, entry.Kept, entry.WaitingReview = decision.Replaced, decision.Kept, decision.WaitingReview
 		if decision.Kept != nil {
 			keptBy, keptSum := decision.Kept.KeptBy, decision.Kept.TextSHA256
 			entry.KeptBy, entry.KeptTextSum = &keptBy, &keptSum
 		}
-		entry.ChangedVersion, entry.ChangedAt, entry.Shaped = decision.ChangedVersion, decision.ChangedAt, decision.Links
+		entry.ChangedVersion, entry.ChangedAt = decision.ChangedVersion, decision.ChangedAt
 		entry.FromAsk = []string{}
 		if entry.Node.Kind != graphstore.KindAsk {
 			entry.FromAsk = append(entry.FromAsk, decision.Asks...)
@@ -423,41 +438,60 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	}
 	entries = read
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].before(entries[j]) })
+	for index := range entries {
+		entries[index].Shaped = decisionLinkReads(byNode[entries[index].Node].Links)
+	}
 	// kept for one release: compat-objects
 	decisions := []displaymodel.Decision{}
 	// kept for one release: compat-objects
-	compatNodes := []decisionEntryNode{}
+	compatEntries := []int{}
 	// kept for one release: compat-objects
-	for _, entry := range entries {
+	for index, entry := range entries {
 		if entry.Kind == "agent" || (entry.Kind == "person" && entry.AnswerState != nil && *entry.AnswerState == "answered") {
 			decisions = append(decisions, compatDecision(entry, byNode[entry.Node]))
-			compatNodes = append(compatNodes, entry.Node)
+			compatEntries = append(compatEntries, index)
 		}
 	}
 	// An entry's text is read as a whole text (blockTreeSource.piece unset): an ask's is its
-	// question, read as every read of the question reads it, and a decision's is its block rendered
-	// alone (decisionread's ownWords), which opens with the block's own line.
+	// question, read as every read of the question reads it - a block ask's as its other reads draw
+	// it (displayTreeReader.askCopy) - and a decision's is its block rendered alone
+	// (decisionread's ownWords), which opens with the block's own line.
 	called := s.entryFootnotes(ctx, entries, reader)
+	registerText := func(entry *decisionEntry, field *displaymodel.DisplayTree, text string, math bool) {
+		if entry.flatText {
+			reader.askCopy(pmdoc.DisplayLatest, askRef{ask: entry.Node.ID, part: askQuestionPart, block: true}, text, fieldText(field, text).assign)
+			return
+		}
+		// A decision's words are its render's (TextMath); any other ask's question is request input.
+		source := called[entry.Node]
+		source.text = pmdoc.InputText(text)
+		if entry.Node.Kind == refs.BlockNodeKind {
+			source.text = pmdoc.RenderedText(text, math)
+		}
+		registerBlockTree(reader, pmdoc.DisplayLatest, field, source)
+	}
 	for index := range entries {
-		registerBlockTree(reader, pmdoc.DisplayLatest, &entries[index].TextTree, entries[index].Text, called[entries[index].Node])
-		reader.textOf(&entries[index].AnswerTree, entries[index].Answer)
+		entry := &entries[index]
+		registerText(entry, &entry.TextTree, entry.Text, entry.textMath)
+		reader.textOf(&entry.AnswerTree, entry.Answer, pmdoc.InputText)
 	}
 	// kept for one release: compat-objects
 	for index := range decisions {
-		registerBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
+		registerText(&entries[compatEntries[index]], &decisions[index].TextTree, decisions[index].Text, decisions[index].TextMath)
 	}
 	return entries, decisions, nil
 }
 
-// entryFootnotes is, by each entry's node, the source of the tree of its text (blockTreeSource):
-// the footnotes its text calls that its document defines outside its block, read from the parse
-// of the document as it stands, as the batched reference read reads a block's (calledFootnotes).
-// An entry's text is its block's content, cut out of its document, so it holds no definition the
-// document writes outside the block, and read alone it reads a call of such a label as text,
-// where the document reads, and the browser editor holds, a reference. Only an entry whose text
-// holds a call at all (`[^`) and that its document still holds is read, and nothing is read for a
-// caller that asked for no trees (reader nil). A document that cannot be read or parsed leaves
-// its entries the trees of their texts alone, and the failure is logged.
+// entryFootnotes is, by each entry's node, the footnotes its text calls that its document defines
+// outside its block (blockTreeSource's labels), read from the parse of the document as it stands,
+// as the batched reference read reads a block's (calledFootnotes). A block ask's entry is drawn as
+// its question draws (askQuestionPart), which reads no labels, so it is read for none. Any other
+// entry's text is its block's content, cut out of its document, so it holds no definition the
+// document writes outside the block, and read alone it reads a call of such a label as text, where
+// the document reads, and the browser editor holds, a reference. Only an entry whose text holds a
+// call at all (`[^`) and that its document still holds is read, and nothing is read for a caller
+// that asked for no trees (reader nil). A document that cannot be read or parsed leaves its
+// entries the trees of their texts alone, and the failure is logged.
 func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *displayTreeReader) map[decisionEntryNode]blockTreeSource {
 	if reader == nil {
 		return nil
@@ -465,7 +499,7 @@ func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, re
 	var keys []decisionEntryNode
 	var texts map[decisionEntryNode]drawnText
 	for _, entry := range entries {
-		if entry.Document == nil || !strings.Contains(entry.Text, "[^") {
+		if entry.Document == nil || entry.flatText || !strings.Contains(entry.Text, "[^") {
 			continue
 		}
 		if texts == nil {

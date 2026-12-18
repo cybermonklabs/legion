@@ -16,6 +16,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/redact",
+        "//packages/envoy/dispatchblocks",
         "//packages/envoy/httpoutage",
         "//packages/envoy/tlsalert",
     ],
@@ -78,6 +79,7 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/dispatchblocks",
     ],
 )
 

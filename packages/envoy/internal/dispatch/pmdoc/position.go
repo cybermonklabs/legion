@@ -64,16 +64,38 @@ func byteAt16(value string, at int) (int, bool) {
 // (sjawhar/legion#2519). A text a browser left holding a byte that is not UTF-8 reads back with
 // one U+FFFD for each such byte, as its UTF-16 encoding did, so only that text is copied.
 func slice16(value string, from, to int) (string, error) {
-	start, startSplits := byteAt16(value, from)
-	stop, stopSplits := byteAt16(value[start:], to-from)
-	if startSplits || stopSplits {
-		return "", fmt.Errorf("pmdoc: range %d-%d cuts a surrogate pair", from, to)
+	start, stop, err := bytes16(value, from, to)
+	if err != nil {
+		return "", err
 	}
-	cut := value[start : start+stop]
+	cut := value[start:stop]
 	if !utf8.ValidString(cut) {
 		return string([]rune(cut)), nil
 	}
 	return cut, nil
+}
+
+// Splice16 is value with text in place of what stands between UTF-16 positions from and to, the
+// units a ProseMirror position counts. A position inside a surrogate pair is refused as slice16
+// refuses it, with the same plain error: a splice there would keep half a character.
+func Splice16(value string, from, to int, text string) (string, error) {
+	start, stop, err := bytes16(value, from, to)
+	if err != nil {
+		return "", err
+	}
+	return value[:start] + text + value[stop:], nil
+}
+
+// bytes16 is the byte offsets in value of UTF-16 positions from and to, found in one reading of
+// value up to to (byteAt16), or the error slice16 and Splice16 refuse a position inside a
+// surrogate pair with.
+func bytes16(value string, from, to int) (start, stop int, err error) {
+	start, startSplits := byteAt16(value, from)
+	stop, stopSplits := byteAt16(value[start:], to-from)
+	if startSplits || stopSplits {
+		return 0, 0, fmt.Errorf("pmdoc: range %d-%d cuts a surrogate pair", from, to)
+	}
+	return start, start + stop, nil
 }
 
 // context16 is value between UTF-16 positions from and to for a reader to see, each end moved

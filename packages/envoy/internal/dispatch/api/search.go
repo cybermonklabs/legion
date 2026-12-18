@@ -493,10 +493,27 @@ func searchPageAndTailSQL(legsSource string, seen int) string {
 	return searchPageAndTailReading(legsSource, searchPresentTexts, "", seen)
 }
 
-// searchPresentTexts is the page's lateral join that gives each hit the text its snippet is cut
-// from (txt.text): the item's present text. It is a var, not a const, because askSearchTextOf
-// builds its read of the ask's node from graphstore.CurrentTupleRead.
-var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
+// searchLatestVersionSQL is the lateral join that gives a document hit the markdown of its newest
+// version (latest.markdown) and that version's renderer_version (latest.renderer_version), from
+// the same row, so the snippet cut from the markdown is read by its own stamp; every other hit
+// joins nulls. It names artifact_versions bare, so in a statement that runs under a cut, where a
+// bare table is its shadow at the cut (asof.Bind), it gives the newest version at the cut.
+const searchLatestVersionSQL = `  left join lateral (
+    select v.markdown, v.renderer_version from artifact_versions v
+     where r.kind = 'document' and v.artifact_id = r.artifact_id
+     order by v.number desc limit 1
+  ) latest on true
+`
+
+// searchPresentTexts is the page's lateral joins that give each hit the text its snippet is cut
+// from (txt.text) and, for a document hit, the renderer_version of the version that text is
+// (txt.stamp), selected from the same row, which the snippet is read by (scanSearchRows); every
+// other hit's stamp is null. txt.block_ask is whether an ask hit is a block ask, whose question
+// and options are its block's flat text (searchBlockAskSQL). It is a var, not a const, because
+// askSearchTextOf builds its read of the ask's node from graphstore.CurrentTupleRead.
+var searchPresentTexts = `  -- A document hit's latest version: its markdown and the stamp it is read by. It re-resolves the
+  -- latest version kinds already found once; accepted, bounded by the page size.
+` + searchLatestVersionSQL + `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
   -- built from (asks_search: the question, then ask_search_suffix's option labels and
@@ -506,30 +523,42 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
   left join lateral (
     select case r.kind
       when 'issue' then r.issue_title
-      when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
+      when 'document' then latest.markdown
       when 'comment' then (select c.body from comments c where c.id = r.id::uuid)
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       when 'message' then (select m.body from messages m where m.id = r.id::uuid)
-    end as text
+    end as text,
+    latest.renderer_version as stamp,
+    ` + searchBlockAskSQL + ` as block_ask
   ) txt on true
 `
 
+// searchBlockAskSQL is whether a hit of the page is a block ask (its row's block_id), read for
+// the page's own rows in its texts lateral (searchPresentTexts, searchAsOfTexts), where a bare
+// asks is the asks shadow at a cut: false for every hit of another kind, which the case keeps
+// from casting an id that is no uuid.
+const searchBlockAskSQL = `case when r.kind = 'ask'
+      then coalesce((select k.block_id is not null from asks k where k.id = r.id::uuid), false)
+      else false end`
+
 // searchHeadlineSelectSQL and searchSentinelLateralSQL give each hit of the page the pair of
 // private-use characters its headline is cut and read with, selected beside the headline and
-// src.text for scanSearchRows: the first of eight pairs, U+E000 and U+E001 to U+E00E and U+E00F,
-// of which src.text, the text ts_headline reads, holds neither character (is_free), so no
-// character of that text is read as a match. Where src.text holds a character of every pair, or
-// is null, the pair is the first and is_free is false, and scanSearchRows reads the headline
-// alone.
+// snippet_source.text for scanSearchRows: the first of eight pairs, U+E000 and U+E001 to
+// U+E00E and U+E00F, of which the source holds neither character (is_free), so no character
+// of that text is read as a match. Where it holds a character of every pair, or is null,
+// the pair is the first and is_free is false, and scanSearchRows reads the headline alone.
+// The last two columns are the stamp of a document hit's text, null for every other hit, and
+// whether the hit is a block ask.
 const (
 	searchHeadlineSelectSQL = `ts_headline('english', src.text, q.tsq,
          'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
-       src.text, sel.start_sel, sel.stop_sel, sel.is_free,
-       src.window_start, origin.text as origin_text, origin.pieces as origin_pieces`
+       snippet_source.text, sel.start_sel, sel.stop_sel, sel.is_free,
+       snippet_source.window_start, origin.text as origin_text, origin.pieces as origin_pieces,
+       txt.stamp, txt.block_ask`
 	searchSentinelLateralSQL = `  -- The pair of private-use characters the headline is cut and read with (searchHeadlineSelectSQL).
   left join lateral (
     select p.start_sel, p.stop_sel,
-           coalesce(strpos(src.text, p.start_sel) = 0 and strpos(src.text, p.stop_sel) = 0, false) as is_free
+           coalesce(strpos(snippet_source.text, p.start_sel) = 0 and strpos(snippet_source.text, p.stop_sel) = 0, false) as is_free
       from (values (1, U&'\E000', U&'\E001'), (2, U&'\E002', U&'\E003'), (3, U&'\E004', U&'\E005'),
                    (4, U&'\E006', U&'\E007'), (5, U&'\E008', U&'\E009'), (6, U&'\E00A', U&'\E00B'),
                    (7, U&'\E00C', U&'\E00D'), (8, U&'\E00E', U&'\E00F')) as p(ord, start_sel, stop_sel)
@@ -538,6 +567,18 @@ const (
   ) sel on true
 `
 )
+
+// searchSnippetSourceSQL keeps the whole text where its grammar may read math:
+// the bounded headline source can start inside a formula and lose its opener.
+// Text that cannot hold math keeps the bounded source and its bounded display read. A block ask's
+// text holds its answer's own words, which read in this build's input grammar, so it is kept as
+// every other text with no stamp is (scanSearchRows).
+func searchSnippetSourceSQL() string {
+	return fmt.Sprintf(`case when (case when r.kind = 'document'
+           then coalesce(txt.stamp >= %d, false) else %t end)
+         and (strpos(txt.text, '$') > 0 or strpos(txt.text, 'math') > 0)
+       then search_text(txt.text) else src.text end`, pmdoc.MathRendererVersion, pmdoc.WritesMath(nil))
+}
 
 // searchPageAndTailReading is searchPageAndTailSQL with texts, the lateral join that gives each
 // hit of the page the text its snippet is cut from (txt.text): searchPresentTexts, or at a cut
@@ -571,7 +612,8 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 %[2]s  -- The window of the text the headline is cut from: the %[9]d characters from 1500 before the
   -- query's first term, or the text's head. It is selected beside the headline as well, so the
   -- scan has the very text ts_headline read and can set the headline back into it
-  -- (pmdoc.SearchSnippet).
+  -- (pmdoc.SearchSnippet); the display read takes the whole source instead where a formula could
+  -- cross either boundary of that window (snippet_source), whose start is then its first character.
   left join lateral (
     select case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
              then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500)
@@ -581,7 +623,11 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
     select search_text(substr(txt.text, source_start.window_start, %[9]d)) as text,
            source_start.window_start
   ) src on true
-%[8]s
+  left join lateral (
+    select s.text, case when s.text = src.text then src.window_start else 1 end as window_start
+      from (select %[8]s as text) s
+  ) snippet_source on true
+%[10]s
 %[7]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
   -- block texts are kept per version or revision, the latest being the current text. A message
@@ -611,7 +657,8 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
      limit 1
   ) hit on true
  order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
-`, legsSource, texts, visibleBlock, page, shown, searchHeadlineSelectSQL, searchSentinelLateralSQL, searchOriginLateral(seen), pmdoc.SearchWindowChars)
+`, legsSource, texts, visibleBlock, page, shown, searchHeadlineSelectSQL, searchSentinelLateralSQL, searchSnippetSourceSQL(),
+		pmdoc.SearchWindowChars, searchOriginLateral(seen))
 }
 
 // searchQueryBody scores every kind of content on one list, so a page holds the query's best matches
@@ -972,7 +1019,7 @@ type searchStatements struct {
 	bm25ReadNames bool
 }
 
-var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
+var searchStatementsByKinds [int(searchNoKind) + 1][2]searchStatements
 
 // statements answers the texts this set runs, building them on the first ask. The set that
 // leaves nothing out builds the keyword statement, the three meaning texts and their several and
@@ -983,7 +1030,11 @@ var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
 // keyword candidates from the bm25 read (bm25Read and its forms, readBM25). A search at a cut runs
 // statements of its own (search_as_of.go).
 func (k searchKinds) statements() *searchStatements {
-	pair := &searchStatementsByKinds[k]
+	grammar := 0
+	if pmdoc.WritesMath(nil) {
+		grammar = 1
+	}
+	pair := &searchStatementsByKinds[k][grammar]
 	pair.once.Do(func() { pair.build(k, 0) })
 	return pair
 }
@@ -997,6 +1048,7 @@ var searchStatementsAround sync.Map
 type searchStatementsAroundKey struct {
 	kinds   searchKinds
 	missing store.SearchIndexSet
+	math    bool
 }
 
 // statementsAround answers the texts this set runs while the search indexes missing are not
@@ -1007,7 +1059,7 @@ func (k searchKinds) statementsAround(missing store.SearchIndexSet) *searchState
 	if missing == 0 {
 		return k.statements()
 	}
-	key := searchStatementsAroundKey{kinds: k, missing: missing}
+	key := searchStatementsAroundKey{kinds: k, missing: missing, math: pmdoc.WritesMath(nil)}
 	if built, ok := searchStatementsAround.Load(key); ok {
 		return built.(*searchStatements)
 	}
@@ -2594,6 +2646,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		return displaymodel.SearchResponse{}, err
 	}
 	parameters.engine = &engine
+	parameters.snippets = newBlockAskSnippets(parameters.trees)
 	response, err := s.runSearch(ctx, origin, parameters)
 	// A statement its bound ended did not finish, so the search's result is unknown, and a later
 	// search, or a narrower one, may answer: 503, naming the bound of the statement that ran out
@@ -2630,7 +2683,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	// TookMS counts the reads for the search's reader.
 	started := time.Now()
 	step := trace.start(searchStepDisplay)
-	err = s.readSearchDisplay(ctx, response.Results, parameters.trees)
+	err = s.readSearchDisplay(ctx, response.Results, parameters.trees, parameters.snippets)
 	step.endWith(ctx, err)
 	if err != nil {
 		trace.fail(ctx, err)
@@ -2643,9 +2696,10 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 // readSearchDisplay is what a route search reads for its reader once runSearch has answered
 // results: where each ask hit stands, and who wrote each comment, message and ask hit
 // (attachAskStates, attachItemAuthors), with the display trees of the texts they carry for a
-// caller that reads them (trees). It is read for the search routes alone: the write-time
-// suggestions (relatedSearch) rank the same bodies but never show either.
-func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.SearchResult, trees bool) error {
+// caller that reads them (trees), and the snippet tree of each block ask hit snippets kept, drawn
+// once the ask's pieces are read (drawBlockAskSnippets). It is read for the search routes alone: the
+// write-time suggestions (relatedSearch) rank the same bodies but never show either.
+func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.SearchResult, trees bool, snippets *blockAskSnippets) error {
 	reader := s.readDisplayTrees(ctx, trees)
 	if s.beforeSearchAskStates != nil {
 		if err := s.beforeSearchAskStates(ctx); err != nil {
@@ -2658,8 +2712,10 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 	if err := attachItemAuthors(ctx, s.deps.Store.Pool, results); err != nil {
 		return err
 	}
-	reader.resolve()
-	return nil
+	if err := s.drawBlockAskSnippets(ctx, results, snippets); err != nil {
+		return err
+	}
+	return reader.resolve()
 }
 
 // runSearch is the search handler's own entry point. parameters.kinds are the kinds it leaves
@@ -3215,7 +3271,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	}
 	defer rows.Close()
 
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	response, err := scanSearchPage(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees, parameters.snippets)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3299,7 +3355,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	defer rows.Close()
 
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	response, err := scanSearchPage(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees, parameters.snippets)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3501,17 +3557,26 @@ const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key
 // its walk came back short (searchMeaningIssueArm).
 const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
 
-// scanSearchRows reads the shared keyword/meaning/related/as-of column shape into a response:
-// identity and score, headline/window/sentinels, PostgreSQL's window start and optional
-// statement-owned full source and authored pieces, then whether the total was capped.
-// q is the original query text for searchHref.
+// scanSearchRows reads the shared keyword/meaning/related/as-of column shape of every search
+// statement's page (searchPageAndTailReading) into a response: identity and score, the headline,
+// the text it was cut from and the row's sentinel pair, PostgreSQL's start of that text and the
+// optional statement-owned full source and authored pieces (searchOriginLateral), the stamp of a
+// document hit's text and whether the hit is a block ask, then whether the total was capped. q is
+// the original query text for searchHref.
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
+	return scanSearchPage(rows, q, limit, offset, trees, nil)
+}
+
+// scanSearchPage is scanSearchRows for a search that keeps its block ask hits' snippet reads in
+// snippets, to draw their trees once the statement is done (blockAskSnippets).
+func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees bool, snippets *blockAskSnippets) (displaymodel.SearchResponse, error) {
 	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}
+	var pending map[int]searchSnippetRead
 	for rows.Next() {
 		var result displaymodel.SearchResult
 		var kind, ownerKind, id, headline, source *string
 		var start, stop string
-		var pairFree bool
+		var pairFree, blockAsk bool
 		var windowStart int
 		var originText *string
 		var originPieces []string
@@ -3520,6 +3585,7 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		var blockID *string
 		var matchBlockID *string
 		var rank *float64
+		var stamp *int
 		if err := rows.Scan(
 			&response.Total,
 			&response.Reachable,
@@ -3547,6 +3613,8 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			&windowStart,
 			&originText,
 			&originPieces,
+			&stamp,
+			&blockAsk,
 			&response.TotalCapped,
 		); err != nil {
 			return displaymodel.SearchResponse{}, err
@@ -3594,35 +3662,44 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		// pair, or there is no text, so the headline is read alone, with no text to set it back
 		// into. The hit is read in the mode of the text it was cut from (texttrees.ModeOfKind), by
 		// the snippet's check of where it draws code as by its tree, so the check reads the tree
-		// the reader is shown.
+		// the reader is shown, and in that text's grammar: a document hit's text is a stored
+		// version's markdown, read by that version's renderer_version (txt.stamp), as every read
+		// of a stored version is, and every other hit's text has no stamp (unstampedText).
+		// A block ask's text (txt.block_ask) is its block's flat text, with its answer's own words
+		// beside it, which a request wrote: its one read is in the flat-text grammar, and its cut
+		// is checked in this build's input grammar, which the answer's words read in, so the cut
+		// draws no part of a formula of theirs where its tree is drawn from its pieces
+		// (drawBlockAskSnippets). On an ordinary build the two grammars are one.
 		mode := texttrees.ModeOfKind(result.Kind)
+		grammar := unstampedText(headlineText, blockAsk).Grammar()
+		cutGrammar := pmdoc.InputText(headlineText).Grammar()
+		if result.Kind == "document" {
+			grammar = pmdoc.StoredText(headlineText, stamp).Grammar()
+			cutGrammar = grammar
+		}
 		setBackInto := deref(source)
 		if !pairFree {
 			setBackInto = ""
 		}
-		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode)
+		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode, cutGrammar)
 		result.Snippet = markSnippet(snippet.Markdown, start, stop)
 		// A snippet's tree is no stored tree and is never primed from the table or stored in it:
 		// it is one query's own headline, cut and marked for this search alone
 		// (pmdoc.DisplaySnippetJSON), so there is nothing two readers would share. A null
-		// headline is the empty snippet here too, for the reason above: the tree of no text.
+		// headline is the empty snippet here too, for the reason above: the tree of no text. A
+		// block ask hit a route search keeps is drawn once its pieces are read
+		// (drawBlockAskSnippets), from them or by this one read.
 		if trees {
-			var tree json.RawMessage
-			var eligible []int
-			var err error
-			if result.Kind == "ask" && originText != nil && originPieces == nil {
-				err = errors.New("search snippet origin: ask source has no authored pieces")
+			read := searchSnippetRead{cut: snippet, source: deref(source), start: start, stop: stop, mode: mode, grammar: grammar,
+				origin: originText, windowStart: windowStart, pieces: originPieces}
+			if blockAsk && snippets != nil && setBackInto != "" {
+				if pending == nil {
+					pending = map[int]searchSnippetRead{}
+				}
+				pending[len(response.Results)] = read
 			} else {
-				tree, eligible, err = pmdoc.DisplaySearchSnippetJSON(snippet, deref(source), start, stop, mode,
-					pmdoc.SearchSource{Text: deref(originText), WindowStart: windowStart, Pieces: originPieces})
+				result.SnippetTree, result.SnippetTreeTaskComments = read.tree(result.Kind, result.ID)
 			}
-			if err != nil {
-				// A failed trace keeps this hit's comments visible without failing the page.
-				slog.Warn(searchSnippetOriginMissEvent, "kind", result.Kind, "id", result.ID, "error", err)
-				tree, eligible = pmdoc.DisplaySnippetJSON(snippet.Markdown, start, stop, mode), nil
-			}
-			result.SnippetTree = displaymodel.DisplayTree(tree)
-			result.SnippetTreeTaskComments = eligible
 		}
 		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, matchBlockID, q)
 		response.Results = append(response.Results, result)
@@ -3630,7 +3707,43 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 	if err := rows.Err(); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
+	snippets.keep(response.Results, pending)
 	return response, nil
+}
+
+// searchSnippetRead is what the one read of a hit's snippet tree reads: its cut, the text the
+// statement cut it from (snippet_source.text), the hit's sentinel pair, the mode and grammar of
+// the hit's text, and the statement's whole source with its start in that text and an ask's
+// authored pieces (searchOriginLateral), which trace its task-form comments.
+type searchSnippetRead struct {
+	cut         pmdoc.SearchCut
+	source      string
+	start, stop string
+	mode        pmdoc.DisplayMode
+	grammar     pmdoc.DisplayGrammar
+	origin      *string
+	windowStart int
+	pieces      []string
+}
+
+// tree is the one read of the snippet of the hit of kind and id (pmdoc.DisplaySearchSnippetJSON).
+// A failed trace keeps the hit's comments visible without failing the page: it draws the snippet
+// with no task-comment ordinals (pmdoc.DisplaySnippetJSON), and is logged.
+func (read searchSnippetRead) tree(kind, id string) (displaymodel.DisplayTree, []int) {
+	var tree json.RawMessage
+	var eligible []int
+	var err error
+	if kind == "ask" && read.origin != nil && read.pieces == nil {
+		err = errors.New("search snippet origin: ask source has no authored pieces")
+	} else {
+		tree, eligible, err = pmdoc.DisplaySearchSnippetJSON(read.cut, read.source, read.start, read.stop, read.mode, read.grammar,
+			pmdoc.SearchSource{Text: deref(read.origin), WindowStart: read.windowStart, Pieces: read.pieces})
+	}
+	if err != nil {
+		slog.Warn(searchSnippetOriginMissEvent, "kind", kind, "id", id, "error", err)
+		tree, eligible = pmdoc.DisplaySnippetJSON(read.cut.Markdown, read.start, read.stop, read.mode, read.grammar), nil
+	}
+	return displaymodel.DisplayTree(tree), eligible
 }
 
 // embedQuery embeds q for meaning search (embed.InputQuery - Cohere's embed-v4 asymmetric mode

@@ -1,4 +1,5 @@
 /** @stack real `sql`-forged id twins and the server's short-id resolution */
+import { blockMarkdown } from "../web/src/features/inbox/citation-label";
 import {
   createArtifactAsk,
   createComment,
@@ -61,8 +62,9 @@ async function twinComment(id: string, body: string): Promise<string> {
 async function blockBelowTheFold(world: ReferenceWorld): Promise<string> {
   const { markdown } = await getArtifactText(world.host.primary_artifact_id);
   const blocks = await getArtifactBlocks(world.host.primary_artifact_id);
+  const bytes = new TextEncoder().encode(markdown);
   const filler = blocks.filter((block) =>
-    markdown.slice(block.from, block.to).startsWith("Filler paragraph ")
+    blockMarkdown(bytes, block).startsWith("Filler paragraph ")
   );
   const last = filler.at(-1);
   if (last === undefined) {

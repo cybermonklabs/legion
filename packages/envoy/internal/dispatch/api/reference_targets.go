@@ -123,7 +123,10 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees.resolve()
+	if err := trees.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	etag := referenceTargetsETag(targets)
 	if answerNotModified(w, r, etag) {
 		return
@@ -225,7 +228,7 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 		answer := &answers[unresolvedAnswers[index]]
 		answer.Gone, answer.DeletedAt, answer.DeletedBy = false, mark.DeletedAt, mark.DeletedBy
 	}
-	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
+	if err := s.blockTrees(ctx, who, answers, named, names, trees); err != nil {
 		return nil, err
 	}
 	referenceTargetNameTrees(answers, trees != nil)
@@ -244,13 +247,14 @@ var nameTreeKinds = []string{
 // referenceTargetNameTrees gives each member that names a node of nameTreeKinds and is not gone
 // the tree of its name, for a caller that asked for the trees. A name is the head of the node's
 // text, cut as an edge's excerpt is, which no writer stores a tree of, so it is read where it
-// stands (shapeBuilt), in the mode of the member's kind (texttrees.ModeOfKind). A finding of a
+// stands (shapeBuilt), in the mode of the member's kind (texttrees.ModeOfKind), and as the cut it
+// is (pmdoc.DisplayGrammar.Cut), which draws a formula the cut leaves open as text. A finding of a
 // lens is a member of kind block, whose text_tree is its whole text (blockTrees).
 func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool) {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range answers {
 			if answer := &answers[index]; !answer.Gone && slices.Contains(nameTreeKinds, answer.Kind) {
-				reader.textIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name)
+				reader.textIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, pmdoc.InputText(answer.Name).Cut())
 			}
 		}
 	})
@@ -335,7 +339,12 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // A block of a comment's or a message's body is read in the body mode its post is read in, and a
 // document's block, a part of an ask and a finding in the latest mode (blockTextMode). A block of
 // a document or of a comment's or a message's body is a piece of the text it is cut from, and a
-// part of an ask and a finding are whole texts (blockTextIsAPiece, blockTreeSource.piece).
+// part of an ask and a finding are whole texts (blockTextIsAPiece, blockTreeSource.piece). A
+// document's block is read in the grammar of its version's stamp; of a block ask, whose parts
+// refs.TargetName marks (which names carries for each member), an option, its block's flat text,
+// in the flat-text grammar (FlatText), its question part as its ask's question draws (QuestionOf,
+// askQuestionPart) and its answer part piece by piece (AnswerOf, askAnswerPart); and every other block
+// in the input grammar.
 //
 // A document's block that stands in a list item, a quote or a footnote definition, a list or a
 // quote among them, has the prefix its containers write before each of its lines after the
@@ -393,7 +402,7 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // carrying a deleted document's mark must not reach it.
 //
 // answers must have stopped growing: what is registered is a pointer into each member.
-func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []displaymodel.ReferenceTarget, named []refs.Target, trees *displayTreeReader) error {
+func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []displaymodel.ReferenceTarget, named []refs.Target, names map[refs.Target]refs.TargetName, trees *displayTreeReader) error {
 	if trees == nil {
 		return nil
 	}
@@ -411,7 +420,7 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	if len(blocks) == 0 {
 		return nil
 	}
-	texts, documents, err := refs.BlockTexts(ctx, s.deps.Store.Pool, who, blocks)
+	texts, documents, stamps, err := refs.BlockTexts(ctx, s.deps.Store.Pool, who, blocks)
 	if err != nil {
 		return err
 	}
@@ -460,19 +469,38 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	called, placed := calledFootnotes(ctx, s, blocks, drawn, 0, &budget)
 	budget.warnUnread("GET /api/v1/reference-targets or /api/v2/reference-targets")
 	maps.Copy(prefixes, placed)
-	contents := make(map[refs.Target]string, len(texts))
+	contents := make(map[refs.Target]pmdoc.Text, len(texts))
 	for target, whole := range texts {
 		if target.Kind == graphstore.KindLensBlock {
-			contents[target] = whole
+			contents[target] = pmdoc.InputText(whole)
 			continue
 		}
-		contents[target] = blockTextContent(whole, target.Kind == "block", prefixes[target])
+		document := target.Kind == "block"
+		origin := pmdoc.InputText
+		switch {
+		case names[target].FlatText:
+			origin = pmdoc.FlatText
+		case document:
+			stamp := stamps[target]
+			origin = func(markdown string) pmdoc.Text { return pmdoc.StoredText(markdown, stamp) }
+		}
+		contents[target] = origin(blockTextContent(whole, document, prefixes[target], origin(whole).RenderingRead()))
 	}
 	for index, target := range named {
 		if answers[index].Kind == "block" && !answers[index].Gone && answers[index].DeletedAt == nil {
-			source := called[target]
+			content, source := contents[target], called[target]
+			into := fieldText(&answers[index].TextTree, content.Markdown()).assign
+			if question := names[target].QuestionOf; question != "" {
+				trees.askCopy(blockTextMode(target), askRef{ask: question, part: askQuestionPart, block: true}, content.Markdown(), into)
+				continue
+			}
+			if answer := names[target].AnswerOf; answer != "" {
+				trees.askCopy(blockTextMode(target), askRef{ask: answer, part: askAnswerPart}, content.Markdown(), into)
+				continue
+			}
+			source.text = content
 			source.piece = blockTextIsAPiece(target)
-			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], source)
+			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, source)
 		}
 	}
 	return nil
@@ -549,8 +577,9 @@ func blockTextIsAPiece(target refs.Target) bool {
 // both hold, since a first line `---` starts with no U+FEFF.
 //
 // The text is cut only where its last line is a fence and the text, a document's with its
-// containers' prefix off, reads back as one typed block (pmdoc.ParseRendering). The parse checks
-// the shape alone; nothing of the content comes from it. A text that fails that check is answered
+// containers' prefix off, reads back as one typed block, by its row's stamp for a
+// stored document block and by the existing fresh parse for an item.
+// The parse checks the shape alone; nothing of the content comes from it. A text that fails that check is answered
 // as it stands, a document's with that prefix off. So is a block whose fence stands four spaces or
 // a tab in once a document's prefix is off: its lines start at column 0, where such a fence closes
 // nothing, so the lines above it are no typed block. A typed block in a quote, whose lines after
@@ -562,12 +591,13 @@ func blockTextIsAPiece(target refs.Target) bool {
 // lines that read as nothing or as the same text: an escape that keeps a line from closing the
 // block, the blank line of an empty code block, the blank lines a rendering writes for the empty
 // paragraph an ask holds ahead of a list, and the start of content that starts with U+FEFF: the
-// cut writes a line feed before that character, where the rendering writes it as `&#xFEFF;`, and
-// both read it as the first character of the content's first line. One shape reads otherwise. In
-// a footnote definition, a blank line of code is written without the definition's indentation,
-// and the prefix taken off cannot tell those columns from the code's, so such a line can keep
-// other spaces than the document reads in it (withoutPrefix).
-func blockTextContent(whole string, document bool, prefix string) string {
+// cut writes a line feed before that character, where the rendering writes it as `&#xFEFF;`, or
+// `&#65279;` in content holding a formula, and both read it as the first character of the
+// content's first line. One shape reads otherwise. In a footnote definition, a blank line of code
+// is written without the definition's indentation, and the prefix taken off cannot tell those
+// columns from the code's, so such a line can keep other spaces than the document reads in it
+// (withoutPrefix).
+func blockTextContent(whole string, document bool, prefix string, read pmdoc.RenderingRead) string {
 	whole = withoutPrefix(whole, prefix)
 	opening, rest, _ := strings.Cut(whole, "\n")
 	columns := 0
@@ -588,7 +618,7 @@ func blockTextContent(whole string, document bool, prefix string) string {
 	if colons := strings.TrimRight(fence, " \t\r"); colons == "" || strings.Trim(colons, ":") != "" {
 		return whole
 	}
-	tree, err := pmdoc.ParseRendering(whole)
+	tree, err := read.Parse(whole)
 	if err != nil || len(tree.Children) != 1 || !pmdoc.IsTypedBlock(tree.Children[0].Type) {
 		return whole
 	}

@@ -38,7 +38,7 @@ import (
 type Reader interface {
 	Artifacts(ctx context.Context, key string) ([]dispatch.Artifact, error)
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
-	DocumentVersion(ctx context.Context, artifactID string, version int) (string, error)
+	DocumentVersion(ctx context.Context, artifactID string, version int) (markdown string, stamp *int, err error)
 	ArtifactChanges(ctx context.Context, artifactID string, from, to int) (dispatch.ArtifactChanges, error)
 	PlanDocument(ctx context.Context, artifactID string, version int) (dispatch.DocumentVersion, error)
 }
@@ -362,7 +362,10 @@ func (r *Row) readChange(ctx context.Context, reader Reader, closeWait string, l
 		if parsed[i] != nil {
 			return parsed[i]
 		}
-		markdown, err := reader.DocumentVersion(ctx, closeWait, waits[i].number)
+		// close-wait.md's own lines are the daemon's, and every text a role or Dispatch wrote stands
+		// in an indented code block (record.ParseCloseWaitDocument), so no line it reads differs
+		// between grammars and the version's stamp is not read.
+		markdown, _, err := reader.DocumentVersion(ctx, closeWait, waits[i].number)
 		if err != nil {
 			r.unread("version %d of %s: %v", waits[i].number, record.CloseWaitDocumentName, err)
 			return nil

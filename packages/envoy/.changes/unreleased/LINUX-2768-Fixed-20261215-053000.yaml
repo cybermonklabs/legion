@@ -1,0 +1,36 @@
+kind: Fixed
+body: |-
+  A block ask's question, options and chosen labels draw their dollars as text on every build,
+  as on main: the ask's row holds its block's text with the Markdown escapes gone, so a build
+  that creates math no longer draws `\$n\$` as a formula in the ask's trees, its events, My
+  answers, My replies, search snippets, id candidates, decisions, reference names and targets,
+  reply quotes or Define. A block question that holds a formula draws it from its document while
+  the document's question is the ask's, on the ask, its events, a reply's event, My answers, the
+  Decisions read, and every copy of its question in the reference graph: the question part, a
+  pin to it, an edge's excerpt, a reference's name, a reference target and a reply that names
+  the part. A block ask's answer part draws each chosen label as its answer showed it and the
+  answerer's own words as the ask's answer draws them, in the graph, its excerpts, its reference
+  target and a reply that names it, on every build; a stored rendering of a chosen label that
+  does not match its answer draws the plain label, with a warning, instead of failing the read.
+  A block ask's search snippet draws each of its pieces the same way. An edit of a block ask
+  keeps the formulas of the question and options it replaced for the ask's edit history. Every
+  read of a block ask, an answer's labels and an edit's previous wording read its document only
+  where the document's newest version is stamped to read math, so data main wrote reads no
+  document; a read's document read that fails for any reason but its own ended request (a store
+  or room error, a history that does not load, an element only a newer build knows, a fold that
+  panics or runs past its time) gives the read the rows' texts instead of failing it, as does a
+  failed read of an answer's stored label renderings, which draws each label as its own text, or
+  of a quoted answer part's answer, which matches the quote as main does, and an answer drawn so
+  goes out with no validator, and no kept answer serves its bytes; the live relay and its replay
+  read such a document without waiting for a failed room's recovery and under a short timeout of
+  their own, and a document whose read timed out is not read again for that page of events, so a
+  slow document holds up live delivery a few seconds at most; an answer or an edit of a block
+  ask whose document is stamped to read math fails under that document's store or room error, a
+  plain ask's chosen label whose render fails stores its plain text, and an answer whose chosen
+  labels all draw as their own text stores no rendering of them, so an answer, an edit and their
+  responses on data main wrote make main's statements, except an answer to a plain ask whose
+  chosen label holds a `$` or the word math, which stores its labels' renderings; a cold read of
+  a stored state it cannot render folds that state once.
+time: 2026-12-15T05:30:00Z
+custom:
+    Issue: LINUX-2768

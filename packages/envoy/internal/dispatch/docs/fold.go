@@ -398,7 +398,7 @@ type LoadedDocument struct {
 // foldBufferBytes and while it streams them inside it otherwise (foldRead), and noted once it has
 // read more than one row. Its document is the one Load's state decodes into (documentThrough), so
 // a read of it shows what a room load would. A history that does not decode is
-// ErrDocumentUnloadable.
+// ErrDocumentUnloadable, beside the stamp of the state that does not.
 func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	var doc *crdt.Doc
 	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
@@ -412,6 +412,9 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 		}
 		return restoreGuardedScratch(doc, guarded)
 	})
+	if errors.Is(err, ErrDocumentUnloadable) {
+		return LoadedDocument{Stamp: stamp}, err
+	}
 	if err != nil {
 		return LoadedDocument{}, err
 	}

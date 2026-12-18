@@ -589,7 +589,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 
 		// The room loads, and a version pass over it writes nothing, because the document reads
 		// as it did: the settlement a typed document gets, over one nobody typed in.
-		if text, err := documents.Text(ctx, document.ID); err != nil || text != "" {
+		if text, _, err := documents.Text(ctx, document.ID); err != nil || text != "" {
 			t.Fatalf("read the live document = %q, %v; want the empty document it was made as", text, err)
 		}
 		version, err := settleDocumentVersion(roomDatabase, documents, document.ID, model.Actor{Kind: "user", ID: "alice"})
@@ -636,7 +636,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		}
 		issue := createInteractionIssue(t, queueHandler, "QUEUE", "A document settled as it goes", "# Spec\n")
 		document := emptyDocument(t, queueHandler, issue.Key, "Queued notes")
-		if text, err := documents.Text(ctx, document.ID); err != nil || text != "" {
+		if text, _, err := documents.Text(ctx, document.ID); err != nil || text != "" {
 			t.Fatalf("read the live document = %q, %v; want the empty document it was made as", text, err)
 		}
 

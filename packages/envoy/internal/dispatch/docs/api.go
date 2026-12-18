@@ -26,10 +26,11 @@ type API interface {
 	InjectUnknownElementForTest(ctx context.Context, artifactID string) error
 	InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error
 	SeedStoredVersionForTest(ctx context.Context, artifactID, markdown string, tree []byte, progress SeedTaskProgress) (model.Version, error)
-	Text(ctx context.Context, artifactID string) (string, error)
-	TextWithToken(ctx context.Context, artifactID string) (string, string, error)
+	Text(ctx context.Context, artifactID string) (string, bool, error)
+	AskRenderings(ctx context.Context, artifactID string, blockIDs []string) (map[string]AskBlockRendering, error)
+	TextWithToken(ctx context.Context, artifactID string) (string, string, bool, error)
 	Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error)
-	TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error)
+	TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, bool, error)
 	TextWithTokenAndBlocks(ctx context.Context, artifactID string) (string, string, []model.ArtifactBlock, error)
 	BlockPath(ctx context.Context, artifactID, blockID string) (model.BlockPath, error)
 	SnapshotVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error)
@@ -52,7 +53,7 @@ type API interface {
 	DecisionHeading(ctx context.Context, q store.Queryer, artifactID, blockID string) (HeadingDecision, bool, error)
 	// kept for one release: stored-ask-state
 	KeptText(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
-	VersionAskedText(ctx context.Context, artifactID, markdown string, withBlocks, kept bool) (AskedText, error)
+	VersionAskedText(ctx context.Context, artifactID, markdown string, stamp *int, withBlocks, kept bool) (AskedText, error)
 	ScheduleSettlement(artifactID string)
 	SettleCopiesOf(ctx context.Context, ask model.Ask) error
 	MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error)

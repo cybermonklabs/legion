@@ -22,6 +22,10 @@ The three share one module, which pins their dependency versions, and one image;
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
 
+- The display reader registers only texts that carry their origin, the grammar they are read in (`pmdoc.Text`), and a test holds every origin choice outside `pmdoc` to a reason (`api/origin_census_test.go`).
+  A row of `model` or `refs` that records a text's origin as flags is turned into a `pmdoc.Text` in `api` before the reader takes it.
+  A copy of a block ask's text is the one exception: `askCopy`, `blockAsk` and `chosenLabels` take the row's string and its flags, and the reader picks the copy's origin when it resolves, once the ask's document has been read.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.

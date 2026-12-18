@@ -32,8 +32,8 @@ func settledRows(t *testing.T, pool *pgxpool.Pool, engine *Engine) map[string]st
 // reads each as a give already applied. The mark of the id never marked is the one change of every
 // table's rows (testdb.TableRows, testdb.ChangedTables), so no row is changed in place either.
 //
-// The faults it catches: the version in force judged as a later version, as main judged a give
-// under an id never marked (its control: versionRefusal's sameVersion false, under which each give
+// The faults it catches: the version in force judged as a later version (its control:
+// record.PlanComparisonOf classifying it as record.PlanIsOlderVersion, under which each give
 // again is refused 409 PLAN_VERSION_OLD), and a give of it that writes its row again (its control:
 // record.Store.AddPlanGiver without its guard, under which the giver's give again rewrites the
 // version's givers and the time it was given, in place, which a count of rows does not see).

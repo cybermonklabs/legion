@@ -65,7 +65,10 @@ func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees.resolve()
+	if err := trees.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, coverage)
 }
 
@@ -220,18 +223,18 @@ func missingCheckGaps(coverage displaymodel.IssueCoverage) []string {
 // caller fills in the rest of each row in place.
 func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, trees *displayTreeReader) ([]displaymodel.RequirementCoverage, error) {
 	var requirements []displaymodel.RequirementCoverage
-	var typedTrees []typedBlockTree
-	err := s.typedBlocksIn(ctx, artifactID, "requirement", trees != nil, func(node *pmdoc.Node, id string, tree typedBlockTree) {
+	var sources []blockTreeSource
+	err := s.typedBlocksIn(ctx, artifactID, "requirement", trees != nil, func(node *pmdoc.Node, id string, source blockTreeSource) {
 		requirements = append(requirements, displaymodel.RequirementCoverage{BlockID: id, Text: blockWords(node)})
 		if trees != nil {
-			typedTrees = append(typedTrees, tree)
+			sources = append(sources, source)
 		}
 	})
 	if err != nil {
 		return nil, err
 	}
-	for index, tree := range typedTrees {
-		registerBlockTree(trees, pmdoc.DisplayLatest, &requirements[index].TextTree, tree.markdown, tree.source)
+	for index, source := range sources {
+		registerBlockTree(trees, pmdoc.DisplayLatest, &requirements[index].TextTree, source)
 	}
 	return requirements, nil
 }
@@ -244,8 +247,8 @@ func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, tre
 // two halves, typedBlockMarkdown and visitTypedBlocks, one at a time, so that a read at a cut
 // parses a stored version with the second) and the requirements of a spec (requirementBlocksIn).
 //
-// When trees is true, visit is handed what the block's text_tree is read from (typedBlockTree),
-// and the zero typedBlockTree otherwise. The markdown is blockTextContent of the block's text as
+// When trees is true, visit is handed what the block's text_tree is read from (blockTreeSource),
+// and the zero blockTreeSource otherwise. Its text is blockTextContent of the block's text as
 // the block index stores it: the block's slice of the document's markdown, between the byte range
 // the document read itself gives for the block (docs.Service.TextWithBlocks), as refs.PlanBlocks
 // cuts it. GET /api/v1/reference-targets and GET /api/v2/reference-targets read a block's tree
@@ -258,23 +261,22 @@ func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, tre
 // the reference the document holds. The ranges come with the markdown from that one read, which
 // serves both from the read cache without a render where it can (typedBlockMarkdown); a block the
 // read gives no range for answers the block's own content (blockContent).
-func (s *server) typedBlocksIn(ctx context.Context, artifactID, blockType string, trees bool, visit func(node *pmdoc.Node, id string, tree typedBlockTree)) error {
-	markdown, texts, err := s.typedBlockMarkdown(ctx, artifactID, blockType, trees)
+func (s *server) typedBlocksIn(ctx context.Context, artifactID, blockType string, trees bool, visit func(node *pmdoc.Node, id string, source blockTreeSource)) error {
+	markdown, texts, math, err := s.typedBlockMarkdown(ctx, artifactID, blockType, trees)
 	if err != nil {
 		return err
 	}
-	return visitTypedBlocks(artifactID, blockType, markdown, texts, trees, visit)
-}
-
-// visitTypedBlocks parses markdown, a rendering of document artifactID, and hands visit each block
-// of blockType in it as typedBlocksIn says. texts is the text the block index stores for each
-// block, by id, which the content visit is handed when trees is true is cut from
-// (typedBlockTree); a block it holds no text for answers its own content.
-func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]string, trees bool, visit func(node *pmdoc.Node, id string, tree typedBlockTree)) error {
-	tree, err := pmdoc.ParseRendering(markdown)
+	tree, err := pmdoc.ParseRendered(markdown, math)
 	if err != nil {
 		return fmt.Errorf("read the %s blocks of document %s: %w", blockType, artifactID, err)
 	}
+	visitTypedBlocks(blockType, tree, texts, trees, visit)
+	return nil
+}
+
+// visitTypedBlocks walks a rendering already read in its own grammar. texts holds
+// each block's stored or freshly cut text, a rendering in the grammar that text came from.
+func visitTypedBlocks(blockType string, tree *pmdoc.Node, texts map[string]pmdoc.Text, trees bool, visit func(node *pmdoc.Node, id string, source blockTreeSource)) {
 	seen := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type != blockType {
@@ -288,61 +290,50 @@ func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]s
 			return true
 		}
 		seen[id] = struct{}{}
-		var blockTree typedBlockTree
+		var source blockTreeSource
 		if trees {
-			// A typed block's content never stands at its document's start, so it is a piece.
-			source := blockTreeSource{labels: pmdoc.CalledFootnoteLabels(node), piece: true}
-			var content string
+			source = blockTreeSource{labels: pmdoc.CalledFootnoteLabels(node), piece: true}
 			if whole, held := texts[id]; held {
-				content = blockTextContent(whole, true, fencePrefix(whole))
+				read := whole.RenderingRead()
+				source.text = pmdoc.RenderedText(blockTextContent(whole.Markdown(), true, fencePrefix(whole.Markdown()), read), read.Math)
 			} else {
-				content = blockContent(node)
+				source.text = pmdoc.RenderedText(blockContent(node))
 			}
-			blockTree = typedBlockTree{markdown: content, source: source}
 		}
-		visit(node, id, blockTree)
+		visit(node, id, source)
 		return true
 	})
-	return nil
 }
 
-// typedBlockTree is what typedBlocksIn hands visit for the text_tree of one typed block, which its
-// caller registers once its rows stop growing (registerBlockTree): markdown, the content the tree
-// is read from, and source, what the tree is read with beside that content (blockTreeSource).
-type typedBlockTree struct {
-	markdown string
-	source   blockTreeSource
-}
-
-// typedBlockMarkdown is the live markdown of one document and, when trees is true, the text the
-// block index stores for each block of blockType in it, by id: the block's slice of that markdown
-// between the byte range the same read gives for it (docs.Service.TextWithBlocks). The read lists
-// blocks in document order, so the text kept for an id is its first holder's, the block
-// typedBlocksIn visits. When trees is false the document is read with Text alone.
+// typedBlockMarkdown is the live markdown of one document and its writer grammar, from the same
+// read, and, when trees is true, the text the block index stores for each block of blockType in
+// it, by id: the block's slice of that markdown between the byte range the same read gives for
+// it (docs.Service.TextWithBlocks). The read lists blocks in document order, so the text kept for
+// an id is its first holder's, the block typedBlocksIn visits. With no trees it reads Text alone.
 //
 // A read with blocks that fails is logged, and the document is read again with Text and given no
 // text at all, so every block answers its own content: a value inside a block that no block token
 // can encode refuses TextWithBlocks and not Text, and such a document still answers its blocks'
 // words. A failure Text meets as well is answered with Text's error.
-func (s *server) typedBlockMarkdown(ctx context.Context, artifactID, blockType string, trees bool) (string, map[string]string, error) {
+func (s *server) typedBlockMarkdown(ctx context.Context, artifactID, blockType string, trees bool) (string, map[string]pmdoc.Text, bool, error) {
 	if trees {
-		markdown, blocks, err := s.deps.Docs.TextWithBlocks(ctx, artifactID)
+		markdown, blocks, math, err := s.deps.Docs.TextWithBlocks(ctx, artifactID)
 		if err == nil {
-			texts := map[string]string{}
+			texts := map[string]pmdoc.Text{}
 			for _, block := range blocks {
 				if block.Type != blockType {
 					continue
 				}
 				if _, held := texts[block.ID]; !held {
-					texts[block.ID] = sliceMarkdown(markdown, block.From, block.To)
+					texts[block.ID] = pmdoc.RenderedText(sliceMarkdown(markdown, block.From, block.To), math)
 				}
 			}
-			return markdown, texts, nil
+			return markdown, texts, math, nil
 		}
 		slog.Warn("dispatch: read a document's blocks for its typed blocks' trees", "artifact", artifactID, "type", blockType, "error", docs.LoggedError(err))
 	}
-	markdown, err := s.deps.Docs.Text(ctx, artifactID)
-	return markdown, nil, err
+	markdown, math, err := s.deps.Docs.Text(ctx, artifactID)
+	return markdown, nil, math, err
 }
 
 // sliceMarkdown is markdown[from:to] held to the string's own bounds: a block range the document

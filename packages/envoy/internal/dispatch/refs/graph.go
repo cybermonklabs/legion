@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -513,13 +514,14 @@ func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Q
 
 // excerptOf is the excerpt an edge at node shows: its name under origins, the server's
 // (resolvedNode.name), a block's stored excerpt with its block id and the head of any other
-// node's own text, and nil for a node that has no text.
+// node's own text, and nil for a node that has no text. A document block's excerpt carries the
+// grammar of the version it was cut from (resolvedNode.textMath); every other excerpt's is false.
 func excerptOf(node resolvedNode, origins text.Origins) *model.GraphExcerpt {
 	switch {
 	case node.BlockID != "":
 		// A block's stored excerpt is already cut by BlockExcerpt, the excerpt a document's
 		// mention shows.
-		return &model.GraphExcerpt{BlockID: node.BlockID, Text: node.name(origins)}
+		return &model.GraphExcerpt{BlockID: node.BlockID, Text: node.name(origins), TextMath: node.textMath}
 	case node.text != "":
 		return &model.GraphExcerpt{Text: node.name(origins)}
 	}
@@ -829,6 +831,8 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 // of it, "" on an item of an issue and on every other target. Status is the issue's status as
 // its issues.status column stores it ("in_progress", "done"), for a target of kind issue alone,
 // since only an issue's node carries one (resolvedNode); every other target carries no status.
+// FlatText, QuestionOf and AnswerOf are the target's node's (model.GraphNode): what the texts of a
+// block ask and of its parts are copies of.
 type TargetName struct {
 	Name         string
 	Gone         bool
@@ -839,6 +843,9 @@ type TargetName struct {
 	AskPart      string
 	DocumentName string
 	Status       string
+	FlatText     bool
+	QuestionOf   string
+	AnswerOf     string
 }
 
 // TargetNames is the words each of targets is named by where who is shown a reference to it
@@ -881,7 +888,8 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 	for key, node := range nodes {
 		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
-			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status,
+			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, FlatText: node.FlatText,
+			QuestionOf: node.QuestionOf, AnswerOf: node.AnswerOf,
 		}
 		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]
@@ -1072,19 +1080,24 @@ func DeletedDocumentBlockNames(ctx context.Context, q store.Queryer, who model.A
 
 // resolvedNode is a graph node with the text an excerpt is cut from: a block's is its stored
 // excerpt, already cut, and a finding's (graphstore.KindLensBlock) its whole text, since the store
-// holds no excerpt of a finding (loadReasoningNodes). wholeText says a read of the node's own
-// address answers that text whole as the node's Text (Node), which an interaction's loader says
-// of a run's words (spec requirement r-interaction): an edge at the run cuts them at excerptRunes,
-// and the run's own address answers every word of them. askPart is the type of a part of an ask
-// (AskParts), on that part's node alone, and documentName the name of the project document an ask
-// or a comment is written on (projectDocumentName), on that item's node and on the node of a block
-// of it; each is "" on every other node. An issue's carries its status too, as its issues.status
-// column stores it. Only loadIssueNodes reads a status, so every other node's is "". A document's
-// block carries textSum, the text_sha256 its row holds beside its stored excerpt (loadBlockNodes),
-// and every other node's is "".
+// holds no excerpt of a finding (loadReasoningNodes). textMath is the grammar a document block's
+// stored excerpt is written in, pmdoc.StampReadsMath of the renderer stamp of the version it was
+// cut from (loadBlockNodes), and false on every other node, whose text is unstamped: a request's
+// text, a name, or a block ask's flat text (model.GraphNode.FlatText).
+// wholeText says a read of the node's own address answers that text whole as the node's Text
+// (Node), which an interaction's loader says of a run's words (spec requirement r-interaction):
+// an edge at the run cuts them at excerptRunes, and the run's own address answers every word of
+// them. askPart is the type of a part of an ask (AskParts), on that part's node alone, and
+// documentName the name of the project document an ask or a comment is written on
+// (projectDocumentName), on that item's node and on the node of a block of it; each is "" on every
+// other node. An issue's carries its status too, as its issues.status column stores it. Only
+// loadIssueNodes reads a status, so every other node's is "". A document's block carries textSum,
+// the text_sha256 its row holds beside its stored excerpt (loadBlockNodes), and every other node's
+// is "".
 type resolvedNode struct {
 	model.GraphNode
 	text         string
+	textMath     bool
 	textSum      string
 	refKey       string
 	wholeText    bool
@@ -1357,6 +1370,10 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 // Its text_sha256 is read with its stored excerpt, which its document's index wrote beside it
 // (resolvedNode.textSum).
 //
+// Its stored excerpt is a cut of its latest text, which the block index cut from the markdown of
+// its changed version and read by that version's renderer stamp (storedBlocks), so the excerpt's
+// grammar (resolvedNode.textMath) is read from that stamp, in the same row as the excerpt.
+//
 // Its predicate and its stored state and visibility are read in one probe of its `graph_nodes`
 // row rather than two (visibleStoredKind), since a read of a document's every block, or of the
 // 5,000 blocks a list of links points from, answers thousands of them at once.
@@ -1366,7 +1383,7 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 	held, args := blockNodesAddressed(ids, who)
 	storedJoin, storedColumns, seen := visibleStoredKind("block", "d.node_id", "$2")
 	rows, err := q.Query(ctx, `
-		select d.node_id, d.block_id, d.excerpt, d.text_sha256, d.changed_version, d.changed_at, changed.authors,
+		select d.node_id, d.block_id, d.excerpt, d.text_sha256, d.changed_version, d.changed_at, changed.authors, changed.renderer_version,
 		       `+documentColumns("a")+`, `+blockFirstColumns("first")+`, `+storedColumns+`
 		from document_blocks d
 		cross join lateral (
@@ -1376,7 +1393,7 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 			limit 1
 		) a
 		left join lateral (
-			select changed.authors from artifact_versions changed
+			select changed.authors, changed.renderer_version from artifact_versions changed
 			where changed.artifact_id = d.artifact_id and changed.number = d.changed_version limit 1
 		) changed on true
 		`+blockFirstVersion("first", "d.artifact_id", "d.block_id")+`
@@ -1391,10 +1408,11 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 		var changedVersion int
 		var changedAt time.Time
 		var changedBy []byte
+		var stamp *int
 		var document documentParent
 		var first blockFirst
 		var stored StoredNode
-		targets := append([]any{&nodeID, &blockID, &excerpt, &textSum, &changedVersion, &changedAt, &changedBy}, document.targets()...)
+		targets := append([]any{&nodeID, &blockID, &excerpt, &textSum, &changedVersion, &changedAt, &changedBy, &stamp}, document.targets()...)
 		if err := rows.Scan(append(append(targets, first.targets()...), &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan block node: %w", err)
 		}
@@ -1421,7 +1439,7 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 			return fmt.Errorf("decode the maker of block %s: %w", nodeID, err)
 		}
 		setStored(&node, stored)
-		nodes[[2]string{"block", nodeID}] = resolvedNode{GraphNode: node, text: excerpt, textSum: textSum}
+		nodes[[2]string{"block", nodeID}] = resolvedNode{GraphNode: node, text: excerpt, textMath: pmdoc.StampReadsMath(stamp), textSum: textSum}
 	}
 	return rows.Err()
 }
@@ -1542,14 +1560,17 @@ func anchorVersion(alias string) string {
 // prove the partial index serves it.
 //
 // An ask a project document owns carries that document's name beside its node
-// (projectDocumentName), read from the row that gives its reference the document's slug.
+// (projectDocumentName), read from the row that gives its reference the document's slug. A block
+// ask's node is FlatText (model.GraphNode.FlatText), read off the same row's block_id, and names
+// itself as the ask whose question its texts are copies of (model.GraphNode.QuestionOf): its
+// name and an edge's excerpt at it are the head of its question, its block's flat text.
 //
 // Its joins to issues and artifacts are lateral probes by key (nodeLoader).
 func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	storedJoin, storedColumns := storedNode("ask", "k.id::text")
 	rows, err := q.Query(ctx, `
-		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,
+		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question, k.block_id is not null,
 		       k.author, k.created_at, k.edited_at, edit.edited_by, `+documentColumns("doc")+`,
 		       case
 		         when `+anchorArtifact+` is not null then `+anchorVersion("k")+`
@@ -1584,6 +1605,7 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 	defer rows.Close()
 	for rows.Next() {
 		var id, project, slug, name, question string
+		var flat bool
 		var issueKey *string
 		var author, editedBy []byte
 		var createdAt time.Time
@@ -1591,11 +1613,14 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		var document documentParent
 		var version *int
 		var stored StoredNode
-		targets := append([]any{&id, &issueKey, &project, &slug, &name, &question, &author, &createdAt, &editedAt, &editedBy}, document.targets()...)
+		targets := append([]any{&id, &issueKey, &project, &slug, &name, &question, &flat, &author, &createdAt, &editedAt, &editedBy}, document.targets()...)
 		if err := rows.Scan(append(targets, &version, &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan ask node: %w", err)
 		}
-		node := model.GraphNode{Kind: "ask", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("ask", issueKey, project, slug, id)}
+		node := model.GraphNode{Kind: "ask", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("ask", issueKey, project, slug, id), FlatText: flat}
+		if flat {
+			node.QuestionOf = id
+		}
 		if err := setMadeAndChanged(&node, author, createdAt, editedBy, editedAt, storedActor); err != nil {
 			return err
 		}

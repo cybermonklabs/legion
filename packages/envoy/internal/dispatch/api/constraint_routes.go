@@ -103,11 +103,11 @@ type constraintRead struct {
 // order the shape names them (textVisit): the one list its shape registers and its write stores.
 // A field it holds none of, null, is visited nowhere and carries no tree.
 func (constraint *constraintRead) texts(visit textVisit) {
-	visitTreeTextOf(visit, &constraint.StandardTree, constraint.Standard)
-	visitTreeTextOf(visit, &constraint.ReferenceTree, constraint.Reference)
-	visitTreeTextOf(visit, &constraint.MeasurementTree, constraint.Measurement)
-	visitTreeTextOf(visit, &constraint.ValueTree, constraint.Value)
-	visitTreeTextOf(visit, &constraint.TakenWhereTree, constraint.TakenWhere)
+	visitTreeTextOf(visit, &constraint.StandardTree, constraint.Standard, pmdoc.InputText)
+	visitTreeTextOf(visit, &constraint.ReferenceTree, constraint.Reference, pmdoc.InputText)
+	visitTreeTextOf(visit, &constraint.MeasurementTree, constraint.Measurement, pmdoc.InputText)
+	visitTreeTextOf(visit, &constraint.ValueTree, constraint.Value, pmdoc.InputText)
+	visitTreeTextOf(visit, &constraint.TakenWhereTree, constraint.TakenWhere, pmdoc.InputText)
 }
 
 // shape registers each text the constraint holds (texts) with reader - the request's own for the
@@ -160,16 +160,15 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The standard, or the measurement where it names none, is the constraint's text, which a
-	// reference to it shows as the tree the server reads it into (refs' standing text), so each is
-	// read with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
-	input.Standard = pmdoc.LineFeeds(input.Standard)
-	input.Measurement = pmdoc.LineFeeds(input.Measurement)
-	// The reference, the value and where it was taken are stored with line feeds alone too, as
-	// every text a write stores is.
-	input.Reference = pmdoc.LineFeeds(input.Reference)
-	input.Value = pmdoc.LineFeeds(input.Value)
-	input.TakenWhere = pmdoc.LineFeeds(input.TakenWhere)
+	// Each field of the shape is a text a reader is shown as the tree the server reads it into
+	// (constraintRead.texts), the standard, or the measurement where it names none, being the
+	// constraint's text, which a reference to it shows so too (refs' standing text). So each is read
+	// with line feeds alone but in the body of a display formula, whose bytes are the formula's
+	// (displayLineFeedsIn), as a comment's body is.
+	if err := displayLineFeedsIn(&input.Standard, &input.Measurement, &input.Reference, &input.Value, &input.TakenWhere); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if refusal := input.constraintShape(); refusal != "" {
 		writeError(w, r, apicode.ConstraintInput, refusal)
 		return
@@ -308,6 +307,9 @@ func (s *server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 	for index := range read.Constraints {
 		read.Constraints[index].shape(trees)
 	}
-	trees.resolve()
+	if err := trees.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, read)
 }

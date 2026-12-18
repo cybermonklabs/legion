@@ -257,6 +257,7 @@ type artifactV2 struct {
 	// Blocks are a document's blocks, with include=blocks: from the tree Markdown was rendered
 	// from where include names text too.
 	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
+	math   bool
 }
 
 // artifactV2Include is what include= adds to each document row.
@@ -312,6 +313,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			}
 			row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, text.Blocks
 			row.Asks = text.Asks
+			row.math = text.math
 		case include.blocks:
 			blocks, err := s.documentBlocks(ctx, row.ID)
 			if err != nil {
@@ -328,13 +330,15 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	for index := range rows {
 		if approval := rows[index].Approval; approval != nil {
-			reader.textOf(&approval.ReasonTree, approval.Reason)
+			reader.textOf(&approval.ReasonTree, approval.Reason, pmdoc.InputText)
 		}
 		if rows[index].Markdown != nil {
-			reader.text(&rows[index].MarkdownTree, *rows[index].Markdown)
+			reader.text(&rows[index].MarkdownTree, pmdoc.RenderedText(*rows[index].Markdown, rows[index].math))
 		}
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return nil, err
+	}
 	return rows, nil
 }
 
@@ -789,13 +793,16 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	reader := s.readDisplayTrees(r.Context(), trees)
 	reads := shapedComments(listed.Items, reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	encoded, err := encodeListAnswer(newPage(reads, listed.Total, query))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeListAnswer(w, kept, encoded, basis.keeps())
+	s.writeListAnswer(w, kept, encoded, withoutValidator(w, basis.keeps(), reader.degradedAnswer()))
 }
 
 // createArtifactCommentV2 answers POST /api/v2/artifacts/{id}/comments: the comment POST
@@ -942,7 +949,10 @@ func (s *server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
 	listed := pageOf(reviews, query)
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	reads := artifactReviewReads(listed.Items, reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, newPage(reads, listed.Total, query))
 }
 

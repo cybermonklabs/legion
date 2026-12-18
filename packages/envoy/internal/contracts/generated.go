@@ -584,6 +584,13 @@ const MarkdownDocumentTooLarge = "a markdown document is at most 1 MiB; a larger
 // which reads an answer carrying it as the call's own refusal, name it once.
 const TextRefusalHeader = "Dispatch-Text-Refusal"
 
+// MathRendererVersion is the first renderer_version of a stored document version written in the
+// math grammar: one stamped at or above it reads its formulas as math, and one stamped below it,
+// or with no stamp, reads every dollar as text. Generated from MATH_RENDERER_VERSION in
+// packages/contracts so the server's reading of a stored version and a client's reading of the
+// same text hold one boundary.
+const MathRendererVersion = 100
+
 // GitHubSnippetRepositoryIDHeader identifies the numeric repository on an answer containing lines.
 const GitHubSnippetRepositoryIDHeader = "X-Dispatch-Snippet-Repository-ID"
 

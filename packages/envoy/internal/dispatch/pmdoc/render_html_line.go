@@ -58,6 +58,7 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 	r.writeSyntax(first)
 	r.indentHTMLLine()
 	head := r.htmlProbeHead()
+	// The head contains no dollars; only the candidate lines need the renderer's grammar.
 	kinds := blockKinds(head)
 	indented := prefix + pastAnyBlock
 	var probe []byte
@@ -66,7 +67,7 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 	// paragraph's last line, so the line is compared without them.
 	continues := func(above []byte, form, line string) bool {
 		probe = append(append(append(append(append(append(probe[:0], head...), '\n'), above...), '\n'), form...), line...)
-		root, err := blockReader.parse(probe, false, readBackBudget(), fromStart)
+		root, err := blockReader.withMath(r.math, true).parse(probe, false, readBackBudget(), fromStart)
 		if err != nil || refuseBlocks(root, probe, fromStart.line) != nil {
 			return false
 		}

@@ -664,14 +664,14 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 // (DisturbedBy) and in the version's authors.
 func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcome) {
 	s := st.service
-	reconciliation, err := s.reconcileAskBlocks(ctx, st.tx, st.room, st.owner, st.reconciled, st.credit, st.issueClosed)
+	reconciliation, err := s.reconcileAskBlocks(ctx, st.tx, st.room, st.owner, st.reconciled, st.latest, st.credit, st.issueClosed)
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
 	// What settlement writes of the answers it keeps in step while another build serves is weighed
 	// against the document as settlement read it, before any other repair is planned on it.
 	// kept for one release: roll-window-attributes
-	reconciliation.withholdAnswersWithoutRoom(s.logger, st.room, st.reconciled, st.markdown)
+	reconciliation.withholdAnswersWithoutRoom(s.logger, st.room, st.reconciled, st.markdown, pmdoc.WritesMath(st.read))
 	if err := reconciliation.reconcileCICheckBlocks(ctx, st.tx, st.room, st.owner, st.reconciled, st.credit.actor); err != nil {
 		return settleDone, st.abandon(err)
 	}

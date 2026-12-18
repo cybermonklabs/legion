@@ -131,7 +131,7 @@ function recordPass(seeded: WholeIssueSeed, observed: string, screenshots?: stri
 // check, and `unreadable` by taking `pass_stands` out of the results answer in a route handler
 // of its own, which is the one way a page meets a server that does not send it. A third,
 // `not-yet-due`, needs a check that names branches, which no document holds before block schema
-// 19, so the row draws it in no card and reads only its legend count. The seeded
+// 20, so the row draws it in no card and reads only its legend count. The seeded
 // Verification document holds no picture, so the row records a result carrying the issue's own
 // uploaded shot. It reads too the view's measure at each break, the legend's counts, the facts
 // opening on the focus and not on hover, and the forced-colours marks.
@@ -342,7 +342,7 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
 
       // Each of the eight states a check can be in is told apart by a word and a shape. Six of
       // them stand on the seeded checks; `unreadable` is below, on the rewritten answer, and
-      // `not-yet-due` needs a check that names branches, which no document holds before 19.
+      // `not-yet-due` needs a check that names branches, which no document holds before 20.
       const drawnChecks = cards.flatMap((card) => card.checks);
       const states = new Map(
         drawnChecks.map((check) => [check.state ?? "", `${check.word} ${check.shape}`])

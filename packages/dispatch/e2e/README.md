@@ -108,6 +108,12 @@ with no `playwright test` command line, such as `e2e/harness-up.ts` or `bun run 
 starts both unless `DISPATCH_E2E_REAL_BROKER` is `0`. `e2e/visual-run.sh` starts its harness with
 it at `0`, since the `visual` and `visual-phone` projects it runs select `e2e/visual.e2e.ts` alone.
 
+`DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_CREATE_STAGED=1` enables the server's staged writers.
+The test server advertises its staged creation version, so the staged dashboard can edit through ordinary document admission.
+The same pair at **build time** produces a test-only dashboard that enables math imports and typing, and draws legacy stored `code_block(language=math)` nodes as formulas.
+`DISPATCH_E2E_TEST_HOOKS=0` starts the harness server with no `DISPATCH_TEST_*` setting at all; the ordinary check confirms its test routes are absent.
+The head comment of `e2e/math-acceptance.ts` has the math acceptance checks that run with and without them, and how to run them.
+
 `DISPATCH_E2E_EMBEDDER=fake` starts one listener more, `e2e/fake-embedder.ts`, and points the
 server's meaning search at it: the server calls it as it calls Bedrock, and it counts the calls
 it was asked for, so a row reads back how many embeddings a stretch of typing cost. The rows of
@@ -1263,6 +1269,8 @@ Dismissed page's read ran.
 `chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
 issue larger than the largest in production to every card drawn within 10 s of the press, with no
 long task over 500 ms, at 1440 px and at 390 px, and to a failed comments read that the tab says.
+The optional `e2e/math-speed.e2e.ts` driver runs only in an isolated clock project such as `--project=chromium-alone`, with an explicit `DISPATCH_MATH_TIMING_VARIANT=base` or `math`.
+It is not part of the ordinary browser lane or of the math acceptance checks (`e2e/math-acceptance.ts`).
 
 `chromium-alone` also runs `e2e/deep-documents.e2e.ts`, one row for each of the five deep corpus
 documents (the chained and nested lists, the 100-deep quotes and the 32-deep typed blocks).

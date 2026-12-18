@@ -185,8 +185,8 @@ func TestSearchTaskCommentOriginFailureDrawsAsMainAndWarns(t *testing.T) {
 		}
 		brokenHits++
 		mode := texttrees.ModeOfKind(hit.Kind)
-		snippet := pmdoc.SearchSnippet(record.Headline, record.NormalizedWindow, record.StartSel, record.StopSel, mode)
-		want := pmdoc.DisplaySnippetJSON(snippet.Markdown, record.StartSel, record.StopSel, mode)
+		snippet := pmdoc.SearchSnippet(record.Headline, record.NormalizedWindow, record.StartSel, record.StopSel, mode, pmdoc.DisplayRenderingGrammar(false))
+		want := pmdoc.DisplaySnippetJSON(snippet.Markdown, record.StartSel, record.StopSel, mode, pmdoc.DisplayRenderingGrammar(false))
 		if len(want) == 0 || !bytes.Equal(hit.SnippetTree, want) || len(hit.SnippetTreeTaskComments) != 0 {
 			t.Errorf("broken hit draws %s with ordinals %v, want main's tree %s with no ordinals",
 				hit.SnippetTree, hit.SnippetTreeTaskComments, want)

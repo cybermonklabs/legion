@@ -818,9 +818,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// own bytes is read alone, with no provenance, and its comments are none of them eligible.
 	denseHeadline := strings.ReplaceAll(strings.Replace(denseSource, "quokkaledger", markStart+"quokkaledger"+markEnd, 1),
 		pmdoc.TaskFormComment, " ")
-	denseCut := pmdoc.SearchSnippet(denseHeadline, denseSource, markStart, markEnd, pmdoc.DisplayLatest)
+	denseCut := pmdoc.SearchSnippet(denseHeadline, denseSource, markStart, markEnd, pmdoc.DisplayLatest, pmdoc.DisplayRenderingGrammar(false))
 	denseTree, denseOrdinals, err := pmdoc.DisplaySearchSnippetJSON(denseCut, denseSource, markStart, markEnd,
-		pmdoc.DisplayLatest, pmdoc.SearchSource{Text: denseSource, WindowStart: 1})
+		pmdoc.DisplayLatest, pmdoc.DisplayRenderingGrammar(false), pmdoc.SearchSource{Text: denseSource, WindowStart: 1})
 	if err != nil || len(denseOrdinals) != 200 {
 		t.Fatalf("dense snippet has %d eligible comments, want 200: %v", len(denseOrdinals), err)
 	}

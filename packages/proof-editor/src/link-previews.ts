@@ -26,15 +26,18 @@ export interface LinkPreviewDrawer {
 const key = new PluginKey<DecorationSet>("link-previews");
 
 /** The address of the one link `node` holds, where `node` is a paragraph whose every inline node
- *  is text under one link mark of that address, whatever other marks it carries (a link under
- *  emphasis is still the paragraph's one link, as a rendered body reads it); undefined for every
- *  other node, one holding words beside the link or another inline node among them. */
+ *  is under one link mark of that address, whatever other marks it carries: text, or an inline
+ *  formula, which carries its surrounding marks itself while its source takes none (`./math.ts`).
+ *  A link under emphasis, or whose words hold a formula, is still the paragraph's one link, as a
+ *  rendered body reads it; undefined for every other node, one holding words beside the link or
+ *  another inline node among them. */
 function standaloneLinkHref(node: ProseMirrorNode): string | undefined {
   if (node.type.name !== "paragraph" || node.childCount === 0) return undefined;
   let href: string | undefined;
   for (let index = 0; index < node.childCount; index += 1) {
     const child = node.child(index);
-    const link = child.isText ? child.marks.find((mark) => mark.type.name === "link") : undefined;
+    const marked = child.isText || child.type.name === "math_inline";
+    const link = marked ? child.marks.find((mark) => mark.type.name === "link") : undefined;
     const address: unknown = link?.attrs.href;
     if (typeof address !== "string" || (href !== undefined && address !== href)) return undefined;
     href = address;

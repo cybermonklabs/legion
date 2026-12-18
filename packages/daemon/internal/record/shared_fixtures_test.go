@@ -40,7 +40,7 @@ func planRole(issue string, generation uint64, version int, name string) PlanRol
 func ownersPlan(issue string, generation uint64, version int, givenBy claim.Token, at time.Time) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: version, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: givenBy, GivenAt: at}
 	tasks := []PlanTask{{
-		Issue: issue, Generation: generation, Task: "a", PlanVersion: version, BlockText: "Build the widget.",
+		Issue: issue, Generation: generation, Task: "a", PlanVersion: version, BlockText: "Build the widget for $x$.", Math: new(true),
 		Needs: []string{"b"}, Merges: true,
 		StepsByDefault: true, State: TaskWaiting,
 	}}

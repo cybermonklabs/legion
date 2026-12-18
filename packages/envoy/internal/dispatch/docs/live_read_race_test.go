@@ -50,7 +50,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 		read func(ctx context.Context, service *Service, artifactID, headingID string) error
 	}{
 		{"GET text", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, _, err := service.TextWithToken(ctx, artifactID)
+			_, _, _, err := service.TextWithToken(ctx, artifactID)
 			return err
 		}},
 		{"GET blocks", func(ctx context.Context, service *Service, artifactID, _ string) error {
@@ -58,7 +58,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			return err
 		}},
 		{"GET text with blocks", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, _, err := service.TextWithBlocks(ctx, artifactID)
+			_, _, _, err := service.TextWithBlocks(ctx, artifactID)
 			return err
 		}},
 		{"GET text with token and blocks", func(ctx context.Context, service *Service, artifactID, _ string) error {
@@ -74,7 +74,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			return err
 		}},
 		{"rendered text", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, err := service.Text(ctx, artifactID)
+			_, _, err := service.Text(ctx, artifactID)
 			return err
 		}},
 		{"admission held tree", func(ctx context.Context, service *Service, artifactID, _ string) error {
@@ -343,7 +343,7 @@ func TestColdReadsRunBesideStoredWrites(t *testing.T) {
 			readers.Add(1)
 			go func() {
 				defer readers.Done()
-				markdown, _, err := reader.TextWithToken(context.Background(), artifactID)
+				markdown, _, _, err := reader.TextWithToken(context.Background(), artifactID)
 				if err == nil && !strings.HasPrefix(markdown, "# Heading\n\nwrite ") {
 					err = fmt.Errorf("text = %q, want one complete written state", markdown)
 				}
@@ -360,7 +360,7 @@ func TestColdReadsRunBesideStoredWrites(t *testing.T) {
 					}
 				}
 				if err == nil {
-					_, err = reader.Text(context.Background(), artifactID)
+					_, _, err = reader.Text(context.Background(), artifactID)
 				}
 				if err != nil {
 					errs <- err
@@ -386,7 +386,7 @@ func TestColdReadsRunBesideStoredWrites(t *testing.T) {
 		t.Fatal("cold readers loaded the document room")
 	}
 	want := fmt.Sprintf("# Heading\n\nwrite %d\n", writes)
-	if text, err := reader.Text(context.Background(), artifactID); err != nil || text != want {
+	if text, _, err := reader.Text(context.Background(), artifactID); err != nil || text != want {
 		t.Fatalf("final cold read = %q (%v), want %q", text, err, want)
 	}
 }

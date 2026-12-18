@@ -65,6 +65,12 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if served.Version != pmdoc.BuiltSchemaVersion() || !slices.Equal(names, want) {
 		t.Fatalf("schema = version %d, types %v; want version %d, this build's, and %v", served.Version, names, pmdoc.BuiltSchemaVersion(), want)
 	}
+	for _, name := range []string{"math_inline", "math_block"} {
+		at := slices.IndexFunc(served.Nodes, func(node pmdoc.BlockSchemaElement) bool { return node.Name == name })
+		if at < 0 || served.Nodes[at].Since != 19 || served.Nodes[at].CreatableSince != served.Version+1 {
+			t.Fatalf("schema must read %s from 19 and create it from %d: %+v", name, served.Version+1, served.Nodes)
+		}
+	}
 	if ciCheck, declared := served.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
 	}
@@ -134,10 +140,10 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		t.Fatalf("check attribute branches = %+v (declared %v), want a string read from version 18 and created from %d", branches, declared, served.Version+1)
 	}
 	// plan_task's skills and docs are read and created from 16; its size is read from 16 and
-	// created only from 19, the version that creates check's branches, so this build reads a
-	// task's size and refuses a write that adds one.
+	// created only from the version after this build's, the version that creates check's
+	// branches, so this build reads a task's size and refuses a write that adds one.
 	for name, want := range map[string]pmdoc.BlockAttributeSchema{
-		"size":   {Kind: pmdoc.BlockAttributeMinutes, Since: 16, CreatableSince: 19},
+		"size":   {Kind: pmdoc.BlockAttributeMinutes, Since: 16, CreatableSince: served.Version + 1},
 		"skills": {Kind: pmdoc.BlockAttributeStringList, Since: 16, CreatableSince: 16},
 		"docs":   {Kind: pmdoc.BlockAttributeStringList, Since: 16, CreatableSince: 16},
 	} {

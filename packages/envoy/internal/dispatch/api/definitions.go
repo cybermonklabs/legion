@@ -175,7 +175,9 @@ type definitionAnswerRead struct {
 // An ask's original is the wording before its rewrite, as the ask's read carries it
 // (readAskRewrites), nil where the ask carries no rewrite. A decision block's block is its own
 // question and options at the version of its document the page draws (blockWordingAt), nil where
-// the page draws the newest, whose wording the record reads.
+// the page draws the newest, whose wording the record reads. blockMath is the grammar that
+// rendered block's question, not that of its options or the original wording, which are the
+// block's flat text (definedText).
 type defineSubject struct {
 	subject    reviewer.Subject
 	answers    string
@@ -183,6 +185,7 @@ type defineSubject struct {
 	askID      *string
 	original   *model.TextWording
 	block      *model.TextWording
+	blockMath  bool
 	artifactID *string
 	version    *int
 }
@@ -653,11 +656,21 @@ func heldWords(own string, words []string) []string {
 // issue's title is no part of it. Each part is held as it is kept, as it is shown (shownText), and,
 // where it shows a `dispatch://` reference, as the card draws it (referenceNames,
 // drawnReferences), for person, who reads the card through caller, the request's credential: an
-// issue's reference as the issue's key, its title nowhere.
+// issue's reference as the issue's key, its title nowhere. A decision block's question is a render
+// of the block's, shown in the grammar that render wrote: defineSubject.blockMath at a past
+// version, and at the newest the record's read of it (reviewer.Text.BodyRead), which is the
+// flat-text read where the record kept the row's question. A decision block's options, at either
+// version, and the original wording a rewrite left are the block's flat text, as settlement reads
+// the block and its row stores it, escapes gone: they are shown in the base grammar
+// (pmdoc.DisplayFlatTextGrammar), as an ordinary build shows them. Every other ask's parts are
+// authored text, shown in the input grammar.
 func (s *server) definedText(ctx context.Context, where defineSubject, record reviewer.Record, person, caller model.Actor) (string, error) {
 	wording := where.block
+	rowGrammar := pmdoc.UnstampedRead(where.subject.Text.Kind == reviewer.KindDecisionBlock).Grammar()
+	questionGrammar := pmdoc.DisplayRenderingGrammar(where.blockMath)
 	if wording == nil {
 		wording = &model.TextWording{Body: record.Text.Body, Options: record.Text.Options}
+		questionGrammar = record.Text.BodyRead.Grammar()
 	}
 	kept := wordingParts(nil, *wording)
 	if where.original != nil {
@@ -665,7 +678,11 @@ func (s *server) definedText(ctx context.Context, where defineSubject, record re
 	}
 	shown := make([]string, len(kept))
 	for index, part := range kept {
-		shown[index] = shownText(part)
+		grammar := rowGrammar
+		if index == 0 {
+			grammar = questionGrammar
+		}
+		shown[index] = shownText(part, grammar)
 	}
 	names, err := s.referenceNames(ctx, person, caller, shown)
 	if err != nil {
@@ -763,11 +780,11 @@ func drawnReferences(shown string, names map[string]string) (string, bool) {
 	return drawn.String(), true
 }
 
-// shownText is the plain text markdown is shown as (pmdoc.ReadForDisplay): its text runs in their
-// order, with a line break where a block or an inline node that is no text stands.
-func shownText(markdown string) string {
+// shownText is the plain text markdown is shown as in grammar: its text runs in their order,
+// with a line break where a block or an inline node that is no text stands.
+func shownText(markdown string, grammar pmdoc.DisplayGrammar) string {
 	var text strings.Builder
-	pmdoc.Walk(pmdoc.ReadForDisplay(markdown, pmdoc.DisplayLatest), func(node *pmdoc.Node) bool {
+	pmdoc.Walk(grammar.ReadForDisplay(markdown, pmdoc.DisplayLatest), func(node *pmdoc.Node) bool {
 		if node.Type == "text" {
 			text.WriteString(node.Text)
 		} else {
@@ -859,13 +876,15 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person, c
 			original = &rewrite.Original
 		}
 		var block *model.TextWording
+		var blockMath bool
 		if input.Version != nil {
-			if block, err = s.blockWordingAt(ctx, askID, subject, *input.Version); err != nil {
+			if block, blockMath, err = s.blockWordingAt(ctx, askID, subject, *input.Version); err != nil {
 				return defineSubject{}, err
 			}
 		}
 		return defineSubject{
 			subject: subject, answers: "ask:" + askID, project: project, askID: &askID, original: original, block: block,
+			blockMath: blockMath,
 		}, nil
 	}
 	if _, err := uuid.Parse(document); err != nil {
@@ -935,31 +954,32 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person, c
 // that holds no such block, none that reads as a decision, or markdown the parser cannot read,
 // holds no words of it: the wording answered is empty, so the selection is defined from the record
 // with no side question.
-func (s *server) blockWordingAt(ctx context.Context, askID string, subject reviewer.Subject, version int) (*model.TextWording, error) {
+func (s *server) blockWordingAt(ctx context.Context, askID string, subject reviewer.Subject, version int) (*model.TextWording, bool, error) {
 	if subject.Text.Kind != reviewer.KindDecisionBlock {
-		return nil, errorf(apicode.DefinitionInput,
+		return nil, false, errorf(apicode.DefinitionInput,
 			"version names a version of a decision block's document, and ask %s is no decision block: name no version with it", askID)
 	}
 	var markdown string
+	var stamp *int
 	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select coalesce(markdown, '') from artifact_versions where artifact_id = $1::uuid and number = $2`,
-		subject.DocumentID, version).Scan(&markdown)
+		select coalesce(markdown, ''), renderer_version from artifact_versions where artifact_id = $1::uuid and number = $2`,
+		subject.DocumentID, version).Scan(&markdown, &stamp)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, errorf(apicode.VersionNotFound, "the decision block's document has no version %d", version)
+		return nil, false, errorf(apicode.VersionNotFound, "the decision block's document has no version %d", version)
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	question, options, err := docs.AskBlockWording(markdown, subject.BlockID)
+	question, questionMath, options, err := docs.AskBlockWording(markdown, subject.BlockID, stamp)
 	if err != nil {
 		var unreadable *docs.ErrAskBlockUnrepresentable
 		if !errors.Is(err, pmdoc.ErrTargetNotFound) && !errors.As(err, &unreadable) {
 			slog.Warn("dispatch: read a decision block's wording at a past version",
 				"block", subject.BlockID, "version", version, "error", docs.LoggedError(err))
 		}
-		return &model.TextWording{}, nil
+		return &model.TextWording{}, false, nil
 	}
-	return &model.TextWording{Body: question, Options: options}, nil
+	return &model.TextWording{Body: question, Options: options}, questionMath, nil
 }
 
 // recordInputs names the parts of Dispatch's record a definition read: the text, and each other

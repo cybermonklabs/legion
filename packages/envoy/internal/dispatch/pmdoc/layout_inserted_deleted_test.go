@@ -170,14 +170,16 @@ func spliceGuardOf(old *Node, layout *Layout, change blockChange) string {
 			if from < 0 || change.changed[index] || (index == 0) == (from == 0) {
 				continue
 			}
-			// A U+FEFF of the text that starts the kept block is written as the reference in the
-			// first place and as itself elsewhere.
-			mark := text.ByteOrderMark
+			// A U+FEFF of the text that starts the kept block is written as a reference in the first
+			// place and as itself elsewhere.
+			marks := []string{text.ByteOrderMark}
 			if from == 0 {
-				mark = leadingMarkReference
+				marks = leadingMarkReferences
 			}
-			if strings.HasPrefix(oldMarkdown[layout.start(from):], mark) {
-				return "G9: a kept block starting with a content U+FEFF moved to or from the first place"
+			for _, mark := range marks {
+				if strings.HasPrefix(oldMarkdown[layout.start(from):], mark) {
+					return "G10: a kept block starting with a content U+FEFF moved to or from the first place"
+				}
 			}
 		}
 	}
@@ -327,6 +329,51 @@ func TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal(t *testing.T
 		}
 		if guard := spliceGuardOf(row.doc, layout, change); guard != row.guard {
 			t.Errorf("%s: the guard that names the case is %q, want %q", row.name, guard, row.guard)
+		}
+	}
+}
+
+// TestSpliceDeclinesMovingAFormulaDocumentsLeadingMark moves a paragraph that opens with a U+FEFF
+// of its text into the first place of a document holding a formula, or out of it. There the
+// renderer writes that character as the decimal reference flankFirst writes, and as itself
+// elsewhere, so the corpus, which a build reading no math parses without a formula, holds no such
+// case. Splice declines each, and spliceGuardOf names G10.
+func TestSpliceDeclinesMovingAFormulaDocumentsLeadingMark(t *testing.T) {
+	inserted := &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("inserted")}, Children: []*Node{{Type: "text", Text: "c"}}}
+	for _, row := range []struct {
+		name, markdown string
+		change         func(*Node) blockChange
+	}{
+		{
+			name: "a paragraph inserted before the leading U+FEFF", markdown: "&#65279;a\n\n$x$\n",
+			change: func(doc *Node) blockChange {
+				return newBlockChanger(doc, "inserted", "inserted first").insert(inserted).done()
+			},
+		},
+		{
+			name: "the first block deleted before a paragraph opening with U+FEFF", markdown: "c\n\n\uFEFFa\n\n$x$\n",
+			change: func(doc *Node) blockChange {
+				return newBlockChanger(doc, "deleted", "first deleted").remove().done()
+			},
+		},
+	} {
+		doc, err := ParseRendered(row.markdown, true)
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		markdown, offsets, layout, err := RenderWithLayout(doc)
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		if !layout.incremental {
+			t.Fatalf("%s: the old render is not one Splice continues", row.name)
+		}
+		change := row.change(doc)
+		if assertSpliceIsWhole(t, row.name, markdown, offsets, layout, change.next, change.runs) {
+			t.Errorf("%s: Splice of %v answered a rendering, want it to decline (G10)", row.name, change.runs)
+		}
+		if guard := spliceGuardOf(doc, layout, change); !strings.HasPrefix(guard, "G10") {
+			t.Errorf("%s: the guard that names the case is %q, want G10", row.name, guard)
 		}
 	}
 }

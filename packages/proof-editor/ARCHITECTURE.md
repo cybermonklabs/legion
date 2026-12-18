@@ -21,6 +21,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 - The headless engine (`./headless`): parse and serialize with no DOM, for the web app's Markdown rendering and the Go parser's fixture generator.
 
+- The math view (`./math`): draws a formula, and loads KaTeX on its first use.
+
 - The undo history of a native text box (`./textarea-history`), which the web app's textareas keep in place of the browser's: prosemirror-history over a state that mirrors the box's text, and the key rule by which both a box and the editor read Undo and Redo.
   It loads neither prosemirror-view nor Milkdown nor Yjs, which `.` loads, so a textarea takes it with no editor and no collaboration library.
 
@@ -37,6 +39,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 - The typed-block grammar's types come from `@legion/contracts`, whose `schemas/block-schema.schema.json` the server shares; the editor declares none of its own.
 
+- Every build reads the math nodes, and a build creates them only where the block manifest it was built with says they are created (`src/creatable.ts`), not the manifest of the server that answers it, so a release's two builds read each other's documents.
+
+- A document that holds a formula is written as Go's writer writes it: the same decimal references at mark and cell edges, the same attention references and markers for strong, emphasis and strikethrough, and the first of the same candidate writings, tried in the same order, that reads back under both readers.
+
 - A module that acts when it loads joins `sideEffects` in `package.json`: a bundler drops every other module a page does not reach.
 
 - The web app reaches the editor stack only through this package's `exports`, writes no class into the editor's DOM, and brings each editor gap here (`packages/dispatch/ARCHITECTURE.md`).
@@ -47,6 +53,9 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   An import the tarball does not export yet means repacking it (`docs/upstream.md`).
 
 - A fix to the editor's or a parser's dependency is a patch in the root `patchedDependencies`, named in `docs/upstream.md` with the rows that fail without it.
+
+- The attention writing of a document that holds a formula plans each delimiter run on the writer's tree and then checks each affected textblock's writing whole (`src/fused-delimiter-runs.ts`, `src/attention-readback.ts`), since pairing across a reference can undo a repair that looks right run by run.
+  The rules of a character beside a run are kept apart from both, in a module that reads no tree and keeps no state (`src/attention-rules.ts`), so the planner and the readback judge alike.
 
 - No path deletes an unsent edit the page cannot send: a row that no longer fits the document is marked parked, a row of a removed document and a row below the document's count of deletes are kept as they are, and only the person's Discard, an acknowledgement or an applied restore deletes a row (`src/pending-edits.ts`).
   Rows are keyed by the document's id behind `"\u0001"`, out of the reach of an older build's tab, which deletes rows in `[id] .. [id, []]`; this build reads both forms.

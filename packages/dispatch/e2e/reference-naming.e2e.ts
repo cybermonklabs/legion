@@ -1,5 +1,6 @@
 /** @stack real a bare address reads as its target's current name, which is the server's own
  *  resolution of the reference, re-read after the write that names it */
+import { blockMarkdown } from "../web/src/features/inbox/citation-label";
 import { statusText } from "../web/src/features/project/board-model";
 import { plannerSession, reviewerSession, setLiveSessions } from "./agents";
 import {
@@ -251,8 +252,9 @@ test("a document's address written with its current name, which is not its slug,
 
   const address = `dispatch://${target.key}/artifact/${renamed}`;
   const { markdown } = await getArtifactText(uploaded.artifact.id);
+  const bytes = new TextEncoder().encode(markdown);
   const line = (await getArtifactBlocks(uploaded.artifact.id)).find((block) =>
-    markdown.slice(block.from, block.to).startsWith("The cache warms first.")
+    blockMarkdown(bytes, block).startsWith("The cache warms first.")
   );
   if (line === undefined) {
     throw new Error("setup: the document holds no block for its first line");

@@ -76,14 +76,14 @@ func TestYjsAttributeMatchingCallerContracts(t *testing.T) {
 			cell.SetAttributeValue(txn, "colwidth", []float64{7, math.NaN()})
 		})
 		want := readCallerDocument(t, frag).Children[0].Children[1].Children[0]
-		if !equalYElementPNode(cell, want) {
+		if !equalYElementPNode(cell, want, false) {
 			t.Fatal("the cell does not match its own in-memory float64 widths")
 		}
 	})
 	t.Run("malformed-declared-order", func(t *testing.T) {
 		_, frag := nonfiniteNumberDoc(t, "order", math.NaN())
 		want := readCallerDocument(t, frag).Children[0]
-		if !equalYElementPNode(frag.Children()[0].(*crdt.YXmlElement), want) {
+		if !equalYElementPNode(frag.Children()[0].(*crdt.YXmlElement), want, false) {
 			t.Fatal("the ordered list does not match its own carried NaN order")
 		}
 	})

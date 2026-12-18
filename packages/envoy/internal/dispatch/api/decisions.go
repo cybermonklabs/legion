@@ -32,15 +32,16 @@ import (
 // decision of any of its documents (decisionEntries). open_questions are the open asks its spec
 // still holds. document and decisions are the members the release before answers, and they
 // answer from the store (R11, ruling F4): decisions is each decision node and each answered ask
-// in displaymodel.Decision's shape, in the order of entries, and document is the address of the issue's
-// decisions document while it stands (decisions_documents()), null where none stands. A retired
-// document stands only with a version written after its latest retirement or, on a present read,
-// with stored changes above its retirement mark. A link of an entry's shaped and of a
-// decision's links is one value (model.DecisionLink): its stale is the release before's rule,
-// which compares text sums - the decision's own words differ from those at the version the tie
-// was written in and from those at the version that stood when the spec node last changed, as
-// the page of the release before reads it too - and its changed_since_tie is R5's, the spec
-// node's text changed after the tie.
+// in displaymodel.Decision's shape (decisionRead), in the order of entries, and document is the
+// address of the issue's decisions document while it stands (decisions_documents()), null where
+// none stands. A retired document stands only with a version written after its latest retirement
+// or, on a present read, with stored changes above its retirement mark. A link of an entry's
+// shaped and of a decision's links is one value (model.DecisionLink, shaped as decisionLinkRead,
+// whose spec node carries the tree of its stored excerpt for a caller that asked for the trees):
+// its stale is the release before's rule, which compares text sums - the decision's own words
+// differ from those at the version the tie was written in and from those at the version that
+// stood when the spec node last changed, as the page of the release before reads it too - and its
+// changed_since_tie is R5's, the spec node's text changed after the tie.
 // entries and open_questions stay. document and decisions go once no page of the release before
 // reads them (compat-objects).
 type issueDecisions struct {
@@ -49,7 +50,61 @@ type issueDecisions struct {
 	Document      *string       `json:"document"`
 	OpenQuestions []issueAskRow `json:"open_questions"`
 	// kept for one release: compat-objects
-	Decisions []displaymodel.Decision `json:"decisions"`
+	Decisions []decisionRead `json:"decisions"`
+}
+
+// decisionRead is a decision of the Decisions read's old decisions member as the dashboard reads
+// it: displaymodel.Decision, each link shaped as an entry's link is (decisionLinkRead), so its spec
+// node carries the tree of its stored excerpt. It declares displaymodel.Decision's members in the
+// decision's own order rather than embedding the decision and shadowing its links, which would
+// write `links` after `waiting_review` for every caller (the read shapes of display_trees.go): so
+// an answer without the trees header is the bytes displaymodel.Decision writes, and one with it
+// differs only by the `text_tree` inside each link's `to`. A wire field displaymodel.Decision
+// gains is declared here too; GET /api/v2/issues/{key}/decisions pages displaymodel.Decision
+// itself.
+//
+// kept for one release: compat-objects
+type decisionRead struct {
+	BlockID        string                   `json:"block_id"`
+	Heading        string                   `json:"heading"`
+	Ref            string                   `json:"ref"`
+	Text           string                   `json:"text"`
+	TextTree       displaymodel.DisplayTree `json:"text_tree,omitempty"`
+	TextSHA256     string                   `json:"text_sha256"`
+	Kind           string                   `json:"kind"`
+	Unsure         bool                     `json:"unsure"`
+	Replaced       bool                     `json:"replaced"`
+	Asks           []string                 `json:"asks"`
+	Links          []decisionLinkRead       `json:"links"`
+	ChangedVersion int                      `json:"changed_version"`
+	ChangedAt      *time.Time               `json:"changed_at"`
+	Kept           *model.DecisionKeep      `json:"kept"`
+	WaitingReview  bool                     `json:"waiting_review"`
+}
+
+// decisionReads is decisions, the old decisions member as decisionEntries answers it, shaped for
+// the dashboard: each decision with the tree of its own text that the request's reader has already
+// filled, and with its entry's links (entries share each decision's Ref), so both members answer
+// one statement with one reading.
+//
+// kept for one release: compat-objects
+func decisionReads(decisions []displaymodel.Decision, entries []decisionEntry) []decisionRead {
+	links := make(map[string][]decisionLinkRead, len(entries))
+	for index := range entries {
+		links[entries[index].Ref] = entries[index].Shaped
+	}
+	reads := make([]decisionRead, len(decisions))
+	for index := range decisions {
+		decision := &decisions[index]
+		reads[index] = decisionRead{
+			BlockID: decision.BlockID, Heading: decision.Heading, Ref: decision.Ref, Text: decision.Text,
+			TextTree: decision.TextTree, TextSHA256: decision.TextSHA256, Kind: decision.Kind,
+			Unsure: decision.Unsure, Replaced: decision.Replaced, Asks: decision.Asks,
+			Links: links[decision.Ref], ChangedVersion: decision.ChangedVersion,
+			ChangedAt: decision.ChangedAt, Kept: decision.Kept, WaitingReview: decision.WaitingReview,
+		}
+	}
+	return reads
 }
 
 func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
@@ -63,11 +118,19 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 	// reader is nil for a caller that did not ask, and every call on it then does nothing.
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	answer := issueDecisions{OpenQuestions: []issueAskRow{}}
+	var decisions []displaymodel.Decision
 	var err error
-	if answer.Entries, answer.Decisions, err = s.decisionEntries(r.Context(), who, key, reader); err != nil {
+	if answer.Entries, decisions, err = s.decisionEntries(r.Context(), who, key, reader); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// Each link's spec node carries the tree of its stored excerpt, read where it stands for every
+	// entry at once (shapeDecisionLinks).
+	shapeBuilt(reader != nil, func(built *displayTreeReader) {
+		for index := range answer.Entries {
+			shapeDecisionLinks(answer.Entries[index].Shaped, built)
+		}
+	})
 	spec, specFound, err := s.issueSpecDocument(r.Context(), key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -84,7 +147,13 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// The decisions' own trees are filled now, and each decision is copied with its tree.
+	// kept for one release: compat-objects
+	answer.Decisions = decisionReads(decisions, answer.Entries)
 	WriteJSON(w, http.StatusOK, answer)
 }
 

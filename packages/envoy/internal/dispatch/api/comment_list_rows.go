@@ -186,6 +186,11 @@ type commentList struct {
 	// charge is what the rows and the pieces hold (newCommentList); the cache charges it beside the
 	// list's entry and key (commentListEntrySize).
 	charge int64
+	// degraded says the read drew a reply's copy of a block ask's text as the flat text it is after
+	// a read of its sources failed (displayTreeReader.degradedAnswer): its answer goes out with no
+	// validator and its bytes are kept by no one (withoutValidator). The list itself may be kept,
+	// since an update redraws every reply block a kept row holds (updateCommentList).
+	degraded bool
 }
 
 // commentListCache is the lists one server keeps, least recently used first out, under a bound
@@ -345,12 +350,16 @@ func (s *server) buildCommentList(ctx context.Context, owner owner, filter strin
 	}
 	reader := s.readDisplayTrees(ctx, trees)
 	reads := shapedComments(comments, reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return nil, err
+	}
 	rows, err := newCommentListRows(comments, reads)
 	if err != nil {
 		return nil, err
 	}
-	return newCommentList(basis.commentListStamp, basis.createdAt, rows, nil), nil
+	list := newCommentList(basis.commentListStamp, basis.createdAt, rows, nil)
+	list.degraded = reader.degradedAnswer()
+	return list, nil
 }
 
 // updateCommentList builds owner's list from kept: it reads, in one snapshot, the comments marked
@@ -433,7 +442,9 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 	for index := range asked {
 		blocks[index] = newReplyBlockRead(asked[index].ReplyBlock, reader)
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return nil, err
+	}
 	freshRows, err := newCommentListRows(fresh, reads)
 	if err != nil {
 		return nil, err
@@ -464,7 +475,9 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 		rows = append(rows, row)
 	}
 	rows = append(rows, freshRows[next:]...)
-	return newCommentList(now, kept.createdAt, rows, kept.pieces), nil
+	list := newCommentList(now, kept.createdAt, rows, kept.pieces)
+	list.degraded = reader.degradedAnswer()
+	return list, nil
 }
 
 // continuedBy says whether now, a stamp read in an update's snapshot, continues the history l was

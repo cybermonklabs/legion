@@ -61,8 +61,9 @@ func (r *renderer) tableRow(row *Node, cells []*Node, header bool, prefix string
 			r.err = fmt.Errorf("%w: table cell requires one paragraph", ErrSchema)
 			return
 		}
-		written, _ := codePipesOutOfCode(hardBreaksAsSpaces(cell.Children[0].Children))
-		r.tableCellInline(written, prefix)
+		paragraph := cell.Children[0]
+		written, _ := codePipesOutOfCode(hardBreaksAsSpaces(paragraph.Children))
+		r.inlineAfterSyntax(written, prefix, textblockBoundaries(paragraph, paragraph.Children, true))
 	}
 	r.writeSyntax(" |")
 }
@@ -147,7 +148,7 @@ func codeSpanMarks(node *Node) ([]Mark, bool) {
 	if node.Type != "text" || !HasMark(node, "inlineCode") {
 		return nil, false
 	}
-	return writtenMarks(node, true, true), true
+	return writtenMarks(node, true, true, false), true
 }
 
 func codeSpanText(nodes []*Node, opens int, marks []Mark) string {

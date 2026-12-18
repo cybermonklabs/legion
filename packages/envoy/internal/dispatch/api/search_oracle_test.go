@@ -79,19 +79,25 @@ import (
 
 // mainHeadlineColumns is main's headline and the text it is cut from, with main's sentinels,
 // U+E000 and U+E001, written into the options before headlineOptions ($5), which no longer holds
-// them, and after them the three columns this change adds: the hit's sentinel pair and whether it
-// is free (searchSentinelLateralSQL). They are written as that lateral answers for a text that
+// them, and after them the five columns a hit carries beside main's: the hit's sentinel pair and
+// whether it is free (searchSentinelLateralSQL), the renderer_version of a document hit's latest
+// version, null for every other hit (searchPresentTexts, searchAsOfTexts), and whether the hit is
+// a block ask (searchBlockAskSQL). The pair is written as that lateral answers for a text that
 // holds no private-use character, which no text of these tests holds: U+E000 and U+E001, free
 // wherever the row has a text. The oracles and document_search_oracle_test.go's share it.
-// The final three columns match the source-context scanner shape. These oracle reads request
-// no trees, so the full source and authored pieces are null; the start is the frozen window's
-// own PostgreSQL expression, not a current-state lookup.
+// The window start, full source and authored pieces match the source-context scanner shape. These
+// oracle reads request no trees, so the full source and authored pieces are null; the start is the
+// frozen window's own PostgreSQL expression, not a current-state lookup. The stamp is read from
+// the version main's own text lateral reads.
 const mainHeadlineColumns = `ts_headline('english', src.text, q.tsq,
          'StartSel=' || U&'\E000' || ', StopSel=' || U&'\E001' || ', ' || $5) as headline,
        src.text, U&'\E000'::text, U&'\E001'::text, src.text is not null,
        case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
             then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500) else 1 end,
-       null::text, null::text[]`
+       null::text, null::text[],
+       (select v.renderer_version from artifact_versions v
+         where r.kind = 'document' and v.artifact_id = r.artifact_id order by v.number desc limit 1),
+       case when r.kind = 'ask' then exists (select 1 from asks k where k.id = r.id::uuid and k.block_id is not null) else false end`
 
 // searchArgumentsWithoutOrigins removes the two trailing snippet-origin arguments for frozen
 // statements that predate those inputs. The ranking, filters, credential and viewer stay
@@ -1246,7 +1252,10 @@ func mainAt4975RelatedMeaningExcluding(arms string) string {
 // keyword relation over narrowed versions, its visibility and project access tests, both of its
 // meaning walks and its page's snippet-origin lateral. Each marker stands for what main writes per
 // statement: the cut, the acting credential's parameter, the snippet origin's two parameters, the
-// kinds a set leaves out of text_matched, and a meaning walk's project scope.
+// kinds a set leaves out of text_matched, and a meaning walk's project scope. The one piece that
+// is not main's text is the page's two columns before t.capped, which a hit carries beside main's
+// as mainHeadlineColumns says: the renderer_version of a document hit's version that main's own
+// text lateral reads, null for every other hit, and whether the hit is a block ask.
 const (
 	mainAt8853AsOfVisibilityAuthor = `coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
@@ -2158,7 +2167,11 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        ts_headline('english', src.text, q.tsq,
          'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
        src.text, sel.start_sel, sel.stop_sel, sel.is_free,
-       src.window_start, origin.text as origin_text, origin.pieces as origin_pieces, t.capped
+       src.window_start, origin.text as origin_text, origin.pieces as origin_pieces,
+       (select v.renderer_version from artifact_versions v
+         where r.kind = 'document' and v.artifact_id = r.artifact_id order by v.number desc limit 1),
+       case when r.kind = 'ask' then exists (select 1 from asks k where k.id = r.id::uuid and k.block_id is not null) else false end,
+       t.capped
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an

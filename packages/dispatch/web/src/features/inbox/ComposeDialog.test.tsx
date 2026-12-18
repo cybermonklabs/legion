@@ -13,6 +13,7 @@ import { issue } from "../../__tests__/issue-picks";
 import { keptWrites, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { READING_MATH_TEXT } from "../../__tests__/reading-math";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, agentMessageRequest, api } from "../../api/client";
 import type {
@@ -2626,6 +2627,50 @@ test("Compose can stop an earlier model switch that blocks its direct send", asy
     realClock();
     getMessageThread.mockRestore();
     create.mockRestore();
+    send.mockRestore();
+  }
+});
+
+test("compose-earlier-send: a stopped send keeps all three formula forms as characters beside a newer draft", async () => {
+  const body = READING_MATH_TEXT;
+  const down = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
+  const send = spyOn(api, "send").mockImplementation(async (request, bounds) => {
+    bounds.sent?.(request);
+    throw down;
+  });
+  const refused = Promise.withResolvers<never>();
+  const listIssues = mockIssueList();
+  const dialog = renderDialog();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  try {
+    await pickRecipients(user, ["Planner"]);
+    await pickIssue(user);
+    await user.clear(screen.getByRole("textbox", { name: "Comment" }));
+    await write(user, "Comment", body);
+    await stopCompose(user, "comment");
+    const field = screen.getByRole("textbox", { name: "Comment" });
+    await user.clear(field);
+    await write(user, "Comment", "A different draft.");
+    send.mockReturnValueOnce(refused.promise);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await tick(0);
+    await act(async () => {
+      refused.reject(
+        new ApiError(400, { code: "SEND_REFUSED", error: "The newer draft was refused" })
+      );
+    });
+    const notice = earlierSendNotice(body);
+    expect(notice.getByText(body, { normalizer: (value) => value }).textContent).toBe(body);
+    expect(
+      notice
+        .getByText(body, { normalizer: (value) => value })
+        .parentElement?.querySelector("[data-math]")
+    ).toBeNull();
+  } finally {
+    dialog.restore();
+    realClock();
+    listIssues.mockRestore();
     send.mockRestore();
   }
 });

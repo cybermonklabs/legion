@@ -5,6 +5,7 @@
   "bullet_list",
   "ordered_list",
   "code_block",
+  "math_block",
   "hr",
   "table",
   "footnote_definition",

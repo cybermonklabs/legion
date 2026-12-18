@@ -35,6 +35,33 @@ export function commentDeliveryFields(): Pick<
   };
 }
 
+export function anchoredComment(quote: string): Comment {
+  return {
+    ...commentDeliveryFields(),
+    anchor: {
+      artifact_id: "spec",
+      block_id: "p1",
+      mark_id: "mark-1",
+      orphaned: false,
+      quote,
+      version: 1,
+    },
+    ask_id: null,
+    author: { id: "alice", kind: "user" },
+    body: "Please compare.",
+    created_at: "2026-11-19T11:30:00Z",
+    edited_at: null,
+    id: "quote-comment",
+    issue_key: "CORE-1",
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  };
+}
+
 /**
  * `comments` as one page of the paged comments route answers them, every thread on it (`before`
  * null, nothing remaining): each comment that answers no comment and no ask, with every comment

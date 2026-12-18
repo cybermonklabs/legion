@@ -73,10 +73,10 @@ func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 		const want = "Intro.\n\n- - [x] C\n  - [ ] D\n- [ ] S\n"
 		read := func(when string) {
 			t.Helper()
-			if text, err := service.Text(ctx, artifactID); err != nil || text != want {
+			if text, _, err := service.Text(ctx, artifactID); err != nil || text != want {
 				t.Fatalf("%s: Text = %q, %v, want %q", when, text, err, want)
 			}
-			text, blocks, err := service.TextWithBlocks(ctx, artifactID)
+			text, blocks, _, err := service.TextWithBlocks(ctx, artifactID)
 			if err != nil || text != want {
 				t.Fatalf("%s: TextWithBlocks = %q, %v, want %q", when, text, err, want)
 			}
@@ -98,7 +98,7 @@ func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 		if err := AppendRenderOnlySchemaViolationForTest(ctx, database, artifactID); err != nil {
 			t.Fatal(err)
 		}
-		if text, err := service.Text(ctx, artifactID); !errors.Is(err, ErrDocOutsideSchema) {
+		if text, _, err := service.Text(ctx, artifactID); !errors.Is(err, ErrDocOutsideSchema) {
 			t.Fatalf("Text = %q, %v, want ErrDocOutsideSchema", text, err)
 		}
 	})

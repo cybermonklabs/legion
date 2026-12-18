@@ -12,6 +12,7 @@ import {
   moveOutlineRange,
   moveSelectedOutline,
   type OutlineNode,
+  outsideFormula,
   sectionEnd,
   selectedOutlineNodes,
 } from "./outliner-structure";
@@ -35,14 +36,15 @@ const controlsKey = new PluginKey<ControlsState>("outline-controls");
 
 /** Resolve only the pointed-at or caret block. Tables and typed blocks remain opaque. */
 function outlineAt($pos: ResolvedPos): OutlineNode | undefined {
-  for (let depth = 1; depth < $pos.depth; depth++) {
-    const node = $pos.node(depth);
+  const $at = outsideFormula($pos);
+  for (let depth = 1; depth < $at.depth; depth++) {
+    const node = $at.node(depth);
     if (!isOutlineContainer(node) && node.type.name !== "list_item") return undefined;
   }
-  if ($pos.parent.type.name === "heading" || $pos.parent.type.name === "list_item")
-    return { node: $pos.parent, pos: $pos.before() };
-  if ($pos.parent.type.name !== "paragraph") return undefined;
-  return itemAt($pos) ?? { node: $pos.parent, pos: $pos.before() };
+  if ($at.parent.type.name === "heading" || $at.parent.type.name === "list_item")
+    return { node: $at.parent, pos: $at.before() };
+  if ($at.parent.type.name !== "paragraph") return undefined;
+  return itemAt($at) ?? { node: $at.parent, pos: $at.before() };
 }
 
 function caretNode(view: EditorView): OutlineNode | undefined {

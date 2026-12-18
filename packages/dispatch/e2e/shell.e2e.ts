@@ -33,8 +33,7 @@ interface NavigationEventTrace {
 
 // It is no stubbed row: the row's own 503s are recorded beside the answer that follows them, and
 // a replay is given the first of them for every ask, so the page never opens.
-// @pr: Sign-in and tokens: a whoami that fails must leave the person in the app behind a Retry, never on the sign-in page.
-test("a transient whoami failure shows a retry banner and keeps the app, not the sign-in page @pr", async ({
+test("a transient whoami failure shows a retry banner and keeps the app, not the sign-in page", async ({
   browser,
 }) => {
   const context = await asUser(browser, "alice");

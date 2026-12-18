@@ -664,8 +664,8 @@ func sizedPlanText(size string) string {
 // Each read that lists a typed block's attributes gives a task's size as the JSON number of whole
 // minutes the plan document spells (size="90"), and every other attribute as a JSON string: GET
 // /api/v1/artifacts/{id}/blocks, GET /api/v1/artifacts/{id}/versions/{n}?blocks=true, and /api/v2's
-// version and document reads with include=blocks. This build, at block schema version 18, reads
-// size from version 16 and creates it in the integer form only from 19 (pmdoc/schema/blocks.json),
+// version and document reads with include=blocks. This build, at block schema version 19, reads
+// size from version 16 and creates it in the integer form only from 20 (pmdoc/schema/blocks.json),
 // so it takes an upload of a size as the version-16 build of the release before does, 1h30m among
 // them, and writes it as that build does (size="90m"). The same server, once the process creates
 // what its manifest stages (pmdoc.CreateStagedForTest), as the build that creates size would,

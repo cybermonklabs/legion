@@ -139,7 +139,7 @@ func findingTexts(texts ...string) [][]writtenText {
 func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)
-	parsed, err := parsePremortem(rig.capture.Document.Markdown)
+	parsed, err := parsePremortem(rig.capture.Document.Markdown, false)
 	if err != nil {
 		t.Fatalf("parse the captured pre-mortem: %v", err)
 	}

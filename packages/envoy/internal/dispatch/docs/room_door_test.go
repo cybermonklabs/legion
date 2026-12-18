@@ -28,7 +28,7 @@ func TestAReadBesideAStaleRoomAnswersTheStoredDocument(t *testing.T) {
 		t.Fatalf("the room holds %q, want what alice typed while the document was deleted: nothing here is tested", got)
 	}
 
-	text, err := room.service.Text(context.Background(), room.artifactID)
+	text, _, err := room.service.Text(context.Background(), room.artifactID)
 	if err != nil || strings.Contains(text, refusedKeystrokeText) {
 		t.Fatalf("a read of the restored document beside the room that outlived the delete answered %q (%v), want the stored text %q",
 			text, err, room.text)

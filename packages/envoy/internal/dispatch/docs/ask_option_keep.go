@@ -9,13 +9,13 @@ import (
 
 // LostOptionWords weighs a rewrite of the options of a decision block that is not written yet by
 // the ask-edit route's own refusal (refuseLostOptionWords), so the reviewer can say that the
-// rewrite would not be applied before it tries to write it: markdown is the document,
-// blockID the decision block, and options the rewrite's options. It answers the refusal, an
-// *ErrAskBlockUnrepresentable on the options, where the write would delete words only the
-// document holds; nil where it would delete none; and an error where markdown holds no decision
-// block blockID that the ask-edit route can read.
-func LostOptionWords(markdown, blockID string, options []model.AskOption) error {
-	tree, err := pmdoc.Parse(markdown)
+// rewrite would not be applied before it tries to write it: markdown is the stored document,
+// read by stamp, blockID the decision block, and options the rewrite's options. It answers the
+// refusal, an *ErrAskBlockUnrepresentable on the options, where the write would delete words only
+// the document holds; nil where it would delete none; and an error where markdown holds no
+// decision block blockID that the ask-edit route can read.
+func LostOptionWords(markdown, blockID string, options []model.AskOption, stamp *int) error {
+	tree, err := pmdoc.ParseStoredRendering(markdown, stamp)
 	if err != nil {
 		return fmt.Errorf("parse the document: %w", err)
 	}

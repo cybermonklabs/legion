@@ -114,7 +114,7 @@ func TestSearchTaskCommentOrigins(t *testing.T) {
 			if !record.PairFree {
 				window = ""
 			}
-			cut := SearchSnippet(record.Headline, window, record.Start, record.Stop, mode)
+			cut := SearchSnippet(record.Headline, window, record.Start, record.Stop, mode, DisplayRenderingGrammar(false))
 			if cut.Markdown != record.Marked {
 				t.Fatal("placed snippet changed pinned main's marked Markdown")
 			}
@@ -125,11 +125,11 @@ func TestSearchTaskCommentOrigins(t *testing.T) {
 			if record.Unknown {
 				source = SearchSource{}
 			}
-			got, eligible, err := DisplaySearchSnippetJSON(cut, window, record.Start, record.Stop, mode, source)
+			got, eligible, err := DisplaySearchSnippetJSON(cut, window, record.Start, record.Stop, mode, DisplayRenderingGrammar(false), source)
 			if err != nil {
 				t.Fatal(err)
 			}
-			ordinary := DisplaySnippetJSON(cut.Markdown, record.Start, record.Stop, mode)
+			ordinary := DisplaySnippetJSON(cut.Markdown, record.Start, record.Stop, mode, DisplayRenderingGrammar(false))
 			if !bytes.Equal(got, ordinary) {
 				t.Fatalf("context-aware tree changed ordinary DisplaySnippetJSON bytes:\n%s\n%s", got, ordinary)
 			}
@@ -172,13 +172,13 @@ func TestSearchTaskCommentOriginsRejectsBrokenProvenance(t *testing.T) {
 	// the cut sets back into the whole source with its provenance. A headline holding the
 	// comment's bytes would be read alone, with none, and so test only the untraceable case below.
 	headline := snippetStart + "zqorigin" + snippetStop + " follows this task"
-	cut := SearchSnippet(headline, raw, snippetStart, snippetStop, DisplayLatest)
+	cut := SearchSnippet(headline, raw, snippetStart, snippetStop, DisplayLatest, DisplayRenderingGrammar(false))
 	if cut.Markdown != marked || len(cut.sourcePieces()) == 0 {
 		t.Fatalf("the cut is not the whole source placed with its provenance: %q", cut.Markdown)
 	}
 	requireSearchCutPieces(t, cut, raw)
 	valid := SearchSource{Text: raw, WindowStart: 1}
-	got, eligible, err := DisplaySearchSnippetJSON(cut, raw, snippetStart, snippetStop, DisplayLatest, valid)
+	got, eligible, err := DisplaySearchSnippetJSON(cut, raw, snippetStart, snippetStop, DisplayLatest, DisplayRenderingGrammar(false), valid)
 	if err != nil || !slices.Equal(eligible, []int{0}) {
 		t.Fatalf("the placed comment was not traced to its task: eligible %v, error %v", eligible, err)
 	}
@@ -191,7 +191,7 @@ func TestSearchTaskCommentOriginsRejectsBrokenProvenance(t *testing.T) {
 		{Text: "changed " + raw, WindowStart: 1},
 		{Text: raw, WindowStart: 1, Pieces: []string{"different pieces"}},
 	} {
-		if _, _, err := DisplaySearchSnippetJSON(cut, raw, snippetStart, snippetStop, DisplayLatest, source); err == nil {
+		if _, _, err := DisplaySearchSnippetJSON(cut, raw, snippetStart, snippetStop, DisplayLatest, DisplayRenderingGrammar(false), source); err == nil {
 			t.Errorf("broken origin source %+v succeeded", source)
 		}
 	}
@@ -200,9 +200,42 @@ func TestSearchTaskCommentOriginsRejectsBrokenProvenance(t *testing.T) {
 		{Markdown: cut.Markdown},
 		{Markdown: cut.Markdown, pieces: []sourcePiece{{0, 10, 0}, {11, len(cut.Markdown), 11}}},
 	} {
-		got, eligible, err := DisplaySearchSnippetJSON(untraceable, raw, snippetStart, snippetStop, DisplayLatest, SearchSource{Text: raw, WindowStart: 1})
-		if err != nil || len(eligible) != 0 || !bytes.Equal(got, DisplaySnippetJSON(untraceable.Markdown, snippetStart, snippetStop, DisplayLatest)) {
+		got, eligible, err := DisplaySearchSnippetJSON(untraceable, raw, snippetStart, snippetStop, DisplayLatest, DisplayRenderingGrammar(false), SearchSource{Text: raw, WindowStart: 1})
+		if err != nil || len(eligible) != 0 || !bytes.Equal(got, DisplaySnippetJSON(untraceable.Markdown, snippetStart, snippetStop, DisplayLatest, DisplayRenderingGrammar(false))) {
 			t.Fatalf("untraceable occurrence: eligible %v, error %v", eligible, err)
+		}
+	}
+}
+
+// A bounded window that ends in a space search_text inserted, where the source holds a space of its
+// own next, aligns within the bounded text: matched against the whole text, the inserted space
+// would be taken for the source's, and the window would read as losing source bytes. A window of
+// the whole text over the same source, with or without an inserted space before the source's own,
+// still aligns against the whole text, each byte of the source's tail at its own place.
+func TestASearchWindowEndingInAnInsertedSpaceAlignsWithinItsBound(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("a", SearchWindowChars)
+	source := SearchSource{Text: head + " tail", WindowStart: 1}
+	for _, row := range []struct {
+		window string
+		tail   int
+	}{
+		{head + " ", -1},
+		{head + " tail", len(head) + 1},
+		{head + "  tail", len(head) + 2},
+	} {
+		origins, err := newSearchOrigins(row.window, source, DisplayRenderingGrammar(false))
+		if err != nil {
+			t.Fatalf("the window %q does not align: %v", row.window[len(head):], err)
+		}
+		if at, ok := contiguousSource(origins.alignment, 0, len(head)); !ok || at != 0 {
+			t.Errorf("the window %q places the bounded text at %d (%t), want 0", row.window[len(head):], at, ok)
+		}
+		if row.tail < 0 {
+			continue
+		}
+		if at, ok := contiguousSource(origins.alignment, row.tail, row.tail+len("tail")); !ok || at != len(head)+1 {
+			t.Errorf("the window %q places the tail at %d (%t), want %d", row.window[len(head):], at, ok, len(head)+1)
 		}
 	}
 }

@@ -4,6 +4,7 @@ import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { beforeEngineDraw } from "../../__tests__/display-trees";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -14,9 +15,16 @@ import {
   renderProofDocument,
 } from "../../__tests__/proof-document";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
+import {
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TEXT_WORDS,
+  READING_MATH_TREE,
+  READING_MATH_WORDS,
+} from "../../__tests__/reading-math";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import type { Artifact, Ask, IssueAskRow } from "../../api/types";
+import type { Artifact, Ask, AskWithTrees, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -299,6 +307,7 @@ test("a closed issue's current document shows a withdrawn block's record from it
     },
     named: false,
     number: 1,
+    renderer_version: null,
     summary: null,
   });
   const { editors, rerender, sync, view } = renderProofDocument({ queryClient });
@@ -388,6 +397,7 @@ test("a copy on a saved version that records no answer state finds its source as
     },
     named: false,
     number: 1,
+    renderer_version: null,
     summary: null,
   });
   const { editors, rerender, sync, view } = renderProofDocument({ queryClient });
@@ -479,6 +489,7 @@ test.each([
       },
       named: false,
       number: 1,
+      renderer_version: null,
       summary: null,
     });
     const { editors, rerender, sync, view } = renderProofDocument({ queryClient });
@@ -572,6 +583,50 @@ test("the open-decision link reads its question's plain-text projection", async 
     expect(link).toHaveAttribute("title", "Ship CORE-2 now?");
   } finally {
     view.unmount();
+  }
+});
+
+// The open-decision link and its title are uncut, so they hold every formula of the question: the
+// inline one in its line, then both display formulas and the fence. While the projection has not
+// answered, both hold the question as written, less the control characters the bar drops from
+// every question, which in this text are its line breaks.
+test("document-open-decision: the link and title hold all four formula sources and the written question before projection", async () => {
+  const written = READING_MATH_TEXT.replaceAll("\n", "");
+  for (const [tree, expected] of [
+    [READING_MATH_TREE, READING_MATH_WORDS],
+    [READING_MATH_TEXT_TREE, READING_MATH_TEXT_WORDS],
+  ] as const) {
+    const decision: AskWithTrees = {
+      ...blockAsk,
+      question: READING_MATH_TEXT,
+      question_tree: tree,
+    };
+    const queryClient = createQueryClient();
+    queryClient.setQueryData(["asks", "CORE-1"], [decision]);
+    issueAskRows = [{ ...decision, last_reply: null }];
+    const pending: { text: string; title: string | null }[] = [];
+    const draw = beforeEngineDraw(() => {
+      const link = document.querySelector('nav[aria-label="Open decisions"] a');
+      if (link !== null) {
+        pending.push({ text: link.textContent ?? "", title: link.getAttribute("title") });
+      }
+    });
+    let unmount: (() => void) | undefined;
+    try {
+      const { editors, sync, view } = renderProofDocument({ queryClient });
+      unmount = () => view.unmount();
+      await sync();
+      await waitFor(() => expect(editors).toHaveLength(1));
+      const nav = await within(view.container).findByRole("navigation", { name: "Open decisions" });
+      const link = await within(nav).findByRole("link", { name: expected });
+      expect(link.textContent).toBe(expected);
+      expect(link).toHaveAttribute("title", expected);
+      expect(pending).toContainEqual({ text: written, title: written });
+      expect(link.querySelector("[data-math]")).toBeNull();
+    } finally {
+      unmount?.();
+      draw.mockRestore();
+    }
   }
 });
 

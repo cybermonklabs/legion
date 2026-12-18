@@ -704,6 +704,7 @@ test("ProofDocument keeps the live editor mounted while a version is shown and d
     markdown: "Version one",
     named: false,
     number: 1,
+    renderer_version: null,
     summary: null,
   });
   const { connections, editors, rerender, sync, view } = renderProofDocument({
@@ -754,6 +755,7 @@ test("ProofDocument compares a selected version with the current settled text wh
     markdown: "Use SQLite",
     named: false,
     number: 1,
+    renderer_version: null,
     summary: null,
   });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
@@ -828,6 +830,7 @@ test("ProofDocument shows the current document when Version changes back to Curr
     markdown: "Historical document",
     named: false,
     number: 1,
+    renderer_version: null,
     summary: null,
   });
   const { rerender, sync, view } = renderProofDocument({ queryClient });

@@ -304,6 +304,71 @@ func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 	})
 }
 
+// Grammar is accepted only for the exact text and version read together. An older daemon's
+// update leaves the binding stale, and its insert or carry leaves it absent. Neither is base.
+// Both carry branches must retain known true and must keep unknown metadata unknown.
+func TestAPlanTasksGrammarIsBoundToItsTextAndVersionAcrossReloadAndCarry(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		alter string
+		known bool
+	}{
+		{"a new reading", "", true},
+		{"no provenance", "update plan_tasks set block_math_text = null", false},
+		{"an old writer changes only text", "update plan_tasks set block_text = '$y$'", false},
+		{"an old writer supplies no metadata", "update plan_tasks set block_math = null, block_math_text = null, block_math_version = null", false},
+		{"a missing provenance version", "update plan_tasks set block_math_version = null", false},
+		{"an old writer changes only version", "update plan_tasks set plan_version = 1", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			st := migratedStore(t)
+			ctx := t.Context()
+			issue := issueFixture(planIssue)
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issue))
+				for version, math := range []bool{true, false, true} {
+					v, tasks, steps := ownersPlan(planIssue, issue.Generation, version+1, planOwner, planGivenAt)
+					tasks[0].BlockText, tasks[0].Math = "$x$", new(math)
+					putPlan(t, tx, v, tasks, steps)
+					got := readPlan(t, tx, planIssue, issue.Generation).Tasks[0]
+					if got.Math == nil || *got.Math != math {
+						t.Fatalf("version %d reloaded Math=%v, want %t", version+1, got.Math, math)
+					}
+				}
+				if row.alter != "" {
+					_, err := tx.Exec(ctx, row.alter)
+					must(t, err)
+				}
+				must(t, NewStore().CarryPlan(ctx, tx, planIssue, issue.Generation, issue.Generation+1, false))
+				must(t, NewStore().CarryPlan(ctx, tx, planIssue, issue.Generation, issue.Generation+2, true))
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				check := func(task PlanTask) {
+					t.Helper()
+					if (task.Math != nil) != row.known || row.known && !*task.Math {
+						t.Fatalf("generation %d Math=%v, want known=%t, true where known", task.Generation, task.Math, row.known)
+					}
+					if task.MathKnown() != row.known {
+						t.Fatalf("MathKnown=%t, want %t: unknown dollar text must be reconstructed", task.MathKnown(), row.known)
+					}
+				}
+				for offset := uint64(0); offset < 3; offset++ {
+					check(readPlan(t, tx, planIssue, issue.Generation+offset).Tasks[0])
+				}
+				plans, err := NewStore().PlansOf(ctx, tx, []string{planIssue})
+				must(t, err)
+				check(plans[planIssue].Tasks[0])
+				tasks, err := NewStore().PlanTasksOf(ctx, tx, issue.Project)
+				must(t, err)
+				if len(tasks) != 1 {
+					t.Fatalf("PlanTasksOf = %+v, want one task", tasks)
+				}
+				check(tasks[0])
+			})
+		})
+	}
+}
+
 // The owners' newest plan is the newest plan in force that an owner of the issue gave, in any
 // generation, the generation 0 of a plan given before the daemon recorded the issue among them.
 // An owner is an architect of the issue's tree now (ArchitectOfTree): a plan another tree's

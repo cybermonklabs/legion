@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -542,7 +543,7 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 		if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, $2, '[]')`, spec, threeOfAll); err != nil {
 			t.Fatalf("write version 2 of %s: %v", key, err)
 		}
-		if err := RecordTaskProgressMarkdown(ctx, tx, spec, threeOfAll); err != nil {
+		if err := RecordTaskProgressMarkdown(ctx, tx, spec, threeOfAll, nil); err != nil {
 			t.Fatalf("record the count of %s: %v", key, err)
 		}
 		var inside string
@@ -576,7 +577,7 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if err := RecordTaskProgressMarkdown(ctx, tx, other, threeOfAll); err != nil {
+	if err := RecordTaskProgressMarkdown(ctx, tx, other, threeOfAll, nil); err != nil {
 		t.Fatalf("record the count of a document that is no spec: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -725,7 +726,7 @@ func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
 				t.Fatalf("write version %d of %s: %v", version, key, err)
 			}
 		}
-		if err := RecordTaskProgressMarkdown(ctx, tx, spec, markdown); err != nil {
+		if err := RecordTaskProgressMarkdown(ctx, tx, spec, markdown, nil); err != nil {
 			t.Fatalf("record the count of %s: %v", key, err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -810,4 +811,75 @@ func TestTaskProgressCancellationReleasesItsWait(t *testing.T) {
 	requireHoldsNothing("while the loop rests")
 	resting.stop(t)
 	rig.requireEndedInTime(t, "a cancelled retry wait and a cancelled rest")
+}
+
+// A write without a shared read-back counts by the stamp of the row it queues. The reconciliation
+// must then find the same tasks in those bytes, even on a build with the other creation policy.
+func TestWrittenAndReconciledTaskProgressUseTheStoredStampOnEitherBuild(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	const markdown = "$$\n- [ ] x\n- [x] y\n$$\n"
+	base, math := 4, 100
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			database := storetest.Open(t)
+			service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+			ctx := t.Context()
+			for index, row := range []struct {
+				name  string
+				stamp *int
+				want  [3]int
+			}{
+				{"unstamped", nil, [3]int{1, 2, 2}},
+				{"base", &base, [3]int{1, 2, 2}},
+				{"math", &math, [3]int{0, 0, 2}},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					key := seedUncountedIssue(t, database, index+1, "Before.\n")
+					var artifactID string
+					if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, key).Scan(&artifactID); err != nil {
+						t.Fatal(err)
+					}
+					tx, err := database.Pool.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer tx.Rollback(ctx)
+					if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
+						t.Fatal(err)
+					}
+					joined, ledger := service.Join(ctx, tx)
+					defer ledger.Discard()
+					if _, err := queueVersionInsert(joined, tx, artifactID, markdown, nil, false, nil, nil, RenderStamp{Renderer: row.stamp}); err != nil {
+						t.Fatal(err)
+					}
+					if err := RecordWrittenTaskProgress(joined, tx, artifactID, nil, markdown, row.stamp); err != nil {
+						t.Fatal(err)
+					}
+					if err := ledger.Commit(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if done, total, version := taskCount(t, database, key); [3]int{done, total, version} != row.want {
+						t.Fatalf("write counted %d/%d at version %d, want %v", done, total, version, row.want)
+					}
+					// The schema keeps the three count columns null together
+					// (issues_task_progress_complete), so the test clears the whole count, as on a
+					// row the migration found: the issue is then drift (TaskProgressDrift), and the
+					// count read after the reconciliation is the one it wrote.
+					if _, err := database.Pool.Exec(ctx, `update issues set tasks_done = null, tasks_total = null, tasks_version = null where key = $1`, key); err != nil {
+						t.Fatalf("clear the count of %s: %v", key, err)
+					}
+					if batch, err := service.reconcileTaskProgressBatch(ctx, "", taskProgressBatch); err != nil || batch.written != 1 || batch.remaining {
+						t.Fatalf("reconciliation wrote %d, remaining=%t, error=%v", batch.written, batch.remaining, err)
+					}
+					if done, total, version := taskCount(t, database, key); [3]int{done, total, version} != row.want {
+						t.Fatalf("reconciliation counted %d/%d at version %d, want %v", done, total, version, row.want)
+					}
+				})
+			}
+		})
+	}
 }

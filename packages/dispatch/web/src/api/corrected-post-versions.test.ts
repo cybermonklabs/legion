@@ -132,14 +132,15 @@ test("a version a comment's delete renamed takes its new name in a project docum
 // and a reference's pinned version (`artifactTextQuery`, `["artifact", id, n]`) - carries that
 // version's name beside its text.
 test("a version a comment's delete renamed takes its new name in each read of that version alone, whose refetch fails", async () => {
-  const version = {
+  const version: ArtifactVersionText = {
     authors: [],
     created_at: "2026-11-19T01:00:00Z",
     markdown: "The slow brown fox\n",
     named: true,
     number: 2,
+    renderer_version: null,
     summary: NAMED_AFTER_THE_BODY,
-  } as ArtifactVersionText;
+  };
   for (const queryKey of [
     ["artifact", DOCUMENT, "version", 2],
     ["artifact", DOCUMENT, 2],

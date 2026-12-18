@@ -25,16 +25,28 @@
  * from its stored state
  */
 import {
+  answerAsk,
   createArtifactComment,
   createIssueArtifact,
   createMessage,
   createProjectDocument,
   editArtifact,
   reviewArtifact,
+  setGatedSteps,
 } from "./api";
-import { blockId, connectedDot, documentEditor, openedThreadCard, openSpec } from "./editor";
 import {
+  blockId,
+  connectedDot,
+  documentEditor,
+  indexedBlockAsk,
+  openedThreadCard,
+  openSpec,
+} from "./editor";
+import {
+  expectReadsHeadingWords,
   expectReadsReferences,
+  READING_LEAD,
+  readingLine,
   readingQuestionBlock,
   readingText,
   scopedTo,
@@ -57,9 +69,11 @@ const readingAgent = {
 /** The paragraph of the project document every margin thread here is anchored to. */
 const ANCHOR = "The reading anchor sits here.";
 
-/** The spec block the decision row's decision shapes, and the heading that decision is under. */
+/** The spec block the decision row's decisions shape, the heading the agent's decision is under,
+ *  and the block of the person's decision, the ask they answered. */
 const SHAPED = "The reading host stores each notice.";
 const DECISION = "Store the notices";
+const ASKED_BLOCK = "d-asked";
 
 /** Makes the project document the margin rows are reached on: one paragraph, the anchor, and
  *  the question block. A review of the document and a comment anchored to it are read against
@@ -92,7 +106,7 @@ function anchoredThread(document: { id: string; slug: string }, body: string) {
 }
 
 // SLOW(>=2s): the reading world, a project document reviewed, and its page drawn with the
-// Reviews dialog open.
+// Reviews dialog open; then the host's spec reviewed in a gated project, and the host's page drawn.
 test("approval-review-reason: a reviewer's reason in the Reviews dialog draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
@@ -104,6 +118,15 @@ test("approval-review-reason: a reviewer's reason in the Reviews dialog draws ev
     { reason: readingText(world), state: "changes_requested" },
     { login: "bob" }
   );
+  // The host is its tree's root and the project gates its spec, so the host's header draws the
+  // design gate's step and, under it, the line that says why the spec's reviewer sent it back. A
+  // review of the spec is read against the spec, which declares the question the world names.
+  await setGatedSteps("CORE", ["spec"]);
+  await reviewArtifact(
+    seeded.host.primary_artifact_id,
+    { reason: readingText(seeded), state: "changes_requested" },
+    { login: "bob" }
+  );
 
   await openReadingDocument(page, document.slug);
   // The header's chip opens the dialog that lists every review, each with its reason drawn
@@ -111,10 +134,16 @@ test("approval-review-reason: a reviewer's reason in the Reviews dialog draws ev
   await page.getByRole("button", { name: "Changes requested" }).click();
   const reviews = page.getByRole("dialog", { name: "Reviews" });
   await expectReadsReferences(reviews.locator(RENDERED_BODY), world, "link");
+
+  // The step's line draws the whole reason inline, so it carries every form.
+  await page.goto(`/issues/${seeded.host.key}`);
+  const line = page.locator('[data-approval-step-reason="spec"]');
+  await expect(line).toHaveCount(1);
+  await expectReadsReferences(line.locator(RENDERED_BODY), seeded, "link");
 });
 
-// SLOW(>=2s): the reading world, a spec block and the decision that shaped it, and the spec
-// drawn with its margin.
+// SLOW(>=2s): the reading world, a spec block, the decision that shaped it and a person's answered
+// ask that shaped it too, and the spec drawn with its margin.
 test("margin-decision-passage: a margin decision card's passage draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
@@ -126,27 +155,39 @@ test("margin-decision-passage: a margin decision card's passage draws every form
     readingAgent
   );
   const shaped = await blockId(spec, SHAPED);
+  const tie = `dispatch://${world.host.key}/spec#b-${shaped}`;
   // A decision stands beside a spec block its `shaped` attribute ties it to, and its passage is
   // the reading text and a link to that block; the link draws as its block's name, which leaves
   // no address as text. The decision is written in a document of the issue, so a `#id` in its
   // passage is read against that document (the card hands the renderer the document as the
   // passage's source): the document declares the question block itself ahead of the decision,
-  // and the world is scoped to it.
+  // and the world is scoped to it. A person's decision, an ask they answered whose question is
+  // the reading text's line of forms, stands beside the same block, headed by that question
+  // (`expectReadsHeadingWords` says why no more of the text).
   const { artifact } = await createIssueArtifact(
     world.host.key,
     {
-      content: `${readingQuestionBlock()}\n\n:::decision{#d-read shaped="dispatch://${world.host.key}/spec#b-${shaped}"}\n### ${DECISION}\n\n${readingText(world)} Shapes dispatch://${world.host.key}/spec#b-${shaped}.\n:::\n`,
+      content: `${readingQuestionBlock()}\n\n:::decision{#d-read shaped="${tie}"}\n### ${DECISION}\n\n${readingText(world)}\n\nShapes ${tie}.\n:::\n\n:::ask{#${ASKED_BLOCK} urgency="med" shaped="${tie}"}\n${readingLine(world)}\n:::\n`,
       name: "choices.md",
     },
     readingAgent
   );
   const scoped = await scopedTo(world, artifact.id);
+  const asked = await indexedBlockAsk(world.host.key, ASKED_BLOCK);
+  await answerAsk(
+    asked.id,
+    { expected_edited_at: null, text: "Keep them in a table." },
+    { login: "bob" }
+  );
 
   await openSpec(page, world.host.key, SHAPED);
   // The card is an article a click selects, never a link or a button, and its passage is drawn
   // in it, so each reference is a link.
   const card = page.getByRole("article", { name: `Decision: ${DECISION}` });
   await expectReadsReferences(card.locator("[data-decision-text]"), scoped, "link");
+  const person = page.getByRole("article", { name: new RegExp(`^Decision: ${READING_LEAD} `) });
+  await expect(person).toHaveCount(1);
+  await expectReadsHeadingWords(person, scoped);
 });
 
 // SLOW(>=2s): the reading world, a message, and the Conversation drawn while the reader pins it

@@ -27,6 +27,7 @@ type Block struct {
 	ID, Type   string
 	Attributes map[string]string
 	Text       string
+	Math       bool
 }
 
 // FromBlocks reads one version of the plan document from its blocks: each `plan_task` block is a
@@ -125,7 +126,7 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 func taskOf(block Block) (Task, error) {
 	attributes := block.Attributes
 	issueRef, named := attributes["issue"]
-	task := Task{ID: block.ID, Owner: attributes["owner"], ParentRef: strings.TrimSpace(attributes["parent"]), IssueRef: issueRef, Text: block.Text}
+	task := Task{ID: block.ID, Owner: attributes["owner"], ParentRef: strings.TrimSpace(attributes["parent"]), IssueRef: issueRef, Text: block.Text, Math: block.Math}
 	if named {
 		issue := issueOf(task.IssueRef)
 		if issue == "" || task.IssueRef != "dispatch://"+issue {
@@ -436,12 +437,12 @@ func removedWithItsTask(partOf Giver, before, after map[string]Giver) bool {
 // from stored rows, which hold task ids, and a later version passed Validate, which refuses each
 // such word.
 func sameBlock(a, b Task) bool {
-	return a.Text == b.Text && sameBesideText(a, b)
+	return a.Text == b.Text && a.Math == b.Math && sameBesideText(a, b)
 }
 
-// sameBesideText says whether two tasks of one id say the same thing but for their text: the same
-// steps, `needs`, `owner`, `issue` and `merges`, the same task they are a part of, and the same
-// parent (sameParent). It is the one rule of a change that is only text: the change a running task takes
+// sameBesideText says whether two tasks of one id say the same thing but for their text and its
+// grammar: the same steps, `needs`, `owner`, `issue` and `merges`, the same task they are a part of,
+// and the same parent (sameParent). It is the one rule of a change that is only text: the change a running task takes
 // (RunningChange). Every `needs` word is compared, each where FromBlocks put it: a task it names
 // (Needs), an element it names (ElementNeeds), a reference into another issue (OutsideIssue), and
 // a word that names none of these (Unresolved). register_plan's Validate refuses a version that

@@ -269,3 +269,55 @@ func TestAShadowMeasuresTheClassesInItsWindowAndCreditsWhatItMeasures(t *testing
 		t.Errorf("a class past the window is stored as %+v, want the class its observer recorded", closed[0])
 	}
 }
+
+// A provisional update that replaces the last formula with literal dollars changes content
+// even when the non-creating writer renders the same bytes. Retyping only a block id does not.
+func TestAShadowMeasuresEqualBytesInDifferentGrammarsAsAChange(t *testing.T) {
+	// Not parallel: the fixture temporarily enables process-wide staged creation.
+	var base *crdt.Doc
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		base = documentOf(t, "Pay $y$ now.\n")
+	}()
+	fork := base.Clone(documentCopyOptions(maxUpdateItems)...)
+	retyped, idOnly := peerEdit(t, base, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children[0].Attrs.BlockID = pmdoc.Some("renamed")
+		return tree
+	})
+	text, literal := peerEdit(t, retyped, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children[0].Children = []*pmdoc.Node{{Type: "text", Text: "Pay $y$ now."}}
+		return tree
+	})
+	before, beforeMath, err := renderFragmentMarkdown(fork.GetXmlFragment(fragmentName))
+	if err != nil || !beforeMath {
+		t.Fatalf("the shadow's formula renders %q in math %t (%v)", before, beforeMath, err)
+	}
+	after, afterMath, err := renderFragmentMarkdown(text.GetXmlFragment(fragmentName))
+	if err != nil || afterMath || before != after {
+		t.Fatalf("literal dollars render %q in math %t (%v), want the formula's bytes %q in the base grammar",
+			after, afterMath, err, before)
+	}
+	cursor := &roomCursor{}
+	shadow := &roomShadow{doc: fork, cursor: cursor}
+	defer shadow.release()
+	roomCredit := &UpdateCredit{}
+	classes := []*queuedClass{
+		{documentUpdateClass: documentUpdateClass{
+			cursor: cursor, seq: 1, durable: true, update: idOnly, contentChanged: true, credit: &UpdateCredit{},
+		}},
+		{documentUpdateClass: documentUpdateClass{
+			cursor: cursor, seq: 2, durable: true, update: literal, roomCredit: roomCredit,
+		}},
+	}
+	window := shadowWindow{shadow: shadow, cursor: cursor, until: 3}
+	stored := storedClasses("math-shadow", window, classes)
+	if stored[0] != (storedClass{}) {
+		t.Errorf("the id-only update is stored as %+v, want no content change or credit", stored[0])
+	}
+	if stored[1] != (storedClass{changed: true, credit: roomCredit}) {
+		t.Errorf("the formula-to-text update is stored as %+v, want a content change with the room's credit", stored[1])
+	}
+	if again := storedClasses("math-shadow", window, classes); !slices.Equal(again, stored) {
+		t.Errorf("a repeated flush changed the measurements from %+v to %+v", stored, again)
+	}
+}

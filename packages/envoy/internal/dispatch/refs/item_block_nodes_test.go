@@ -429,7 +429,8 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	}
 	documentBlock := func(blockID, want string) blockRead {
 		return blockRead{Target{Kind: "block", ID: document + "#" + blockID}, want, func() (string, error) {
-			return CurrentBlockText(ctx, tx, artifact, blockID)
+			whole, _, err := CurrentBlockText(ctx, tx, artifact, blockID)
+			return whole, err
 		}}
 	}
 	itemBlock := func(kind ItemKind, itemID, blockID, want string) blockRead {
@@ -454,7 +455,7 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	for i, read := range reads {
 		targets[i] = read.target
 	}
-	texts, documents, err := BlockTexts(ctx, tx, model.Actor{Kind: "user", ID: "alice"}, targets)
+	texts, documents, _, err := BlockTexts(ctx, tx, model.Actor{Kind: "user", ID: "alice"}, targets)
 	if err != nil {
 		t.Fatalf("read the blocks' texts in one batch: %v", err)
 	}

@@ -1,8 +1,8 @@
 /**
  * The names of boxes that scroll, as data: `SCROLLER_LABELS`, the accessible names a box that
  * scrolls its own content sideways carries while its content runs past its box, by what it
- * scrolls (a code block, a drawn diagram, a table, and content of any other kind),
- * `HANDOFF_DATA_TEXT_LABEL`, the name of the box a handoff's JSON text is drawn in, and
+ * scrolls (a code block, a drawn diagram, a display formula, a table, and content of any other
+ * kind), `HANDOFF_DATA_TEXT_LABEL`, the name of the box a handoff's JSON text is drawn in, and
  * `STAGED_DOCUMENT_LABEL`, the name of the box a row's editor scrolls in.
  *
  * Pure data with no React and no DOM: today's pages may hold this module, as they may not hold
@@ -12,6 +12,7 @@ export const SCROLLER_LABELS = Object.freeze({
   code: "Code, scrolls sideways",
   content: "Content, scrolls sideways",
   diagram: "Diagram, scrolls sideways",
+  formula: "Formula, scrolls sideways",
   table: "Table, scrolls sideways",
 } as const);
 

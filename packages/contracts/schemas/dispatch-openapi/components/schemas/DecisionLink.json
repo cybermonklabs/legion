@@ -27,7 +27,7 @@
       "type": "integer"
     },
     "to": {
-      "$ref": "#/components/schemas/GraphNode"
+      "$ref": "#/components/schemas/GraphNodeRead"
     }
   },
   "required": [

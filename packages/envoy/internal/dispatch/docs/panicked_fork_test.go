@@ -159,7 +159,7 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 			for _, number := range versions {
 				requireVersionIsTheCommittedDocument(t, service, artifactID, number)
 			}
-			room, _, err := service.TextWithToken(context.Background(), artifactID)
+			room, _, _, err := service.TextWithToken(context.Background(), artifactID)
 			if err != nil {
 				t.Fatalf("read the room: %v", err)
 			}

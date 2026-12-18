@@ -115,7 +115,10 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 		t.Fatalf("task a after version 2 counts pass %d and is stopped for %q, want pass 1 and no stop's reason", a.Counts.Pass, a.StoppedReason)
 	}
 	after := tasks["b"]
-	after.PlanVersion = b.PlanVersion
+	if after.Math == nil || *after.Math {
+		t.Fatalf("task b after version 2 holds the grammar %v, want version 2's base reading of its text", after.Math)
+	}
+	after.PlanVersion, after.Math = b.PlanVersion, b.Math
 	if !reflect.DeepEqual(after, b) {
 		t.Fatalf("task b after version 2 is %+v, want it as it stood, %+v", after, b)
 	}

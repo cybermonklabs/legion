@@ -92,6 +92,9 @@ type searchParameters struct {
 	// and reused by the BM25 read.
 	engine   *searchEngine
 	versions *store.TextVersions
+	// snippets is where a route search's scans keep its block ask hits' snippets, whose trees are
+	// drawn once the asks' pieces are read (drawBlockAskSnippets), nil for a search that draws none.
+	snippets *blockAskSnippets
 	// missingIndexes is the set of search indexes a search of the present reads that are not built
 	// (server.searchIndexesMissing), which its statements read around (searchParameters.statements);
 	// its zero value, every index built, is the search of a server whose indexes are built and of

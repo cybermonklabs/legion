@@ -591,6 +591,7 @@ function renderVersion(
     markdown_tree: displayTree(markdown),
     named: false,
     number: 1,
+    renderer_version: null,
     summary: null,
   });
   const view = render(

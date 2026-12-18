@@ -335,9 +335,12 @@ func TestACommentEventCarriesTheTreeOfTheQuestionItReplies(t *testing.T) {
 		t.Fatalf("the event log carried no comment.created: %+v", events)
 	}
 
-	frame := eventDisplayTrees(model.Event{Type: "comment.created", Payload: model.CommentEventPayload{
+	frame, err := eventDisplayTrees(model.Event{Type: "comment.created", Payload: model.CommentEventPayload{
 		Comment: model.Comment{Body: reply}, AskQuestion: question,
-	}})
+	}}, builtDisplayTrees(true))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if want := pmdoc.DisplayJSON(question, pmdoc.DisplayLatest); !bytes.Equal(frame["payload.ask_question"], want) {
 		t.Errorf("a live frame's trees[payload.ask_question] = %s, want %s", frame["payload.ask_question"], want)
 	}
@@ -792,11 +795,13 @@ func commentsToFill() []model.Comment {
 
 // builtShapedComments is a comment list shaped over a reader that reads every text where it
 // stands, which is the list route's shaping with no table behind it.
-func builtShapedComments(comments []model.Comment, trees bool) []shapedComment {
+func builtShapedComments(comments []model.Comment, trees bool) ([]shapedComment, error) {
 	reader := builtDisplayTrees(trees)
 	reads := shapedComments(comments, reader)
-	reader.resolve()
-	return reads
+	if err := reader.resolve(); err != nil {
+		return nil, err
+	}
+	return reads, nil
 }
 
 // The parallel reading answers exactly what reading each text where it stands answered: the same
@@ -804,7 +809,10 @@ func builtShapedComments(comments []model.Comment, trees bool) []shapedComment {
 func TestTheParallelFillAnswersTheTreeOfEveryRowInOrder(t *testing.T) {
 	t.Parallel()
 	comments := commentsToFill()
-	reads := builtShapedComments(comments, true)
+	reads, err := builtShapedComments(comments, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(reads) != len(comments) {
 		t.Fatalf("the read list holds %d rows, want %d", len(reads), len(comments))
 	}
@@ -822,7 +830,11 @@ func TestTheParallelFillAnswersTheTreeOfEveryRowInOrder(t *testing.T) {
 // A list with no trees asked for has no reader at all and carries none.
 func TestAListWithoutTheHeaderCarriesNoTree(t *testing.T) {
 	t.Parallel()
-	for index, read := range builtShapedComments(commentsToFill(), false) {
+	reads, err := builtShapedComments(commentsToFill(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, read := range reads {
 		if read.BodyTree != nil {
 			t.Fatalf("row %d carries a tree without the header: %s", index, read.BodyTree)
 		}
@@ -835,18 +847,25 @@ func TestAListWithoutTheHeaderCarriesNoTree(t *testing.T) {
 func TestReadersOfOneListAtOnceAreAnsweredTheSameTrees(t *testing.T) {
 	t.Parallel()
 	comments := commentsToFill()
-	want := builtShapedComments(comments, true)
+	want, err := builtShapedComments(comments, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	answers := make([][]shapedComment, 8)
+	failures := make([]error, len(answers))
 	var readers sync.WaitGroup
 	for reader := range answers {
 		readers.Add(1)
 		go func() {
 			defer readers.Done()
-			answers[reader] = builtShapedComments(comments, true)
+			answers[reader], failures[reader] = builtShapedComments(comments, true)
 		}()
 	}
 	readers.Wait()
 	for reader, answer := range answers {
+		if failures[reader] != nil {
+			t.Fatal(failures[reader])
+		}
 		for index, read := range answer {
 			if !bytes.Equal(read.BodyTree, want[index].BodyTree) {
 				t.Fatalf("reader %d reads row %d as %s, want %s", reader, index, read.BodyTree, want[index].BodyTree)

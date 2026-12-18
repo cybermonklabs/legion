@@ -193,7 +193,7 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	var seed pmdoc.ValidDocument
 	if len(tree) > 0 {
 		if progress == SeedCounted {
-			if _, err := pmdoc.CountTasksMarkdown(markdown); err != nil {
+			if _, err := pmdoc.CountTasksMarkdown(markdown, nil); err != nil {
 				return model.Version{}, uncountedSeed(err)
 			}
 		}
@@ -228,7 +228,7 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	}
 	switch progress {
 	case SeedCounted:
-		if err := RecordTaskProgressMarkdown(ctx, tx, artifactID, markdown); err != nil {
+		if err := RecordTaskProgressMarkdown(ctx, tx, artifactID, markdown, nil); err != nil {
 			return model.Version{}, uncountedSeed(err)
 		}
 	case SeedUncounted:

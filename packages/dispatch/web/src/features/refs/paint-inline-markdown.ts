@@ -1,6 +1,6 @@
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { drawnTree } from "./task-comments";
-import type { PaintMarkdown } from "./useRenderedMarkdown";
+import { inlineDisplayFormula, type PaintMarkdown } from "./useRenderedMarkdown";
 
 /** Plain runs can share one text node without losing any inline marks. */
 function unmarkedText(node: ProseMirrorNode): string | undefined {
@@ -14,6 +14,8 @@ function unmarkedText(node: ProseMirrorNode): string | undefined {
 }
 
 /** Both compact readers keep every block's marks. Code remains literal, never linkifiable.
+ * A display formula is drawn in display mode and laid in the run of words around it
+ * (`inlineDisplayFormula`).
  * Coalesce plain runs so a long list does not create thousands of nodes for a short preview.
  * The tree `drawnTree` answers hides only the comments its scope names before any fragment is
  * serialized apart from its item. The line is built detached, so `beforeAttach` sees it before it
@@ -40,6 +42,11 @@ export const paintInlineMarkdown: PaintMarkdown = (
     if (node.content.size === 0) return false;
     if (!first) plain += " ";
     first = false;
+    if (node.type.name === "math_block") {
+      putThePlainWordsIn();
+      line.appendChild(inlineDisplayFormula(node, serializer));
+      return false;
+    }
     const isCode = node.type.spec.code === true;
     const words = isCode ? undefined : unmarkedText(node);
     if (words !== undefined) {

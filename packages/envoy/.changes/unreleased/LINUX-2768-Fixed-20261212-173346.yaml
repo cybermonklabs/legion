@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+    The Decisions read draws each spec node a decision shaped in the grammar of the version its
+    words were stored from. A link names the node by its stored excerpt, and with
+    `Dispatch-Trees: 1` each link's `to` in `entries[].shaped` and in the old `decisions[].links`
+    now carries that excerpt's `text_tree`, read by the renderer stamp of the version the excerpt
+    was cut from: the same bytes `$x$` are a formula in a version a math renderer stamped and text
+    in one a base renderer stamped, or one with no stamp, whatever this build creates and whatever
+    the stamp of the decision's own document. The dashboard's decision cards draw a statement's
+    line from that tree, where they read the excerpt's markdown in the page's own grammar before.
+    An answer without the header is unchanged.
+time: 2026-12-12T17:33:46Z
+custom:
+    Issue: LINUX-2768

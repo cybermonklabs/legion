@@ -1,16 +1,25 @@
 import { expect, mock, test } from "bun:test";
-import { within } from "@testing-library/react";
+import { waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { beforeEngineDraw } from "../../__tests__/display-trees";
 import { precedes } from "../../__tests__/document-order";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
+import {
+  READING_MATH_LINE,
+  READING_MATH_LINE_WORDS,
+  READING_MATH_TEXT,
+  READING_MATH_TEXT_TREE,
+  READING_MATH_TREE,
+} from "../../__tests__/reading-math";
 import {
   answerStoppedRolePicker,
   KEPT_ROLE_ROW,
   stoppedReviewerRow,
 } from "../../__tests__/stopped-role-picker";
-import type { DecisionEntry } from "../../api/types";
+import type { DecisionEntry, DisplayTree } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { fromEntry } from "./adapters";
@@ -248,6 +257,116 @@ test("a statement's link reads its first line as plain words", async () => {
   }
 });
 
+/** A statement's words as the read names it by its stored excerpt: bytes that hold a `$` pair. */
+const DOLLAR_WORDS = "Costs $x$ here.";
+
+/** The server's reading of `DOLLAR_WORDS` cut from a version a math renderer stamped: the shape
+ *  Go's display reader writes, the formula holding its source as its text. */
+const FORMULA_READING: DisplayTree = {
+  content: [
+    {
+      content: [
+        { text: "Costs ", type: "text" },
+        { content: [{ text: "x", type: "text" }], type: "math_inline" },
+        { text: " here.", type: "text" },
+      ],
+      type: "paragraph",
+    },
+  ],
+  type: "doc",
+};
+
+/** The server's reading of the same bytes cut from a version a base renderer stamped: the
+ *  dollars are text. */
+const TEXT_READING: DisplayTree = {
+  content: [{ content: [{ text: DOLLAR_WORDS, type: "text" }], type: "paragraph" }],
+  type: "doc",
+};
+
+// A statement's words are the stored excerpt the decisions read names it by, and the server reads
+// them in the grammar of the version they were cut from, beside them (`to.text_tree`): the same
+// bytes are a formula where a math renderer stamped that version and text where a base renderer
+// did. The card draws its link from that reading, which `fromEntry` hands on, so the two readings
+// of one text read apart, whatever this page's own parse of the words would make of the dollars.
+test("a statement's link reads its words in the grammar the server read them in", async () => {
+  await warmMarkdownRenderer();
+  for (const [reading, name, other] of [
+    [FORMULA_READING, "Costs x here.", DOLLAR_WORDS],
+    [TEXT_READING, DOLLAR_WORDS, "Costs x here."],
+  ] as const) {
+    const entry = storeEntry({
+      shaped: [
+        {
+          changed_since_tie: false,
+          created_at: "2026-11-02T00:00:00Z",
+          created_version: 1,
+          from_block: "store",
+          stale: false,
+          to: graphNode({
+            block_id: "p1",
+            id: `${KEY}/spec#p1`,
+            kind: "block",
+            ref: `dispatch://${KEY}/spec#b-p1`,
+            text: DOLLAR_WORDS,
+            text_tree: reading,
+          }),
+        },
+      ],
+    });
+    const { card, view } = drawCard(fromEntry(entry));
+    try {
+      const link = await within(card).findByRole("link", { name });
+      expect(link.getAttribute("href")).toBe("/issues/CORE-1/spec#b-p1");
+      expect(within(card).queryByRole("link", { name: other })).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+// A statement's link is its first line, which holds the inline formula; the display formula and
+// the fence are blocks after it, so the line holds neither. Until the projection answers, the
+// link is that first line as written.
+test("decision-statement-line: a statement link holds its first line's inline source and its written line before projection", async () => {
+  await warmMarkdownRenderer();
+  const href = "/issues/CORE-1/spec#b-p1";
+  for (const [tree, expected] of [
+    [READING_MATH_TREE, READING_MATH_LINE_WORDS],
+    [READING_MATH_TEXT_TREE, READING_MATH_LINE],
+  ] as const) {
+    const pending: string[] = [];
+    const draw = beforeEngineDraw(() => {
+      const link = document.querySelector(`a[href="${href}"]`);
+      if (link !== null) pending.push(link.textContent ?? "");
+    });
+    let unmount: (() => void) | undefined;
+    try {
+      const { card, view } = drawCard({
+        ...WHOLE,
+        links: [
+          {
+            block_id: "p1",
+            changed_since_tie: false,
+            created_at: "2026-11-02T00:00:00Z",
+            stale: false,
+            text: READING_MATH_TEXT,
+            text_tree: tree,
+          },
+        ],
+      });
+      unmount = () => view.unmount();
+      await waitFor(() =>
+        expect(card.querySelector(`a[href="${href}"]`)?.textContent).toBe(expected)
+      );
+      expect(pending).toContain(READING_MATH_LINE);
+      expect(card.querySelector(`a[href="${href}"] [data-math]`)).toBeNull();
+    } finally {
+      unmount?.();
+      draw.mockRestore();
+    }
+  }
+});
+
 test("a person's decision links each ask it answers", () => {
   const { card, view } = drawCard({
     ...WHOLE,
@@ -443,10 +562,10 @@ const TREE_PERSON: CardDecision = {
   waiting_review: false,
 };
 
-/** An entry of `entries` with no decider, an agent's decision its maker was unsure of, kept by
- *  a person. */
-function bareMember(): CardDecision {
-  const entry: DecisionEntry = {
+/** An entry of `entries` with no decider, an agent's decision kept by a person, with `fields` on
+ *  top. */
+function storeEntry(fields: Partial<DecisionEntry> = {}): DecisionEntry {
+  return {
     answer: null,
     answer_state: null,
     answered_at: null,
@@ -489,8 +608,13 @@ function bareMember(): CardDecision {
     uncertainty_reason: null,
     urgency: null,
     waiting_review: false,
+    ...fields,
   };
-  return { ...fromEntry(entry), unsure: true };
+}
+
+/** `storeEntry` as the card draws it: an agent's decision its maker was unsure of. */
+function bareMember(): CardDecision {
+  return { ...fromEntry(storeEntry()), unsure: true };
 }
 
 test("setting off: the bare member draws no author, Unsure as its one level word, and its state", () => {

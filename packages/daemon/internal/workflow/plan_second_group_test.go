@@ -40,7 +40,7 @@ func drawnAndPlanning(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 // keeps the source default, since the issue still runs the project's default steps: its plan node
 // and Dispatch's read of the project's plans say default, as before the version. The same give
 // again is answered taken and writes nothing, as a give of the version in force is on any issue
-// (sameVersion): the fault is PLAN_NOT_TAKEN for it, or PLAN_VERSION_OLD read as that. Every other
+// (record.PlanComparisonOf): the fault is PLAN_NOT_TAKEN for it, or PLAN_VERSION_OLD read as that. Every other
 // version is answered PLAN_NOT_TAKEN, left unspent, and changes nothing. So is a version that also
 // adds a task, one that changes nothing, one whose block default names steps (another issue gets
 // PLAN_REFUSED), one that replaces default, one below the version in force (another issue gets

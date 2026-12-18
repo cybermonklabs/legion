@@ -8,25 +8,24 @@
  * output with the markdown engine Dispatch renders with, not by reading the Go. So the filter's
  * output for every probe of that suite is committed as a golden
  * (`packages/envoy/going/testdata/filtered-answers.json`, written by
- * `packages/envoy/going/filter_golden_test.go`), and this file parses each answer with the list of
- * remark plugins `src/lib-headless.ts` parses a body with and fails on a `link`, an `image` or an
- * `html` node in the tree.
+ * `packages/envoy/going/filter_golden_test.go`), and this file parses each answer with the
+ * actual headless body parser, both before and after math creation is enabled, and fails on a
+ * link mark, an image or an HTML node in the tree.
  *
  * The tree, not HTML: the app never renders markdown to HTML. `createHeadlessProof` hands the
  * parsed mdast tree to Milkdown's `ParserState`, and no rehype package is installed here, so a
  * test that compiled HTML would assert on a pipeline no reader runs.
  *
- * The list is the one the engine registers, `MARKDOWN_REMARK_PLUGINS` of `src/remark-plugins.ts`,
- * registered here as the engine registers it, and `tests/parse-order.test.ts` holds that the
- * engine's parser registers that list under every policy, a body's `rawHtml: 'text'` among them.
+ * The parsers are the engine's own, so each registers the list the engine registers,
+ * `MARKDOWN_REMARK_PLUGINS` of `src/remark-plugins.ts`, and `tests/parse-order.test.ts` holds
+ * that the engine's parser registers that list under every policy, a body's `rawHtml: 'text'`
+ * among them.
  */
 
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import remarkParse from "remark-parse";
-import { unified } from "unified";
-import { applyParseRemarkPlugins } from "../src/remark-plugins.js";
+import { createHeadlessProof } from "../src/lib-headless";
 
 /** The golden the Go suite writes: every probe it holds, and what the filter emitted for it. */
 interface FilteredAnswer {
@@ -42,36 +41,23 @@ interface FilteredAnswers {
   answers: FilteredAnswer[];
 }
 
-interface TreeNode {
-  type: string;
-  url?: string;
-  value?: string;
-  children?: TreeNode[];
-}
-
 /**
  * The node types a reader follows or a page fetches: a link, an image, and raw HTML, which
  * carries either. Everything else is text to a reader.
  */
 const LINKING: Record<string, true> = { link: true, image: true, html: true };
 
-/**
- * A body's parse, as the engine builds it for the body policy: an HTML comment draws as nothing
- * and other raw HTML reads as the text it is (`rawHtml: 'text'`), and a single newline inside a
- * paragraph is a space (`softBreaks: 'space'`, the document default; the live view's `'line'`
- * differs only in what it makes of that newline, which links nothing). Three of the list's
- * plugins read HTML rather than links - `remarkStrictHtmlFlow` ends a block of HTML where the
- * browser editor's own grammar ends it, the raw-HTML step, and `remarkHtmlBlockParagraphs` turns a
- * block of HTML into a paragraph holding the same text - and all three are in the parse here,
- * because a tag is one of the three things a reader can follow (`LINKING`) and this file is the
- * ground truth of what the app's parse makes of a body. The typed-block step shapes typed blocks
- * against a block schema and makes no link; with none here it does nothing (`mode: 'none'`).
- */
-const answerParser = applyParseRemarkPlugins(unified().use(remarkParse), {
-  rawHtml: "text",
-  softBreaks: "space",
-  typedBlocks: { mode: "none" },
-});
+const blockSchema = JSON.parse(
+  readFileSync(
+    new URL("../../envoy/internal/dispatch/pmdoc/schema/blocks.json", import.meta.url),
+    "utf8"
+  )
+);
+const readers = await Promise.all(
+  [blockSchema.version, blockSchema.version + 1].map((version) =>
+    createHeadlessProof({ readOnly: true, blockSchema: { ...blockSchema, version } })
+  )
+);
 
 /** The renderer this file is the ground truth of, named from the `remark-gfm` the install
  *  resolved and not from the range `package.json` pins (`^4.0.1`), which names no one version:
@@ -84,19 +70,32 @@ const renderer = `remark-gfm ${rendererManifest.version}`;
 const fixturePath = join(import.meta.dir, "../../envoy/going/testdata/filtered-answers.json");
 const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as FilteredAnswers;
 
-/** Every link, image and raw tag the parse of `markdown` holds, each named with its target. The
- *  markdown is the run's file, as the app's parser hands it over: `remarkKeepAddressesWhole`
- *  reads each link's opener from it. */
+/** The real body policy draws raw HTML as text and joins soft breaks as spaces. */
 function linkingNodes(markdown: string): string[] {
-  const tree = answerParser.runSync(answerParser.parse(markdown), markdown) as TreeNode;
   const found: string[] = [];
-  const walk = (node: TreeNode): void => {
-    if (LINKING[node.type]) found.push(`${node.type}:${node.url ?? node.value ?? ""}`);
-    for (const child of node.children ?? []) walk(child);
-  };
-  walk(tree);
+  for (const reader of readers) {
+    const tree = reader.parseMarkdown(markdown, "space", "text");
+    tree.descendants((node) => {
+      if (LINKING[node.type.name])
+        found.push(`${node.type.name}:${node.attrs.src ?? node.attrs.value ?? ""}`);
+      for (const mark of node.marks) {
+        if (mark.type.name === "link") found.push(`link:${mark.attrs.href}`);
+      }
+    });
+  }
   return found;
 }
+
+test("the real body parsers detect an unfiltered link and image", () => {
+  expect(
+    linkingNodes("[known](https://example.com/a) ![picture](https://example.com/i.png)")
+  ).toEqual([
+    "link:https://example.com/a",
+    "image:https://example.com/i.png",
+    "link:https://example.com/a",
+    "image:https://example.com/i.png",
+  ]);
+});
 
 test("the golden holds the Go suite's probes", () => {
   expect(fixture.answers.length).toBeGreaterThan(0);

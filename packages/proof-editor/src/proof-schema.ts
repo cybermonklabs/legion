@@ -24,6 +24,7 @@ import { configureDispatchLinks } from "./dispatch-links";
 import { dispatchMarkPlugins } from "./dispatch-marks";
 import { blockIdSchemas } from "./editor/schema/block-ids";
 import { sublistOnMarkerLineSchema } from "./empty-list-paragraph";
+import { mathSchemas } from "./math";
 
 /** The mark Go puts over the words a search matched in a snippet's tree
  *  (`pmdoc.DisplayHighlightMark`). It is a mark of the display tree alone: no document stores
@@ -88,6 +89,7 @@ export async function createProofSchema(options: ProofSchemaOptions = {}): Promi
     // Frontmatter must be registered after commonmark so `---` parses as YAML.
     ...frontmatterSchema,
     ...codeBlockExtPlugins,
+    ...mathSchemas,
     ...(options.blockSchema ? blockSchemaPlugins(options.blockSchema, options.renderBlock) : []),
     ...blockIdSchemas,
     // After the block-id schemas, as the live editor installs it (./lib.ts): a list item that

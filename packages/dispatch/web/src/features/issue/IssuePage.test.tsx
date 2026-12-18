@@ -28,6 +28,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { createQueryClient } from "../../__tests__/proof-document";
+import { READING_MATH_LINE } from "../../__tests__/reading-math";
 import { statesOf } from "../../__tests__/registry-states";
 import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -2210,6 +2211,7 @@ async function expectNothingDrawnAtTheFirstVersion(answer: CoverageAnswer): Prom
     },
     named: false,
     number: 1,
+    renderer_version: null,
     summary: null,
   });
   const reads = answerCoverageReads(answer);
@@ -2417,6 +2419,7 @@ test("IssuePage highlights a historical quote from its comment deep link", async
     },
     named: false,
     number: 1,
+    renderer_version: null,
     summary: null,
   });
   const listComments = spyOn(api, "listComments").mockResolvedValue([
@@ -2494,6 +2497,7 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
     },
     named: false,
     number: 1,
+    renderer_version: null,
     summary: null,
   });
   const listComments = spyOn(api, "listComments").mockResolvedValue([
@@ -3172,6 +3176,7 @@ test("IssuePage copies the issue key on click, its reference on a modifier click
     markdown: "# Primary v1",
     named: false,
     number: 1,
+    renderer_version: null,
     summary: null,
   });
   const view = renderIssuePage("/issues/CORE-1/spec", "/issues/CORE-1/artifacts/spec?v=1");
@@ -4437,5 +4442,21 @@ test("a tab's place is read down the column that scrolls the page, and put back 
     } else {
       Object.defineProperty(window, "scrollY", scrollY);
     }
+  }
+});
+
+test("issue-page-title: the browser title keeps the issue title's math as characters", async () => {
+  document.title = "Before opening the issue";
+  const restore = stubIssuePage({ ...issue, title: READING_MATH_LINE });
+  const view = renderIssuePage("/issues/CORE-1/conversation");
+  try {
+    await screen.findByRole("heading", { name: READING_MATH_LINE });
+    expect(document.head.querySelector("title")?.textContent).toBe(
+      `CORE-1 · ${READING_MATH_LINE} · Dispatch`
+    );
+    expect(document.head.querySelector("title [data-math]")).toBeNull();
+  } finally {
+    view.unmount();
+    restore();
   }
 });

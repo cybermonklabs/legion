@@ -2412,14 +2412,27 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // refuses a give whose plan in force is no longer the version Held read (HeldPlan.Reads).
 //
 // No release encodes a PlanGiven or reads one another release made: the route makes it and
-// applies it at once, in its own process (ApplyFact records its id alone), so Held changes
-// no fact a release before reads.
+// applies it at once, in its own process (ApplyFact records its id alone), so Held and HeldTexts
+// change no fact a release before reads.
 type PlanGiven struct {
 	Issue      string
 	Generation uint64
 	Plan       plan.Plan
 	GivenBy    claim.Token
 	Held       HeldPlan
+	// HeldTexts reconstructs legacy task text whose persisted grammar has no valid binding.
+	// The route reads it before this fact; the workflow matches each entry to the row under lock.
+	HeldTexts []HeldTaskText
+}
+
+// HeldTaskText is a legacy task's stored text at Version and its reconstructed rendering at that
+// exact version. StoredText binds the acquisition to the row the route read; Text and Math stay
+// together even when the current renderer spells that version differently from the old writer.
+type HeldTaskText struct {
+	Task, StoredText string
+	Version          int
+	Text             string
+	Math             bool
 }
 
 func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }

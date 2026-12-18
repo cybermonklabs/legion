@@ -212,8 +212,7 @@ test("agent-event-words: the live event heading and body keep their literal char
 }) => {
   const words = readingText(await seedReadingWorld());
   const source = `**Runtime source:** ${words}`;
-  const preview = `${words}\nOne\nTwo\nThree\nFour\nFive`;
-  const body = `${preview}\nFull event tail.`;
+  const body = `${words}\nFull event tail.`;
   await replayTurn(
     [
       { text: source, type: "text" },
@@ -232,7 +231,14 @@ test("agent-event-words: the live event heading and body keep their literal char
   await page.reload();
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   expect(await sender.textContent()).toBe(source);
-  expect(await shown.textContent()).toBe(`${preview}…`);
+  // The reading text alone runs past the fold, so the folded body is a head of the body and an
+  // ellipsis, and never the whole body.
+  const folded = (await shown.textContent()) ?? "";
+  expect(folded.endsWith("…"), `the folded body ends in an ellipsis: ${folded}`).toBe(true);
+  const head = folded.slice(0, -1);
+  expect(head.length, "the fold keeps some of the body").toBeGreaterThan(0);
+  expect(head.length, "the fold leaves out the end of the body").toBeLessThan(body.length);
+  expect(body.slice(0, head.length), "the folded body is the body's own head").toBe(head);
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   expect(await shown.textContent()).toBe(body);

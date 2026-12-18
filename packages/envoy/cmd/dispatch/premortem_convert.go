@@ -67,7 +67,8 @@ Exit 0 when it converted, ran dry, or found the document converted already, prin
 when it refused (the map file, or a document that is none, deleted, no pre-mortem, or retired by
 anything but a conversion), naming why and writing nothing, with --dry-run as without it: a deleted
 document's refusal names who deleted it and when; 2 when it could not run (a flag it does not
-take, no DATABASE_URL, a database it could not reach, a write that failed).
+take, no DATABASE_URL, a database it could not reach, a write that failed, a panic of pmdoc,
+Dispatch's markdown reader and writer).
 `
 
 // premortemConvert is `envoy-dispatch premortem-convert`, the command that runs the pre-mortem

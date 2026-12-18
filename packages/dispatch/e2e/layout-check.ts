@@ -413,8 +413,9 @@ export interface ReadingPlace {
 /** One failure of a reading, with the fields that name it and the message a row prints. */
 export type LayoutFailure = { readonly message: string } & (
   | {
-      /** The viewport was not the width asked for, or the page's own region drew too little. */
-      readonly type: "viewport" | "too-few-elements";
+      /** The viewport was not the width asked for, the page's own region drew too little, or
+       *  the page does not show a fact its route holds each reading to (`LayoutRoute.holds`). */
+      readonly type: "viewport" | "too-few-elements" | "route-fact";
       readonly place: ReadingPlace;
     }
   | {
@@ -427,6 +428,11 @@ export type LayoutFailure = { readonly message: string } & (
       readonly count: number;
     }
 );
+
+/** How a failure names its reading: the route, its state and the width. */
+function placeName(place: ReadingPlace): string {
+  return `${place.route}${place.state === undefined ? "" : ` in ${place.state}`} at ${place.width}`;
+}
 
 /** What a reading must hold beyond its breaches: the groups the page must mark, and the fewest
  *  elements its own region holds (`MIN_ELEMENTS` unless the route says why it draws fewer). */
@@ -443,7 +449,7 @@ export function judgeReading(
   reading: LayoutReading,
   { groups = [], minElements = MIN_ELEMENTS }: ReadingNeeds = {}
 ): LayoutFailure[] {
-  const where = `${place.route}${place.state === undefined ? "" : ` in ${place.state}`} at ${place.width}`;
+  const where = placeName(place);
   const failures: LayoutFailure[] = [];
   if (reading.viewport !== place.width) {
     failures.push({
@@ -644,6 +650,26 @@ async function measureSettledPage(page: Page): Promise<LayoutReading> {
   return await page.evaluate(measureLayout);
 }
 
+/** Reads the facts `route` holds the settled page to beyond the rule (`LayoutRoute.holds`), at
+ *  `place`: prints what it read as one `LAYOUT-FACTS …` line, and fails each fact the page does not
+ *  show. A route that names none is read for nothing more. */
+async function judgeRouteFacts(
+  page: Page,
+  route: LayoutRoute,
+  place: ReadingPlace
+): Promise<LayoutFailure[]> {
+  if (route.holds === undefined) return [];
+  const facts = await route.holds(page);
+  console.log(
+    `LAYOUT-FACTS route=${place.route} state=${place.state ?? "-"} width=${place.width} ${facts.read}`
+  );
+  return facts.unheld.map((said) => ({
+    message: `${placeName(place)}: ${said}`,
+    place,
+    type: "route-fact",
+  }));
+}
+
 /** The groups a reading of `route` must mark: the route's own, and in a state the state's too,
  *  since a state draws on the page its route loads. */
 export function requiredGroupsOf(
@@ -665,9 +691,10 @@ export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "states">): number {
 /** Reads `route` at every width of `LAYOUT_WIDTHS`: the page loaded fresh and settled, and then
  *  each of its states acted on and settled again. The first state acts on the page the plain
  *  reading has just read, since that reading changes nothing the state draws: `measureLayout`
- *  only reads. Each later state acts on the page loaded fresh again, so it draws over nothing an
- *  earlier state opened. Fails once, after every reading, with every failure `judgeReading`
- *  found.
+ *  and the route's facts (`holds`) only read. Each later state acts on the page loaded fresh
+ *  again, so it draws over nothing an earlier state opened. Each reading is judged by
+ *  `judgeReading`, then by the facts the route holds it to (`judgeRouteFacts`). Fails once, after
+ *  every reading, with every failure found.
  *
  *  A route marked `reuseWide` reads each width of `RESIZED_WIDTHS` on the page it read at the
  *  width before, resized and settled again, where that reading's viewport was its width: the
@@ -721,6 +748,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
         minElements,
       })
     );
+    failures.push(...(await judgeRouteFacts(page, route, plain)));
     for (const [index, state] of (route.states ?? []).entries()) {
       if (index > 0) await loadSettled(page, route, address, requests);
       await state.act(page, seed);
@@ -732,10 +760,11 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
           minElements,
         })
       );
+      failures.push(...(await judgeRouteFacts(page, route, acted)));
     }
   }
   expect(
     failures.map((failure) => failure.message),
-    "layout breaches, missing required groups, and pages that drew too little"
+    "layout breaches, missing required groups, pages that drew too little, and route facts unheld"
   ).toEqual([]);
 }

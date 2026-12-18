@@ -160,6 +160,33 @@ func TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation(t *testing
 	}
 }
 
+// A batch can run more than once (runBatch): in a document with no formula, a link written bold over
+// a bold span is refused until the batch runs weighed by the writer of the document it leaves, which
+// a later operation's first formula holds. The table check of the batch's first operation is made
+// once, as a check over a document where the batch runs once records it, so the write's
+// verification takes the snapshot that check took rather than refusing the batch as if the tables
+// changed.
+func TestVerifyTableAnchorSnapshotsHoldAcrossTheRunsOfABatch(t *testing.T) {
+	// Not parallel: onMathBuild uses pmdoc.CreateStagedForTest, which the whole process shares.
+	onMathBuild(t, true)
+	tree, err := parseInput("| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\nSee **Sami said bold** now.\n")
+	if err != nil {
+		t.Fatalf("parse table: %v", err)
+	}
+	ops := []model.EditOp{
+		{Op: "delete_row", Block: tree.Children[0].ID(), Index: []byte("1")},
+		{Op: "replace", Find: "**said**", With: "[**X**](https://x.example/1)"},
+		{Op: "replace", Find: "now", With: "$z$ now"},
+	}
+	snapshot, _, table, err := tableAnchorCheck(newBatchTree(tree), ops[0])
+	if err != nil || !table {
+		t.Fatalf("table snapshot = %#v table=%v err=%v", snapshot, table, err)
+	}
+	if err := verifyTableAnchorSnapshots(tree, ops, []tableAnchorSnapshot{snapshot}, ""); err != nil {
+		t.Fatalf("verify the table snapshot over a batch that runs twice: %v, want it taken", err)
+	}
+}
+
 func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -3632,7 +3659,7 @@ func TestApplyOpsMovingAnAnsweredAskBlockKeepsItsAnswer(t *testing.T) {
 
 	// An agent cannot take the person's answered decision out of the document: its delete is
 	// refused, and the document and its versions stay as they were.
-	before, err := service.Text(context.Background(), artifactID)
+	before, _, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3642,7 +3669,7 @@ func TestApplyOpsMovingAnAnsweredAskBlockKeepsItsAnswer(t *testing.T) {
 		len(kept.Asks) != 1 || kept.Asks[0].Question != "Which transport?" || kept.Asks[0].RetypedTo != "" {
 		t.Fatalf("an agent's delete of the answered ask block = %v, want it refused as the answered ask kept", err)
 	}
-	if after, err := service.Text(context.Background(), artifactID); err != nil || after != before {
+	if after, _, err := service.Text(context.Background(), artifactID); err != nil || after != before {
 		t.Fatalf("the refused delete left the document %q (%v), want it as it was, %q", after, err, before)
 	}
 	if after := latestVersionNumber(t, service, artifactID); after != versions {
@@ -3747,7 +3774,7 @@ func TestAnEditIsRefusedForTheOpenAsksOfTheBlocksItDropsItself(t *testing.T) {
 func TestApplyOperationReplaceChargesTheWriteForOneParseOfItsWith(t *testing.T) {
 	t.Parallel()
 	dense := strings.Repeat(")_", 30_000)
-	measured := pmdoc.MeasureDocument(dense)
+	measured := pmdoc.MeasureDocument(dense, false)
 	if measured.TooHeavy() || 2*measured.Elements <= pmdoc.MaxDocumentElements {
 		t.Fatalf("the with makes %d elements, want one parse of it under %d and two over", measured.Elements, pmdoc.MaxDocumentElements)
 	}

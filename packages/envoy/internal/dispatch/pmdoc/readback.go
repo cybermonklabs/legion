@@ -46,17 +46,20 @@ func ReadBack(doc *Node) (*Node, error) {
 }
 
 // RenderingOf is what this build renders stored as, stored being a document's markdown that any
-// build of the store may have written, an older renderer version's among them: the tree stored
-// reads as (ParseRendering), rendered as the store renders a document (Render, the markdown
-// RenderWithBlockOffsets writes). read is false where stored reads as no document, and then
+// build of the store may have written, an older renderer version's among them, and read in the
+// math grammar exactly where readMath says so (StampReadsMath of its stamp): the tree stored
+// reads as (ParseStoredRendering's read), rendered as the store renders a document
+// (RenderWritingMath: Render, the markdown RenderWithBlockOffsets writes). math is whether that
+// rendering is written in the math grammar (WritesMath of the tree read), since equal bytes in
+// the two grammars are two trees. read is false where stored reads as no document, and then
 // nothing was rendered; err is the refusal of the read or of the render.
-func RenderingOf(stored string) (rendering string, read bool, err error) {
-	tree, err := ParseRendering(stored)
+func RenderingOf(stored string, readMath bool) (rendering string, math, read bool, err error) {
+	tree, err := ParseRendered(stored, readMath)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
-	rendering, err = Render(tree)
-	return rendering, true, err
+	rendering, math, err = RenderWritingMath(tree)
+	return rendering, math, true, err
 }
 
 // SameRendering reports whether a and b are one rendering: equal once each is taken without the
@@ -74,29 +77,35 @@ func withoutFinalLineFeeds(rendering string) string {
 	return strings.TrimRight(rendering, "\n")
 }
 
-// readsAsRendering reports whether stored, markdown that any build of the store may have written,
-// reads as rendering, each read alone: this build reads stored and renders it again (RenderingOf),
-// and that is one rendering (SameRendering) with rendering as given or, where it is not, with what
-// this build reads rendering as and renders again. The first comparison reads stored alone; only
-// stored text that renders otherwise than rendering pays for reading rendering too. A side that
-// reads as no document, or whose tree does not render, reads as nothing. It is
-// the rule FragmentReadsAs applies to a fragment that holds no `[^`, which says why both sides
-// are read alone.
-func readsAsRendering(stored, rendering string) bool {
-	again, _, err := RenderingOf(stored)
+// readsAsRendering reports whether stored, markdown that any build of the store may have written
+// and that is read in the math grammar where storedMath says so, reads as rendering, read in the
+// math grammar where renderingMath says so, each read alone: this build reads stored and renders
+// it again (RenderingOf), and that is one rendering (SameRendering) in one grammar with rendering
+// as given or, where it is not, with what this build reads rendering as and renders again. Equal
+// bytes in two grammars are two trees (`$y$` is a formula in one and text in the other), and
+// spellings of one tree in two grammars (`$x$` and `\$x\$` of the text `$x$`) render alike once
+// both are read by their own grammar, so each comparison holds the grammar too. The first
+// comparison reads stored alone; only stored text that renders otherwise than rendering pays for
+// reading rendering too. A side that reads as no document, or whose tree does not render, reads as
+// nothing. It is the rule FragmentReadsAs applies to a fragment that holds no `[^`, which says why
+// both sides are read alone.
+func readsAsRendering(stored string, storedMath bool, rendering string, renderingMath bool) bool {
+	again, againMath, _, err := RenderingOf(stored, storedMath)
 	if err != nil {
 		return false
 	}
-	if SameRendering(again, rendering) {
+	if againMath == renderingMath && SameRendering(again, rendering) {
 		return true
 	}
-	renderingAgain, _, err := RenderingOf(rendering)
-	return err == nil && SameRendering(again, renderingAgain)
+	renderingAgain, renderingAgainMath, _, err := RenderingOf(rendering, renderingMath)
+	return err == nil && againMath == renderingAgainMath && SameRendering(again, renderingAgain)
 }
 
 // FragmentReadsAs reports whether stored reads as rendering where both are cut from documents - a
-// block, a decision - and each is read alone, away from the rest of its document: false where
-// either holds `[^`, and readsAsRendering otherwise.
+// block, a decision - and each is read alone, away from the rest of its document, each in the
+// grammar of the document it was cut from (storedMath, renderingMath; StampReadsMath of a stored
+// version's stamp, WritesMath of a tree this build renders): false where either holds `[^`, and
+// readsAsRendering otherwise.
 //
 // Both sides are read alone because a slice keeps what its place in the document gave it. The
 // renderer writes a list that follows a list of its kind with that kind's other marker (`*` after
@@ -120,21 +129,30 @@ func readsAsRendering(stored, rendering string) bool {
 // list of `- a\n  - b\n  - c` is `- b\n  - c`: c stands beside b, but the prefix of its line is
 // also the content indent of a `- ` item, so read alone c stands under b, as it does in the inner
 // list of `- a\n  - b\n    - c`, `- b\n    - c`, and the two slices read alone as one.
-func FragmentReadsAs(stored, rendering string) bool {
-	return !strings.Contains(stored, "[^") && !strings.Contains(rendering, "[^") && readsAsRendering(stored, rendering)
+func FragmentReadsAs(stored string, storedMath bool, rendering string, renderingMath bool) bool {
+	return !strings.Contains(stored, "[^") && !strings.Contains(rendering, "[^") && readsAsRendering(stored, storedMath, rendering, renderingMath)
 }
 
 // OtherRenderer reports whether stamp, the renderer version a stored rendering was written at (a
 // document version's renderer_version), names a renderer other than this build's
 // (RendererVersion): another renderer version's, or none, for a rendering stored before
 // renderings were stamped or with no stamp. Such a rendering may spell the tree it holds otherwise
-// than this build does, so where its bytes are not this build's rendering it is compared as this
-// build reads it and renders it again: a whole document through docs' counted path (docs'
-// readsAs and holdsRendering), which records the render as every render of a whole document is
-// recorded, and a fragment cut from it by FragmentReadsAs. A rendering this renderer version
-// stored is compared byte for byte.
+// than this build does (MaySpellOtherwise).
 func OtherRenderer(stamp *int) bool {
 	return stamp == nil || *stamp != RendererVersion
+}
+
+// MaySpellOtherwise reports whether a stored rendering stamped stamp may spell the tree it holds
+// otherwise than this build renders a tree in the grammar math names: another renderer version
+// stored it or none stamped it (OtherRenderer), or its stamp reads it in the other grammar
+// (StampReadsMath), where equal bytes are another tree (`$y$` is a formula in one and text in the
+// other). Such a rendering, unless it is this build's rendering byte for byte in that grammar, is
+// compared as this build reads it by its stamp and renders it again: a whole document through
+// docs' counted path (docs' readsAs and holdsRendering), which records the render as every render
+// of a whole document is recorded, and a fragment cut from it by FragmentReadsAs. Any other
+// rendering is this renderer version's spelling in that grammar, and is compared byte for byte.
+func MaySpellOtherwise(stamp *int, math bool) bool {
+	return OtherRenderer(stamp) || StampReadsMath(stamp) != math
 }
 
 func readBack(doc *Node, spanCells int) (*Node, error) {
@@ -149,12 +167,15 @@ func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
 	if err != nil {
 		return WrittenReadBack{}, err
 	}
-	return readStored(doc, r.b.String())
+	return readStored(doc, r.b.String(), r.math)
 }
 
-// readStored reads the exact text a write stores, using the stored-markdown parser.
-func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
-	back, err := ParseRendering(markdown)
+// readStored reads markdown, the exact text a write stores, with the stored-markdown parser in the
+// grammar its writer wrote it in (ParseRendered): the math grammar where math says so, the
+// grammar the render of doc chose (renderer.math, WritesMath), never this build's input grammar,
+// which on a build that creates no math would read a formula the writer wrote as text.
+func readStored(doc *Node, markdown string, math bool) (WrittenReadBack, error) {
+	back, err := ParseRendered(markdown, math)
 	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
 }
 
@@ -235,7 +256,7 @@ func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused er
 		}
 		return WrittenReadBack{}, misread{}, nil, err
 	}
-	reading, refused, err := storedMisread(doc, r.b.String())
+	reading, refused, err := storedMisread(doc, r.b.String(), r.math)
 	return reading.read, reading.misread(), refused, err
 }
 

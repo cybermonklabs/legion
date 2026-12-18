@@ -1,5 +1,5 @@
 {
-  "version": 18,
+  "version": 19,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -9,6 +9,8 @@
     { "name": "ordered_list" },
     { "name": "list_item" },
     { "name": "code_block" },
+    { "name": "math_inline", "since": 19, "creatable_since": 20 },
+    { "name": "math_block", "since": 19, "creatable_since": 20 },
     { "name": "hr" },
     { "name": "hardbreak" },
     { "name": "image" },
@@ -156,7 +158,7 @@
         "size": {
           "kind": "minutes",
           "since": 16,
-          "creatable_since": 19
+          "creatable_since": 20
         },
         "skills": {
           "kind": "string[]",
@@ -171,7 +173,7 @@
         "issue": {
           "kind": "issue",
           "since": 17,
-          "creatable_since": 19
+          "creatable_since": 20
         }
       },
       "since": 3,
@@ -220,12 +222,12 @@
         "ci_repo": {
           "kind": "string",
           "since": 14,
-          "creatable_since": 19
+          "creatable_since": 20
         },
         "branches": {
           "kind": "string",
           "since": 18,
-          "creatable_since": 19
+          "creatable_since": 20
         }
       },
       "since": 3,
@@ -312,7 +314,7 @@
         }
       },
       "since": 13,
-      "creatable_since": 19
+      "creatable_since": 20
     }
   ]
 }

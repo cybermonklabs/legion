@@ -12,6 +12,7 @@ import {
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { Ask } from "../web/src/api/types";
 import type { EditorHandle } from "../web/src/features/doc/editor";
+import { blockMarkdown } from "../web/src/features/inbox/citation-label";
 
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
 import {
@@ -965,7 +966,8 @@ export async function openIssue(browser: Browser, title: string, spec: string) {
 export async function blockId(artifactId: string, text: string): Promise<string> {
   const { markdown } = await getArtifactText(artifactId);
   const blocks = await getArtifactBlocks(artifactId);
-  const block = blocks.find((candidate) => markdown.slice(candidate.from, candidate.to) === text);
+  const bytes = new TextEncoder().encode(markdown);
+  const block = blocks.find((candidate) => blockMarkdown(bytes, candidate) === text);
   if (block === undefined) {
     throw new Error(`no block of ${artifactId} reads ${JSON.stringify(text)}: ${markdown}`);
   }

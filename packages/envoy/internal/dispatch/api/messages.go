@@ -735,10 +735,15 @@ func messageEvent(message model.Message, eventType string, actor model.Actor, pa
 // validateCreateMessage holds a send to what a message may carry and leaves input ready to store:
 // the body with line feeds alone, and the target as validateMessageDelivery resolved it. A body is
 // markdown a reader is shown, so it reaches the store the way text written into a document reaches
-// it (pmdoc.LineFeeds), and every surface that reads it back - the message row, its event, its
-// delivery and the tree the display read makes of it - sees one line ending.
+// it, and every surface that reads it back - the message row, its event, its delivery and the tree
+// the display read makes of it - sees one line ending, but in the body of a display formula, whose
+// bytes are the formula's (pmdoc.DisplayGrammar.LineFeeds).
 func validateCreateMessage(input *createMessageInput) (string, error) {
-	input.Body = pmdoc.LineFeeds(input.Body)
+	lineFed, err := pmdoc.InputText(input.Body).LineFeeds()
+	if err != nil {
+		return "", err
+	}
+	input.Body = lineFed
 	if strings.TrimSpace(input.Body) == "" {
 		return "", errorf(apicode.InvalidMessage, "message body is required")
 	}
@@ -1222,7 +1227,9 @@ func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roo
 		reads[index].Message.shape(reader)
 		reads[index].Replies = shapedMessages(replies[root.ID], reader)
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return nil, err
+	}
 	return reads, nil
 }
 
@@ -1435,7 +1442,9 @@ func (s *server) readAgentConversations(ctx context.Context, who model.Actor, qu
 			row.Replies[i].shapeFor(reply, keys[reply.ID], who, reader)
 		}
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 

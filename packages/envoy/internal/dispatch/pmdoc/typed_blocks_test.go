@@ -406,7 +406,7 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 				"Parse":          func() (*Node, error) { return Parse(markdown) },
 				"ParseRendering": func() (*Node, error) { return ParseRendering(markdown) },
 				"ParseRenderingWithBlockIDs": func() (*Node, error) {
-					return ParseRenderingWithBlockIDs(markdown, func() string {
+					return ParseRenderingWithBlockIDs(markdown, nil, func() string {
 						minted++
 						return fmt.Sprintf("minted-%d", minted)
 					})
@@ -420,10 +420,10 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 				tree, err := read()
 				holds(name+" of "+markdown, tree, err)
 			}
-			if outline, err := RenderingOutline(markdown); err != nil || len(outline.TypedBlocks) != 1 {
+			if outline, err := RenderingOutline(markdown, false); err != nil || len(outline.TypedBlocks) != 1 {
 				t.Errorf("RenderingOutline of %q = %+v, %v; want its one typed block", markdown, outline, err)
 			}
-			listed, err := VersionSource(markdown)
+			listed, err := VersionSource(markdown, nil)
 			if err != nil || len(listed) == 0 || listed[0].Typed == nil || len(listed[0].Typed.Attributes) != 1 {
 				t.Fatalf("VersionSource of %q = %+v, %v; want the typed block and its one attribute", markdown, listed, err)
 			}
@@ -432,11 +432,11 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 			if want := `{"name":"duration","value":` + count + `,"kind":"minutes"}`; listedValue.Value != row.Written || err != nil || string(wire) != want {
 				t.Errorf("VersionSource lists %+v, travelling as %s (%v); want the value %q travelling as %s", listedValue, wire, err, row.Written, want)
 			}
-			again, read, err := RenderingOf(markdown)
+			again, _, read, err := RenderingOf(markdown, false)
 			if !read || err != nil || again != rendering {
 				t.Errorf("RenderingOf(%q) = %q, %t, %v; want %q", markdown, again, read, err, rendering)
 			}
-			if !readsAsRendering(markdown, rendering) || !FragmentReadsAs(markdown, rendering) {
+			if !readsAsRendering(markdown, false, rendering, false) || !FragmentReadsAs(markdown, false, rendering, false) {
 				t.Errorf("%q does not read as %q", markdown, rendering)
 			}
 

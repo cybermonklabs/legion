@@ -42,6 +42,7 @@ import (
 type planWorld struct {
 	h                *harness
 	engine           *workflow.Engine
+	facts            *factRecorder // what the route recorded
 	root, sub, third liveClaim
 }
 
@@ -50,7 +51,7 @@ type planWorld struct {
 // made (seedMember); LEGION-209 not recorded is a backlog child of LEGION-208 in Dispatch.
 func newPlanWorld(t *testing.T, recorded bool) planWorld {
 	t.Helper()
-	h, engine, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+	h, engine, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()})
 	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	h.handoffs.documents = map[string]string{childDoc: "LEGION-209"}
@@ -71,7 +72,7 @@ func newPlanWorld(t *testing.T, recorded bool) planWorld {
 	for _, key := range members {
 		seedMember(t, h, key, "LEGION-208")
 	}
-	return planWorld{h: h, engine: engine, root: newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect),
+	return planWorld{h: h, engine: engine, facts: facts, root: newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect),
 		sub: newLiveClaimIn(t, h, "LEGION-208", "LEGION-211", claim.RoleArchitect), third: newLiveClaimIn(t, h, "LEGION-208", "LEGION-212", claim.RoleArchitect)}
 }
 
@@ -292,7 +293,7 @@ func TestAPlanVersionPassedOverIsStoredWhenGivenAgain(t *testing.T) {
 // (testdb.TableRows), so a row changed in place counts.
 //
 // The faults it catches: a give of the version in force judged as a later version (its control:
-// versionRefusal taking no give as the version in force, sameVersion false, under which each give
+// record.PlanComparisonOf classifying it as record.PlanIsOlderVersion, under which each give
 // is refused 409 PLAN_VERSION_OLD), and a give of it that writes its row again (its control:
 // record.Store.AddPlanGiver without its guard, under which a giver's give again rewrites the
 // version's givers and the time it was given, in place, which a count of rows does not see).
@@ -545,8 +546,8 @@ func (w planWorld) handedOver(t *testing.T, run bool) {
 // its own at generation 2, whose owner is its own architect.
 //
 // The fault it catches is the carried version refused PLAN_VERSION_OLD to the owner of the run
-// that walks it (its control: versionRefusal taking no give as the version in force, sameVersion
-// false).
+// that walks it (its control: record.PlanComparisonOf classifying it as
+// record.PlanIsOlderVersion).
 func TestTheNewOwnersGiveOfAHandedOverVersion(t *testing.T) {
 	t.Run("a hand-over that carries its run", func(t *testing.T) {
 		w := newPlanWorld(t, true)
