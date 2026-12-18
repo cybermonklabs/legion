@@ -156,9 +156,10 @@ images:
   # Redpanda Connect 4.123.0, an index for linux/amd64 and linux/arm64: telemetrytest.ReaderImage,
   # the reader of the event store's container tests
   # (//packages/envoy/internal/dispatch/telemetry:telemetry_containers_test), which load it. It
-  # reads the two streams the store holds and inserts each message into ClickHouse. Redpanda
-  # publishes it at docker.redpanda.com, which serves Docker Hub's redpandadata/connect.
-  - upstream: docker.redpanda.com/redpandadata/connect:4.123.0@sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e
+  # reads the two streams the store holds and inserts each message into ClickHouse. The copy reads
+  # Docker Hub's redpandadata/connect, which holds the same index as docker.redpanda.com: the
+  # runner's copy from docker.redpanda.com was refused its manifest (image-publish run 50212214104).
+  - upstream: docker.io/redpandadata/connect:4.123.0@sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e
     tag: connect-4.123.0-ab320197
     digest: sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e
 
@@ -304,7 +305,7 @@ images:
   # decide every pixel of it: the container is what makes one taken by a person and one taken by
   # CI the same image. Its upstream tag carries the Playwright release bun.lock resolves, and
   # .github/scripts/check-playwright-version.sh refuses a head where the two disagree. With the
-  # sqruff, squawk and connect rows, it is one of the four rows whose upstream is not Docker Hub:
+  # sqruff and squawk rows, it is one of the three rows whose upstream is not Docker Hub:
   # Microsoft publishes this image on its own registry alone, and the copy below is what every
   # build and every CI job reads.
   - upstream: mcr.microsoft.com/playwright:v1.64.1-noble
