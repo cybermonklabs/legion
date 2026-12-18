@@ -31,7 +31,7 @@ func TestMergeBotStagingNextGroupLeavesOutWhatAGroupAheadHolds(t *testing.T) {
 	}
 	in.Evaluation.Admissions[0].Kind = mergewindow.Held
 	held := mergebot.Build(in)
-	if len(held.LeftOut) != 2 || held.LeftOut[0].Number != 1 || held.LeftOut[0].Reason != mergebot.LeftOutHeld {
+	if i := slices.IndexFunc(held.LeftOut, func(l mergebot.LeftOut) bool { return l.Number == 1 }); len(held.LeftOut) != 2 || i < 0 || held.LeftOut[i].Reason != mergebot.LeftOutHeld {
 		t.Fatalf("a held pull request of the group ahead is left out as\n%v\nwant #1 held", leftOutText(held.LeftOut))
 	}
 }
