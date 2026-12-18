@@ -632,6 +632,32 @@ test("an emoji at the head of a session's title draws no broken glyph in its ini
   }
 });
 
+// The writer-name repair (plan v78; the triage's item 25): a session title that ends in an issue
+// key, as a Legion role's claim names it, is drawn whole where its host wraps it, and the key is
+// one run that never breaks (`SessionName.tsx`'s `splitKeyTail`), so a narrow byline wraps before
+// the key and never draws "INFRA-" over "1196" or cuts the key with an ellipsis.
+test("a 60-character session title that ends in an issue key is drawn whole, its key one run that never breaks", async () => {
+  const title = "Legion architect on the ledger's cutover review · INFRA-1196";
+  expect(title).toHaveLength(60);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([listed(LISTED_ID, title)])
+  );
+  const { view } = renderWith(<AgentName actor={{ id: LISTED_ID, kind: "session" }} inline />);
+  try {
+    await waitFor(() =>
+      expect(agentNode(view.container, LISTED_ID).getAttribute("data-agent-state")).toBe("running")
+    );
+    const name = within(agentNode(view.container, LISTED_ID)).getByRole("link");
+    expect(name.textContent).toBe(title);
+    const key = name.querySelector("[data-name-key]");
+    expect(key?.textContent).toBe(" · INFRA-1196");
+    expect(key?.className.split(/\s+/u)).toContain("whitespace-nowrap");
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+  }
+});
+
 test("names mounted at staggered times plus a full-list reader fetch each read at most once per 15 s", async () => {
   // The test preload imports TanStack before it registers happy-dom, so TanStack takes the run
   // for a server and schedules no refetch interval at all; this test is about that interval.
