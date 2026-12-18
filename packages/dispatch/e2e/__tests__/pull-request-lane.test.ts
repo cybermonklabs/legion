@@ -2,8 +2,9 @@
  *
  *  `.github/workflows/dispatch-browser.yaml`'s shard job runs the pull-request lane as
  *  `--project=chromium --project=iphone --project=stub --project=stub-phone
- *  --project=stub-layout` with `--grep=(^|\s)@pr(\s|$)`, and the full lane as every project with
- *  no grep. This lists the config exactly that way - the grep is `tagged("pr")`'s own source, so
+ *  --project=stub-layout` with `--grep=(^|\s)@pr(\s|$)`, and the full lane's parallel projects
+ *  but `stub-layout` with no grep; the full lane's layout job runs `stub-layout`. This lists the
+ *  config exactly that way - the grep is `tagged("pr")`'s own source, so
  *  the two readings of the lane cannot select different rows - and holds the lane to two
  *  numbers, so a row added without a thought about which lane answers it fails here rather than
  *  on the day the lane is ten minutes slower than it was.
@@ -31,6 +32,8 @@ import {
   stubProjectNames,
   tagged,
 } from "../configurations";
+import { layoutCases } from "../layout-routes";
+import { recordingFor } from "../stub/recordings";
 import { rowLimit } from "./bounded-subprocess";
 import { listing, projectArguments, retained } from "./playwright-listing";
 
@@ -53,8 +56,23 @@ const pullRequestArm = laneArm("pull-request");
 const pullRequestProjects = laneProjects(pullRequestArm);
 const pullRequestGrep = laneValue(pullRequestArm, "lane_grep");
 const fullProjects = laneProjects(fullArm);
+/** The project of the full lane's layout job, read from the `projects=` line of its script. */
+const layoutProjects = laneProjects(
+  readFileSync(
+    new URL("../../../../.github/scripts/dispatch-browser-layout-suite.sh", import.meta.url),
+    "utf8"
+  )
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("#"))
+    .join("\n")
+);
 const fullSelection = retained(
-  listing(import.meta.url, "e2e/playwright.config.ts", {}, projectArguments(fullProjects))
+  listing(
+    import.meta.url,
+    "e2e/playwright.config.ts",
+    {},
+    projectArguments([...fullProjects, ...layoutProjects])
+  )
 );
 const manifest = JSON.parse(
   readFileSync(new URL("../../package.json", import.meta.url), "utf8")
@@ -67,9 +85,12 @@ const rowKey = (row: Pick<ListedRow, "project" | "file" | "title">) =>
   JSON.stringify([row.project, row.file, row.title]);
 
 test(
-  "the full lane includes every row of the pull-request lane it replaces",
+  "the full lane includes every row of the pull-request lane it replaces, and runs none twice",
   async () => {
     expect(fullProjects.length).toBeGreaterThan(0);
+    expect(layoutProjects.length).toBeGreaterThan(0);
+    // A project both the shard arm and the layout job name would run its rows in both.
+    expect(fullProjects.filter((project) => layoutProjects.includes(project))).toEqual([]);
     expect(pullRequestProjects).toEqual([...pullRequestLaneProjects]);
     expect(pullRequestGrep).toBe(`--grep=${tagged("pr").source}`);
     expect(laneValue(pullRequestArm, "lane_files")).toBe("");
@@ -161,6 +182,15 @@ test(
         "never written for. Append ` @pr` to its title."
     ).toEqual([]);
     expect(stubbed.length).toBeGreaterThan(0);
+    const layoutRows = stubbed.filter(({ file }) => file.endsWith("layout-rule.stub.e2e.ts"));
+    expect(layoutRows.map(({ title }) => title).sort()).toEqual(
+      layoutCases.map(({ title }) => title).sort()
+    );
+    expect(layoutRows.every(({ project }) => project === "stub-layout")).toBe(true);
+    for (const extension of [".har", ".scene.json", ".sockets.json"]) {
+      const keys = layoutRows.map((row) => recordingFor(row, extension));
+      expect(new Set(keys).size).toBe(layoutCases.length);
+    }
   },
   rowLimit("listing")
 );

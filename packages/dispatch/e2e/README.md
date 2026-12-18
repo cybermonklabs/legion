@@ -173,7 +173,8 @@ It checks that the layout sheet reaches the next document without another `pinFo
 
 `header-ask-card.e2e.ts`'s `title editing and its pull request keep separate press targets`
 checks the new issue header at 760, 761, 767, 768, 1279, 1280 and 1440 px, with a mouse and
-with touch.
+with touch, and at a 900 px window beside the document-comment drawer at its default 384 px width.
+The drawer case requires a 516 px page frame P before running the same press-target checks.
 It checks the Edit title box and its whole touch square against the PR anchor, then presses
 the anchor's top strip with real pointer input and observes native navigation.
 At 761 px the state controls precede the PR; that boundary case does not assume the link
@@ -183,6 +184,11 @@ when the strip press opens the title editor; a fresh page then checks pointer pr
 Edit title and the title's words, and Enter on Edit title and on the native PR anchor.
 The GitHub destination's HTTP response is supplied locally; the anchor and its address stay
 unchanged.
+At the drawer case's exact 516 px P, both of its loads, with a mouse and with touch, also take
+the layout rows' broad header reading (`judgeHeaderFrame` in `layout-judges.ts`): Pin's and
+Close issue's labels and marks, the identity row's tree on one line, the heights of Edit title
+and the waiting count, the PR line's top padding and the state line's column gap.
+That reading is soft too, so its failure still leaves the press-target checks to run.
 
 `header-ask-card.e2e.ts`'s `today's header draws no project crumb under a finger at 390 px, and
 its priority keeps its chevron at every width while the card's head drops it` opens today's issue
@@ -714,6 +720,9 @@ The assignee, repository, document comparison and saved multi-pick changes stay 
 Only Issue properties and Settings runs Edit priorities, after its single-pick lists.
 Each viewport asserts the group's expected single-pick descriptor count before reading its lists.
 Each test has its own 360000 ms guard and its own final assertions that no list or closed-trigger keyboard defect was recorded.
+
+The separate Edit priorities row checks Enter and click openings at both widths, including whole-window placement and Escape's focus return.
+The placement cases in `web/src/components/AnchoredPanel.test.tsx` also start with anchors outside the viewport, so an engine's focus scrolling cannot hide incorrect panel coordinates.
 
 With the Postgres provider available as described above, run the complete targeted set on Chromium and WebKit:
 
@@ -1878,6 +1887,13 @@ of `aloneProjects` says, and the run's own `workers` stays what it was given. Th
 project's one remedy: a row's time budget is `layoutRowTimeoutMs`'s, `retries: 0` is `stub`'s,
 and no row skips. The rows' recordings are under `e2e/__recordings__/stub-layout/`, since a
 recording's directory is named for its project (e2e/stub/recordings.ts).
+CI runs each row once in each lane: the pull-request lane's shard legs run them beside their other
+rows, under the cap, and the full lane runs them on machines of their own, the three legs of
+`.github/workflows/dispatch-browser.yaml`'s layout job, each a third of the rows by measured row
+time (`--shard=<part>/3 --workers=1`, `.github/scripts/dispatch-browser-layout-suite.sh`). On the
+full lane's shard legs the capped rows ran one at a time while the other workers waited, and
+beside the real-stack rows they ran slower
+([the layout legs](../../../.github/ci-notes/dispatch-browser.md#layout-legs)).
 
 `testIgnore`:
 The projects in `e2e/playwright.config.ts` that name no `testIgnore` of their own inherit this one. `stubSpecs` is

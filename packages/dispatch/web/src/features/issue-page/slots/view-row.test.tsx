@@ -20,12 +20,13 @@ import type {
 } from "../../../api/types";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { decision, KEY } from "../../decision-card/decision-fixture";
-import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
+import { DESKTOP_WIDTH } from "../../margin/margin-fixture";
 import { parseIssuePath } from "../../refs/page-routes";
 import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { replyRow } from "../../threads/replies-fixture";
 import { decisionsRead, issueDetails, SPEC_SLUG } from "../decisions-filter/decisions-fixtures";
+import { frameAt } from "../frame-width-fixture";
 import { presetPath } from "../issue-address";
 import { TWO_THREADS } from "../outline-fixtures";
 import { FILTER_SIGNAL_WORDS, PRESET_NAMES, PRESET_ORDER } from "../page-words";
@@ -152,7 +153,8 @@ function renderViewRow(client: QueryClient, path = presetPath(KEY, "conversation
           </ProvidersSlot>
         </KeymapProvider>
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    frameAt(DESKTOP_WIDTH)
   );
 }
 
@@ -187,7 +189,6 @@ function AddressedViewRow(): ReactNode {
 }
 
 test("view counts follow changed words and cached blocks after switching presets", async () => {
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const user = userEvent.setup();
   const client = newClient();
   const reads = answerReads();
@@ -206,7 +207,8 @@ test("view counts follow changed words and cached blocks after switching presets
           <Link to={presetPath(KEY, "spec")}>Clear words</Link>
         </KeymapProvider>
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    frameAt(DESKTOP_WIDTH)
   );
   try {
     await waitFor(() =>
@@ -274,13 +276,11 @@ test("view counts follow changed words and cached blocks after switching presets
     );
   } finally {
     view.unmount();
-    restoreMatchMedia();
     for (const spy of Object.values(reads)) spy.mockRestore();
   }
 });
 
 test("the view row draws no count, unit word or flag while a read of the tree is out, and the real counts once every read has answered", async () => {
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
   // The asks' read, held out until the case answers it.
@@ -315,7 +315,6 @@ test("the view row draws no count, unit word or flag while a read of the tree is
     ).toContain(FILTER_SIGNAL_WORDS.steps);
   } finally {
     view.unmount();
-    restoreMatchMedia();
     for (const spy of Object.values(reads)) spy.mockRestore();
   }
 });
@@ -326,7 +325,6 @@ test("the view row draws no count, unit word or flag while a read of the tree is
 // number is read off no tree, so the control carries it while a read of the tree is out, when no
 // other control draws a count.
 test("the Threads control carries its count in R1's words while a read of the tree is out, and none at 0 or while its read is out", async () => {
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const reads = answerReads();
   // The asks' read, held out until the case answers it.
   const asks = Promise.withResolvers<never[]>();
@@ -393,13 +391,11 @@ test("the Threads control carries its count in R1's words while a read of the tr
       }
     }
   } finally {
-    restoreMatchMedia();
     for (const spy of Object.values(reads)) spy.mockRestore();
   }
 });
 
 test("the view row draws no count while a read of the tree stands failed", async () => {
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
   reads.results.mockRejectedValue(new Error("the results' read failed"));
@@ -422,7 +418,6 @@ test("the view row draws no count while a read of the tree stands failed", async
     ).toBe(NAMES_ALONE);
   } finally {
     view.unmount();
-    restoreMatchMedia();
     for (const spy of Object.values(reads)) spy.mockRestore();
   }
 });
@@ -430,7 +425,6 @@ test("the view row draws no count while a read of the tree stands failed", async
 // Decisions' flag counts decisions marked `waiting`, which the tree does not mark until the
 // reader's login has answered. The tree's other reads holding their answers is not enough.
 test("the view row draws no count while the reader's login is out, and the real counts once it has answered", async () => {
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
   // The reader's login, held out until the case answers it.
@@ -459,7 +453,6 @@ test("the view row draws no count while the reader's login is out, and the real 
     );
   } finally {
     view.unmount();
-    restoreMatchMedia();
     for (const spy of Object.values(reads)) spy.mockRestore();
   }
 });
@@ -469,7 +462,6 @@ test("the view row draws no count while the reader's login is out, and the real 
 // names read that failed left for good. Under one the row draws no count, unit word or flag until
 // the names are held, and the real counts once they are.
 test("under a words filter the view row draws no count while the names read is out, and the real counts once it has answered", async () => {
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
   // The spec holds a step too.
@@ -501,7 +493,6 @@ test("under a words filter the view row draws no count while the names read is o
     );
   } finally {
     view.unmount();
-    restoreMatchMedia();
     for (const spy of Object.values(reads)) spy.mockRestore();
   }
 });
@@ -511,7 +502,6 @@ test("under a words filter the view row draws no count while the names read is o
 // while that read is out, as the last answer the names read gave, so under a words filter the
 // row keeps drawing its counts meanwhile, and counts the node that read brought.
 test("under a words filter the view row keeps drawing its counts while the names read of a new set of addresses is out", async () => {
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
   reads.blocks.mockImplementation(blocksWithStep);
@@ -554,7 +544,6 @@ test("under a words filter the view row keeps drawing its counts while the names
     ).toEqual({ decisions: "1", plan: "1", spec: "0", verification: "0" });
   } finally {
     view.unmount();
-    restoreMatchMedia();
     for (const spy of Object.values(reads)) spy.mockRestore();
   }
 });
@@ -564,7 +553,6 @@ test("under a words filter the view row keeps drawing its counts while the names
 // `?q=` and cited an address nothing else names left the row drawing no count until the one more
 // read, of that address, answered, and none for good while it stood failed.
 test("under a words filter the view row draws Plan's count while the one more names read stands failed", async () => {
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
   reads.blocks.mockImplementation(blocksWithStep);
@@ -600,7 +588,6 @@ test("under a words filter the view row draws Plan's count while the one more na
     );
   } finally {
     view.unmount();
-    restoreMatchMedia();
     for (const spy of Object.values(reads)) spy.mockRestore();
   }
 });
@@ -609,7 +596,6 @@ test("under a words filter the view row draws Plan's count while the one more na
 // it names. So under a words filter an issue with no block, comment or other node draws no count
 // while that read is out, and its counts once it has answered.
 test("under a words filter the view row of an issue that holds no node draws no count until the names read of its own key has answered", async () => {
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
   // No document holds a block and nobody has commented: the tree is the issue alone.
@@ -641,7 +627,6 @@ test("under a words filter the view row of an issue that holds no node draws no 
     );
   } finally {
     view.unmount();
-    restoreMatchMedia();
     for (const spy of Object.values(reads)) spy.mockRestore();
   }
 });
@@ -649,7 +634,6 @@ test("under a words filter the view row of an issue that holds no node draws no 
 // With no filter on a count reads no words, so nothing waits on the names: the row draws the real
 // counts while the names read is still out.
 test("with no filter the view row draws the real counts while the names read is out", async () => {
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
   // The names read, held out for the whole case.
@@ -669,7 +653,6 @@ test("with no filter the view row draws the real counts while the names read is 
     ).toBe(1);
   } finally {
     view.unmount();
-    restoreMatchMedia();
     for (const spy of Object.values(reads)) spy.mockRestore();
   }
 });

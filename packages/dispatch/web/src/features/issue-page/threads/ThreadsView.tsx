@@ -12,8 +12,8 @@ import { pageChrome } from "../../issue/text-marks";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useKeymap } from "../../shell/keymap";
-import { useMediaQuery } from "../../shell/useDialog";
 import { issueAddress } from "../issue-address";
+import { useFrameQuery } from "../page-frame";
 import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
 import type { SlotProps } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
@@ -60,7 +60,7 @@ interface DrawnRecord {
  * where its choice now holds it.
  *
  * It draws no outline, no children's section, none of the issue's three sentences and no version
- * control (R1): only the two columns, in the outline's measure.
+ * control (R1): only Threads, with the record beside the list when the frame is wide enough.
  */
 export function ThreadsView({
   addressActs,
@@ -70,7 +70,7 @@ export function ThreadsView({
   const { hash, search, state } = useLocation();
   const navigate = useNavigate();
   const { record } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const wide = useMediaQuery(SIDE_BY_SIDE_QUERY);
+  const wide = useFrameQuery(SIDE_BY_SIDE_QUERY);
   const lists = useThreadLists(issue);
   const [newThread, setNewThread] = useState(false);
   // A record the reader opens takes the main column from New thread. Its choice is decided once
@@ -211,10 +211,7 @@ export function ThreadsView({
     </div>
   );
   return (
-    <section
-      aria-label={PRESET_NAMES.threads}
-      className="mx-auto flex w-full max-w-[1000px] min-w-0 gap-6 pb-6"
-    >
+    <section aria-label={PRESET_NAMES.threads} className="flex w-full min-w-0 gap-6 pb-6">
       {wide || !open ? (
         <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"}>
           <ThreadList

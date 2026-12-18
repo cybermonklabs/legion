@@ -1,3 +1,5 @@
+import { abortOnReaderAct, focusForFollowing } from "../../components/reader-acts";
+
 /**
  * What the page's trees share about where the focus is, kept apart from the stage and the
  * outline so a view's body drawn inside the stage can import it: the stage imports each view,
@@ -19,6 +21,45 @@ export function rowSelectorOf(rowKey: string): string {
  *  row for each place it is drawn at. */
 export function nodeRowSelectorOf(id: string): string {
   return `[data-node-row][data-node-id="${CSS.escape(id)}"]`;
+}
+
+/** The hold of the last focus given each element unplaced (`focusUnplaced`), which lasts until
+ *  its signal aborts: weak, so nothing here keeps an element taken off the page, and nothing the
+ *  hold leaves listening holds the element. */
+const UNPLACED = new WeakMap<Element, AbortSignal>();
+
+/**
+ * Puts the focus on `to` without scrolling, and keeps `to` from placing itself on screen while it
+ * holds that focus and part of it still stands in the band the page places content in
+ * (`focusIsUnplaced`, which `NodeRow.tsx`'s `useRowOnScreen` reads with its `stillInView`): a
+ * `to` the focus finds wholly off the screen is still brought on it. It is the
+ * stage's focus of a view's tab-stop row as the view opens on no node (`slots/stage.tsx`'s
+ * `ViewStage`), held as the outline holds its first row as the page opens (`IssueTree.tsx`'s
+ * `openingRow`): the row's body opens with the focus, and the page's one rule puts a row taller
+ * than the screen at its top under the band, so the page opened scrolled past its header. The
+ * focus is marked as `following`'s placement (`focusForFollowing`), as the stage's every other
+ * take is, so the stage's own watch of the focus does not read it as the focus leaving.
+ *
+ * The reader's first act (`abortOnReaderAct`), the focus leaving `to`, a focus `to` did not take
+ * and the caller aborting the answer each end the hold. From then `to` places itself as every row
+ * does, at its next placing and not at that moment.
+ */
+export function focusUnplaced(to: HTMLElement, following?: AbortSignal): AbortController {
+  const hold = abortOnReaderAct();
+  UNPLACED.set(to, hold.signal);
+  to.addEventListener("focusout", () => hold.abort(), { signal: hold.signal });
+  focusForFollowing(following, to, { preventScroll: true });
+  if (document.activeElement !== to) hold.abort();
+  return hold;
+}
+
+/** Whether the focus is on an element given it unplaced (`focusUnplaced`) that is `element` or
+ *  holds it, so `element` keeps its place while part of it stands in the band the page places
+ *  content in; one wholly off the screen is still brought on it (`NodeRow.tsx`'s
+ *  `useRowOnScreen`, which measures where it stands). */
+export function focusIsUnplaced(element: Element): boolean {
+  const active = document.activeElement;
+  return active !== null && UNPLACED.get(active)?.aborted === false && active.contains(element);
 }
 
 /** The row of `tree` that holds the focus, on the row itself or on a control inside it; null

@@ -166,7 +166,7 @@ function renderPage(
   })
 ) {
   client.setQueryData(["whoami"], { kind: "user", login: READER });
-  return { client, ...drawBoxPage(client, reads, place, root) };
+  return { client, ...drawBoxPage(client, reads, { place, root }) };
 }
 
 async function listen(client: QueryClient, agents: readonly Agent[]): Promise<void> {

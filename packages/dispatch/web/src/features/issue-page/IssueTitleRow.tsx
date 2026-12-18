@@ -15,7 +15,7 @@ export const EDIT_TITLE_BUTTON = `button[aria-label="${SHARED_CONTROL_LABELS.edi
 /** Edit title's look, the same on both issue pages (`IssueTitleRow`, today's `IssueHeader`): the
  *  design language's one control height, laid at the start of the heading's box, drawn only
  *  while it holds the focus. */
-export const EDIT_TITLE_CONTROL = `ds-control absolute! top-0 left-0 h-7 w-7 cursor-text rounded-md border opacity-0 outline-none focus-visible:opacity-100 focus-visible:ring-2 max-md:h-9 max-md:w-9 ${borderTransparent} ${focusVisibleRing}`;
+export const EDIT_TITLE_CONTROL = `ds-control absolute! top-0 left-0 h-9 w-9 cursor-text rounded-md border opacity-0 outline-none focus-visible:opacity-100 focus-visible:ring-2 layout-md:h-7 layout-md:w-7 ${borderTransparent} ${focusVisibleRing}`;
 
 /**
  * Row two of the header: the issue's title, which is the issue as a person names it, and the
@@ -222,11 +222,11 @@ export function IssueTitleRow({
         // no words: its name is its label and the heading's words are its description.
         //
         // It stands out of the row's flow, at the row's own start corner, so that the row is the
-        // heading's line box and nothing else: below 768 px the control is 36 px and one line of
-        // the title 30 px (20 px on 28 px in its 1 px rule), and a control sharing the heading's
-        // grid cell made that cell 36 px, which spent 6 px no part of the design's spacing scale
-        // names and made the band that stays 82 px at 761 px against the design's 76 px
-        // (Part 3, 15.1 and 11.1 row 2). `!` wins over the shared control's own
+        // heading's line box and nothing else: below a 768 px frame the control is 36 px and one
+        // line of the title 30 px (20 px on 28 px in its 1 px rule), and a control sharing the
+        // heading's grid cell made that cell 36 px, which spent 6 px no part of the design's
+        // spacing scale names and made the band that stays 82 px at 761 px against the design's
+        // 76 px (Part 3, 15.1 and 11.1 row 2). `!` wins over the shared control's own
         // `position: relative`, which every design control takes under a coarse pointer so that
         // its 44 px press square can hang off it (`styles.css`); the square is this control's
         // all the same, since an absolutely placed box is a containing block too.

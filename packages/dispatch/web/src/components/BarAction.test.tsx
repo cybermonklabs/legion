@@ -2,6 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { MOUSE_CSS, SIZE_CSS, sizeUnder } from "../__tests__/control-size";
 import { primaryButtonBg } from "../theme/shell-classes";
 import { BarAction } from "./BarAction";
 import { CONTROL, controlIn } from "./control-names";
@@ -129,14 +130,18 @@ test("an action with a panel given a refusal is held with its refusal as its des
   }
 });
 
-test("an action takes its size from the page", () => {
+test("an action takes its size from the page: 44 px by default, and 32 px when compact from md", () => {
   const view = render(
     <BarAction icon={ICON} label="Upload" onPress={() => undefined} size="compact" />
   );
+  // What the action draws under `css`: a window below `md` (`SIZE_CSS` alone), or from it.
+  const height = (css: string) =>
+    sizeUnder(screen.getByRole("button", { name: "Upload" }), css).minHeight;
   try {
-    expect(screen.getByRole("button", { name: "Upload" })).toHaveClass("md:min-h-8");
+    expect(height(SIZE_CSS)).toBe("44px");
+    expect(height(`${SIZE_CSS}${MOUSE_CSS}`)).toBe("32px");
     view.rerender(<BarAction icon={ICON} label="Upload" onPress={() => undefined} />);
-    expect(screen.getByRole("button", { name: "Upload" })).not.toHaveClass("md:min-h-8");
+    expect(height(`${SIZE_CSS}${MOUSE_CSS}`)).toBe("44px");
   } finally {
     view.unmount();
   }

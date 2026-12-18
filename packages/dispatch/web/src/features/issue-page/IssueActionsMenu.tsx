@@ -140,13 +140,13 @@ export function IssueActionsMenu({
           itself, its top was the wrapper's top and it covered the control, which then could not
           be pressed again to close it, and hung from the left it ran past the window's right
           edge, where the control stands at the end of the header (step 9's review, fix 8). At
-          760 px and below the panel is fixed at the anchor's height and spans the screen less
-          the page's 14 px insets, so it never reaches past either edge; from 761 px it is
+          760 px and below in frame width the panel is fixed at the anchor's height and fills
+          the page between its insets, so it never reaches past either edge; from 761 px it is
           absolute at the anchor, at the prototype's menu width. Each action is 44 px tall below
-          1280 px by its own classes, with any pointer. */}
+          1280 px of frame by its own classes, with any pointer. */}
       <div className="absolute top-full right-0">
         <div
-          className={`fixed inset-x-3.5 z-30 mt-1 flex flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] min-[761px]:absolute min-[761px]:inset-x-auto min-[761px]:top-0 min-[761px]:right-0 min-[761px]:w-64 ${pageHairBorder} ${pagePaperBg}`}
+          className={`fixed left-[calc(var(--issue-rail-width,0px)+0.875rem)] z-30 mt-1 flex w-[calc(100cqw-var(--issue-rail-width,0px)-1.75rem)] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] @min-[761px]/frame:absolute @min-[761px]/frame:inset-x-auto @min-[761px]/frame:top-0 @min-[761px]/frame:right-0 @min-[761px]/frame:w-64 ${pageHairBorder} ${pagePaperBg}`}
           hidden={!open}
           id={panelId}
         >
@@ -176,12 +176,12 @@ export function IssueActionsMenu({
 }
 
 /** One row of the menu, the shape every control in it takes: 44 px tall under a finger, the
- *  design language's desktop control height from 1280 px, its words at the row's left edge
- *  (the design's Part 5, 21.2 rules 1, 3 and 9). The colours are the caller's, since what the
- *  menu holds under its actions (`extra`) draws its own: a copy control says "Copied" in its
- *  own box. */
+ *  design language's desktop control height from a frame width of 1280 px, its words at the
+ *  row's left edge (the design's Part 5, 21.2 rules 1, 3 and 9). The colours are the caller's,
+ *  since what the menu holds under its actions (`extra`) draws its own: a copy control says
+ *  "Copied" in its own box. */
 export const ISSUE_ACTION_ROW =
-  "flex min-h-11 w-full items-center rounded-[7px] px-2 py-[7px] text-left text-sm font-medium min-[1280px]:min-h-0";
+  "flex min-h-11 w-full items-center rounded-[7px] px-2 py-[7px] text-left text-sm font-medium @min-[1280px]/frame:min-h-0";
 
 /** One action of the issue: the words the control shows a reader, and what it does. The words
  *  are its name too - the control carries no `aria-label` - so a voice user who says what it

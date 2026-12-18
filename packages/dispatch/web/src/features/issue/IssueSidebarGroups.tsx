@@ -29,6 +29,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/editor-attributes";
 import {
   DetailsErrorLine,
   type RetryHandOff,
@@ -433,6 +434,25 @@ function boundLeft(afterTheBody: boolean): number {
     : Math.max(0, FIRST_SCREEN_LIMIT_MS - performance.now());
 }
 
+/** Whether `main` still holds a displayed live document whose editor has not finished drawing
+ *  every block (`DOCUMENT_DRAWN_ATTRIBUTE`). Hidden documents and final load errors are not
+ *  pending. */
+function hasPendingLiveDocument(main: Element | null | undefined): boolean {
+  if (main == null) return false;
+  for (const article of main.querySelectorAll(
+    'section[aria-label="Document editor"] > article.dispatch-doc'
+  )) {
+    if (
+      article.closest("[hidden]") === null &&
+      article.parentElement?.querySelector(':scope > p[role="alert"]') === null &&
+      !article.hasAttribute(DOCUMENT_DRAWN_ATTRIBUTE)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Whether what stands above the Review group has landed, so a control drawn in it now is drawn
  * in the place it will keep (row 26; the owner, 2026-12-02 04:44Z: "'Approve,' 'Approved V1,'
@@ -456,10 +476,11 @@ function boundLeft(afterTheBody: boolean): number {
  *   `[data-dashboard]`) to mount its lazy content, for the shared Markdown engine to finish
  *   loading, and for the host's Markdown bodies to finish painting (`MarkdownBody`'s
  *   `data-markdown-pending`). A stored tree can still be waiting for that engine without a
- *   pending mark (`renderWithEngine`). Visible live and historical documents above Review
- *   also keep `data-document-pending` until their editors finish their first draw. An empty
- *   mounting article still holds the wait; a hidden, failed or admission-blocked editor does
- *   not.
+ *   pending mark (`renderWithEngine`). Active live documents wait until their editors finish
+ *   drawing every block (`DOCUMENT_DRAWN_ATTRIBUTE`); hidden documents and final load errors do
+ *   not hold the wait. Visible live and historical documents above Review also keep
+ *   `data-document-pending` until their editors finish their first draw. An empty mounting
+ *   article still holds the wait; a hidden, failed or admission-blocked editor does not.
  */
 function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | null>): boolean {
   const reads = useQueryClient();
@@ -488,9 +509,10 @@ function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | n
       window.clearTimeout(bound);
       watching.disconnect();
     };
-    // A quiet box with no fetch can still be waiting for the Dashboard chunk, Markdown paint
-    // or a document's first editor draw. Their pending marks, not a quiet interval, say when
-    // those drawings have finished.
+    // A quiet box with no fetch can still be waiting for either page's Dashboard chunk, for the
+    // Markdown engine to paint its cards, or for a document's editor to finish its first draw or
+    // to build every block. Their pending and drawn marks, not a quiet interval, say when those
+    // drawings have finished.
     const landed = () => {
       const dashboard = afterTheBody
         ? document.querySelector("#issue-dashboard-panel:not([hidden]), [data-dashboard]")
@@ -501,6 +523,7 @@ function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | n
           reads.isFetching() > 0 ||
           dashboard?.childElementCount === 0 ||
           dashboard?.querySelector("[data-markdown-pending]") != null ||
+          hasPendingLiveDocument(box.current?.closest("main")) ||
           [...document.querySelectorAll("[data-document-pending]")].some((editor) => {
             if (editor.closest("[hidden]") !== null) return false;
             // Read visibility, not dimensions: an empty mounting article has no height yet.

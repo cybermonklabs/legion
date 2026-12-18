@@ -735,19 +735,31 @@ class BrowserProducerAdmission(unittest.TestCase):
             ("full", "visual", {"dashboard", "visual"}),
             ("full", "multiprocess", {"dashboard", "multiprocess"}),
             ("full", "alone", {"binaries", "dashboard", "alone", "merge"}),
+            ("full", "layout", {"dashboard", "layout", "merge"}),
             ("full", "shard", {"binaries", "dashboard", "shard", "merge"}),
             ("full", "embedder", {"dashboard", "embedder"}),
             ("full", "references", set()),
             ("full", "ask-card", set()),
             ("pull-request", "alone", set()),
+            ("pull-request", "layout", set()),
         ):
             with self.subTest(lane=lane, unit=unit):
                 self.assertEqual(self.admitted(self.document, self.context(lane, unit)), expected)
         for lane, expected in (
             ("pull-request", {"binaries", "dashboard", "shard", "embedder", "ask-card", "merge"}),
-            ("full", {"binaries", "dashboard", "shard", "alone", "multiprocess", "embedder", "visual", "merge"}),
+            ("full", {"binaries", "dashboard", "shard", "alone", "layout", "multiprocess", "embedder", "visual", "merge"}),
         ):
             self.assertEqual(self.admitted(self.document, self.context(lane, direct=True)), expected)
+
+    def test_full_lane_layout_legs_skip_a_pull_request_as_its_shard_legs_do(self):
+        # ci.yaml calls the full lane on a pull request too; there its slow legs are held back,
+        # and the pull-request lane's own shard legs run the layout rows instead.
+        for unit in ("shard", "layout"):
+            with self.subTest(unit=unit):
+                context = self.context("full", unit)
+                self.assertIn(unit, self.admitted(self.document, context))
+                context["github"]["event_name"] = "pull_request"
+                self.assertNotIn(unit, self.admitted(self.document, context))
 
     def test_references_keep_their_step_but_not_normal_shard_artifacts(self):
         steps = self.document["jobs"]["shard"]["steps"]

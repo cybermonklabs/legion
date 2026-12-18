@@ -5,10 +5,11 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
-import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
+import { DESKTOP_WIDTH, PHONE_WIDTH } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
+import { frameAt } from "./frame-width-fixture";
 import { IssuePresets } from "./IssuePresets";
 import { presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, PRESET_ORDER, type Preset } from "./page-words";
@@ -55,13 +56,13 @@ function menuChoice(name: RegExp | string): Element {
 // radio group, in which an arrow chooses.
 test("the one control opens on the view that is on by Enter, Space, Down and Up, Enter in it presses that view, Down chooses the next view and Up the previous one, each with the focus back on the control, Escape gives the focus back, and Tab closes it on the control", async () => {
   const user = userEvent.setup();
-  const restoreMatchMedia = stubViewport(PHONE_WIDTH);
   const view = render(
     <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
       <IssuePresets active="spec" issueKey="CORE-1" signals={SIGNALS} />
       <button type="button">after the row</button>
       <Address />
-    </MemoryRouter>
+    </MemoryRouter>,
+    frameAt(PHONE_WIDTH)
   );
   try {
     const chooser = screen.getByRole("button", { name: /^Spec\b/ });
@@ -119,17 +120,16 @@ test("the one control opens on the view that is on by Enter, Space, Down and Up,
     );
   } finally {
     view.unmount();
-    restoreMatchMedia();
   }
 
   // Enter on Conversation, the view that is on, presses it again: from an address of the issue
   // that is no view's, it goes to Conversation's own.
-  const restoreConversation = stubViewport(PHONE_WIDTH);
   const conversation = render(
     <MemoryRouter initialEntries={["/issues/CORE-1/collaborators"]}>
       <IssuePresets active="conversation" issueKey="CORE-1" signals={SIGNALS} />
       <Address />
-    </MemoryRouter>
+    </MemoryRouter>,
+    frameAt(PHONE_WIDTH)
   );
   try {
     const chooser = screen.getByRole("button", { name: PRESET_NAMES.conversation });
@@ -147,7 +147,6 @@ test("the one control opens on the view that is on by Enter, Space, Down and Up,
     expect(document.activeElement, "a chosen view left the focus off the control").toBe(chooser);
   } finally {
     conversation.unmount();
-    restoreConversation();
   }
 });
 
@@ -156,13 +155,13 @@ test("the one control opens on the view that is on by Enter, Space, Down and Up,
 // address that names a node (`#b-`) the press would end elsewhere and do nothing.
 test("a press on a view control leaves the focus where it is, and moves to the view's address", async () => {
   const user = userEvent.setup();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1#b-r1"]}>
       <button type="button">a row of the outline</button>
       <IssuePresets active="conversation" issueKey="CORE-1" signals={SIGNALS} />
       <Address />
-    </MemoryRouter>
+    </MemoryRouter>,
+    frameAt(DESKTOP_WIDTH)
   );
   try {
     const row = screen.getByRole("button", { name: "a row of the outline" });
@@ -176,7 +175,6 @@ test("a press on a view control leaves the focus where it is, and moves to the v
     );
   } finally {
     view.unmount();
-    restoreMatchMedia();
   }
 });
 
@@ -185,13 +183,13 @@ test("a press on a view control leaves the focus where it is, and moves to the v
 // its own activation would focus the button at the click.
 test("a press on a view control's count leaves the focus where it is, and moves to the view's address", async () => {
   const user = userEvent.setup();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1#b-r1"]}>
       <button type="button">a row of the outline</button>
       <IssuePresets active="conversation" issueKey="CORE-1" signals={SIGNALS} />
       <Address />
-    </MemoryRouter>
+    </MemoryRouter>,
+    frameAt(DESKTOP_WIDTH)
   );
   try {
     const row = screen.getByRole("button", { name: "a row of the outline" });
@@ -207,7 +205,6 @@ test("a press on a view control's count leaves the focus where it is, and moves 
     );
   } finally {
     view.unmount();
-    restoreMatchMedia();
   }
 });
 
@@ -215,12 +212,12 @@ test("a press on a view control's count leaves the focus where it is, and moves 
 // and takes it (decision 93), so the outline keeps its row open under the pointer.
 test("a press on the one control leaves the focus where it is, then opens its menu on the view that is on", async () => {
   const user = userEvent.setup();
-  const restoreMatchMedia = stubViewport(PHONE_WIDTH);
   const view = render(
     <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
       <button type="button">a row of the outline</button>
       <IssuePresets active="spec" issueKey="CORE-1" signals={SIGNALS} />
-    </MemoryRouter>
+    </MemoryRouter>,
+    frameAt(PHONE_WIDTH)
   );
   try {
     const row = screen.getByRole("button", { name: "a row of the outline" });
@@ -237,7 +234,6 @@ test("a press on the one control leaves the focus where it is, then opens its me
     );
   } finally {
     view.unmount();
-    restoreMatchMedia();
   }
 });
 
@@ -272,14 +268,14 @@ function DialogOverTheRow(): ReactNode {
 // dialog's markup does not change it. The menu, opened again, closes on the next Escape.
 test("below 1280 px, a dialog opened over the menu closes the menu first, and Escape then closes the dialog alone, wherever the focus is", async () => {
   const user = userEvent.setup();
-  const restoreMatchMedia = stubViewport(PHONE_WIDTH);
   const view = render(
     <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
       <KeymapProvider>
         <IssuePresets active="spec" issueKey="CORE-1" signals={SIGNALS} />
         <DialogOverTheRow />
       </KeymapProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    frameAt(PHONE_WIDTH)
   );
   try {
     const chooser = screen.getByRole("button", { name: /^Spec\b/ });
@@ -335,7 +331,6 @@ test("below 1280 px, a dialog opened over the menu closes the menu first, and Es
     expect(document.activeElement, "that Escape left the focus off the control").toBe(chooser);
   } finally {
     view.unmount();
-    restoreMatchMedia();
   }
 });
 
@@ -348,12 +343,12 @@ test("below 1280 px, a dialog opened over the menu closes the menu first, and Es
 // the menu stays open, and a plain Escape in the menu closes it.
 test("below 1280 px, an input method's Escape in a field leaves the menu open, as a plain Escape there does, and a plain Escape in the menu closes it", async () => {
   const user = userEvent.setup();
-  const restoreMatchMedia = stubViewport(PHONE_WIDTH);
   const view = render(
     <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
       <IssuePresets active="spec" issueKey="CORE-1" signals={SIGNALS} />
       <textarea aria-label="Issue title" />
-    </MemoryRouter>
+    </MemoryRouter>,
+    frameAt(PHONE_WIDTH)
   );
   try {
     const chooser = screen.getByRole("button", { name: /^Spec\b/ });
@@ -376,7 +371,6 @@ test("below 1280 px, an input method's Escape in a field leaves the menu open, a
     expect(viewMenu(), "the plain Escape left the menu open").toBeNull();
   } finally {
     view.unmount();
-    restoreMatchMedia();
   }
 });
 
@@ -396,11 +390,11 @@ function missingReferences(within: HTMLElement): string[] {
 // there. The case draws it at 1440 px (`DESKTOP_WIDTH`), from 1280 px up, where the row is the
 // row of six.
 test("with no signals the row of six draws every view's control with its name alone, and no description names a missing element", () => {
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const view = render(
     <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
       <IssuePresets active="spec" issueKey="CORE-1" />
-    </MemoryRouter>
+    </MemoryRouter>,
+    frameAt(DESKTOP_WIDTH)
   );
   try {
     for (const preset of PRESET_ORDER) {
@@ -423,7 +417,6 @@ test("with no signals the row of six draws every view's control with its name al
     ).toEqual([]);
   } finally {
     view.unmount();
-    restoreMatchMedia();
   }
 });
 
@@ -433,11 +426,11 @@ test("with no signals the row of six draws every view's control with its name al
 // document's body, outside the row's container, so the case reads the whole body.
 test("with no signals the one control and its menu draw every view named alone, and no name points at a missing element", async () => {
   const user = userEvent.setup();
-  const restoreMatchMedia = stubViewport(PHONE_WIDTH);
   const view = render(
     <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
       <IssuePresets active="spec" issueKey="CORE-1" />
-    </MemoryRouter>
+    </MemoryRouter>,
+    frameAt(PHONE_WIDTH)
   );
   try {
     await user.click(screen.getByRole("button", { name: PRESET_NAMES.spec }));
@@ -457,7 +450,6 @@ test("with no signals the one control and its menu draw every view named alone, 
     ).toEqual([]);
   } finally {
     view.unmount();
-    restoreMatchMedia();
   }
 });
 
@@ -492,13 +484,12 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
   "before the counts arrive each filter control holds its signal's room, empty and hidden, in the class it keeps once they do, Dashboard, Conversation and Threads hold none, and no name changes but by the signal (width %i)",
   async (width) => {
     const user = userEvent.setup();
-    const restoreMatchMedia = stubViewport(width);
     const drawn = (signals?: Readonly<Record<Filter, PresetSignal>>): ReactNode => (
       <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
         <IssuePresets active="spec" issueKey="CORE-1" signals={signals} />
       </MemoryRouter>
     );
-    const view = render(drawn());
+    const view = render(drawn(), frameAt(width));
     try {
       const row = width === DESKTOP_WIDTH;
       if (!row) await user.click(screen.getByRole("button", { name: PRESET_NAMES.spec }));
@@ -570,7 +561,6 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
       expect(missingReferences(view.baseElement), "a control names a missing element").toEqual([]);
     } finally {
       view.unmount();
-      restoreMatchMedia();
     }
   }
 );
@@ -579,11 +569,11 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
   "Conversation draws no count or missing ARIA reference even when filters have counts (width %i)",
   async (width) => {
     const user = userEvent.setup();
-    const restoreMatchMedia = stubViewport(width);
     const view = render(
       <MemoryRouter initialEntries={[presetPath("CORE-1", "conversation")]}>
         <IssuePresets active="conversation" issueKey="CORE-1" signals={SIGNALS} />
-      </MemoryRouter>
+      </MemoryRouter>,
+      frameAt(width)
     );
     try {
       const conversation = screen.getByRole("button", { name: PRESET_NAMES.conversation });
@@ -604,7 +594,6 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
       expect(missingReferences(view.baseElement), "a control names a missing element").toEqual([]);
     } finally {
       view.unmount();
-      restoreMatchMedia();
     }
   }
 );
@@ -616,12 +605,12 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
 // reader is counted in the header.
 test("Dashboard is the first control, draws no count, and a press of it while it is on returns to Conversation", async () => {
   const user = userEvent.setup();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
       <IssuePresets active="dashboard" issueKey="CORE-1" signals={SIGNALS} />
       <Address />
-    </MemoryRouter>
+    </MemoryRouter>,
+    frameAt(DESKTOP_WIDTH)
   );
   try {
     const dashboard = screen.getByRole("button", { name: PRESET_NAMES.dashboard, pressed: true });
@@ -642,15 +631,14 @@ test("Dashboard is the first control, draws no count, and a press of it while it
     );
   } finally {
     view.unmount();
-    restoreMatchMedia();
   }
 
-  const restorePhone = stubViewport(PHONE_WIDTH);
   const phone = render(
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
       <IssuePresets active="dashboard" issueKey="CORE-1" signals={SIGNALS} />
       <Address />
-    </MemoryRouter>
+    </MemoryRouter>,
+    frameAt(PHONE_WIDTH)
   );
   try {
     await user.click(screen.getByRole("button", { name: PRESET_NAMES.dashboard }));
@@ -662,6 +650,5 @@ test("Dashboard is the first control, draws no count, and a press of it while it
     );
   } finally {
     phone.unmount();
-    restorePhone();
   }
 });

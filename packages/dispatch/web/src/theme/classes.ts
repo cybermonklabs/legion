@@ -947,11 +947,15 @@ export const pagePersonBg = "bg-page-person";
 export const pageIssueBg = "bg-page-issue";
 export const pageWaitingBg = "bg-page-waiting";
 
+/** Compact approval controls follow the frame when it contains them. */
+export const pageCompactControlSize = "layout-md:min-h-0 layout-md:py-px";
+
 /** The header's small ghost control (the prototype's `.hbtn`): the overflow menu, Keys and the
  *  phone's `☰`, and with 14 px words the header's acts (`pageHeaderAct`). It is the design
- *  language's one control height at each width (Part 3, 15.1): 28 px from 768 px up and 36 px
- *  below it, with the 44 px press square `ds-control` draws around it under a finger, which
- *  takes no room in the layout.
+ *  language's one control height at each width (Part 3, 15.1): 36 px and 28 px from `layout-md`
+ *  (the width of the frame it stands in on the new issue page, the window's elsewhere), with the
+ *  44 px press square `ds-control` draws around it under a finger, which takes no room in the
+ *  layout.
  *
  *  It draws no rule: the design's one outlined style is the secondary beside a primary, and a
  *  header of outlined acts read as a row of equal, competing buttons (the design's Part 5,
@@ -959,7 +963,7 @@ export const pageWaitingBg = "bg-page-waiting";
  *  it stands on, and darkens under the pointer as every ghost control does. The one place that
  *  still draws the rule is Request changes with Approve beside it, which adds it there
  *  (`doc/ApprovalChip.tsx`). */
-const pageHeaderBox = `ds-control inline-flex h-7 min-w-7 shrink-0 items-center justify-center gap-2 rounded-[7px] px-2 leading-5 font-medium max-md:h-9 max-md:min-w-9 bg-page-paper text-page-muted hover:bg-page-mark ${focusVisibleRing}`;
+const pageHeaderBox = `ds-control inline-flex h-9 min-w-9 shrink-0 items-center justify-center gap-2 rounded-[7px] px-2 leading-5 font-medium layout-md:h-7 layout-md:min-w-7 bg-page-paper text-page-muted hover:bg-page-mark ${focusVisibleRing}`;
 export const pageHeaderControl = `${pageHeaderBox} text-xs`;
 /** The same control for the header's own acts that say their words - Pin, Close issue, and
  *  Reopen into Backlog on a closed issue - in the design language's 14 px for everything a
@@ -1110,11 +1114,9 @@ export const pageStateText = {
  * and while it answers a question the waiting colour around it and on the line naming the
  * question (`.cbox.answering`, `.tgt.ans`). Its foot fades the outline into the paper above it.
  * The line is one row of text that grows to 150 px; the kinds it writes are chips in their
- * kind's colour, filled while pressed (`.ck`), and on a phone they are drawn only while the
- * caret is in the box. Every word in it says what it is, so the colours repeat what is written
- * (R6). A phone here is a window 760 px wide or narrower, the prototype's breakpoint; Tailwind
- * builds `max-[761px]:` as a width under 761 px, so it holds 760 px, as the issue page's design
- * decided.
+ * kind's colour, filled while pressed (`.ck`). Below a frame width of 761 px,
+ * `@max-[761px]/frame:` hides the chips unless focus is within the composer.
+ * Every word in it says what it is, so the colours repeat what is written (R6).
  */
 export const pageComposer = {
   answering:
@@ -1122,7 +1124,7 @@ export const pageComposer = {
   box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink",
   // The kinds' chips, which `components/Chip.tsx` draws as its composer kind shape
   // (`ChipPageShape`): the shape here, and the kind's colours at rest and while pressed.
-  chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",
+  chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold @max-[761px]/frame:hidden @max-[761px]/frame:group-focus-within:inline-flex",
   chipOff: {
     ask: "border-page-question bg-page-paper text-page-question",
     comment: "border-page-ink bg-page-paper text-page-ink",
@@ -1138,9 +1140,9 @@ export const pageComposer = {
   // On a phone the field takes the line's whole width once the box holds the caret, and the
   // kinds and Send stand under it (the prototype's `.cbox:focus-within .crow1`).
   field:
-    "block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 bg-transparent py-px text-[15px] leading-6 text-page-ink outline-none placeholder:truncate placeholder:text-page-quiet max-[761px]:group-focus-within:basis-full",
-  foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",
-  line: "flex min-w-0 items-end gap-2 max-[761px]:group-focus-within:flex-wrap",
+    "block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 bg-transparent py-px text-[15px] leading-6 text-page-ink outline-none placeholder:truncate placeholder:text-page-quiet @max-[761px]/frame:group-focus-within:basis-full",
+  foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 @max-[761px]/frame:pt-2.5",
+  line: "flex min-w-0 items-end gap-2 @max-[761px]/frame:group-focus-within:flex-wrap",
   option:
     "inline-flex items-center gap-1 rounded-full border border-page-waiting px-2 text-xs leading-5 font-semibold text-page-waiting-text aria-pressed:bg-page-waiting-tint aria-pressed:text-page-ink",
   target:
@@ -1179,7 +1181,7 @@ export const pageRowOption =
 export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] ${pageHairBorder} ${pagePaperBg}`;
 /** One item of that menu, the prototype's `.mi`: 14 px in the ink, the mark grey under the
  *  pointer. */
-export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
+export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium layout-md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
 
 for (const ground of ["page-paper", "page-pane"] as const) {
   for (const ink of ["page-ink", "page-words", "page-muted", "page-quiet"] as const) {

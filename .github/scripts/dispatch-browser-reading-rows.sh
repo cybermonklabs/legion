@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Reading one of the merge job: the rows each leg's log printed beside the rows the merged report
 # holds, the legs that owed a blob report and uploaded none, the two counts held against each
-# other once every owed blob arrived, and the shard legs' row lists held against each other, so a
-# row of the selection that no leg ran, or that two ran, fails by name.
+# other once every owed blob arrived, and the row lists of the shard legs, and apart those of the
+# layout legs, each held against the others of its group, so a row of a group's selection that no
+# leg of it ran, or that two ran, fails by name.
 #
 # Who runs it, and what it takes:
 #
@@ -24,7 +25,7 @@
 # gives. The token is a key of the step's `env:`, never an argument, as said above.
 #
 # It reads $RUNNER_TEMP/selected-blobs, which holds one blob report and one row count per leg and
-# each shard leg's two row lists, and $RUNNER_TEMP/report.json, the merged report; it writes $RUNNER_TEMP/jobs.json, which
+# each shard and layout leg's two row lists, and $RUNNER_TEMP/report.json, the merged report; it writes $RUNNER_TEMP/jobs.json, which
 # reading three reads, and the table and the figures it adds to $GITHUB_STEP_SUMMARY. The step
 # keeps its own `timeout-minutes`, which
 # .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget sizes against
@@ -140,7 +141,7 @@ how_ended() {
 # script's head says the rest.
 .github/scripts/dispatch-browser-run-reads.sh jobs "$jobs" "$caller"
 # The legs this lane owed, read from those jobs rather than written out a second time
-# here. A leg the lane does not run is skipped by its job's own `if:` - the alone,
+# here. A leg the lane does not run is skipped by its job's own `if:` - the alone, layout,
 # multiprocess and visual jobs on the pull-request lane - and owes nothing. A leg that failed before it
 # could upload is in the list and still owes its blob.
 # A read that fails leaves the list empty, and the check below says so: `|| true` keeps
@@ -148,7 +149,7 @@ how_ended() {
 legs=$(jq -r '.[] | select(.leg != null and .conclusion != "skipped") | .leg' "$jobs" |
   sort) || true
 if [ -z "$legs" ]; then
-  echo "::error::this run's jobs hold no shard or alone leg, so there is nothing to" \
+  echo "::error::this run's jobs hold no shard, layout or alone leg, so there is nothing to" \
     "hold the merged report against"
   exit 1
 fi
@@ -304,17 +305,23 @@ if [ -n "$missing" ]; then
   echo "::error::no blob report arrived from: $missing; $said"
   exit 1
 fi
-# The shard legs' row lists, held against each other: every row of the selection the legs read
-# must have run on exactly one of them. The counts below cannot see a row no leg ran - it is
-# missing from the legs' count and from the merged report alike - nor a file two legs ran, which
-# both count twice. packages/dispatch/e2e/tools/leg-rows.ts says why and prints one line per
-# fault, naming the rows and legs; the alone legs are not sharded and write no list. It runs
-# before the counts so both readings print, and the step fails on either: each way out below
-# carries its status.
+# The row lists of each group of sharded legs, held against each other: every row of the selection
+# a group's legs read must have run on exactly one of them. The counts below cannot see a row no
+# leg ran - it is missing from the legs' count and from the merged report alike - nor a file two
+# legs ran, which both count twice. packages/dispatch/e2e/tools/leg-rows.ts says why and prints
+# one line per fault, naming the rows and legs. The shard legs and the layout legs are two groups,
+# each read apart: the layout legs read the layout rows alone, a selection the shard legs' is not,
+# so held together every row of either would read as run on no leg of the other. The alone legs
+# are not sharded and write no list. It runs before the counts so both readings print, and the
+# step fails on either: each way out below carries its status.
 mapfile -t shard_legs < <(grep -E '^shard-[0-9]+$' <<< "$legs" || true)
+mapfile -t layout_legs < <(grep -E '^layout-[0-9]+$' <<< "$legs" || true)
 lists=0
 if [ "${#shard_legs[@]}" -gt 0 ]; then
   bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${shard_legs[@]}" || lists=$?
+fi
+if [ "${#layout_legs[@]}" -gt 0 ]; then
+  bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${layout_legs[@]}" || lists=$?
 fi
 # Every owed blob arrived.
 case "$report_state" in

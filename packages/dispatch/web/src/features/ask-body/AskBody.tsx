@@ -805,7 +805,7 @@ export function AskBody({
   const bylineFit = useCardLineFit({ badged: !isApproval });
   const sourceLine = (
     <div
-      className={`@container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-[8px] text-xs [--byline-box:1.75rem] max-md:[--byline-box:2.25rem] touch-floor:[--byline-box:44px] ${displayedAsk.author.id === "" ? "grid-cols-1" : "grid-cols-[20px_minmax(0,1fr)]"} ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+      className={`@container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-[8px] text-xs [--byline-box:2.25rem] layout-md:[--byline-box:1.75rem] touch-floor:[--byline-box:44px] ${displayedAsk.author.id === "" ? "grid-cols-1" : "grid-cols-[20px_minmax(0,1fr)]"} ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
       data-ask-byline=""
       data-quote-skip=""
       ref={bylineFit.ref}

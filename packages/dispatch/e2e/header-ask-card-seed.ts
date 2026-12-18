@@ -2059,6 +2059,32 @@ export async function seedHeaderState(name: HeaderStateName): Promise<HeaderStat
   }
 }
 
+/** A plan task with an anchored comment on the header issue. Editing its row draws the document,
+ *  whose mark opens the comment drawer without changing its default width. */
+export async function seedHeaderDocumentComment(
+  issueKey: string
+): Promise<{ readonly commentId: string; readonly markId: string; readonly nodeId: string }> {
+  const quote = "the mirror's copy has caught up";
+  const { artifact } = await createIssueArtifact(issueKey, {
+    content: `:::plan_task{#t-cutover}\nThe switch waits until ${quote}.\n:::\n`,
+    name: "plan.md",
+  });
+  const comment = await createComment(issueKey, {
+    anchor: { artifact: artifact.slug, quote },
+    body: "Read the copy's row count before the switch.",
+  });
+  expect(comment.anchor, "the comment is anchored to its quote of the document").toMatchObject({
+    artifact_id: artifact.id,
+    orphaned: false,
+    quote,
+  });
+  const markId = comment.anchor?.mark_id;
+  if (typeof markId !== "string" || markId === "") {
+    throw new Error("the header's document comment has no persisted mark");
+  }
+  return { commentId: comment.id, markId, nodeId: `${artifact.slug}#b-t-cutover` };
+}
+
 // ---------------------------------------------------------------------------
 // The seeds of the build rows and of the states with timing (the plan's "The rows of the builds
 // and of R1's places" and "The states with timing that this part adds"), beside the kept helpers

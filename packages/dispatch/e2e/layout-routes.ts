@@ -1,21 +1,39 @@
-/** The pages the layout layer reads against the layout rule: every reviewed page of
- *  `e2e/review-routes.ts`, the pages that list excludes only because a pixel comparison or a scan
- *  would not read them the same twice, two pages a reader's choice in this browser draws another
- *  way - the new issue page and the project's board - and the project page and its Architecture
- *  tab, which draw from the architecture source the stress layer syncs on the server. A route may
- *  also carry states - what the page draws once the reader has acted on it - each read at every
- *  width after the plain load.
+/** This module defines the routes the layout layer checks and their browser setup.
+ *  It includes every reviewed page of `e2e/review-routes.ts` and pages that list excludes
+ *  only because a pixel comparison or scan would not read them the same twice.
+ *  It also covers the new issue page, the project board, the project page and its
+ *  Architecture tab, plus `delivery-not-set-up` and `sign-in`.
+ *  Reader states follow the plain load; body states run on both loads at comparison widths.
  *
  *  `e2e/layout-rule.stub.e2e.ts` reads them all, against a recording of their HTTP answers and of
  *  the document and live sockets they draw from (`e2e/layout-sockets.ts`), on every pull request.
  *
- *  Data and locators only, as `e2e/review-routes.ts` is, so `e2e/__tests__/layout-routes.test.ts`
- *  reads it without a browser or a harness: it imports Playwright and modules of data, locators
- *  and the waits built from them, none of which starts a server or reaches `./psql`. */
-import type { BrowserContext, Locator, Page } from "@playwright/test";
+ *  `e2e/__tests__/layout-routes.test.ts` reads the route definitions without a browser or test
+ *  harness. This module imports Playwright and route helpers, but it starts no server
+ *  and does not import `./psql`. */
+import { type BrowserContext, expect, type Locator, type Page } from "@playwright/test";
 
+import type { RecordResponse } from "../web/src/api/types";
+import { PANE_MIN_WIDTH } from "../web/src/features/inbox/PaneDivider";
+import type { Preset } from "../web/src/features/issue-page/page-words";
+import { REF_PREVIEW_CARD_ID } from "../web/src/features/refs/ref-preview-card";
+import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
+import { expectTimeout } from "./expect-timeout";
+import { openDisplayMenu } from "./filters";
+import { showPhoneOptions } from "./inbox-filter";
 import { openIssueDetails } from "./issue-details";
 import { withIssuePage } from "./issue-page-option";
+import {
+  bodyState,
+  bodyStates,
+  documentResizeStates,
+  ISSUE_PAGE_WIDTHS,
+  openAnchoredComment,
+  outlineReady,
+  outlineViews,
+  STRESS_TITLE,
+} from "./layout-issue-routes";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { hasReadingPane } from "./reading-pane";
 import {
   inboxApprovalDrawn,
@@ -24,6 +42,7 @@ import {
   reviewRoutes,
 } from "./review-routes";
 import { clickWithRendererDiagnosis } from "./settled";
+import { answerTo, type LiveClientFrame } from "./stub/live-frames";
 import type { WalkRoutePath } from "./two-builds-routes";
 
 /** The ids the stress layer (`e2e/layout-seed.ts`) adds to the review corpus's. */
@@ -35,6 +54,18 @@ export interface LayoutSeed extends ReviewSeed {
   /** The open approval request over a spec and its Verification document that the Inbox's
    *  `approval-opened` state opens: its ask, which is its Inbox row's id. */
   readonly inboxApproval: string;
+  /** Real anchored threads on the document used by the preservation route. */
+  readonly documentComment: string;
+  readonly documentCommentOther: string;
+  readonly documentMark: string;
+  /** The outline node of the stress issue's Verification check `c-routes`, whose paragraph the
+   *  first of those threads quotes: the row the document route edits to draw the document. */
+  readonly documentCommentNode: string;
+  /** Actual primary-spec node ids, rather than an artifact the outline never reads. */
+  readonly wholeTextStatement: string;
+  readonly wholeTextDecision: string;
+  /** The root comment the new issue page's Threads view opens. */
+  readonly issueThread: string;
   /** When the stress layer finished writing, ISO 8601. The rows pin their page clock a minute
    *  after it, so every relative time a page draws ("2 minutes ago") reads the same gap on every
    *  run, and a replay of an old recording does not widen it to "3 weeks ago". */
@@ -47,27 +78,6 @@ export const AGENT_PICTURE = "layout-stress-screenshot-of-the-issue-header-at-12
 export const AGENT_REPLY_OPENING = "The audit is read.";
 /** The repository CORE's architecture source is read from. */
 export const ARCHITECTURE_REPO = "acme/layout-architecture";
-/** The stress issue's title and labels, as `e2e/layout-seed.ts` writes them (its `prose(…, 170)`
- *  title, and these labels): the new issue page's ready locators name them, so a page that drew
- *  another issue, or this one without its stress data, never settles. */
-export const STRESS_TITLE =
-  "Local testing workflow for Dispatch, with every header property production holds - measured on production at every width from 360 to 1920 pixels, where a row of elements";
-export const STRESS_LABELS = [
-  "dispatch",
-  "layout",
-  "issue-header",
-  "inbox",
-  "accessibility",
-  "regression",
-  "phone-width",
-  "needs-design-review",
-  "customer-visible",
-  "performance-budget",
-  "browser-test",
-  "priority-escalation",
-  // A label of 40 wide characters with no break, the most the server takes (`maxIssueLabel16`).
-  "mw".repeat(20),
-];
 
 /** Opens every closed `CappedGroup` in `scope`, one "+N" press at a time, until none is closed,
  *  and answers how many presses that took. It reads the component's own contract: a closed group
@@ -78,14 +88,24 @@ export const STRESS_LABELS = [
  *  groups that were folded inside the one it opened, which the next round finds. `group` keeps
  *  it to the groups of that name. Fewer presses than `atLeast` throws: a state that opened
  *  nothing would read the folded page again. Past `maxPresses` presses it throws, since a group
- *  that never stays open would otherwise be pressed for ever. */
+ *  that never stays open would otherwise be pressed for ever. `eachPress`, where given, makes
+ *  each press: it is handed that one press, the click of the "+N" control and the wait for its
+ *  group to open, and awaits what its caller does around it, such as a phone row that closes a
+ *  modal sheet before the press and opens it again after. The next count reads the page it
+ *  leaves. */
 export async function openCappedGroups(
   scope: Page | Locator,
   {
     atLeast,
     group,
     maxPresses = 50,
-  }: { readonly atLeast: number; readonly group?: string; readonly maxPresses?: number }
+    eachPress = (press) => press(),
+  }: {
+    readonly atLeast: number;
+    readonly group?: string;
+    readonly maxPresses?: number;
+    readonly eachPress?: (press: () => Promise<void>) => Promise<void>;
+  }
 ): Promise<number> {
   const groups =
     group === undefined
@@ -97,7 +117,8 @@ export async function openCappedGroups(
     )
     .filter({ visible: true });
   for (let presses = 0; ; presses += 1) {
-    // The caller settled the page, and each press below waits for its own group to open.
+    // The caller settled the page, and each press below, with whatever `eachPress` does around
+    // it, waits for its own group to open.
     const left = await closed.count();
     if (left === 0) {
       if (presses < atLeast) {
@@ -115,24 +136,23 @@ export async function openCappedGroups(
     const control = closed.first();
     // The control's own attribute, read once to find the group this one press opens.
     const opened = await control.getAttribute("aria-controls");
-    await clickWithRendererDiagnosis("the capped group's +N", control);
-    await scope
-      .locator(`[id=${JSON.stringify(opened ?? "")}][data-layout-open]`)
-      .waitFor({ state: "attached" });
+    await eachPress(async () => {
+      await clickWithRendererDiagnosis("the capped group's +N", control);
+      await scope
+        .locator(`[id=${JSON.stringify(opened ?? "")}][data-layout-open]`)
+        .waitFor({ state: "attached" });
+    });
   }
 }
 
-/** What the page draws once the reader has acted on it: a drawer open, rows selected, a group
- *  expanded. `act` runs on the settled page, with the seed the row read it from, and returns once
- *  what it opened is drawn. */
+/** A reader action on a fresh, settled route. Body states run on both equal-B loads. */
 export interface LayoutState {
-  /** The state's own name, which a failing reading names it by. */
   readonly name: string;
-  readonly act: (page: Page, seed: LayoutSeed) => Promise<void>;
-  /** The `data-layout-group` names the page must mark in this state beyond its route's own: a
-   *  state draws on the page its route loads, so a state reading requires the route's groups
-   *  (`LayoutRoute.requiredGroups`) and these (`requiredGroupsOf` in `e2e/layout-check.ts`). */
+  readonly widths?: readonly number[];
+  readonly after?: (page: Page) => void;
   readonly requiredGroups?: readonly string[];
+  readonly act: (page: Page, seed: LayoutSeed) => Promise<void>;
+  readonly pinnedFoot?: boolean;
 }
 
 export interface LayoutRoute {
@@ -147,15 +167,50 @@ export interface LayoutRoute {
   /** A choice the reader made in this browser that the page reads, set on the row's context
    *  before its first load. */
   readonly prepare?: (context: BrowserContext) => Promise<void>;
-  /** The states read after the plain load, at every width. */
+  /** Browser answers or init scripts installed before the first load, after replay routes. */
+  readonly setup?: (page: Page) => Promise<void>;
+  /** The reader's way to the route's own surface after each fresh load of `path`, before any
+   *  reader state: an act the page offers, never a write. Every load of a body-only reading (an
+   *  equal-B pair's candidate and reference, and the inset, Contents and text readings) takes it
+   *  as `bodyOnly`, which draws the same body with every external panel, the comment drawer
+   *  among them, left closed (`readBodyInput`); a route reading takes the whole way in. */
+  readonly open?: (
+    page: Page,
+    seed: LayoutSeed,
+    reading: { readonly bodyOnly: boolean }
+  ) => Promise<void>;
+  /** Extra samples for this route, read in order with the common widths. */
+  readonly extraWidths?: readonly number[];
+  readonly newIssuePage?: boolean;
+  readonly documentComments?: boolean;
+  /** The same real body state is prepared on each candidate and reference load. */
+  readonly bodyStates?: readonly LayoutState[];
+  /** The preset of this route when it reads the new issue page. */
+  readonly issueView?: Preset;
+  /** Ordinary reader states, read on fresh loads after the plain route. */
   readonly states?: readonly LayoutState[];
   /** The `data-layout-group` names the page must mark as it loads with the stress layer, so a
    *  growing group nobody marked fails rather than passing unmeasured. */
   readonly requiredGroups?: readonly string[];
   /** The fewest elements the page's own region (`[data-testid="main-content"]`) holds once drawn,
-   *  where it is fewer than `MIN_ELEMENTS` (`e2e/layout-check.ts`), with why. The route's ready
+   *  where it is fewer than `MIN_ELEMENTS` (`e2e/layout-judges.ts`), with why. The route's ready
    *  locators still have to be on the screen first, so a sign-in page or a skeleton still fails. */
   readonly minElements?: { readonly count: number; readonly reason: string };
+  /** Why the page has no shell column to measure. */
+  readonly noColumn?: { readonly reason: string };
+  /** A part of the column whose width the reader sets with a divider, which carries
+   *  `data-keeps-width` while `state` holds a row open, so the width rule leaves it out of the
+   *  2560-to-3840 px reading. At 3840 px the row reads the part's own elements in two loads in
+   *  `state`: at the width the part opens at, and with `divider` dragged to its widest, where the
+   *  pane beside it stands at `paneWidth` (`readListParts`, `readWidestList`, `e2e/layout-check.ts`;
+   *  the width rule's `c-width` reading). */
+  readonly readerSetList?: {
+    readonly list: string;
+    readonly row: string;
+    readonly divider: string;
+    readonly paneWidth: number;
+    readonly state: string;
+  };
 }
 
 /** The Peek drawer, the Inbox over the page it is opened from: the compact header's Peek below
@@ -346,7 +401,7 @@ const inboxBackToList: LayoutState = {
  *  folds the sidebar to one line of its group names until the reader opens it, so the page as it
  *  loads draws none of them at every width, and the state that opens the sidebar
  *  (`issueDetailsOpen`) requires all four at every width. */
-const ISSUE_DETAILS_GROUPS = ["labels", "components", "pull-requests", "links"];
+export const ISSUE_DETAILS_GROUPS = ["labels", "components", "pull-requests", "links"];
 
 /** Today's issue page with its sidebar open, as a reader opens it (`openIssueDetails`). */
 const issueDetailsOpen: LayoutState = {
@@ -404,6 +459,148 @@ const dashboardTilesOpen: LayoutState = {
   name: "tiles-open",
 };
 
+const STATE_WAIT = { timeout: expectTimeout };
+
+const createIssueOpen: LayoutState = {
+  act: async (page) => {
+    await page.keyboard.press("c");
+    await page.getByRole("dialog", { name: "Create issue" }).waitFor(STATE_WAIT);
+  },
+  name: "create-issue-dialog",
+};
+
+// The Inbox's View panel: the shared display menu (`components/DisplayMenu.tsx`), opened from the
+// bar's line or from among More's items (`openDisplayMenu`). On the phone layout, below the split
+// width, the bar stands under Inbox options, whose sheet holds View's sections themselves and no
+// View trigger (`inbox-filter.ts`'s `phoneOptions`), so opening that sheet opens them.
+const inboxViewOpen: LayoutState = {
+  act: async (page) => {
+    await showPhoneOptions(page);
+    if (hasReadingPane(page)) await openDisplayMenu(page);
+  },
+  name: "view-menu",
+};
+
+const referencePreview: LayoutState = {
+  act: async (page) => {
+    const link = page
+      .getByRole("list", { name: "Conversation turns" })
+      .locator('a:is([data-dispatch-ref^="dispatch://"], [data-dispatch-href^="dispatch://"])')
+      .filter({ visible: true })
+      .first();
+    const card = page.locator(`[role="tooltip"][id="${REF_PREVIEW_CARD_ID}"]`);
+    const attemptWait = { timeout: 1_000 };
+    // The header can reflow after load and move the link out from under a still pointer.
+    // A pointerout before the preview opens cancels its open timer.
+    await expect(async () => {
+      await page.mouse.move(0, 0);
+      await link.hover(attemptWait);
+      await expect(card).toBeVisible(attemptWait);
+    }).toPass(STATE_WAIT);
+  },
+  name: "reference-preview",
+};
+
+const MACHINE_HOST = "layout-worker.example.com";
+const pendingLogin: RecordResponse = {
+  approver: "alice",
+  decided: null,
+  dispatch_scopes: null,
+  enrollment: null,
+  expires_at: "2099-01-01T00:00:00Z",
+  identifiers: [MACHINE_HOST],
+  kind: "launcher_credential",
+  lifetime_seconds: 900,
+  machine_account: null,
+  reason: "",
+  record_id: "layout-machine-login",
+  requested_at: "2026-12-01T00:00:00Z",
+  rules_version: "v3",
+  service: null,
+  session: { enrollment: null, request: null },
+  state: "pending",
+  thumbprint: null,
+};
+
+const codeLookedUp: LayoutState = {
+  act: async (page) => {
+    await page.getByLabel("Code shown on the machine").fill("WXYZ-4321", STATE_WAIT);
+    await page.getByRole("button", { exact: true, name: "Look up" }).click(STATE_WAIT);
+    await page.getByText(MACHINE_HOST, { exact: true }).waitFor(STATE_WAIT);
+  },
+  name: "code-looked-up",
+};
+
+// The review corpus already supplies the 50 timed results and recent failures the tables need.
+const pipelineTables: LayoutState = {
+  act: async (page) => {
+    await Promise.all([
+      page.locator('[data-section="slowest-jobs"] [data-job]').first().waitFor(STATE_WAIT),
+      page.locator('[data-section="failing-jobs"] [data-failing-job]').first().waitFor(STATE_WAIT),
+    ]);
+  },
+  name: "both-tables",
+};
+
+const refusingLive = new WeakSet<Page>();
+const DROP_LIVE = "layout-drop-live";
+
+async function setUpSettingsSocket(page: Page): Promise<void> {
+  // Watch the native socket without replacing replay. Only future handshakes in the
+  // reconnecting reading match this route, which takes precedence over the replay route.
+  await page.routeWebSocket(
+    (url) => refusingLive.has(page) && url.pathname === "/ws/live",
+    (socket) => socket.close({ code: 1012, reason: "layout reconnecting state" })
+  );
+  await page.addInitScript((dropEvent) => {
+    let live: WebSocket | undefined;
+    window.WebSocket = new Proxy(window.WebSocket, {
+      construct(target, args, newTarget) {
+        const socket = Reflect.construct(target, args, newTarget) as WebSocket;
+        if (new URL(socket.url).pathname === "/ws/live") live = socket;
+        return socket;
+      },
+    });
+    window.addEventListener(dropEvent, () => live?.close());
+  }, DROP_LIVE);
+}
+
+const reconnecting: LayoutState = {
+  act: async (page) => {
+    refusingLive.add(page);
+    await page.evaluate((event) => window.dispatchEvent(new Event(event)), DROP_LIVE);
+    await page
+      .getByTestId("connection-pill")
+      .filter({ hasText: "Reconnecting…" })
+      .waitFor(STATE_WAIT);
+  },
+  after: (page) => {
+    refusingLive.delete(page);
+  },
+  name: "reconnecting",
+};
+
+async function setUpUnconfiguredDelivery(page: Page): Promise<void> {
+  await page.route("**/api/v1/settings/delivery", (route) => route.fulfill({ json: null }));
+  // Delivery opens the form on the live timeline refusal, not on a settings GET.
+  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
+    socket.onMessage((message) => {
+      if (typeof message !== "string") return;
+      const sent = JSON.parse(message) as LiveClientFrame;
+      const answer =
+        sent.type === "subscribe" && sent.view?.kind === "timeline"
+          ? {
+              code: "DELIVERY_NOT_CONFIGURED",
+              message: "Delivery is not configured",
+              sub: sent.sub,
+              type: "error",
+            }
+          : answerTo(sent);
+      if (answer !== undefined) socket.send(JSON.stringify(answer));
+    });
+  });
+}
+
 /** A short page's floor: four fifths of what its own region drew at its narrowest width on the
  *  stress seed, so a page that drew a heading and nothing else still fails. */
 function shortPage(measured: number): NonNullable<LayoutRoute["minElements"]> {
@@ -413,9 +610,13 @@ function shortPage(measured: number): NonNullable<LayoutRoute["minElements"]> {
   };
 }
 
-/** What a reviewed route adds here: its states, the groups it must mark and its floor. */
+/** What a reviewed route adds here: its states, the groups it must mark, its floor and a part of
+ *  its column whose width the reader sets. */
 const additions: Readonly<
-  Record<string, Pick<LayoutRoute, "minElements" | "requiredGroups" | "states">>
+  Record<
+    string,
+    Pick<LayoutRoute, "minElements" | "readerSetList" | "requiredGroups" | "setup" | "states">
+  >
 > = {
   "agent-workspace": { minElements: shortPage(7) },
   agents: {
@@ -425,7 +626,15 @@ const additions: Readonly<
   answers: { minElements: shortPage(32) },
   broadcast: { minElements: shortPage(48) },
   broadcasts: { minElements: shortPage(14) },
-  "credentials-machine": { minElements: shortPage(24) },
+  "credentials-machine": {
+    minElements: shortPage(24),
+    setup: async (page) => {
+      await page.route("**/api/v1/credential-requests/machine-lookup", (route) =>
+        route.fulfill({ json: pendingLogin })
+      );
+    },
+    states: [codeLookedUp],
+  },
   // The editor that holds the session-group chips draws only once "Edit groups" opens it, so
   // the group is required of those states and not of the plain page.
   delivery: { states: [sessionGroupsEdited, sessionGroupsOpened] },
@@ -438,13 +647,29 @@ const additions: Readonly<
       requiredGroups: [...(state.requiredGroups ?? []), "child-links"],
     })),
   },
+  "issue-conversation": { states: [...ISSUE_STATES, referencePreview] },
   // Dashboard's tiles draw their lists only once pressed, beside the states of every issue tab.
   "issue-dashboard": { states: [...ISSUE_STATES, dashboardTilesOpen] },
-  inbox: { states: [inboxItemOpened, inboxBackToList, inboxApprovalOpened] },
+  // Beside an open row the list keeps the width the reader set with the divider, and the reading
+  // pane takes the rest (`PaneDivider.tsx`), so the width rule leaves the list out of its window
+  // reading and reads the list's own elements in `item-opened` at 3840 px instead: at the 520 px
+  // the list opens at, and with the divider dragged to its widest, where the pane stands at its
+  // minimum (`PANE_MIN_WIDTH` of `PaneDivider.tsx`).
+  inbox: {
+    readerSetList: {
+      divider: '[data-testid="inbox-pane-divider"]',
+      list: '[data-testid="inbox-list"]',
+      paneWidth: PANE_MIN_WIDTH,
+      row: "[data-inbox-row]",
+      state: inboxItemOpened.name,
+    },
+    states: [inboxItemOpened, inboxBackToList, inboxApprovalOpened, inboxViewOpen],
+  },
   machine: { minElements: shortPage(46) },
   machines: { minElements: shortPage(15) },
   "not-found": { minElements: shortPage(4) },
   person: { minElements: shortPage(27) },
+  pipeline: { states: [pipelineTables] },
   // The priority page's issues table opens with Labels hidden, so the page as it loads draws no
   // labels list; the reader who ticks Labels under Columns gets one.
   priority: { states: [priorityLabelsShown] },
@@ -452,6 +677,7 @@ const additions: Readonly<
   "project-documents": { minElements: shortPage(40) },
   // The Labels cell of the stress issue's row, which the searched table draws.
   "project-issues": { states: [twoRowsSelected, stressRowSearched] },
+  settings: { setup: setUpSettingsSocket, states: [createIssueOpen, reconnecting] },
 };
 
 const reviewed: readonly LayoutRoute[] = reviewRoutes
@@ -478,36 +704,87 @@ export const layoutUnread: Readonly<Record<string, string>> = {
 
 export const layoutRoutes: readonly LayoutRoute[] = [
   ...reviewed,
+  ...outlineViews.map(({ name, view, drawn, states }): LayoutRoute => {
+    const pairedStates = bodyStates[view] ?? [bodyState];
+    return {
+      name,
+      extraWidths: ISSUE_PAGE_WIDTHS,
+      issueView: view,
+      newIssuePage: true,
+      bodyStates: pairedStates,
+      path: (seed) =>
+        `/issues/${seed.issue}/${view}${view === "threads" ? `/${seed.issueThread}` : ""}`,
+      pattern: "/issues/:key/*",
+      // The new issue page: today's page unless the reader chose it, in this browser.
+      prepare: async (context) => {
+        await withIssuePage(context, "alice");
+        if (view === "conversation") {
+          // Every load starts from the same saved comment-drawer preference.
+          await context.addInitScript(
+            (key) => {
+              if (window === window.top) window.localStorage.removeItem(key);
+            },
+            userPreferenceStorageKey("alice", "shell.margin-width")
+          );
+        }
+      },
+      ready: (page) => outlineReady(page, drawn),
+      states: [{ ...issueDetailsOpen, name: "sidebar-groups-open" }, ...(states ?? [])],
+    };
+  }),
   {
-    name: "issue-spec-outline",
-    // The new issue page: today's page unless the reader chose it, in this browser.
-    path: (seed) => `/issues/${seed.issue}/spec`,
+    name: "issue-document-new",
+    newIssuePage: true,
+    documentComments: true,
+    extraWidths: ISSUE_PAGE_WIDTHS,
+    bodyStates: [bodyState],
+    // This source mounts a document on the new page only for a block row a reader edits
+    // (`StagedDocument`, `IssuePresetPanels.tsx`): an address that names a document draws the
+    // outline (`slots/stage.tsx`), and the drawer draws its cards only beside a drawn document.
+    // So the route loads the Conversation and `open` edits the anchored block, as a reader does,
+    // on every load: the equal-B pair compares that drawn document with the drawer closed.
+    path: (seed) => `/issues/${seed.issue}/conversation`,
     pattern: "/issues/:key/*",
-    prepare: (context) => withIssuePage(context, "alice"),
-    // The page's root draws in its first frame, saying "Loading issue…"; the column and the
-    // title are drawn once its read of the issue answered (`e2e/issue-page.ts`'s `gotoIssue`).
+    prepare: async (context) => {
+      await withIssuePage(context, "alice");
+      await context.addInitScript(
+        (key) => window.localStorage.removeItem(key),
+        userPreferenceStorageKey("alice", "shell.margin-width")
+      );
+    },
+    ready: (page) => outlineReady(page, "[data-issue-body]"),
+    open: openAnchoredComment,
+    states: documentResizeStates,
+  },
+  {
+    minElements: {
+      count: 20,
+      reason: "The unconfigured page draws the setup form instead of the timeline.",
+    },
+    name: "delivery-not-set-up",
+    path: (seed) => `/delivery?${seed.deliveryQuery}`,
+    pattern: "/delivery",
     ready: (page) => [
-      page.getByTestId("issue-column"),
-      // The stress issue's whole title, and its labels: one of them drawn, or - where the page
-      // folds every one of them by width under INFRA-1196's R13, as at 360 px - its count of all
-      // thirteen. From 761 to 1279 px the labels stand in the sidebar the page folds to one line
-      // of its group names (the design's 11.2), so there the line the issue's read drew is what
-      // the page shows of them.
-      page
-        .locator("[data-issue-page]")
-        .getByRole("heading", { exact: true, level: 1, name: STRESS_TITLE }),
-      page
-        .locator("[data-issue-page]")
-        .getByText(new RegExp(`^(${STRESS_LABELS.join("|")})$`))
-        .filter({ visible: true })
-        .or(
-          page
-            .locator("[data-issue-page]")
-            .getByRole("button", { exact: true, name: `+${STRESS_LABELS.length} labels` })
-        )
-        .or(page.locator("[data-issue-page] [data-sidebar-fold] > button[aria-controls]"))
-        .first(),
+      page.getByRole("heading", { name: "Set up the delivery timeline" }),
+      page.getByRole("button", { name: "Save delivery settings" }),
     ],
+    setup: setUpUnconfiguredDelivery,
+  },
+  {
+    minElements: {
+      count: 0,
+      reason: "The signed-out card has no shell main-content or page column.",
+    },
+    name: "sign-in",
+    noColumn: { reason: "The signed-out card is rendered outside the shell's page column." },
+    path: () => "/",
+    pattern: "/",
+    ready: (page) => [page.getByRole("link", { exact: true, name: "Sign in with Google" })],
+    setup: async (page) => {
+      await page.route("**/auth/whoami", (route) =>
+        route.fulfill({ json: { code: "UNAUTHENTICATED", error: "sign in required" }, status: 401 })
+      );
+    },
   },
   {
     name: "project-board",
@@ -574,3 +851,32 @@ export const layoutRoutes: readonly LayoutRoute[] = [
     ],
   },
 ];
+
+/** A case, rather than a route, is the unit of execution, recording and accounting. */
+export interface LayoutCase {
+  readonly route: LayoutRoute;
+  readonly mode: "all" | "unmodified" | "pairs";
+  readonly scrollbar: "default" | "classic";
+  readonly title: string;
+}
+
+export const layoutCases: readonly LayoutCase[] = layoutRoutes.flatMap((route): LayoutCase[] => {
+  const classic = route.name === "issue-conversation-new" || route.documentComments === true;
+  const standard: LayoutCase = {
+    route,
+    mode: classic ? "unmodified" : "all",
+    scrollbar: classic ? "classic" : "default",
+    title: `${route.name} breaks no layout rule from 360 to 3840 px @pr`,
+  };
+  return classic
+    ? [
+        standard,
+        {
+          route,
+          mode: "pairs",
+          scrollbar: "default",
+          title: `${route.name} matches equal-B layout @pr`,
+        },
+      ]
+    : [standard];
+});

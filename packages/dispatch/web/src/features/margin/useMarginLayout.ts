@@ -3,7 +3,12 @@ import { useLocation } from "react-router-dom";
 import { type MarginDrawer, useMarginDrawer } from "../issue-page/margin-slot";
 import { routeHasMargin } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { clampMarginWidth, DEFAULT_MARGIN_WIDTH } from "./margin-width";
+import {
+  clampMarginWidth,
+  DEFAULT_MARGIN_WIDTH,
+  maxMarginWidth,
+  useDetailsMaxWidth,
+} from "./margin-width";
 
 /** The desktop column's class: its place in the shell's row, after the page, at its own width. */
 export const MARGIN_COLUMN_CLASS = "xl:relative xl:order-3 xl:block xl:shrink-0";
@@ -18,12 +23,15 @@ export interface MarginLayout {
   drawer: MarginDrawer | undefined;
   hasMargin: boolean;
   isCompactViewport: boolean;
+  /** The widest the margin may be: the column's share of the viewport, or Details' limit, which
+   *  keeps the frame beside it at least 768 px wide where the window allows (`maxDetailsWidth`). */
+  maxWidth: number;
   /** Whether the margin is collapsed to its rail. Collapsed, it stays mounted under the rail,
    *  hidden: an open composer's unsent draft is still there when the margin comes back. A drawer
    *  has no rail: closed, it is gone from the screen, and Details opens it. */
   railShown: boolean;
   /** The margin's width in CSS pixels, the column's or the drawer's: the reader's, or the
-   *  default, clamped to the viewport. */
+   *  default, clamped to `maxWidth`. */
   width: number;
 }
 
@@ -44,6 +52,8 @@ export function useMarginLayout({
   const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
   const { pathname, search } = useLocation();
   const drawer = useMarginDrawer();
+  const detailsMaxWidth = useDetailsMaxWidth(drawer?.open === true);
+  const maxWidth = drawer === undefined ? maxMarginWidth() : detailsMaxWidth;
   const hasMargin = routeHasMargin(pathname, search);
   const desktopMargin = drawer === undefined && !isCompactViewport && hasMargin;
   return {
@@ -51,7 +61,8 @@ export function useMarginLayout({
     drawer,
     hasMargin,
     isCompactViewport,
+    maxWidth,
     railShown: desktopMargin && collapsed,
-    width: clampMarginWidth(width ?? DEFAULT_MARGIN_WIDTH),
+    width: clampMarginWidth(width ?? DEFAULT_MARGIN_WIDTH, maxWidth),
   };
 }

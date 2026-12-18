@@ -28,7 +28,15 @@ import {
   type WholeIssueSeed,
 } from "./issue-layout-seed";
 import { PLAN_ORDER_TASKS, requirementBlockId, specBlockRef } from "./issue-layout-seed-text";
-import { gotoIssue, issuePage, openDetails, phase, presetToggle } from "./issue-page";
+import {
+  gotoIssue,
+  issueColumnAllocation,
+  issueColumnWidth,
+  issuePage,
+  openDetails,
+  phase,
+  presetToggle,
+} from "./issue-page";
 import {
   DESKTOP,
   drawnRows,
@@ -568,7 +576,9 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       "a line of the axis stands outside the head row's middle cell"
     ).toEqual([]);
 
-    // The box fills the column up to 1300 px, 22 px under the view row and 120 px above the foot.
+    // The view fills the window less the 56 px rail, the property sidebar's 22rem column beside
+    // the body, and 24 px per side. No Contents pane.
+    // The box fills the column, 22 px under the view row and 120 px above the foot.
     const column = page.getByTestId("issue-column");
     const columnContentWidth = () =>
       column.evaluate((element) => {
@@ -588,24 +598,32 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
           Number.parseFloat(style.paddingLeft)
         );
       });
-    // Exercise the cap where the sidebar leaves enough room, then read the narrower column.
+    // Exercise the uncapped box where the sidebar leaves more than 1300 px, then read the
+    // narrower column.
     await page.setViewportSize({ ...DESKTOP, width: 1920 });
     await expect(async () => {
+      const room = await columnContentWidth();
       expect(
-        await columnContentWidth(),
+        room,
         "the issue's column has less than 1300 px of content room at 1920 px"
       ).toBeGreaterThanOrEqual(1300);
       expect(
         (await boxOf(planBody(page), "the view's box at 1920 px")).width,
-        "the view's box is not 1300 px wide at 1920 px"
-      ).toBe(1300);
+        "the view's box does not fill the column's content width at 1920 px"
+      ).toBeCloseTo(room, 0);
     }).toPass({ timeout: 5_000 });
     await page.setViewportSize(DESKTOP);
     const box = await boxOf(planBody(page), "the view's box at 1440 px");
+    const allocation = await issueColumnAllocation(page);
+    expect(allocation.sidebar, "the Plan row must read the beside-body 22rem sidebar").toBe(
+      22 * 16
+    );
+    const width = issueColumnWidth(allocation);
+    expect(box.width, "the Plan view does not fill the content column").toBeCloseTo(width, 0);
     expect(
       box.width,
-      "the view's box does not fill the column's content width up to 1300 px at 1440 px"
-    ).toBeCloseTo(Math.min(1300, await columnContentWidth()), 0);
+      "the view's box does not fill the column's content width at 1440 px"
+    ).toBeCloseTo(await columnContentWidth(), 0);
     expect(
       Math.abs(box.y - (await boxOf(column, "the issue's column")).y - 22),
       "the view's box is not 22 px under the view row at 1440 px"

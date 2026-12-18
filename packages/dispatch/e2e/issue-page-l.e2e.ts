@@ -32,7 +32,15 @@ import { updateBanner } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
 import { seedReplyNesting } from "./issue-layout-seed";
-import { closeDetails, gotoIssue, openDetails, phase, showWholeHistory } from "./issue-page";
+import {
+  closeDetails,
+  gotoIssue,
+  issueColumnAllocation,
+  issueColumnWidth,
+  openDetails,
+  phase,
+  showWholeHistory,
+} from "./issue-page";
 import {
   blockNode,
   DESKTOP,
@@ -99,6 +107,7 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
+import { settledValue } from "./settled";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -237,8 +246,7 @@ async function expectFormAtFoot(page: Page, when: string): Promise<void> {
   ).toBeLessThanOrEqual(1);
 }
 
-/** Fails unless the line stands where the outline does: its left edge and width are the
- *  outline's, at most 1,000 px (R1). */
+/** Fails unless the line aligns with the outline and both fill the content column (R1). */
 async function expectFormOnOutline(page: Page, when: string): Promise<void> {
   const box = await formBox(page, when);
   // The outline is measured once, at the instant the form above was, because the row compares
@@ -253,7 +261,11 @@ async function expectFormOnOutline(page: Page, when: string): Promise<void> {
     Math.abs(box.width - (outline?.width ?? 0)),
     `the form is ${box.width.toFixed(1)} px wide and the outline ${outline?.width.toFixed(1)} px ${when}`
   ).toBeLessThanOrEqual(1);
-  expect(box.width, `the form is wider than 1,000 px ${when}`).toBeLessThanOrEqual(1000);
+  const width = issueColumnWidth(await issueColumnAllocation(page));
+  expect(
+    Math.abs(box.width - width),
+    `the form is ${box.width.toFixed(1)} px wide, not the column's ${width} px ${when}`
+  ).toBeLessThanOrEqual(1);
 }
 
 /** Fails unless the line is 10 px from each side of the viewport (R1, at 760 px and below). */
@@ -785,12 +797,13 @@ async function replyToMessage(key: string, turn: string, words: string): Promise
  *  a reply sent from it in that box (`history-landing.ts`), so the reply is read there as the
  *  history's own parts are (`whollyInHistoryView`), and not by `onScreen`, whose bounds are the
  *  outline's: the box at the foot of the outline's column stands beside the sidebar, not over
- *  it. That reading is the vertical one; the reply also stands inside the window, and across
- *  inside what that box shows, the box found as that reading finds it, each to a pixel. */
+ *  it. That reading is the vertical one, read until two reads agree (`settledValue`); the reply
+ *  also stands inside the window, and across inside what that box shows, the box found as that
+ *  reading finds it, each to a pixel. */
 async function replyOffScreen(reply: Locator): Promise<string[]> {
-  // One instant's answer is what this reading takes: its one caller reads it inside
-  // `expect.poll`, which takes it and the boxes below again until the reply is on screen.
-  const inView = await whollyInHistoryView(reply);
+  const inView = await settledValue("whether the reply stands wholly in the history's view", () =>
+    whollyInHistoryView(reply)
+  );
   return await reply.evaluate((element, inView) => {
     let box: HTMLElement | null = element.parentElement;
     while (box !== null && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) {

@@ -29,9 +29,11 @@ export const SIZE_CSS =
   ".py-2{padding-top:0.5rem;padding-bottom:0.5rem}";
 
 /** Tailwind's `md:` sizes as they apply from 768 px up, where a mouse is the pointer and the
- *  compact size gives the 44 px target up for 32 px. Read after `SIZE_CSS`, as Tailwind orders
- *  them. */
-export const MOUSE_CSS = String.raw`.md\:min-h-8{min-height:2rem}.md\:min-w-8{min-width:2rem}`;
+ *  compact size gives the 44 px target up for 32 px, and the same sizes of the `layout-md`
+ *  variant (`styles.css`), which the shared body controls take from the frame they stand in: a
+ *  control read here stands in a frame as wide as that window. Read after `SIZE_CSS`, as
+ *  Tailwind orders them. */
+export const MOUSE_CSS = String.raw`.md\:min-h-8{min-height:2rem}.md\:min-w-8{min-width:2rem}.layout-md\:min-h-8{min-height:2rem}.layout-md\:min-w-8{min-width:2rem}`;
 
 /** What one control's size draws under a stylesheet. happy-dom computes each length in px. */
 export interface DrawnSize {

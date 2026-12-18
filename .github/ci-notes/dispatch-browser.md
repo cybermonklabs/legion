@@ -14,18 +14,22 @@ first sections below.
 Every browser job of the Dispatch suite is in one place.
 ci.yaml calls it from two jobs, each with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request, and dispatch-browser with the full lane.
 The nightly workflow calls it with the full lane, under the job id dispatch-browser.
-On a pull request the full lane holds only its slow shard job; its reached fast jobs still run.
+On a pull request the full lane holds back its slow shard and layout jobs; its reached fast jobs still run.
 Each caller passes its own id as `job`, which GitHub puts before every job name of this file (`dispatch-browser-pr / shard-share (1)`) and which starts every artifact name, so two callers of one run share no artifact.
 Separate jobs build the Go binaries and the dashboard.
-The rows run on the admitted shards, the three `-alone` projects, the `chromium-bus` project, and the two-process, fake-embedder, ask-card and visual jobs.
-The merge job combines the reports from the admitted shard and alone legs and publishes the run's flake rate.
+The rows run on the admitted shards, the layout job's three parts, the three `-alone` projects, the `chromium-bus` project, and the two-process, fake-embedder, ask-card and visual jobs.
+The merge job combines the reports from the admitted shard, layout and alone legs and publishes the run's flake rate.
 
 Two lanes, one input.
-`pull-request` runs the projects a pull request is held to over the rows tagged `@pr` and no others, with the fake-embedder job, which holds a check of the pull request it is on, and the ask-card job, which runs the ask card's rows the full real-stack share of the `@pr` rows cannot hold ([its section](#ask-card)); `full` runs every parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the visual review and that same embedder job, over every row, the ask card's among them.
+`pull-request` runs the projects a pull request is held to over the rows tagged `@pr` and no others, with the fake-embedder job, which holds a check of the pull request it is on, and the ask-card job, which runs the ask card's rows the full real-stack share of the `@pr` rows cannot hold ([its section](#ask-card)); `full` runs every parallel project, `stub-layout` on the layout job's legs and the rest on its shard legs ([the layout legs](#layout-legs)), the three `-alone` ones, `chromium-bus`, the two-process job, the visual review and that same embedder job, over every row, the ask card's among them.
+The `@pr` rows include `layout-rule.stub.e2e.ts`'s required layout readings from 360 to 3840 px,
+including the property sidebar's states. The pull-request lane's shard targets keep the existing
+project selection and anchored `@pr` grep. These rows remain in the required lane's blob reports
+and verdict, not in the reference step that carries `continue-on-error`.
 The pull-request lane stays admitted when the full lane's fast jobs run on the same pull request: those jobs do not cover the held shard rows.
 Scheduled main also runs that caller alongside the full lane for the daily target pairs.
 Its grouped pull-request-or-schedule gate is read by the central ci-ok classifier, so a selected caller that skips, fails, is cancelled or is absent fails the daily verdict too.
-The merge queue, a workflow_dispatch and the nightly run run the full lane's slow shards too.
+The merge queue, a workflow_dispatch and the nightly run run the full lane's slow shard and layout legs too.
 The reference rows are a preview on a pull request that gates nothing; the pull-request lane's own legs run them after their rows ([their section](#the-third-lane-references)).
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
@@ -83,7 +87,7 @@ two: its call passes no `ci-ok-changes`, so the report step skips there and no c
 The modelled jobs run rows as Bazel targets; ask-card retains its complete native command and setup.
 For modelled jobs, two steps come before the browser step, "Set up Bazel" (.github/actions/setup-bazel) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
 "Set up Bazel" restores the shared repository cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
-The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
+The shard, alone and layout jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
 Each job's `timeout-minutes` is a ceiling that no change raises.
 So the rule above stays true through the browser step's bound and not the job's, where the browser step's own longest run allows it.
 The two Bazel steps carry no budget of their own, and the job counts each at its maximum over a run that restored no Bazel cache, so it built cold.
@@ -91,31 +95,37 @@ A budget on each would cost the rule's two-minute floor twice, where the steps t
 The browser step's bound is then what the job's ceiling leaves, in whole minutes, but never less than the step's own longest run plus 15 per cent, which would cancel a run that passes, and never more than the bound the step's own section derives:
 
   job           set-up  data build  browser step, longest  x 1.15 ->  bound  job sum                 ceiling
-  shard            4 s        59 s  1,068 s                21 min     34   3,369 s, 56 min 9 s         56, 9 s short
+  shard            4 s        59 s  1,350 s                26 min     34   3,371 s, 56 min 11 s        56, 11 s short
   alone           10 s        62 s    293 s                6 min      6   1,347 s, 22 min 27 s        18, 267 s short
+  layout          10 s        62 s    685 s, predicted     14 min     14   1,583 s, 26 min 23 s        27
   multiprocess     2 s        43 s    431 s                9 min     10   1,945 s, 32 min 25 s        33
   embedder         3 s        47 s     94 s                2 min      3   1,086 s, 18 min 6 s         19
-  visual           2 s        45 s    183 s                4 min      4     944 s, 15 min 44 s        15, 44 s short
+  visual           2 s        45 s    183 s                4 min      4     946 s, 15 min 46 s        15, 46 s short
 
-The set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads.
+The set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads, including the layout rows' 1,350 s shard step of full-lane run 47590437822.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the two Bazel steps added at their maxima; each job's head comment writes it out.
+The sums also count the API-generation step's 2 s in `.github/workflows/dispatch-browser.yaml#shard` and `.github/workflows/dispatch-browser.yaml#visual`.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts` and `deep-documents.e2e.ts`: its 293 s in job 150594178574 of run 48960447382, after `deep-documents` joined `chromium-alone` ([the alone job's budget](#alone-budget)); the other legs' bound stays 3 minutes, from 141 s.
 Its set-up is 10 s, the most "Set up Bazel" took over the four alone legs of run 48960447382 (chromium-bus, job 150594178567), above the 5 s of the cold run the other maxima are read from; its data build keeps that cold run's 62 s, above the 44 to 53 s the legs of run 48960447382 took.
 Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 6 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
+The layout row is a predicted part, since no run has measured this job yet, and its set-up and data build are the alone job's, whose steps it shares ([the layout job's budget](#layout-budget)).
+Its three targets, `//packages/dispatch:e2e_layout_part_<n>`, take `long`, 900 s, above the browser step's 14 minutes, so the step's bound fires first; the job is new, so no earlier ceiling holds it, and its 27 minutes are the rule's sum rounded up to whole minutes.
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`).
 The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
 Its bound is 10 minutes, which its ceiling of 33 leaves, under the 11 those sections derive; the job sum counts the fetch, the two downloads, the retention, the install and the connections steps at their budgets (2 + 2 + 2 + 3 + 4 + 2 min) and the steps without a budget at 280 s, as its section counts them.
 The shard, alone and visual jobs do not fit.
-The shard job's browser step has 34 minutes, the hang guard its own section derives, and not the 33 the ceiling leaves: 33 minutes, 1,980 s, are under the 2,000 s that guard reads before it rounds up to whole minutes (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg, and 21 minutes (the longest plus 15 per cent) is under both.
+The shard job's browser step has 34 minutes, not the 33 the ceiling leaves: 33 minutes, 1,980 s, are under the 2,000 s that main's legs alone give its guard (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg.
+It stays under the 38 minutes its own section derives with the layout rows of `packages/dispatch/e2e/layout-rule.stub.e2e.ts`, since no change raises a ceiling, and 26 minutes (the longest plus 15 per cent) is under it.
 Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
-So their ceilings stay 56, 18 and 15 minutes, 9 s, 267 s and 44 s below their sums, since no change raises a ceiling.
+So their ceilings stay 56, 18 and 15 minutes, 11 s, 267 s and 46 s below their sums, since no change raises a ceiling.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports under RUNNER_TEMP, where the steps after the browser step read them, and runs the image's browsers from its PLAYWRIGHT_BROWSERS_PATH, so the legs pass those too.
-The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s.
-The shard job's pull-request lane runs a second browser step after its own, the reference rows' ([the third lane's section](#the-third-lane-references)), and carries 14 minutes for its own, less than the 30 the job's 56 leave beside that step's 3, so that a hung leg ends sooner: 14 minutes hold the lane's own rows more than four times over (below), and only the full lane's longer rows need more.
-The lane's own rows took 155 s at most over 18 legs (155 x 1.15 = 178 s, 3 min), and the reference rows' step 92 s (92 x 1.15 = 106 s, 2 min; the hang guard from the runners' spread, 1.75 x the p90 of 90 s x 1.115, is 176 s, 3 min).
-Those two steps and the 17 s of steps that upload the second run's output give the lane the sum 840 + 180 + 480 + 503 + 4 + 59 + 180 + 120 = 2,366 s, 39 min 26 s, under the same ceiling of 56; the full lane's sum is 3,369 s.
+The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s, and a full-lane run with the layout rows 793 to 1,350 s (run 47590437822).
+The shard job's pull-request lane runs a second browser step after its own, the reference rows' ([the third lane's section](#the-third-lane-references)), and carries 14 minutes for its own, less than the 30 the job's 56 leave beside that step's 3, so that a hung leg ends sooner; only the full lane's longer rows need more.
+On `main`, before the layout rows joined the pull-request lane, its own rows took 155 s at most over 18 legs (155 x 1.15 = 178 s, 3 min), and the reference rows' step 92 s (92 x 1.15 = 106 s, 2 min; the hang guard from the runners' spread, 1.75 x the p90 of 90 s x 1.115, is 176 s, 3 min).
+With the layout rows, run 48641520477's slowest leg took 352 s for the lane's own rows (shard 3 of 6; 352 x 1.15 = 405 s, 7 min), so the 14 minutes hold them about 2.4 times over, and its reference rows' step took 111 s at most (shard 2 of 6; 111 x 1.15 = 128 s), under that step's 3 minutes.
+Those two steps and the 17 s of steps that upload the second run's output give the lane the sum 840 + 180 + 480 + 503 + 4 + 59 + 180 + 120 + 2 = 2,368 s, 39 min 28 s, under the same ceiling of 56; the full lane's sum is 3,371 s.
 A step cut at its bound fails by its name, which is this file's signal to derive it again; since no ceiling rises, a sum that then passes its ceiling is closed by making a step faster.
 The remote cache's drain, the post step "Set up Bazel" adds ([the remote cache](ci-caches.md#the-remote-cache)), is in no step's bound and in no sum above: it runs after the job's last step, under the bound of "Set up Bazel", which sets none, waits only while the job's uploads stay queued, at most 60 s, and then counts the job's remote hits.
 
@@ -125,6 +135,23 @@ The visual browser step also had a 120 s run; its budget still holds the slower 
 The visual suite runs Playwright in the pinned image through the runner's Docker, whose configuration is under `HOME`.
 
 
+## Scheduled recording budget
+
+The `re-record` job of `.github/workflows/dispatch-browser-nightly.yaml` uses a completed capture, not a timeout, to set its bounds.
+[Run 49199429149, job 151353237415](https://github.com/cybermonklabs/legion/actions/runs/49199429149/job/151353237415), at `28801fdc18c8d183375913daf44981f27df3d8f4`, selected and passed 225 rows: 160 stub, 17 phone and 48 layout cases.
+Two workers used separate pinned PostgreSQL stacks, with the layout project still capped at one worker.
+The recording step ran from 02:45:18Z to 03:30:08Z on 2026-12-14, 2,690 s, so its budget is `ceil(2690 x 1.15 / 60) = 52` minutes.
+The other steps without a limit totalled 250 s; with the unchanged 4-minute Chromium-install limit, the job's bound is `ceil(52 + 4 + 250/60) = 61` minutes.
+All 445 expected recording files were present, and the route-status comparison passed.
+The measured recording bound changes no shard, alone or visual ceiling and says nothing about a passing full browser lane.
+
+Both schedules, 02:17 and 13:41 UTC, start the recording job, so it has two scheduled starts a day; a manual dispatch adds one run.
+At GitHub's [standard Linux gross price](https://docs.github.com/en/billing/reference/actions-runner-pricing) of $0.006/minute, read on 2026-12-14, the completed job's 2,953 s bills as 50 minutes: $0.300/run, or $0.600/day for two equivalent runs.
+The preceding incomplete capture, run 49020810216 job 150781746586, used 2,561 s and bills as 43 minutes: $0.258/run, or $0.516/day.
+That earlier run completed only 214 rows; its cost is observed spend, not a completed-population runtime or evidence of a speedup.
+The historical 46-minute job limit exposed $0.276/run ($0.552/day), the one-run 69-minute diagnostic allowance exposed $0.414/run ($0.828/day), and the measured 61-minute limit exposes $0.366/run ($0.732/day).
+Those ceiling amounts are maximum gross exposures, not measured spend; standard public-repository minutes are free on GitHub's bill.
+
 ## Bazel units
 
 The shard job carries one unit for each job of ci.yaml that calls this file, and a second for the pull-request job's reference rows: its lane's six leg targets, all six reading the same data (`:e2e_data`), so ci.yaml's first job lists all six legs of a unit or none.
@@ -133,8 +160,10 @@ Leg `<n>` runs `//packages/dispatch:e2e_<lane>_shard_<n>`, whose `--shard=<n>/6`
 The embedder job's unit is its one target, a unit of each of the two jobs whose lanes run it, and each job's own step files (`//.github/ci/jobs:<job>_steps`, which a change to one of its actions or scripts reaches, running the job whole).
 They stand in this unit and not in the first, the shard legs: those run in the CI container, and the embedder job on the runner whose python3 the target's check (bazel/sh/job-steps.sh) runs with.
 
-ci.yaml's call runs the legs of its job's shard unit, and of its alone unit, where the first job listed it; a caller that passes no ci-ok-changes (the nightly) lists no unit and runs every leg.
+ci.yaml's call runs the legs of its job's shard unit, and of its alone and layout units, where the first job listed them; a caller that passes no ci-ok-changes (the nightly) lists no unit and runs every leg.
 The alone job's unit is its four projects' targets, which hold the same data, so ci.yaml's first job lists all four legs or none; each project runs the leg its target is at in the unit's sorted labels.
+The layout job's unit, `dispatch-browser/layout`, is its three parts' targets, `//packages/dispatch:e2e_layout_part_<n>`, which hold the same data, so ci.yaml's first job lists all three legs or none; part `<n>` runs the leg at `<n>` in the unit's sorted labels, its own target.
+Like the shard unit of that caller, `.github/ci/pull-request-held-back.json` holds it back on a pull request ([the layout legs](#layout-legs)).
 
 ## The third lane, references
 
@@ -417,10 +446,12 @@ step calls runs in the shell its own first line names, out of reach of that `-e`
 PostgreSQL's and the record's scripts carry `#!/usr/bin/env bash`. The file store's wait script
 and the one-collection.sh it runs carry `#!/bin/sh` and begin with `set -eu`.
 
-The stacks' PostgreSQL binaries, this run's worker count, and the browser-suite script inputs are
-passed as arguments or set inside `.github/scripts/dispatch-browser-shard-suite.sh` rather than in
-a workflow-level `env:`. DISPATCH_E2E_FILE_STORE_ENDPOINT and DISPATCH_E2E_FILE_STORE_BUCKET stay
-in the browser step's own `env:` so no unrelated step inherits them.
+The stacks' PostgreSQL binaries and the Playwright worker count are set inside
+`.github/scripts/dispatch-browser-shard-suite.sh`. Bazel's shard targets pass its shard number,
+lane, connection limit and leg count as arguments; the connection limit reaches Bazel through
+`DISPATCH_E2E_PG_CONNECTIONS` and `--test_env`.
+DISPATCH_E2E_FILE_STORE_ENDPOINT and DISPATCH_E2E_FILE_STORE_BUCKET stay in the browser step's
+own `env:` and are forwarded with `--test_env`, so no unrelated step inherits them.
 
 The census the job's budget is read from, and the browser step's was: main's own full-lane runs, read from the
 jobs API on 2026-11-21 near 16:15Z at main 75bd096e02. It takes every run of ci.yaml with
@@ -564,18 +595,19 @@ Use Playwright's `--list` with the three `-alone` projects for their current row
 
 ## Where the leg count is written, and how it was chosen
 
-The shard job's matrix is the one place the leg count is written. The browser step hands its
-script `${{ strategy.job-total }}`, the number of jobs the matrix starts, and the script passes it
-to Playwright as the `--shard` denominator
-(`.github/scripts/dispatch-browser-shard-suite.sh#--shard=$shard/$legs`). The step's name reads the
-count the same way, and the split by row time (packages/dispatch/e2e/shard-reporter.ts) reads it
-from that `--shard`, so a change to the matrix moves all three and no line holds a count that can
-disagree with it. A denominator other than the jobs that run would leave the rows the placement
-gives the missing legs on no leg, and the merge job's reading one would name each of them
-(packages/dispatch/e2e/tools/leg-rows.ts). packages/dispatch/e2e/__tests__/shard-split.test.ts
-reads the matrix (`shardLegs`) to list the split at the job's count, and refuses a matrix other
-than the one key `shard` listing 1 to N: an `include` or a second key changes how many jobs
-GitHub starts without changing that list.
+The shard job's matrix lists six legs, and each browser step's name reads that count from
+`${{ strategy.job-total }}`. Each step runs the target for `${{ matrix.shard }}`:
+the CI steps through `.github/actions/bazel-test`'s `leg` input, and the nightly step by label.
+The workflow's shard units declare six targets each, and `packages/dispatch/BUILD.bazel#_SHARDS`
+is 6. The targets pass that denominator to the suite script, which gives it to Playwright as
+`--shard=<shard>/<legs>`. These declarations must stay in agreement.
+The split by row time (`packages/dispatch/e2e/shard-reporter.ts`) reads that denominator.
+A denominator other than the jobs that run would leave the rows the placement gives the
+missing legs on no leg, and the merge job's reading one would name each of them
+(`packages/dispatch/e2e/tools/leg-rows.ts`).
+`packages/dispatch/e2e/__tests__/shard-split.test.ts` reads the matrix (`shardLegs`) to list the
+split at the job's count, and refuses a matrix other than the one key `shard` listing 1 to N:
+an `include` or a second key changes how many jobs GitHub starts without changing that list.
 
 Why six and not four, measured on 2026-11-27 with the row placement at both counts, the two arms
 of one tree differing only in the leg count (then written in the shard matrix, the `--shard`
@@ -810,21 +842,22 @@ script is POSIX sh, as this job's steps that name no `shell:` are.
 
 ## Shard browser budget
 
-The shard job calls Playwright directly so it uses the downloaded dashboard without rebuilding
-it. `bun run e2e` would run Vite again. The run starts
+Bazel's shard targets run `.github/scripts/dispatch-browser-shard-suite.sh`, which calls
+Playwright directly so it uses the downloaded dashboard without rebuilding it.
+`bun run e2e` would run Vite again. The run starts
 its own servers: `globalSetup` starts this run's stacks on ports the OS chooses and
 writes them into the environment every worker inherits, and `globalTeardown` stops them
 (e2e/global-setup.ts, e2e/harness-pool.ts). The contracts step, "Build contracts for dispatch e2e", is what
 Playwright's own Node runner needs, for the reason that step gives.
 
-The browser step's body, its command, flags and sampler included, is .github/scripts/dispatch-browser-shard-suite.sh.
+The targets execute the same suite script, with its existing command, flags and sampler.
 
 `.github/scripts/dispatch-browser-shard-suite.sh#--workers 4` is how many stacks this leg starts, one per Playwright worker, each
 a harness, a bucket and a Postgres of its own, that last one an initdb and a pg_ctl out
 of DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), this image's PostgreSQL 18
 with pgvector and pg_textsearch, whose postgresql.conf.sample preloads pg_textsearch in each
-cluster that initdb makes. They are set on the command line, not in this step's `env:`, for the
-reason the job's head gives.
+cluster that initdb makes. The suite script sets DISPATCH_E2E_PG_BIN; the connection limit
+is passed through the browser step's `env:` and Bazel's `--test_env` to the target's arguments.
 
 The memory and CPU sampler both this job and the alone job run is
 .github/scripts/dispatch-browser-samples.sh: MemAvailable and where the CPU goes,
@@ -841,7 +874,8 @@ The step's budget is `timeout-minutes: 34`, a hang guard: [the Bazel steps' sect
 cent of this file's head, because on this step that rule made the limit a verdict on the
 runner: the 11 minutes it gave cut shard (4) of run 44985914477 (job 137096923636) with 401 rows
 passed and none failed, on a machine that ran them slower than another of the same minute.
-How the 34 minutes are read (main's newest full-lane six-leg runs, read on 2026-12-05):
+How the guard is read (main's newest full-lane six-leg runs, read on 2026-12-05, and a full-lane
+run with the layout rows of `packages/dispatch/e2e/layout-rule.stub.e2e.ts`):
 
 - The legs: the census rule of
   [the shell-rule section](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget), read
@@ -885,8 +919,8 @@ How the 34 minutes are read (main's newest full-lane six-leg runs, read on 2026-
   (18.7 s + 0.2610 x row time) put the four-leg p90 at 666 s, and the four-leg arm's own 48 legs
   measured 722 s. So the guard reads the measured legs of the lane at its leg count, scaled only
   by how much the lane's row time has grown since they ran.
-- The size: the legs and the row time come from the same 12 runs, so they are scaled by
-  nothing: the growth is 1. The shard projects' row time is every non-skipped attempt of each
+- The size: the legs and the row time come from the same 12 runs, so main's legs need no
+  scaling for main's lane. The shard projects' row time is every non-skipped attempt of each
   row summed as `packages/dispatch/e2e/tools/shard-weights.ts#rowTimes` reads a row, from each
   run's `dispatch-browser-report-1` report.json, over `chromium`, `iphone`, `webkit`,
   `webkit-iphone`, `firefox`, `firefox-download-navigation`, `chromium-plain-http`,
@@ -895,6 +929,15 @@ How the 34 minutes are read (main's newest full-lane six-leg runs, read on 2026-
   main's 17 runs the 2026-11-28 table was read from gives the 10,623 s this section named then,
   so the lane grew 1.83 times in about a week. Each leg's placement line put these runs at
   18,204 s and 18,226 s by the table read 2026-12-03T13:36Z.
+- The growth: 1.14, from the layout rows (`packages/dispatch/e2e/layout-rule.stub.e2e.ts`'s
+  widths to 3840 px and its equal-frame pairs). Run 47590437822 of ci.yaml, a full-lane run with
+  those rows at `39cc4275` (2026-12-06), held 22,187 s of shard-lane row time over 2,998 rows by the same sum,
+  against the 19,462 s median above (the same sum reads that census's runs 47506628300 and
+  47510869649 at 20,217 s and 17,235 s, as above). A leg's step is 18.7 s plus a part that grows
+  with its row time ("Measured, not rescaled", below), so the p90 leg at that size is
+  18.7 + (1,025 - 18.7) x 1.14 = 1,166 s. This scales measured legs at their own leg count by the
+  lane's measured growth; it reads no leg of another count. That run's browser steps were 1,350,
+  793, 1,143, 1,144, 1,068 and 890 s.
 - The factor: 1.75, the slowest runner seen. The leg that was cut ran its 401 rows at a
   per-row median 1.75 times the time job 137096931568 of run 44985911309 took for the same rows,
   started 3 s later (p10 1.42, p90 2.12; 660 s against 391 s of step).
@@ -916,7 +959,10 @@ How the 34 minutes are read (main's newest full-lane six-leg runs, read on 2026-
   smaller leg. A row no table holds is placed by its project's median row, and placed row by row
   such rows spread over the legs in about equal counts, so the error a table's age brings is
   shared rather than landing on one leg. 1.115 is the worse of the two maxima.
-- The result: 1,025 s x 1.75 x 1.115 = 2,000 s, rounded up to 34 minutes, 2,040 s.
+- The result: 1,166 s x 1.75 x 1.115 = 2,275 s, rounded up to 38 minutes, 2,280 s. Main's legs
+  alone gave 1,025 s x 1.75 x 1.115 = 2,000 s, 34 minutes, 2,040 s. The step itself keeps 34
+  minutes beside its job's ceiling of 56 ([the Bazel steps' section](#bazel-budgets) says why),
+  since no change raises a ceiling.
 - The reading before this one, as history: 18 minutes, from the 72 legs of the 12 dispatched
   full-lane runs of the six-leg measurement arm of 2026-11-27. Runs 45958185479, 45958195928,
   45960398549, 45960386754, 45962639657, 45962651147, 45965076698 and 45965064293 of
@@ -949,21 +995,25 @@ were found with the provided path: /__w/_temp/leg-report`), and the merge job sa
 reading one's `no blob report arrived from: shard-4` and reading three's `... uploaded no blob
 report, so the merged report holds none of its rows` - and fails on the leg's result.
 
-What the guard does not establish. 1,025 s is a p90, not a bound on a healthy leg: the same
-factors on the census's maximum, 1,068 s, give 2,084 s, past the 2,040 s cap. So a leg cut at
-34 minutes is not by itself evidence of a hang; it is a slow leg on a slow runner or a leg that
-stopped running rows, and its log says which.
+What the guard does not establish. 1,166 s is a p90, not a bound on a healthy leg: the same
+factors on the census's maximum, 1,068 s, grown by 1.14 to 1,215 s, give 2,371 s, past both the
+2,280 s this section derives and the step's 2,040 s. So a leg cut at 34 minutes is not by itself
+evidence of a hang; it is a slow leg on a slow runner or a leg that stopped running rows, and its
+log says which.
 
 The suite grows, and the guard with it: the full lane's row time went from 6,792 s on 2026-11-22
 to a median 9,086 s on 2026-11-26, and its shard projects' row time to a median 10,623 s over
 main's 17 full-lane runs of 2026-11-27 and 2026-11-28, then 19,462 s over the 12 runs of
-2026-12-05 above. Read the guard again, from measured six-leg legs, once that row time passes
-about 19,860 s, the size at which the p90 leg reaches 1,045.5 s (2,040 s / (1.75 x 1.115)):
-19,462 x (1,045.5 - 18.7) / (1,025 - 18.7). The 18.7 s a leg's step takes besides its rows is
-the intercept of the 2026-11-26 fit, `18.7 s + 0.2610 x row time`, in "Measured, not rescaled"
-above. Rounding 2,000 s up to 2,040 s leaves 2 per cent, and three of the twelve runs already
-held more row time than that next-read point (47506628300, 20,217 s; 47504506878, 21,333 s;
-47476720043, 19,875 s), so that read is near.
+2026-12-05 above, and 22,187 s in the run with the layout rows. Read the guard again, from measured six-leg legs,
+once that row time passes about 22,240 s, the size at which the p90 leg reaches 1,168.5 s
+(2,280 s / (1.75 x 1.115)): 19,462 x (1,168.5 - 18.7) / (1,025 - 18.7). The 18.7 s a leg's step
+takes besides its rows is the intercept of the 2026-11-26 fit, `18.7 s + 0.2610 x row time`, in
+"Measured, not rescaled" above. Rounding 2,275 s up to 2,280 s leaves 0.2 per cent, and the run
+with the layout rows is already within 50 s of that next-read point, so that read is near.
+
+The layout job ([its section](#layout-legs)) has since taken the full lane's `stub-layout` rows off
+these legs; the pull-request lane's legs still run them. The step keeps its 34 minutes until the
+guard is read again from measured full-lane legs without those rows.
 
 The week is what the guard holds, so each leg says when its table is past it: below its
 placement line it prints a `::warning::` when e2e/shard-weights.json was read more than 7 days
@@ -971,7 +1021,7 @@ before the run, or when a tenth of its rows sit in files the table has no entry 
 (`packages/dispatch/e2e/shard-split.ts#tableWarnings`). Either one means
 `bun e2e/tools/shard-weights.ts --main 17` is due (`--run <id>` adds a named full-lane run's
 report); past the week, at the count split's 1.21 (read at four legs), a p90 leg on that runner
-would end near 2,170 s (1,025 x 1.75 x 1.21).
+would end near 2,469 s (1,166 x 1.75 x 1.21).
 
 ## File store environment
 
@@ -1362,6 +1412,45 @@ The traces of the rows that failed, which the "What the run left behind" step do
 under the checkout, so this path needs no translation and stays as it was. A row that
 fails fails the leg, and the trace it carries is of its one attempt, which the config's
 `trace: 'retain-on-first-failure'` keeps. A green run's upload is small.
+
+## Layout legs
+
+The full lane's layout rows, the `stub-layout` project (`packages/dispatch/e2e/layout-rule.stub.e2e.ts`), on three machines of their own.
+Each leg runs `--project=stub-layout --shard=<part>/3 --workers=1` (`.github/scripts/dispatch-browser-layout-suite.sh`), and `packages/dispatch/e2e/shard-reporter.ts` places the three parts by the row times `packages/dispatch/e2e/shard-weights.json` holds for those rows.
+
+Why not on the full lane's shard legs, where they ran until this job, as nightly runs 49199429149 and 49240706815 measured them.
+The project caps its rows at one worker, so a shard leg ran its 48 layout rows one at a time while its three other workers waited, 181 to 377 s a leg.
+Beside the real-stack workers those rows ran 1.5 to 2.6 times slower, and one of them timed out.
+Without them a shard leg holds about 34,000 s of row time / 6 legs / 4 workers x 1.05, about 1,490 s, a prediction from those runs that the next full-lane runs measure.
+The pull-request lane keeps `stub-layout` on its shard legs: every layout row carries `@pr`, and a pull request's run has no layout job.
+
+Where it runs: on the runs whose full lane runs its shard legs, the merge queue, a workflow_dispatch and the nightly, and never on a pull request.
+ci.yaml calls the full lane on a pull request too, and there the pull-request lane's shard legs run the layout rows, so a layout leg would run each of them a second time and start three machines for it.
+So the job's `if:` carries the shard job's guard, `inputs.job != 'dispatch-browser' || github.event_name != 'pull_request'`, and `.github/ci/pull-request-held-back.json` holds `layout` back beside `shard` under that caller; `.github/scripts/ci_ok_classes.py#pull_request_held_back` refuses either without the other.
+Its unit is its own ([the Bazel units](#bazel-units)), so a change that reaches its targets and no other runs it with the dashboard and merge jobs alone.
+
+What a leg needs: no stack.
+A run of `stub-layout` alone starts none (`onlyStub`, `packages/dispatch/e2e/global-setup.ts`), only the static server over the dashboard that the config starts for a stubbed run, so the job needs the dashboard job and not the binaries job, and reads no PostgreSQL.
+It runs in the alone job's container for the Chromium and the host packages that image carries, as chromium-alone does ([the alone job's budget](#alone-budget)).
+Its steps up to the browser step are the alone job's, taken by YAML alias (`*checkout`, `*dashboard` and the rest) rather than written a third time: `.github/scripts/check-workflow-files.sh` holds the workflow file to 64,000 bytes, and a third copy would pass that.
+
+What it hands the merge job: the blob report `report-layout-<part>.zip`, the row count `layout-<part>.txt`, and the row lists `layout-<part>.selection.jsonl` and `layout-<part>.ran.jsonl`, which `packages/dispatch/e2e/shard-reporter.ts` names from DISPATCH_E2E_LEG_NAME so that they do not overwrite the shard legs' `shard-<n>` lists in the merge job's one directory.
+The merge job reads `layout-share (<part>)` as the leg `layout-<part>` (`.github/scripts/dispatch-browser-run-reads.sh`), and its reading one holds the three layout legs' lists against each other apart from the shard legs' (`.github/scripts/dispatch-browser-reading-rows.sh`): the layout legs read the layout rows alone, a selection the shard legs' is not.
+
+The part count is written twice, in the job's matrix, `part: [1, 2, 3]`, and in `packages/dispatch/BUILD.bazel#_LAYOUT_PARTS`, whose targets pass it to the script as the `--shard` denominator.
+The two must agree: rows the placement gives a part no job runs are on no leg, and reading one names each of them.
+
+## Layout budget
+
+The browser step's budget follows the rule of [this file's head](#the-suite-its-two-lanes-and-the-budget-rule-every-job-follows), read from a predicted part until a run of this job measures one.
+Placed longest first into three parts, the 77 `stub-layout` rows of `packages/dispatch/e2e/shard-weights.json` (read 2026-12-14T06:53Z) weigh 682, 685 and 685 s, so 685 x 1.15 = 788 s, 14 minutes.
+That is the higher of two readings of the table: 37 of those rows are under the spec's earlier titles ("from 360 to 1920 px"), which no run places, and the spec's 48 rows, 40 of them in the table and 8 placed at the file's 26.65 s, weigh 608 to 613 s a part.
+Both readings are of rows measured on the shard legs, beside real-stack workers; the first runs of this job measure the part, and the budget is read again from them.
+Each part's target takes Bazel's `long`, 900 s, above the step's 840 s, so the step's bound fires first.
+
+The job's budget is the step budgets, the browser step's 840 s and two dashboard download attempts at the two-minute floor, 240 s, plus the measured maximum of each step without one.
+No run of this job has measured those, and they are the alone job's steps, so they count [the alone job's budget](#alone-budget)'s 435 s less the steps this job does not run, the PostgreSQL reading's 3 s and the chmod's 1 s: 431 s, the container's pull at a busy hour among them.
+With the two Bazel steps at the alone job's 10 s and 62 s ([the Bazel steps' section](#bazel-budgets)), the sum is 840 + 240 + 431 + 10 + 62 = 1,583 s, 26 min 23 s, so 27 minutes.
 
 ## Multiprocess rows
 
@@ -1976,12 +2065,12 @@ Delete it as unused and `test-results` moves to the top of the archive, off that
 
 ## Report merge
 
-What the legs together ran. It joins every shard's and every alone leg's blob report into one
+What the legs together ran. It joins every shard, layout and alone leg's blob report into one
 report, publishes four readings of it - the rows, the flake rate, the legs that did not
 succeed and the row durations - and is the one job of this workflow that reports ci-ok, so a run gets one verdict
-and not nine.
+and not ten.
 
-When both blob-producing jobs were skipped, no blob report is owed, so the merge job skips.
+When every blob-producing job was skipped, no blob report is owed, so the merge job skips.
 That includes a pull-request call whose only test job is native ask-card.
 Standalone jobs still decide the called workflow's result directly: their failure or cancellation cannot become success because the report merge skipped.
 
@@ -2176,16 +2265,16 @@ not a run at all. A retried row contributes each attempt it passed, which is one
 The verdict, which the four readings ("Reading one, the rows", "Reading two, the flake rate", "Reading three, the leg exits with no failed row" and "Reading four, the row durations") do not give: they report, and this fails. Two
 of the job's four failures are here - an upstream job that neither succeeded nor was
 skipped, the binaries job among them, and a failed row in the merged report - and the
-other two are in reading one, where they are found: a missing blob, and a row of the
-selection that no shard leg ran or that two ran.
+other two are in reading one, where they are found: a missing blob, and a row of a group's
+selection that no leg of the group ran or that two ran.
 
-The dashboard job's result is read apart from the other five, and only `success` admits a run:
+The dashboard job's result is read apart from the other six, and only `success` admits a run:
 every job that runs rows serves what it built, so a `skipped`
 there is a producer that did not run, and it leaves every one of those jobs skipped too - which
-the other five results, written for the jobs a lane's own `if:` holds back, would read as a lane
+the other six results, written for the jobs a lane's own `if:` holds back, would read as a lane
 that ran nothing. An empty result is read the same way. The lanes keep their own reading: the
-alone, two-process and visual jobs are skipped by their `if:` on the lanes that do not run them,
-and that is still a pass.
+alone, layout, two-process and visual jobs are skipped by their `if:` on the lanes that do not run
+them, and that is still a pass.
 
 ## ci-ok report
 

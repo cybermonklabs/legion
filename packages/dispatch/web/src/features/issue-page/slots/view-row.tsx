@@ -5,14 +5,14 @@ import { useLocation } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { pagePaperBg } from "../../../theme/classes";
-import { pageLineBorder } from "../../../theme/shell-classes";
+import { framePageInset, frameRailOffset, pageLineBorder } from "../../../theme/shell-classes";
 import { parseIssuePath } from "../../refs/page-routes";
-import { useMediaQuery } from "../../shell/useDialog";
-import { CONTENTS_PANE_QUERY, OutlineSheet, PAGE_INSET } from "../contents-frame";
+import { OutlineSheet } from "../contents-frame";
 import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
+import { useContentsPaneFit, useFrameQuery } from "../page-frame";
 import { type Filter, filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { useWaitingCount } from "../threads/ThreadList";
@@ -23,9 +23,9 @@ import { useTakeViewPress, useViewPress } from "./view-press";
 /**
  * The view row (R2, R11): the view controls - Dashboard first, Conversation with no count, the
  * four filter controls with signals from the issue's tree, and Threads with a count of its own -
- * and Keys (`IssuePresets.tsx`). Below 1024 px, with no view on, the Outline control stands
- * beside the one control (`contents-frame.tsx`). The row binds the views' chords
- * (`useIssueKeymap.ts`).
+ * and Keys (`IssuePresets.tsx`). With no view on, the Outline control stands in the row wherever
+ * the Contents pane does not stand beside the body (`contents-frame.tsx`). The row binds the
+ * views' chords (`useIssueKeymap.ts`).
  *
  * The filter signals wait for the tree's reads (`readsHeld`): a read still out or failed leaves
  * nodes missing from the counts. They also wait for the reader's login: `tree-drafts.ts` marks no
@@ -41,10 +41,15 @@ import { useTakeViewPress, useViewPress } from "./view-press";
  * has not answered.
  *
  * The row's rule runs the column's whole width, as the prototype's `#tabs` does, and its
- * controls keep the page's inset. At 760 px and below it stays at the top of the screen as the
+ * controls keep the page's inset. It stands in the page frame P, clear of the rail by its own
+ * margin, and lays itself out by P. At 760 px and below it stays at the top of the screen as the
  * page scrolls; above, it scrolls away with the header. While it stays it stands over the page
  * and under the navigation's backdrop (`z-20`), so an open navigation dims it as it dims the
  * page, and its height is published (`VIEW_ROW_HEIGHT_PROPERTY`).
+ *
+ * Whether the Outline control stands is the body's: the row reads the Contents pane's fit on the
+ * body frame B (`useContentsPaneFit`), as the pane does (`IssueContentsPane`), so where the
+ * outline is drawn exactly one of the two stands.
  */
 export function ViewRowSlot({ issue, route }: SlotProps): ReactNode {
   const { hash, search } = useLocation();
@@ -90,7 +95,7 @@ function ViewRowControls({
   const press = useViewPress(following);
   const takePress = useTakeViewPress();
   const route = parseIssuePath(pathname, search);
-  const paned = useMediaQuery(CONTENTS_PANE_QUERY);
+  const fit = useContentsPaneFit();
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);
   useIssueKeymap(issue.key);
@@ -99,7 +104,8 @@ function ViewRowControls({
   const active = press?.preset ?? address.preset;
   return (
     <div
-      className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-[19]`}
+      className={`border-b ${frameRailOffset} ${framePageInset} ${pageLineBorder} ${pagePaperBg} @max-[761px]/frame:sticky @max-[761px]/frame:top-0 @max-[761px]/frame:z-[19]`}
+      data-issue-view-row=""
       ref={row}
     >
       <IssuePresets
@@ -108,7 +114,9 @@ function ViewRowControls({
         // The Outline control stands only beside the outline: every filter draws its own view, and
         // Dashboard draws none.
         outline={
-          paned || active !== "conversation" ? undefined : <OutlineSheet slot={{ issue, route }} />
+          fit?.stands === true || active !== "conversation" ? undefined : (
+            <OutlineSheet slot={{ issue, route }} />
+          )
         }
         signals={signals}
         takePress={takePress}
@@ -142,12 +150,12 @@ const VIEW_ROW_HEIGHT_PROPERTY = "--issue-view-row-height";
  * where the row starts or stops staying.
  */
 function useViewRowHeight(ref: RefObject<HTMLElement | null>): void {
+  const narrow = useFrameQuery(HEADER_SCROLLS_QUERY);
   useLayoutEffect(() => {
     const row = ref.current;
     if (row === null) return;
-    const narrow = window.matchMedia(HEADER_SCROLLS_QUERY);
     const publish = () => {
-      const stays = getComputedStyle(row).position === "sticky";
+      const stays = narrow || getComputedStyle(row).position === "sticky";
       document.documentElement.style.setProperty(
         VIEW_ROW_HEIGHT_PROPERTY,
         `${stays ? Math.round(row.getBoundingClientRect().height) : 0}px`
@@ -155,12 +163,10 @@ function useViewRowHeight(ref: RefObject<HTMLElement | null>): void {
     };
     const sizes = new ResizeObserver(publish);
     sizes.observe(row);
-    narrow.addEventListener("change", publish);
     publish();
     return () => {
       sizes.disconnect();
-      narrow.removeEventListener("change", publish);
       document.documentElement.style.removeProperty(VIEW_ROW_HEIGHT_PROPERTY);
     };
-  }, [ref]);
+  }, [narrow, ref]);
 }

@@ -76,7 +76,8 @@ caller=dispatch-browser
 # fixture <name>: one case's root, with its $RUNNER_TEMP, its step summary, the script under
 # test, the stand-in run-reads script and the stand-in bun. The stand-in bun takes only
 # leg-rows.ts, appends its arguments to bin/bun.calls, and exits with the status in
-# bin/leg-rows.status (0 when there is none), printing an error line when that is not 0. The
+# bin/leg-rows.<first leg it was given>.status, else in bin/leg-rows.status (0 when there is
+# neither), printing an error line that names the first leg's group when that is not 0. The
 # stand-in run-reads takes only the `jobs` mode with its out-file and caller, appends its
 # arguments to run-reads.calls, and writes the jobs in `jobs.<caller>.json` to the out-file, in
 # the shape the real read writes: an array of {id, name, conclusion, leg}. A caller the case
@@ -108,8 +109,8 @@ set -euo pipefail
 here=$(dirname "$0")
 [ "$1" = packages/dispatch/e2e/tools/leg-rows.ts ] || { echo "stand-in bun: $1" >&2; exit 2; }
 printf '%s\n' "$*" >> "$here/bun.calls"
-status=$(cat "$here/leg-rows.status" 2>/dev/null || echo 0)
-[ "$status" = 0 ] || echo "::error::stand-in leg-rows: a row of the selection ran on no shard leg"
+status=$(cat "$here/leg-rows.$3.status" 2>/dev/null || cat "$here/leg-rows.status" 2>/dev/null || echo 0)
+[ "$status" = 0 ] || echo "::error::stand-in leg-rows: a row of the selection ran on no ${3%%-*} leg"
 exit "$status"
 STANDIN
   chmod +x "$root/bin/bun"
@@ -161,6 +162,16 @@ two_callers() {
   jq 'map(if .leg == "alone-webkit-alone" then .conclusion = "success" else . end)' \
     "$scripts/jobs.dispatch-browser.json" > "$scripts/jobs.full-lane.json"
   mv "$scripts/jobs.full-lane.json" "$scripts/jobs.dispatch-browser.json"
+}
+
+# layout_legs <root>: the fixture's jobs with the layout job's three legs beside them, each of
+# which ran and so owes its blob report, its row count and its row lists.
+layout_legs() {
+  local scripts="$1/.github/scripts"
+  jq '. + [range(1; 4) as $n
+    | {id: (20 + $n), name: "dispatch-browser / layout-share (\($n))", conclusion: "success", leg: "layout-\($n)"}]' \
+    "$scripts/jobs.dispatch-browser.json" > "$scripts/jobs.with-layout.json"
+  mv "$scripts/jobs.with-layout.json" "$scripts/jobs.dispatch-browser.json"
 }
 
 # run_rows <root> <download conclusion> <selection conclusion>: the merge job's call of the
@@ -481,6 +492,39 @@ check "fails the step" "$(is "$status" 1)"
 check "with the row lists' own line" "$(contains "$(error_line)" 'stand-in leg-rows: a row of the selection ran on no shard leg')"
 check "and the counts' notice all the same" \
   "$(contains "$(notice_line)" 'holds 180 rows, against 180 printed by the legs')"
+
+echo "case: every owed blob arrived with the layout legs', and each group's row lists are read apart"
+# The layout legs read the layout rows alone, a selection the shard legs' is not, so their lists
+# are held against each other and not against the shard legs'.
+root=$(fixture layout-groups)
+layout_legs "$root"
+for each in 1 2 3 4; do leg "$root" "shard-$each" 30; done
+for each in 1 2 3; do leg "$root" "layout-$each" 16; done
+merged "$root" 168 0 0 0
+run_rows "$root" success success
+check "exits 0" "$(is "$status" 0)"
+check "prints no ::error:: line" "$(is "$(errors)" 0)"
+check "reads the shard legs' lists in one call and the layout legs' in another" \
+  "$(is "$(bun_calls "$root")" "packages/dispatch/e2e/tools/leg-rows.ts $root/temp/selected-blobs/rows shard-1 shard-2 shard-3 shard-4
+packages/dispatch/e2e/tools/leg-rows.ts $root/temp/selected-blobs/rows layout-1 layout-2 layout-3")"
+check "and counts the layout legs' rows with the shard legs'" \
+  "$(contains "$(notice_line)" 'holds 168 rows, against 168 printed by the legs (layout-1 16, layout-2 16, layout-3 16, shard-1 30, shard-2 30, shard-3 30, shard-4 30)$')"
+
+echo "case: the shard legs' row lists agree and the layout legs' do not"
+root=$(fixture layout-lists-disagree)
+layout_legs "$root"
+for each in 1 2 3 4; do leg "$root" "shard-$each" 30; done
+for each in 1 2 3; do leg "$root" "layout-$each" 16; done
+merged "$root" 168 0 0 0
+echo 1 > "$root/bin/leg-rows.layout-1.status"
+run_rows "$root" success success
+check "fails the step" "$(is "$status" 1)"
+check "with the layout legs' own line" \
+  "$(contains "$(error_line)" 'stand-in leg-rows: a row of the selection ran on no layout leg')"
+check "and none of the shard legs', whose lists agree" \
+  "$(is "$(contains "$(error_line)" 'ran on no shard leg')" false)"
+check "and the counts' notice all the same" \
+  "$(contains "$(notice_line)" 'holds 168 rows, against 168 printed by the legs')"
 
 echo "case: the download step never ran, so the row lists are not read"
 root=$(fixture lists-skipped)

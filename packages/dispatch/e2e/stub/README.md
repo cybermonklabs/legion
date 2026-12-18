@@ -75,6 +75,14 @@ the stubbed layer alone" to the rest of the run; set by hand it tells `globalSet
 stack at all, for the whole run and real-stack projects included, which then find no server to
 address.
 
-Apply the nightly job's re-recorded set by replacing `e2e/__recordings__` with its artifact
-(`dispatch-browser-recordings-<attempt>`), never by copying it over the directory: a copy keeps
-every recording no row writes any more.
+The nightly re-record invocation uses `--workers=2` for two isolated harness stacks, while `stub-layout` keeps its one-worker cap in `e2e/playwright.config.ts`.
+The invocation preserves the configuration's existing reporters and adds timing through `E2E_MEASURE_FILE`.
+`DISPATCH_E2E_KEEP_LOGS=1` retains each stack's logs even when the recording run passes.
+The separate `dispatch-browser-recording-diagnostics-<attempt>` artifact selects `$RUNNER_TEMP/re-record-diagnostics/timing.jsonl` and `$RUNNER_TEMP/re-record-diagnostics/dispatch-e2e-run-*/worker-*/log/*.log`.
+`TMPDIR` points the harness pool at that diagnostics directory, outside `$RUNNER_TEMP/fresh`, and the upload excludes temporary database trees.
+
+Keep the sound committed set after an incomplete or timed-out capture.
+Missing recording groups in a partial artifact do not show that their rows are obsolete.
+Do not merge a partial capture into the sound set or fabricate missing recordings.
+Apply the nightly job's re-recorded set only from a complete capture by replacing `e2e/__recordings__` with its artifact (`dispatch-browser-recordings-<attempt>`), never by copying it over the directory: a copy keeps every recording no row writes any more.
+Diagnostics never belong in `e2e/__recordings__` or the recordings artifact.

@@ -16,7 +16,7 @@ import { useTooltips } from "./tooltips";
 
 /** The one pin glyph: an outline that fills with `currentColor` once pinned. It is drawn by the
  *  pin toggle below, and by the new issue page's own header control, which draws it alone below
- *  768 px and its words beside it above (`features/issue-page/IssueHeader.tsx`). */
+ *  a 768 px frame and its words beside it above (`features/issue-page/IssueHeader.tsx`). */
 export function PinIcon({ className, pinned }: { className?: string; pinned: boolean }): ReactNode {
   return (
     <svg

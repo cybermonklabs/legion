@@ -14,9 +14,24 @@
 export const SHELL_MAIN_INSET_STEPS = 6;
 export const SHELL_RAIL_INSET_STEPS = 20;
 type InsetClass<Prefix extends string, Steps extends number> = `${Prefix}${Steps}`;
+// The content column fills the space beside the rail and open panels, less this one inset of
+// the shell's `<main>`, 24 px (`SHELL_MAIN_INSET_STEPS`).
 export const shellMainInset: InsetClass<"p-", typeof SHELL_MAIN_INSET_STEPS> = "p-6";
 export const shellLeftRailInset: InsetClass<"xl:pl-", typeof SHELL_RAIL_INSET_STEPS> = "xl:pl-20";
 export const shellRightRailInset: InsetClass<"xl:pr-", typeof SHELL_RAIL_INSET_STEPS> = "xl:pr-20";
+// The new issue page resolves its inset once, in its page frame P (`PageFrame`): 14 px below a
+// 48 rem P and, from it, the shell's 24 px (`SHELL_MAIN_INSET_STEPS`). Every box inside the page
+// inherits that one value, the boxes of the body frame B among them, so a B narrower than 48 rem
+// keeps P's inset rather than choosing its own.
+export const framePageInsetSource =
+  "[--page-inset:0.875rem] @min-[48rem]/frame:[--page-inset:1.5rem]";
+// The new issue page's inset inside its frame, as P resolved it (`framePageInsetSource`).
+export const framePageInset = "px-[var(--page-inset,0.875rem)]";
+// The icon rail's room, as a box's own margin: a box of the page frame P that the rail would
+// cover keeps clear of it this way, since P itself pads nothing. A margin and not padding, so
+// the box's inset (`framePageInset`) stays its own; the body frame's row deducts the rail itself.
+export const frameRailOffset = "ms-[var(--issue-rail-width,0px)]";
+export const pageColumn = "w-full min-w-0";
 
 export const surfaceBg = "bg-surface";
 export const surfaceMutedBg = "bg-surface-muted";
@@ -110,9 +125,9 @@ export function inputClasses(recessed: boolean): string {
     : "border-line-strong bg-surface focus:border-focus";
 }
 /** The shape of both compact secondary buttons: a 44 px tap target through phone widths, 28 px
- *  from `sm`. */
-const secondaryButtonCompactShape =
-  "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2";
+ *  from `layout-sm`. */
+export const secondaryButtonCompactShape =
+  "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap layout-sm:min-h-7 layout-sm:px-2";
 /** The compact secondary button the Architecture lists, the component picker and the broadcast
  *  Sends strip share. */
 export const secondaryButtonCompact = `${secondaryButtonCompactShape} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;

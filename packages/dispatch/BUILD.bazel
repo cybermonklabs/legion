@@ -365,6 +365,41 @@ _SHARDS = 6
     ]
 ]
 
+# The layout job's legs (the full lane): the layout rows of `stub-layout` in _LAYOUT_PARTS parts,
+# each running .github/scripts/dispatch-browser-layout-suite.sh <part> <parts> with one Playwright
+# worker and no stack, whose --shard=<part>/<parts> places the rows by measured row time. The
+# layout job's matrix (`part: [1, 2, 3]`) writes the same count, and the two must agree: rows the
+# placement gives a part no job runs fail the merge job's reading one by name.
+_LAYOUT_PARTS = 3
+
+[
+    step_test(
+        name = "e2e_layout_part_%d" % part,
+        # why: .github/ci-notes/dispatch-browser.md#layout-budget
+        timeout = "long",
+        command = [
+            "../../.github/scripts/dispatch-browser-layout-suite.sh",
+            str(part),
+            str(_LAYOUT_PARTS),
+        ],
+        data = [
+            ":e2e_data",
+            "//.github/scripts:dispatch-browser-layout-suite.sh",
+            "//.github/scripts:dispatch-browser-samples.sh",
+        ],
+        directory = "packages/dispatch",
+        env_inherit = _CI_IDENTITY,
+        tags = [
+            "browser",
+            "no-sandbox",
+        ],
+    )
+    for part in range(
+        1,
+        _LAYOUT_PARTS + 1,
+    )
+]
+
 # The multiprocess job (the full lane), against the harness's Postgres in Docker: the two-builds
 # rows with B serving the previous release's dashboard, which the job's steps before it build
 # under $RUNNER_TEMP/dispatch-previous, and the retention build its retention step found on

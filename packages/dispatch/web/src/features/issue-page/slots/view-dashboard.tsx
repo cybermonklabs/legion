@@ -10,8 +10,7 @@ const DashboardTab = lazy(() => import("../../dashboard/DashboardTab"));
 /**
  * The Dashboard view (dispatch://INFRA-5702/spec#b-r-new-page): the issue's Dashboard drawn in the
  * outline's place, the new page's opening view. It draws no outline, none of the issue's three
- * sentences, no children's section and no version control: only Dashboard, in the outline's
- * measure.
+ * sentences, no children's section and no version control: only Dashboard, which fills the column.
  *
  * Dashboard draws no node of the issue's tree, so an address that names one beside Dashboard's own
  * (`/dashboard?comment=<id>`) is the outline's to land on: the view tells the stage at once that
@@ -23,7 +22,7 @@ export function ViewDashboardSlot({ issue, onAddressDrawn }: ViewSlotProps): Rea
   // the words Dashboard draws take the page's link colour (`styles.css`). The view is in the
   // page's ink, as everything Dashboard draws inside it is (dispatch://INFRA-3940 R13).
   return (
-    <div className={`mx-auto w-full max-w-[1000px] min-w-0 pb-6 ${pageInkText}`} data-dashboard="">
+    <div className={`w-full min-w-0 pb-6 ${pageInkText}`} data-dashboard="">
       <Suspense fallback={null}>
         <DashboardTab issueKey={issue.key} page="new" />
       </Suspense>

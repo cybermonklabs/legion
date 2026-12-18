@@ -29,7 +29,7 @@
  *  fixture's.
  */
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -442,6 +442,55 @@ test(
     ...Array.from({ length: legs + 1 }, () => "listing" as const),
     // Then the fixture listed whole and leg by leg, one listing after another.
     ...Array.from({ length: legs + 1 }, () => "listing" as const)
+  )
+);
+
+test(
+  "a leg writes its two row lists under the name DISPATCH_E2E_LEG_NAME gives it, and as shard-N where it names none",
+  async () => {
+    // The full config's listings end first, whichever way (the file's header says why).
+    await Promise.allSettled(Object.values(selections));
+    const rows = mkdtempSync(join(tmpdir(), "leg-lists-"));
+    try {
+      // The layout job's legs share the merge job's rows directory with the shard legs, so a
+      // layout leg that wrote `shard-2` lists would overwrite shard 2's there.
+      const named = await listing(
+        import.meta.url,
+        "e2e/__tests__/fixtures/shard-groups.config.ts",
+        { DISPATCH_E2E_LEG_NAME: "layout-2", DISPATCH_E2E_LEG_ROWS_DIR: rows },
+        ["--shard=2/3"],
+        ["./e2e/shard-reporter.ts"]
+      );
+      await listing(
+        import.meta.url,
+        "e2e/__tests__/fixtures/shard-groups.config.ts",
+        { DISPATCH_E2E_LEG_ROWS_DIR: rows },
+        ["--shard=3/3"],
+        ["./e2e/shard-reporter.ts"]
+      );
+      expect(readdirSync(rows).sort()).toEqual([
+        "layout-2.ran.jsonl",
+        "layout-2.selection.jsonl",
+        "shard-3.ran.jsonl",
+        "shard-3.selection.jsonl",
+      ]);
+      // The fixture lists 44 rows, so neither list is empty and each line is one row.
+      expect(
+        readFileSync(join(rows, "layout-2.selection.jsonl"), "utf8").trimEnd().split("\n")
+      ).toHaveLength(44);
+      expect(
+        readFileSync(join(rows, "layout-2.ran.jsonl"), "utf8").trimEnd().split("\n")
+      ).toHaveLength(rowsOfListing(named).length);
+    } finally {
+      rmSync(rows, { force: true, recursive: true });
+    }
+  },
+  rowLimit(
+    // Both selections, side by side: the longer of two runs of `legs + 1` listings each.
+    ...Array.from({ length: legs + 1 }, () => "listing" as const),
+    // Then the fixture's two listings, one after the other.
+    "listing",
+    "listing"
   )
 );
 

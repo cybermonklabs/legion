@@ -426,6 +426,7 @@ test("each page draws every shared control its design gives it, and no other @pr
       // are newer than its thread, so its second row is another ask; keep the first row closed
       // for `surface.select`, since an open card draws no mark checkbox.
       const question = surface.root.locator("[data-inbox-row]").nth(1);
+      // The asks come in one answer and sort above the older thread, so this read names that ask.
       // The row's id comes from the recorded answer the page drew the row from, and the locator
       // matches only elements that carry `data-inbox-row`, so the check below narrows the type.
       const id = await question.getAttribute("data-inbox-row");

@@ -6,7 +6,10 @@
 # lines, `reset: <phase> …` with each phase's time and the rows each table held (e2e/seed.ts), and
 # the plan auto_explain wrote of any statement of a reset that ran slow; the shard leg keeps its
 # run's logs whether it passed or not (DISPATCH_E2E_KEEP_LOGS, dispatch-browser-shard-suite.sh), so
-# the record holds them for a green leg too.
+# the record holds them for a green leg too. It also keeps the leg's Playwright log
+# (`playwright-log.txt`, which dispatch-browser-shard-suite.sh tees), whose list lines name each
+# row the leg finished: a leg cut at its step's limit writes no blob report, and its rows in
+# flight are the rows of its `shard-<n>.ran.jsonl` that this log does not name.
 #
 # Who runs it: the step "What the run left behind" of .github/workflows/dispatch-browser.yaml's
 # shard job; .github/ci-notes/dispatch-browser.md#what-the-shard-job-collects-after-a-run says why
@@ -49,6 +52,7 @@ done
 record="$RUNNER_TEMP/dispatch-e2e-record"
 mkdir -p "$record/workers"
 [ ! -f "$RUNNER_TEMP/weed.log" ] || cp "$RUNNER_TEMP/weed.log" "$record/"
+[ ! -f "$RUNNER_TEMP/playwright-log.txt" ] || cp "$RUNNER_TEMP/playwright-log.txt" "$record/"
 for stack in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/; do
   [ -d "$stack" ] || continue
   worker=$(basename "$stack")

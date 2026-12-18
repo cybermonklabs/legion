@@ -1,6 +1,36 @@
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
 
+/* Shared controls use the nearest issue frame when drawn in one - the body frame B in the issue
+   page's body, the page frame P above it and beside it - and Tailwind's window breakpoints
+   elsewhere, including panels portaled out of the frame. */
+@custom-variant layout-sm {
+  @container frame (width >= 40rem) {
+    @slot;
+  }
+  @media (width >= 40rem) {
+    &:not(:where([data-page-frame] *)) {
+      @slot;
+    }
+  }
+}
+
+@custom-variant layout-md {
+  @container frame (width >= 48rem) {
+    @slot;
+  }
+  @media (width >= 48rem) {
+    &:not(:where([data-page-frame] *)) {
+      @slot;
+    }
+  }
+}
+
+/* Prose uses the width its container gives it. */
+.prose {
+  max-width: none;
+}
+
 /* A screen too narrow or too short for a wide sticky panel: a phone in either orientation, or a
    tablet-width window below `md`. The Agents broadcast composer compacts under it (and further
    under `short`, where two stacked rows of controls would still take half the height). The
@@ -711,7 +741,7 @@ html:has([data-issue-page]) {
   );
 }
 
-@media (max-width: 760px) {
+@container frame (max-width: 760px) {
   [data-issue-page] [data-issue-header] :is(a[href], button, input, select, textarea, [tabindex]) {
     scroll-margin-top: calc(
       -1 *
@@ -756,9 +786,9 @@ html:has([data-issue-page]) {
     scroll-padding-bottom: 5rem;
   }
   /* The padding keeps what a scroll brings into view clear of the review sheet at the foot of
-     the screen. The new issue page has no such sheet: its panel is Details, which opens over the
-     page (R14), so nothing covers the foot there, and a landing centred on
-     a passage is centred on the screen rather than 80 px above it. */
+     the screen. The new issue page's Details takes room at the right or covers the whole
+     screen. Neither form covers just the foot, so a landing centred on a passage is centred
+     in the viewport without an 80 px offset. */
   html:has([data-issue-page]) {
     scroll-padding-bottom: 0;
   }
@@ -897,8 +927,9 @@ html:has([data-issue-page]) {
 
 /* The design language's controls: the issue header's and the ask
    card's, each marked `ds-control`. Each draws at its own classes' height at every width -
-   28 px on a desktop, 36 px on a phone - so the 44 px floor above gives way to it, and a text
-   box keeps its 14 px words under a mouse. With a finger the press lands on a box of at least
+   28 px from `layout-md` and 36 px below it, by the frame it stands in on the issue page and by
+   the window elsewhere - so the 44 px floor above gives way to it, and a text box keeps its
+   14 px words under a mouse. With a finger the press lands on a box of at least
    44 by 44 px centred on the control, which its `::after` draws and which takes no room in the
    layout (WCAG 2.2's 2.5.5); a text box takes it from the `label` around it, which carries the
    class. Each selector below names the element's kind beside the class and repeats the `:not()`s
@@ -1214,15 +1245,15 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
    (`NODE_ROW_LAYOUT.foldControl`): nothing else in its row is a target beside it, so a 24 px
    circle on it meets no other target
    (WCAG 2.2's 2.5.8), and a 44 px box would push every row's words off their one left edge. A
-   row's `dispatch-inline-link` controls ("more", Reply, Copy reference, Keep open) and the
+   row's `dispatch-inline-link` controls (Reply, Copy reference, Keep open) and the
    links in its words stand in a line of text, keep its line box and take the 8 px of padding
    above, which reaches 24 px at 12 px. An open question's option is such a control too and
    takes none of the floor, but it is no part of a line of text: it lays out its dot and its
    words side by side on their first baseline (`pageRowOption`'s `flex items-baseline`), which
    the floor's `inline-flex` and `center` above, in no layer, would outrank, so it is given them
-   back here. `[data-node-row]` and `[data-node-words]` are drawn only by the new page
-   (`NodeRow.tsx`, `CutWords.tsx`), so the rules take no `html:has()` scope: under one, each row
-   the page added recalculated the style of every button and link of the page. A
+   back here. `[data-node-row]` and `[data-node-words]` are drawn only by the new page's rows and
+   filter bodies, so the rules take no `html:has()` scope: under one, each row the page added
+   recalculated the style of every button and link of the page. A
    link's `[href]` keeps it above the floor's `a:not(.prose a):not(.dispatch-inline-link)`,
    which a link outside a `.prose` text matches, as the scope did. */
 @media (width < 80rem) and (any-pointer: coarse) {
@@ -1501,11 +1532,8 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
   margin: 0;
 }
 
-/* The library mounts the editor with Tailwind Typography's `prose`, whose 65ch cap left the
-   document at ~600px inside a column twice as wide; the column is the measure here. */
 .dispatch-doc .milkdown .editor {
   min-height: 24rem;
-  max-width: none;
 }
 
 /* A priority's description is drawn in the documents' editor (`PriorityDescription.tsx`), but it
@@ -2310,18 +2338,6 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
   .proof-typed-block-ask
   [data-dispatch-ask-footer]
   .dispatch-markdown
-  pre
-  code {
-  background: none;
-  color: inherit;
-  font-weight: inherit;
-  padding: 0;
-}
-
-:is(.dispatch-doc, .dispatch-markdown)
-  .proof-typed-block-ask
-  [data-dispatch-ask-footer]
-  .dispatch-markdown
   blockquote {
   border-inline-start: 0.25rem solid var(--tw-prose-quote-borders);
   font-style: italic;
@@ -2362,6 +2378,18 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
 .dispatch-doc code::before,
 .dispatch-doc code::after {
   content: none;
+}
+
+:is(.dispatch-doc, .dispatch-markdown)
+  .proof-typed-block-ask
+  [data-dispatch-ask-footer]
+  .dispatch-markdown
+  pre
+  code {
+  background: none;
+  color: inherit;
+  font-weight: inherit;
+  padding: 0;
 }
 
 /* A document drawn inside an ask card is read beside the question it is about, not as a page of

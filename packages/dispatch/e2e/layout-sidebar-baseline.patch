@@ -1,0 +1,72 @@
+diff --git a/packages/dispatch/web/src/app.tsx b/packages/dispatch/web/src/app.tsx
+--- a/packages/dispatch/web/src/app.tsx
++++ b/packages/dispatch/web/src/app.tsx
+@@ -1202,3 +1202,4 @@
+           data-shell-layout={issueFrame || fullWidth ? "full-width" : "standard"}
++          data-page-column={issueFrame ? undefined : ""}
+           {...(issueFrame ? { [NO_HOVER_PREVIEW_ATTRIBUTE]: "" } : {})}
+           {...(!issueFrame && !fillsViewport ? { [DOCUMENT_SCROLL_ATTRIBUTE]: "" } : {})}
+@@ -1210,3 +1211,8 @@
+           tabIndex={-1}
+         >
++          <div
++            className={issueFrame ? "md:-ml-14" : "contents"}
++            data-page-frame={issueFrame ? "" : undefined}
++          >
++            <div className={issueFrame ? "pl-[var(--issue-rail-width,0px)] md:[--issue-rail-width:3.5rem]" : "contents"}>
+           <ErrorBoundary region="this page" resetKey={location.pathname}>
+@@ -1217,3 +1223,5 @@
+             </Suspense>
+           </ErrorBoundary>
++            </div>
++          </div>
+           {/* The live views the person has open, inside `<main>` so each takes the layout and
+diff --git a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
+--- a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
+@@ -169,3 +169,3 @@
+       {folded ? (
+-        <div className={PAGE_INSET}>
++        <div className={PAGE_INSET} data-sidebar-fold-band="">
+           <SidebarFold
+@@ -183,2 +183,4 @@
+-      <div className="flex min-w-0 flex-col items-stretch lg:flex-row lg:items-start">
++      <div className="flex min-w-0 flex-col items-stretch lg:flex-row lg:items-start" data-issue-body-row="">
++        <div className="min-w-0 flex-1" data-body-frame="" data-layout-proof-host="" style={{ marginInlineStart: "calc(-1 * var(--issue-rail-width,0px))" }}>
++          <div className="flex min-w-0 flex-col items-stretch pl-[var(--issue-rail-width,0px)] lg:flex-row lg:items-start">
+         <IssueContentsPane {...props} />
+@@ -189,3 +191,4 @@
+           className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5 ${PAGE_INSET}`}
++          data-page-column=""
+           data-testid="issue-column"
+           {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
+@@ -206,4 +209,6 @@
+           <FootSlot {...props} />
+         </div>
++          </div>
++        </div>
+         {folded ? null : (
+           <aside
+diff --git a/packages/dispatch/web/src/features/issue-page/IssueHeader.tsx b/packages/dispatch/web/src/features/issue-page/IssueHeader.tsx
+--- a/packages/dispatch/web/src/features/issue-page/IssueHeader.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssueHeader.tsx
+@@ -307,2 +307,2 @@
+-      <div className="flex min-w-0 flex-col gap-1 px-4 empty:hidden min-[761px]:px-8">
++      <div className="flex min-w-0 flex-col gap-1 px-4 empty:hidden min-[761px]:px-8" data-issue-header-inset="refusals">
+         {/* A refusal a sidebar row holds, while the page has folded that sidebar away (from 761
+diff --git a/packages/dispatch/web/src/features/issue-page/IssuePropertiesRow.tsx b/packages/dispatch/web/src/features/issue-page/IssuePropertiesRow.tsx
+--- a/packages/dispatch/web/src/features/issue-page/IssuePropertiesRow.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssuePropertiesRow.tsx
+@@ -86,3 +86,4 @@
+       } ${pageMutedText}`}
++      data-issue-header-inset={part === "state" ? undefined : "properties"}
+       data-testid={part === "pull" ? "issue-pull-line" : "issue-state-actions"}
+     >
+diff --git a/packages/dispatch/web/src/features/issue-page/slots/view-row.tsx b/packages/dispatch/web/src/features/issue-page/slots/view-row.tsx
+--- a/packages/dispatch/web/src/features/issue-page/slots/view-row.tsx
++++ b/packages/dispatch/web/src/features/issue-page/slots/view-row.tsx
+@@ -70,3 +70,4 @@
+       className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-[19]`}
++      data-issue-view-row=""
+       ref={row}
+     >

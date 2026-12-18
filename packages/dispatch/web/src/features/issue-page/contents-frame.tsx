@@ -11,28 +11,20 @@ import {
 } from "../../theme/shell-classes";
 import { pageChrome } from "../issue/text-marks";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
-import { useDialog, useMediaQuery } from "../shell/useDialog";
+import { useDialog } from "../shell/useDialog";
 import { ContentsChosen } from "./contents-chosen";
 import { issueAddress } from "./issue-address";
+import { useContentsPaneFit } from "./page-frame";
 import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
 import { ContentsSlot } from "./slots/contents";
 
-/** The width the Contents pane stands beside the outline from (R8, R14): 1024 px, in `rem` so
- *  it switches with Tailwind's `lg:` at any default font size. */
-export const CONTENTS_PANE_QUERY = "(min-width: 64rem)";
-
-/** The page's inset from the edges of its column: 32 px from 768 px up, 16 px below it. The
- *  Contents pane takes none, and stands against the rail. */
-export const PAGE_INSET = "px-4 md:px-8";
-
 /**
- * The Contents pane at the left of the issue page (R14, R8, the
- * prototype's `#left`), which draws `slots/contents.tsx`. It is drawn from 1024 px up with no
- * view on, beside the outline; under a view it is not drawn, and the view's body has the whole
- * width (the architect's ruling 5), and neither is it on Dashboard, which draws no outline
- * (dispatch://INFRA-5702/spec#b-r-new-page). Below 1024 px the same slot is in the sheet the
- * Outline control opens (`OutlineSheet`).
+ * The Contents pane at the left of the issue page (R14, R8, the prototype's `#left`).
+ * It draws `slots/contents.tsx` beside the outline where it fits the body frame B
+ * (`useContentsPaneFit`): a quarter of B, held to 280-420 px, from a B of 64 rem (1024 px at the
+ * default font size) where the column keeps 600 px beside it. Elsewhere the Outline control opens
+ * the same slot in a sheet (`OutlineSheet`). Views without an outline use the whole column.
  *
  * It stands under the band that stays at the top of the screen (`identity-block.ts`'s
  * `--issue-identity-height`) and ends at the window's foot: as tall as the window less that band
@@ -42,17 +34,18 @@ export const PAGE_INSET = "px-4 md:px-8";
  * what it holds inside itself.
  */
 export function IssueContentsPane(props: SlotProps): ReactNode {
-  const paned = useMediaQuery(CONTENTS_PANE_QUERY);
+  const fit = useContentsPaneFit();
   const { hash, search } = useLocation();
   // Only Conversation draws the outline beside it: every filter draws its own view, and the
   // issue's own address opens Dashboard unless it names a node or a words filter.
   const outline = issueAddress(props.route, search, hash, undefined).preset === "conversation";
-  if (!paned || !outline) return null;
+  if (fit === undefined || !fit.stands || !outline) return null;
   return (
     <aside
       aria-label={CONTROL_LABELS.contents}
-      className={`sticky top-[var(--issue-identity-height,0px)] flex h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-columns-drop,0px))] w-[240px] shrink-0 flex-col overflow-y-auto border-r min-[1241px]:w-[260px] ${pageLineBorder} ${pagePaneBg}`}
+      className={`sticky top-[var(--issue-identity-height,0px)] flex h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-columns-drop,0px))] shrink-0 flex-col overflow-y-auto border-r ${pageLineBorder} ${pagePaneBg}`}
       data-testid="issue-contents"
+      style={{ width: `${fit.width}px` }}
     >
       <ContentsSlot {...props} />
     </aside>
@@ -60,9 +53,10 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
 }
 
 /**
- * What the page keeps behind the Outline control below 1024 px, as the 390 px picture draws it
- * (the prototype's `#viewbar .ob` and `#sheet`): the control beside the one view control, and the
- * sheet it opens over the page, from 56 px under the top to the foot. The sheet holds, from its
+ * Where the Contents pane does not fit the body frame (`useContentsPaneFit`), the Outline control
+ * beside the view control opens this sheet
+ * from 56 px below the top to the foot of the page (the prototype's `#viewbar .ob` and `#sheet`).
+ * The sheet holds, from its
  * head down, `tools` - the controls the view row moves here on a phone, which a later part
  * hands it - and `slots/contents.tsx`, whose list closes the sheet once an entry is chosen
  * (`contents-chosen.ts`'s `useContentsChosen`). Escape and its Close close it.

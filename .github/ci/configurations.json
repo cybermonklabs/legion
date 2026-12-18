@@ -383,6 +383,40 @@
       ]
     },
     {
+      "name": "dispatch-browser-layout",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [
+        "--test_env=GITHUB_WORKSPACE",
+        "--test_env=RUNNER_TEMP",
+        "--test_env=PLAYWRIGHT_BROWSERS_PATH",
+        "--test_env=LC_ALL",
+        "--test_env=LANG"
+      ],
+      "executor": {
+        "workflow": ".github/workflows/dispatch-browser.yaml",
+        "job": "layout",
+        "matrix": [
+          { "part": 1 },
+          { "part": 2 },
+          { "part": 3 }
+        ],
+        "deadline_minutes": 27,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "dispatch-browser/layout",
+          "patterns": [
+            "//packages/dispatch:e2e_layout_part_1",
+            "//packages/dispatch:e2e_layout_part_2",
+            "//packages/dispatch:e2e_layout_part_3"
+          ]
+        }
+      ]
+    },
+    {
       "name": "dispatch-browser-multiprocess",
       "architecture": "x86-64",
       "execution": "bazel",

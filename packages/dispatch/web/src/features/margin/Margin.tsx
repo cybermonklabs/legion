@@ -18,8 +18,9 @@ import {
 import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
-import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
+import { dialogOpen, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
+import { DETAILS_SHEET_QUERY } from "./details-sheet-query";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";
 import {
@@ -27,7 +28,6 @@ import {
   DEFAULT_MARGIN_WIDTH,
   MARGIN_WIDTH_STEP,
   MIN_MARGIN_WIDTH,
-  maxMarginWidth,
 } from "./margin-width";
 import { useMarginDialogReturn } from "./useMarginDialogReturn";
 import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
@@ -63,15 +63,15 @@ export function Margin({
     drawer,
     hasMargin,
     isCompactViewport,
+    maxWidth,
     railShown,
     width: marginWidth,
   } = useMarginLayout({ collapsed, width });
   const resizePointer = useRef<
     { pointerId: number; startWidth: number; startX: number } | undefined
   >(undefined);
-  const maxWidth = maxMarginWidth();
   const setClampedMarginWidth = (nextWidth: number) => {
-    onWidthChange?.(clampMarginWidth(nextWidth));
+    onWidthChange?.(clampMarginWidth(nextWidth, maxWidth));
   };
   // Each new showing of a compose opens the rail; collapsing it while that compose is on
   // screen keeps it collapsed. In the issue page's frame, a new reader request opens Details,
@@ -96,8 +96,10 @@ export function Margin({
   // node of the issue's outline marks that item and is no pick: it lands on the node, and Details
   // stays as it was (R20). A press on the mark of the card already selected picks that card again
   // with no change of selection, so the press itself is read: a newer press than this margin has
-  // seen, which the margin has resolved to that selected card (`selection.focus`). Keep the last
-  // resolved sequence while its card is absent: the card's return must not replay that press.
+  // seen, which the margin has resolved to that selected card (`selection.focus`). So a press on
+  // the card the reader closed Details on opens it again. Keep the last resolved sequence while
+  // its card is absent, as when a document is hidden and reports its layout again: the card's
+  // return must not replay that press.
   // A press present when this margin mounted, a press on a mark with no card, and a press that
   // selects another card are not read as such: the last opens Details through its change of
   // selection, once. The provider's last request initializes the sequence even if its card is
@@ -131,6 +133,7 @@ export function Margin({
     return (
       <DetailsDrawer
         drawer={drawer}
+        maxWidth={maxWidth}
         model={model}
         onWidthChange={setClampedMarginWidth}
         width={marginWidth}
@@ -262,14 +265,11 @@ export function Margin({
 export const KEEPS_DETAILS_ATTRIBUTE = "data-keeps-details";
 
 /**
- * The new issue page's panel as a drawer, Details, which opens over the right of the page rather
- * than keeping a column of its own (R14, the prototype's `#details`), so
- * the page's own column is the window less the navigation rail. It keeps what the margin's
- * column had: the width the reader gave it, kept across loads, and the handle that resizes it,
- * at its leading edge. The shell starts the drawer closed on a fresh load. It casts the prototype's
- * edge shadow at every width. Below the phone's width it is the phone's sheet, the
- * whole screen wide, and holds the focus while it is open as any sheet does; at 760 px and below
- * the prototype's shade covers the page under it, and a press on the shade closes it.
+ * Details opens to the right of the new issue page's column above 761 px. The shell gives
+ * `main` a right margin equal to the drawer's width. The reader can resize it from its leading
+ * edge, and the width preference survives reloads. The shell starts the drawer closed on a fresh
+ * load. At 761 px and below, Details is a full-screen sheet that holds focus while open.
+ * The shade covers the page, and pressing it closes the sheet.
  *
  * Its head names it and closes it, in the words the page's root hands the shell
  * (`MarginDrawer.page`), and draws nothing before the root has; Escape closes it too. Under its
@@ -277,16 +277,18 @@ export const KEEPS_DETAILS_ATTRIBUTE = "data-keeps-details";
  */
 function DetailsDrawer({
   drawer,
+  maxWidth,
   model,
   onWidthChange,
   width,
 }: {
   drawer: MarginDrawer;
+  maxWidth: number;
   model: MarginSheetModel;
   onWidthChange: (width: number) => void;
   width: number;
 }): ReactNode {
-  const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const isPhoneViewport = useMediaQuery(DETAILS_SHEET_QUERY);
   const closeButton = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLElement | null>(null);
   const { open, page, setOpen } = drawer;
@@ -301,7 +303,7 @@ function DetailsDrawer({
   const phoneOpen = open && isPhoneViewport;
   const restorePhone = useMarginDialogReturn(
     phoneOpen,
-    PHONE_VIEWPORT_QUERY,
+    DETAILS_SHEET_QUERY,
     () => drawer.closedByReader() || model.readerNavigated()
   );
   const sheet = useDialog<HTMLElement>({
@@ -330,21 +332,23 @@ function DetailsDrawer({
         ]
       : []
   );
-  // Above the phone's width the drawer overlays the page without trapping the focus. Opening it
-  // puts the focus on its Close, and closing it gives the focus back to where it was taken from
-  // when that focus is still in the drawer or nowhere. Both happen in the commit that opens or
-  // closes it, so a focus the reader moves the moment it has closed is never taken back.
-  const opener = useRef<HTMLElement | null>(null);
+  // Above the phone's width the drawer stands beside the page without trapping the focus.
+  // Opening it puts the focus on its Close. Close, Escape and the page's own control return lost
+  // focus in the closing commit if the opener is still connected. A redrawn opener can take
+  // focus by id after that commit, but never after the reader moves focus elsewhere.
+  const redrawnOpener = useRef<{ id: string; drawerBox: HTMLElement | null } | null>(null);
   useLayoutEffect(() => {
+    if (open) redrawnOpener.current = null;
     if (!open || isPhoneViewport) return;
     // The drawer as it is now: the commit that closes it detaches the `aside`'s ref before this
     // effect's cleanup runs, so the cleanup cannot read `box`.
     const drawerBox = box.current;
     const active = document.activeElement;
-    opener.current =
+    const opener =
       active instanceof HTMLElement && active !== document.body && !drawerBox?.contains(active)
         ? active
         : null;
+    const openerId = opener?.id;
     closeButton.current?.focus({ preventScroll: true });
     // Escape closes the drawer before the page's own Escape does anything else: the press is the
     // drawer's alone. A field keeps its own Escape, which leaves the field, wherever it is -
@@ -373,13 +377,21 @@ function DetailsDrawer({
     document.addEventListener("keydown", closeOnEscape);
     return () => {
       document.removeEventListener("keydown", closeOnEscape);
-      const focus = document.activeElement;
-      const lost = focus === null || focus === document.body || drawerBox?.contains(focus) === true;
-      if (lost && opener.current?.isConnected === true) {
-        opener.current.focus({ preventScroll: true });
+      if (!detailsFocusLost(drawerBox)) return;
+      if (opener?.isConnected === true) {
+        opener.focus({ preventScroll: true });
+      } else if (openerId) {
+        redrawnOpener.current = { id: openerId, drawerBox };
       }
     };
   }, [isPhoneViewport, open]);
+  // Only a committed close can start the wait. Reopening or unmounting cancels it.
+  useLayoutEffect(() => {
+    if (open) return;
+    const pending = redrawnOpener.current;
+    redrawnOpener.current = null;
+    if (pending !== null) return waitForRedrawnOpener(pending.id, pending.drawerBox);
+  }, [open]);
   // On a phone the sheet covers the whole page, so a link followed inside it - a pin, an entry
   // of the history, a file - would land under it: the sheet closes as the link is followed. A
   // link that carries `KEEPS_DETAILS_ATTRIBUTE`, or stands inside an element that does, leaves
@@ -407,11 +419,10 @@ function DetailsDrawer({
 
   return (
     <>
-      {open ? (
-        // The prototype's `#scrim`, at its `isNarrow` width alone.
+      {open && isPhoneViewport ? (
         <div
           aria-hidden="true"
-          className={`fixed inset-0 z-40 hidden ${detailsBackdrop25} max-[761px]:block`}
+          className={`fixed inset-0 z-40 ${detailsBackdrop25}`}
           data-testid="details-shade"
           onClick={() => setOpen(false, "reader")}
         />
@@ -438,7 +449,7 @@ function DetailsDrawer({
         tabIndex={isPhoneViewport ? -1 : undefined}
       >
         {isPhoneViewport ? null : (
-          <DetailsResizeHandle onWidthChange={onWidthChange} width={width} />
+          <DetailsResizeHandle maxWidth={maxWidth} onWidthChange={onWidthChange} width={width} />
         )}
         {page === undefined ? null : (
           <div
@@ -465,16 +476,49 @@ function DetailsDrawer({
   );
 }
 
+function detailsFocusLost(drawerBox: HTMLElement | null): boolean {
+  const focus = document.activeElement;
+  return focus === null || focus === document.body || drawerBox?.contains(focus) === true;
+}
+
+function waitForRedrawnOpener(id: string, drawerBox: HTMLElement | null): () => void {
+  // Closing widens the frame after the closing commit. Its ResizeObserver delivers after the
+  // first frame's animation callbacks and the frame's store redraws the controls synchronously,
+  // so the second frame can find the opener even if the first cannot.
+  let framesLeft = 2;
+  let frame: number | undefined;
+  const cancel = () => {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    document.removeEventListener("focusin", cancel, true);
+  };
+  const restore = () => {
+    const lost = detailsFocusLost(drawerBox);
+    const replacement = lost ? document.getElementById(id) : null;
+    if (lost && replacement === null && framesLeft > 0) {
+      framesLeft -= 1;
+      frame = requestAnimationFrame(restore);
+    } else {
+      cancel();
+      replacement?.focus({ preventScroll: true });
+    }
+  };
+  document.addEventListener("focusin", cancel, true);
+  restore();
+  return cancel;
+}
+
 /**
  * Details' resize handle: dragged, pressed with the arrow keys, or double-pressed back to the
  * default width, as the margin column's own handle is. It is fixed to the screen at the drawer's
- * leading edge, four pixels of it over the page to its left, so it is grabbable however far the
- * page under the drawer is scrolled.
+ * leading edge, with four pixels over the column to its left. It stays within reach as the
+ * column scrolls.
  */
 function DetailsResizeHandle({
+  maxWidth,
   onWidthChange,
   width,
 }: {
+  maxWidth: number;
   onWidthChange: (width: number) => void;
   width: number;
 }): ReactNode {
@@ -486,7 +530,7 @@ function DetailsResizeHandle({
       aria-controls="review-margin"
       aria-label="Resize margin"
       aria-orientation="vertical"
-      aria-valuemax={maxMarginWidth()}
+      aria-valuemax={maxWidth}
       aria-valuemin={MIN_MARGIN_WIDTH}
       aria-valuenow={width}
       className={`fixed top-0 z-50 h-dvh w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}

@@ -34,15 +34,11 @@
 
 import { readFileSync } from "node:fs";
 
-import { changesOnlyDerived, Y } from "@legion/proof-editor/sync-wire";
+import { Y } from "@legion/proof-editor/sync-wire";
 import type { Page } from "@playwright/test";
-import { createDecoder, readVarUint } from "lib0/decoding";
 
-import { SYNC_STEP_2, SYNC_UPDATE, syncMessage } from "./document-frames";
+import { bytesOf, documentWrite, followServer, WRITE_METHODS } from "./document-writes";
 import type { SeededReadMarks } from "./review-routes";
-
-/** The methods that write (`WRITE_METHODS` in `web/src/api/client.ts`). */
-const WRITE_METHODS: Record<string, true> = { DELETE: true, PATCH: true, POST: true, PUT: true };
 
 /** The two read marks a page of the shot set writes as it draws: the broadcast page's read of its
  *  replies (`useMarkShownRepliesRead`), by session, and the Spec tab's read of the spec
@@ -111,84 +107,6 @@ export function isSeededReadMark(
     return version !== undefined && keys.length === 1 && fields.version === version;
   }
   return false;
-}
-
-/** Applies to `shadow` the document state a frame the server sent carries: its sync reply and
- *  each update after it. The guard reads a page's frame against this copy, which holds what the
- *  server holds as far as the page has been told. */
-export function followServer(frame: Uint8Array, shadow: Y.Doc): void {
-  try {
-    const message = syncMessage(frame);
-    if (message?.subtype === SYNC_STEP_2 || message?.subtype === SYNC_UPDATE) {
-      Y.applyUpdate(shadow, message.payload);
-    }
-  } catch {
-    // A frame the guard cannot read leaves the copy as it was; a page frame read against it is
-    // then judged without that state, which can only make the guard stop more.
-  }
-}
-
-/** What a frame a page sent on a document socket would change, or `undefined` for one that
- *  changes nothing, read against `shadow`: the server's document as `followServer` keeps it, and
- *  the stamps this guard dropped as derived. Each Yjs update (sync subtype 2) and sync reply
- *  (subtype 1) is applied to a copy of the shadow and judged by what all the transactions of that
- *  apply changed: after a remote change to text that holds a mark, Yjs runs a formatting cleanup
- *  in a transaction of its own, whose change set is empty when it cleans nothing. A transaction
- *  that changed nothing counts toward none of the cases below:
- *
- *  - nothing, a reply with no struct: the reply a page with no change of its own sends, whose
- *    delete set (every Yjs v1 update carries its document's whole one) deletes nothing the server
- *    has not. It passes.
- *  - nothing else: a repeat, of what the server sent or of a stamp the guard dropped. It is dropped
- *    as `"derived"`, since forwarding a dropped stamp's repeat would write that stamp.
- *  - only attributes the editor derives on every load (a heading's id, an ordered list item's
- *    label; `changesOnlyDerived`, `@legion/proof-editor/sync-wire`): the server settles
- *    those without a version, no rendering carries them, and the next load derives them again. It
- *    is dropped as `"derived"`, not named.
- *  - anything else, a deletion included, or a change the shadow cannot place: a write.
- *
- *  A frame that does not parse is a write too, since the guard cannot say it changes nothing. */
-export function documentWrite(
-  frame: Uint8Array,
-  shadow: Y.Doc
-): { write: string } | "derived" | undefined {
-  try {
-    const message = syncMessage(frame);
-    if (message === undefined) return undefined;
-    const { document, payload, subtype } = message;
-    if (subtype !== SYNC_UPDATE && subtype !== SYNC_STEP_2) return undefined;
-    const clients = readVarUint(createDecoder(payload));
-    const scratch = new Y.Doc();
-    Y.applyUpdate(scratch, Y.encodeStateAsUpdate(shadow));
-    let changed = false;
-    let derived = true;
-    scratch.on("afterTransaction", (transaction: Y.Transaction) => {
-      if (transaction.changed.size === 0) return;
-      changed = true;
-      derived &&= changesOnlyDerived(transaction);
-    });
-    Y.applyUpdate(scratch, payload);
-    const judged = scratch.store.pendingStructs === null && scratch.store.pendingDs === null;
-    if (judged && !changed) {
-      return subtype === SYNC_STEP_2 && clients === 0 ? undefined : "derived";
-    }
-    if (judged && derived) {
-      // The page holds the stamp though the server never will, and the page's next update
-      // follows it; the shadow takes it too, so that update reads against what the page has.
-      Y.applyUpdate(shadow, payload);
-      return "derived";
-    }
-    return {
-      write:
-        subtype === SYNC_UPDATE
-          ? `a Yjs update to document ${document} (${payload.length} bytes)`
-          : `a sync reply to document ${document} that changes it (${payload.length} bytes, structs of ${clients} client(s))`,
-    };
-  } catch (error) {
-    return {
-      write: `a document frame the guard could not read (${frame.length} bytes): ${String(error)}`,
-    };
-  }
 }
 
 /** The list the Go test TestTheVisualShotReadsWriteOnlyTheirCaches (packages/envoy/internal/
@@ -350,10 +268,8 @@ export async function guardSharedCorpus(
   await page.routeWebSocket(/\/ws\/doc\//u, (route) => {
     const server = route.connectToServer();
     const shadow = new Y.Doc();
-    const bytes = (message: string | Buffer) =>
-      new Uint8Array(typeof message === "string" ? new TextEncoder().encode(message) : message);
     route.onMessage((message) => {
-      const judged = documentWrite(bytes(message), shadow);
+      const judged = documentWrite(bytesOf(message), shadow);
       if (judged === "derived") {
         writes.derived += 1;
         return;
@@ -365,7 +281,7 @@ export async function guardSharedCorpus(
       server.send(message);
     });
     server.onMessage((message) => {
-      followServer(bytes(message), shadow);
+      followServer(bytesOf(message), shadow);
       route.send(message);
     });
   });

@@ -2,17 +2,20 @@
  * The composer census (INFRA-1503), its forms: where a host draws, hides, moves or re-keys its
  * composer by the layout.
  *
- * The app reads the layout from the viewport's width: `useMediaQuery(Q)` and
- * `window.matchMedia(Q).matches` for a width query Q (the `*_QUERY` constants holding a width,
- * in `features/shell/useDialog.ts`), and Tailwind's responsive classes (`xl:block`), which the
- * stylesheet switches at the same widths. What is computed from a read is the layout's too: a
- * local, a prop a caller passes one in, a hook's argument and what the hook answers, and a state
- * set under a branch on one, directly or through a local helper that the branch calls. The forms
- * list, for each host and each component above a mount up to the routes, every branch, key or
- * early return on the layout that the mount sits under, each element around it whose class, role
- * or dialog the layout decides, and each prop the layout decides on the mount or on a component
- * on the way up; and, in those components and in the hooks they call, every other branch on the
- * layout, which changes what a press or an effect does there.
+ * The app reads the window's width with `useMediaQuery(Q)` and `window.matchMedia(Q).matches`.
+ * The new issue page reads its frame's width with `useFrameQuery(Q)`, `useContentsPaneFit()`, or
+ * the size sources in `FrameSizeContext` and `BodyFrameSizeContext` (P, B and the measured rail).
+ * A width query Q can be a literal or one of the app's `*_QUERY` constants.
+ * Tailwind's responsive display classes read the window (`xl:block`) or the named frame
+ * (`@max-[761px]/frame:hidden`). The `layout-sm:` and `layout-md:` variants read the frame inside
+ * `[data-page-frame]` and the window elsewhere.
+ *
+ * Values computed from a read also depend on the layout: locals, props, hook arguments and
+ * results, and state set under a layout branch, directly or through a local helper that the
+ * branch calls. For each mount and component above it up to the routes, the census lists the
+ * branches, keys and early returns the mount sits under, the enclosing elements whose class,
+ * role or dialog the layout decides, and the props it decides.
+ * It also lists the other layout branches in those components and the hooks they call.
  */
 import * as ts from "typescript";
 
@@ -49,9 +52,9 @@ export interface FormItem {
   readonly why: string;
 }
 
-/** A Tailwind class that shows or hides what it is on from one width on. */
+/** A Tailwind display class switched by a window or frame breakpoint. */
 const RESPONSIVE_DISPLAY =
-  /(?:^|\s)(?:max-)?(?:sm|md|lg|xl|2xl):(?:hidden|block|flex|grid|contents|inline|inline-block|inline-flex|table|invisible|visible|sr-only|not-sr-only)(?=\s|$)/;
+  /(?:^|\s)(?:(?:max-)?(?:sm|md|lg|xl|2xl)|layout-(?:sm|md)|@(?:min-|max-)?(?:\[[^\]\s]+\]|[\w-]+)\/frame):(?:hidden|block|flex|grid|contents|inline|inline-block|inline-flex|table|invisible|visible|sr-only|not-sr-only)(?=\s|$)/;
 
 /** How a value depends on the layout: wholly, with the way it does; in some of its fields; or
  *  not at all. A whole value is the layout's directly where it is computed from a read (a flag,
@@ -93,20 +96,90 @@ function brief(node: ts.Node, limit: number): string {
 const shortWhere = (node: ts.Node) => where(node).replace(/^.*\//, "");
 const lineOf = (node: ts.Node) => where(node).replace(/^.*:/, ":");
 
-/** A read of the layout: `useMediaQuery(Q)` or `matchMedia(Q)` for a width query. */
-function isLayoutRead(layout: Layout, node: ts.Node): node is ts.CallExpression {
-  if (!ts.isCallExpression(node)) return false;
-  const callee = node.expression;
-  const name = ts.isIdentifier(callee)
-    ? callee.text
-    : ts.isPropertyAccessExpression(callee)
-      ? callee.name.text
-      : undefined;
-  if (name !== "useMediaQuery" && name !== "matchMedia") return false;
-  const query = node.arguments[0];
-  if (query === undefined) return false;
+/** Whether a query literal, named query or one arm of a query choice reads width. */
+function isWidthQuery(layout: Layout, query: ts.Expression): boolean {
   if (ts.isStringLiteralLike(query)) return /width/.test(query.text);
+  if (ts.isConditionalExpression(query)) {
+    return isWidthQuery(layout, query.whenTrue) || isWidthQuery(layout, query.whenFalse);
+  }
   return ts.isIdentifier(query) && layout.queries.has(query.text);
+}
+
+/** Whether a value comes from either frame context, through source fields, destructuring or
+ *  local aliases. Every source under the P/B context counts: adding a source must not silently
+ *  remove its layout dependency. Checking the context's presence alone still reads no size. */
+function isFrameSource(
+  layout: Layout,
+  node: ts.Expression,
+  unit: Comp,
+  seen = new Set<ts.Node>()
+): boolean {
+  if (seen.has(node)) return false;
+  seen.add(node);
+  if (
+    ts.isPropertyAccessExpression(node) ||
+    ts.isElementAccessExpression(node) ||
+    ts.isParenthesizedExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node)
+  ) {
+    return isFrameSource(layout, node.expression, unit, seen);
+  }
+  if (ts.isIdentifier(node)) {
+    const source = lookup(node, unit);
+    const init = source.kind === "local" ? source.decl.initializer : undefined;
+    return init !== undefined && isFrameSource(layout, init, unit, seen);
+  }
+  if (ts.isCallExpression(node) && calleeName(node) === "useContext") {
+    const [context] = node.arguments;
+    if (context === undefined || !ts.isIdentifier(context)) return false;
+    const id = resolveLocal(layout.program, unit.mod, context.text);
+    return (
+      id === "features/issue-page/page-frame.tsx#FrameSizeContext" ||
+      id === "features/issue-page/page-frame.tsx#BodyFrameSizeContext"
+    );
+  }
+  if (ts.isBinaryExpression(node) && CONDITIONAL_OPERATORS.has(node.operatorToken.kind)) {
+    return (
+      isFrameSource(layout, node.left, unit, seen) || isFrameSource(layout, node.right, unit, seen)
+    );
+  }
+  if (ts.isConditionalExpression(node)) {
+    return (
+      isFrameSource(layout, node.whenTrue, unit, seen) ||
+      isFrameSource(layout, node.whenFalse, unit, seen)
+    );
+  }
+  return false;
+}
+
+/** A snapshot read from a frame size source, not a check for whether its context is present. */
+function isFrameSizeRead(layout: Layout, call: ts.CallExpression, unit: Comp): boolean {
+  const callee = call.expression;
+  return (
+    ts.isPropertyAccessExpression(callee) &&
+    callee.name.text === "read" &&
+    isFrameSource(layout, callee.expression, unit)
+  );
+}
+
+/** A window or frame width query, or a read of the frame size itself. */
+function isLayoutRead(layout: Layout, node: ts.Node, unit: Comp): boolean {
+  if (!ts.isCallExpression(node)) return false;
+  const name = calleeName(node);
+  if (
+    ts.isIdentifier(node.expression) &&
+    resolveLocal(layout.program, unit.mod, node.expression.text) ===
+      "features/issue-page/page-frame.tsx#useContentsPaneFit"
+  ) {
+    return true;
+  }
+  if (name === "useMediaQuery" || name === "matchMedia" || name === "useFrameQuery") {
+    const [query] = node.arguments;
+    return query !== undefined && isWidthQuery(layout, query);
+  }
+  return isFrameSizeRead(layout, node, unit);
 }
 
 /** The component or hook a node sits in. */
@@ -242,7 +315,7 @@ function computeShape(layout: Layout, node: ts.Node, env: Env): Shape {
     return shapeOf(layout, node.expression, env);
   }
   if (ts.isJsxExpression(node)) return shapeOf(layout, node.expression, env);
-  if (isLayoutRead(layout, node)) {
+  if (isLayoutRead(layout, node, env.unit)) {
     return { direct: true, why: `${brief(node, 70)} @${shortWhere(node)}` };
   }
   if (ts.isIdentifier(node)) return identShape(layout, node, env);
@@ -528,7 +601,13 @@ function returnedShape(layout: Layout, fn: ts.Node | undefined, env: Env): Shape
 
 /** A hook of the app's own that `call` calls, other than the layout read itself. */
 function hookCalled(layout: Layout, call: ts.CallExpression, unit: Comp): Comp | undefined {
-  if (!ts.isIdentifier(call.expression) || call.expression.text === "useMediaQuery") {
+  if (
+    !ts.isIdentifier(call.expression) ||
+    call.expression.text === "useMediaQuery" ||
+    call.expression.text === "useFrameQuery" ||
+    resolveLocal(layout.program, unit.mod, call.expression.text) ===
+      "features/issue-page/page-frame.tsx#useContentsPaneFit"
+  ) {
     return undefined;
   }
   const id = resolveLocal(layout.program, unit.mod, call.expression.text);

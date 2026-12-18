@@ -9,9 +9,8 @@ import {
   writeVarUint8Array,
 } from "lib0/encoding";
 
+import { documentWrite, followServer } from "../document-writes";
 import {
-  documentWrite,
-  followServer,
   isSeededReadMark,
   liveFrame,
   routeOf,

@@ -42,7 +42,6 @@ import {
 import { parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
-import { CutWords } from "../CutWords";
 import { chipName } from "../first-line";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { NodeFacts } from "../NodeFacts";
@@ -121,12 +120,10 @@ export function queryTyped(query: string): boolean {
  * The Verification filter's body, as the approved picture `page-v3-verification-1440.png` and the
  * prototype's `.ver` draw it.
  *
- * It is the picture: a summary of how the issue stands, then each statement with the checks
- * that serve it beside it and each check's latest result beside that. From 761 px up the three
- * stand in three columns, as the prototype's table draws them; at 760 px and below each
- * statement is a card and its checks stand under its words, as the prototype's `.vcards` draw
- * them. 760 px is the prototype's own break, so every break here is written from 761 px up:
- * Tailwind's `max-[760px]:` leaves 760 px itself out.
+ * The summary says how the issue stands. Then `@min-[761px]/frame:` places each statement,
+ * its checks and their latest results in three columns at frame widths of 761 px or more.
+ * Below 761 px each statement is a card with its checks below its words.
+ * `@max-[761px]/frame:` applies only below that frame width, so the two layouts do not overlap.
  *
  * All of it is one tree, named as the outline is. Its first row is the issue's own, which holds
  * the summary and the chips, so the page's `t k`, which focuses the tree's tab stop, leaves the
@@ -773,33 +770,29 @@ const CHECK_STATES = Object.keys(NODE_STATE_WORDS.check) as CheckState[];
 /** A column heading, in the prototype's `.cap`. */
 export const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase ${pageQuietText}`;
 
-/** The body's measure (the prototype's `.ver`): at 760 px and below the width of the element
- *  around it less 20 px, 10 px under what stands above it; from 761 px up 1180 px wide, or that
- *  width less 48 px where that is less, 22 px under it. At every width it stands in the middle of
- *  that element with 120 px under it. */
 const BODY =
-  "mx-auto mt-2.5 mb-[120px] flex w-full min-w-0 max-w-[calc(100%-20px)] flex-col min-[761px]:mt-[22px] min-[761px]:w-[1180px] min-[761px]:max-w-[calc(100%-48px)]";
+  "mt-2.5 mb-[120px] flex w-full min-w-0 flex-col @max-[761px]/frame:mx-2.5 @max-[761px]/frame:w-auto @min-[761px]/frame:mt-[22px]";
 
 /** The table (the prototype's `.vt`): from 761 px up one frame, 1 px round it with 10 px
  *  corners, its rows bands inside it; at 760 px and below no frame, and each row a card of its
  *  own 8 px from the next (`.vcards`). */
-const TABLE = `flex min-w-0 flex-col gap-2 ${pageLineBorder} min-[761px]:gap-0 min-[761px]:overflow-hidden min-[761px]:rounded-[10px] min-[761px]:border min-[761px]:bg-page-paper`;
+const TABLE = `flex min-w-0 flex-col gap-2 ${pageLineBorder} @min-[761px]/frame:gap-0 @min-[761px]/frame:overflow-hidden @min-[761px]/frame:rounded-[10px] @min-[761px]/frame:border @min-[761px]/frame:bg-page-paper`;
 
 /** One row of the table: from 761 px up a band of the frame with a rule under it but the last;
  *  at 760 px and below a card of its own, 1 px round it with 8 px corners (`.vcard`). */
-const ROW = `rounded-[8px] border ${pageLineBorder} ${pagePaperBg} min-[761px]:rounded-none min-[761px]:border-x-0 min-[761px]:border-t-0 min-[761px]:last:border-b-0`;
+const ROW = `rounded-[8px] border ${pageLineBorder} ${pagePaperBg} @min-[761px]/frame:rounded-none @min-[761px]/frame:border-x-0 @min-[761px]/frame:border-t-0 @min-[761px]/frame:last:border-b-0`;
 
 /** The statement column and the rest, as the prototype's table divides them from 761 px up
  *  (38% and the rest); at 760 px and below one column, where each statement is a card and its
  *  checks stand under its words. It leaves out `grid` itself, since the headings are drawn
  *  only from 761 px up. */
 const STATEMENT_COLUMNS =
-  "min-w-0 grid-cols-[minmax(0,1fr)] min-[761px]:grid-cols-[minmax(0,38%)_minmax(0,62%)]";
+  "min-w-0 grid-cols-[minmax(0,1fr)] @min-[761px]/frame:grid-cols-[minmax(0,38%)_minmax(0,62%)]";
 
 /** The check column and its result, inside the rest (36% and 26% of the whole) from 761 px up;
  *  at 760 px and below the result stands under the check's words. */
 const CHECK_COLUMNS =
-  "grid min-w-0 grid-cols-[minmax(0,1fr)] min-[761px]:grid-cols-[minmax(0,58%)_minmax(0,42%)]";
+  "grid min-w-0 grid-cols-[minmax(0,1fr)] @min-[761px]/frame:grid-cols-[minmax(0,58%)_minmax(0,42%)]";
 
 /** One cell of the table, in the prototype's `.vt td`. */
 const CELL = "min-w-0 px-3 py-[11px]";
@@ -813,9 +806,9 @@ const RESULT_FACTS = "mt-1 min-w-0 [&_dl]:grid-cols-[fit-content(50%)_minmax(0,1
 
 /** What a pointer's press inside a check's words, its latest result's cell or a statement's
  *  words belongs to rather than to the row: a link or a button, whose press is its own (a link
- *  in the words, the link of a statement's parent line, a statement's "more" control, the copy
- *  control, the line of earlier results), and the drawn facts, where a reader reads and selects
- *  as in the facts beside the words. */
+ *  in the words, the link of a statement's parent line, the copy control, the line of earlier
+ *  results), and the drawn facts, where a reader reads and selects as in the facts beside the
+ *  words. */
 const OWN_PRESS = "a, button, [data-node-body]";
 
 /** Whether a pointer's press belongs to a link, a button or the drawn facts inside the element
@@ -1059,7 +1052,7 @@ function Chips({
 function Headings(): ReactNode {
   return (
     <div
-      className={`hidden border-b ${STATEMENT_COLUMNS} ${pageLineBorder} ${pagePaneBg} min-[761px]:grid`}
+      className={`hidden border-b ${STATEMENT_COLUMNS} ${pageLineBorder} ${pagePaneBg} @min-[761px]/frame:grid`}
       data-verification-head=""
       role="none"
     >
@@ -1081,15 +1074,14 @@ function Headings(): ReactNode {
 /**
  * One statement with the checks that serve it (the prototype's `.vt tr`, and its `.vcard` at
  * 760 px and below): how it stands at the commit the page names, its words, the node its words
- * came from as one line, and its gap where no check serves it. Its words are cut as an agent's
- * are on every row: a twenty-line statement opened this view on a wall of text.
+ * came from as one line, and its gap where no check serves it. Its words are drawn whole.
  *
  * It is a row of the tree, and its checks are one group of rows under it, drawn open; a
  * statement no check of this issue serves holds no group and so says nothing of being open. A
  * pointer's press on its words cell does what Enter on its row does: it opens the facts of each
- * of its checks, or shuts them where all of them are drawn; a press on its "more" control, on a
- * link in its words or on its parent line's link is that control's own. The control and the
- * links are tab stops, as every control of the view is. As a card its left edge is the
+ * of its checks, or shuts them where all of them are drawn; a press on a link in its words or on
+ * its parent line's link is that link's own. The links are tab stops, as every control of the
+ * view is. As a card its left edge is the
  * statement's teal, or the failed red where it reads Not met or no check serves it, so the card
  * says so before its words are read. How it stands is the issue's reading of it, whatever a
  * words query left of its checks.
@@ -1161,13 +1153,9 @@ function Statement({
             {VERIFICATION_WORDS.states[statement.state]}
           </span>
         </p>
-        <CutWords
-          className={`min-w-0 text-[15px] leading-6 ${pageWordsText}`}
-          tabStops
-          whole={false}
-        >
+        <div className={`min-w-0 text-[15px] leading-6 ${pageWordsText}`} data-node-words="">
           <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
-        </CutWords>
+        </div>
         {node.parentLine === undefined ? null : (
           <NodeParentLine line={node.parentLine} spaced tabStops />
         )}
@@ -1379,8 +1367,8 @@ function Check({
           />
         )}
         {check.earlier.length === 0 ? null : (
-          // The press leaves the focus where it is, as the "more" control's does (`CutWords`):
-          // the focus a pointer's press puts in the row draws the latest result's facts above
+          // The press leaves the focus where it is: the focus a pointer's press puts in the row
+          // draws the latest result's facts above
           // this line, which moves it from under the pointer before the press ends, and the
           // click then opens the facts and not the earlier results this line opens in place.
           <button
@@ -1439,7 +1427,7 @@ function Check({
       {loose ? (
         // The statement column's cell is left empty, so the check's two cells stand in the
         // columns the headings name.
-        <div className={`${CHECK_COLUMNS} min-[761px]:col-start-2`}>{cells}</div>
+        <div className={`${CHECK_COLUMNS} @min-[761px]/frame:col-start-2`}>{cells}</div>
       ) : (
         cells
       )}
