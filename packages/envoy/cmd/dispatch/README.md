@@ -256,7 +256,7 @@ A caller-introspection route tells a caller what its own credential may do, so e
 Such a route answers a token that carries a cut with no cut, and refuses an `as_of` key `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route that declares none does.
 The mark changes neither the route's `auth` nor its resource kind, so such a route that is not public still answers a request with no credential `401`.
 Only `GET /api/v2/openapi`, `POST /api/v2/me/capability-checks` and `GET /api/v2/me/invocations/{id}` may state it (`callerIntrospectionRoutes`), and none of them beside `CreatesCredential`: `register` refuses to mount any other table (`readClassRefusals`).
-`GET /api/v2/openapi` is the one the table mounts.
+The caller-introspection routes are the rows that state `CallerIntrospection` in the route table.
 The `/api/v2` document lists none of the four limited-token codes on such a route's operation (`openAPIOperationCodes`).
 
 A job's token is the token the broker mints from a job entry: `BROKER_EXCHANGE_JOB_ACCOUNTS` for a pod, `BROKER_EXCHANGE_JOB_WORKFLOWS` for a GitHub Actions workflow, and `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` for a machine.
