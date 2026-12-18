@@ -447,9 +447,9 @@ func rankAcrossSeparateWait(t *testing.T, ctx context.Context, database *store.S
 }
 
 // failOnDeadlockLogged fails the test, as it ends, for each line of either build's log that names
-// SQLSTATE 40P01, a deadlock Postgres broke by ending one of its transactions. Registered before a
-// row starts its processes, it runs after their own cleanups have stopped them, so it reads each
-// log whole, and a row that failed on a deadlock's answer names the deadlock too.
+// a deadlock Postgres broke by ending one of its transactions (logLineNamesDeadlock). Registered
+// before a row starts its processes, it runs after their own cleanups have stopped them, so it
+// reads each log whole, and a row that failed on a deadlock's answer names the deadlock too.
 func failOnDeadlockLogged(t *testing.T, builds *twoBuilds) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -459,7 +459,7 @@ func failOnDeadlockLogged(t *testing.T, builds *twoBuilds) {
 			}
 			var deadlocks []string
 			for line := range strings.Lines(p.Output.String()) {
-				if strings.Contains(line, pgerrcode.DeadlockDetected) {
+				if logLineNamesDeadlock(line) {
 					deadlocks = append(deadlocks, strings.TrimSpace(line))
 				}
 			}
