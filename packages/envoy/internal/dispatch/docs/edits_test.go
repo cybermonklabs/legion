@@ -2275,6 +2275,96 @@ func TestApplyOperationReplaceWritesBlocksInsideTheBlockThatHoldsThem(t *testing
 	}
 }
 
+// A `replace` whose `find` and `with` both open, or both end, with the same white space leaves the
+// white space beside its match as it was. A find read with its white space normalized or as
+// markdown is matched without its edge white space, so the match stopped short of the space the
+// find named, and the `with` wrote its own beside the one the text kept: over `build. Today`, a
+// find and a with that each opened with one space stored `build.  Today`. Each such shape is a row
+// twice, once with a find the text holds as written and once with a find that matches only through
+// its markup, which is where the space was doubled. Only what is written changes, never what the
+// find matches: a short find that the text holds once with its space, and without it in more
+// places, still matches once. Edge white space that differs between the two names no rule, and
+// replaces as it did before (the last two rows).
+func TestAReplaceWhoseFindAndWithShareEdgeWhitespaceChangesNothingBesideIt(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, markdown, find, with, want string }{
+		{
+			name:     "a find and a with that each open with one space, as reported",
+			markdown: "its value at this build. Today it holds no entry: at the head 3f456dd237 now.\n",
+			find:     " Today it holds no entry: at the head 3f456dd237",
+			with:     " Today it holds no entry: at the final head f315e542b9",
+			want:     "its value at this build. Today it holds no entry: at the final head f315e542b9 now.\n",
+		},
+		{
+			name:     "a find and a with that each open with one space, the find matching through its code span",
+			markdown: "its value at this build. Today it holds no entry: at the head `3f456dd237` now.\n",
+			find:     " Today it holds no entry: at the head `3f456dd237`",
+			with:     " Today it holds no entry: at the final head `f315e542b9`",
+			want:     "its value at this build. Today it holds no entry: at the final head `f315e542b9` now.\n",
+		},
+		{
+			name:     "a find and a with that each end in one space, before the next sentence",
+			markdown: "The first step is done. The second waits.\n",
+			find:     "The first step is done. ",
+			with:     "The first step is half done. ",
+			want:     "The first step is half done. The second waits.\n",
+		},
+		{
+			name:     "a find and a with that each end in one space, the find matching through its bold run",
+			markdown: "The **first** step is done. The second waits.\n",
+			find:     "The **first** step is done. ",
+			with:     "The **first** step is half done. ",
+			want:     "The **first** step is half done. The second waits.\n",
+		},
+		{
+			name:     "a short find with one space that the text holds once with it and twice without it",
+			markdown: "ba x a.\n",
+			find:     " a",
+			with:     " b",
+			want:     "ba x b.\n",
+		},
+		{
+			name:     "a find and a with with no white space at their edges",
+			markdown: "Alpha beta gamma.\n",
+			find:     "beta",
+			with:     "delta",
+			want:     "Alpha delta gamma.\n",
+		},
+		{
+			name:     "a find that opens with a space and a with that does not",
+			markdown: "Alpha beta gamma.\n",
+			find:     " beta",
+			with:     "delta",
+			want:     "Alphadelta gamma.\n",
+		},
+		{
+			name:     "a with that opens with a space and a find that does not",
+			markdown: "Alpha beta gamma.\n",
+			find:     "beta",
+			with:     " delta",
+			want:     "Alpha  delta gamma.\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput(test.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: test.find, With: test.with})
+			if err != nil {
+				t.Fatalf("replace of %q with %q: %v", test.find, test.with, err)
+			}
+			markdown, err := renderTree(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if markdown != test.want {
+				t.Fatalf("replace of %q with %q = %q, want %q", test.find, test.with, markdown, test.want)
+			}
+		})
+	}
+}
+
 // A `replace` that writes blocks settles what it wrote before anything stores it (INFRA-1520):
 // the whitespace the split left at the inner edge of each half of the textblock the match lay in
 // goes, since no text is left there to continue, and the blocks hold what their own markdown
@@ -2362,6 +2452,108 @@ func emptyParagraphCount(tree *pmdoc.Node) (empty int) {
 		return true
 	})
 	return empty
+}
+
+// A `replace` whose `with` is blocks, over a find inside a textblock that carries no block id,
+// trims the halves it splits that textblock into as it trims those of a textblock carrying one
+// (INFRA-4345 R6): the part before the match is stored with no space at its end and the part after
+// it with none at its start, so a bold run split there ends with no `&#32;`. The service gives
+// every block it stores an id, so only a paragraph a browser wrote and edited before its
+// settlement gave it one reaches this with none: measured at bbc04fd6, `**Sami said bold**` with
+// its id deleted stored `**Sami&#32;**\n\nX\n\nY\n\n**&#32;bold**\n`. Only the split halves are
+// trimmed: a paragraph with no id beside the split one in a list item, a quote or a callout keeps
+// the spaces at its edges, whether the match lies inside the text or at either end of it. The row
+// whose paragraph keeps its id is the guard: it stores what it stored before this change.
+func TestAReplaceThatSplitsATextblockWithNoBlockIDTrimsItsHalves(t *testing.T) {
+	t.Parallel()
+	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\n&#32;before&#32;\n\n**Sami said bold**\n\n&#32;after&#32;\n:::\n"
+	for _, test := range []struct {
+		name, markdown, find, want string
+		// keepIDs says each paragraph keeps the id its parse gave it; otherwise every paragraph
+		// has its id deleted, as a browser's paragraph reaches a write before its settlement.
+		keepIDs bool
+	}{
+		{
+			name:     "a bold run in a paragraph with no id, as reported",
+			markdown: "**Sami said bold**\n",
+			find:     "said",
+			want:     "**Sami**\n\nX\n\nY\n\n**bold**\n",
+		},
+		{
+			name:     "a bold run in a list item's paragraph with no id, beside a paragraph with none",
+			markdown: "- **Sami said bold**\n\n  &#32;kept&#32;\n",
+			find:     "said",
+			want:     "- **Sami**\n\n  X\n\n  Y\n\n  **bold**\n\n  &#32;kept&#32;\n",
+		},
+		{
+			name:     "a bold run in a quote's paragraph with no id, between paragraphs with none",
+			markdown: "> &#32;before&#32;\n>\n> **Sami said bold**\n>\n> &#32;after&#32;\n",
+			find:     "said",
+			want:     "> &#32;before&#32;\n>\n> **Sami**\n>\n> X\n>\n> Y\n>\n> **bold**\n>\n> &#32;after&#32;\n",
+		},
+		{
+			name:     "a bold run in a callout's paragraph with no id, between paragraphs with none",
+			markdown: callout,
+			find:     "said",
+			want:     ":::callout{#c1 kind=\"note\" title=\"T\"}\n&#32;before&#32;\n\n**Sami**\n\nX\n\nY\n\n**bold**\n\n&#32;after&#32;\n:::\n",
+		},
+		{
+			name:     "a match opening the callout's paragraph, which leaves only the part after it",
+			markdown: callout,
+			find:     "Sami",
+			want:     ":::callout{#c1 kind=\"note\" title=\"T\"}\n&#32;before&#32;\n\nX\n\nY\n\n**said bold**\n\n&#32;after&#32;\n:::\n",
+		},
+		{
+			name:     "a match ending the callout's paragraph, which leaves only the part before it",
+			markdown: callout,
+			find:     "bold",
+			want:     ":::callout{#c1 kind=\"note\" title=\"T\"}\n&#32;before&#32;\n\n**Sami said**\n\nX\n\nY\n\n&#32;after&#32;\n:::\n",
+		},
+		{
+			name:     "guard: the same paragraph with its id",
+			markdown: "**Sami said bold**\n",
+			find:     "said",
+			want:     "**Sami**\n\nX\n\nY\n\n**bold**\n",
+			keepIDs:  true,
+		},
+		{
+			name:     "plain text with no mark and no id",
+			markdown: "Sami said bold\n",
+			find:     "said",
+			want:     "Sami\n\nX\n\nY\n\nbold\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput(test.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !test.keepIDs {
+				pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+					if node.Type == "paragraph" {
+						node.Attrs.BlockID = pmdoc.Attr[string]{}
+					}
+					return true
+				})
+			}
+			const with = "X\n\nY"
+			next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: test.find, With: with})
+			if err != nil {
+				t.Fatalf("replace of %q with %q: %v", test.find, with, err)
+			}
+			markdown, err := renderTree(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("replace of %q with %q wrote %q", test.find, with, markdown)
+			if markdown != test.want {
+				t.Fatalf("replace of %q with %q = %q, want %q", test.find, with, markdown, test.want)
+			}
+			if back, err := parseInput(markdown); err != nil || !back.Equal(next) {
+				t.Fatalf("replace of %q with %q stored %q, which does not read back as the tree it wrote (%v)", test.find, with, markdown, err)
+			}
+		})
+	}
 }
 
 // The block ids a `replace` that writes blocks carries (INFRA-1520): the id of the paragraph the
