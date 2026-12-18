@@ -193,7 +193,8 @@ func (p githubPullRequest) mergeState() record.MergeState {
 // GitHub's last answer for the same pull request, and GitHub's 304, which costs the installation's
 // rate limit nothing, answers that same pull request again. The caller applies it as the answer it
 // is, so a 304 leaves the record holding what it held and only moves the time it was read
-// (applyMergeabilityAnswer). The client it returns sends its further reads whole.
+// (applyMergeabilityAnswer). The client it returns sends its further reads whole, but where a
+// caller makes one conditional itself, as the reviews read does (readReviews).
 //
 // The read is made of the repository GitHub serves the recorded one under (repositories.serving),
 // as every GitHub call the daemon makes for a recorded tree is: a record keeps the name it was
@@ -293,6 +294,8 @@ func githubTrouble(err error) bool {
 
 // etagBytes bounds the answer bodies the runtime keeps for its conditional reads (etags): about a
 // thousand pull requests of the size GitHub usually answers, and every base's rules beside them.
+// The pages of their reviews and the heads of the branches role files are read at share it too,
+// unmeasured; past it the answer read least recently is dropped, and read whole the next time.
 const etagBytes = 16 << 20
 
 // implementClient is the client for repository's REST API on the implement App's installation

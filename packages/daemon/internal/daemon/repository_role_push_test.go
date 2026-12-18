@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // readsRoleFile is a launch's read of role's file of acme/widgets at branch through files, held to
@@ -60,11 +63,12 @@ func (g *roleFileGitHub) serveLater(commit string, times int) {
 // A launch reads its repository's role file of GitHub only once a push has moved the default
 // branch on from the commit the daemon last learned it stands at. Until a push to the branch has
 // come since a launch first read it, nothing says the daemon hears the branch's pushes, so each
-// launch reads the branch's head and the file at it. After one, a launch reads both once, and the
-// launches after it read nothing while no push comes, but another role's launch, which reads only
-// its own file at that commit. A push that moves the branch on from that commit names the commit
-// the branch stands at, in any spelling of the repository's name, so the next launch reads only the
-// file at it and never the branch's head, and the same push delivered again changes nothing.
+// launch reads the branch's head, and the file at it only where the daemon holds no copy of that
+// role's file read there. After one, a launch reads the head once, and the launches after it read
+// nothing while no push comes, but another role's launch, which reads only its own file at that
+// commit. A push that moves the branch on from that commit names the commit the branch stands at,
+// in any spelling of the repository's name, so the next launch reads only the file at it and never
+// the branch's head, and the same push delivered again changes nothing.
 func TestARoleFileIsReadOfGitHubOnlyAfterAPushMovesItsBranch(t *testing.T) {
 	t.Parallel()
 	const path = "/repos/acme/widgets/contents/.legion/roles/"
@@ -76,22 +80,22 @@ func TestARoleFileIsReadOfGitHubOnlyAfterAPushMovesItsBranch(t *testing.T) {
 
 	readsRoleFile(t, files, "main", claim.RoleImplementer, before)
 	readsRoleFile(t, files, "main", claim.RoleImplementer, before)
-	github.assertReads(t, "before any push to main", 2, mainHead, mainHead)
+	github.assertReads(t, "before any push to main", 2, mainHead)
 
 	files.pushed("acme/widgets", "main", earlierHead, mainHead)
 	readsRoleFile(t, files, "main", claim.RoleImplementer, before)
-	github.assertReads(t, "at the first launch after a push to main", 3, mainHead, mainHead, mainHead)
+	github.assertReads(t, "at the first launch after a push to main", 3, mainHead)
 	readsRoleFile(t, files, "main", claim.RoleImplementer, before)
 	readsRoleFile(t, files, "main", claim.RoleImplementer, before)
 	readsRoleFile(t, files, "main", claim.RoleTester, tester)
-	github.assertReads(t, "while no push moves main", 3, mainHead, mainHead, mainHead, mainHead)
+	github.assertReads(t, "while no push moves main", 3, mainHead, mainHead)
 
 	github.moveBranch("main", movedHead)
 	files.pushed("Acme/Widgets", "main", mainHead, movedHead)
 	readsRoleFile(t, files, "main", claim.RoleImplementer, after)
 	files.pushed("acme/widgets", "main", mainHead, movedHead)
 	readsRoleFile(t, files, "main", claim.RoleImplementer, after)
-	github.assertReads(t, "after a push moved main on", 3, mainHead, mainHead, mainHead, mainHead, movedHead)
+	github.assertReads(t, "after a push moved main on", 3, mainHead, mainHead, movedHead)
 
 	implementer := func(commit string) roleFileLine { return roleFileLine{role: claim.RoleImplementer, commit: commit} }
 	assertRoleFileLines(t, roleLogLines(&logs, "INFO"), implementer(mainHead), implementer(mainHead), implementer(mainHead), implementer(mainHead),
@@ -101,10 +105,11 @@ func TestARoleFileIsReadOfGitHubOnlyAfterAPushMovesItsBranch(t *testing.T) {
 // A push names the commit the default branch stands at only where it moved the branch on from the
 // commit the daemon holds for it. One that did not, such as a push delivered after a later one, as
 // Dispatch's redelivery of a failed delivery can be, or the first after a push that never came,
-// leaves the daemon holding no commit of the branch, so the next launch reads the branch's head and
-// the file at it; so does a push that deleted the branch, after which a read of the head naming a
-// commit is asked again. An hour after the daemon last learned the branch's commit, a launch reads
-// the head again, so a push that never comes leaves a launch on an older file for at most that hour.
+// leaves the daemon holding no commit of the branch, so the next launch reads the branch's head, and
+// the file at it where the daemon holds no copy read there; so does a push that deleted the branch,
+// after which a read of the head naming a commit is asked again. An hour after the daemon last
+// learned the branch's commit, a launch reads the head again, so a push that never comes leaves a
+// launch on an older file for at most that hour.
 func TestALaunchReadsTheBranchsHeadAfterAPushThatDoesNotFollowItsCommitOrAnHour(t *testing.T) {
 	t.Parallel()
 	const path = "/repos/acme/widgets/contents/.legion/roles/merger.md"
@@ -116,26 +121,26 @@ func TestALaunchReadsTheBranchsHeadAfterAPushThatDoesNotFollowItsCommitOrAnHour(
 	readsRoleFile(t, files, "main", claim.RoleMerger, atMain)
 	files.pushed("acme/widgets", "main", earlierHead, mainHead)
 	readsRoleFile(t, files, "main", claim.RoleMerger, atMain)
-	github.assertReads(t, "once a push to main came", 2, mainHead, mainHead)
+	github.assertReads(t, "once a push to main came", 2, mainHead)
 
 	github.moveBranch("main", thirdHead)
 	files.pushed("acme/widgets", "main", movedHead, thirdHead)
 	files.pushed("acme/widgets", "main", mainHead, movedHead)
 	readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
 	readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
-	github.assertReads(t, "after main's pushes came out of order", 3, mainHead, mainHead, thirdHead)
+	github.assertReads(t, "after main's pushes came out of order", 3, mainHead, thirdHead)
 
 	now = now.Add(time.Hour - time.Second)
 	readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
-	github.assertReads(t, "just under an hour after the daemon learned main's commit", 3, mainHead, mainHead, thirdHead)
+	github.assertReads(t, "just under an hour after the daemon learned main's commit", 3, mainHead, thirdHead)
 	now = now.Add(time.Second)
 	readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
 	readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
-	github.assertReads(t, "an hour after the daemon learned main's commit", 4, mainHead, mainHead, thirdHead, thirdHead)
+	github.assertReads(t, "an hour after the daemon learned main's commit", 4, mainHead, thirdHead)
 
 	files.pushed("acme/widgets", "main", thirdHead, record.NoCommit)
 	readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
-	github.assertReads(t, "after a push deleted main", 6, mainHead, mainHead, thirdHead, thirdHead, thirdHead)
+	github.assertReads(t, "after a push deleted main", 6, mainHead, thirdHead)
 }
 
 // A push that comes while a launch reads the branch's head can move the branch past the commit
@@ -164,9 +169,9 @@ func TestAHeadReadAPushOvertakesIsAskedAgain(t *testing.T) {
 	}
 }
 
-// The controller's role file and its repository's skills are held as a worker's file is: once a
-// push to the default branch has come, a launch of the controller reads them once, and the launches
-// after it read nothing of GitHub while no push comes, and are given the skills that read held.
+// The controller's role file and its repository's skills are held as a worker's file is: read once
+// at a commit, and the launches after that read, the first after a push to the default branch among
+// them, read neither again while no push moves the branch, and are given the skills that read held.
 func TestTheControllerReadsNothingOfGitHubBetweenPushes(t *testing.T) {
 	t.Parallel()
 	const file, skill = "# Controller\n", "---\nname: filing\n---\n"
@@ -187,12 +192,12 @@ func TestTheControllerReadsNothingOfGitHubBetweenPushes(t *testing.T) {
 	}
 
 	start("before any push to trunk")
+	trees, blobs := github.treesAndBlobsRead()
 	files.pushed("acme/widgets", "trunk", earlierHead, trunkHead)
 	start("at the first launch after a push to trunk")
-	trees, blobs := github.treesAndBlobsRead()
 	start("while no push moves trunk")
 	start("while no push moves trunk")
-	github.assertReads(t, "while no push moves trunk", 2, trunkHead, trunkHead)
+	github.assertReads(t, "while no push moves trunk", 2, trunkHead)
 	if againTrees, againBlobs := github.treesAndBlobsRead(); len(againTrees) != len(trees) || len(againBlobs) != len(blobs) {
 		t.Fatalf("while no push moves trunk, the controller's launches read the trees %q and the blobs %q, want none",
 			againTrees[len(trees):], againBlobs[len(blobs):])
@@ -202,7 +207,8 @@ func TestTheControllerReadsNothingOfGitHubBetweenPushes(t *testing.T) {
 // The daemon's own workflow tells its role files each push it applies to a base, once the push's
 // fact commits: a push to a repository's default branch that follows the commit a launch's read of
 // the branch's head learned names the commit the next launch reads the role file at, where GitHub's
-// head would answer the commit before it.
+// head would answer the commit before it. The role files' reads of branches' heads keep their
+// answers in the workflow's own ETags, so a head that has not moved costs GitHub's 304.
 func TestTheDaemonsWorkflowTellsItsRoleFilesThePushesItApplies(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -224,6 +230,9 @@ func TestTheDaemonsWorkflowTellsItsRoleFilesThePushesItApplies(t *testing.T) {
 		After: movedHead}, w.handlers...)
 	launch()
 
+	if w.roleFiles.etags == nil || w.roleFiles.etags != w.etags {
+		t.Fatalf("the workflow's role files keep their head reads' answers in %p, want the workflow's own ETags %p", w.roleFiles.etags, w.etags)
+	}
 	if read := w.roleFiles.keptFile(roleFileKey(widgets, claim.RoleImplementer)); read.commit != movedHead {
 		t.Fatalf("the launch after the second push read the role file at %s, want %s, the commit the push left main at", read.commit, movedHead)
 	}
@@ -256,7 +265,7 @@ func recordingRoleFiles(github *roleFileGitHub) (files *repositoryRoles, logs *b
 // launches of the implementer learned that main stands at mainHead and hold the copy read there,
 // after which a push moved main on to movedHead, where GitHub's head of main stands too, so the
 // next launch reads only the file at movedHead. GitHub has been asked main's head twice and the
-// implementer's file at mainHead twice. Its waits are recordingRoleFiles'.
+// implementer's file at mainHead once. Its waits are recordingRoleFiles'.
 func pushedPastMain(t *testing.T, held map[string]string) (github *roleFileGitHub, files *repositoryRoles, logs *bytes.Buffer, waits *[]time.Duration) {
 	t.Helper()
 	github = newRoleFileGitHub(t, held)
@@ -296,7 +305,7 @@ func TestALaunchAsksAgainForAFileGitHubAnswered404ForAtAPushedCommit(t *testing.
 
 	readsRoleFile(t, files, "main", claim.RoleImplementer, textAfterPush)
 
-	github.assertReads(t, "after a 404 at the pushed commit", 2, mainHead, mainHead, movedHead, movedHead)
+	github.assertReads(t, "after a 404 at the pushed commit", 2, mainHead, movedHead, movedHead)
 	if len(*waits) != 1 || (*waits)[0] < time.Second || (*waits)[0] > 10*time.Second {
 		t.Fatalf("the launch waited %v before it asked again, want one wait of a few seconds", *waits)
 	}
@@ -312,11 +321,11 @@ func TestASecond404AtAPushedCommitKeepsTheLastCopyAndTheNextLaunchReadsTheHead(t
 	github.serveLater(movedHead, 2)
 
 	readsRoleFile(t, files, "main", claim.RoleImplementer, textBeforePush)
-	github.assertReads(t, "after two 404s at the pushed commit", 2, mainHead, mainHead, movedHead, movedHead)
+	github.assertReads(t, "after two 404s at the pushed commit", 2, mainHead, movedHead, movedHead)
 	assertRoleFileLines(t, roleLogLines(logs, "WARN"), roleFileLine{role: claim.RoleImplementer, commit: mainHead, also: []string{movedHead}})
 
 	readsRoleFile(t, files, "main", claim.RoleImplementer, textAfterPush)
-	github.assertReads(t, "at the launch after it", 3, mainHead, mainHead, movedHead, movedHead, movedHead)
+	github.assertReads(t, "at the launch after it", 3, mainHead, movedHead, movedHead, movedHead)
 	if len(*waits) != 1 {
 		t.Fatalf("the launches waited %v, want the one wait before the second read at the pushed commit", *waits)
 	}
@@ -335,7 +344,7 @@ func TestARoleWithNoCopyReadsTheHeadWhereGitHubTwiceKnowsNoPushedCommit(t *testi
 	github.serveLater(movedHead, 2)
 
 	readsRoleFile(t, files, "main", claim.RoleReviewer, reviewer)
-	github.assertReads(t, "after two 404s at the pushed commit for a role with no copy", 3, mainHead, mainHead, movedHead, movedHead, movedHead)
+	github.assertReads(t, "after two 404s at the pushed commit for a role with no copy", 3, mainHead, movedHead, movedHead, movedHead)
 	if len(*waits) != 1 {
 		t.Fatalf("the launch waited %v, want the one wait before the second read at the pushed commit", *waits)
 	}
@@ -344,7 +353,66 @@ func TestARoleWithNoCopyReadsTheHeadWhereGitHubTwiceKnowsNoPushedCommit(t *testi
 	}
 
 	readsRoleFile(t, files, "main", claim.RoleImplementer, textAfterPush)
-	github.assertReads(t, "at the implementer's launch after it", 4, mainHead, mainHead, movedHead, movedHead, movedHead, movedHead)
+	github.assertReads(t, "at the implementer's launch after it", 4, mainHead, movedHead, movedHead, movedHead, movedHead)
+	if whole, want := github.headsAnsweredWhole(), []string{mainHead, movedHead}; !slices.Equal(whole, want) {
+		t.Fatalf("GitHub answered main's head whole at %q, want %q: the reviewer's read of the head after the 404s asks on condition too", whole, want)
+	}
+}
+
+// A launch that asks once more where GitHub knows no such commit never takes the answer of a read
+// that asks once. A role with no copy whose file GitHub twice answers it knows no such commit for,
+// at the commit a push named, reads the branch's head and asks for the file at it once; a launch of
+// that role that comes while that read is in flight holds no commit of the branch any more, reads
+// the head, and asks for the file itself rather than wait for that read, so GitHub's third answer
+// that it knows no such commit, whichever launch it goes to, is followed by a wait and one more
+// read for the second launch, which gets the file.
+func TestALaunchThatAsksAgainNeverTakesTheAnswerOfAReadThatAsksOnce(t *testing.T) {
+	t.Parallel()
+	const reviewer = "# Reviewer\n"
+	held := atBothHeads()
+	held[reviewerRolePath] = reviewer
+	github, files, _, _ := pushedPastMain(t, held)
+	// The two launches below wait on goroutines of their own, so their waits end at once and are
+	// recorded nowhere.
+	files.wait = func(time.Duration) <-chan time.Time {
+		ended := make(chan time.Time, 1)
+		ended <- time.Time{}
+		return ended
+	}
+	github.serveLater(movedHead, 3)
+	answer := make(chan struct{})
+	release := sync.OnceFunc(func() { close(answer) })
+	t.Cleanup(release)
+	// The first launch reads main's head only after GitHub twice knew no pushed commit, and GitHub
+	// holds its answer to every read of the reviewer's file from that read of the head on.
+	github.whileReadingHead(func() { github.heldPath, github.heldUntil = reviewerRolePath, answer })
+	launch := func() <-chan string {
+		text := make(chan string, 1)
+		go func() {
+			role, err := files.read(context.Background(), ghrepo.MustParse("acme/widgets"), "main", claim.RoleReviewer)
+			if err != nil {
+				text <- "the read failed: " + err.Error()
+				return
+			}
+			text <- role.Text
+		}()
+		return text
+	}
+
+	before := len(github.contentsReads())
+	first := launch()
+	testwait.Eventually(t, "the first launch to ask once for reviewer.md at the commit main's head names",
+		func() bool { return len(github.contentsReads()) == before+3 })
+	second := launch()
+	testwait.Eventually(t, "the second launch to ask GitHub for reviewer.md itself while the first launch's read is in flight",
+		func() bool { return len(github.contentsReads()) == before+4 })
+	release()
+	if text := testwait.Receive(t, "the second launch", second); text != reviewer {
+		t.Fatalf("the launch beside a read that asks once gave %q, want %q", text, reviewer)
+	}
+	if text := testwait.Receive(t, "the first launch", first); text != reviewer && !strings.Contains(text, "knows no such commit") {
+		t.Fatalf("the launch that asked once gave %q, want the file or the failed read of a commit GitHub knows not", text)
+	}
 }
 
 // A plain 404 for a role's file at the commit the daemon holds is no file, whichever role's read of
@@ -361,7 +429,7 @@ func TestARoleWithNoFileGetsNoFileAtTheCommitAnotherRoleLearned(t *testing.T) {
 
 	readsRoleFile(t, files, "main", claim.RoleReviewer, "")
 
-	github.assertReads(t, "after the reviewer's launch", 2, mainHead, mainHead, mainHead)
+	github.assertReads(t, "after the reviewer's launch", 2, mainHead, mainHead)
 	assertNoWaitNorWarning(t, "at the reviewer's launch", logs, waits)
 }
 
@@ -373,7 +441,7 @@ func TestAPushThatDeletesARoleFileGivesTheNextLaunchNoFile(t *testing.T) {
 
 	readsRoleFile(t, files, "main", claim.RoleImplementer, "")
 
-	github.assertReads(t, "after the push that deleted the file", 2, mainHead, mainHead, movedHead)
+	github.assertReads(t, "after the push that deleted the file", 2, mainHead, movedHead)
 	assertNoWaitNorWarning(t, "at the launch after the deletion", logs, waits)
 }
 
@@ -392,14 +460,14 @@ func TestTwoRolesWithNoFileReadNothingAtTheirSecondLaunchesAfterAPush(t *testing
 	launchBoth()
 	files.pushed("acme/widgets", "main", earlierHead, mainHead)
 	launchBoth()
-	github.assertReads(t, "once a push to main came", 3, mainHead, mainHead, mainHead)
+	github.assertReads(t, "once a push to main came", 3, mainHead, mainHead)
 
 	github.moveBranch("main", movedHead)
 	files.pushed("acme/widgets", "main", mainHead, movedHead)
 	launchBoth()
-	github.assertReads(t, "at each role's first launch after the push", 3, mainHead, mainHead, mainHead, movedHead, movedHead)
+	github.assertReads(t, "at each role's first launch after the push", 3, mainHead, mainHead, movedHead, movedHead)
 	launchBoth()
-	github.assertReads(t, "at each role's second launch after the push", 3, mainHead, mainHead, mainHead, movedHead, movedHead)
+	github.assertReads(t, "at each role's second launch after the push", 3, mainHead, mainHead, movedHead, movedHead)
 	assertNoWaitNorWarning(t, "at the launches after the push", logs, waits)
 }
 
@@ -478,7 +546,7 @@ func TestA404WithAnUnknownMessageIsNoFileEachLaunchReadsAgain(t *testing.T) {
 	assertRoleFileLines(t, roleLogLines(logs, "WARN"), unknown, unknown)
 	github.answerFiles(http.StatusOK)
 	readsRoleFile(t, files, "main", claim.RoleImplementer, textAfterPush)
-	github.assertReads(t, "once GitHub answers the file", 2, mainHead, mainHead, movedHead, movedHead, movedHead)
+	github.assertReads(t, "once GitHub answers the file", 2, mainHead, movedHead, movedHead, movedHead)
 	if len(*waits) != 0 {
 		t.Fatalf("the launches waited %v, want no wait: only a 404 saying GitHub knows no such commit is asked again", *waits)
 	}
@@ -501,16 +569,17 @@ func TestAnHourAfterTheNewestPushAHeadReadNamingAnotherCommitIsLearned(t *testin
 	now = now.Add(time.Hour)
 	readsRoleFile(t, files, "main", claim.RoleImplementer, textAfterPush)
 	readsRoleFile(t, files, "main", claim.RoleImplementer, textAfterPush)
-	github.assertReads(t, "an hour after the newest push the daemon heard", 3, mainHead, mainHead, movedHead)
+	github.assertReads(t, "an hour after the newest push the daemon heard", 3, mainHead, movedHead)
 	if len(*waits) != 0 {
 		t.Fatalf("the launches waited %v, want no wait an hour after the newest push", *waits)
 	}
 }
 
 // An unsure answer, GitHub's 404 for a role file with a message it gives neither for a missing file
-// nor for an unknown commit, is kept as no copy at all, the controller's among them: the launch goes
-// ahead with no file, and a later read that fails, here Dispatch's list of the project's default
-// repository, is answered from the controller's last good file, never from the unsure answer.
+// nor for an unknown commit, is kept as no copy at all, the controller's among them: the launch
+// after the default branch moved, which GitHub gives that answer, goes ahead with no file, and a
+// later read that fails, here Dispatch's list of the project's default repository, is answered from
+// the controller's last good file, never from the unsure answer.
 func TestAnUnsureAnswerNeverReplacesTheControllersLastGoodFile(t *testing.T) {
 	t.Parallel()
 	const controller = "Answer requests in the thread.\n"
@@ -522,6 +591,7 @@ func TestAnUnsureAnswerNeverReplacesTheControllersLastGoodFile(t *testing.T) {
 	if role, err := files.controller(ctx); err != nil || role.Text != controller {
 		t.Fatalf("controller = %q, %v; want the default repository's file", role.Text, err)
 	}
+	github.moveBranch("trunk", movedHead)
 	github.answerFiles(http.StatusNotFound)
 	if role, err := files.controller(ctx); err != nil || role.Text != "" {
 		t.Fatalf("controller while GitHub's 404 names neither a missing file nor an unknown commit = %q, %v; want no file", role.Text, err)
@@ -603,7 +673,7 @@ func TestAForcePushBackFromTheHeldCommitNamesTheCommitItLeftTheBranchAt(t *testi
 	files.pushed("acme/widgets", "main", movedHead, mainHead)
 
 	readsRoleFile(t, files, "main", claim.RoleImplementer, textBeforePush)
-	github.assertReads(t, "after a force push back from the held commit", 2, mainHead, mainHead, movedHead, mainHead)
+	github.assertReads(t, "after a force push back from the held commit", 2, mainHead, movedHead, mainHead)
 	if len(*waits) != 0 {
 		t.Fatalf("the launches waited %v, want no wait", *waits)
 	}

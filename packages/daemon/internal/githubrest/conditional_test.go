@@ -316,3 +316,69 @@ func TestTwoScopesKeepTheirConditionalAnswersApart(t *testing.T) {
 		t.Fatalf("GitHub was sent %q, want %q: no scope sends another scope's ETag, and no client without a scope sends one", sent, want)
 	}
 }
+
+// A conditional read of a list keeps no answer of a last page that holds a whole page of items:
+// GitHub can list one more item on a page of its own and leave the full page's body, and so its
+// ETag, as they were, answering it 304 with no Link header, and a kept answer naming no next page
+// would leave that item unread. So each read asks that page whole and finds the page GitHub added.
+// A last page that is not full is kept, as is a full page that names a next one: a read of the
+// list GitHub has not changed since is answered 304 on both.
+func TestAFullLastPageIsReadWholeSoAPageGitHubAddsIsRead(t *testing.T) {
+	const first, added = "/repos/acme/widgets/pulls/86/reviews", "/repositories/42/pulls/86/reviews"
+	var full []string
+	for n := range pageSize {
+		full = append(full, "review-"+strconv.Itoa(n))
+	}
+	var mu sync.Mutex
+	grown := false
+	sent := map[string][]string{}
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		sent[r.URL.Path] = append(sent[r.URL.Path], r.Header.Get("If-None-Match"))
+		items, etag := full, `"full-page"`
+		switch {
+		case r.URL.Path == added && grown:
+			items, etag = []string{"review-added"}, `"added-page"`
+		case r.URL.Path != first:
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if r.URL.Path == first && grown {
+			w.Header().Set("Link", "<"+server.URL+added+`?per_page=100&page=2>; rel="next"`)
+		}
+		body, _ := json.Marshal(items)
+		w.Write(body)
+	}))
+	defer server.Close()
+	client := Client{Token: "token", API: server.URL + "/repos/acme/widgets", Scope: "implement write acme"}.WithETags(NewETags(1 << 20))
+	read := func(step string, want int) {
+		t.Helper()
+		got, err := GetPages[string](context.Background(), client, "/pulls/86/reviews")
+		if err != nil || len(got) != want {
+			t.Fatalf("%s, GetPages answered %d reviews, %v; want %d", step, len(got), err, want)
+		}
+	}
+
+	read("the first read of one full page", pageSize)
+	mu.Lock()
+	grown = true
+	mu.Unlock()
+	read("once GitHub lists a review on a page of its own", pageSize+1)
+	read("once GitHub has not changed the list since", pageSize+1)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"", "", `"full-page"`}; !slices.Equal(sent[first], want) {
+		t.Fatalf("the reads of the first page sent the conditions %q, want %q: asked whole while it was the last page, and on condition once it named a next one", sent[first], want)
+	}
+	if want := []string{"", `"added-page"`}; !slices.Equal(sent[added], want) {
+		t.Fatalf("the reads of the added page sent the conditions %q, want %q: a last page that is not full is kept", sent[added], want)
+	}
+}

@@ -41,7 +41,10 @@ type githubReview struct {
 // the workflow would hold as the newest had every webhook arrived (reviewToApply), as the
 // intake.PullRequestReview fact the webhook would have carried, which the workflow decides as it
 // decides the webhook's. One read costs one request per hundred of the pull request's reviews, on
-// the installation the rest of the read uses.
+// the installation the rest of the read uses, each asked on condition of the last answer for that
+// page this process holds (etags), so a page GitHub has not changed since is GitHub's 304, which
+// costs that installation's rate limit nothing; a last page holding a hundred reviews is asked
+// whole each time, since GitHub can add a page after it without changing it (githubrest's getPage).
 //
 // It reads in every phase, not only while a review round is open, because the workflow records a
 // deciding review as the pull request's newest (record.PullRequest.ReviewSeen) whatever phase the
@@ -69,7 +72,7 @@ type githubReview struct {
 // meets. Each such failure is logged and applies nothing, and the next read of the issue asks
 // again.
 func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubrest.Client, pr record.PullRequest) (review int64, unread, stop bool) {
-	reviews, err := githubrest.GetPages[githubReview](read, github, fmt.Sprintf("/pulls/%d/reviews", pr.Number))
+	reviews, err := githubrest.GetPages[githubReview](read, github.WithETags(w.etags), fmt.Sprintf("/pulls/%d/reviews", pr.Number))
 	if err != nil {
 		if ctx.Err() != nil {
 			return 0, false, true
