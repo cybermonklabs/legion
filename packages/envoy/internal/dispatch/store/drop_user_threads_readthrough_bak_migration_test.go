@@ -103,7 +103,7 @@ func TestMigrationRefusesToDropTheCopyWhereAnObjectDependsOnIt(t *testing.T) {
 	err := store.migrate(ctx, migrationsThrough(t, dropUserThreadsReadThroughBakVersion))
 	// The drop has no cascade, so Postgres refuses it for the view: dependent_objects_still_exist.
 	if !ReadSQLState(err).Is(pgerrcode.DependentObjectsStillExist) {
-		t.Errorf("migrate to %d over a copy a view depends on = %v, want the drop refused with SQLSTATE 2BP01 rather than cascade to the view", dropUserThreadsReadThroughBakVersion, err)
+		t.Errorf("migrate to %d over a copy a view depends on = %v, want the drop refused with SQLSTATE %s rather than cascade to the view", dropUserThreadsReadThroughBakVersion, err, pgerrcode.DependentObjectsStillExist)
 	}
 
 	for _, relation := range []string{"public.user_threads_readthrough_bak_20261105", "public.user_threads_readthrough_bak_logins"} {
