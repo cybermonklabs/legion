@@ -116,6 +116,7 @@ go_test(
         "size_journal_test.go",
         "size_test.go",
         "staging_acceptance_test.go",
+        "staging_access_test.go",
         "staging_audit_regressions_test.go",
         "staging_build_test.go",
         "staging_ci_setup_test.go",
