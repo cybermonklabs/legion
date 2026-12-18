@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The plain-words skill's link test now says that on a page people outside the company can read,
+  such as a public repository's pull request, review, issue or commit, a link to a private host
+  works for nobody and names that host: a Dispatch record is cited there by its `dispatch://`
+  reference with words that describe it, and nothing private is linked.
+time: 2026-12-18T13:16:01Z
+custom:
+  Issue: LINUX-2501
