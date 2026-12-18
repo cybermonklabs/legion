@@ -101,6 +101,7 @@ go_test(
         "task_suffix_test.go",
         "taskdir_fixture_test.go",
         "testhelpers_test.go",
+        "warm_test.go",
         "work_test.go",
         "workspace_test.go",
     ],
