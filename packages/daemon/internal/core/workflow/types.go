@@ -104,6 +104,9 @@ type State struct {
 	OpenRuns        []OpenRun
 	TreeWaits       bool
 	MergeCannotLand bool
+	// OpenStep is the open run of a step of the event's task (record.Store.OpenStep), which the
+	// architect's move back is fenced on; zero where no event names a task or no step is open.
+	OpenStep StepEntry
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -111,6 +114,16 @@ type State struct {
 type RoleEntry struct {
 	Role  string
 	Entry int64
+}
+
+// StepEntry is one run of a step as the record counts it (record.StepEntry): its task, the kind and
+// the place of its place, and the count of starts of that place that began it. The zero value is no
+// run.
+type StepEntry struct {
+	Task   string
+	Kind   string
+	Place  int64
+	Starts int64
 }
 
 type PullRequest struct {
@@ -289,6 +302,15 @@ const (
 	// EventAwaitAgent hands the core a start the engine's start found its step's agent busy for, so
 	// the core holds the one wait for that agent: the engine writes no wait of its own.
 	EventAwaitAgent EventKind = "await_agent"
+	// EventBackward is a move back (request_backward_move) of a task by the worker of its step or by
+	// the issue's architect from accepting: the core judges it and returns the task.
+	EventBackward EventKind = "backward"
+	// EventRetry is the one restart of a step's worker (legion claims retry): the core re-sends the
+	// entry the step stands on, or keeps the start held for a busy agent, fresh where it asks.
+	EventRetry EventKind = "retry"
+	// EventWorkerLost says the session of a step's worker ended with none running (a failed claim):
+	// the core owes the entry of its step again, so the issue's architect is told.
+	EventWorkerLost EventKind = "worker_lost"
 )
 
 type Event struct {
@@ -304,6 +326,45 @@ type Event struct {
 	AgentStart      Owe
 
 	Starting StartPlace
+
+	Backward   Backward
+	Retry      Retry
+	WorkerLost WorkerLost
+}
+
+// Backward is a move back of Task, asked by the worker of its step in Role, or by the issue's
+// architect from accepting, to the phase To (ReturnTo, the place of the step it names, 0 for none),
+// with its Reason. By is the claim that asked it; Entry the entry a phase worker's claim serves (the
+// engine's PhaseEntry); Generation and Run the generation and the run of accepting the architect's
+// route read.
+type Backward struct {
+	Task       string
+	Role       string
+	To         Phase
+	ReturnTo   int64
+	Reason     string
+	By         string
+	Entry      int64
+	Generation int64
+	Run        StepEntry
+}
+
+// Retry is a retry of the worker of Role's step (legion claims retry, the controller's and the agent
+// door's retry): of Task where it names one, by Claim where it names one, Fresh where it asks for a
+// fresh session, with its Reason.
+type Retry struct {
+	Task   string
+	Role   string
+	Claim  string
+	Fresh  bool
+	Reason string
+}
+
+// WorkerLost is the session of Claim, working Role, ended with no running session: a request
+// between cores, no hold.
+type WorkerLost struct {
+	Claim string
+	Role  string
 }
 
 // StartPlace is the place of a task a start is about to begin at, on the line of the issue's plan
@@ -399,6 +460,21 @@ func NewSettleStartAgain(at core.Time, task string, place, entry int64, role str
 	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place, Entry: entry, Role: role}}
 }
 
+// NewBackward is a move back b (EventBackward).
+func NewBackward(at core.Time, b Backward) Event {
+	return Event{Kind: EventBackward, At: at, Backward: b}
+}
+
+// NewRetry is a retry r of a step's worker (EventRetry).
+func NewRetry(at core.Time, r Retry) Event {
+	return Event{Kind: EventRetry, At: at, Retry: r}
+}
+
+// NewWorkerLost says the session of w's claim ended with none running (EventWorkerLost).
+func NewWorkerLost(at core.Time, w WorkerLost) Event {
+	return Event{Kind: EventWorkerLost, At: at, WorkerLost: w}
+}
+
 // NewAgentAvailable reconciles waiting starts after the record writes a run end or a task change.
 func NewAgentAvailable(at core.Time, generation int64) Event {
 	return Event{Kind: EventAgentAvailable, At: at, AgentGeneration: generation}
@@ -453,6 +529,11 @@ const EffectReadMergeState EffectKind = "read_merge_state"
 // EffectTakeMerge has the runner take, at the move into merging, a merge GitHub already made of the
 // task's pull request as the issue's own: no merger starts, and the issue enters verifying.
 const EffectTakeMerge EffectKind = "take_merge"
+
+// EffectCarryDefects has the carrier record the open defects of the task's generation, which a move
+// back out of the retro or the merge carries and the start of the place it reaches names, before it
+// carries that start. Step names the task, the place it left and that place's role.
+const EffectCarryDefects EffectKind = "carry_defects"
 
 // PullRequestKey names a pull request by its repository and number, as workflow.PullRequestKey does
 // for the engine's Config.ReadMergeState.
@@ -528,6 +609,10 @@ type Owe struct {
 	// FromAgentWait makes the carrier use the original persisted WaitedStart rather than
 	// reconstructing its pull selection, first-start flag, task and readmission.
 	FromAgentWait bool
+	// Fresh says the start this owe makes retries its claim in a fresh session, as a retry asks: a
+	// start held for a busy agent keeps it, its release owes it so, and the sessions core reads it
+	// when it starts the agent.
+	Fresh bool
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and

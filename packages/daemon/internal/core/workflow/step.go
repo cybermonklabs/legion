@@ -28,6 +28,12 @@ func Step(s State, e Event) (State, []Effect) {
 		return settle(s, e.At)
 	case EventSettleStart:
 		return settleStart(s, e.At, e.Starting)
+	case EventBackward:
+		return backward(s, e.At, e.Backward)
+	case EventRetry:
+		return retry(s, e.At, e.Retry)
+	case EventWorkerLost:
+		return workerLost(s, e.At, e.WorkerLost)
 	case EventWorkPoint:
 		if e.Point.Kind == "start" {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)
@@ -403,11 +409,13 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 		st.tellEnded(ended)
 		return
 	}
-	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{})
+	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{}, false)
 }
 
-// enterReady raises the entry only after the start's holds and agent wait have cleared.
-func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bool, carried Handoff, reason string, ended Notice, fromAgent bool, failed FailedInput) {
+// enterReady raises the entry only after the start's holds and agent wait have cleared. fresh is the
+// Fresh of the held start a release owes (agentAvailable, awaitAgent): a start held fresh is owed
+// fresh; every move's own entry passes false.
+func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bool, carried Handoff, reason string, ended Notice, fromAgent bool, failed FailedInput, fresh bool) {
 	if !fromAgent {
 		st.mootAgentTask(t.ID, core.EntrySuperseded)
 	}
@@ -437,7 +445,7 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
-		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent})
+		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent, Fresh: fresh})
 	st.rememberRunningAgent(t, step, claim)
 	st.tellEnded(ended)
 	if pr := st.s.PullRequest; step.Phase == Merging && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase {

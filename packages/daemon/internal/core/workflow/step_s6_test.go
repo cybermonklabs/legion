@@ -1,0 +1,330 @@
+package workflow
+
+import (
+	"reflect"
+	"slices"
+	"testing"
+)
+
+// The move back, the retry and the lost worker, each on a state of the copy's witnesses (Proofs.lean's
+// Witness.at_: task a on the line planner, implementer, tester, reviewer, retro, merger), matched to
+// the engine test whose behaviour it keeps, with the engine's words. The copy's S6Cases.lean states
+// the same cases.
+
+func s6Line() []LineStep {
+	return []LineStep{
+		{Phase: Planning, Role: Planner, Claim: "p"},
+		{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true},
+		{Phase: Testing, Role: Tester, Claim: "t"},
+		{Phase: Reviewing, Role: Reviewer, Claim: "v"},
+		{Phase: Retro, Role: Implementer, Claim: "i"},
+		{Phase: Merging, Role: Merger, Claim: "m"},
+	}
+}
+
+func s6Run(place int64, role, claim string, entry int64) Run {
+	return Run{Task: "a", Place: place, Role: role, Claim: claim, Entry: entry, Given: true}
+}
+
+// s6At is task a running at place, each step before it and its own entered once; its pull request
+// open at h2, GitHub's merge state of it clean.
+func s6At(place int64) State {
+	runs := []Run{s6Run(1, Planner, "p", 1), s6Run(2, Implementer, "i", 1), s6Run(3, Tester, "t", 1), s6Run(4, Reviewer, "v", 1),
+		s6Run(5, Implementer, "i", 2), s6Run(6, Merger, "m", 1)}
+	return State{Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect",
+		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2", MergeState: "clean"},
+		Tasks:       []Task{{ID: "a", Line: s6Line(), At: place, State: TaskRunning}},
+		Runs:        runs[:min(int(place), len(runs))]}
+}
+
+func testerBack() Backward {
+	return Backward{Task: "a", Role: Tester, To: Implementing, Reason: "the head fails", By: "t", Entry: 1}
+}
+
+func backAt(s State, b Backward) (State, []Effect) { return Step(s, NewBackward(200, b)) }
+
+func kinds(effects []Effect) []EffectKind {
+	out := make([]EffectKind, len(effects))
+	for i, e := range effects {
+		out[i] = e.Kind
+	}
+	return out
+}
+
+func refusalWords(effects []Effect) []string {
+	var out []string
+	for _, e := range effects {
+		out = append(out, e.Refuse.Words)
+	}
+	return out
+}
+
+func refusalCodes(effects []Effect) []string {
+	var out []string
+	for _, e := range effects {
+		out = append(out, e.Refuse.Code)
+	}
+	return out
+}
+
+// G1: no move back changes a task whose work is on main (engine_test.go's
+// TestABackwardMoveOfAMergedIssueIsRefused).
+func TestStepBackwardOfWorkOnMainIsRefused(t *testing.T) {
+	t.Parallel()
+	merged := s6At(3)
+	merged.Tasks[0].PullState = PullRequestMerged
+	next, effects := backAt(merged, testerBack())
+	if got := refusalCodes(effects); !slices.Equal(got, []string{"BACKWARD_REFUSED"}) {
+		t.Fatalf("the move back of work on main answered %v, want one BACKWARD_REFUSED", got)
+	}
+	if got, want := refusalWords(effects), []string{backwardMergedWords(Tester, "L-7", Implementing)}; !slices.Equal(got, want) {
+		t.Errorf("the refusal says %q, want %q", got, want)
+	}
+	if !reflect.DeepEqual(next.Tasks, merged.Tasks) {
+		t.Errorf("the refused move back left the tasks %+v, want them unchanged", next.Tasks)
+	}
+}
+
+// The tester's move back enters implementing moved back, counts one return (G5's core half), tells the
+// owner the move in its words, ends the tester's run failed and returned, and posts the reason
+// (engine_test.go's TestABackwardMovesNoticeNamesTheMoveAndItsReason, backward_reason_test.go's
+// TestABackwardMoveThatKeepsItsStatusPostsItsReasonAsAMessage).
+func TestStepBackwardOfTheTesterMovesTheTaskBack(t *testing.T) {
+	t.Parallel()
+	next, effects := backAt(s6At(3), testerBack())
+	if got, want := kinds(effects), []EffectKind{EffectOweTask, EffectOpen, EffectNotice, EffectEndStep, EffectPost}; !slices.Equal(got, want) {
+		t.Fatalf("the move back emitted %v, want %v", got, want)
+	}
+	if a := next.Tasks[0]; a.At != 2 || a.Pass != 1 {
+		t.Errorf("task a stands at %d with Pass %d, want 2 and 1", a.At, a.Pass)
+	}
+	if !effects[0].Owe.MovedBack {
+		t.Error("the implementer's task is not owed moved back")
+	}
+	if got, want := effects[2].Notice.Why, backwardNoticeWords(Implementing, Tester, "the head fails"); got != want {
+		t.Errorf("the notice says %q, want %q", got, want)
+	}
+	if step := effects[3].Step; step.Result != ResultFailed || step.ReturnedTo != 2 {
+		t.Errorf("the tester's run ended %+v, want failed and returned to 2", step)
+	}
+	if got, want := effects[4].Message.Body, "Legion moved this issue from testing back to implementing at the tester's request: the head fails."; got != want {
+		t.Errorf("the post says %q, want %q", got, want)
+	}
+}
+
+func TestStepBackwardRefusals(t *testing.T) {
+	t.Parallel()
+	reentered := s6At(3)
+	reentered.Runs = append(slices.Clone(reentered.Runs), s6Run(3, Tester, "t", 2))
+	reviewer := testerBack()
+	reviewer.Role, reviewer.By = Reviewer, "v"
+	toReviewing := testerBack()
+	toReviewing.To = Reviewing
+	wrongPhase := testerBack()
+	wrongPhase.ReturnTo = 1
+	notBefore := testerBack()
+	notBefore.ReturnTo, notBefore.To = 3, Testing
+	staleGeneration := testerBack()
+	staleGeneration.Role, staleGeneration.Generation = Architect, 2
+	for _, c := range []struct {
+		name string
+		s    State
+		b    Backward
+		code string
+		word string
+	}{
+		// backward_entry_test.go's TestAMoveBackOfAnEntryRaisedSinceMovesNothing.
+		{"an entry behind the one the phase stands on", reentered, testerBack(), "BACKWARD_REFUSED", backwardStaleWords("L-7", Tester, Testing, 2, 1)},
+		// accepting_test.go's TestAPlannersBackwardMoveFromAcceptingIsRefused.
+		{"a role that does not run the step", s6At(3), reviewer, "BACKWARD_REFUSED",
+			backwardNotTheRoleWords(Testing, "L-7", "the tester's", Reviewer, Implementing)},
+		// engine_test.go's TestABackwardMoveNoRowServesIsRefused.
+		{"no earlier place runs as the phase named", s6At(3), toReviewing, "BACKWARD_REFUSED",
+			backwardUnservedWords(Testing, Reviewing, Tester, "L-7")},
+		// deployment_step_test.go's TestABackwardMoveNamesItsPlaceWithReturnTo.
+		{"returnTo names a step of another phase", s6At(3), wrongPhase, "BACKWARD_REFUSED",
+			backwardReturnPhaseWords(1, 1, Planner, "a", Planning, Implementing)},
+		{"returnTo names a step not before the one that moves back", s6At(3), notBefore, "BACKWARD_REFUSED",
+			backwardReturnNotBeforeWords(3, Tester, "a", "L-7", "step 3 (tester)")},
+		// awaiting_children_test.go: the architect's move back is fenced on the generation its route read.
+		{"the architect's move of another generation", s6At(3), staleGeneration, "BACKWARD_STALE_GENERATION",
+			backwardStaleGenerationWords("L-7", 2, 3)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			next, effects := backAt(c.s, c.b)
+			if got := refusalCodes(effects); !slices.Equal(got, []string{c.code}) {
+				t.Fatalf("the move back answered %v, want one %s", got, c.code)
+			}
+			if got := effects[0].Refuse.Words; got != c.word {
+				t.Errorf("the refusal says %q, want %q", got, c.word)
+			}
+			want := c.s
+			want.LastEffect++
+			if !reflect.DeepEqual(next, want) {
+				t.Errorf("the refused move back changed the state:\n%s\nwant only the effect counter raised", encoded(next))
+			}
+		})
+	}
+}
+
+// deployment_step_test.go's TestABackwardMoveNamesItsPlaceWithReturnTo: returnTo names the place.
+func TestStepBackwardWithReturnToMovesToThatPlace(t *testing.T) {
+	t.Parallel()
+	b := testerBack()
+	b.To, b.ReturnTo = Planning, 1
+	if next, _ := backAt(s6At(3), b); next.Tasks[0].At != 1 {
+		t.Errorf("the move back with returnTo 1 left task a at %d, want 1", next.Tasks[0].At)
+	}
+}
+
+// deployment_step_test.go's TestAMoveBackFromTheRetroOrTheMergeNamesItsStepWithReturnTo: the merger's
+// move back out of the merge carries the open defects first, and ends no retro beside the merge.
+func TestStepBackwardOutOfTheMergeCarriesTheDefectsFirst(t *testing.T) {
+	t.Parallel()
+	b := testerBack()
+	b.Role, b.By = Merger, "m"
+	_, effects := backAt(s6At(6), b)
+	if got, want := kinds(effects), []EffectKind{EffectCarryDefects, EffectOweTask, EffectOpen, EffectNotice, EffectEndStep, EffectPost}; !slices.Equal(got, want) {
+		t.Fatalf("the merger's move back emitted %v, want %v", got, want)
+	}
+	if got := effects[0].Step; got.Task != "a" || got.Place != 6 || got.Role != Merger {
+		t.Errorf("carry_defects names %+v, want task a's merge, place 6, the merger", got)
+	}
+}
+
+func testerRetry() Retry { return Retry{Role: Tester, Claim: "t", Reason: "again"} }
+
+func retryAt(s State, r Retry) (State, []Effect) { return Step(s, NewRetry(200, r)) }
+
+// G3, the free half: a retry of a step that runs free owes its entry again, raising none, fresh where
+// it asks for a fresh session; where the core owes it already, it re-sends it with no second open
+// (entry_test.go's TestAHeldPhasesRetryRaisesNoEntry).
+func TestStepRetryOwesTheEntryAgain(t *testing.T) {
+	t.Parallel()
+	fresh := testerRetry()
+	fresh.Fresh = true
+	next, effects := retryAt(s6At(3), fresh)
+	if got := kinds(effects); !slices.Equal(got, []EffectKind{EffectOweEntry, EffectOpen}) {
+		t.Fatalf("the retry emitted %v, want owe_entry and open", got)
+	}
+	if o := effects[0].Owe; o.Entry != 1 || !o.Fresh {
+		t.Errorf("the retry owes %+v, want entry 1 again, fresh", o)
+	}
+	if !reflect.DeepEqual(next.Runs, s6At(3).Runs) {
+		t.Errorf("the retry changed the runs to %+v, want no entry raised", next.Runs)
+	}
+	owed := s6At(3)
+	owed.Owed = []Owed{{Effect: 5, Claim: "t", Task: "a", Place: 3, Role: Tester, Entry: 1}}
+	if _, effects := retryAt(owed, testerRetry()); len(effects) != 1 || effects[0].Kind != EffectOweEntry || !effects[0].Owe.Resent {
+		t.Errorf("the retry of an owed entry emitted %v, want one owe_entry re-sent", kinds(effects))
+	}
+}
+
+func TestStepRetryRefusals(t *testing.T) {
+	t.Parallel()
+	other := testerRetry()
+	other.Claim = "u"
+	lingering := s6At(3)
+	lingering.Lingers = true
+	for _, c := range []struct {
+		name string
+		s    State
+		r    Retry
+		code string
+	}{
+		// claims_of_a_task_test.go: a retry asked of a claim that no longer works the step.
+		{"another claim works the step", s6At(3), other, "PHASE_NOT_RESTARTED"},
+		// hold_test.go's TestARetryInALingeringTreeKeepsTheHoldAndItsReason.
+		{"a lingering tree", lingering, testerRetry(), "TREE_LINGERING"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, effects := retryAt(c.s, c.r); !slices.Equal(refusalCodes(effects), []string{c.code}) {
+				t.Errorf("the retry answered %v, want one %s", refusalCodes(effects), c.code)
+			}
+		})
+	}
+	if _, effects := retryAt(s6At(3), other); !slices.Equal(refusalWords(effects), []string{stepMovedWords(Tester, "L-7", "t", "u")}) {
+		t.Errorf("the refusal of another claim says %q", refusalWords(effects))
+	}
+}
+
+// heldA is task a holding its implementer start for its busy agent: the start the engine hands the
+// core, on a claim another task's step runs under (the copy's StartHandedOff.busy_waits).
+func heldA(t *testing.T) State {
+	t.Helper()
+	busy := s6At(2)
+	busy.RunningAgentsKnown = true
+	busy.RunningAgents = []AgentOccupant{{Task: "z", Place: 1, ClaimAgent: "i"}}
+	held, _ := Step(busy, NewAwaitAgent(300, Owe{Claim: "i", Role: Implementer, Task: "a", Place: 2, Phase: Implementing}))
+	if held.Tasks[0].Wait != WaitAgent {
+		t.Fatalf("task a waits %q after the hand-off, want its agent: this case proves nothing", held.Tasks[0].Wait)
+	}
+	return held
+}
+
+// G2 and G3, the held half: a fresh retry of a held start holds it again fresh: the earlier wait
+// ended, one await_agent whose start is fresh, one open; a plain retry of it changes nothing, and a
+// second fresh retry of a start held fresh changes nothing. No retry starts a held start.
+func TestStepRetryOfAHeldStartKeepsItHeld(t *testing.T) {
+	t.Parallel()
+	held := heldA(t)
+	fresh := Retry{Role: Implementer, Claim: "i", Reason: "again", Fresh: true}
+	next, effects := retryAt(held, fresh)
+	type kindFresh struct {
+		kind  EffectKind
+		fresh bool
+	}
+	var got []kindFresh
+	for _, e := range effects {
+		got = append(got, kindFresh{e.Kind, e.Owe.Fresh})
+	}
+	if want := []kindFresh{{EffectMoot, false}, {EffectAwaitAgent, true}, {EffectOpen, false}}; !slices.Equal(got, want) {
+		t.Fatalf("the fresh retry of a held start emitted %v, want %v", got, want)
+	}
+	if len(next.AgentWaiters) != 1 || !next.AgentWaiters[0].Start.Fresh {
+		t.Errorf("the waiters after the fresh retry are %+v, want one, held fresh", next.AgentWaiters)
+	}
+	plain := fresh
+	plain.Fresh = false
+	if again, effects := retryAt(held, plain); len(effects) != 0 || !reflect.DeepEqual(again, held) {
+		t.Errorf("a plain retry of a held start emitted %v, want nothing changed", kinds(effects))
+	}
+	if again, effects := retryAt(next, fresh); len(effects) != 0 || !reflect.DeepEqual(again, next) {
+		t.Errorf("a fresh retry of a start held fresh emitted %v, want nothing changed", kinds(effects))
+	}
+}
+
+// G3, the release: a start held fresh is owed fresh when its agent comes free.
+func TestStepAFreshHeldStartIsOwedFresh(t *testing.T) {
+	t.Parallel()
+	held, _ := retryAt(heldA(t), Retry{Role: Implementer, Claim: "i", Reason: "again", Fresh: true})
+	held.RunningAgents = nil
+	_, effects := Step(held, NewAgentAvailable(400, held.Generation))
+	i := slices.IndexFunc(effects, func(e Effect) bool { return e.Kind == EffectOweTask })
+	if i < 0 || !effects[i].Owe.Fresh {
+		t.Fatalf("the release of a start held fresh emitted %v, want an owe_task, fresh", kinds(effects))
+	}
+}
+
+// G4: a failed claim's task always has an owner told: the tester's session ended with its entry
+// delivered owes the entry again, with its open, owned by the issue's owner; where the core owes it
+// already, or the claim works no step of the role named, nothing changes.
+func TestStepWorkerLostOwesTheEntryAgain(t *testing.T) {
+	t.Parallel()
+	lost := WorkerLost{Claim: "t", Role: Tester}
+	_, effects := Step(s6At(3), NewWorkerLost(200, lost))
+	if got := kinds(effects); !slices.Equal(got, []EffectKind{EffectOweEntry, EffectOpen}) {
+		t.Fatalf("the lost worker emitted %v, want owe_entry and open", got)
+	}
+	if effects[0].Owe.Entry != 1 || effects[1].Open.Owner != "L-1/architect" {
+		t.Errorf("the lost worker owes entry %d, open owned by %q; want entry 1, the issue's owner", effects[0].Owe.Entry, effects[1].Open.Owner)
+	}
+	owed := s6At(3)
+	owed.Owed = []Owed{{Effect: 5, Claim: "t", Task: "a", Place: 3, Role: Tester, Entry: 1}}
+	if next, effects := Step(owed, NewWorkerLost(200, lost)); len(effects) != 0 || !reflect.DeepEqual(next, owed) {
+		t.Errorf("a lost worker whose entry is owed emitted %v, want nothing", kinds(effects))
+	}
+	if next, effects := Step(s6At(3), NewWorkerLost(200, WorkerLost{Claim: "t", Role: Reviewer})); len(effects) != 0 || !reflect.DeepEqual(next, s6At(3)) {
+		t.Errorf("a lost worker of another role emitted %v, want nothing", kinds(effects))
+	}
+}
