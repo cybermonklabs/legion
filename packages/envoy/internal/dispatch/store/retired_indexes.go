@@ -168,7 +168,7 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 	locking := s.locking
 	locking.WatchConn = s.searchIndexWatchConn
 	for _, index := range retiredIndexes {
-		gone, err := retireIndex(ctx, conn, locking, index, retirementHooks{afterDrop: s.afterRetiredIndexDrop, beforeCheck: s.beforeRetiredIndexCheck})
+		gone, err := retireIndex(ctx, conn, locking, index, s.retirementHooks)
 		dropped = append(dropped, gone...)
 		if err != nil {
 			return dropped, err
@@ -256,10 +256,16 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 	}
 }
 
-// retirementHooks are the store's test hooks a retirement runs (Store.afterRetiredIndexDrop and
-// Store.beforeRetiredIndexCheck), each nil in production.
+// retirementHooks are the store's test hooks a retirement runs (Store.retirementHooks), each nil in
+// production, each given the qualified name of the index it runs for.
 type retirementHooks struct {
-	afterDrop, beforeCheck func(ctx context.Context, index string)
+	// afterDrop runs once each drop RetireIndexes sends has dropped its index, before the next
+	// read of the catalog: a test starts an index build of the table between two drops there.
+	afterDrop func(ctx context.Context, index string)
+	// beforeCheck runs on the drop's session just before its last check of the catalog, once the
+	// session's settings are pinned (pgmigrate.IndexDrop's Before): a test starts an index build of
+	// the table there, while the drop's session is being set up.
+	beforeCheck func(ctx context.Context, index string)
 }
 
 // retirementDrop is one index retireIndex owes a drop: its name and what the log line calls it.
