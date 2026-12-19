@@ -617,6 +617,16 @@ From the first complete pass after the restart that reads the settings, each pul
 The complete pass lists every open pull request but reads only those with an approving review at any commit or with reviews past the list's first page, and those Dispatch holds approved, queued or with their reviews unread (`readOpen`, `readRetained`).
 So at its cutover a repository's other pull requests hold no read of the check: in check mode the window takes the check as unread where the head's checks name a run of it, and the complete pass reads each of those.
 
+`DISPATCH_MERGE_BOT_STACKS` names the repositories whose merge-bot stack route is proven: comma-separated `owner/name` entries, each trimmed, lowercased, one of `DISPATCH_MERGE_WINDOW_REPOS` and named once.
+A repository is proven by a run in a throwaway repository with the same rules, in which one squash `merge-async` call on a GitHub stack's top layer, made as land mode makes it, landed every layer of the stack as tested.
+Until a repository is named, the merge bot's land mode leaves every layer of a GitHub stack, the lowest one included, out of its groups with the reason `stack_not_proven`, and takes the other pull requests as before; print and stage mode take stacks whatever the setting says.
+A blank setting names no repository, and Dispatch refuses to start on any other entry, naming the setting and the entry.
+The deployment's Dispatch component renders it from `mergeBotStacks`, and refuses that input for a repository outside `mergeWindowRepos`.
+
+`GET /api/v2/merge-bot/journal?repo=<owner/name>&day=<YYYY-MM-DD>` reads the merge bot's merge journal, `merge_bot_merges`: one entry for each unit the bot lands or tries to land, a pull request or a GitHub stack's unit, written before the bot posts `merge-bot` success on its heads, and the `drained` row drain mode writes.
+Each entry holds `staging` (empty for a `drained` row), `action` (`merge`, `success_posted`, `failure_posted`, `found_done` or `drained`), `main_before` (the commit of the default branch the bot read before its post), `layers` (bottom first: `number`, the tested `head`, and `commit`, the squash commit its merge made, empty until it merged), `refused_reason` (GitHub's refusal of the merge, its failure of a stack merge, or, as `merged outside the landing: …`, why a merge the bot found is not its own), `intended_at`, `posted_at` and `confirmed_at`.
+For a confirmed stack entry (`confirmed_at` set), the first layer's squash commit has `main_before` as its parent, and each later layer's the layer below's.
+
 Roll the listener before Dispatch.
 The listener's pull request payload carries `draft`, `stack_read` and the pull request's stack (`stack_number`, `stack_base_ref`, `stack_position`, `stack_size`), and it publishes each merge group GitHub asks checks of or destroys on `notifications.github.<owner>.<repo>.merge_group`.
 A payload of an older listener carries no `draft` and no `stack_read`: Dispatch then keeps the pull request's state unread and its stack as it was until the reconcile reads them.
