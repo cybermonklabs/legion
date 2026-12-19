@@ -2811,6 +2811,11 @@ or with `msg_id` and an empty `msg_id`, is a copy a user had the stream store: t
 stream stores again, through a pull with its reply on its own subject, is not refused, and the
 daemon applies its fact once, by its mark in `processed_events`.
 
+A replay of a give-up (`legion intake replay`) applies the same rule to the message the record
+keeps. A give-up from before this rule whose message it refuses is not applied: the replay
+answers it failed with an error naming the reason, writes the same WARN line with `replay` in
+place of `delivery_seq`, and leaves the record open. Discard it.
+
 ## A message the intake gave up
 
 The daemon takes each GitHub event, each Dispatch event and each wake report of the Envoy listener

@@ -18,6 +18,10 @@ body: |-
   the rule checks is the one the listener's bus already puts on each envelope it publishes, so
   the daemon and the listener may be released in either order; a rollback needs no step, and
   leaves the marks, which an earlier release does not read.
+  A replay of a give-up (`legion intake replay`) applies the same rule to the message the record
+  keeps, its header block among it: a give-up whose message the rule refuses, such as a forged
+  copy given up before this release, is not applied; the replay answers it failed with the
+  refusal, logged and counted as a live refusal is, and its record stays open for a discard.
 time: 2026-12-19T17:22:53Z
 custom:
   Issue: INFRA-3663
