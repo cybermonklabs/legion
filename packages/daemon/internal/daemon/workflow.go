@@ -91,9 +91,6 @@ type workflowRuntime struct {
 	// stop.
 	bootRecord int64
 	bootStore  *store.Store
-	// bootStarted is when this boot started (recordBoot), the source time of the restart the boot
-	// tells the workflow core (restartCore); the zero time where no boot was recorded.
-	bootStarted time.Time
 	// release is the build this daemon names itself by (dispatchRelease), recorded on its boot row
 	// (recordBoot, store.Store.SetBootRelease); "" for a build that names none.
 	release string

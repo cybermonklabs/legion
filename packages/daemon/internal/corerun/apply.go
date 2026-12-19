@@ -96,23 +96,6 @@ func (r *Runner[S, E, F]) factTurn(ctx context.Context) (func(), error) {
 	return sync.OnceFunc(release), nil
 }
 
-// Subjects is every subject the runner holds state of for its core, by subject. Every project's
-// daemon on a database shares the runner's tables, so the daemon applies its boot's restart to
-// those of its own project alone (internal/daemon's workflowRuntime.restartCore).
-func (r *Runner[S, E, F]) Subjects(ctx context.Context) ([]string, error) {
-	subjects, err := store.ReadOnly(ctx, r.pool, "read the subjects", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-		rows, err := tx.Query(ctx, `select subject from core_subjects where core = $1 order by subject`, r.core.Name())
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, pgx.RowTo[string])
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read the %s subjects: %w", r.core.Name(), err)
-	}
-	return subjects, nil
-}
-
 // DeliverPoint applies the event of point p, which the outbox's core-point lane hands it once p is
 // due (internal/daemon's outbox, record.CorePoint), under the key point:<project>:<id>, in a
 // transaction of its own, and answers whether it applied it. It answers false, and applies nothing,
