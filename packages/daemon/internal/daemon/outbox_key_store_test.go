@@ -89,22 +89,48 @@ func streamOutbox(t *testing.T, url string, now func() time.Time) *outbox {
 		notices: notify.New(url, ""), project: "legion", now: now}
 }
 
+// rowReader is what reads one row of the store: a pool of either kind, or a transaction.
+type rowReader interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // rowKey is the key outbox row id must go out under: legion-outbox:<id>:<created_at>, its
 // created_at as Postgres stored it, in integer microseconds since the epoch. It reads the row, so
 // it is called while the row is still queued.
-func rowKey(t testing.TB, pool *store.Pool, id int64) string {
+func rowKey(t testing.TB, pool rowReader, id int64) string {
 	t.Helper()
 	return fmt.Sprintf("legion-outbox:%d:%d", id, rowCreatedAt(t, pool, id).UnixMicro())
 }
 
 // rowCreatedAt is outbox row id's created_at as Postgres stored it.
-func rowCreatedAt(t testing.TB, pool *store.Pool, id int64) time.Time {
+func rowCreatedAt(t testing.TB, pool rowReader, id int64) time.Time {
 	t.Helper()
 	var createdAt time.Time
 	if err := pool.QueryRow(context.Background(), `select created_at from outbox where id = $1`, id).Scan(&createdAt); err != nil {
 		t.Fatalf("read the created_at of outbox row %d: %v", id, err)
 	}
 	return createdAt
+}
+
+// keptNoticeKey is the key notice row id went out under where Postgres wrote the row at at, kept as
+// the outbox keeps it before a publish (store.KeepPublishedNoticeKey): the key of a report about a
+// row this daemon published, for a test that publishes no row of its own.
+func keptNoticeKey(t testing.TB, pool *store.Pool, id int64, at time.Time) string {
+	t.Helper()
+	key := fmt.Sprintf("legion-outbox:%d:%d", id, at.UnixMicro())
+	if err := store.KeepPublishedNoticeKey(context.Background(), pool, key); err != nil {
+		t.Fatalf("keep the published notice key %s: %v", key, err)
+	}
+	return key
+}
+
+// datedOutboxRow is mustOutboxRow due at at and written with at as its created_at (Enqueue keeps
+// it), for a golden that holds the key the row goes out under, which names its created_at.
+func datedOutboxRow(t *testing.T, issue string, payload record.OutboxPayload, at time.Time) record.OutboxRow {
+	t.Helper()
+	row := mustOutboxRow(t, issue, payload, at)
+	row.CreatedAt = at
+	return row
 }
 
 // A store made afresh behind the same daemon, or cloned from the same template or backup, counts

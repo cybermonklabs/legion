@@ -60,6 +60,7 @@ func TestTheIntakeGaveUpNoticeReachesTheControllersRoleTopic(t *testing.T) {
 	if given[0].NoticeID == 0 || given[1].NoticeID != given[0].NoticeID {
 		t.Fatalf("the give-ups were counted in notices %d and %d, want one notice for both", given[0].NoticeID, given[1].NoticeID)
 	}
+	key := rowKey(t, pool, given[0].NoticeID)
 
 	publisher := &outboxPublisher{}
 	publisher.holds(legionController, "ses-controller")
@@ -81,7 +82,7 @@ func TestTheIntakeGaveUpNoticeReachesTheControllersRoleTopic(t *testing.T) {
 	if want := "intake-gave-up on " + project; got.message != want {
 		t.Errorf("the notice's summary is %q, want %q", got.message, want)
 	}
-	if want := record.OutboxKey(given[0].NoticeID); got.key != want {
+	if want := key; got.key != want {
 		t.Errorf("the notice was published under key %q, want its row's own, %q", got.key, want)
 	}
 	want := record.Notice{Kind: record.IntakeGaveUpNotice, Count: 2, GiveUps: []record.NoticeGiveUp{

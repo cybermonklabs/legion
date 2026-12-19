@@ -4,6 +4,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
@@ -70,17 +71,56 @@ func MessageMarker(id int64) string {
 // outboxKeyPrefix begins the dedupe key the runner publishes a row under.
 const outboxKeyPrefix = "legion-outbox:"
 
-// OutboxKey is the dedupe key the runner publishes outbox row id under, so the listener and the
-// plugin recognise a retried publish of the row as the same message.
+// OutboxKey is the key of outbox row id within its own store, which the daemon keeps its own marks
+// of the row's publish under (processed_events: a told catch-up, a parked decision, a disk notice
+// handed to the controller, a re-hold). It is also the dedupe key a release before
+// OutboxPublishKey published the row under, which ParseOutboxKey still reads.
 func OutboxKey(id int64) string {
 	return outboxKeyPrefix + strconv.FormatInt(id, 10)
 }
 
-// ParseOutboxKey is the row id OutboxKey names, and whether key is a key OutboxKey writes.
-func ParseOutboxKey(key string) (int64, bool) {
-	digits, found := strings.CutPrefix(key, outboxKeyPrefix)
-	id, err := strconv.ParseInt(digits, 10, 64)
-	return id, found && err == nil && id > 0 && OutboxKey(id) == key
+// OutboxPublishKey is the dedupe key the runner publishes outbox row id under,
+// legion-outbox:<id>:<createdAt in integer microseconds since the epoch>, so the listener and the
+// plugin recognise a retried publish of the row as the same message. createdAt is the row's
+// created_at as Postgres stored it (OutboxRow.CreatedAt), never a clock read at the publish, so
+// every attempt of the row builds one key. The id alone does not tell rows apart: a store made
+// afresh, restored from a backup or cloned counts its ids on from a number another store already
+// published, and the stream drops a second message under one message id inside its 72-hour
+// duplicate window. Two such rows share a key only where the second store's clock read, at the
+// row's write, the very microsecond the first store's row of that id was written.
+func OutboxPublishKey(id int64, createdAt time.Time) string {
+	return OutboxKey(id) + ":" + strconv.FormatInt(createdAt.UnixMicro(), 10)
+}
+
+// ParseOutboxKey is the row id and the created_at an outbox key names, and whether key is one: the
+// id and the created_at, in UTC, of a key OutboxPublishKey writes, and the id alone, with the zero
+// time, of one OutboxKey writes, the form of a release before OutboxPublishKey, which a row in
+// flight across that upgrade still names. Each number is read only in the one form
+// strconv.FormatInt writes a positive int64, so one row has one key.
+func ParseOutboxKey(key string) (id int64, createdAt time.Time, ok bool) {
+	rest, found := strings.CutPrefix(key, outboxKeyPrefix)
+	if !found {
+		return 0, time.Time{}, false
+	}
+	digits, micros, timed := strings.Cut(rest, ":")
+	if id, ok = keyNumber(digits); !ok {
+		return 0, time.Time{}, false
+	}
+	if !timed {
+		return id, time.Time{}, true
+	}
+	at, ok := keyNumber(micros)
+	if !ok {
+		return 0, time.Time{}, false
+	}
+	return id, time.UnixMicro(at).UTC(), true
+}
+
+// keyNumber is the positive int64 digits names, and whether digits is that number as
+// strconv.FormatInt writes it: no sign, no leading zero.
+func keyNumber(digits string) (int64, bool) {
+	n, err := strconv.ParseInt(digits, 10, 64)
+	return n, err == nil && n > 0 && strconv.FormatInt(n, 10) == digits
 }
 
 // Posted is the message the runner posts for row id: the body, then the row's marker.
