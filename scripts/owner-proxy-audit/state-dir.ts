@@ -1,6 +1,6 @@
-// What check-shadow reads from the shadow runner's state directory, which no document holds: its
-// judge runs, the log that places each run with its entry, and the wake records that name the
-// Dispatch actor the runner wrote as.
+// What check-shadow reads from the state directory of the judge runs, which no document holds:
+// its judge runs (judgements/), the entries.jsonl that places each run with its entry, and the
+// wake records (wakes.jsonl) that name the Dispatch actor each wake wrote as.
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { field, isStrings, stringField } from "../owner-proxy/graph/json.ts";
@@ -9,8 +9,8 @@ import { type Findings, message } from "./findings.ts";
 import type { Log } from "./records.ts";
 import { inside } from "./window.ts";
 
-/** The runner's own log, whose ids and times say which entry each of its judge runs belongs to. */
-async function runnerLog(state: string, findings: Findings): Promise<{ id: string; at: string }[]> {
+/** The state directory's log, whose ids and times say which entry each judge run belongs to. */
+async function stateLog(state: string, findings: Findings): Promise<{ id: string; at: string }[]> {
   const file = join(state, "entries.jsonl");
   let text = "";
   try {
@@ -39,8 +39,8 @@ async function runnerLog(state: string, findings: Findings): Promise<{ id: strin
 }
 
 /**
- * Each judge run of the window, from the runner's judgements/: a run that called a tool, was
- * offered one or whose offered tools cannot be read, or had an advisor beside it, could have
+ * Each judge run of the window, from the state directory's judgements/: a run that called a tool,
+ * was offered one or whose offered tools cannot be read, or had an advisor beside it, could have
  * written. A run is named `<entry id>[-<6 characters>]-round-<n>.json`, after its packet.
  */
 export async function checkJudgeRuns(
@@ -60,7 +60,7 @@ export async function checkJudgeRuns(
       return;
     }
   }
-  const known = [...log.entries, ...(await runnerLog(state, findings))];
+  const known = [...log.entries, ...(await stateLog(state, findings))];
   const ids = new Set(known.map((e) => e.id));
   const ofWindow = new Set(known.filter((e) => inside(e.at, since, until)).map((e) => e.id));
   let read = 0;
@@ -137,19 +137,20 @@ export async function checkJudgeRuns(
 }
 
 /**
- * The Dispatch actors (`actorKey`) the runner wrote as through the window, from its
- * `wakes.jsonl`: each wake from the last one that began at or before `since` to `until`, since a
- * wake that began before the window still writes in it. A wake of that span that names no actor,
- * a line that is no wake record, or no wake at all leaves the runner's writes unattributed.
+ * The Dispatch actors (`actorKey`) the wakes wrote as through the window, from the state
+ * directory's `wakes.jsonl`: each wake from the last one that began at or before `since` to
+ * `until`, since a wake that began before the window still writes in it. A wake of that span that
+ * names no actor, a line that is no wake record, or no wake at all leaves the wakes' writes
+ * unattributed.
  */
-export async function runnerActors(
+export async function wakeActors(
   state: string,
   since: Date,
   until: Date,
   findings: Findings
 ): Promise<Set<string>> {
   const file = join(state, "wakes.jsonl");
-  const unattributed = "so a Dispatch write by the runner cannot be ruled out";
+  const unattributed = "so a Dispatch write by a wake cannot be ruled out";
   const actors = new Set<string>();
   let text: string;
   try {

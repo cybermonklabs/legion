@@ -1,5 +1,5 @@
-// The entries log of a graph_items state directory, `entries.jsonl`, whose verdicts the audit's
-// `outcome` and `labels` readings score.
+// The entries log of the state directory of the judge runs, `entries.jsonl`, whose verdicts the
+// audit's `outcome` reading scores.
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type GraphEntry, parseGraphEntry } from "./entry.ts";
@@ -24,7 +24,7 @@ async function readLines(path: string): Promise<unknown[]> {
     .map((line) => JSON.parse(line));
 }
 
-/** The runner's entries, one JSON line each in `entries.jsonl`; none when the file is absent. */
+/** The entries in `entries.jsonl`, one JSON line each; none when the file is absent. */
 export async function readStateEntries(state: string): Promise<GraphEntry[]> {
   return (await readLines(join(state, "entries.jsonl"))).map(parseGraphEntry);
 }

@@ -70,7 +70,7 @@ const MAX_SENDS = 3;
 const TOO_LARGE = /^CAP_EXCEEDED: document too large to store\b/;
 
 /** The UTC day of an entry's `at`, which names the record document it belongs to. */
-export function recordDay(at: string): string {
+function recordDay(at: string): string {
   return at.slice(0, 10);
 }
 
