@@ -687,6 +687,21 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			if err := r.tellControllerOfKeptPodIn(ctx, tx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
 				return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
 			}
+			// The row's deletion would release these claims; released with the end, a replay of the
+			// row after a lost finish holds nothing to hand over and composes nothing, as the
+			// successful finish does. A told key keeps them for settleTold, which commits after this
+			// transaction: released first, a start or a ready could name the told decisions again.
+			if kept && reported.leased.ID != 0 {
+				told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
+				if err != nil {
+					return err
+				}
+				if !told {
+					if _, err := r.records.ReleaseKeptClaims(ctx, tx, reported.leased.ID); err != nil {
+						return fmt.Errorf("release what outbox row %d named to %s: %w", reported.leased.ID, issue, err)
+					}
+				}
+			}
 			pg.OnCommit(ctx, func() {
 				r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",
 					"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State, "stopping", held.Stopping)
