@@ -395,6 +395,7 @@ harness_test(
 go_notices(
     name = "agent_secrets_go_notices",
     binaries = ["//packages/envoy/cmd/cipher"],
+    visibility = ["//packages/daemon/image:__pkg__"],
 )
 
 # go-notices.sh, go_notices's action, over a workspace whose one dependency ships no license, which

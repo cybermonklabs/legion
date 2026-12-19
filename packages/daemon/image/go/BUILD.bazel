@@ -52,13 +52,6 @@ go_notices(
 )
 
 go_notices(
-    name = "agent_secrets_go_notices",
-    binaries = ["//packages/envoy/cmd/cipher"],
-    target_compatible_with = _LINUX_AMD64,
-    visibility = ["//packages/daemon/image:__subpackages__"],
-)
-
-go_notices(
     name = "legion_carry_go_notices",
     binaries = ["//tools/moves/cmd/legion-carry"],
     target_compatible_with = _LINUX_AMD64,

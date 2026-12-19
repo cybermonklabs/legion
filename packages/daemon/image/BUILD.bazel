@@ -454,6 +454,7 @@ pkg_tar(
 image_notices(
     name = "third_party_notices",
     files = {
+        "//bazel/image:agent_secrets_go_notices": "go_notices_agent_secrets",
         "//packages/daemon:docker/azure-cli/requirements.in": "azure_requirements_in",
         "//packages/daemon:docker/azure-cli/requirements.txt": "azure_requirements_txt",
         "//packages/daemon/image/apt:dpkg_status": "dpkg_status",
@@ -463,7 +464,6 @@ image_notices(
         "//packages/daemon/image/downloads:toolchain_node": "node_layer",
         "//packages/daemon/image/gcloud:sdk_license": "gcloud_license",
         "//packages/daemon/image/gcloud:sdk_python_license": "gcloud_python_license",
-        "//packages/daemon/image/go:agent_secrets_go_notices": "go_notices_agent_secrets",
         "//packages/daemon/image/go:legion_carry_go_notices": "go_notices_legion_carry",
         "//packages/daemon/image/go:legion_go_notices": "go_notices_legion",
         ":gcloud_linux_amd64_version": "gcloud_tag",
