@@ -25,7 +25,7 @@ repository are in no group: they are REPOSITORY_WALKS of the package's BUILD.baz
 
 Times: each test's mean over the race legs of CI runs 50400916192, 50400912389, 50400905241,
 50400901597, 50391138582 and 50391121299. The targets are 460 and 563 s, and the last group holds
-the rest, 551 s.
+the rest, 552 s.
 """
 
 NO_DATABASE = [
@@ -961,6 +961,7 @@ GROUPS = [
         "TestABlockAskBelongsToTheVersionThatAddedIt",
         "TestABlockAsksMoveAndVisibilityInvalidateTheMapInEitherOrder",
         "TestABlockIDHoldingANulIsMintedAgain",
+        "TestABlockIDHoldingANulIsServedAndVersionedAsAReplacementCharacter",
         "TestABlockIDPrefixIsMatchedWithinTheDocumentItsRouteNames",
         "TestABlockIDTheEditorKeepsFromAPasteSurvivesSettlement",
         "TestABlockNodeCarriesItsDocumentsProject",
