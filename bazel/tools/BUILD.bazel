@@ -92,6 +92,91 @@ go_module_command(
     x_defs = {"main.Version": "0.24.0"},
 )
 
+# go-licenses at the release go-licenses-module/go.mod pins (v2.0.1, GO_LICENSES_VERSION of
+# scripts/go-third-party-notices.sh), with the module versions `go install
+# github.com/google/go-licenses/v2@v2.0.1` selects (CGO off), from the modules of that go.mod and
+# go.sum alone: the go_licenses tool of defs.bzl, which the notices script runs in place of
+# installing its own. Its release publishes no binary.
+go_module_proxy(
+    name = "go_licenses_modules",
+    srcs = [
+        "go-licenses-module/go.mod",
+        "go-licenses-module/go.sum",
+    ],
+)
+
+go_module_command(
+    name = "go-licenses",
+    srcs = [
+        "go-licenses-module/go.mod",
+        "go-licenses-module/go.sum",
+    ],
+    package = "github.com/google/go-licenses/v2",
+    proxy = ":go_licenses_modules",
+    visibility = ["//visibility:public"],
+)
+
+# golangci-lint at the release golangci-lint-module/go.mod pins (v2.15.0, GolangciVersion of
+# tools/quality/internal/tools/golangci.go), from the modules of that go.mod and go.sum alone: the
+# golangci_lint tool of defs.bzl, named golangci-lint so that PATH answers that name with it. Built
+# in this module, its build information names no release, so x_defs give what `go install
+# github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0` reads from it: the version
+# without its v, which `golangci-lint version --short` prints (2.15.0, as
+# packages/envoy/cmd/dispatch-modules/testdata/golangci/version-short.txt holds), and the date an
+# install has none of. dispatch-modules prove refuses one whose version is not the pin's.
+go_module_proxy(
+    name = "golangci_lint_modules",
+    srcs = [
+        "golangci-lint-module/go.mod",
+        "golangci-lint-module/go.sum",
+    ],
+)
+
+go_module_command(
+    name = "golangci-lint",
+    srcs = [
+        "golangci-lint-module/go.mod",
+        "golangci-lint-module/go.sum",
+    ],
+    package = "github.com/golangci/golangci-lint/v2/cmd/golangci-lint",
+    proxy = ":golangci_lint_modules",
+    visibility = ["//visibility:public"],
+    x_defs = {
+        "main.date": "(unknown)",
+        "main.version": "2.15.0",
+    },
+)
+
+# The leak guard's push recorder: strace 6.8 with upstream's next_event correction, built by
+# .github/actions/install-strace/install.sh --archive from the archive its source.json pins
+# (@prepush_strace_source), which install.sh holds to that file's size and SHA-256 again, with the
+# host's C build tools (gcc, make, patch, tar, xz) and no network: the prepush_strace tool of
+# defs.bzl. A build action, so Bazel's caches serve the recorder and no leg builds it twice; its
+# build log is printed where the build fails, and nowhere else.
+genrule(
+    name = "prepush_strace",
+    srcs = [
+        "//.github/actions/install-strace:install.sh",
+        "//.github/actions/install-strace:recipe",
+        "@prepush_strace_source//:archive",
+    ],
+    outs = ["prepush-strace/bin/strace"],
+    cmd = """
+set -euo pipefail
+scratch=$$(mktemp -d "$${TMPDIR:-/tmp}/prepush-strace.XXXXXX")
+trap 'rm -rf -- "$$scratch"' EXIT
+if ! bash $(execpath //.github/actions/install-strace:install.sh) \\
+    --archive $(execpath @prepush_strace_source//:archive) "$$scratch/prepush-strace" \\
+    >"$$scratch/installed" 2>"$$scratch/build.log"; then
+  cat "$$scratch/build.log" >&2
+  exit 1
+fi
+cp "$$scratch/prepush-strace/bin/strace" $@
+""",
+    message = "Building the prepush strace recorder",
+    visibility = ["//visibility:public"],
+)
+
 # The declared tools of defs.bzl's TOOLS, each the repository MODULE.bazel fetches for the target
 # platform's CPU, and each with a <name>_row, the line naming the release that repository holds.
 linux_tool(
@@ -287,21 +372,29 @@ linux_tool(
 )
 
 # The files beside its rows that pin a release of a tool's program which no row holds: the go.mod
-# the clustered_hub reloader is built from.
-_PINS = {"clustered_hub": ["nats-server-config-reloader/go.mod"]}
+# each program built from its module (bazel/go/module_command.bzl) is built from, and the
+# source.json the push recorder is built from (prepush_strace).
+_PINS = {
+    "clustered_hub": ["nats-server-config-reloader/go.mod"],
+    "go_licenses": ["go-licenses-module/go.mod"],
+    "golangci_lint": ["golangci-lint-module/go.mod"],
+    "prepush_strace": ["//.github/actions/install-strace:source.json"],
+}
 
 # Each tool's control: under with-tools.sh, the program its name answers to is the declared runfile
 # (a program of that name first on the PATH the test is given answers nothing), it runs, and it
 # prints the release its row pins; the go tool also reads its modules from the declared tree alone,
-# each nats-server prints the release its variable names, the clustered_hub reloader prints the
-# release its go.mod pins (_PINS), Quint simulates on its pinned evaluator, and the source_tree
-# tools give a tree of the declared files that bazel/sh/checkout.sh runs from (tools.test.sh). A
-# test per tool, so each runs again only when its own tool changes, each under block-network, so a
-# tool that reads the network fails here. Each tool's control runs on both CPUs: tool_<tool>_test in
-# the arm64 class and tool_<tool>_x86_64_test, which carries the x86_64 tag, in the x86_64 class
-# (.github/scripts/ci-targets), so each CPU's repository is fetched and run. Oh My Pi and uv have an
-# x86_64 build alone, so each has one control, tool_omp_test and tool_uv_test, which carries the
-# tag.
+# each nats-server prints the release its variable names, each program built from its module prints
+# or carries the release its go.mod pins (_PINS: the clustered_hub reloader, go-licenses and
+# golangci-lint), the push recorder prints the release its source.json pins and traces a run with
+# the push rig's own flags, Quint simulates on its pinned evaluator, and the source_tree tools give a
+# tree of the declared files that bazel/sh/checkout.sh runs from (tools.test.sh). A test per tool,
+# so each runs again only when its own tool changes, each under block-network, so a tool that reads
+# the network fails here. Each tool's control runs on both CPUs: tool_<tool>_test in the arm64 class
+# and tool_<tool>_x86_64_test, which carries the x86_64 tag, in the x86_64 class
+# (.github/scripts/ci-targets), so each CPU's repository is fetched and run, or its program built.
+# Oh My Pi and uv have an x86_64 build alone, so each has one control, tool_omp_test and
+# tool_uv_test, which carries the tag.
 [
     tool_harness_test(
         name = "tool_%s%s_test" % (tool, suffix),
@@ -327,6 +420,8 @@ _PINS = {"clustered_hub": ["nats-server-config-reloader/go.mod"]}
         "docker_compose_2_12_2": ["docker_compose_2_12_2"],
         "go": [],
         "gofmt": [],
+        "go_licenses": [],
+        "golangci_lint": [],
         "helm": ["helm"],
         "jj": ["jj"],
         "jq": ["jq"],
@@ -339,6 +434,7 @@ _PINS = {"clustered_hub": ["nats-server-config-reloader/go.mod"]}
         ],
         "nats_servers": [],
         "omp": ["omp"],
+        "prepush_strace": [],
         "pulumi": ["pulumi"],
         "pyyaml": ["pyyaml"],
         "quint": [
