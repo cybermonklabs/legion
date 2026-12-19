@@ -3,12 +3,16 @@
 package catchup_test
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -16,9 +20,27 @@ import (
 )
 
 // Topic count must not change retirement's storage work or create a consumer for a followed topic.
+// Each retirement's landing wait reads the store once the retirement's record has landed (the
+// landingReading hook), and each window closes once the replica runs no handler and the proxy has
+// passed every publish of its two connections, so neither the source's delivery time nor the
+// proxy's parse changes what a window holds.
 func TestRetiringOneOr256TopicsSendsTheSameJetStreamRequestsAndNoConsumerRequest(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{})
+	var retiring atomic.Pointer[contextClient]
+	missed := make(chan error, 1)
+	hooks := catchup.Hooks{LandingReading: func(ctx context.Context, _ string, revision uint64) {
+		c := retiring.Load()
+		if c == nil {
+			return
+		}
+		if err := r.writer.AwaitLanded(ctx, c.sid, c.ctx, revision); err != nil {
+			select {
+			case missed <- err:
+			default:
+			}
+		}
+	}}
+	a := r.start("a", 0, replicaConfig{hooks: hooks})
 	topics := make([]string, listenerwire.CatchupTopicsMax)
 	for i := range topics {
 		topics[i] = fmt.Sprintf("notifications.team.topic%03d", i)
@@ -32,7 +54,21 @@ func TestRetiringOneOr256TopicsSendsTheSameJetStreamRequestsAndNoConsumerRequest
 	retirement := func(c *contextClient) (requests []string, records int) {
 		t.Helper()
 		before := len(a.subjects(t))
+		retiring.Store(c)
 		c.retired()
+		retiring.Store(nil)
+		select {
+		case err := <-missed:
+			t.Fatalf("the landing wait of the retirement of %s read before its record landed: %v", c.ctx, err)
+		default:
+		}
+		testwait.Until(t, "the replica to run no handler", func() (int64, bool) {
+			running := catchup.HandlersRunning(a.service)
+			return running, running == 0
+		})
+		if err := catchup.FlushForTest(testnats.Context(t), a.service); err != nil {
+			t.Fatalf("flush the replica's connections: %v", err)
+		}
 		for _, subject := range a.subjects(t)[before:] {
 			switch {
 			case subject == pull || subject == retirementPull:

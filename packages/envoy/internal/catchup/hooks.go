@@ -67,6 +67,10 @@ type hooks struct {
 	// stored bytes, after the reading's instant is taken and before the read: a record stored here
 	// is read by a reading that started before it.
 	admissionReading func(ctx context.Context)
+	// landingReading is called in a landing wait (awaitLanding) before each read of the head
+	// subject's newest record, with the subject and the revision the wait is for, so a test makes
+	// the wait read once a record has landed.
+	landingReading func(ctx context.Context, subject string, revision uint64)
 	// retentionTTL takes the place of a session copy's TTL in the retention rule, so a test
 	// shortens the 72 hours to what the copies it writes carry; zero keeps native.FanoutCopyTTL.
 	retentionTTL time.Duration
@@ -146,5 +150,11 @@ func (h hooks) noticeDue(ctx context.Context, subject string) {
 func (h hooks) admissionReads(ctx context.Context) {
 	if h.admissionReading != nil {
 		h.admissionReading(ctx)
+	}
+}
+
+func (h hooks) landingReads(ctx context.Context, subject string, revision uint64) {
+	if h.landingReading != nil {
+		h.landingReading(ctx, subject, revision)
 	}
 }

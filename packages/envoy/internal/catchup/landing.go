@@ -68,6 +68,7 @@ func (s *Service) awaitLanding(ctx context.Context, h head) (landing, error) {
 	}
 	var synced uint64
 	for {
+		s.hooks.landingReads(wait, subject, h.revision)
 		last, held, err := s.lastRecord(wait, subject)
 		if err != nil {
 			return landing{}, s.landingEnded(ctx, wait, err)

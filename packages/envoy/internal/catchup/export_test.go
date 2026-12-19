@@ -46,6 +46,9 @@ type Hooks struct {
 	// AdmissionReading is called when the admission of ENVOY_NOTIFICATIONS reads the stream's
 	// stored bytes, after the reading's instant is taken and before the read.
 	AdmissionReading func(ctx context.Context)
+	// LandingReading is called in a landing wait before each read of the head subject's newest
+	// record, with the subject and the revision the wait is for.
+	LandingReading func(ctx context.Context, subject string, revision uint64)
 	// RetentionTTL is the session copy TTL the retention rule reads, zero for 72 hours.
 	RetentionTTL time.Duration
 	// VisibilityFreshness is how long before the newest message of ENVOY_NOTIFICATIONS a pass
@@ -72,10 +75,28 @@ func SetHooks(cfg *Config, h Hooks) {
 		recordWriting:       h.RecordWriting,
 		noticePublishing:    h.NoticePublishing,
 		admissionReading:    h.AdmissionReading,
+		landingReading:      h.LandingReading,
 		retentionTTL:        h.RetentionTTL,
 		visibilityFreshness: h.VisibilityFreshness,
 		unansweredGrace:     h.UnansweredGrace,
 	}
+}
+
+// HandlersRunning is how many of s's endpoint handlers run now.
+func HandlersRunning(s *Service) int64 { return s.inFlight.Load() }
+
+// FlushForTest flushes s's answering and storage connections: each flush returns once the server has
+// read every operation the connection sent before it, so a proxy between them has passed them all.
+func FlushForTest(ctx context.Context, s *Service) error {
+	s.mu.Lock()
+	clients := []*bus.Client{s.answer, s.store}
+	s.mu.Unlock()
+	for _, client := range clients {
+		if err := client.Flush(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // AdmissionReadForTest takes one reading of ENVOY_NOTIFICATIONS's stored bytes through s's admission,

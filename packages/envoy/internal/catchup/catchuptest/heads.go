@@ -4,7 +4,9 @@ package catchuptest
 
 import (
 	"cmp"
+	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -216,6 +218,36 @@ func sourcedRevision(header map[string][]string) (uint64, bool) {
 	}
 	revision, err := strconv.ParseUint(fields[1], 10, 64)
 	return revision, err == nil
+}
+
+// AwaitLanded waits under ctx until the record of revision of session sid's context cid's head key
+// has landed on its head subject, as Landed does, and answers why it has not where ctx ends or a read
+// fails, rather than failing the test: a hook of the service, which runs on the service's goroutine
+// and must not fail the test there, reads through it.
+func (w *Writer) AwaitLanded(ctx context.Context, sid, cid string, revision uint64) error {
+	subject, err := native.ContextSubject(sid, cid)
+	if err != nil {
+		return err
+	}
+	client := w.client()
+	for from := uint64(1); ; {
+		msg, err := client.NextBySubject(ctx, bus.Stream, subject, from)
+		switch {
+		case errors.Is(err, bus.ErrNoMessage):
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("the head record of revision %d of %s did not land: %w", revision, subject, ctx.Err())
+			case <-time.After(10 * time.Millisecond):
+			}
+		case err != nil:
+			return fmt.Errorf("read %s from %d: %w", subject, from, err)
+		default:
+			from = msg.Sequence + 1
+			if landed, ok := sourcedRevision(msg.Header); ok && landed == revision {
+				return nil
+			}
+		}
+	}
 }
 
 // Landed waits until the record of revision of session sid's context ctx's head key has landed on
