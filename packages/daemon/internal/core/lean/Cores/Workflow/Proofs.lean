@@ -769,6 +769,34 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
       (B.effects ++ readyStarts ++ readyMoots ++ owedEffects working EffectOweTask (readyLast + 1) owe ++
         toldAt ended (readyLast + 1 + 1 + 1) ++ close) suffix s' effs)
 
+/-- The starts owed to the task `id` at `place`: those the task's leaving of `place` withdraws. -/
+def leavingOwed (owed : List Owed) (id : String) (place : Int64) : List Owed :=
+  owed.filter (fun o => o.task == id && o.place == place)
+
+/-- The stepping `B` once the task `id` left `place` (doc.go "To move on", "To return" and the inputs' return; LEGION's
+decision of 2026-12-19 04:37:14Z, #10082 design row 3: no obligation outlives its task's standing): each start owed to
+it at `place` is withdrawn, mooted `no_longer_wanted` in Owed's order and numbered from `B`'s last effect id; nothing
+else changes. -/
+def Leaves (B : Stepping) (id : String) (place : Int64) : Stepping :=
+  { s := { B.s with owed := B.s.owed.filter (fun o => !(o.task == id && o.place == place)),
+                    lastEffect := lastAfter B.s.lastEffect (leavingOwed B.s.owed id place) },
+    effects := B.effects ++ emitted (mootOf B.s.issue Core.NoLongerWanted) B.s.lastEffect (leavingOwed B.s.owed id place),
+    «at» := B.«at» }
+
+/-- A return of `T` to `d`: to another place than `T`'s, `T` leaves its place (`Leaves`); to its own, `B` as it is. -/
+def LeavesFor (B : Stepping) (T : Task) (d : Int64) : Stepping := if d = T.«at» then B else Leaves B T.id T.«at»
+
+theorem mootOwed_leaves (B : Stepping) (id : String) (place : Int64) :
+    mootOwed B (fun o => o.task == id && o.place == place) Core.NoLongerWanted = Leaves B id place := by
+  rw [mootOwed_eq]; rfl
+
+theorem leftFrom_leavesFor (B : Stepping) (T : Task) (d : Int64) : leftFrom B T d = LeavesFor B T d := by
+  unfold leftFrom LeavesFor
+  by_cases h : d = T.«at»
+  · simp [h]
+  · rw [if_neg h, if_pos (by simpa using h)]
+    exact mootOwed_leaves B T.id T.«at»
+
 /-- A move's entry from the stepping `B` the move starts at: `T` put as `T'` at its index, told the step's end,
 followed by the effects `tail` after the run's end. -/
 def EntersFrom (B : Stepping) (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) (T' : Task)
@@ -776,16 +804,17 @@ def EntersFrom (B : Stepping) (s : State) (t : Core.Time) (r : Report) (s' : Sta
   Entry B (Case.index s r) T' movedBack (carried s t r) reason (ended s t r) tail s' effs
 
 /-- A move on from the stepping `B`, `T` the task with its wait left, its run ending as `w` says (doc.go "To move
-on"): past the last place T is done (passed where the plan attests and T's line holds no merge), else it stands at
-the next place, which is entered. -/
+on"): `T` leaves its place (`Leaves`); past the last place T is done (passed where the plan attests and T's line holds
+no merge), else it stands at the next place, which is entered. -/
 def MovesOnFrom (B : Stepping) (T : Task) (s : State) (t : Core.Time) (r : Report) (w : StepRecord) (s' : State)
     (effs : List Effect) : Prop :=
   let tail := endStepOf w :: rated s t r ++ readMerge s t r
+  let L := Leaves B T.id T.«at»
   (T.«at» + 1 > Int64.ofNat T.line.length →
     s'.tasks = B.s.tasks.set (Case.index s r) { T with state := doneState B.s T } ∧ s'.runs = B.s.runs ∧
-    s'.rows = B.s.rows ∧ s'.owed = B.s.owed ∧ Same effs (B.effects ++ [noticeOf (ended s t r)] ++ tail)) ∧
+    s'.rows = B.s.rows ∧ s'.owed = L.s.owed ∧ Same effs (L.effects ++ [noticeOf (ended s t r)] ++ tail)) ∧
   (¬ T.«at» + 1 > Int64.ofNat T.line.length →
-    EntersFrom B s t r s' effs { T with «at» := T.«at» + 1 } false "" tail)
+    EntersFrom L s t r s' effs { T with «at» := T.«at» + 1 } false "" tail)
 
 /-- The move of a valid passing report from the stepping `B`, its run ending passed. -/
 def AdvancesFrom (B : Stepping) (T : Task) (s : State) (t : Core.Time) (r : Report) (s' : State)

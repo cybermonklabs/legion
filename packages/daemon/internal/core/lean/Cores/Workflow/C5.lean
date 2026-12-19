@@ -2488,13 +2488,13 @@ theorem Ok.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Ste
        exact hE)
     | (refine ⟨_, int64_add_one_ne _, ?_⟩
        obtain ⟨hti, hE⟩ := hmv (by assumption)
-       dsimp only
+       try dsimp only
        rw [SettleFrame.getD_id hF.1.2.2.1, C5Reach.passAttested_at st ti (index_lt hti)]
        exact hE)
     | (unfold StandsIn
        intro hd
        obtain ⟨hti, -⟩ := hmv hd
-       dsimp only
+       try dsimp only
        try simp only [C5Reach.mootOwed_tasks]
        exact ⟨ti, stands_put (index_kept hF.1.2.2.1 hti) rfl⟩)
 
@@ -2585,7 +2585,7 @@ theorem Ok.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Hand
        exact input_entered hr ha (C5Frames.linked_getD h.lines _) h0)
     | (unfold StandsIn
        intro _
-       dsimp only
+       try dsimp only
        try simp only [C5Reach.leftFrom_tasks]
        exact ⟨_, stands_put' (taskIndex_self hl) rfl⟩)
     | (exfalso; simp_all)
@@ -2615,7 +2615,7 @@ theorem Ok.returnMoved {p : Stepping} {id : String} {why : FailedInput} (h : Ok 
        exact input_entered hr ha (C5Frames.linked_getD h.lines _) h0)
     | (unfold StandsIn
        intro _
-       dsimp only
+       try dsimp only
        try simp only [C5Reach.leftFrom_tasks]
        exact ⟨_, stands_put' (taskIndex_self hl) rfl⟩)
     | (exfalso; simp_all)
@@ -2717,7 +2717,7 @@ theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
       | (unfold StandsIn
          intro hd
          obtain ⟨-, hti, -, -⟩ := hrt hd
-         dsimp only
+         try dsimp only
          try simp only [C5Reach.leftFrom_tasks]
          exact ⟨ti, stands_put' hti rfl⟩)
       | (exfalso; simp_all)
@@ -3429,8 +3429,8 @@ theorem ok_endRun {st : Stepping} {r : OpenRun} (h : Ok s e A st)
   case hw =>
     intro o _ hmo
     simp only [Bool.and_eq_true, beq_iff_eq] at hmo
-    exact Or.inr ⟨rfl, he, by rw [hmo.2]; exact hr, _, List.mem_singleton_self _, rfl, rfl,
-      hmo.1.1.symm, hmo.1.2.symm, hmo.2.symm⟩
+    exact Or.inr (Or.inl ⟨rfl, he, by rw [hmo.2]; exact hr, _, List.mem_singleton_self _, rfl, rfl,
+      hmo.1.1.symm, hmo.1.2.symm, hmo.2.symm⟩)
   case hlines =>
     simp only [emit_eq, mootOwed_eq]
     exact h.lines
@@ -4328,16 +4328,24 @@ theorem workflow_moot_kind (s : State) (e : Event) (f : Effect)
     (hf : f ∈ (step s e).2) (hk : f.kind = EffectMoot) : f.moot.kind = ObligationStep ∨ f.moot.kind = "start" :=
   ((step_good s e).2.2 f hf hk).kind
 
-/-- A step obligation is mooted as task stopped or entry superseded; a held start by a withdrawal word. -/
+/-- A step obligation is mooted as entry superseded or run end, or, no longer wanted, only where the event moves the
+owed task off its place (`LeaveCause`, LEGION's decision of 2026-12-19 04:37:14Z); a held start by a withdrawal word. -/
 theorem workflow_moot_reason (s : State) (e : Event) (f : Effect)
     (hf : f ∈ (step s e).2) (hk : f.kind = EffectMoot) :
-    (f.moot.kind = ObligationStep → f.moot.by_ = Core.EntrySuperseded ∨ f.moot.by_ = Core.RunEnd) ∧
+    (f.moot.kind = ObligationStep → f.moot.by_ = Core.EntrySuperseded ∨ f.moot.by_ = Core.RunEnd ∨
+      f.moot.by_ = Core.NoLongerWanted ∧ ∃ o, (o ∈ s.owed ∨ OwedBy (step s e).2 o) ∧
+        f.moot.subject = subjectOf s.issue o.task o.place o.role o.entry ∧ f.moot.episode = o.effect ∧
+        LeaveCause s e o) ∧
       (f.moot.kind = "start" → StartWithdrawalWord f.moot.by_) := by
-  rcases (step_good s e).2.2 f hf hk with ⟨_, _, hm, h⟩ | ⟨hs, _, _, hw⟩
-  · refine ⟨fun _ => h.imp And.left And.left, fun hs => ?_⟩
-    have hstep : f.moot.kind = ObligationStep := by rw [hm]
-    rw [hstep] at hs
-    exact absurd hs (by decide)
+  rcases (step_good s e).2.2 f hf hk with ⟨o, ho, hm, h⟩ | ⟨hs, _, _, hw⟩
+  · refine ⟨fun _ => ?_, fun hs => ?_⟩
+    · rcases h with h | h | h
+      · exact Or.inl h.1
+      · exact Or.inr (Or.inl h.1)
+      · exact Or.inr (Or.inr ⟨h.1, o, ho, by rw [hm], by rw [hm], h.2⟩)
+    · have hstep : f.moot.kind = ObligationStep := by rw [hm]
+      rw [hstep] at hs
+      exact absurd hs (by decide)
   · refine ⟨fun hp => ?_, fun _ => hw.word⟩
     rw [hs] at hp
     exact absurd hp (by decide)
@@ -4514,7 +4522,7 @@ theorem caseEntry_mem (s : State) (r : Report) : (Case.entry s r).place = 0 ∨ 
     · exact Or.inl rfl
     · exact Or.inr (List.mem_of_find?_eq_some (by unfold CaseRules.latestOfRole at h; exact h))
   · rcases entryRun_mem_or s.runs (Case.task s r).id (Case.place s r) r.role with h | h
-    · left; rw [h]; rfl
+    · left; simp only [Case.entryAt, h]; try rfl
     · exact Or.inr h
 
 /-- 8c's owe of the current entry (`staleOwe`): an owed task of the run the report is read against. -/
@@ -4634,11 +4642,15 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
     · simp only [hf, ↓reduceIte]
       cases ho : owes s.owed r.claim (Case.entry s r)
       · simp only [Bool.false_eq_true, ↓reduceIte]
+        obtain ⟨L, hst⟩ : ∃ L, (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
+            "HANDOFF_STALE_ENTRY" w).1 = { s with
+              owed := s.owed ++ [⟨s.lastEffect + 1, r.claim, (Case.entry s r).task, (Case.entry s r).place,
+                (Case.entry s r).role, (Case.entry s r).entry⟩],
+              lastEffect := L } := ⟨_, rfl⟩
         have h' : StaleEntryBehind (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
-            "HANDOFF_STALE_ENTRY" w).1 r :=
-          StaleEntryBehind.owe (L := _) (x := { effect := s.lastEffect + 1, claim := r.claim,
-            task := (Case.entry s r).task, place := (Case.entry s r).place, role := (Case.entry s r).role,
-            entry := (Case.entry s r).entry }) ⟨rfl, rfl, rfl, rfl⟩ h
+            "HANDOFF_STALE_ENTRY" w).1 r := by
+          rw [hst]
+          exact StaleEntryBehind.owe ⟨rfl, rfl, rfl, rfl⟩ h
         obtain ⟨w', hw'⟩ := report_behind (t := t) h'
         have hsame : SameBut s (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
             "HANDOFF_STALE_ENTRY" w).1 := rfl
