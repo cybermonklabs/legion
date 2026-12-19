@@ -1082,9 +1082,9 @@ type asOfComparison struct {
 
 // problems says each way asOf, the answer read with as_of at the cut, is not then, the answer
 // read at the cut, and is empty when it is. The answer must carry Dispatch-As-Of naming the cut,
-// and may name in Dispatch-As-Of-Absent only pointers asof.AbsentFields holds for the route, each
-// a member it leaves out. Then the two bodies are compared, once each has been brought to what
-// the plan says the as_of answer gives in their place:
+// and may name in Dispatch-As-Of-Absent only pointers the route's declaration states in its
+// AbsentFields, each a member it leaves out. Then the two bodies are compared, once each has been
+// brought to what the plan says the as_of answer gives in their place:
 //
 //   - took_ms, the request's own time, and search_id, the id of a search's own record, are in
 //     neither;
