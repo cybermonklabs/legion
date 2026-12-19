@@ -2356,6 +2356,16 @@ Each step of a rotation (Identity, above) passes the check beside processes stil
 A process whose heartbeat lapsed (frozen, or cut from the database, for longer than the live window) or whose row was pruned drops out of the registry while it runs, so a process started meanwhile is checked without it;
 the first one checks its keys again before it counts as live once more, and beside a live process whose keys it does not share it logs `msg="dispatch: this server process no longer shares its signing keys with a live server process"` at ERROR, stops serving as a SIGTERM stops it (the listener closes at once, the requests in flight are answered, its row is deleted), and exits 1.
 
+**A registration retries a refusal from the graph arrival gate.**
+Every dashboard publish takes that gate in its build insert and holds it through its asset write until the transaction commits (`internal/dispatch/store/migrations/20261217103958_graph_transaction_arrivals.up.sql`).
+A registration's insert only tries that gate: where another transaction holds it, the insert gets SQLSTATE `GX012` at once, naming the gate and saying another arrival, such as a dashboard publish, holds it.
+It never waits for the gate while it holds the registry lock that every heartbeat takes, so a publish that holds the gate costs no live process a heartbeat.
+This build treats GX012 as a refusal and retries at each `HeartbeatInterval` within the same `LiveWindow + HeartbeatInterval` admission bound as a key-set refusal, serving nothing meanwhile.
+It logs every gate refusal at WARN, including the final one at the admission bound, and counts every refused try in the log's `refusals` field.
+Key-set refusal logging still suppresses consecutive duplicate text.
+Admission after refusals logs their total at INFO, and a gate refusal returned at the bound includes that total.
+A deployed build without this change stops on GX012 before serving whenever its registration overlaps a publish's hold of the gate, however short, and its pod restarts.
+
 **Every release keeps the build before it working** (Two builds at once, below):
 a rolling update runs the old build and the new build against one database and one NATS at once, and the page and the `dispatch` command of either build reach either process.
 A release is an exception to it only where this document says so, and each exception is named here or in the section that owns it.
@@ -4028,7 +4038,7 @@ What the operator does:
   A line ending in a carriage return, as a file with CRLF line endings has, is read without it.
   Before the merge, the Bazel test `//packages/envoy:edited_migrations` compares every migration the base already holds with the head's file of the same version, running the Bazel-built `./internal/pgmigrate/cmd/edited-migrations` with `--base <commit>` (it exits 2 when the check could not be taken; `go run` reports every failure as exit 1).
   Dispatch's store is held to the statement rule there (`pgmigrate.StatementRule`): a head file that changes a statement of the base's file, token for token as Postgres reads it (a string, a quoted identifier and a dollar-quoted body each one token), or one of its `-- pgmigrate:` directive lines, the whole line byte for byte with each carriage return in it, or the line it stands on, is refused whatever replaces lines it holds, naming the file, the line, and the token or directive line that differs, with the base's where it has one, and the refusal asks for a new migration and offers no replaces line.
-  So a marker line that changes from a line feed to CRLF is refused, although the runner reads both as marked: it reads line 1 up to its line feed less one carriage return (`nonTransactionalHeader`), so a second carriage return, or another byte after one on that line, makes it read the file as unmarked.
+  So a marker line that changes from a line feed to CRLF is refused, although the runner reads both as marked: it reads line 1 up to its line feed less one carriage return (`NonTransactionalHeader`), so a second carriage return, or another byte after one on that line, makes it read the file as unmarked.
   The broker's store keeps the replaces rule alone (`pgmigrate.ReplacesRule`), so an edit there passes with its replaces lines as below.
   On a pull request the base is the first parent of the commit the run tests, and in the merge queue it is the merge base of the group's head with main; on the bypass check's run at main's tip (`main-bypass-check.yaml`, whose push can carry several commits) it is the commit main pointed at before that push, passed as ci.yaml's `migration-base` input, and a dispatch on main that names none fails the check.
   On a dispatch of another branch that names none, the base is the branch's merge base with main (`.github/scripts/edited-migrations-base.sh` picks the base for each run).
@@ -6537,6 +6547,31 @@ The standard guardrails hold each migration instead:
   Postgres cancels a statement that exceeds this bound, so a slow scan or rewrite fails the boot: the runner reads that cancellation as a statement timeout, not as a lock timeout, and does not try the migration again.
   A migration that needs longer says so in its own text with `SET LOCAL statement_timeout`, where the lint and the review see it.
   The migration runner determines the bounds under which a concurrent index build or drop runs (see the [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)).
+
+- Graph-writing migrations also have a static CI test, `TestEveryGraphWritingMigrationOpensAndSealsItsTransaction`.
+  Its graph-specific reader uses the surviving PostgreSQL parser to inspect every embedded migration, including untaken branches, for direct literal open/append/seal calls, bounded node writes, migration-file authority and protected helpers.
+  Only that CI test calls the reader; no boot or deployment path runs it.
+  `internal/dispatch/store/README.md` gives the required SQL form.
+  `TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks` independently observes every embedded migration through `Store.MigrateSet`, before transactional commit, and compares its locks with an operation/table matrix in both directions.
+  A migration at or above the protocol foundation, or a pinned legacy writer, with no row in that matrix fails the store's tests before any migration runs; the store README ("A later migration's matrix row") says how to write one.
+  A migration below the foundation with no row is held to graph safety alone, and with no historical receipt the reader admits it only when it writes no graph or protocol table (the store README, "A migration of a change opened before the foundation").
+  Concurrent index builds use their actual catalog target at `ddl_command_end`, and concurrent drops use their granted locks at `sql_drop`.
+  The observer's identity assertion compares the recorded service with the filename supplied by the runner, not just with the migration's own marker.
+
+- An executed protocol migration has two independent actual-effect limits: at most 1,000 tuple inserts and at most 1,000 distinct held node heads.
+  The open records the backend's starting tuple-insert and head-update counts in two migration-only identity columns, before any gate or head effect.
+  Counts carried from a previous transaction on that connection are not charged to the migration.
+  Clearing the noted tuple ids cannot reset a limit, and changing or deleting the identity cannot replace the close's original INSERT-event floors.
+  The close reconciles the exact noted tuples and held heads through primary-key reads, takes the required publication-table locks, and publishes nothing in this release.
+  Ordinary graph writers remain protocol 0; their identity floors are NULL and they run no migration accounting.
+
+  `track_counts` must be `on` throughout a protocol migration.
+  GX011 (`graph migration effects do not match the protocol's record`) refuses a migration when counting is unavailable, its identity changed or disappeared, or its notes, tuple provenance or held list do not match the effects.
+  GX007 refuses a migration budget or per-call bound violation.
+  A migration's tuple append or new lazy head lock inside a savepoint raises GX004; a rolled-back attempt still contributes heap-write counts and cannot be hidden from a later close.
+  These are not lock timeouts, so the runner does not retry them.
+  Correct the migration or restore counting before booting again; do not edit the floors or lists to make the close pass.
+  The refused migration and its version record roll back together.
 
 A release that must repair rows it already holds does so in code: an idempotent pass at boot, and on the path that reads the rows, so a task of the earlier release still running during the roll cannot undo it.
 The restoration of decided asks' wordings (`docs.Service.RestoreDecidedWordings`, Database migrations above) is one.

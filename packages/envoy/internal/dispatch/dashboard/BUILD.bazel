@@ -19,6 +19,7 @@ go_test(
     timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 53.6 s
     srcs = [
         "dashboard_test.go",
+        "graph_protocol_test.go",
         "log_restore_test.go",
         "two_builds_test.go",
     ],

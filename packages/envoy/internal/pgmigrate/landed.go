@@ -41,7 +41,7 @@ func landedTokens(sql string) []landedToken {
 // the line break before it to the next line break or the end of sql, with the line's number. A
 // byte the runner reads is part of the directive, so no byte of the line is left out, a carriage
 // return included: the scanner ends a -- comment at a carriage return as at a line break, so the
-// comment's own text never holds one, while nonTransactionalHeader reads line 1 up to its line
+// comment's own text never holds one, while NonTransactionalHeader reads line 1 up to its line
 // break less one carriage return, and a second carriage return, or a byte after one on that line,
 // makes it read the file as unmarked. The prefix's words inside a literal are part of that
 // literal's token, which landedTokens compares.
@@ -80,7 +80,7 @@ func lineCounter(sql string) func(offset int) int {
 // case included, or that one of the two lacks (landedTokens); where every token agrees, it is the
 // first directive line that differs, byte for byte, by its text or by its line (directiveLines).
 // That comparison also holds equal how the runner reads each directive: the runner reads a
-// directive only as a whole line, as nonTransactionalHeader reads line 1, and a marked file's
+// directive only as a whole line, as NonTransactionalHeader reads line 1, and a marked file's
 // line 1 is a directive line that directiveLines records whole, so two files with the same
 // directive lines, byte for byte on the same lines, are read alike. The space between tokens and
 // every comment, where every directive line stays as it is on the same line, a replaces line among

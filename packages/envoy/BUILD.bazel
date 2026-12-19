@@ -2572,6 +2572,7 @@ go_vet(
         "//packages/envoy/internal/dispatch/store/cmd/connections",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
+        "//packages/envoy/internal/dispatch/store/graphmigrationtest",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/projectowners",
         "//packages/envoy/internal/dispatch/store/searchtest",

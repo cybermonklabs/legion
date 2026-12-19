@@ -20,6 +20,7 @@ go_library(
         "github_read_attempts.go",
         "github_snippets.go",
         "github_token_seal.go",
+        "graph_protocol.go",
         "issue_resolved_fill.go",
         "issue_sessions_fill.go",
         "kept_delivery_expiries.go",
@@ -82,6 +83,12 @@ go_library(
     ],
 )
 
+# The module-wide source scan: it reads packages/envoy's tree and opens no database, so a part of
+# its own keeps it off the store's race legs.
+MODULE_SOURCE_GUARDS = [
+    "TestNoGoSourceNamesTheMigrationFile",
+]
+
 go_test(
     name = "store_test",
     timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 643.4 s
@@ -137,6 +144,24 @@ go_test(
         "graph_edges_restatements_test.go",
         "graph_edges_test.go",
         "graph_index_runner_test.go",
+        "graph_migration_accounting_bounds_test.go",
+        "graph_migration_accounting_counters_test.go",
+        "graph_migration_accounting_early_test.go",
+        "graph_migration_accounting_effects_test.go",
+        "graph_migration_accounting_from_end_test.go",
+        "graph_migration_accounting_helpers_test.go",
+        "graph_migration_accounting_lifecycle_test.go",
+        "graph_migration_accounting_reader_test.go",
+        "graph_migration_accounting_records_test.go",
+        "graph_migration_captures_test.go",
+        "graph_migration_counter_race_test.go",
+        "graph_migration_matrix_test.go",
+        "graph_migration_observer_catalog_test.go",
+        "graph_migration_observer_fixtures_test.go",
+        "graph_migration_observer_recorder_test.go",
+        "graph_migration_observer_test.go",
+        "graph_migration_refusal_test.go",
+        "graph_migrations_test.go",
         "graph_projections_migration_test.go",
         "identity_test.go",
         "issue_resolved_test.go",
@@ -296,10 +321,10 @@ go_test(
         "writebatch_test.go",
         "writing_check_events_reader_migration_test.go",
     ],
-    # The race legs' second group, and every test no group names (test_groups.bzl).
+    # The race legs' second group and tests no group names, except the module-wide source scan.
     args = [
         "-test.skip",
-        anchored(GROUPS[0]),
+        anchored(GROUPS[0] + MODULE_SOURCE_GUARDS),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
@@ -311,6 +336,15 @@ go_test(
     ],
     deadline = 1800,  # keep
     embed = [":store"],
+    # The graph migration tests' go:embed directories, by glob, so a matrix row or fixture added
+    # later needs no line here. `# keep`: Gazelle leaves the glob as it is.
+    embedsrcs = glob([
+        "testdata/graph_counters/*",
+        "testdata/graph_matrix/*",
+        "testdata/graph_migration/*",
+        "testdata/graph_migration_census/*",
+        "testdata/graph_observer/*",
+    ]) + ["testdata/graph_migration_history.json"],  # keep
     # The apply-order test pairs the migrations this binary embeds with the change base's, which
     # @dispatch_migrations_base holds as bytes (bazel/change_base.bzl): the key holds both sets and
     # not the base's commit id, so a new base with the same migrations leaves the result cached.
@@ -354,6 +388,7 @@ go_test(
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
+        "//packages/envoy/internal/dispatch/store/graphmigrationtest",
         "//packages/envoy/internal/dispatch/store/pgclienttest",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
@@ -406,6 +441,23 @@ go_test_part(
     race = "on",
     services = ["postgres"],
     tools = ["postgresql"],
+)
+
+# The module-wide source scan (MODULE_SOURCE_GUARDS), over packages/envoy's tree in its data. It
+# starts no database, so a change outside the store's data reaches this part alone.
+# keep
+go_test_part(
+    name = "store_source_guards_test",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(MODULE_SOURCE_GUARDS),
+    ],
+    data = ["//packages/envoy:tree"],
+    deadline = 900,
+    env = {},
+    services = [],
+    tags = [],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
