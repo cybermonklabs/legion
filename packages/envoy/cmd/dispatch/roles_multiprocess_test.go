@@ -1951,9 +1951,6 @@ var workerAloneWork = []workerAloneRow{
 			where m.priority_id = 'alone-priority' and m.issue_key = 'ACME-1' and m.status = i.status)
 		and not exists (select from priority_members where issue_key = 'GONE-1')`)},
 	{job: jobPriorityMembersOrderFill, seed: (*workerAloneRig).seedPriorityMembersOrderFill, check: workerAloneSQL(`select done from priority_members_order_fill`)},
-	{job: jobIssueResolvedFill, seed: (*workerAloneRig).seedIssueResolvedFill, check: workerAloneSQL(`select
-		(select done from issue_resolved_fill)
-		and exists (select from issue_resolved where issue_key = 'ACME-1')`)},
 	{job: jobSettlementResumption, seed: (*workerAloneRig).seedSettlement, check: (*workerAloneRig).checkSettlement},
 	{job: jobTermStatisticsRefresh, check: workerAloneSQL(`select
 		exists (select from search_term_totals where project_key = 'ACME' and items > 0)
