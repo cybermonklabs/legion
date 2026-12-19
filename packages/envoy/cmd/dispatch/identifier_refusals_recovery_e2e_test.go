@@ -3633,10 +3633,9 @@ type recoveryStartupExpectation struct {
 // recoveryStartupExpectations is the reviewed expectation of each image the exercise may run, by
 // its commit; a run of any other commit fails its startup check.
 var recoveryStartupExpectations = map[string]recoveryStartupExpectation{
-	// H's migrations are R's, file for file: R (legion-envoy-v39.0.0) is main b8d58194, which H
-	// merges, plus one commit that changes no migration. So R's startup applies none and creates
-	// no table.
-	"17656870a7fe2cdbbf9e7d0396b76d8e16420a0f": {Migrations: []string{}, RecoveryOnly: []string{}},
+	// H's migrations are R's, file for file: R (legion-envoy-v40.30.0) is main b53a7a8d itself,
+	// which H merges. So R's startup applies none and creates no table.
+	"b53a7a8dc62853ee41df9f9dcbaef6381964a919": {Migrations: []string{}, RecoveryOnly: []string{}},
 }
 
 // recoveryStartupRow is one row of a startup snapshot: its key (identifierSnapshotRowKey) and its
