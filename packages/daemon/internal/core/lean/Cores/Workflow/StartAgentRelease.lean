@@ -593,6 +593,21 @@ local macro "release_pass" : tactic => `(tactic| (
         dsimp only [Id.run, ForInStep.value]
         exact release_enter hb hlt rfl rfl ⟨rfl, rfl, rfl, rfl⟩ hcl hfree (by simpa using hh)))
 
+/-- One start pass keeps the invariant: each held start it starts is held again or entered (the old start loop of
+`agentAvailable`, pass by pass). -/
+theorem agentInv_startPass {st : Stepping} {g : Int64} {p : Option WorkPoint} (h : AgentInv st.s) :
+    AgentInv (startPass st g p).s := by
+  unfold Workflow.startPass
+  simp only [Id.run_bind, id_bind, id_pure, id_run]
+  refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_
+  intro _ _ b hb
+  release_pass
+
+/-- The start passes (`startPasses`, LEGION 2026-12-19 11:23:24Z) keep the invariant. -/
+theorem agentInv_startPasses {st : Stepping} {g : Int64} {p : Option WorkPoint} {n : Nat} (h : AgentInv st.s) :
+    AgentInv (startPasses g p n st).s :=
+  StartPasses.startPasses_induct (P := fun y => AgentInv y.s) g p (fun _ hy => agentInv_startPass hy) n st h
+
 /-- A delivered owed start is closed: the invariant holds after it. -/
 theorem delivered_keeps (s : State) (e : Core.EffectID) (h : AgentInv s) :
     AgentInv (closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e) Core.Delivered).s := by
@@ -614,17 +629,12 @@ theorem agentAvailable_keeps (s : State) (at_ : Core.Time) (generation : Int64) 
       · refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_
         intro _ _ b hb
         moot_pass
-      · refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s)
-          (forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_) ?_
-        · intro _ _ b hb
-          moot_pass
-        · intro _ _ b hb
-          release_pass
+      · refine agentInv_startPasses (forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_)
+        intro _ _ b hb
+        moot_pass
     · split
       · exact h
-      · refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_
-        intro _ _ b hb
-        release_pass
+      · exact agentInv_startPasses (st := { s, effects := [], «at» := at_ }) h
 
 /-- A pull request event keeps the invariant: it changes only the pull request and the time of the move, tells the
 merger or the owner, moves the implementing task on (`moveOn_keeps`), enters it again at its place (`endHold_keeps`), or

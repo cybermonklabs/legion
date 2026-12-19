@@ -67,6 +67,20 @@ theorem low_of_ready {a y : Stepping} (hy : KeepsMerged a y) {i : Nat} (h : agen
 
 end MergedNeverBack
 
+/-- One start pass keeps the walk: the old start loop of `agentAvailable`, pass by pass. Each start it makes is of a
+task the reference does not hold on main and passed (`low_of_ready`). -/
+theorem KeepsMerged.startPass {a x : Stepping} {g : Int64} {p : Option WorkPoint} (h : KeepsMerged a x) :
+    KeepsMerged a (startPass x g p) := by
+  unfold Workflow.startPass
+  simp only [Id.run_bind, id_bind, id_pure, id_run]
+  repeat' km_step
+  all_goals exact MergedNeverBack.low_of_ready (by assumption) (MergedNeverBack.ready_of_guard (by assumption))
+
+/-- The start passes (`startPasses`, LEGION 2026-12-19 11:23:24Z) keep the walk; `km_step` takes them by this lemma. -/
+theorem KeepsMerged.startPasses {a x : Stepping} {g : Int64} {p : Option WorkPoint} {n : Nat}
+    (h : KeepsMerged a x) : KeepsMerged a (startPasses g p n x) :=
+  StartPasses.startPasses_induct (P := KeepsMerged a) g p (fun _ hy => KeepsMerged.startPass hy) n x h
+
 /-! ## The events that start or hold a running task, end runs, or close owed tasks -/
 
 theorem mout_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)

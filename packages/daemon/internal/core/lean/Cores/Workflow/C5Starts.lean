@@ -1162,6 +1162,20 @@ theorem keptBy_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent
   · exact keptBy_pullRequestEvent _ _ _
   · exact keptBy_roundEvent _ _ _
 
+/-- One start pass ends each held start it starts after the emit of its end, and keeps the others: the old start loop
+of `agentAvailable`, pass by pass. -/
+theorem KeepsStarts.startPass {a x : Stepping} {g : Int64} {p : Option WorkPoint} (h : KeepsStarts a x) :
+    KeepsStarts a (startPass x g p) := by
+  unfold Workflow.startPass
+  simp only [Id.run_bind, id_bind, id_pure, id_run]
+  repeat' keeps_step
+
+/-- The start passes (`startPasses`, LEGION 2026-12-19 11:23:24Z) keep what each pass keeps; `keeps_step` takes them
+by this lemma. -/
+theorem KeepsStarts.startPasses {a x : Stepping} {g : Int64} {p : Option WorkPoint} {n : Nat} (h : KeepsStarts a x) :
+    KeepsStarts a (startPasses g p n x) :=
+  StartPasses.startPasses_induct (P := KeepsStarts a) g p (fun _ hy => KeepsStarts.startPass hy) n x h
+
 theorem keptBy_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint) :
     KeptBy s (agentAvailable s at_ g point) := by
   unfold agentAvailable

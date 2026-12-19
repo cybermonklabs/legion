@@ -115,7 +115,9 @@
       "Cores.Workflow.Faults.OnMainStaleJoinSkips",
       "Cores.Workflow.Faults.OnMainWaitingPasses",
       "Cores.Workflow.HeldRelease",
-      "Cores.Workflow.Faults.HeldReleaseEarly"
+      "Cores.Workflow.Faults.HeldReleaseEarly",
+      "Cores.Workflow.StartPasses",
+      "Cores.Workflow.Faults.StartPassOnce"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -8158,6 +8160,46 @@
       "name": "Workflow.Faults.HeldReleaseEarly.control_join",
       "module": "Cores.Workflow.Faults.HeldReleaseEarly",
       "test": "TestLean_Faults_HeldReleaseEarly_control_join"
+    },
+    {
+      "name": "Workflow.StartPasses.startPasses_induct",
+      "module": "Cores.Workflow.StartPasses",
+      "test": "TestLean_StartPasses_startPasses_induct"
+    },
+    {
+      "name": "Workflow.StartPasses.startPasses_enough",
+      "module": "Cores.Workflow.StartPasses",
+      "test": "TestLean_StartPasses_startPasses_enough"
+    },
+    {
+      "name": "Workflow.StartPasses.startPasses_last",
+      "module": "Cores.Workflow.StartPasses",
+      "test": "TestLean_StartPasses_startPasses_last"
+    },
+    {
+      "name": "Workflow.StartPasses.startPasses_once",
+      "module": "Cores.Workflow.StartPasses",
+      "test": "TestLean_StartPasses_startPasses_once"
+    },
+    {
+      "name": "Workflow.startPass_spec",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_startPass_spec"
+    },
+    {
+      "name": "Workflow.Faults.StartPassOnce.fires",
+      "module": "Cores.Workflow.Faults.StartPassOnce",
+      "test": "TestLean_Faults_StartPassOnce_fires"
+    },
+    {
+      "name": "Workflow.Faults.StartPassOnce.fixed",
+      "module": "Cores.Workflow.Faults.StartPassOnce",
+      "test": "TestLean_Faults_StartPassOnce_fixed"
+    },
+    {
+      "name": "Workflow.Faults.StartPassOnce.control",
+      "module": "Cores.Workflow.Faults.StartPassOnce",
+      "test": "TestLean_Faults_StartPassOnce_control"
     }
   ],
   "faults": [
@@ -10581,6 +10623,16 @@
       "test": "TestLean_Faults_HeldReleaseEarly_refutes",
       "valid": "Workflow.Faults.HeldReleaseEarly.fixed",
       "valid_test": "TestLean_Faults_HeldReleaseEarly_fixed"
+    },
+    {
+      "id": "start-pass-once",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StartPassOnce",
+      "refutes": "Workflow.HeldRelease.agent_available_none_ready",
+      "witness": "Workflow.Faults.StartPassOnce.refutes",
+      "test": "TestLean_Faults_StartPassOnce_refutes",
+      "valid": "Workflow.Faults.StartPassOnce.valid",
+      "valid_test": "TestLean_Faults_StartPassOnce_valid"
     }
   ]
 }

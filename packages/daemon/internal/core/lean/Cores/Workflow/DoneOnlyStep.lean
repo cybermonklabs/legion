@@ -728,6 +728,19 @@ theorem doneOut_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEven
   · exact doneOut_roundEvent _ _ _ hN
 
 set_option maxHeartbeats 1000000 in
+/-- One start pass keeps the walk: the old start loop of `agentAvailable`, pass by pass. -/
+theorem KeepsDone.startPass {a x : Stepping} {g : Int64} {p : Option WorkPoint} (h : KeepsDone a x) :
+    KeepsDone a (startPass x g p) := by
+  unfold Workflow.startPass
+  simp only [Id.run_bind, id_bind, id_pure, id_run]
+  repeat' kd_step
+
+/-- The start passes (`startPasses`, LEGION 2026-12-19 11:23:24Z) keep the walk; `kd_step` takes them by this lemma. -/
+theorem KeepsDone.startPasses {a x : Stepping} {g : Int64} {p : Option WorkPoint} {n : Nat} (h : KeepsDone a x) :
+    KeepsDone a (startPasses g p n x) :=
+  StartPasses.startPasses_induct (P := KeepsDone a) g p (fun _ hy => KeepsDone.startPass hy) n x h
+
+set_option maxHeartbeats 1000000 in
 theorem doneOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (agentAvailable s at_ g point) := by
   unfold agentAvailable

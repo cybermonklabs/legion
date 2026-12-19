@@ -105,6 +105,7 @@ MODULES = {
     ],
     "Cores.Acceptance.Workflow.AwaitSilentStartPointClosed": [
         "Cores.Workflow.C5Points",
+        "Cores.Workflow.LegacyWaits",
     ],
     "Cores.Acceptance.Workflow.AwaitStartStateClosed": [
         "Cores.Acceptance.Workflow.Transport",
@@ -714,6 +715,7 @@ MODULES = {
         "Cores.Workflow.C5Reach",
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.Rows.InputsOf",
+        "Cores.Workflow.StartPasses",
     ],
     "Cores.Workflow.C5Answers": [
         "Cores.Workflow.AwaitAgentRepeat",
@@ -1171,6 +1173,10 @@ MODULES = {
     "Cores.Workflow.Faults.StartMootUnwithdrawn": [
         "Cores.Workflow.C5",
     ],
+    "Cores.Workflow.Faults.StartPassOnce": [
+        "Cores.Workflow.HeldRelease",
+        "Cores.Workflow.StartPasses",
+    ],
     "Cores.Workflow.Faults.StartPointClosesOther": [
         "Cores.Workflow.C5",
     ],
@@ -1444,6 +1450,9 @@ MODULES = {
     "Cores.Workflow.StartOneDecider": [
         "Cores.Workflow.StartHandedOff",
     ],
+    "Cores.Workflow.StartPasses": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.StartRunFrame": [
         "Cores.Workflow.C5Settle",
         "Cores.Workflow.SettleRules",
@@ -1704,6 +1713,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.StaleNarrowed",
             "Cores.Workflow.Faults.StaleReviewerDropped",
             "Cores.Workflow.Faults.StartAlwaysWaits",
+            "Cores.Workflow.Faults.StartPassOnce",
             "Cores.Workflow.Faults.StartWhileBusy",
             "Cores.Workflow.Faults.StepLeavesMerge",
             "Cores.Workflow.HeldRelease",
@@ -1724,6 +1734,7 @@ ENTRIES = {
             "Cores.Workflow.StartAgentWhole",
             "Cores.Workflow.StartHandedOff",
             "Cores.Workflow.StartOneDecider",
+            "Cores.Workflow.StartPasses",
             "Cores.Workflow.StartRunFrame",
             "Cores.Workflow.StartRunOnce",
             "Cores.Workflow.StepKeepsMerge",

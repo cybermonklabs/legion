@@ -44,12 +44,23 @@ instance (t : Task) : Decidable (AgentWaiting t) := by unfold AgentWaiting; infe
 
 /-! ## The hand-on releases only held starts -/
 
+/-- With no held start, a start pass changes nothing. -/
+theorem startPass_nil {st : Stepping} {g : Int64} {p : Option WorkPoint} (h : st.s.agentWaiters = []) :
+    startPass st g p = st := by
+  unfold startPass
+  simp [h]
+
+/-- With no held start, the start passes (`startPasses`) change nothing. -/
+theorem startPasses_nil {st : Stepping} {g : Int64} {p : Option WorkPoint} {n : Nat} (h : st.s.agentWaiters = []) :
+    startPasses g p n st = st :=
+  StartPasses.startPasses_induct (P := fun y => y = st) g p (fun y hy => by subst hy; exact startPass_nil h) n st rfl
+
 /-- With no held start, the hand-on (`agentAvailable`) changes nothing and emits nothing. -/
 theorem handOn_inert (s : State) (h : s.agentWaiters = []) (at_ : Core.Time) (g : Int64) (p : Option WorkPoint) :
     agentAvailable s at_ g p = (s, []) := by
   unfold agentAvailable
   simp only [h]
-  split <;> simp_all
+  split <;> simp_all [startPasses_nil]
 
 /-- An agent-available fact, or a held start's work point. -/
 def HandOn (e : Event) : Prop := e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start"

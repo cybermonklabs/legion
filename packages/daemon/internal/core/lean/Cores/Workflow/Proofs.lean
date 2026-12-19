@@ -189,7 +189,9 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
 A held start (doc.go "A held start", INFRA-6532 R7) is started by its own work point (`start_point`)
 or by an agent-available fact of the state's generation (`agent_available`), which first withdraws
 each stale held start (`staleWait`, `reconciled`). Where the issue does not
-linger, the step is the starting pass (`StartPass`): in turn, each held start the event names whose
+linger, the step is the passes over the held starts (`startPasses`, LEGION's ruling of 2026-12-19 11:23:24Z: a pass
+runs again while the one before it freed an agent and started a held start), each a starting pass (`StartPass`,
+`startPass_spec`): in turn, each held start the event names whose
 agent is free (`StartReady`, read through `AgentWaitRules`' `staleWait` and `WaitReady`, as the busy case
 reads `AgentBusy`) is closed `started`, its wait dropped and its task's wait cleared, and
 then (`StartFrom`) either the retro's hold holds the task (held for children, the retro-held notice
@@ -11634,32 +11636,48 @@ theorem step_agent_available {s : State} {e : Event} (hk : e.kind = EventAgentAv
   unfold step
   simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]
 
+/-- One pass of the held starts (`startPass`) from the stepping `B` of the event's generation is a starting pass
+(`StartPass`): in turn, each held start the event names whose agent is free is started, every other one passed
+over. -/
+theorem startPass_spec (B : Stepping) (generation : Int64) (point : Option WorkPoint)
+    (hg : B.s.generation = generation) :
+    StartPass point B.s.agentWaiters.length 0 B
+      { s := (startPass B generation point).s, effects := (startPass B generation point).effects,
+        «at» := B.«at» } := by
+  unfold startPass
+  refine startPass_loop point generation B.«at» _ ?hf B.s.agentWaiters (B, 0) hg
+  start_hf point, generation
+
 /-- A start's work point (doc.go "A held start", INFRA-6532 R7): where the issue lingers the step does nothing; else
-it is the starting pass over the held starts from the state as it is, naming only the work point's start. -/
+it is the passes over the held starts from the state as it is, naming only the work point's start (`startPasses`,
+LEGION's ruling of 2026-12-19 11:23:24Z: a pass runs again while the one before it freed an agent; each pass is a
+`StartPass`, `startPass_spec`). -/
 theorem start_point (s : State) (e : Event) (hk : e.kind = EventWorkPoint) (hp : e.point.kind = "start") :
     (s.lingers = true → step s e = (s, [])) ∧
-    (s.lingers = false → StartPass (some e.point) s.agentWaiters.length 0 { s, effects := [], «at» := e.«at» }
-      { s := (step s e).1, effects := (step s e).2, «at» := e.«at» }) := by
+    (s.lingers = false → step s e =
+      ((startPasses s.generation (some e.point) (s.agentWaiters.length + 1) { s, effects := [], «at» := e.«at» }).s,
+        (startPasses s.generation (some e.point) (s.agentWaiters.length + 1)
+          { s, effects := [], «at» := e.«at» }).effects)) := by
   rw [step_start_point hk hp]
   unfold agentAvailable
   simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, Option.isNone_some]
   cases hl : s.lingers
   · simp only [Bool.false_eq_true, ↓reduceIte]
-    refine ⟨fun h => absurd h (by decide), fun _ => ?_⟩
-    refine startPass_loop (some e.point) s.generation e.«at» _ ?hf s.agentWaiters
-      ({ s, effects := [], «at» := e.«at» }, 0) rfl
-    start_hf (some e.point), s.generation
+    exact ⟨fun h => absurd h (by decide), fun _ => rfl⟩
   · simp only [↓reduceIte]
     exact ⟨fun _ => rfl, fun h => absurd h (by decide)⟩
 
 /-- An agent-available fact of the state's generation (doc.go "AgentAvailable reconciles retained starts", INFRA-6532
-R7): the stale held starts withdrawn (`reconciled`); then, where the issue does not linger, the starting pass over
-the held starts left, naming every one. -/
+R7): the stale held starts withdrawn (`reconciled`); then, where the issue does not linger, the passes over the held
+starts left, naming every one (`startPasses`, LEGION's ruling of 2026-12-19 11:23:24Z; each pass is a `StartPass`,
+`startPass_spec`). -/
 theorem agent_available (s : State) (e : Event) (hk : e.kind = EventAgentAvailable)
     (hg : e.agentGeneration = s.generation) :
     (s.lingers = true → step s e = ((reconciled s e.«at»).s, (reconciled s e.«at»).effects)) ∧
-    (s.lingers = false → StartPass none (reconciled s e.«at»).s.agentWaiters.length 0 (reconciled s e.«at»)
-      { s := (step s e).1, effects := (step s e).2, «at» := e.«at» }) := by
+    (s.lingers = false → step s e =
+      ((startPasses e.agentGeneration none ((reconciled s e.«at»).s.agentWaiters.length + 1) (reconciled s e.«at»)).s,
+        (startPasses e.agentGeneration none ((reconciled s e.«at»).s.agentWaiters.length + 1)
+          (reconciled s e.«at»)).effects)) := by
   rw [step_agent_available hk]
   unfold agentAvailable
   have hg' : (e.agentGeneration != s.generation) = false := by rw [hg]; exact bne_self_eq_false _
@@ -11671,10 +11689,7 @@ theorem agent_available (s : State) (e : Event) (hk : e.kind = EventAgentAvailab
   rw [hrl]
   cases hl : s.lingers
   · simp only [Bool.false_eq_true, ↓reduceIte]
-    refine ⟨fun h => absurd h (by decide), fun _ => ?_⟩
-    refine startPass_loop none e.agentGeneration e.«at» _ ?hf (reconciled s e.«at»).s.agentWaiters
-      (reconciled s e.«at», 0) hg.symm
-    start_hf none, e.agentGeneration
+    exact ⟨fun h => absurd h (by decide), fun _ => rfl⟩
   · simp only [↓reduceIte]
     exact ⟨fun _ => rfl, fun h => absurd h (by decide)⟩
 
@@ -11896,6 +11911,8 @@ info: 'Workflow.valid_report_advances_coverage_27' depends on axioms: [propext, 
 #guard_msgs in #print axioms start_point
 /-- info: 'Workflow.agent_available' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms agent_available
+/-- info: 'Workflow.startPass_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms startPass_spec
 /-- info: 'Workflow.start_point_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms start_point_coverage
 /-- info: 'Workflow.rememberRunningAgent_agents' depends on axioms: [propext, Classical.choice, Quot.sound] -/

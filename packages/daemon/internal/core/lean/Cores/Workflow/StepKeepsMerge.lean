@@ -1484,6 +1484,22 @@ theorem stays_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent)
   · exact stays_roundEvent _ _ _ hA
 
 set_option maxHeartbeats 1000000 in
+/-- One start pass keeps the walk: the old start loop of `agentAvailable`, pass by pass. -/
+theorem Stays.startPass {x : Stepping} {g : Int64} {p : Option WorkPoint} (h : Stays id x) :
+    Stays id (startPass x g p) := by
+  unfold Workflow.startPass
+  simp only [Id.run_bind, id_bind, id_pure, id_run]
+  repeat' ms_step
+  all_goals first
+    | exact h
+    | assumption
+
+/-- The start passes (`startPasses`, LEGION 2026-12-19 11:23:24Z) keep the walk; `ms_step` takes them by this lemma. -/
+theorem Stays.startPasses {x : Stepping} {g : Int64} {p : Option WorkPoint} {n : Nat} (h : Stays id x) :
+    Stays id (startPasses g p n x) :=
+  StartPasses.startPasses_induct (P := Stays id) g p (fun _ hy => Stays.startPass hy) n x h
+
+set_option maxHeartbeats 1000000 in
 theorem stays_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (hS : StaysIn id s.tasks) : StaysOut id (agentAvailable s at_ g point) := by
   have h0 : Stays id { s, effects := [], «at» := at_ } := hS

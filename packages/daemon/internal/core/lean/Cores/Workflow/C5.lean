@@ -3,6 +3,7 @@ import Cores.Workflow.C5Reach
 import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Rows.InputsOf
+import Cores.Workflow.StartPasses
 
 /-!
 # Contract C5 over the workflow core: an obligation opened once, closed at its outcome, mooted at its withdrawal
@@ -4101,6 +4102,27 @@ def StartInv (s : State) (e : Event) (b : Stepping × Nat) : Prop :=
   Ok s e s.applied b.1 ∧ ∀ w ∈ b.1.s.agentWaiters, w ∈ s.agentWaiters
 
 set_option maxHeartbeats 2000000 in
+/-- One start pass (`startPass`) keeps `StartInv`, where the event can start each held start the pass may start
+(`hstart`); every pass of `startPasses` does (`StartPasses.startPasses_induct`). -/
+theorem startInv_startPass {generation : Int64} {point : Option WorkPoint} {st : Stepping}
+    (hstart : ∀ episode subject, episode ≠ 0 →
+      point.any (fun p => p.episode != episode || p.subject != subject) = false → StartsAt s e episode subject)
+    (h : StartInv s e (st, 0)) : StartInv s e (startPass st generation point, 0) := by
+  unfold startPass
+  simp only [Id.run_bind, id_bind, id_pure, id_run]
+  refine forIn_inv (StartInv s e) h ?_
+  intro _ _ b hb
+  start_pass
+
+/-- The start passes of `agentAvailable` (`startPasses`) keep `StartInv`. -/
+theorem startInv_startPasses {generation : Int64} {point : Option WorkPoint} {n : Nat} {st : Stepping}
+    (hstart : ∀ episode subject, episode ≠ 0 →
+      point.any (fun p => p.episode != episode || p.subject != subject) = false → StartsAt s e episode subject)
+    (h : StartInv s e (st, 0)) : StartInv s e (startPasses generation point n st, 0) :=
+  StartPasses.startPasses_induct (P := fun y => StartInv s e (y, 0)) generation point
+    (fun _ hy => startInv_startPass hstart hy) n st h
+
+set_option maxHeartbeats 2000000 in
 /-- `agentAvailable` moots each stale held start by its word at an agent-available fact (`hrec`), and
 closes an open held start only where its event can start it (`hpt`). -/
 theorem good_agentAvailable {at_ : Core.Time} {generation : Int64} {point : Option WorkPoint}
@@ -4125,18 +4147,14 @@ theorem good_agentAvailable {at_ : Core.Time} {generation : Int64} {point : Opti
       · refine (forIn_inv (ReconcileInv s e) hinit ?_).1.good
         intro _ _ b hb
         reconcile_pass
-      · refine (forIn_inv (StartInv s e) ?_ ?_).1.good
-        · refine ⟨(forIn_inv (ReconcileInv s e) hinit ?_).1, (forIn_inv (ReconcileInv s e) hinit ?_).2.1⟩
-          all_goals
-            intro _ _ b hb
-            reconcile_pass
-        · intro _ _ b hb
-          start_pass
+      · refine (startInv_startPasses hstart ?_).1.good
+        refine ⟨(forIn_inv (ReconcileInv s e) hinit ?_).1, (forIn_inv (ReconcileInv s e) hinit ?_).2.1⟩
+        all_goals
+          intro _ _ b hb
+          reconcile_pass
     · split
       · exact (ok_initAt at_ he).good
-      · refine (forIn_inv (StartInv s e) ⟨ok_initAt at_ he, fun _ h => h⟩ ?_).1.good
-        intro _ _ b hb
-        start_pass
+      · exact (startInv_startPasses hstart ⟨ok_initAt at_ he, fun _ h => h⟩).1.good
 
 /-! ## The settles and the hand-off of a busy agent's start -/
 

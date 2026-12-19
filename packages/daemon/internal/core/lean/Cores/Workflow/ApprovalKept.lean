@@ -774,6 +774,18 @@ macro "ak_pass" : tactic => `(tactic| (
   all_goals dsimp only [Id.run, ForInStep.value]
   all_goals repeat' ak_step))
 
+/-- One start pass keeps the frame: the old start loop of `agentAvailable`, pass by pass. -/
+theorem Ak.startPass {st : Stepping} {g : Int64} {p : Option WorkPoint} (h : Ak A st) : Ak A (startPass st g p) := by
+  unfold Workflow.startPass
+  simp only [id_bind, id_pure, id_run]
+  refine forIn_inv (fun b : Stepping × Nat => Ak A b.1) h ?_
+  ak_pass
+
+/-- The start passes (`startPasses`, LEGION 2026-12-19 11:23:24Z) keep what each pass keeps. -/
+theorem Ak.startPasses {st : Stepping} {g : Int64} {p : Option WorkPoint} {n : Nat} (h : Ak A st) :
+    Ak A (startPasses g p n st) :=
+  StartPasses.startPasses_induct (P := Ak A) g p (fun _ hy => Ak.startPass hy) n st h
+
 theorem agentAvailable_approvalKept (s : State) (t : Core.Time) (g : Int64) (point : Option WorkPoint) :
     ApprovalKept s (agentAvailable s t g point) := by
   have h0 : Ak (Frame.of s) { s, effects := [], «at» := t } := ak_init s t
@@ -785,14 +797,12 @@ theorem agentAvailable_approvalKept (s : State) (t : Core.Time) (g : Int64) (poi
     · split
       · refine approvalKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Ak (Frame.of s) b.1) h0 ?_)
         ak_pass
-      · refine approvalKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Ak (Frame.of s) b.1)
-          (forIn_inv (fun b : Stepping × Nat => Ak (Frame.of s) b.1) h0 ?_) ?_)
-        · ak_pass
-        · ak_pass
+      · refine approvalKept_fst rfl
+          (Ak.startPasses (forIn_inv (fun b : Stepping × Nat => Ak (Frame.of s) b.1) h0 ?_))
+        ak_pass
     · split
       · exact approvalKept_fst rfl h0
-      · refine approvalKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Ak (Frame.of s) b.1) h0 ?_)
-        ak_pass
+      · exact approvalKept_fst rfl (Ak.startPasses h0)
 
 theorem awaitAgent_approvalKept (s : State) (t : Core.Time) (start : Owe) : ApprovalKept s (awaitAgent s t start) := by
   have h0 : Ak (Frame.of s) { s, effects := [], «at» := t } := ak_init s t

@@ -475,6 +475,43 @@ theorem startPass_reaches :
       exact startPass_reaches n (i + 1) B R j (h.2 hni) (by omega) (by omega)
         (fun k hk1 hk2 => hk k (by omega) hk2) hj
 
+/-- A starting pass keeps the generation of the state it starts from. -/
+theorem startPass_generation {p : Option WorkPoint} :
+    ∀ (n j : Nat) (B R : Stepping), StartPass p n j B R → R.s.generation = B.s.generation
+  | 0, _, B, R, h => by
+    have hR : R = B := h
+    rw [hR]
+  | n + 1, j, B, R, h => by
+    by_cases hr : StartReady B.s j ∧ Names p B.s j
+    · obtain ⟨s', effs, hs, hp⟩ := h.1 hr
+      exact (startPass_generation n j _ R hp).trans (StartFrom.frame hs).2.2
+    · exact startPass_generation n (j + 1) B R (h.2 hr)
+
+/-- The passes (`startPasses`, LEGION's ruling of 2026-12-19 11:23:24Z) keep every effect of the stepping they start
+from, of the event's generation: each pass is a starting pass (`startPass_spec`), which keeps them. -/
+theorem startPasses_keeps {g : Int64} {p : Option WorkPoint} {f : Effect} (n : Nat) (B : Stepping)
+    (hg : B.s.generation = g) (hf : f ∈ B.effects) : f ∈ (startPasses g p n B).effects :=
+  (StartPasses.startPasses_induct (P := fun y => y.s.generation = g ∧ f ∈ y.effects) g p
+    (fun y hy => ⟨(startPass_generation _ _ _ _ (startPass_spec y g p hy.1)).trans hy.1,
+      startPass_keeps _ _ _ _ (startPass_spec y g p hy.1) f hy.2⟩) n B ⟨hg, hf⟩).2
+
+/-- Every effect of the first pass is among the effects of the passes. -/
+theorem startPasses_first {g : Int64} {p : Option WorkPoint} {f : Effect} (n : Nat) (B : Stepping)
+    (hg : B.s.generation = g) (hf : f ∈ (startPass B g p).effects) : f ∈ (startPasses g p (n + 1) B).effects := by
+  have hg' : (startPass B g p).s.generation = g := (startPass_generation _ _ _ _ (startPass_spec B g p hg)).trans hg
+  rw [StartPasses.startPasses_succ]
+  split
+  · exact startPasses_keeps n _ hg' hf
+  · exact hf
+
+/-- The first pass of an agent-available fact starts the first held start that may start. -/
+theorem startPass_starts_first (B : Stepping) (g : Int64) (hg : B.s.generation = g) (j : Nat)
+    (hlen : j < B.s.agentWaiters.length) (hfirst : ∀ k < j, ¬ StartReady B.s k) (hj : StartReady B.s j) :
+    startedClose B j ∈ (startPass B g none).effects :=
+  startPass_reaches _ 0 B
+    { s := (startPass B g none).s, effects := (startPass B g none).effects, «at» := B.«at» } j
+    (startPass_spec B g none hg) (Nat.zero_le j) (by rw [Nat.zero_add]; exact hlen) (fun k _ hk => hfirst k hk) hj
+
 /-- Was `adopt_released`: under the contract, a task that waits for its agent has its held start in the queue an
 agent-available fact's reconciling pass leaves, and where its agent is free at its turn (`WaitReady`) and no held start
 before it starts at that fact, the fact closes it `started`. -/
@@ -488,9 +525,10 @@ theorem migrated_released (s : State) (at' : Core.Time) (hN : (s.tasks.map (·.i
   obtain ⟨j, hj, hheld, -⟩ := reconciled_keeps hwm hh at'
   refine ⟨j, hj, hheld, fun hl hready hfirst => ?_⟩
   have hpass := (agent_available s (NewAgentAvailable at' s.generation) rfl rfl).2 hl
-  refine startPass_reaches _ 0 _ _ j hpass (Nat.zero_le j) (by rw [Nat.zero_add]; exact hj)
-    (fun k _ hk => hfirst k hk) ?_
-  exact ⟨hheld.2.2.2.1, hheld.2.2.2.2.1, hheld.2.2.2.2.2, hready⟩
+  rw [hpass]
+  have hc := startPass_starts_first (reconciled s at') (NewAgentAvailable at' s.generation).agentGeneration rfl j hj
+    (fun k hk => hfirst k hk) ⟨hheld.2.2.2.1, hheld.2.2.2.2.1, hheld.2.2.2.2.2, hready⟩
+  exact startPasses_first _ _ rfl hc
 
 /-- info: 'Workflow.LegacyWaits.migratedWait_hold' depends on axioms: [propext] -/
 #guard_msgs in #print axioms migratedWait_hold

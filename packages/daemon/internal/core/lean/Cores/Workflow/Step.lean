@@ -1344,21 +1344,11 @@ where
     let st := settleAttestations st
     (st.s, st.effects)
 
-def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
-    (point : Option WorkPoint) : State × List Effect := Id.run do
-  if generation != s.generation then return (s, [])
-  let mut st : Stepping := { s, effects := [], «at» := at_ }
-  if point.isNone then
-    let mut i := 0
-    for _ in s.agentWaiters do
-      let w := st.s.agentWaiters.getD i default
-      if w.episode != 0 then
-        let by_ := invalidAgentWait st.s w
-        if by_ != "" then
-          st := mootAgentWait st i by_
-          continue
-      i := i + 1
-  if st.s.lingers then return (st.s, st.effects)
+/-- One pass of the held starts from the stepping `st` (Go's start loop of `agentAvailable`, `agent_wait.go:245-285` on
+S3's line `infra-3570/s3-review-round`): each held start of the generation that may start (`agentWaitReady`), in queue
+order, starts. -/
+def startPass (st : Stepping) (generation : Int64) (point : Option WorkPoint) : Stepping := Id.run do
+  let mut st := st
   let mut i := 0
   for _ in st.s.agentWaiters do
     let w := st.s.agentWaiters.getD i default
@@ -1390,6 +1380,43 @@ def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
       continue
     let t := st.s.tasks.getD ti default
     st := enterReady st t step w.claim w.start.movedBack w.start.report w.start.reason default true w.start.failed
+  return st
+
+/-- A pass from `before` to `after` freed a running agent: an occupant `before` holds is not among `after`'s. A start
+puts its task's occupant in place of the one the task held (`rememberRunningAgent`, by task), so S3's start of a stale
+step at its own place, whose task waits for nothing and may hold an agent, frees that agent. -/
+def freesAgent (before after : State) : Bool :=
+  before.runningAgents.any fun o => !after.runningAgents.contains o
+
+/-- LEGION's ruling of 2026-12-19 11:23:24Z (INFRA-6532, on the merge of S3 with #10082's head 878283a5): the start
+pass runs again while a pass freed an agent, so a held start the pass went past while its agent was busy starts once
+a later start in the same pass freed that agent. A pass that frees no agent, or starts nothing, is the last. Each pass
+that runs again started at least one held start, so the queue is shorter by one at least (`agentWaiters.length`, the
+measure; `startPasses_enough`), and `fuel` past the queue's length is never spent. -/
+def startPasses (generation : Int64) (point : Option WorkPoint) : Nat → Stepping → Stepping
+  | 0, st => st
+  | fuel + 1, st =>
+    let st' := startPass st generation point
+    if freesAgent st.s st'.s && st'.s.agentWaiters.length < st.s.agentWaiters.length then
+      startPasses generation point fuel st'
+    else st'
+
+def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
+    (point : Option WorkPoint) : State × List Effect := Id.run do
+  if generation != s.generation then return (s, [])
+  let mut st : Stepping := { s, effects := [], «at» := at_ }
+  if point.isNone then
+    let mut i := 0
+    for _ in s.agentWaiters do
+      let w := st.s.agentWaiters.getD i default
+      if w.episode != 0 then
+        let by_ := invalidAgentWait st.s w
+        if by_ != "" then
+          st := mootAgentWait st i by_
+          continue
+      i := i + 1
+  if st.s.lingers then return (st.s, st.effects)
+  st := startPasses generation point (st.s.agentWaiters.length + 1) st
   return (st.s, st.effects)
 
 /-- Go's `awaitAgent` (`agent_wait.go`), the core's answer to a start the engine hands it (its `Start`
