@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  Both Dispatch OpenAPI documents declare `409 BLOCK_INDEX_OWED`, the refusal of a block of a
+  document whose block index is owed, on the routes that answer it.
+  `schemas/dispatch-openapi-v2.json` lists `BLOCK_INDEX_OWED` (409) in the `x-refusal-codes` of
+  `GET /api/v2/references` and in `components.x-refusal-codes`, and that route's description names
+  it; in `schemas/dispatch-openapi.json` the descriptions of
+  `POST /api/v1/issues/{key}/nodes/{id}/state`, `/settle`, `/findings` and `/pointers`,
+  `POST /api/v1/issues/{key}/lenses`, `POST /api/v1/issues/{key}/risks`,
+  `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert`, `GET /api/v1/lenses` and
+  `GET /api/v1/references` name it.
+  The descriptions in `src/dispatch-tools.ts` also explain this refusal for `dispatch_read`,
+  `dispatch_lens`, `dispatch_finding`, `dispatch_risk`, `dispatch_pointer`, `dispatch_lenses`,
+  `dispatch_state`, `dispatch_settle` and `dispatch_premortem_convert`, including hidden blocks
+  of visible documents and the decisions and readings that still resolve. They state that the
+  refusal's Retry-After is a retry interval, not an indexing deadline. They state that a write
+  sent again under the same Idempotency-Key gets the refusal back, so a retry is a new call.
+time: 2026-12-07T12:39:19Z
+custom:
+    Issue: pr7745

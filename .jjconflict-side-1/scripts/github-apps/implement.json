@@ -1,0 +1,17 @@
+{
+  "url": "https://github.com/cybermonklabs/legion",
+  "default_permissions": {
+    "actions": "write",
+    "attestations": "read",
+    "checks": "write",
+    "contents": "write",
+    "issues": "write",
+    "metadata": "read",
+    "workflows": "write",
+    "packages": "read",
+    "pull_requests": "write",
+    "security_events": "read",
+    "statuses": "write"
+  },
+  "description": "Legion implementer and merger: key-mode role tokens request checks and statuses at read; App-level writes serve Dispatch's verification writer."
+}

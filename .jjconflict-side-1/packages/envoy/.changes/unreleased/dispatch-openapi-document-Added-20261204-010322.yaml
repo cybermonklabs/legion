@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Dispatch serves the OpenAPI document of its own mounted `/api/v2` routes at
+  `GET /api/v2/openapi`, rendered once before the server listens: plain JSON or gzip, each with
+  its own strong `ETag`, `Cache-Control: max-age=300`, and `304` to a matching
+  `If-None-Match`. Each answer to a path under `/api/v2`, refusals and the outer mux's `307`
+  redirects included, carries `Link: </api/v2/openapi>; rel="service-desc"`. A
+  caller-introspection mark admits every credential class on the document route, so a
+  results-only, an approve-only, a read-only and a cut token read it too, and the results-only and
+  approve-only refusal messages now name `GET /api/v2/openapi` beside their list on every route.
+  A route row can state command bindings (`CLI`, `NoCommand`, `DataChecks`), which the document
+  writes as `x-cli` and `x-data-checks`. `GET /api/v2` names `skill://dispatch` in its `docs`
+  member; `GET /api/v1` keeps its body.
+time: 2026-12-04T01:03:22Z
+custom:
+    Issue: dispatch-openapi-document

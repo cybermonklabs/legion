@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "held": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "held"
+  ],
+  "type": "object"
+}

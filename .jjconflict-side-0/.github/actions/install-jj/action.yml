@@ -1,0 +1,46 @@
+name: Install jj
+description: >-
+  Installs the jj the worker image ships, the fork pinned by
+  `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL`, as the image does: the binary itself at
+  ~/.local/bin/jj, which this action puts on PATH for the job's later steps. Needs the repository
+  checked out, and an x86_64 or an aarch64 runner: those are the builds .github/ci-tools.yaml holds
+  rows for, `jj` for the one and `jj-aarch64` for the other.
+
+  The row names the release tarball, its sha256 in `primary_digest`, which
+  .github/scripts/check-ci-tools.sh holds to the Dockerfile's `ARG JJ_SHA256`, the `./jj` member
+  inside it, and that binary's own sha256 in `digest`. .github/scripts/ci-tools.sh fetches the
+  tarball from the release's download address, holds it to `primary_digest`, takes the member out
+  and holds that to `digest`. Where the release asset does not serve the bytes, the helper reads
+  the copy of the binary in the package .github/ci-tools.yaml names and holds it to the same
+  `digest`; after a digest mismatch it reads no second source. The fetch reads no token and makes
+  no GitHub API call, so this action names no URL and no digest of its own.
+
+  A refusal leaves no tool behind: the helper leaves nothing at its destination when it refuses,
+  and ~/.local/bin/jj is written only after the fetch passed.
+runs:
+  using: composite
+  steps:
+    - name: Install the worker image's jj
+      shell: bash
+      run: |
+        set -euo pipefail
+        # shellcheck source=.github/scripts/ci-tools.sh
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        machine=$(uname -m)
+        case "$machine" in
+          x86_64) row=jj ;;
+          aarch64 | arm64) row=jj-aarch64 ;;
+          *)
+            echo "::error::install-jj: .github/ci-tools.yaml holds no jj row for a $machine runner" >&2
+            exit 1
+            ;;
+        esac
+        # The row names a `primary_member`, so what reaches this path is the jj binary itself,
+        # already held to the row's digest. ~/.local/bin is on PATH for the job's later steps, so
+        # the binary goes there only after the fetch passed.
+        ci_tools_fetch "$row" "$RUNNER_TEMP/jj"
+        mkdir -p "$HOME/.local/bin"
+        install -m 0755 "$RUNNER_TEMP/jj" "$HOME/.local/bin/jj"
+        rm -f "$RUNNER_TEMP/jj"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        "$HOME/.local/bin/jj" --version

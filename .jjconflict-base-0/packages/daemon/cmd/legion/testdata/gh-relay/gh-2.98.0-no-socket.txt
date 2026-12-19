@@ -1,0 +1,2 @@
+Get "https://api.github.com/repos/cybermonklabs/legion": dial unix <socket>: connect: no such file or directory
+Get "https://api.github.com/repos/cybermonklabs/legion": dial unix <socket>: connect: connection refused

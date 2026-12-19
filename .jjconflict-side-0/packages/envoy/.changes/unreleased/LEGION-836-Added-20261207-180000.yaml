@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  envoy-infra serves `aws:Dispatch`: native Dispatch on ECS Fargate with its database, buckets,
+  nightly backup, pre-deploy census and alarms. Given only the image, the NATS URL, the Envoy
+  listener's URL and API token, and a tailnet, it makes what it runs on: a VPC, an ECS cluster, an
+  Aurora PostgreSQL Serverless v2 database, its IAM roles, its secrets and an alarm topic, its data
+  protected unless `deletionProtection` is false. Each piece can be named instead, and with
+  `adopt: true` a deployment's existing Dispatch moves onto it: the move replaces only the bootstrap's
+  task definition and its run-once Command, so the bootstrap runs once more, and its statements have
+  no effect the second time. `databaseUser` is fixed once the database exists, and a new password
+  reaches the login and, through a new deployment, the running tasks.
+time: 2026-12-07T18:00:00Z
+custom:
+    Issue: LEGION-836

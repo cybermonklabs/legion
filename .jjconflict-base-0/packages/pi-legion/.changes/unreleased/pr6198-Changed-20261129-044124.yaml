@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    The `legion-controller` skill no longer files a new root that copies a child an architect
+    sends it, and no longer forbids clearing a child's parent link: capacity is the one matter an
+    architect sends the controller. The `children-first` row of the `legion-architect` skill no
+    longer tells the architect to ask a person after it moves a child out, and no longer holds a
+    sign-off until the person answers.
+time: 2026-11-29T04:41:24Z
+custom:
+    Issue: pr6198

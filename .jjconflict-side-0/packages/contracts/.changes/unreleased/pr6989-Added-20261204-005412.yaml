@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI documents gain `GET /api/v2/covered-repositories` and its `/api/v1` path,
+  `GET /api/v1/covered-repositories`: a page (`PageOfCoveredRepository`, paged by `limit` and
+  `offset`) of the repositories whose CI evidence Envoy's intake keeps, each a
+  `CoveredRepository`. Only a verified service-account token, and the broker token of an account
+  entry that names no person and no project, may read it. Every other caller gets the new code
+  `SERVICE_CALLER_REQUIRED` (403), which both paths' descriptions name and the v2 document's codes
+  list.
+time: 2026-12-04T00:54:12Z
+custom:
+    Issue: pr6989

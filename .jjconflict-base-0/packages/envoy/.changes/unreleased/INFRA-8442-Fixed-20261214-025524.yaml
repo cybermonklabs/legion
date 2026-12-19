@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  When the listener stops its CI summary loop, a read request, a verify request or the delete of
+  one that the loop's pass has not sent yet is no longer sent afterwards: each is sent within the
+  loop's context and RecordWait. A verify request the stop leaves undeleted expires by the
+  bucket's TTL, as one whose delete fails does. Likewise, when the listener stops its interest
+  reaper, a stop or a delete of an interest record that the pass has not sent yet is no longer
+  sent; the pass ends at that write. It logs at INFO that its cycle ended with its loop, and
+  nothing at ERROR: a stop is an ordered shutdown, not a failure.
+time: 2026-12-14T02:55:24Z
+custom:
+  Issue: INFRA-8442

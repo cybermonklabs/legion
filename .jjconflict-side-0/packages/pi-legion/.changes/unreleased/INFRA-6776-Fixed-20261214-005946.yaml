@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The skill-scenario replay of a case whose served Dispatch declares `parseBacklinkCountForm`
+  answers the `dispatch` command's issue read (`referenced_by_count=none`) with a null
+  `referenced_by_count`, as that Dispatch does, rather than with the captured count. A served
+  Dispatch that declares the older `issueReadCountsBacklinks`, or neither, is answered as before.
+time: 2026-12-14T00:59:46Z
+custom:
+    Issue: INFRA-6776

@@ -1,0 +1,32 @@
+{
+  "broken": [
+    {
+      "lines": [
+        ":::ask{#a1}",
+        "A heading",
+        "Body text"
+      ],
+      "turn": "ask:4e7ad0a8-302a-40fd-a6ed-cea554dff550"
+    },
+    {
+      "lines": [
+        "::::ask",
+        "Which option?",
+        "first",
+        ":::note",
+        "A note line"
+      ],
+      "turn": "message:11a539f3-f3f6-48bf-821f-e31f49c06682"
+    }
+  ],
+  "container": {
+    "ask": "8a30e07f-977a-407e-90f8-0ce42d87607d",
+    "comment": "a0633754-80bf-4575-b7bc-2a6e6fbe6838",
+    "message": "25ede422-73b5-4ab6-b217-4a8cb341a138"
+  },
+  "issue": "CORE-1",
+  "stored": [
+    "0da5d3ff-6956-4904-a353-a535258369e6",
+    "71928208-7433-4026-8944-86328c25eb47"
+  ]
+}

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A CI settlement of the head of an issue's pull request in accepting now wakes the architect
+    that owns its acceptance when that architect's pod was released while idle. Before, a
+    settlement woke only the worker of an open phase, and the CI message to the released
+    architect ended undelivered, so an approved issue waited unmerged until something else woke
+    its architect. The wake's task names the settlement, the pull request and the sign_off or
+    move back the architect owes.
+time: 2026-11-28T23:34:48Z
+custom:
+    Issue: accepting-settlement-wake

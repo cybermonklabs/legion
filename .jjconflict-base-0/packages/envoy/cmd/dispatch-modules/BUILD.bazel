@@ -1,0 +1,85 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "dispatch-modules_lib",
+    srcs = [
+        "baseline.go",
+        "check.go",
+        "depguard.go",
+        "lintfile.go",
+        "main.go",
+        "model.go",
+        "patterns.go",
+        "policy.go",
+        "prove.go",
+        "prove_golangci.go",
+        "prove_plan.go",
+        "prove_rows.go",
+        "prove_tree.go",
+        "write.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/dispatch-modules",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/programfile",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_binary(
+    name = "dispatch-modules",
+    embed = [":dispatch-modules_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "dispatch-modules_test",
+    srcs = [
+        "baseline_test.go",
+        "check_test.go",
+        "fixture_test.go",
+        "moves_test.go",
+        "patterns_test.go",
+        "policy_test.go",
+        "prove_golangci_test.go",
+        "prove_test.go",
+        "write_test.go",
+    ],
+    # Its tests read the module (testcheckout) and run the declared go (go list) and the runner's
+    # git (LEGION_RUNNER_TOOLS) over fixture trees in their temporary directories, with the declared
+    # module proxy. They read the tree of the files declared here, made a git repository of one
+    # commit (source_tree_git), whose tracked files the real notes' proof lists (git ls-files):
+    # the module's every file (packages/envoy:tree), the module notes and the workspace and module
+    # files (the go tool's //:go_work), so they run in the sandbox and Bazel can reuse their result.
+    data = glob(["testdata/**"]) + [
+        # The tests of the real checkout (realEnvoy) read the module notes, and walk packages/envoy
+        # through tables.TreePackages and tables.LintPackages: its go.mod, cmd/dispatch-modules'
+        # baseline.txt, internal/dispatch/tables/lint-packages.txt, .golangci-boundaries.yml and
+        # each Go file's name, build constraint and imports.
+        "//:dispatch_architecture",  # keep
+        "//packages/envoy:tree",  # keep
+    ],
+    embed = [":dispatch-modules_lib"],
+    tools = [
+        "go",
+        "source_tree_git",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
+    ],
+)
+
+# The baseline that check and prove read, for the boundary check
+# (//.github/scripts:dispatch_boundary).
+# keep
+exports_files(
+    [
+        "baseline.txt",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)

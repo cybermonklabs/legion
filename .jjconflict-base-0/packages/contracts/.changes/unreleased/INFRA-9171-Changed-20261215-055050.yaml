@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The `dispatch_artifact_delete` tool says that only a person''s credential removes a document, only an untouched document of an open issue, permanently, with the refusals `403 OAUTH_SCOPE_REQUIRED`, `409 ISSUE_CLOSED`, `400 ARTIFACT_PROJECT_DOCUMENT` and `409 ARTIFACT_NOT_UNTOUCHED`, and promises no restore. The `dispatch_artifact_restore` tool says that this Dispatch does not restore documents yet and refuses every restore `409 RESTORE_NOT_AVAILABLE`.'
+time: 2026-12-15T05:50:50.576338430Z
+custom:
+    Issue: INFRA-9171

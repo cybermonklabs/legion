@@ -1,0 +1,20 @@
+{
+  "kinds": {
+    "consumer-age": false,
+    "daemon": false,
+    "dispatch": true,
+    "edge-listener": true,
+    "jsread": false,
+    "listener": true,
+    "measure": false,
+    "operator": false,
+    "ossv-find": false,
+    "ossv-find-consumers": false,
+    "probe": false,
+    "proof-frontier": false,
+    "stepdown": false,
+    "topology": false,
+    "webhook-listener": true
+  },
+  "session": false
+}

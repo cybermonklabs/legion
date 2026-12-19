@@ -1,0 +1,79 @@
+{
+  "answers": [
+    {
+      "answer": "defect-report",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "defect",
+        "nextChange",
+        "state"
+      ]
+    },
+    {
+      "answer": "defect-withdraw",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "defect",
+        "state"
+      ]
+    },
+    {
+      "answer": "state",
+      "addValues": {
+        "admission.held.*.reason": [
+          "close_waits"
+        ]
+      }
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/defects/report",
+      "change": "add",
+      "addFieldPaths": [
+        "check",
+        "defect",
+        "grantId",
+        "head",
+        "issue"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/defects/withdraw",
+      "change": "add",
+      "addFieldPaths": [
+        "defect",
+        "grantId",
+        "issue",
+        "reason"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "defect-report",
+      "routes": [
+        "POST /legion/v1/defects/report"
+      ],
+      "noBody": false
+    },
+    {
+      "id": "defect-withdraw",
+      "routes": [
+        "POST /legion/v1/defects/withdraw"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "admission.held.*.reason",
+      "values": [
+        "close_waits"
+      ]
+    }
+  ]
+}

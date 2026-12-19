@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "specgraphtest",
+    srcs = ["specgraphtest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/testexec"],
+)
+
+go_test(
+    name = "specgraphtest_test",
+    srcs = ["specgraphtest_test.go"],
+    embed = [":specgraphtest"],
+)

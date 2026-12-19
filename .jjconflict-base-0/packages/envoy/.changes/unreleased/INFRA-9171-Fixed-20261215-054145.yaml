@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A Dispatch page that talks to a server from before `GET /api/v1/agents/states` reads the agents'
+  states from `GET /api/v1/agents` once every attempt of a states read met no route, and asks the
+  states route no more. Its agent badges show the agents' states again, and a comment, answer or
+  message that names a session or a role can be sent.
+time: 2026-12-15T05:41:45Z
+custom:
+  Issue: INFRA-9171

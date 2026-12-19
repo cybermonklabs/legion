@@ -1,0 +1,46 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "refstest",
+    srcs = [
+        "backlink_counts.go",
+        "backlink_kinds.go",
+        "backlink_stored_counts.go",
+        "base_a190916b_backlink_count.go",
+        "main_16d6d3e2_backlink_count.go",
+        "main_1c54deae_backlink_count.go",
+    ],
+    embedsrcs = [
+        "main-16d6d3e2-backlink-count/ask-many.sql",
+        "main-16d6d3e2-backlink-count/ask-one.sql",
+        "main-16d6d3e2-backlink-count/issue-many.sql",
+        "main-16d6d3e2-backlink-count/issue-one.sql",
+        "base-a190916b-backlink-count/issue-one.sql",
+        "main-1c54deae-backlink-count/ask-many.sql",
+        "main-1c54deae-backlink-count/ask-one.sql",
+        "main-1c54deae-backlink-count/issue-many.sql",
+        "main-1c54deae-backlink-count/issue-one.sql",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/refs/refstest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# The pinned base oracle that packages/dispatch/e2e/corpus-test.ts reads.
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["base-a190916b-backlink-count/issue-one.sql"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+go_test(
+    name = "refstest_test",
+    srcs = ["frozen_backlink_count_test.go"],
+    embed = [":refstest"],
+)

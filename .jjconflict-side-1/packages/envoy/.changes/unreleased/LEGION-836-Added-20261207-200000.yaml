@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  envoy-infra serves `aws:SecretsBroker`: the secrets broker on ECS Fargate with its own Aurora
+  PostgreSQL store, the customer-managed key agent secrets are encrypted under, a nightly dump to a
+  bucket under a key of its own, and alarms. Given only the image and a tailnet, it makes what it
+  runs on: a VPC, an ECS cluster, the store, both keys, its IAM roles and an alarm topic, its data
+  protected unless `deletionProtection` is false. With `certificateArn` it serves the broker behind
+  an internal load balancer of its own. The network, the cluster, the store and the alarm topic can
+  be named instead; the keys, the roles and the dump bucket are always the component's own. With
+  `adopt: true` a deployment's existing broker moves onto it, each child taking over the root-level
+  resource of its name; a live preview proves the move (the README's "Proving a move with a preview").
+time: 2026-12-07T20:00:00Z
+custom:
+    Issue: LEGION-836
