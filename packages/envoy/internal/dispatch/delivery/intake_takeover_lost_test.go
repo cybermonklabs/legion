@@ -202,7 +202,7 @@ func TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase(t *testing.T) 
 	if standby.tries.ended(t, "the standby's poll after the holder died") {
 		t.Fatalf("the row is not arranged: the standby's poll, whose read the row answered with %s of the hold left, took the durable over: %s", worstPhaseLead, consumerState(publisher))
 	}
-	lapse := standby.armedLapse(t, "the standby's poll after the holder died")
+	lapse := lapseArmedBy(t, standby.tries, standby.reads, "the standby's poll after the holder died")
 	died := lapse.Add(-intakeHoldTTL)
 	standby.takeOverAtLapse(t, ctx, pool, lapse, func() string { return consumerState(publisher) })
 	took := standby.tries.clock.Now().Sub(died)
@@ -234,7 +234,6 @@ type lapseStandby struct {
 	*intakeProcess
 	tries   *holdTries
 	reads   *holdReads
-	started time.Time
 	fetched chan fetchedAt
 }
 
@@ -244,10 +243,10 @@ type fetchedAt struct{ hold, wall time.Time }
 // startLapseStandby starts a lapse standby on pool's database and natsURL's server, polling every
 // poll on its clock, and waits for its try as it starts, which must find the holder's hold live. It
 // answers the standby and the lapse that try read, on the standby's clock, where the standby armed
-// its lapse timer (armedLapse).
+// its lapse timer (lapseArmedBy).
 func startLapseStandby(t *testing.T, pool *store.Pool, natsURL string, poll time.Duration) (*lapseStandby, time.Time) {
 	t.Helper()
-	s := &lapseStandby{tries: newHoldTries(), reads: new(holdReads), started: time.Now(), fetched: make(chan fetchedAt, 1)}
+	s := &lapseStandby{tries: newHoldTries(), reads: new(holdReads), fetched: make(chan fetchedAt, 1)}
 	s.intakeProcess = startIntakeProcessWith(t, pool, natsURL, nil, func(intake *Intake) {
 		s.tries.on(intake)
 		intake.bindEvery = poll
@@ -262,23 +261,7 @@ func startLapseStandby(t *testing.T, pool *store.Pool, natsURL string, poll time
 	}
 	s.fetching.Store(&fetching)
 	s.tries.standBy(t, "the standby, while the holder held the durable", 0)
-	return s, s.armedLapse(t, "the standby's try as it started")
-}
-
-// armedLapse is the lapse the standby's try that just ended read, on the standby's clock, which
-// stands where that read answered, and fails the row unless the read found the hold live and the
-// standby armed its lapse timer there. what names the try.
-func (s *lapseStandby) armedLapse(t *testing.T, what string) time.Time {
-	t.Helper()
-	noted, _ := s.reads.noted()
-	if len(noted) == 0 || noted[len(noted)-1].err != nil || noted[len(noted)-1].left <= 0 {
-		t.Fatalf("the row is not arranged: %s did not find the holder's hold live; the standby's reads of the hold since it started: %s", what, readsFrom(noted, s.started))
-	}
-	lapse := s.tries.clock.Now().Add(noted[len(noted)-1].left)
-	if armed := s.tries.clock.Armed(); !slices.Contains(armed, lapse) {
-		t.Fatalf("%s found the holder's hold live until %s on the standby's clock, and the standby armed no lapse timer there: armed %v", what, lapse, armed)
-	}
-	return lapse
+	return s, lapseArmedBy(t, s.tries, s.reads, "the standby's try as it started")
 }
 
 // takeOverAtLapse waits for the holder's hold's row to lapse on the database's clock, moves the
