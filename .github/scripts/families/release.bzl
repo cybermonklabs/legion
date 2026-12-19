@@ -17,7 +17,6 @@ _RELEASE_PUSH = [
     "//:.github/changelog-packages",
     "//:.github/go-release-targets.json",
     "//:.github/private-names.toml",
-    "//:.github/workflows/private-names.yaml",
 ]
 
 # The release targets of each command go_release_notices builds: the legion list of

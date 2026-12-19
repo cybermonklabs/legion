@@ -6,9 +6,9 @@
 | A change to a role prompt, a skill or a task agent | `skill://writing-skills` |
 
 - **CI lanes.**
-  A pull request leaves out every test tagged `slow` or `merge-group-placement`, and `.github/workflows/ci.yaml` keeps `private-names` off pull requests; the merge group runs them, and no label changes that.
+  A pull request leaves out every test tagged `slow` or `merge-group-placement`; the merge group runs them, and no label changes that.
   A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
-  So a `before_merge` `ci_check` names neither a leg's check run, such as `test-arm64 (3)`, nor `private-names`.
+  So a `before_merge` `ci_check` names no leg's check run, such as `test-arm64 (3)`.
   A change that puts a slow suite on the pull request is a smaller finding.
   So is a job that runs the same tests twice on one tree.
 

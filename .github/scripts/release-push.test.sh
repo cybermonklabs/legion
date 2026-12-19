@@ -85,7 +85,7 @@
 # every case here fills the seam that guard leaves, $RELEASE_PUSH_LEAK_ENGINE,
 # with a stand-in engine of its own and none reaches the network. One case
 # drives each of the seven guarded writes twice, with a stand-in that finds the
-# invented private internal host the case plants in what that write publishes and with
+# invented deployment issue key the case plants in what that write publishes and with
 # one that finds nothing: refused, the write never happens and the stub gh logs
 # no call for it; passing, it happens as it always did. One more case reads a
 # refusal and holds it to naming the write and carrying neither what matched
@@ -202,12 +202,11 @@ ENGINE
 chmod +x "$work/bin/leak-engine"
 export RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-engine"
 leak_refuse=''
-# A private internal host the rule file refuses, invented and spelled in
-# pieces so no line of this file carries it whole, as
-# check-private-names.test.sh spells its own fixtures. The refusing cases plant
-# it in what a write publishes.
-leak_internal="internal"
-leak_host="quartz-lantern.$leak_internal.marble-otter"
+# A deployment issue key the rule file refuses, spelled in pieces so no line of this file
+# carries it whole, as check-private-names.test.sh spells its own fixtures. The refusing cases
+# plant it in what a write publishes.
+leak_key="AGENT""C"
+leak_name="$leak_key-7"
 leak_rules_file="$script_dir/../private-names.toml"
 leak_rules_into() {
   mkdir -p "$1/.github"
@@ -1724,32 +1723,32 @@ echo
 echo "Case: the leak guard refuses each of the seven writes to GitHub, and lets a clean one through"
 # Each of the seven writes runs this repository's own private-name rules over what it is about to
 # publish, through the engine $RELEASE_PUSH_LEAK_ENGINE names. Each write is driven twice over
-# the same material: once with a stand-in that finds $leak_host in it, as the rule file's
-# host rule finds it, and once with the same stand-in finding nothing. Refused, the write
+# the same material: once with a stand-in that finds $leak_name in it, as the rule file's
+# repository rule finds it, and once with the same stand-in finding nothing. Refused, the write
 # never reaches gh (or, for the tag push, origin), and nothing of the material is published.
 # An asset carrying it in a member name, one carrying it in its own file name and one that is no
 # archive at all, whose bytes are read, each stand for a release's assets: the four archives and
 # the SHA256SUMS a legion or envoy-infra release ships.
 mkdir -p "$work/leak-tree/dist"
-: > "$work/leak-tree/dist/$leak_host.txt"
+: > "$work/leak-tree/dist/$leak_name.txt"
 tar -czf "$work/leaky-member.tgz" -C "$work/leak-tree" dist
-cp "$work/a.tgz" "$work/$leak_host.tgz"
-printf 'd41d8cd98f00b204e9800998ecf8427e  legion-%s.tar.gz\n' "$leak_host" > "$work/SHA256SUMS"
+cp "$work/a.tgz" "$work/$leak_name.tgz"
+printf 'd41d8cd98f00b204e9800998ecf8427e  legion-%s.tar.gz\n' "$leak_name" > "$work/SHA256SUMS"
 printf 'not a gzipped tar at all\n' > "$work/broken.tgz"
 leaky_member_upload=$(argv release upload pkg-v1.0.1 leaky-member.tgz --repo example/repo --clobber)
-leaky_name_upload=$(argv release upload pkg-v1.0.1 "$leak_host.tgz" --repo example/repo --clobber)
-leak_refuse=$leak_host
-release_run none "" --notes "Fixed notes naming $leak_host." pkg-v1.0.1 "Pkg v1.0.1" a.tgz
+leaky_name_upload=$(argv release upload pkg-v1.0.1 "$leak_name.tgz" --repo example/repo --clobber)
+leak_refuse=$leak_name
+release_run none "" --notes "Fixed notes naming $leak_name." pkg-v1.0.1 "Pkg v1.0.1" a.tgz
 check "the create, refused over its notes: exits 1, the stub logged the view alone and no create" \
   "$(is "$rc|$calls" "1|$view")"
-release_run none "" pkg-v1.0.1 "Pkg v1.0.1 for $leak_host" a.tgz
+release_run none "" pkg-v1.0.1 "Pkg v1.0.1 for $leak_name" a.tgz
 check "the create, refused over its title: exits 1, the stub logged the view alone and no create" \
   "$(is "$rc|$calls" "1|$view")"
 leak_refuse=''
-release_run none "" pkg-v1.0.1 "Pkg v1.0.1 for $leak_host" a.tgz
+release_run none "" pkg-v1.0.1 "Pkg v1.0.1 for $leak_name" a.tgz
 check "the create, a passing engine: created, with the title it was given" \
-  "$(is "$rc|$calls" "0|$view"$'\n'"$(argv release create pkg-v1.0.1 a.tgz --repo example/repo --title "Pkg v1.0.1 for $leak_host" --generate-notes --verify-tag)")"
-leak_refuse=$leak_host
+  "$(is "$rc|$calls" "0|$view"$'\n'"$(argv release create pkg-v1.0.1 a.tgz --repo example/repo --title "Pkg v1.0.1 for $leak_name" --generate-notes --verify-tag)")"
+leak_refuse=$leak_name
 release_run draft "" pkg-v1.0.1 "Pkg v1.0.1" leaky-member.tgz
 check "the upload to the draft, refused over an asset's member name: exits 1, the stub logged the view alone" \
   "$(is "$rc|$calls" "1|$view")"
@@ -1757,13 +1756,13 @@ leak_refuse=''
 release_run draft "" pkg-v1.0.1 "Pkg v1.0.1" leaky-member.tgz
 check "the upload to the draft, a passing engine: uploaded, read back and published" \
   "$(is "$rc|$calls" "0|$view"$'\n'"$leaky_member_upload"$'\n'"$draft_view"$'\n'"$publish")"
-leak_refuse=$leak_host
-printf 'Pkg v1.0.1, as an earlier attempt left it, on %s\n' "$leak_host" > "$work/body.md"
+leak_refuse=$leak_name
+printf 'Pkg v1.0.1, as an earlier attempt left it, on %s\n' "$leak_name" > "$work/body.md"
 release_run draft "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz
 check "the draft publish, refused over the body GitHub holds: exits 1, uploaded and read back but never published" \
   "$(is "$rc|$calls" "1|$view"$'\n'"$(argv release upload pkg-v1.0.1 a.tgz --repo example/repo --clobber)"$'\n'"$draft_view")"
 printf 'Pkg v1.0.1, built from the tag.\n' > "$work/body.md"
-printf 'Pkg v1.0.1 for %s\n' "$leak_host" > "$work/name.md"
+printf 'Pkg v1.0.1 for %s\n' "$leak_name" > "$work/name.md"
 release_run draft "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz
 check "the draft publish, refused over the title GitHub holds: exits 1, never published" \
   "$(is "$rc|$calls" "1|$view"$'\n'"$(argv release upload pkg-v1.0.1 a.tgz --repo example/repo --clobber)"$'\n'"$draft_view")"
@@ -1772,26 +1771,26 @@ release_run draft "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz
 check "the draft publish, a passing engine: published" \
   "$(is "$rc|$calls" "0|$view"$'\n'"$(argv release upload pkg-v1.0.1 a.tgz --repo example/repo --clobber)"$'\n'"$draft_view"$'\n'"$publish")"
 printf 'Pkg v1.0.1\n' > "$work/name.md"
-leak_refuse=$leak_host
-release_run published "" --upload-to-published pkg-v1.0.1 "Pkg v1.0.1" "$leak_host.tgz"
+leak_refuse=$leak_name
+release_run published "" --upload-to-published pkg-v1.0.1 "Pkg v1.0.1" "$leak_name.tgz"
 check "the upload to the published release, refused over an asset's file name: exits 1, the stub logged the view alone" \
   "$(is "$rc|$calls" "1|$rest_view")"
 leak_refuse=''
-release_run published "" --upload-to-published pkg-v1.0.1 "Pkg v1.0.1" "$leak_host.tgz"
+release_run published "" --upload-to-published pkg-v1.0.1 "Pkg v1.0.1" "$leak_name.tgz"
 check "the upload to the published release, a passing engine: uploaded" \
   "$(is "$rc|$calls" "0|$rest_view"$'\n'"$leaky_name_upload")"
-leak_refuse=$leak_host
-add_asset_run published "" pkg-v1.0.1 "$leak_host.tgz"
+leak_refuse=$leak_name
+add_asset_run published "" pkg-v1.0.1 "$leak_name.tgz"
 check "add-asset's upload, refused over the asset's file name: exits 1, the stub logged the read alone" \
   "$(is "$rc|$calls" "1|$rest_view")"
 leak_refuse=''
-add_asset_run published "" pkg-v1.0.1 "$leak_host.tgz"
+add_asset_run published "" pkg-v1.0.1 "$leak_name.tgz"
 check "add-asset's upload, a passing engine: uploaded, without --clobber" \
-  "$(is "$rc|$calls" "0|$rest_view"$'\n'"$(argv release upload pkg-v1.0.1 "$leak_host.tgz" --repo example/repo)")"
+  "$(is "$rc|$calls" "0|$rest_view"$'\n'"$(argv release upload pkg-v1.0.1 "$leak_name.tgz" --repo example/repo)")"
 # An asset that is no archive this lane lists is read as the file it is, which is the SHA256SUMS
 # a legion and an envoy-infra release each ship; an asset it cannot list at all is a setup
 # failure, named by its position so the log carries no name of its own.
-leak_refuse=$leak_host
+leak_refuse=$leak_name
 release_run none "" pkg-v1.0.1 "Pkg v1.0.1" SHA256SUMS
 check "an asset that is no archive: its bytes are read, and the create is refused" \
   "$(is "$rc|$calls" "1|$view")"
@@ -1802,8 +1801,8 @@ check "an asset the lane cannot list: refused as a setup failure, the stub logge
 check "an asset the lane cannot list: the failure names its position, never its name" \
   "$(is "$(contains "$out" 'asset 1 of 1 could not be listed as a gzipped tar')|$(contains "$out" 'broken\.tgz')" 'true|false')"
 printf 'Lead sentence.\n' > "$work/body.md"
-printf '### Added\n\n- an entry naming %s\n' "$leak_host" > "$work/leaky-entries.md"
-leak_refuse=$leak_host
+printf '### Added\n\n- an entry naming %s\n' "$leak_name" > "$work/leaky-entries.md"
+leak_refuse=$leak_name
 section_run '## Changelog' "$work/leaky-entries.md"
 check "the release-section write, refused over the body it would send: exits 1, viewing the body and editing nothing" \
   "$(is "$rc|$calls|$edited" "1|$body_view|")"
@@ -1855,9 +1854,9 @@ check "the cached bytes are checked again before publishing" \
 rm -f "$work/bin/curl"
 
 printf 'Pkg v1.0.1, built from the tag.\n' > "$work/body.md"
-leak_tag="pkg-v1.0.3-$leak_host"
+leak_tag="pkg-v1.0.3-$leak_name"
 git -C "$pt/a" tag "$leak_tag"
-push_tag "$leak_tag" LEAK_REFUSE="$leak_host"
+push_tag "$leak_tag" LEAK_REFUSE="$leak_name"
 check "the tag push, refused over the tag name: exits 1" "$(is "$rc" 1)"
 check "the tag push, refused: no push reached origin, which holds no such tag" \
   "$(is "$seen|$(git -C "$pt/origin.git" tag -l "$leak_tag")" "|")"
@@ -1873,14 +1872,14 @@ echo "Case: a refusal names the write it refused and carries neither what matche
 # which write, and no more: not the line that matched, not the class that matched it, and not the
 # engine's own output, which carries both (the stand-in writes a line of its own to prove the
 # lane discards it).
-leak_refuse=$leak_host
-release_run none "" pkg-v1.0.1 "Pkg v1.0.1 for $leak_host" a.tgz
+leak_refuse=$leak_name
+release_run none "" pkg-v1.0.1 "Pkg v1.0.1 for $leak_name" a.tgz
 check "the refusal is an ::error:: of this command naming the write it refused" \
   "$(contains "$out" '^::error::release-push\.sh release: this repository.s private-name rules refused the release create')"
 check "the refusal carries nothing of what matched" \
-  "$(is "$(contains "$out" "$leak_host")|$(contains "$out" 'quartz-lantern')|$(contains "$out" 'marble-otter')" 'false|false|false')"
+  "$(is "$(contains "$out" "$leak_name")|$(contains "$out" "$leak_key")" 'false|false')"
 check "the refusal names no class and no rule of the rule file" \
-  "$(is "$(contains "$out" 'private internal host')|$(contains "$out" 'private_host_rule')|$(contains "$out" 'names a private')" 'false|false|false')"
+  "$(is "$(contains "$out" 'names the private deployment repository')|$(contains "$out" 'repository_rule')|$(contains "$out" 'names the company')" 'false|false|false')"
 check "the engine's own output is discarded" \
   "$(is "$(contains "$out" 'the stand-in engine found something')" false)"
 check "the refusal says nothing was written" "$(contains "$out" 'so nothing was written')"
@@ -1919,20 +1918,20 @@ chmod +x "$work/bin/leak-engine-allow"
 # The stand-in honours the escape when nothing turns it off, which is what makes
 # the two cases below a test of the flag and not of the stand-in.
 set +e
-printf 'a line naming %s # gitleaks:allow\n' "$leak_host" |
-  LEAK_REFUSE="$leak_host" "$work/bin/leak-engine-allow" stdin --config "$leak_rules_file" \
+printf 'a line naming %s # gitleaks:allow\n' "$leak_name" |
+  LEAK_REFUSE="$leak_name" "$work/bin/leak-engine-allow" stdin --config "$leak_rules_file" \
     --no-banner --exit-code 7 > /dev/null 2>&1
 rc=$?
-printf 'a line naming %s # gitleaks:allow\n' "$leak_host" |
-  LEAK_REFUSE="$leak_host" "$work/bin/leak-engine-allow" stdin --config "$leak_rules_file" \
+printf 'a line naming %s # gitleaks:allow\n' "$leak_name" |
+  LEAK_REFUSE="$leak_name" "$work/bin/leak-engine-allow" stdin --config "$leak_rules_file" \
     --no-banner --ignore-gitleaks-allow --exit-code 7 > /dev/null 2>&1
 rc_ignored=$?
 set -e
 check "the stand-in honours the escape, and --ignore-gitleaks-allow turns it off" \
   "$(is "$rc|$rc_ignored" '0|7')"
 RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-engine-allow"
-leak_refuse=$leak_host
-release_run none "" --notes "Fixed notes naming $leak_host. # gitleaks:allow" pkg-v1.0.1 "Pkg v1.0.1" a.tgz
+leak_refuse=$leak_name
+release_run none "" --notes "Fixed notes naming $leak_name. # gitleaks:allow" pkg-v1.0.1 "Pkg v1.0.1" a.tgz
 check "the create, refused over notes whose line carries the escape: exits 1, the stub logged the view alone and no create" \
   "$(is "$rc|$calls" "1|$view")"
 leak_refuse=''

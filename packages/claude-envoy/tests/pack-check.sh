@@ -33,8 +33,9 @@ tar -xzOf "${claude[0]}" package/package.json |
   jq -e --argjson contract "$contract" '.legion.daemonApiVersion == $contract' > /dev/null ||
   { echo "::error::the Claude Envoy tarball's package.json does not declare legion.daemonApiVersion $contract" >&2; exit 1; }
 
-# Extract the packed bytes at their repository paths so the vendored client's path exception
-# applies. The community plugins' skills are third-party text; all generated manifests and
+# Extract the packed bytes at their repository paths, so each path the check reports is the
+# repository's own.
+# The community plugins' skills are third-party text; all generated manifests and
 # Legion's own skills, agents and hooks remain in the scan.
 root=$(cd ../.. && pwd)
 tree="$scratch/tree"

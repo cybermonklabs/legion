@@ -9,15 +9,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-func TestWindowAndBotExcludeFailedPrivateNamesBeforeHoldingOthers(t *testing.T) {
+func TestWindowAndBotExcludeAFailedRequiredCheckBeforeHoldingOthers(t *testing.T) {
 	high, low := readyPull(1, 1), readyPull(2, 2)
 	high.PassedChecks = []string{"ci-ok", "pr-title", "legion-verdict"}
 	high.SuccessfulChecks = []string{"ci-ok", "pr-title", "legion-verdict"}
-	high.FailedChecks = []string{"private-names"}
-	low.PassedChecks = []string{"ci-ok", "pr-title", "private-names", "legion-verdict"}
+	high.FailedChecks = []string{"lint-check"}
+	low.PassedChecks = []string{"ci-ok", "pr-title", "lint-check", "legion-verdict"}
 	low.SuccessfulChecks = append([]string(nil), low.PassedChecks...)
 	in := botInput([]mergewindow.PullRequest{high, low}, 4)
-	in.Snapshot.RequiredChecks = []string{"ci-ok", "pr-title", "private-names", "legion-verdict", "merge-bot"}
+	in.Snapshot.RequiredChecks = []string{"ci-ok", "pr-title", "lint-check", "legion-verdict", "merge-bot"}
 	in.Snapshot.BotHeadChecks = true
 	answers := mergewindow.Answers{}
 	for _, q := range mergewindow.Needed(in.Snapshot) {
@@ -29,7 +29,7 @@ func TestWindowAndBotExcludeFailedPrivateNamesBeforeHoldingOthers(t *testing.T) 
 		if a.Number == 2 {
 			found = true
 			if a.Kind != mergewindow.Free {
-				t.Fatalf("failed private-names held the lower head: %+v", window.Admissions)
+				t.Fatalf("failed lint-check held the lower head: %+v", window.Admissions)
 			}
 		}
 	}
@@ -37,13 +37,13 @@ func TestWindowAndBotExcludeFailedPrivateNamesBeforeHoldingOthers(t *testing.T) 
 		t.Fatalf("the lower head has no admission: %+v", window.Admissions)
 	}
 	bot := mergebot.Build(in)
-	if len(bot.LeftOut) != 1 || bot.LeftOut[0].Number != 1 || bot.LeftOut[0].Check != "private-names" {
+	if len(bot.LeftOut) != 1 || bot.LeftOut[0].Number != 1 || bot.LeftOut[0].Check != "lint-check" {
 		t.Fatalf("bot group = %+v", bot)
 	}
 }
 
 func TestWindowStrictChecksApplyOnlyInStageOrLand(t *testing.T) {
-	for _, check := range []string{"private-names", "ci-ok"} {
+	for _, check := range []string{"lint-check", "ci-ok"} {
 		for _, tc := range []struct {
 			mode    string
 			enabled bool
@@ -52,13 +52,13 @@ func TestWindowStrictChecksApplyOnlyInStageOrLand(t *testing.T) {
 		} {
 			t.Run(check+"/"+tc.mode, func(t *testing.T) {
 				high, low := readyPull(1, 1), readyPull(2, 2)
-				high.PassedChecks = []string{"ci-ok", "pr-title", "private-names", "legion-verdict"}
-				high.SuccessfulChecks = []string{"ci-ok", "pr-title", "private-names", "legion-verdict"}
+				high.PassedChecks = []string{"ci-ok", "pr-title", "lint-check", "legion-verdict"}
+				high.SuccessfulChecks = []string{"ci-ok", "pr-title", "lint-check", "legion-verdict"}
 				high.SuccessfulChecks = slices.DeleteFunc(high.SuccessfulChecks, func(name string) bool { return name == check })
-				low.PassedChecks = []string{"ci-ok", "pr-title", "private-names", "legion-verdict"}
+				low.PassedChecks = []string{"ci-ok", "pr-title", "lint-check", "legion-verdict"}
 				low.SuccessfulChecks = append([]string(nil), low.PassedChecks...)
 				in := botInput([]mergewindow.PullRequest{high, low}, 4)
-				in.Snapshot.RequiredChecks = []string{"ci-ok", "pr-title", "private-names", "legion-verdict", "merge-bot"}
+				in.Snapshot.RequiredChecks = []string{"ci-ok", "pr-title", "lint-check", "legion-verdict", "merge-bot"}
 				in.Snapshot.BotHeadChecks = (mergebot.Modes{botRepo: tc.mode}).HeadChecksEnabled(botRepo)
 				answers := mergewindow.Answers{}
 				for _, q := range mergewindow.Needed(in.Snapshot) {

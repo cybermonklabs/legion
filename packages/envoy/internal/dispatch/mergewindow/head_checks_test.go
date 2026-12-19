@@ -14,6 +14,7 @@ func TestRequiredHeadChecksAreTheRulesetsChecks(t *testing.T) {
 	}{
 		{"ruleset", []string{"pr-title", "merge-bot", "ci-ok", "merge-window", "pr-title"}, []string{"ci-ok", "pr-title"}},
 		{"no ci-ok", []string{"custom", "merge-window"}, []string{"custom"}},
+		{"the window's check by its other name", []string{"Legion merge order", "ci-ok"}, []string{"ci-ok"}},
 		{"none", nil, []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -26,14 +27,14 @@ func TestRequiredHeadChecksAreTheRulesetsChecks(t *testing.T) {
 }
 
 func TestFirstUnsuccessfulCheckNamesTheFirstRequiredCheckWithoutStrictSuccess(t *testing.T) {
-	required := []string{"ci-ok", "pr-title", "private-names"}
+	required := []string{"ci-ok", "pr-title", "lint-check"}
 	for _, tc := range []struct {
 		name       string
 		successful []string
 		want       string
 	}{
-		{"all", []string{"private-names", "pr-title", "ci-ok", "other"}, ""},
-		{"first", []string{"pr-title", "private-names"}, "ci-ok"},
+		{"all", []string{"lint-check", "pr-title", "ci-ok", "other"}, ""},
+		{"first", []string{"pr-title", "lint-check"}, "ci-ok"},
 		{"later", []string{"ci-ok"}, "pr-title"},
 		{"none", nil, "ci-ok"},
 	} {
