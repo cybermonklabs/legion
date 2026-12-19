@@ -26,17 +26,22 @@ func wantRun(t *testing.T, pool *store.Pool, what string, id int64, conclusion s
 }
 
 // A read settles a run only against a state no delivery published after the read began holds (plan
-// D19): a completed delivery equal to the stored state takes the delivery's stream position (not
+// D3, D19): a completed delivery equal to the stored state takes the delivery's stream position (not
 // its state), so an older read that differs leaves the run unresolved:
 //
-//	(1) failure at 5, failure again at 12, then a success read of boundary 10;
+//	(1) failure at 5, failure again at 12, then a success read of boundary 10: the run is
+//	    unresolved, and the head's reader names it as a gap of reason unresolved, which is where
+//	    need 4's repair starts; that repair's read, of boundary 14, past 12, settles it: the run
+//	    takes the read's state, is no longer unresolved, and the gap is gone;
 //	(2) the same after an unresolved pair: failure at 5, success at 9, failure at 12;
 //	(3) a success read of boundary 10, success delivered at 14, then a failure read of boundary 12
 //	    read later than the first: the later read is newer than the first read, but not than the
 //	    delivery at 14.
 //
-// Mutants: an equal delivery takes no position ((1) and (2) settle as success; fails); a newer read
-// ordered against the held read alone ((3) stores failure; fails).
+// Mutants: an older read settles the run (an equal delivery takes no position: (1) and (2) settle
+// as success; fails); an Unresolved run from this rule starts no repair (the run left resolved, or
+// its gap left out of Head.Missing; fails); a newer read ordered against the held read alone ((3)
+// stores failure; fails).
 func TestAnOlderReadNeverSettlesARunAgainstAnEqualDeliveryPublishedAfterIt(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -51,8 +56,18 @@ func TestAnOlderReadNeverSettlesARunAgainstAnEqualDeliveryPublishedAfterIt(t *te
 		t.Errorf("(1): an equal delivery at 12 leaves the row at (%d, %q), want (12, delivery-12)", got.StreamSeq, got.Delivery)
 	}
 	apply(t, pool, success(one, 10, at(13), 13))
-	if got := wantRun(t, pool, "(1)", one.id, "failure", true); !sameTime(got.UnresolvedAt, at(13)) {
+	got := wantRun(t, pool, "(1)", one.id, "failure", true)
+	if !sameTime(got.UnresolvedAt, at(13)) {
 		t.Errorf("(1): unresolved at %s, want %s", timeText(got.UnresolvedAt), at(13).Format(time.RFC3339))
+	}
+	head := readHead(t, pool, testRepo, one.sha)
+	if want := (Gap{SuiteID: one.suite, Name: got.Name, Reason: GapUnresolved}); len(head.Missing) != 1 || head.Missing[0] != want {
+		t.Errorf("(1): the head's gaps are %+v, want [%+v]: need 4's repair starts from it", head.Missing, want)
+	}
+	apply(t, pool, success(one, 14, at(15), 15))
+	wantRun(t, pool, "(1), after need 4's read past 12", one.id, "success", false)
+	if head := readHead(t, pool, testRepo, one.sha); !head.Whole() {
+		t.Errorf("(1): after need 4's read the head's gaps are %+v, want none", head.Missing)
 	}
 
 	two := newTestRun(9202)
