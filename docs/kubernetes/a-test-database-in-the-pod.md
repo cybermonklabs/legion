@@ -105,6 +105,7 @@ Then:
   The image build runs the same sequence in its own toolchain self-check, under the builder's runtime.
 
 - `legion-testpg ensure` refuses a DSN that carries a password or names a host that is not loopback, so a wrong deployment line logs a refusal instead of starting a server.
+  It also serves a DSN with no host, `postgres://<user>@/<database>?host=<socket directory>`, on its own cluster's socket directory alone and with no TCP port bound, and refuses one that names another directory or any query parameter but `host` and `port`: the launcher's own tests serve their clusters so, beside each other, and a pod's DSN names the loopback.
   It does not stop a test from using such a DSN; the shared issue prompt does (`packages/daemon/internal/prompts/roles/pod.md`).
 
 - The server preloads `pg_textsearch`, and `template1` carries the `vector` and `pg_textsearch` extensions, so every database made from it has both.
