@@ -53,23 +53,30 @@ func (e notSentError) Error() string { return e.err.Error() }
 func (e notSentError) Unwrap() []error { return []error{e.err, ErrNotSent} }
 
 // ErrWindowEndedBeforePublish is also the error of a publish whose window had already ended when
-// publishConfirmed came to make it, its deadline spent or its context cancelled, so that nothing
-// was sent. Its text is no part of that error's, which stays the spent window's (errWindowElapsed)
-// for whatever matches it. A caller reads it with errors.Is to tell a publish that never left this
-// process from one whose window ended after it was made (a flush or an acknowledgement that did not
-// come in time), which may have reached its subscribers; the listener marks the line of a role
-// message it holds for that error so (roleForwarder.hold).
+// publishConfirmed, or a stored forward's startup, came to make it, its deadline spent or its
+// context cancelled, so that nothing was sent. Its text is no part of that error's, which stays
+// the spent window's (errWindowElapsed) for whatever matches it. A caller reads it with errors.Is
+// to tell a publish that never left this process from one whose window ended after it was made (a
+// flush or an acknowledgement that did not come in time), which may have reached its subscribers;
+// the listener marks the line of a role message it holds for that error so (roleForwarder.hold).
 var ErrWindowEndedBeforePublish = errors.New("the window ended before the publish was made")
 
-// windowEndedBeforePublish is publishConfirmed's error for a window that ended before the publish:
-// err's text alone, and err, ErrWindowEndedBeforePublish and ErrNotSent to errors.Is, since nothing
-// was sent.
+// windowEndedBeforePublish is the error of a publish whose window ended before it was made, from
+// publishConfirmed and from a stored forward's startup (forwardStartup): err's text alone, and err,
+// ErrWindowEndedBeforePublish and ErrNotSent to errors.Is, since nothing was sent.
 type windowEndedBeforePublish struct{ err error }
 
 func (e windowEndedBeforePublish) Error() string { return e.err.Error() }
 
 func (e windowEndedBeforePublish) Unwrap() []error {
 	return []error{e.err, ErrWindowEndedBeforePublish, ErrNotSent}
+}
+
+// windowElapsedBeforePublish is windowEndedBeforePublish for a publish to subject that the end of
+// its window, err, kept from being made, under the spent window's text (errWindowElapsed), which
+// every site that reports a spent window answers.
+func windowElapsedBeforePublish(subject string, err error) error {
+	return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(subject), err)}
 }
 
 // publishConfirmed publishes msg on conn with publish, flushes it with what is left of ctx's
@@ -128,7 +135,7 @@ func (c *Client) publishForwardConfirmed(ctx context.Context, conn *nats.Conn, m
 func (c *Client) publishConfirmedCut(ctx context.Context, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error, cut bool) error {
 	deadline, _ := ctx.Deadline()
 	if err := windowSpent(ctx, deadline); err != nil {
-		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
+		return windowElapsedBeforePublish(msg.Subject, err)
 	}
 	var before connState
 	if cut {
@@ -141,7 +148,7 @@ func (c *Client) publishConfirmedCut(ctx context.Context, conn *nats.Conn, msg *
 		}
 	}
 	if err := windowSpent(ctx, deadline); err != nil {
-		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
+		return windowElapsedBeforePublish(msg.Subject, err)
 	}
 	if err := publish(msg); err != nil {
 		if c == nil {

@@ -42,21 +42,27 @@ func (c *Client) forwardStepForTest(stage string, msg *nats.Msg, replies *nats.S
 
 // awaitForwardAdmission holds back only starts that follow an abandoned PublishMsg
 // which has not returned. A waiter creates no startup worker or native operation.
+// A window that has ended, or ends while it waits, is answered as one that ended before the
+// publish (windowElapsedBeforePublish), as publishConfirmed answers it: nothing was sent, and the
+// listener marks the message it holds for that (cmd/listener's roleForwarder.hold).
 func (c *Client) awaitForwardAdmission(ctx context.Context, msg *nats.Msg) error {
 	for {
 		c.forwardMu.Lock()
 		if c.forwardOrphans == 0 {
 			c.forwardMu.Unlock()
-			return ctx.Err()
+			if err := ctx.Err(); err != nil {
+				return windowElapsedBeforePublish(msg.Subject, err)
+			}
+			return nil
 		}
 		changed := c.forwardOrphanDone
 		c.forwardMu.Unlock()
 		c.forwardStepForTest("admission-wait", msg, nil)
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return windowElapsedBeforePublish(msg.Subject, ctx.Err())
 		case <-c.stopCh:
-			return errStopped
+			return notSent(errStopped)
 		case <-changed:
 		}
 	}
@@ -185,7 +191,7 @@ func (s *forwardStartup) takeResult() (*PendingForward, error) {
 	s.abandoned = true
 	err := s.ctx.Err()
 	if s.phase == forwardPending {
-		return nil, notSent(err)
+		return nil, windowElapsedBeforePublish(s.msg.Subject, err)
 	}
 	if s.phase == forwardEntered {
 		if c.forwardOrphans == 0 {

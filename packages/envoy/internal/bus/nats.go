@@ -4796,7 +4796,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		Header:  headers,
 	}
 	if err := c.awaitForwardAdmission(ctx, forward); err != nil {
-		return nil, notSent(err)
+		return nil, err
 	}
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return nil, notSent(err)
