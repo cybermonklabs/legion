@@ -713,6 +713,15 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 				(row.Decision == nil || row.Decision.State != "approved" || row.Decision.Person) {
 				// Only the reviewer's own approval can precede its report. Rejections keep
 				// their entry until the first report is delivered to the returned work.
+				// A task that implements nothing with no joined head waits before its first
+				// join: a request for changes there sent its input back before the reviewer
+				// ever ran, so no report of its own will come. Its inputs passed again, so it
+				// is joined again (LEGION 2026-12-19 11:30:16Z, INFRA-6532).
+				if task.JoinedHead == "" && !stored.Implements(task.Task) {
+					if err := e.rejoinAttester(ctx, tx, *issue, stored, task); err != nil {
+						return err
+					}
+				}
 				continue
 			}
 			rejected := row.Verdict == "fail" || row.Decision != nil && row.Decision.State == "changes_requested"
