@@ -19,19 +19,45 @@
 #   reads none.
 # - <modes> holds `<absolute path>\t<octal mode>` lines, each a mode the layer gives that path in
 #   place of its package's, and `<absolute path>\t<octal mode> <uid>:<gid>` lines, each a mode and
-#   an owner and group by numeric id; the layer holds each such path once, and a path no kept
+#   an owner and group by numeric id; <modes_file>, `-` for none, holds lines of those forms too,
+#   and blank ones. The rule checks the lines of <modes> and cannot read <modes_file>, so a line of
+#   <modes_file> of another form fails here, naming its number, and a path <modes_file> names twice
+#   or <modes> names too fails, naming it. The layer holds each such path once, and a path no kept
 #   package holds fails, naming it.
 #
-# Usage: deb-layer.sh <bsdtar> <index.tsv> <base_status> <filters|-> <modes> <out>
+# Usage: deb-layer.sh <bsdtar> <index.tsv> <base_status> <filters|-> <modes> <modes_file|-> <out>
 set -euo pipefail
 
-bsdtar=$1 index=$2 base_status=$3 filters=$4 modes=$5 out=$6
+bsdtar=$1 index=$2 base_status=$3 filters=$4 modes=$5 modes_file=$6 out=$7
 work=$(mktemp -d "${TMPDIR:-/tmp}/deb-layer.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 fail() {
   echo "deb_layer: $1" >&2
   exit 1
 }
+
+# Each moded path, as `<path>\t<value>\t<attribute>`, the attribute that names it.
+[ "$modes_file" != - ] || modes_file=/dev/null
+awk -F '\t' -v modes="$modes" '
+  function refuse(message) {
+    print "deb_layer: " message > "/dev/stderr"
+    exit 1
+  }
+  BEGIN {
+    while ((getline line < modes) > 0) {
+      split(line, fields, "\t")
+      ruled[fields[1]] = 1
+      print line "\tmodes"
+    }
+  }
+  /^[ \t]*$/ { next }
+  !/^\/[^\t]*\t[0-7][0-7][0-7][0-7]?( [0-9]+:[0-9]+)?$/ {
+    refuse("modes_file " FILENAME " line " FNR " is \"" $0 "\"; give `<absolute path>\\t<octal mode>`, the mode of three or four digits, or `<absolute path>\\t<octal mode> <uid>:<gid>` with numeric ids")
+  }
+  $1 in ruled { refuse("modes and modes_file " FILENAME " both name " $1) }
+  $1 in line_of { refuse("modes_file " FILENAME " names " $1 " on lines " line_of[$1] " and " FNR) }
+  { line_of[$1] = FNR; print $0 "\tmodes_file" }
+' "$modes_file" > "$work/modes"
 
 # The name and version of each package the base status lists as installed.
 awk 'BEGIN { RS = "" } {
@@ -142,7 +168,7 @@ else
     $1 == "path-exclude" || $1 == "path-include" { print $1 "\t" $2 }
   ' "$filters" > "$work/filters"
 fi
-cut -f 1 "$modes" > "$work/moded"
+cut -f 1 "$work/modes" > "$work/moded"
 awk -F '\t' -v filters="$work/filters" -v moded="$work/moded" -v listing="$work/listing" '
   # A dpkg glob as a regular expression: dpkg matches with fnmatch and no flags, so * and ? match
   # a / too.
@@ -219,19 +245,18 @@ awk -F '\t' -v filters="$work/filters" -v moded="$work/moded" -v listing="$work/
 ' "$work/names" > "$work/excludes"
 
 # Each moded path, from an mtree line of the merged tar with the mode replaced, and the uid and gid
-# where modes gives an owner, its content the file taken out of that tar. A line with an owner has
-# no uname or gname: modes gives ids alone, and an extractor that reads names, as GNU tar run as
-# root does, takes a name over its id.
+# where its line gives an owner, its content the file taken out of that tar. A line with an owner
+# has no uname or gname: a line gives ids alone, and an extractor that reads names, as GNU tar run
+# as root does, takes a name over its id.
 : > "$work/moded.mtree"
-if [ -s "$modes" ]; then
+if [ -s "$work/modes" ]; then
   echo "#mtree" > "$work/moded.mtree"
   "$bsdtar" -cf "$work/merged.mtree" --format=mtree --options '!all,type,uid,gid,uname,gname,mode,time,link' @"$work/merged.tar"
   mkdir "$work/moded-content"
-  while IFS=$'\t' read -r path value; do
-    [ -n "$path" ] || continue
+  while IFS=$'\t' read -r path value attribute; do
     read -r mode owner <<<"$value"
     line=$(awk -v name=".$path" '$1 == name { print; exit }' "$work/merged.mtree")
-    [ -n "$line" ] || fail "modes names $path, which no package of the layer holds"
+    [ -n "$line" ] || fail "$attribute names $path, which no package of the layer holds"
     "$bsdtar" -xf "$work/merged.tar" -C "$work/moded-content" ".$path"
     awk -v mode="$mode" -v owner="$owner" -v contents="$work/moded-content$path" '{
       split(owner, ids, ":")
@@ -245,7 +270,7 @@ if [ -s "$modes" ]; then
       }
       print out " contents=" contents
     }' <<<"$line" >> "$work/moded.mtree"
-  done < "$modes"
+  done < "$work/modes"
 fi
 
 # The excludes read the merged tar alone: a moded path is one of them, and its mtree line adds it

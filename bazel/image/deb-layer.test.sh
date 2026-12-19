@@ -26,6 +26,11 @@
 # layer holds each path once, the directory with that mode and owner, ./usr/bin/c with that mode
 # and its package's owner, and the directory's file as the package gives it.
 #
+# modes_file, read with modes, gives the directory that mode and owner from a line after a blank
+# one, with modes giving ./usr/bin/c its mode, and the layer holds them as when modes gives both. A
+# path modes and modes_file both name, a path modes_file names twice and each of four lines of
+# another form are refused, naming the path or the line's number.
+#
 # Usage: deb-layer.test.sh <bsdtar> <path filters>, bsdtar as an rlocation path and the filters from
 # the harness's root.
 set -uo pipefail
@@ -50,6 +55,8 @@ printf 'pkg\t1.0\t%s\tcontrol\n' "$work/data.tar" > "$work/index.tsv"
 # The base holds base-files alone, so the layer holds pkg.
 printf 'Package: base-files\nStatus: install ok installed\nVersion: 12.4\n' > "$work/status"
 : > "$work/modes"
+# The modes_file the layer reads, `-` for none.
+modes_file=-
 
 # layer <case> <index> <filters> <want>...: the layer deb-layer.sh writes from that index under
 # those filters holds exactly the wanted entries, each `<type> <name>` with a symlink's
@@ -59,7 +66,7 @@ layer() {
   shift 3
   rm -f "$work/layer.tar.gz"
   if ! out=$(bash bazel/image/deb-layer.sh "$bsdtar" "$index" "$work/status" "$filters" \
-    "$work/modes" "$work/layer.tar.gz" 2>&1); then
+    "$work/modes" "$modes_file" "$work/layer.tar.gz" 2>&1); then
     echo "FAIL: $name: deb-layer.sh failed: $out"
     failures=$((failures + 1))
     return
@@ -116,6 +123,19 @@ holds() { [ "$("$bsdtar" -xOf "$work/layer.tar.gz" "$2")" = "$1" ]; }
 owned() {
   [ "$("$bsdtar" --numeric-owner -tvf "$work/layer.tar.gz" | awk -v name="$3" '$9 == name { print $1, $3 ":" $4 }')" = "$1 $2" ]
 }
+# refused <case> <index> <text>: deb-layer.sh fails on that index with no filters, and its output
+# holds the text.
+refused() {
+  local name=$1 index=$2 text=$3 status=0 out
+  out=$(bash bazel/image/deb-layer.sh "$bsdtar" "$index" "$work/status" - "$work/modes" \
+    "$modes_file" "$work/layer.tar.gz" 2>&1) || status=$?
+  if [ "$status" != 0 ] && [[ $out == *"$text"* ]]; then
+    echo "ok: $name: $out"
+  else
+    echo "FAIL: $name: exit $status, and the output does not hold '$text': $out"
+    failures=$((failures + 1))
+  fi
+}
 
 for pkg in a b; do
   mkdir -p "$work/$pkg/usr/share"
@@ -147,6 +167,28 @@ check "a directory modes gives a mode and an owner has them" owned drwx--x--- 10
 check "a file modes gives a mode alone has it and its package's owner" owned -rwxr-sr-x 0:0 ./usr/bin/c
 check "a file in a moded directory has its package's mode and owner" owned -rw-r--r-- 0:0 ./etc/private/key
 : > "$work/modes"
+
+printf '/usr/bin/c\t2755\n' > "$work/modes"
+printf '\n/etc/private\t0710 101:102\n' > "$work/modes.tsv"
+modes_file=$work/modes.tsv
+layer "the paths modes_file names, read with modes, are each in the layer once" \
+  "$work/c.tsv" - 'd ./' 'd ./etc/' 'd ./etc/private/' '- ./etc/private/key' 'd ./usr/' \
+  'd ./usr/bin/' '- ./usr/bin/c'
+check "a directory modes_file gives a mode and an owner has them" owned drwx--x--- 101:102 ./etc/private/
+check "a file modes gives a mode beside modes_file has it and its package's owner" owned -rwxr-sr-x 0:0 ./usr/bin/c
+printf '/usr/bin/c\t0755\n' > "$work/modes.tsv"
+refused "a path modes and modes_file both name is refused, naming it" "$work/c.tsv" \
+  "modes and modes_file $work/modes.tsv both name /usr/bin/c"
+: > "$work/modes"
+printf '/etc/private\t0710\n/usr/bin/c\t0755\n/etc/private\t0700 0:0\n' > "$work/modes.tsv"
+refused "a path modes_file names twice is refused, naming it" "$work/c.tsv" \
+  "modes_file $work/modes.tsv names /etc/private on lines 1 and 3"
+for line in '/etc/private 0710' '/etc/private\t0710 root:root' 'etc/private\t0710' '/etc/private\t0758'; do
+  printf '/usr/bin/c\t2755\n%b\n' "$line" > "$work/modes.tsv"
+  refused "the modes_file line '$line' is refused, naming its number" "$work/c.tsv" \
+    "modes_file $work/modes.tsv line 2 is"
+done
+modes_file=-
 
 [ "$failures" = 0 ] || { echo "deb-layer.test.sh: $failures case(s) failed"; exit 1; }
 echo "deb-layer.test.sh: every case passed"

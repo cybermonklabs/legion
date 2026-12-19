@@ -18,8 +18,9 @@ resolver, and compute what the base already holds from the base's own status:
   position pairs them, and its action fails, naming the labels, on a control whose package is not
   its value's, a value one dict alone holds, a control of another architecture and a name twice
   (deb-index.sh).
-- deb_layer(name, apt_set, base_status, path_filters, modes): the data tars of the packages the
-  base does not hold at their version, merged-/usr rewritten and path-filtered (deb-layer.sh).
+- deb_layer(name, apt_set, base_status, path_filters, modes, modes_file): the data tars of the
+  packages the base does not hold at their version, merged-/usr rewritten and path-filtered
+  (deb-layer.sh).
 - dpkg_db(name, apt_set, base_status): the dpkg status and info files an install of those packages
   over the base leaves (dpkg-db.sh).
 
@@ -147,11 +148,12 @@ def _deb_layer_impl(ctx):
     ctx.actions.write(modes, "".join(lines))
     out = ctx.actions.declare_file(ctx.label.name + ".tar.gz")
     filters = ctx.file.path_filters
+    modes_file = ctx.file.modes_file
     _run(
         ctx,
         ctx.file._script,
-        [index[0].path, ctx.file.base_status.path, filters.path if filters else "-", modes.path, out.path],
-        depset([ctx.file.base_status, modes] + ([filters] if filters else []), transitive = [ctx.attr.apt_set[DefaultInfo].files]),
+        [index[0].path, ctx.file.base_status.path, filters.path if filters else "-", modes.path, modes_file.path if modes_file else "-", out.path],
+        depset([ctx.file.base_status, modes] + ([filters] if filters else []) + ([modes_file] if modes_file else []), transitive = [ctx.attr.apt_set[DefaultInfo].files]),
         [out],
         "DebLayer",
     )
@@ -163,6 +165,7 @@ deb_layer = rule(
         "apt_set": attr.label(mandatory = True, doc = "The apt_set whose packages the layer holds."),
         "base_status": attr.label(mandatory = True, allow_single_file = True, doc = "The base's /var/lib/dpkg/status."),
         "modes": attr.string_dict(doc = "By absolute path, the mode the layer gives that path in place of its package's, `<octal mode>` of three or four digits, or that mode and an owner and group, `<octal mode> <uid>:<gid>` with numeric ids; a value of another form fails. rules_distroless runs no install script, so modes gives a path what its package's install script would, such as by chown or dpkg-statoverride."),
+        "modes_file": attr.label(allow_single_file = True, doc = "A file of `<absolute path>\\t<octal mode>` and `<absolute path>\\t<octal mode> <uid>:<gid>` lines, and blank ones, each applied as modes applies its entry. It holds the modes a build computes, such as a group id an install script's addgroup picked, since a relock rewrites lock files and refresh outputs and never a BUILD file. The action reads it, so a line of another form fails the action, naming its number, and a path the file names twice or modes names too fails it, naming the path."),
         "path_filters": attr.label(allow_single_file = True, doc = "The base's dpkg path filters, such as /etc/dpkg/dpkg.cfg.d/docker."),
         "_script": attr.label(default = Label("//bazel/image:deb-layer.sh"), allow_single_file = True),
     },
