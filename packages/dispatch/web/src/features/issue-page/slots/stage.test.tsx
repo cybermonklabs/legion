@@ -26,6 +26,7 @@ import asksOpenBody from "../../dashboard/fixtures/asks-open.json";
 import type { WaitingItem } from "../../dashboard/useWaitingItems";
 import { WaitingList } from "../../dashboard/WaitingList";
 import { KEY } from "../../decision-card/decision-fixture";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../../refs/reference-names";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { useFocusedNode, useSetFocusedNode } from "../focused-node";
@@ -587,6 +588,8 @@ test("switching from Dashboard to Threads blurs an ask item's DOM focus but keep
         target: answer,
         view,
       });
+      // Forcing only: the engine's held load lands after the last assertion, view drawn, no act scope.
+      await warmMarkdownRenderer();
     },
     {
       children: <FocusedNodeProbe />,
