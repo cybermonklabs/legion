@@ -138,24 +138,85 @@ type oldPodOrder struct {
 	readsPullPastDeadline bool
 }
 
-func oldPodLivesOnPastTheTakeOver(t *testing.T, row oldPodOrder) {
+// oldPodRig is a take-over whose old pod lives on, as every row of it builds one: the old pod and
+// the next owner, a second pod of the same machine id on the same account whose relay pulls the
+// same session consumer, both on one fake clock nothing moves; the session, its fixed-mode
+// consumer and the subject of that consumer's pull requests; and the session's stand-in.
+type oldPodRig struct {
+	old, next   *relayRig
+	sessionID   string
+	consumer    string
+	pullSubject string
+	standIn     *sessionStandIn
+}
+
+// newOldPodRig makes a row's two pods and a session named prefix and a fresh id, registered with
+// the old pod before it takes its term, so no wake waits on its run (holdFramesAtOneInstant says
+// why that matters on a clock nothing moves). No relay runs yet: a row sets what it holds on the
+// old pod's relays now, before it starts them (holdsFrames).
+func newOldPodRig(t *testing.T, prefix string) *oldPodRig {
+	t.Helper()
 	old := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	fake := clocktest.New(time.Unix(0, 0))
 	old.relays.clock = fake
 	holdRouteBounds(old.deps)
-	// The next owner: a second pod of the same machine id on the same account, whose relay pulls
-	// the same session consumer and runs on the old pod's fake clock, which nothing moves.
 	next := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, old.url), old.url, old.url, nil,
 		[]bus.ConnectOption{bus.WithName(takeOverConnection)}), old.url, relayPauseFirst, relayPauseMax, nil)
 	next.relays.clock = fake
-
-	sessionID := "ses_old_pod_lives_on_" + id.New()
+	sessionID := prefix + id.New()
 	consumer := fixedConsumerName(t, sessionID)
-	pullSubject := "$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + "." + consumer
-	standIn := startSessionStandIn(t, old.url, sessionID, nil)
-	// Registered before the old pod takes its term, so no wake waits on its run
-	// (holdFramesAtOneInstant says why that matters on a clock nothing moves).
+	r := &oldPodRig{
+		old:         old,
+		next:        next,
+		sessionID:   sessionID,
+		consumer:    consumer,
+		pullSubject: "$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + "." + consumer,
+		standIn:     startSessionStandIn(t, old.url, sessionID, nil),
+	}
 	old.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	return r
+}
+
+// holdsFrames has the old pod take its term and relay oldPodFrames messages of the session, each
+// sent to the stand-in by the old pod; waits for the next owner's session cache to hold the
+// session on consumer delivery, and for the consumer's state file to hold the position the server
+// reports, since the next owner's restart deletes the consumer and creates it again under its
+// name; and then hooks the server and holds the next owner's first pull request. It returns the
+// stored sequences, the take-over's step that runs the old pod's lease past its loss deadline
+// (oldPodTakesTerm), the hooks and that held pull request.
+func (r *oldPodRig) holdsFrames(t *testing.T) (stored []uint64, outlive func(), hooks *testnats.Hooks, nextPull *testnats.Hold) {
+	t.Helper()
+	outlive = oldPodTakesTerm(t, r.old)
+	stored = make([]uint64, 0, oldPodFrames)
+	for range oldPodFrames {
+		_, seq := r.old.storeEvent(t, contracts.LegacyAgentSubject(r.sessionID))
+		stored = append(stored, seq)
+	}
+	for i, frame := range r.standIn.receive(t, oldPodFrames) {
+		if frame.seq != stored[i] || frame.listener() != r.old.relays.inbox {
+			t.Fatalf("frame %d was seq %d from %s, want seq %d from the old pod at %s", i+1, frame.seq, frame.listener(), stored[i], r.old.relays.inbox)
+		}
+	}
+	testwait.Until(t, "the next owner's session cache to hold "+r.sessionID+" on consumer delivery", func() (string, bool) {
+		entry, err := r.next.harness.sessions.Get(r.sessionID)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("delivery %q, machine %q", entry.Delivery, entry.MachineID),
+			entry.Delivery == session.DeliveryConsumer && entry.MachineID == r.next.relays.machineID
+	})
+	awaitSessionConsumerStored(t, r.old.harness.client.Conn, r.sessionID)
+	hooks = testnats.Hook(t)
+	nextPull = hooks.Hold(testnats.ClientPublish, testnats.Subject(r.pullSubject),
+		testnats.Where("published by the next owner's connection", func(e testnats.Event) bool {
+			return strings.HasPrefix(e.Client, takeOverConnection)
+		}))
+	return stored, outlive, hooks, nextPull
+}
+
+func oldPodLivesOnPastTheTakeOver(t *testing.T, row oldPodOrder) {
+	rig := newOldPodRig(t, "ses_old_pod_lives_on_")
+	old, next, sessionID, consumer, standIn := rig.old, rig.next, rig.sessionID, rig.consumer, rig.standIn
 	// The old pod's relay is held once it has published its last frame, before it reads its pull
 	// again, while the row has it so (readsPullPastDeadline). Set before the first relay starts.
 	lastFramePublished, readPullAgain := make(chan struct{}), make(chan struct{})
@@ -173,34 +234,7 @@ func oldPodLivesOnPastTheTakeOver(t *testing.T, row oldPodOrder) {
 			return err
 		}
 	}
-	outlive := oldPodTakesTerm(t, old)
-	stored := make([]uint64, 0, oldPodFrames)
-	for range oldPodFrames {
-		_, seq := old.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-		stored = append(stored, seq)
-	}
-	for i, frame := range standIn.receive(t, oldPodFrames) {
-		if frame.seq != stored[i] || frame.listener() != old.relays.inbox {
-			t.Fatalf("frame %d was seq %d from %s, want seq %d from the old pod at %s", i+1, frame.seq, frame.listener(), stored[i], old.relays.inbox)
-		}
-	}
-	testwait.Until(t, "the next owner's session cache to hold "+sessionID+" on consumer delivery", func() (string, bool) {
-		entry, err := next.harness.sessions.Get(sessionID)
-		if err != nil {
-			return err.Error(), false
-		}
-		return fmt.Sprintf("delivery %q, machine %q", entry.Delivery, entry.MachineID),
-			entry.Delivery == session.DeliveryConsumer && entry.MachineID == next.relays.machineID
-	})
-	// The next owner's restart deletes the consumer and creates it again under its name, so the
-	// consumer's state file must first hold the position the server reports.
-	awaitSessionConsumerStored(t, old.harness.client.Conn, sessionID)
-
-	hooks := testnats.Hook(t)
-	nextPull := hooks.Hold(testnats.ClientPublish, testnats.Subject(pullSubject),
-		testnats.Where("published by the next owner's connection", func(e testnats.Event) bool {
-			return strings.HasPrefix(e.Client, takeOverConnection)
-		}))
+	stored, outlive, hooks, nextPull := rig.holdsFrames(t)
 	if row.readsPullPastDeadline {
 		testwait.Receive(t, "the old pod's relay to publish its last frame", lastFramePublished)
 	} else {
@@ -231,7 +265,7 @@ func oldPodLivesOnPastTheTakeOver(t *testing.T, row oldPodOrder) {
 	t.Logf("the next owner's pull request is held at %s", nextPull.Reached(t))
 	afterTakeOver := hooks.Mark()
 	oldPulls := func() []testnats.Event {
-		return hooks.Events(testnats.ClientPublish, testnats.Subject(pullSubject), testnats.After(afterTakeOver),
+		return hooks.Events(testnats.ClientPublish, testnats.Subject(rig.pullSubject), testnats.After(afterTakeOver),
 			testnats.Where("published by the old pod's connection", func(e testnats.Event) bool {
 				return !strings.HasPrefix(e.Client, takeOverConnection)
 			}))
@@ -396,13 +430,8 @@ func oldPodLivesOnPastTheTakeOver(t *testing.T, row oldPodOrder) {
 // would send the next owner seq 1 again, as delivery 2, behind seq 16. A hand-back that reads its
 // bound at each nak (sessionRelays.giveBackLeft) naks nothing once the deadline has passed.
 func oldPodsHandBackHeldPastItsLossDeadline(t *testing.T) {
-	old := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-	fake := clocktest.New(time.Unix(0, 0))
-	old.relays.clock = fake
-	holdRouteBounds(old.deps)
-	next := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, old.url), old.url, old.url, nil,
-		[]bus.ConnectOption{bus.WithName(takeOverConnection)}), old.url, relayPauseFirst, relayPauseMax, nil)
-	next.relays.clock = fake
+	rig := newOldPodRig(t, "ses_old_pod_hand_back_held_")
+	old, next, sessionID, consumer, standIn := rig.old, rig.next, rig.sessionID, rig.consumer, rig.standIn
 	// The old pod's hand-back waits here at its first nak, before it reads its bound for it, until
 	// the row lets it go. Set before the first relay starts.
 	reached, release := make(chan struct{}), make(chan struct{})
@@ -415,38 +444,7 @@ func oldPodsHandBackHeldPastItsLossDeadline(t *testing.T) {
 	}
 	letGoHold := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(letGoHold)
-
-	sessionID := "ses_old_pod_hand_back_held_" + id.New()
-	consumer := fixedConsumerName(t, sessionID)
-	pullSubject := "$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + "." + consumer
-	standIn := startSessionStandIn(t, old.url, sessionID, nil)
-	old.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	outlive := oldPodTakesTerm(t, old)
-	stored := make([]uint64, 0, oldPodFrames)
-	for range oldPodFrames {
-		_, seq := old.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-		stored = append(stored, seq)
-	}
-	for i, frame := range standIn.receive(t, oldPodFrames) {
-		if frame.seq != stored[i] || frame.listener() != old.relays.inbox {
-			t.Fatalf("frame %d was seq %d from %s, want seq %d from the old pod at %s", i+1, frame.seq, frame.listener(), stored[i], old.relays.inbox)
-		}
-	}
-	testwait.Until(t, "the next owner's session cache to hold "+sessionID+" on consumer delivery", func() (string, bool) {
-		entry, err := next.harness.sessions.Get(sessionID)
-		if err != nil {
-			return err.Error(), false
-		}
-		return fmt.Sprintf("delivery %q, machine %q", entry.Delivery, entry.MachineID),
-			entry.Delivery == session.DeliveryConsumer && entry.MachineID == next.relays.machineID
-	})
-	awaitSessionConsumerStored(t, old.harness.client.Conn, sessionID)
-
-	hooks := testnats.Hook(t)
-	nextPull := hooks.Hold(testnats.ClientPublish, testnats.Subject(pullSubject),
-		testnats.Where("published by the next owner's connection", func(e testnats.Event) bool {
-			return strings.HasPrefix(e.Client, takeOverConnection)
-		}))
+	stored, outlive, hooks, nextPull := rig.holdsFrames(t)
 	// The old pod's term ends inside its lease: its run settles its 16 unanswered frames for
 	// relaySettleGrace and reaches its first nak, where the hold keeps it.
 	oldPodsTermEnds(t, old)
