@@ -86,7 +86,7 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 		defer close(done)
 		runIndexRetirementOn(taskCtx, fake, database.RetireIndexes, retry, serving)
 	}()
-	time.Sleep(500 * time.Millisecond)
+	testwait.Span(t, 500*time.Millisecond, "the test's state cannot show a task that waits for serving: before serving closes it arms no clock wait, logs nothing and reads no catalog, so no later action's effect reaches it either, and only a span shows it tried nothing")
 	if messages := recordedMessages(records, slog.LevelInfo); len(messages) != 0 || !retiredGraphStands(t, database) {
 		t.Fatalf("before the process serves the task logged %q and the graph stands: %t; want no try at all", messages, retiredGraphStands(t, database))
 	}
