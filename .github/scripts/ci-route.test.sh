@@ -683,24 +683,62 @@ def walked_steps(document, case, name, *, failed=(), cancelled=False, variables=
 class QualityReport(unittest.TestCase):
     REPORT = ["base", "setup-go", "restore", "setup-bun", "dependencies",
               "producer", "wait", "provenance", "upload"]
+    # What a pull request's pr-title runs only for the report: none runs while QUALITY_REPORT is off.
+    SETUP = {"history", "base", "setup-go", "restore", "setup-bun", "dependencies", "producer", "upload"}
+    OFF = {"QUALITY_REPORT": "off"}
 
     def trace(self, document, case, **kwargs):
         return [kind for _, kind, _ in walked_steps(document, case, "pr-title", **kwargs)[0] if kind]
 
-    def test_report_off_uploads_no_artifact_and_unset_keeps_the_upload(self):
-        # QUALITY_REPORT=off runs no report, so pr-title uploads no artifact, and
-        # quality-report-post.yaml, finding none, posts no check.
-        document = load(CI_TEXT)
-        for name in ("pull request", "draft pull request"):
-            case = next(case for case in CASES if case.name == name)
-            text = [] if case.draft else ["title"]
-            with self.subTest(case=name, variables="off"):
-                self.assertEqual(self.trace(document, case, variables={"QUALITY_REPORT": "off"}),
-                                 ["history", *text, *[kind for kind in self.REPORT if kind != "upload"]])
-            for variables in (None, {}, {"QUALITY_REPORT": "on"}):
-                with self.subTest(case=name, variables=variables):
-                    self.assertEqual(self.trace(document, case, variables=variables),
-                                     ["history", *text, *self.REPORT])
+    def expected(self, case):
+        """pr-title's steps of these kinds, in order, with QUALITY_REPORT unset."""
+        # The one fetch of history comes first wherever pr-title reads history: a pull request's
+        # report reads its base, and a merge group's text check reads the group's range.
+        if case.other_label:
+            return []
+        if case.event == "pull_request":
+            return ["history", *self.REPORT] if case.draft else ["history", "title", *self.REPORT]
+        if case.event in {"merge_group", "workflow_run"} and case.attempt == "1":
+            # A merge group checks its entries' text; the refused event's pr-title job starts as
+            # every job's does there (its route is refused in targets). The merge bot's staging
+            # push starts no pr-title.
+            return ["history", "title"]
+        return []
+
+    def off_mismatches(self, document):
+        """Each case where pr-title disagrees with what QUALITY_REPORT asks of it. Off, a pull
+        request's pr-title checks out .github alone and runs none of SETUP: its wait finds no
+        harness and passes (--allow-none), and it still records provenance and passes. Unset, empty
+        or any other value, it runs as it always has. Every other event runs the same either way."""
+        wrong = []
+        for case in CASES:
+            for variables in (self.OFF, None, {}, {"QUALITY_REPORT": "on"}):
+                off = variables == self.OFF and case.event == "pull_request"
+                expected = [kind for kind in self.expected(case) if not (off and kind in self.SETUP)]
+                active, failure = walked_steps(document, case, "pr-title", variables=variables)
+                kinds = [kind for _, kind, _ in active if kind]
+                if kinds != expected or (case.event == "pull_request" and failure):
+                    wrong.append((case.name, variables, kinds, expected, failure))
+                evaluator = Evaluator({**case.context(document), **({"vars": variables} if variables else {})})
+                for _, _, step in active:
+                    if str(step.get("uses", "")).startswith("actions/checkout@"):
+                        sparse = interpolate(step["with"].get("sparse-checkout", ""), evaluator)
+                        if sparse != ("" if case.event == "pull_request" and not off else ".github"):
+                            wrong.append((case.name, variables, "sparse-checkout", sparse))
+        return wrong
+
+    def test_report_off_runs_no_setup_on_any_route_and_unset_runs_as_before(self):
+        # Off, quality-report-post.yaml finds no artifact and posts no check.
+        self.assertEqual(self.off_mismatches(load(CI_TEXT)), [])
+        # The controls: a copy that ignores the variable runs the setup while it is off, and a copy
+        # whose gates read it the wrong way round skips the setup while it is unset.
+        gate = " && vars.QUALITY_REPORT != 'off'"
+        self.assertIn(gate, CI_TEXT)
+        ignored = self.off_mismatches(load(CI_TEXT.replace(gate, "")))
+        self.assertNotEqual(ignored, [])
+        self.assertEqual({str(variables) for _, variables, *_ in ignored}, {str(self.OFF)})
+        inverted = self.off_mismatches(load(CI_TEXT.replace(gate, " && vars.QUALITY_REPORT == 'off'")))
+        self.assertIn(None, [variables for _, variables, *_ in inverted])
 
     def assert_placement(self, document, case):
         for name, job in document["jobs"].items():
@@ -708,20 +746,7 @@ class QualityReport(unittest.TestCase):
                 continue
             self.assertEqual([quality_kind(name, step) for step in job.get("steps") or []
                               if quality_kind(name, step)], [], name)
-        # The one fetch of history comes first wherever pr-title reads history: a pull request's
-        # report reads its base, and a merge group's text check reads the group's range.
-        if case.other_label:
-            expected = []
-        elif case.event == "pull_request":
-            expected = ["history", *self.REPORT] if case.draft else ["history", "title", *self.REPORT]
-        elif case.event in {"merge_group", "workflow_run"} and case.attempt == "1":
-            # A merge group checks its entries' text; the refused event's pr-title job starts as
-            # every job's does there (its route is refused in targets). The merge bot's staging
-            # push starts no pr-title.
-            expected = ["history", "title"]
-        else:
-            expected = []
-        self.assertEqual(self.trace(document, case), expected, case.name)
+        self.assertEqual(self.trace(document, case), self.expected(case), case.name)
         self.assertEqual(needs_of(document["jobs"]["pr-title"]), [])
 
     def test_ready_title_precedes_one_report_and_draft_gets_only_one_report(self):

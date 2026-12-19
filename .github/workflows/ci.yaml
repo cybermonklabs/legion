@@ -262,22 +262,24 @@ jobs:
           echo "::error::pr-title is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the pull request's text says: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt checks a tree the queue is no longer waiting on."
           exit 1
 
-      # A pull request's quality report reads the whole tree; a merge group's text check reads
-      # .github alone.
+      # A pull request's quality report reads the whole tree; a merge group's text check, and a
+      # pull request's while the repository variable QUALITY_REPORT is off, read .github alone.
+      # why: .github/ci-notes/ci-job-lint.md#the-quality-report
       - if: github.event_name != 'schedule'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: ${{ github.event_name != 'pull_request' && '.github' || '' }}
+          sparse-checkout: ${{ (github.event_name != 'pull_request' || vars.QUALITY_REPORT == 'off') && '.github' || '' }}
           persist-credentials: false
       - name: Stop when the queue no longer holds this run's group
         if: github.event_name != 'schedule'
         run: .github/scripts/group-held.sh
 
       # This job's one fetch of history: on a merge group a failed fetch fails the text check's
-      # range read; on a pull request it loses the report alone.
+      # range read; on a pull request it loses the report alone, so it does not run there while
+      # QUALITY_REPORT is off.
       # why: .github/ci-notes/ci-job-lint.md#the-quality-report
       - name: Fetch HEAD's and main's history, without their files
-        if: github.event_name != 'schedule'
+        if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || vars.QUALITY_REPORT != 'off')
         continue-on-error: ${{ github.event_name == 'pull_request' }}
         timeout-minutes: 2
         run: .github/scripts/fetch-main-history.sh
@@ -293,16 +295,18 @@ jobs:
 
       # Every step below is the quality report's: each runs after a failed text check, and none
       # fails the job. The base is the one base writer's answer over the commit targets checks out.
+      # While QUALITY_REPORT is off none of its setup runs, so no report starts, its wait judges
+      # none (--allow-none) and no artifact is uploaded.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Find the commit the quality report measures the change against
         id: quality-base
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
         timeout-minutes: 1
         run: .github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/base.txt"
 
       - id: setup-go
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -314,7 +318,7 @@ jobs:
       # Restore before Go creates read-only module files that can prevent a later restore.
       # ci-caches.yaml's envoy job fills this native compiler cache on main.
       - name: Restore the quality report's native Go cache
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -325,13 +329,13 @@ jobs:
           restore-keys: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
 
       - name: Setup Bun
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
         uses: ./.github/actions/setup-bun
 
       - name: Install the dependencies the quality report's tools read
         id: quality-dependencies
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
         run: bun install --frozen-lockfile --ignore-scripts
 
@@ -342,9 +346,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          QUALITY_REPORT: ${{ vars.QUALITY_REPORT }}
         run: |
-          if [ "$QUALITY_REPORT" = off ]; then echo "The repository variable QUALITY_REPORT is off: no report"; exit 0; fi
           go -C tools/quality/cmd/quality build .
           git worktree add --detach "$RUNNER_TEMP/quality-head" HEAD
           BASE=$(cat "$RUNNER_TEMP/base.txt")

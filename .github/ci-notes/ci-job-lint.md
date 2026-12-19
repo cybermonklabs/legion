@@ -100,7 +100,10 @@ The report compares that base with a worktree of the checked-out merge head, usi
 The worktree keeps the tools' installs and build outputs out of the checkout holding the report binary and scripts.
 All eight tools and the base/head original/twin comparisons are unchanged.
 The pool retains its 15-minute bound and the report its 14-minute deadline; its wait, provenance and upload stay together in `pr-title`.
-The repository variable `QUALITY_REPORT=off` disables the build and report, and `pr-title` then uploads no `quality-report` artifact, so quality-report-post.yaml posts no check; deleting the variable enables them.
+The repository variable `QUALITY_REPORT=off` turns the report off; deleting the variable turns it back on.
+While it is off, a pull request's `pr-title` checks out `.github` alone, as a merge group's does, and runs none of the report's setup: no fetch of history, no base, no Go or its cache, no Bun or dependencies.
+So no report starts, the wait finds no harness and passes (`--allow-none`), and no `quality-report` artifact is uploaded, so quality-report-post.yaml posts no check.
+The text check, the wait and the provenance step run as before.
 
 The job has a provisional 35-minute ceiling, also passed as `JOB_TIMEOUT_MINUTES`.
 The known bounds total 30 minutes: the old title/checkout allowance of 10, the base writer's 3, the report's 14-minute deadline and the 3 minutes the report leaves for the steps after it.
