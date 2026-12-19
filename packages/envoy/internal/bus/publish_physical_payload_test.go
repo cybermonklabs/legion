@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -360,12 +363,11 @@ func TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags(t *testing.T
 	}
 }
 
-// A raw stored publish makes no size check before its send (publishStoredRaw), so nats.go's own
-// refusal is what names a message past the server's max payload (refused). nats.go writes each
-// option's header into the message it sends, the Nats-Msg-Id a msgID gives PublishRetained among
-// them, and sendStored sends a copy of the message it is given, so the refusal names that copy:
-// data that fits the limit alone, pushed past it by the header, is named with the header, as the
-// listener's 413 answer carries it.
+// A raw stored publish weighs its message, the data with every header it carries, against the max
+// payload its connection advertises before its send (publishStoredRaw, checkEnvelopePayload). The
+// Nats-Msg-Id a msgID gives PublishRetained is one of those headers, so data that fits the limit
+// alone, pushed past it by the header, is refused and named with the header, as the listener's 413
+// answer carries it.
 func TestARetainedPublishRefusalNamesTheHeaderItsOptionWrote(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
@@ -402,14 +404,17 @@ func TestARetainedPublishRefusalNamesTheHeaderItsOptionWrote(t *testing.T) {
 // slowly a loaded machine answers that read it is answered, and the row reads the case it is for
 // and not the machine's speed: a read that never answers ends at the give-up, refuses nothing, and
 // fails the row at its ErrTooLarge assertion.
+//
+// The refusal comes before anything is subscribed, so the refused forwards leave the connection's
+// subscriptions as they were, read from the client (NumSubscriptions) and from the server, which
+// lists no inbox of the connection it did not list before them: a check moved after the inbox's
+// subscribe that returns without ending it fails the row. Those reads come once both rows are
+// refused, and report with Errorf, since a forward nats.go refuses after its subscribe ends the
+// inbox on a goroutine of its own (endReplies): a read in the live row could see that inbox and
+// stop the row before the spent row's refusal is read.
 func TestAForwardPastThePhysicalLimitIsRefusedWhateverItsWindow(t *testing.T) {
 	// Not parallel: it changes readFloor, which every readWithin in the process reads.
-	raisedFloor := time.Duration(math.MaxInt64)
-	if giveUp, bounded := testnats.Context(t).Deadline(); bounded {
-		raisedFloor = time.Until(giveUp)
-	}
-	floor := readFloor.Swap(int64(raisedFloor))
-	t.Cleanup(func() { readFloor.Store(floor) })
+	raiseReadFloorToTheGiveUp(t)
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -451,6 +456,8 @@ func TestAForwardPastThePhysicalLimitIsRefusedWhateverItsWindow(t *testing.T) {
 		t.Fatalf("the stream's copy of the forward of exactly the max payload on %s: %v, want it stored under its Nats-Msg-Id", subject, err)
 	}
 
+	conn := client.Connection()
+	subscriptions, inboxes := conn.NumSubscriptions(), inboxesOf(t, conn)
 	spent, stop := context.WithDeadline(context.Background(), time.Unix(0, 0))
 	defer stop()
 	for _, window := range []struct {
@@ -469,5 +476,280 @@ func TestAForwardPastThePhysicalLimitIsRefusedWhateverItsWindow(t *testing.T) {
 		if copied, err := stored(subject); !errors.Is(err, nats.ErrMsgNotFound) {
 			t.Fatalf("the stream after the refused forward in %s on %s: %v (copy %v), want no copy", window.name, subject, err, copied != nil)
 		}
+	}
+	if held := conn.NumSubscriptions(); held != subscriptions {
+		t.Errorf("the forwards' connection holds %d subscriptions after the refused forwards, %d before them; want them as they were", held, subscriptions)
+	}
+	if added := slices.DeleteFunc(inboxesOf(t, conn), func(inbox string) bool { return slices.Contains(inboxes, inbox) }); len(added) != 0 {
+		t.Errorf("the server lists %v on the forwards' connection after the refused forwards, inboxes it did not list before them; want none", added)
+	}
+}
+
+// raiseReadFloorToTheGiveUp raises readFloor to what is left of the shared give-up
+// (testnats.Context) until the test ends, so a read readWithin bounds under a context that has
+// ended, or that ends while the read waits, is still answered however slowly a loaded machine
+// answers it, and a row reads the case it is for and not the machine's speed. Every readWithin in
+// the process reads the floor, so its caller is not parallel.
+func raiseReadFloorToTheGiveUp(t *testing.T) {
+	raised := time.Duration(math.MaxInt64)
+	if giveUp, bounded := testnats.Context(t).Deadline(); bounded {
+		raised = time.Until(giveUp)
+	}
+	floor := readFloor.Swap(int64(raised))
+	t.Cleanup(func() { readFloor.Store(floor) })
+}
+
+// inboxesOf is every subscription the server conn is connected to lists of conn on a subject under
+// conn's inbox prefix (NewInbox), as testnats.Subscriptions names each with the connection that
+// holds it. The server reads an empty subject as no filter (Subsz) and lists every subscription of
+// the account, which the connection's client id then narrows to conn's.
+func inboxesOf(t *testing.T, conn *nats.Conn) []string {
+	t.Helper()
+	inbox := conn.NewInbox()
+	prefix := inbox[:strings.LastIndexByte(inbox, '.')+1]
+	cid, err := conn.GetClientID()
+	if err != nil {
+		t.Fatalf("read the connection's client id: %v", err)
+	}
+	held := fmt.Sprintf(" (connection %d)", cid)
+	var inboxes []string
+	for _, subscription := range testnats.Subscriptions(t, conn, "") {
+		if strings.HasPrefix(subscription, prefix) && strings.HasSuffix(subscription, held) {
+			inboxes = append(inboxes, subscription)
+		}
+	}
+	return inboxes
+}
+
+// A raw stored write (publishStoredRaw) whose data fits the max payload its connection advertises
+// alone, and whose precondition header takes it past that limit, is refused ErrTooLarge, naming the
+// data with that header against the server's limit, whatever is left of its context, and the
+// stream's last sequence on its subject stays where it was: under a live context bounded by the
+// shared give-up, and under one already ended, which the JetStream publish would otherwise answer
+// with the context's error before it weighs the message (sendStored). The writes are a cursor write
+// (PublishCursorAt) and a takeover record's write (WriteTakeoverRecordAt). Each is first made of
+// exactly the limit, its header included, under the live context, and stored, so the read that
+// finds the subject's last sequence unchanged is a read that finds a write where there is one.
+// Under the ended context the connect's read of the connection's status and the read of the limit
+// each answer only within readWithin's floor, which the row raises to the shared give-up
+// (readFloor), so the row reads the case it is for and not the machine's speed.
+func TestARawStoredWritePastThePhysicalLimitIsRefusedWhateverItsContext(t *testing.T) {
+	// Not parallel: it changes readFloor, which every readWithin in the process reads.
+	raiseReadFloorToTheGiveUp(t)
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	limit := client.Connection().MaxPayload()
+	if limit <= 0 {
+		t.Fatalf("advertised payload limit = %d, want a positive limit", limit)
+	}
+	// precondition is the size of the header of a write that expects last as its subject's last
+	// sequence.
+	precondition := func(last uint64) int {
+		return (&nats.Msg{Header: nats.Header{nats.ExpectedLastSubjSeqHdr: []string{strconv.FormatUint(last, 10)}}}).Size()
+	}
+	lastOn := func(subject string) uint64 {
+		t.Helper()
+		last, err := client.JS().GetLastMsg(Stream, subject, nats.Context(testnats.Context(t)))
+		if err != nil {
+			t.Fatalf("read the last message on %s: %v", subject, err)
+		}
+		return last.Sequence
+	}
+	// record is a takeover record whose body (takeoverBody) is size bytes: its role is padded with
+	// ASCII alone, so the length is exact.
+	record := func(size int) TakeoverRecord {
+		t.Helper()
+		padded := TakeoverRecord{Role: "p", Previous: "ses_raw_physical_payload", ClaimedAt: 1}
+		data, err := json.Marshal(padded)
+		if err != nil || len(data) > size {
+			t.Fatalf("a takeover record with a one-byte role has %d bytes, past the requested %d: %v", len(data), size, err)
+		}
+		padded.Role = strings.Repeat("p", size-len(data)+1)
+		if data, err = json.Marshal(padded); err != nil || len(data) != size {
+			t.Fatalf("padded takeover record has %d bytes, want %d: %v", len(data), size, err)
+		}
+		return padded
+	}
+
+	ended, stop := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer stop()
+	for _, write := range []struct {
+		name, subject string
+		// write makes the write of a body of size bytes on subject under ctx, expecting last as
+		// the subject's last sequence, and returns the sequence the stream stored it at.
+		write func(ctx context.Context, subject string, size int, last uint64) (uint64, error)
+	}{
+		{"a cursor write", KeptRoleCursorSubject("raw-physical-payload"), func(ctx context.Context, subject string, size int, last uint64) (uint64, error) {
+			return client.PublishCursorAt(ctx, subject, bytes.Repeat([]byte("p"), size), last)
+		}},
+		{"a takeover record's write", TakeoverSubject("raw-physical-payload", "ses_raw_physical_payload", "raw-physical-payload"), func(ctx context.Context, subject string, size int, last uint64) (uint64, error) {
+			return client.WriteTakeoverRecordAt(ctx, StoredTakeoverRecord{Subject: subject, Sequence: last}, record(size))
+		}},
+	} {
+		stored, err := write.write(testnats.Context(t), write.subject, int(limit)-precondition(0), 0)
+		if err != nil {
+			t.Fatalf("%s of exactly the max payload, %d bytes with its precondition header, under a live context: %v, want it stored", write.name, limit, err)
+		}
+		if last := lastOn(write.subject); last != stored {
+			t.Fatalf("the last sequence on %s after %s of exactly the max payload = %d, want %d, the one it was stored at", write.subject, write.name, last, stored)
+		}
+		for _, row := range []struct {
+			name string
+			ctx  context.Context
+		}{
+			{"a live context", testnats.Context(t)},
+			{"an ended context", ended},
+		} {
+			size := int(limit) - precondition(stored) + 1
+			_, err := write.write(row.ctx, write.subject, size, stored)
+			want := fmt.Sprintf("an envelope of %d bytes against the server's max payload of %d bytes", size+precondition(stored), limit)
+			if !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s one byte past the max payload under %s = %v; want ErrTooLarge naming %q, the data with its precondition header", write.name, row.name, err, want)
+			}
+			if last := lastOn(write.subject); last != stored {
+				t.Fatalf("the last sequence on %s after %s refused under %s = %d, want %d, the write at the limit's", write.subject, write.name, row.name, last, stored)
+			}
+		}
+	}
+}
+
+// windowEnvelope is an envelope on sessionID's agent subject, that subject, and the Nats-Msg-Id a
+// window's send of it there carries (ForwardMsgID).
+func windowEnvelope(sessionID string) (string, contracts.Envelope, string) {
+	subject := contracts.LegacyAgentSubject(sessionID)
+	item := contracts.Envelope{
+		EventID: sessionID, Source: "github", SourceEventID: sessionID, Topic: subject,
+		DedupeKey: "github." + sessionID, IssuedAt: 1, PayloadSummary: "window physical payload", TraceID: sessionID,
+	}
+	return subject, item, ForwardMsgID(item.DedupeKey, subject)
+}
+
+// A window's send (PublishStoredAsync) whose envelope fits the max payload its connection
+// advertises alone, and whose Nats-Msg-Id and Nats-Expected-Stream headers take it past that limit,
+// is refused ErrTooLarge, naming the envelope with those headers against the server's limit, in
+// the channel when the send returns and with nothing more handed to nats.go, while nats.go holds as
+// many asynchronous publishes waiting for their acknowledgement as it lets wait (its pending
+// limit). There nats.go waits for room before it weighs the message (js.go's PublishMsgAsync: the
+// pending entry, the stall wait, then the publish), so a send that left the size to nats.go would
+// wait out that stall and answer ErrUnavailable. The proxy holds the stream's acknowledgements
+// (FreezeServerReplies), and the client's held acknowledgement clock turns nats.go's own
+// acknowledgement timeout off (jetStreamOn), so no pending publish ends on a slow run. The control:
+// a send of exactly the limit, its headers included, at the same pending limit meets nats.go's
+// stall and its answer, ErrUnavailable, so only the size refuses at once.
+func TestAWindowSendPastThePhysicalLimitIsRefusedBeforeItsPublishStalls(t *testing.T) {
+	// Not parallel: it changes readFloor, which every readWithin in the process reads.
+	raiseReadFloorToTheGiveUp(t)
+	// nats.go's default limit of asynchronous publishes waiting for their acknowledgement (js.go's
+	// defaultAsyncPubAckInflight): internal/bus sets none.
+	const pendingLimit = 4000
+	proxy := testnats.StartProxy(t, testnats.URL(t))
+	client, err := ConnectOwningStream([]string{proxy.URL()}, answered(t, WithReplicas(1), WithPublishAcknowledgementClock(clocktest.Held()))...)
+	if err != nil {
+		t.Fatalf("connect through the proxy: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	// Runs before the client closes, so the stream's acknowledgements reach the pending publishes.
+	t.Cleanup(proxy.Restore)
+	limit := client.Connection().MaxPayload()
+	if limit <= 0 {
+		t.Fatalf("advertised payload limit = %d, want a positive limit", limit)
+	}
+	// sized is sessionID's envelope whose send, its data with its Nats-Msg-Id and
+	// Nats-Expected-Stream headers, is over bytes past the limit (0 for exactly the limit), and
+	// that send's size.
+	sized := func(sessionID string, over int) (string, contracts.Envelope, string, int) {
+		subject, item, msgID := windowEnvelope(sessionID)
+		headerBytes := (&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{msgID}, nats.ExpectedStreamHdr: []string{Stream}}}).Size()
+		data := sizeEnvelopeJSON(t, &item, int(limit)-headerBytes+over)
+		return subject, item, msgID, len(data) + headerBytes
+	}
+	// atOnce is what outcome holds as the send that returned it returns, nil for no answer yet.
+	atOnce := func(outcome <-chan error) error {
+		select {
+		case err := <-outcome:
+			return err
+		default:
+			return nil
+		}
+	}
+
+	w := client.WindowUntil(nil)
+	proxy.FreezeServerReplies()
+	for i := range pendingLimit {
+		subject, item, msgID := windowEnvelope(fmt.Sprintf("ses_window_payload_pending_%d", i))
+		if err := atOnce(w.PublishStoredAsync(subject, item, msgID)); err != nil {
+			t.Fatalf("control: pending send %d answered %v as it returned, want it waiting for the stream's acknowledgement", i, err)
+		}
+	}
+	if pending := client.JS().PublishAsyncPending(); pending != pendingLimit {
+		t.Fatalf("control: nats.go holds %d publishes waiting for their acknowledgement, want its limit, %d", pending, pendingLimit)
+	}
+
+	subject, item, msgID, size := sized("ses_window_payload_past_limit", 1)
+	err = atOnce(w.PublishStoredAsync(subject, item, msgID))
+	want := fmt.Sprintf("an envelope of %d bytes against the server's max payload of %d bytes", size, limit)
+	if !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("a window send one byte past the max payload at nats.go's pending limit = %v; want ErrTooLarge naming %q as the send returns", err, want)
+	}
+	if pending := client.JS().PublishAsyncPending(); pending != pendingLimit {
+		t.Errorf("nats.go holds %d publishes waiting for their acknowledgement after the refused send, want %d: the refused send was handed to nats.go", pending, pendingLimit)
+	}
+
+	subject, item, msgID, size = sized("ses_window_payload_at_limit", 0)
+	if err := atOnce(w.PublishStoredAsync(subject, item, msgID)); !errors.Is(err, ErrUnavailable) || !errors.Is(err, nats.ErrTooManyStalledMsgs) {
+		t.Fatalf("control: a window send of exactly the max payload, %d bytes, at nats.go's pending limit = %v; want nats.go's stall and its answer, ErrUnavailable", size, err)
+	}
+}
+
+// A window's send whose deadline passes while its size check waits to read the max payload of the
+// window's connection writes nothing and answers ErrWindowDeadline: the window never writes at or
+// past its deadline (WindowUntil), and that read waits for nats.go's connection lock, which a write
+// to a slow socket holds (HoldWriteLockUnfrozen). The window, pinned by an earlier send the stream
+// stored, runs on a fake clock that moves only when the row moves it (WithWindowClock). The row
+// waits for the read's bound to be armed on it at the window's deadline, moves it past that
+// deadline, and only then lets the lock go, so the read answers after its bound has ended, within
+// readWithin's floor, which the row raises to the shared give-up (readFloor). The send runs on a
+// goroutine of its own, since PublishStoredAsync makes it on its caller's. A marker published after
+// it on the same connection is the one message on its subject once the stream has stored the
+// marker, so the send wrote nothing before it.
+func TestAWindowSendWhoseDeadlinePassesDuringItsSizeCheckWritesNothing(t *testing.T) {
+	// Not parallel: it changes readFloor, which every readWithin in the process reads.
+	raiseReadFloorToTheGiveUp(t)
+	windowClock := clocktest.New(time.Unix(0, 0))
+	client, hold := heldHandshakeClient(t, answered(t, WithReplicas(1), WithWindowClock(windowClock))...)
+	deadline := windowClock.Now().Add(time.Minute)
+	w := client.WindowUntil(func() time.Time { return deadline })
+
+	subject, item, msgID := windowEnvelope("ses_window_deadline_pinned")
+	var pinned <-chan error
+	testwait.Returns(t, "the window's first send, which pins it", func() { pinned = w.PublishStoredAsync(subject, item, msgID) })
+	if err := testwait.Receive(t, "the stream's answer to the window's first send", pinned); err != nil {
+		t.Fatalf("control: the window's first send = %v, want it stored", err)
+	}
+
+	release := hold.HoldWriteLockUnfrozen(t, client.Connection())
+	subject, item, msgID = windowEnvelope("ses_window_deadline_late")
+	sent := make(chan (<-chan error), 1)
+	go func() { sent <- w.PublishStoredAsync(subject, item, msgID) }()
+	windowClock.AwaitArmedAt(t, "the bound of the send's read of the max payload, at the window's deadline", deadline)
+	windowClock.Set(deadline.Add(time.Millisecond))
+	release()
+	outcome := testwait.Receive(t, "the send whose deadline passed during its size check to return", sent)
+	if err := testwait.Receive(t, "the answer of the send whose deadline passed during its size check", outcome); !errors.Is(err, ErrWindowDeadline) {
+		t.Fatalf("a window send whose deadline passed while its size check read the max payload = %v, want ErrWindowDeadline", err)
+	}
+
+	if _, err := client.JS().Publish(subject, []byte("marker"), nats.Context(testnats.Context(t))); err != nil {
+		t.Fatalf("store the marker on %s: %v", subject, err)
+	}
+	info, err := client.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: subject}, nats.Context(testnats.Context(t)))
+	if err != nil {
+		t.Fatalf("read what the stream holds on %s: %v", subject, err)
+	}
+	if held := info.State.Subjects[subject]; held != 1 {
+		t.Fatalf("the stream holds %d messages on %s once it stored the marker, want the marker alone: the send past the window's deadline was written", held, subject)
 	}
 }

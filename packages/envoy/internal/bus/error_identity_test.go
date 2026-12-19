@@ -127,11 +127,11 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 			return StoredAck{}, err
 		}, true, false, 1},
 		{"a raw write under a message id and no precondition", SessionResumeSubject("ses_lost_raw_id"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {
-			_, err := c.publishStoredRaw(ctx, subject, []byte(`{"floor":3}`), "lost-raw-id", nil)
+			_, err := c.publishStoredRaw(ctx, subject, []byte(`{"floor":3}`), "lost-raw-id", lastSubjectSequence{})
 			return StoredAck{}, err
 		}, false, false, 1},
 		{"a raw write with no message id and no precondition", SessionResumeSubject("ses_lost_raw"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {
-			_, err := c.publishStoredRaw(ctx, subject, []byte(`{"floor":3}`), "", nil)
+			_, err := c.publishStoredRaw(ctx, subject, []byte(`{"floor":3}`), "", lastSubjectSequence{})
 			return StoredAck{}, err
 		}, true, false, 1},
 		{"a publish given no message id whose caller reads no verdict", contracts.AgentSubject(contracts.NoProject, "ses_lost_no_id"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {

@@ -138,10 +138,19 @@ type RequestOptions struct {
 //
 // The window's sends never write at or past deadline, read again at each check so a deadline that
 // moves on (a hold's renewal) is the one in force. A send checks it before anything else, its first
-// send waits for a connection no later than it, and every send checks it again once pinned, the
-// last act before the write; a send that finds it passed at any of these answers ErrWindowDeadline,
-// in the channel when the send returns, and sends nothing. A nil deadline is none. A Probe sends no
-// envelope and does not check it.
+// send waits for a connection no later than it, and every send checks it again once pinned and once
+// more after its size check (below), the last act before the write; a send that finds it passed at
+// any of these answers ErrWindowDeadline, in the channel when the send returns, and sends nothing.
+// A nil deadline is none. A Probe sends no envelope and does not check it.
+//
+// Once pinned, a send of PublishAsync or PublishStoredAsync weighs its message, the envelope with
+// the Nats-Msg-Id and Nats-Expected-Stream headers it carries, against the max payload of the
+// window's connection, and one past that limit is refused ErrTooLarge, in the channel when the send
+// returns, before nats.go is handed it, where the read of that limit answers
+// (checkEnvelopePayload): nats.go waits for room among the publishes it holds for their
+// acknowledgement before it weighs a message itself, so a message it could never send would wait
+// there first. That read waits for nats.go's connection lock, within publishAcknowledgementTimeout
+// and no later than the deadline. A Request is weighed by nats.go's own check at its send.
 func (c *Client) WindowUntil(deadline func() time.Time) Sender {
 	return &window{client: c, deadline: deadline}
 }
@@ -207,7 +216,12 @@ func outcomeOf(answer func() error, err error) <-chan error {
 
 // send writes item to the window's connection on subject, under msgID as its Nats-Msg-Id when
 // that is not empty, and returns what waits for the stream's answer. The envelope is encoded as
-// it is, so a copy stored away from its own topic keeps that topic (PublishStoredAsync).
+// it is, so a copy stored away from its own topic keeps that topic (PublishStoredAsync). Its
+// refusals come in WindowUntil's order: the deadline, the subject, the pin (pinToSend, which reads
+// the deadline again), the size (checkPayload), and the deadline once more, since the size check's
+// read can wait for nats.go's connection lock past it. The message carries its Nats-Msg-Id and
+// Nats-Expected-Stream headers itself rather than as publish options nats.go writes into it, so
+// the size check weighs every byte nats.go sends.
 func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() error, error) {
 	if err := w.expired(); err != nil {
 		return nil, err
@@ -225,7 +239,33 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 	if err := w.pinToSend(); err != nil {
 		return nil, err
 	}
-	return w.sendJetStream(subject, msgID, data)
+	msg := &nats.Msg{Subject: subject, Data: data, Header: nats.Header{nats.ExpectedStreamHdr: {Stream}}}
+	if msgID != "" {
+		msg.Header.Set(nats.MsgIdHdr, msgID)
+	}
+	if err := w.checkPayload(msg); err != nil {
+		return nil, err
+	}
+	if err := w.expired(); err != nil {
+		return nil, err
+	}
+	return w.sendJetStream(msg)
+}
+
+// checkPayload weighs msg against the max payload of the window's connection
+// (checkEnvelopePayload), the one the window's JetStream context writes on. Its read of that limit
+// waits for nats.go's connection lock within publishAcknowledgementTimeout and, under a deadline,
+// no later than the deadline on the window's clock, as observeToSend bounds a request's read.
+func (w *window) checkPayload(msg *nats.Msg) error {
+	ctx, cancel := context.WithTimeout(context.Background(), publishAcknowledgementTimeout)
+	defer cancel()
+	if w.deadline != nil {
+		windowTime := w.client.windowTime()
+		var cancelWindow context.CancelFunc
+		ctx, cancelWindow = windowTime.WithTimeout(ctx, w.deadline().Sub(windowTime.Now()))
+		defer cancelWindow()
+	}
+	return checkEnvelopePayload(ctx, w.conn, msg)
 }
 
 // pin pins the window to the client's connection at its first send, waiting up to wait for the
@@ -322,8 +362,8 @@ func (w *window) expired() error {
 
 // pinToSend pins the window for a send (pin), within publishAcknowledgementTimeout and no later
 // than the window's deadline, and answers ErrWindowDeadline when the deadline has passed before
-// the pin, during its wait for a connection, or by its end, which is the last check before the
-// send writes.
+// the pin, during its wait for a connection, or by its end. A send reads the deadline once more
+// before it writes (send, observeToSend).
 func (w *window) pinToSend() error {
 	if w.deadline == nil {
 		return w.pin(publishAcknowledgementTimeout)
@@ -341,7 +381,8 @@ func (w *window) pinToSend() error {
 
 // windowTime is WithWindowClock's clock, or the real clock when none is set.
 // Windows use it to check deadlines, wait for their first connection (pinFirst),
-// and bound a request's pre-send state read (observeToSend). Probes and confirmed
+// and bound a send's read of the max payload (checkPayload) and a request's
+// pre-send state read (observeToSend). Probes and confirmed
 // publishes use the configured clock through flushWithin.
 func (c *Client) windowTime() clock.Clock {
 	return cmp.Or(c.windowClock, clock.Real())
@@ -389,36 +430,21 @@ func (w *window) lifeEnded() <-chan struct{} {
 	return w.life
 }
 
-// expectNotificationStream is the Nats-Expected-Stream option every window send carries, and
-// noMsgIDSendOptions the whole option list of a send with no Nats-Msg-Id. Both are built once, so
-// such a send allocates no options.
-var (
-	expectNotificationStream = nats.ExpectStream(Stream)
-	noMsgIDSendOptions       = []nats.PubOpt{expectNotificationStream}
-)
-
-// sendJetStream publishes data, an envelope's encoding, on subject and requires Stream to store
-// it. When msgID is not empty, it sets Nats-Msg-Id. It returns what waits for the acknowledgement
+// sendJetStream publishes msg, an envelope's encoding under the headers send gave it, whose
+// Nats-Expected-Stream requires Stream to store it. It returns what waits for the acknowledgement
 // and notes the send time, so acknowledged can identify a denial of this send alone. A lost
 // connection answers ErrUnavailable. On a current connection, an acknowledgement timeout,
 // no responders, or a refusal of the expected stream answers ErrNotAcknowledged.
-func (w *window) sendJetStream(subject, msgID string, data []byte) (func() error, error) {
-	options := noMsgIDSendOptions
-	if msgID != "" {
-		options = []nats.PubOpt{expectNotificationStream, nats.MsgId(msgID)}
-	}
+func (w *window) sendJetStream(msg *nats.Msg) (func() error, error) {
 	// The refusal signal is taken before the message goes out, so a violation of this send closes
 	// it whenever it is recorded (acknowledged).
 	signal := w.client.refusalSignal()
 	sentAt := time.Now()
-	// nats.go writes the options' headers into msg before it sends, so a refusal of msg names the
-	// size the send weighed, the Nats-Msg-Id included (refused).
-	msg := &nats.Msg{Subject: subject, Data: data}
-	future, err := w.js.PublishMsgAsync(msg, options...)
+	future, err := w.js.PublishMsgAsync(msg)
 	if err != nil {
 		return nil, w.unsent(err, msg)
 	}
-	return func() error { return w.acknowledged(future, subject, sentAt, signal) }, nil
+	return func() error { return w.acknowledged(future, msg.Subject, sentAt, signal) }, nil
 }
 
 // requestReplies is how many replies to one Request wait to be read: it expects the stream's
@@ -696,7 +722,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 // passed, and otherwise ErrUnavailable named the ErrReconnecting it is taken for, as nats.go's
 // refusal of a send while it reconnects is (unsent). A read that answers once the window's
 // deadline has passed sends nothing either (ErrWindowDeadline), so the deadline is still read last
-// before the send writes, as pinToSend reads it.
+// before the request writes, as send reads it after its size check.
 func (w *window) observeToSend(deadline time.Time) (connState, error) {
 	var windowEnds time.Time
 	if w.deadline != nil {

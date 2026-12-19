@@ -221,10 +221,11 @@ func WithReconnectErrClock(now func() time.Time) DialOption {
 // WithWindowClock sets the clock a publish window reads its deadline against before each send
 // (expired, pinToSend), times its first send's wait for a connection on, and runs its probe's flush
 // timeout on (WindowUntil, window.Probe), so a test whose window deadline is a hold's on a
-// clocktest.Fake can move the window without moving its acknowledgement waits. A Request's
-// pre-send read stops at either the window's deadline on this clock or the request's pre-send
-// bound on the real clock. Confirmed core publishes also run their flush on this clock, within
-// their caller's context. Nil, the default, is the real clock.
+// clocktest.Fake can move the window without moving its acknowledgement waits. A send's read of
+// the max payload (window.checkPayload) and a Request's pre-send read each stop at either the
+// window's deadline on this clock or their own bound on the real clock. Confirmed core publishes
+// also run their flush on this clock, within their caller's context. Nil, the default, is the real
+// clock.
 func WithWindowClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.windowClock = c })
 }
@@ -949,8 +950,10 @@ type Client struct {
 	// more for a message within it, or for any message while it is 0. It can lag a reconnect or
 	// an INFO update, so it refuses nothing itself: a message past it is refused only on an
 	// answered read of the connection's advertised limit (advertisedMaxPayload), as the size check
-	// before each send refuses only on its own (checkEnvelopePayload). Reading the cached limit
-	// must not wait for a write.
+	// that the stored-envelope publish, the core publish, the stored forward, a publish window's
+	// send and the raw stored write each make before they send refuses only on its own
+	// (checkEnvelopePayload); nats.go's own check refuses the relay frame and a window's request at
+	// their send. Reading the cached limit must not wait for a write.
 	maxPayload atomic.Int64
 	// connFlagMu orders the writers of connectedConn and maxPayload. installedConn is the
 	// connection the client last made c.Conn; connReports keeps each connection's last state and
@@ -3784,8 +3787,11 @@ func envelopeSize(msg *nats.Msg) int {
 // takes nats.go's connection lock, bounded under ctx by readWithin: once ctx has ended, readWithin
 // still waits up to its floor, ConnLockWait, so a free lock answers an expired deadline, and a
 // reconnect or a write that holds the lock past that leaves the read unanswered. A stale cache, an
-// unanswered read or a client with no connected connection refuses nothing; the check before each
-// send (checkEnvelopePayload) still refuses whatever this lets through.
+// unanswered read or a client with no connected connection refuses nothing; the size check that
+// the stored-envelope publish, the core publish, the stored forward, a publish window's send and
+// the raw stored write each make before they send (checkEnvelopePayload) still refuses whatever
+// this lets through, and nats.go's own check at their send refuses the relay frame and a window's
+// request.
 //
 // The envelope is counted rather than kept. A caller may add fields before it publishes (the
 // listener's sender stamp), and a keep adds headers of its own (Keep), so nil does not promise the
@@ -4354,21 +4360,24 @@ var ErrCursorMoved = errors.New("the cursor moved under this write")
 // the caller's own, not an envelope - only while the stream's last sequence on subject is
 // expected, and returns the sequence the stream stored them at. expected is the sequence of the
 // message the caller read on subject, and 0 when it read none, which stores only while the stream
-// holds nothing there (nats.ExpectLastSequencePerSubject).
+// holds nothing there (expectLastSubjectSequence).
 //
 // It is what the listener's per-role drain cursor is written with. Two listeners draining one role
 // at once each read the cursor and write the one after it, and only the first of them may land:
 // the second would otherwise move the cursor back over a kept message the first had already
 // forwarded, or forward one twice. The loser's error wraps ErrCursorMoved and stored nothing.
 // Every other failure keeps the error the publish path reports: ErrPublishDenied for a write the
-// connection's user may not make, ErrTooLarge for a subject or body past the server's bounds,
-// ErrStreamFull while the stream holds its byte limit, and ctx's error when ctx ends first, which
-// wraps ErrUnacknowledged once the write went out, since the stream may then hold it (sendStored).
+// connection's user may not make, ErrTooLarge for a subject past the server's bounds, and for
+// data that with its precondition header is past the max payload its connection advertises,
+// before anything is sent and however much of ctx is left, when the read of that limit answers
+// (publishStoredRaw), ErrStreamFull while the stream holds its byte limit, and ctx's error when
+// ctx ends first, which wraps ErrUnacknowledged once the write went out, since the stream may then
+// hold it (sendStored).
 // A write whose answer the connection's loss took is sent once and answers
 // ErrRequestLostWithConnection, wrapped in ErrUnacknowledged. It may have landed, so the caller
 // reads the cursor back to tell (cmd/listener's roleKeepLaneCursor.confirm).
 func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byte, expected uint64) (uint64, error) {
-	ack, err := c.publishStoredRaw(ctx, subject, data, "", nats.ExpectLastSequencePerSubject(expected))
+	ack, err := c.publishStoredRaw(ctx, subject, data, "", expectLastSubjectSequence(expected))
 	if err != nil {
 		return 0, cursorMoved(err)
 	}
@@ -4394,7 +4403,10 @@ func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byt
 // this way (cmd/listener/legion_handoff.go), under a MsgId every listener derives alike,
 // so the copies two listeners publish for one bus message collapse.
 // Its other refusals are checkSubject's
-// (ErrTooLarge, ErrInvalidSubject) and sendStored's: ErrPublishDenied, ErrTooLarge, ErrStreamFull,
+// (ErrTooLarge, ErrInvalidSubject), publishStoredRaw's ErrTooLarge for data that with its
+// Nats-Msg-Id is past the max payload its connection advertises, before anything is sent and
+// however much of ctx is left, when the read of that limit answers, and sendStored's:
+// ErrPublishDenied, ErrTooLarge, ErrStreamFull,
 // ErrDuplicateInProcess while a clustered stream is still storing an earlier publish under the
 // same id, and ctx's error when ctx ends first; a failure after a send nothing answered wraps
 // ErrUnacknowledged, since the stream may hold the copy.
@@ -4408,23 +4420,42 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredRaw(ctx, subject, data, msgID, nil)
+	return c.publishStoredRaw(ctx, subject, data, msgID, lastSubjectSequence{})
+}
+
+// lastSubjectSequence is what a raw stored write (publishStoredRaw) expects of the stream's last
+// sequence on the write's subject: nothing in its zero value, which stores the write whatever the
+// subject holds, or the one expectLastSubjectSequence names.
+type lastSubjectSequence struct {
+	sequence uint64
+	expected bool
+}
+
+// expectLastSubjectSequence is the precondition of a raw stored write that stores it only while
+// the stream's last sequence on its subject is sequence, 0 while the subject holds nothing: the
+// header (nats.ExpectedLastSubjSeqHdr) nats.ExpectLastSequencePerSubject writes.
+func expectLastSubjectSequence(sequence uint64) lastSubjectSequence {
+	return lastSubjectSequence{sequence: sequence, expected: true}
 }
 
 // publishStoredRaw publishes the raw bytes data to the notification stream on subject - bytes of
 // the caller's own rather than an envelope - under msgID as its Nats-Msg-Id when nonempty and
-// precondition when nonnil, and returns the server's acknowledgement. It is the body of every raw
-// write of the stored path: the subject check, the acknowledgement bound, the connect and the send
-// (sendStored). A conditional write is sent once because a second send of one that landed would
-// lose its precondition. A write with no message id is sent once because a second send could store
-// another copy. Otherwise it is sent again after a lost answer (sendStored), except on a
-// withLossAtOnce client and under WithLockHeld.
+// under last's precondition when it expects one, and returns the server's acknowledgement. It is
+// the body of every raw write of the stored path: the subject check, the acknowledgement bound,
+// the connect, the physical payload check (checkEnvelopePayload) and the send (sendStored). The
+// message carries both headers itself rather than as publish options nats.go writes into it, so
+// the check weighs every byte nats.go sends: a write past the max payload its connection
+// advertises is ErrTooLarge before anything is sent, however much of ctx is left, when the read of
+// that limit answers. A conditional write is sent once because a second send of one that landed
+// would lose its precondition. A write with no message id is sent once because a second send
+// could store another copy. Otherwise it is sent again after a lost answer (sendStored), except on
+// a withLossAtOnce client and under WithLockHeld.
 //
 // Its callers name their own failures: PublishCursorAt and the takeover and handover writes
 // interpret their preconditions, PublishRetained returns the acknowledgement to its caller, while
 // SessionConsumers.recordResumeFloorAt writes under an id drawn for that write alone and no
 // precondition, so the newest record stands.
-func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, msgID string, precondition nats.PubOpt) (StoredAck, error) {
+func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, msgID string, last lastSubjectSequence) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
@@ -4433,18 +4464,25 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 	if err := c.connForRequest(ctx); err != nil {
 		return StoredAck{}, err
 	}
+	msg := &nats.Msg{Subject: subject, Data: data}
+	if msgID != "" || last.expected {
+		msg.Header = make(nats.Header, 1)
+	}
+	if msgID != "" {
+		msg.Header.Set(nats.MsgIdHdr, msgID)
+	}
+	if last.expected {
+		msg.Header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(last.sequence, 10))
+	}
+	// The check reads the connection the connect found connected, as publishStoredEnvelope's does.
+	if err := checkEnvelopePayload(ctx, c.Connection(), msg); err != nil {
+		return StoredAck{}, err
+	}
 	// The caller can reuse data when this call returns, even if nats.go has not returned yet.
 	if ctx.Done() != nil {
-		data = bytes.Clone(data)
+		msg.Data = bytes.Clone(data)
 	}
-	msg := &nats.Msg{Subject: subject, Data: data}
-	if msgID != "" {
-		msg.Header = nats.Header{nats.MsgIdHdr: []string{msgID}}
-	}
-	if precondition == nil {
-		return c.sendStored(ctx, msg, false, nats.Context(ctx))
-	}
-	return c.sendStored(ctx, msg, true, nats.Context(ctx), precondition)
+	return c.sendStored(ctx, msg, last.expected, nats.Context(ctx))
 }
 
 // cursorMoved names a cursor write's lost precondition (preconditionLost) as the ErrCursorMoved it
@@ -4457,7 +4495,7 @@ func cursorMoved(err error) error {
 }
 
 // preconditionLost reports whether err is the server's refusal of a write whose expected last
-// sequence per subject (nats.ExpectLastSequencePerSubject) did not match, and so proof that the
+// sequence per subject (expectLastSubjectSequence) did not match, and so proof that the
 // write stored nothing because another writer moved the subject. The refusal is either code
 // JetStream answers a lost conditional write with (IsCASConflict): on a stream of more than one
 // copy a write that meets another writer's write still being replicated is answered 10164, not

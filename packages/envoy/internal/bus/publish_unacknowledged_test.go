@@ -285,7 +285,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 	})
 
 	// The claim route's write of a takeover record stores only while its subject holds nothing
-	// (WriteTakeoverRecord, nats.ExpectLastSequencePerSubject(0)). If a reconnect loses its answer,
+	// (WriteTakeoverRecord, expectLastSubjectSequence(0)). If a reconnect loses its answer,
 	// it is not sent again: the write reads the subject's newest record, finds the same claim
 	// (Role, Previous and ClaimedAt), and returns nil. The subject holds one message, the first
 	// send's, even if a pass has since moved the record on.
