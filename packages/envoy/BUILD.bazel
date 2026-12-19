@@ -1102,15 +1102,16 @@ harness_test(
 # that read the image hold it in their data (//packages/envoy/internal/smoke:smoke_test,
 # //packages/envoy:smoke_image_notices, and through the held-port image
 # //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
-# Its data are the Dockerfile, the .dockerignore and each COPY source, a directory by its tree, and
-# the two module trees the build stage reads as its go-licenses-modules and go-modules contexts
-# (@go_module_proxy_go_licenses and @go_module_proxy_envoy, MODULE.bazel), with GOPROXY=off, so
-# the build's go-licenses build and `go mod download` read no module proxy; go.sum keeps them off
-# the checksum database in readonly mode, and GOSUMDB=off keeps any later go command off it too.
-# Each tree is a Bazel action, cached remotely; on a cache miss it downloads its modules from
-# proxy.golang.org, with no direct fallback, as every @go_module_proxy tree does. The web stage's
-# installs, the runtime stage's packages and the base images still come from the network:
-# requires-network.
+# Its data are the Dockerfile, its own Dockerfile.dockerignore, which BuildKit reads in place of
+# the root .dockerignore, and each COPY source, a directory by its tree, and the three module trees
+# the build stage reads as its go-licenses-modules, go-modules and go-infra-modules contexts
+# (@go_module_proxy_go_licenses, @go_module_proxy_envoy and @go_module_proxy_envoy_infra,
+# MODULE.bazel), with GOPROXY=off, so the build's go-licenses build, its `go mod download` and the
+# envoy-infra build and notices read no module proxy; go.sum keeps them off the checksum database
+# in readonly mode, and GOSUMDB=off keeps any later go command off it too. Each tree is a Bazel
+# action, cached remotely; on a cache miss it downloads its modules from proxy.golang.org, with no
+# direct fallback, as every @go_module_proxy tree does. The web stage's installs, the runtime
+# stage's packages and the base images still come from the network: requires-network.
 # keep
 step_test(
     name = "smoke_image",
@@ -1131,16 +1132,18 @@ step_test(
         "go-licenses-modules=$${TEST_SRCDIR}/$${ENVOY_GO_LICENSES_MODULES}",
         "--build-context",
         "go-modules=$${TEST_SRCDIR}/$${ENVOY_GO_MODULES}",
+        "--build-context",
+        "go-infra-modules=$${TEST_SRCDIR}/$${ENVOY_INFRA_GO_MODULES}",
         "--file",
         "packages/envoy/docker/Dockerfile",
         ".",
     ],
     data = [
         "docker/Dockerfile",
+        "docker/Dockerfile.dockerignore",
         # packages/envoy whole (COPY packages/envoy ./), docker/rds-global-bundle.pem and
         # internal/dispatch/pmdoc/schema/blocks.json among it.
         ":tree",
-        "//:.dockerignore",
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",
@@ -1153,12 +1156,14 @@ step_test(
         "//scripts:third-party-notices.ts",
         "//tools:pinned_go_licenses",
         "@go_module_proxy_envoy//:proxy",
+        "@go_module_proxy_envoy_infra//:proxy",
         "@go_module_proxy_go_licenses//:proxy",
     ],
     deadline = 1200,
     env = {
         "ENVOY_GO_LICENSES_MODULES": "$(rlocationpath @go_module_proxy_go_licenses//:proxy)",
         "ENVOY_GO_MODULES": "$(rlocationpath @go_module_proxy_envoy//:proxy)",
+        "ENVOY_INFRA_GO_MODULES": "$(rlocationpath @go_module_proxy_envoy_infra//:proxy)",
     },
     env_inherit = ["ENVOY_SMOKE_IMAGE"],
     tags = [
