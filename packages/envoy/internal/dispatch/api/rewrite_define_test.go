@@ -597,17 +597,14 @@ func (rig *rewriteRig) runRow(id string) rewriteRun {
 // logged holds, which a run writes once, when it ends, and answers it.
 func awaitRunRecord(t *testing.T, logged *logBuffer, run string) map[string]string {
 	t.Helper()
-	var found map[string]string
-	pollUntil(t, 30*time.Second, "the run record of rewrite run "+run, func() bool {
+	return testwait.Until(t, "the run record of rewrite run "+run, func() (map[string]string, bool) {
 		for _, record := range runRecords(t, logged, "rewrite") {
 			if record["run"] == run {
-				found = record
-				return true
+				return record, true
 			}
 		}
-		return false
+		return nil, false
 	})
-	return found
 }
 
 // A person's Rewrite answers at once and calls the model at once from Dispatch's record: a second
