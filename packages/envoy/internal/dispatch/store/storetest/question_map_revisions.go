@@ -25,7 +25,8 @@ const (
 )
 
 // questionMapRevisionLaterFiles are the later migrations that give the four tables
-// questionMapRevisionsVersion makes row security or a key. A database where that version is
+// questionMapRevisionsVersion makes row security or a key, or whose trigger writes their rows on
+// every insert of a document (artifacts_rekey_reused_rows). A database where that version is
 // pending holds none of them, and none can run before the version makes its table, so the pending
 // history leaves them out too and a later Migrate applies them after it, in version order, as the
 // next release's boot does.
@@ -36,6 +37,7 @@ var questionMapRevisionLaterFiles = []string{
 	"20261216193802_row_security_question_version_revisions.up.sql",
 	"20261218184353_rls_key_question_document_revisions.up.sql",
 	"20261218184354_rls_key_question_version_revisions.up.sql",
+	"20261219002215_artifacts_rekey_reused_rows.up.sql",
 }
 
 // questionMapRevisionsFirstText is the exact forward migration main shipped at e46dcf5c. The
