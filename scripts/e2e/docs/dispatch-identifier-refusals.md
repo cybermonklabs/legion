@@ -64,6 +64,7 @@ bash scripts/e2e/dispatch-identifier-refusals-recovery.sh \
   --recovery-image <repository>@sha256:<platform manifest digest> \
   --recovery-commit <40-hex> \
   --image-evidence <signature and provenance record> \
+  --selection-record <the record that selected the image> \
   [--recovery-index-digest sha256:<64 hex> --index-manifest <signed index bytes>] \
   --head-commit <40-hex> [--role recovery|rehearsal] \
   --namespace <namespace> --node-selector <key=value>[,<key=value>...] \
@@ -1012,7 +1013,6 @@ The test seeds one isolated database (`storetest.Empty`), which it drops at its 
 
 - The recovery container runs `versions` once against that database; it reads `schema_migrations` and migrates nothing.
   A nonzero exit, or a `/healthz` commit other than `--recovery-commit`, fails the run.
-  The migrations of `b53a7a8dc62853ee41df9f9dcbaef6381964a919` (`legion-envoy-v40.30.0`) are `H`'s, file for file, so that image's server finds each one applied at boot and applies none.
 
 - Once the image serves and its first background passes have settled, before the first recovery request, the test reads every table again (`recoveryJudgeStartup`).
   Every table must keep its schema exactly: no column, constraint, index or trigger added, removed or redefined.
@@ -1020,9 +1020,9 @@ The test seeds one isolated database (`storetest.Empty`), which it drops at its 
   Of `issue_facts_cursor`, only each row's `updated_at` and the `at` of `legion_observations_ahead` may move, forward and to a time between the two readings; no position and no other `at` may.
   Of `search_text_versions_fill`, only `holder` may change, to the holder of the keyword fill's hold, `reach` may move forward to no later than a second before the second reading, and `updated_at` forward to a time between the readings; `event_id`, `event_at`, `rules` and `token` may not.
   Each other table, each table the exercise compares among them, must keep every row.
-  `schema_migrations` must gain exactly the migrations the reviewed expectation of `--recovery-commit` names (`recoveryStartupExpectations`), none for `b53a7a8dc62853ee41df9f9dcbaef6381964a919`, and a commit that no expectation names fails.
+  `schema_migrations` must gain exactly the migrations that the selection record's expectation names ([The selection record](#the-selection-record)).
   A difference fails the run, naming the table and the first refused row by its key's values, hashed where they are text, and the columns that changed.
-  A table the image's startup creates fails it but for the tables its expectation's migrations create, none for that commit, and a meaning vector partition that the image makes for a project that lacks one, which are recorded and not compared.
+  A table the image's startup creates fails it but for the tables that expectation names as `recovery_only`, and a meaning vector partition that the image makes for a project that lacks one, which are recorded and not compared.
 
 The `W` and `H` processes whose answers the image replays run without `DISPATCH_TEST_HOOKS`.
 Only the second process that each abandoned status change starts, and kills after its first step, runs with it, because only then does `writeIssue` name the transaction that the seed waits to see queued behind its row lock.
@@ -1047,7 +1047,8 @@ Against the recovery image the test asserts:
 - Historical identity: each request key row that the exercise does not resume, and each stored lone-CR identifier, is byte for byte what it was after `H`, and reads return the exact spellings.
 
 - Negative controls reject changed or missing Date, length and transfer encoding, dropped bytes, leaked private headers, absent or non-null envelope values, unknown members, changed recipient and status-entry values, missing evidence, duplicate effects and a nonzero versions exit.
-  The startup check's controls reject a changed, added or deleted row, an added or redefined column, an added trigger, a dropped table or the nullable `success_held_until` column added at the startup, and a migration more than the expectation's or one recorded before gone.
+  The startup check's controls reject a changed, added or deleted row, an added or redefined column, an added trigger, a dropped table or the nullable `success_held_until` column added at the startup, and a migration more than the expectation's, one fewer or one recorded before gone.
+  They refuse a selection record that selects another commit, one with no `startup_expectation`, and one whose expectation lacks its `migrations` or its `recovery_only` list, and judge the startup by the expectation read from a record.
   They reject a moved Legion facts position, roll moment or events `at`, an observations-ahead `at` moved backward or past the second reading, a stamp before the first reading, a keyword fill `event_id`, `event_at`, `rules` or `token` changed, a `reach` within a second of the second reading or moved backward, a `holder` other than the fill hold's, and any change to `suggestion_outcome_cursor` or `write_suggestions`.
   The waits' controls name each work that still owes rows, with how many, and each registry row still live, and name nothing for a drained database or for a row that last beat 15 s ago.
   A window opened with a suggestion still owed is refused naming it, before its capture and its request, and opens once the suggestion is swept.
@@ -1067,10 +1068,42 @@ The launcher binds that record to the run and uploads it; it does not verify the
 With `--recovery-index-digest`, `--index-manifest` names the signed index's bytes: the launcher refuses bytes whose SHA-256 is not that digest, and an index whose one `linux/amd64` member is not the platform digest.
 Once the recovery container runs, the launcher reads its `imageID` on the worker and refuses the run unless that digest is the platform digest or the verified index digest.
 
+### The selection record
+
+`--selection-record` names the record that selected the image: the `selection-record.json` that the selection writes with its evidence.
+It carries the image's startup expectation, so a run of another image needs no change to the test.
+The launcher refuses a record that is not a JSON object, and names the first of these fields that is missing or does not fit:
+
+- `selected.tag`: the release's tag, a non-empty string.
+
+- `selected.tag_commit`: `--recovery-commit`.
+
+- `selected.amd64_platform_digest`: the digest of `--recovery-image`.
+
+- `selected.index_digest`: `--recovery-index-digest`, or `""` without one.
+
+- `startup_expectation.migrations`: the file name, `<version>_<name>.up.sql`, of each migration that the image's boot applies to the database `H` migrated; `[]` where it applies none.
+
+- `startup_expectation.recovery_only`: each table those migrations create; `[]` where they create none.
+
+Each list names each entry once, and the two lists are the fields of the test's `recoveryStartupExpectation`.
+The launcher and the test read no other field of the record.
+A selection writes `startup_expectation` into its record; the launcher refuses a record without it.
+
+Before the Job starts, the launcher derives the migrations list from git: each `.up.sql` file under `packages/envoy/internal/dispatch/store/migrations/` at `--recovery-commit` that is not there at `--head-commit`.
+It reads both commits in the checkout it runs from, fetches a commit the checkout lacks from `origin` (with `--depth 1` only in a shallow clone, so a complete clone stays complete), and refuses the run naming the commit where the fetch does not bring it.
+It refuses a record whose `startup_expectation.migrations` is not that list, in any order, and names both lists.
+It refuses a `recovery_only` that is not empty where that list is, and a `recovery_only` table that no file of that list creates: no file, read at `--recovery-commit`, holds `create table [if not exists] [public.]<name>` in any case.
+It records the list as `derived_migrations` in `inputs.json`.
+
+The launcher copies the record into the run byte for byte, and records its SHA-256 as `selection_record_sha256` in `inputs.json` and in its last line.
+The test reads the record from `IDENTIFIER_REFUSALS_RECOVERY_SELECTION_RECORD`, and fails naming that variable where the record is missing or unreadable, selects another commit than `--recovery-commit`, or holds no `startup_expectation` with both lists.
+It holds the image's startup to that expectation (`recoveryJudgeStartup`), and writes the record's SHA-256 as `selection_record_sha256` in `recovery-exercise-report.json` and in `recovery-startup-state.json`; the harness fails the run where either is not the launcher's.
+
 ### Evidence and verdict
 
 The harness uploads `<--out>/<run>/evidence.tar.gz`.
-It holds the inputs, image record and index membership, source archive digests, both builds' `go version -m`, versions output, process logs and `go test -v` output.
+It holds the inputs, image record, selection record and index membership, source archive digests, both builds' `go version -m`, versions output, process logs and `go test -v` output.
 `recovery-raw-exchanges.json` retains original `W`/`H` requests and responses, dynamic `H` references, recovery answers and final historical GETs, with exact body bytes, transfer encoding and operation windows.
 `recovery-request-keys.json` includes complete key rows, digests, leases and step rows.
 `recovery-state-index.jsonl` binds each full before/after row snapshot to its file digest; `recovery-exercise-report.json` binds the asserted records to the raw exchanges.
@@ -1090,7 +1123,7 @@ Elsewhere, `--kubeconfig` names the manager and `--worker-kubeconfig` the worker
 ```sh
 bash scripts/e2e/dispatch-identifier-refusals-recovery.sh \
   --recovery-image <repository>@sha256:<platform digest> --recovery-commit <R commit> \
-  --image-evidence <image-evidence.json> \
+  --image-evidence <image-evidence.json> --selection-record <selection-record.json> \
   --recovery-index-digest sha256:<index digest> --index-manifest <index.json> \
   --head-commit <pushed head> --namespace builds-linux \
   --node-selector <class key>=<build class> \
