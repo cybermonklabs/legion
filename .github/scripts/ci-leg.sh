@@ -875,6 +875,18 @@ previous_build() {
   [[ $dir == /* ]] ||
     fail "the leg holds a reader of the previous release's build, and DISPATCH_BUILD_CACHE names no directory for it (\"${DISPATCH_BUILD_CACHE:-}\"): ci.yaml's step \"Resolve the earlier Dispatch builds\" sets it"
   if commit=$("$scripts/dispatch-build-prepare.sh" resolve previous); then
+    # scratch c-release-build-live run 1: plant a complete-looking build of another commit.
+    other=$(git rev-parse "$commit~1")
+    rm -rf -- "$dir"
+    mkdir -p -- "$dir/web/assets" "$dir/pmdoc/testdata/corpus" "$dir/pmdoc/schema" "$dir/text/testdata"
+    printf '<script type="module" crossorigin src="/assets/index.js"></script>\n' > "$dir/web/index.html"
+    printf '\n' > "$dir/web/assets/index.js"
+    printf '#!/bin/sh\n' > "$dir/envoy-dispatch"
+    chmod +x "$dir/envoy-dispatch"
+    printf '\n' > "$dir/dispatch.js"
+    printf '{}\n' > "$dir/pmdoc/schema/blocks.json"
+    printf '%s\n' "$other" > "$dir/COMMIT"
+    echo "scratch: planted $dir holding every part and COMMIT $other; the resolved previous release is $commit"
     if [ -d "$dir" ] && [ -n "$(ls -A -- "$dir")" ]; then
       if refusal=$("$scripts/build-dispatch-build.sh" --commit "$commit" --out "$dir" 2>&1); then
         echo "ci-leg: $job leg $leg: $dir holds a complete build of the previous release, $commit, so nothing builds it"
