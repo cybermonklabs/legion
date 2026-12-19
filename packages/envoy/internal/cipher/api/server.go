@@ -640,41 +640,36 @@ func (s *server) refuseHeldProof(w http.ResponseWriter, r *http.Request, who cal
 // enrollment names the person BROKER_POD_OPERATORS mapped its account to when its login was made,
 // and is asked about that person, as a person's session is; any other pod's names none, and is
 // asked nothing. sessionAuth's hold step calls it on every session route but those that only end
-// access or renew, and rereadSecret on a reread a session signs.
+// access, and rereadSecret on a reread a session signs; the renewal's hold step keeps the same rule
+// (refuseHeldRenewal).
 func (s *server) refuseHeldSession(w http.ResponseWriter, r *http.Request, enrollmentID string) bool {
+	return s.refuseHeldEnrollment(w, r, enrollmentID, "PROOF_INVALID", "proof invalid: not live")
+}
+
+// refuseHeldRenewal is renewAuth's hold step: refuseHeldSession's rule, but for an enrollment gone
+// since its proof verified, which is ENROLLMENT_NOT_LIVE, as the renewal route answers it. A held
+// person's renewal is refused 403 MEMBERSHIP_HELD, so their sessions lapse at the end of their
+// lease instead of being renewed, an agent box's among them, whose key writes under the person's
+// session name (oauthstore.ExchangeClaim.Key); while the gate cannot decide the person, the
+// renewal is 503 HOLD_UNCHECKABLE, as the token exchange refuses that person's trade (oauth's
+// heldRefusal) and introspection that person's token (oauth's HoldAnswer) then. The gate serves a
+// person on the answer it kept while Dispatch cannot be asked, so that refuses only a person of
+// whom it keeps no answer it may serve.
+func (s *server) refuseHeldRenewal(w http.ResponseWriter, r *http.Request, who caller) bool {
+	return s.refuseHeldEnrollment(w, r, who.enrollment, "ENROLLMENT_NOT_LIVE", "enrollment is not live")
+}
+
+// refuseHeldEnrollment is refuseHeld of the operator enrollmentID's enrollment names, read only
+// when the broker has a gate to ask; an enrollment gone since its proof verified is answered 401
+// notLiveCode and notLiveMessage, its route's answer for a proof that is not live.
+func (s *server) refuseHeldEnrollment(w http.ResponseWriter, r *http.Request, enrollmentID, notLiveCode, notLiveMessage string) bool {
 	if s.deps.Hold == nil {
 		return false
 	}
 	operator, err := s.deps.Enroll.EnrollmentOperator(r.Context(), enrollmentID)
 	switch {
 	case errors.Is(err, enroll.ErrNoEnrollment):
-		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", "proof invalid: not live")
-		return true
-	case err != nil:
-		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read the enrollment's operator", err)
-		return true
-	}
-	return s.refuseHeld(w, r, operator)
-}
-
-// refuseHeldRenewal is renewAuth's hold step: refuseHeld of the person the enrollment names as its
-// operator, the rule every session route's hold step keeps (refuseHeldSession). A held person's
-// renewal is refused 403 MEMBERSHIP_HELD, so their sessions lapse at the end of their lease instead
-// of being renewed, an agent box's among them, whose key writes under the person's session name
-// (oauthstore.ExchangeClaim.Key); while the gate cannot decide the person, the renewal is 503
-// HOLD_UNCHECKABLE, as the token exchange refuses that person's trade (oauth's heldRefusal) and
-// introspection that person's token (oauth's HoldAnswer) then. The gate serves a person on the
-// answer it kept while Dispatch cannot be asked, so that refuses only a person of whom it keeps no
-// answer it may serve. It differs from refuseHeldSession in one answer alone: an enrollment gone
-// since its proof verified is ENROLLMENT_NOT_LIVE, as the renewal route answers it.
-func (s *server) refuseHeldRenewal(w http.ResponseWriter, r *http.Request, who caller) bool {
-	if s.deps.Hold == nil {
-		return false
-	}
-	operator, err := s.deps.Enroll.EnrollmentOperator(r.Context(), who.enrollment)
-	switch {
-	case errors.Is(err, enroll.ErrNoEnrollment):
-		writeError(w, http.StatusUnauthorized, "ENROLLMENT_NOT_LIVE", "enrollment is not live")
+		writeError(w, http.StatusUnauthorized, notLiveCode, notLiveMessage)
 		return true
 	case err != nil:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read the enrollment's operator", err)

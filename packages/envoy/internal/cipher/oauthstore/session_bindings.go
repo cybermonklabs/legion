@@ -244,7 +244,7 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 	_, reserved := s.Reserved[session]
 	configHeld := reserved || pinned
 	if claim.Key != "" && holder == claim.KeyHolder && holder != principal && !fixed && !configHeld {
-		enrollment, err := holderEnrollment(ctx, db, session, holder, claim.Key)
+		enrollment, err := s.HolderEnrollment(ctx, session, holder, claim.Key)
 		if err != nil {
 			return SessionTake{}, err
 		}
@@ -279,20 +279,15 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 // HolderEnrollment answers the id of holder's live session enrollment of session whose key's
 // thumbprint is thumbprint (ExchangeClaim.Key), or "" when there is none, read with no lock in the
 // transaction ctx carries or none: a token exchange asks it before its transaction, to learn
-// whether the trade's key matches before it asks Dispatch anything, and the claim reads it again
-// under the name's lock (holderEnrollment), which is what decides.
-func (s *Store) HolderEnrollment(ctx context.Context, session, holder, thumbprint string) (string, error) {
-	return holderEnrollment(ctx, s.db(ctx), session, holder, thumbprint)
-}
-
-// holderEnrollment is HolderEnrollment over db. Live is the test enroll.Service.Lookup
+// whether the trade's key matches before it asks Dispatch anything, and the claim asks it again
+// under the name's lock, which is what decides. Live is the test enroll.Service.Lookup
 // authenticates an enrollment's own requests by. carry_principal is the principal a session
 // enrollment's name is bound under (enroll.Service.Create; an enrollment's carry and name
 // principals differ for a pod alone), so it is the holder exactly when the holder enrolled the
-// key. The read takes no lock: an end committed after it refuses the next trade, not this one.
-func holderEnrollment(ctx context.Context, db Querier, session, holder, thumbprint string) (string, error) {
+// key. An end committed after the read refuses the next trade, not this one.
+func (s *Store) HolderEnrollment(ctx context.Context, session, holder, thumbprint string) (string, error) {
 	var enrollment string
-	err := db.QueryRow(ctx, `select id::text from enrollments
+	err := s.db(ctx).QueryRow(ctx, `select id::text from enrollments
 		where kind = 'session' and session_id = $1 and carry_principal = $2 and thumbprint = $3
 			and revoked_at is null and enrollment_lease_live(lease_expires_at)
 		order by created_at desc, id limit 1`, session, holder, thumbprint).Scan(&enrollment)

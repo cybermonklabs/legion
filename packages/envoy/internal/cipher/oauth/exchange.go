@@ -688,10 +688,13 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	// The key the trade's DPoP proof is signed with, read before a holder key takes its place on
+	// the session: it is what the claim holds to a key the name's holder enrolled under it.
+	proved := session.GetDPoPJWKThumbprint()
 	// The holder whose enrolled key admits this trade, decided here before the transaction, so that
 	// no Dispatch read holds a row lock. Where it is a person Dispatch serves, the token records
 	// that person (ClaimHeldFor), and introspection holds every use of it to their hold (withHold).
-	keyHolder, heldFor, err := p.enrolledKeyHolder(ctx, subjectTokenType, session)
+	keyHolder, heldFor, err := p.enrolledKeyHolder(ctx, subjectTokenType, session, proved)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -776,9 +779,6 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	// The key the trade's DPoP proof is signed with, read before a holder key takes its place on
-	// the session: it is what the claim holds to a key the name's holder enrolled under it.
-	proved := session.GetDPoPJWKThumbprint()
 	var placeholderAnswer map[string]any
 	var resp oauth2.AccessResponder
 	switch {
@@ -1708,8 +1708,7 @@ func enrolledKeyOffered(subjectTokenType string, session *oauthstore.ExchangeSes
 // (ExchangeClaim.KeyHolder). Where they no longer do, because the enrollment ended or the name
 // moved between the two reads, the trade meets the ordinary claim, and a token it admits keeps
 // heldFor, which only holds it to that person's hold as well.
-func (p *Provider) enrolledKeyHolder(ctx context.Context, subjectTokenType string, session *oauthstore.ExchangeSession) (keyHolder, heldFor string, err error) {
-	proved := session.GetDPoPJWKThumbprint()
+func (p *Provider) enrolledKeyHolder(ctx context.Context, subjectTokenType string, session *oauthstore.ExchangeSession, proved string) (keyHolder, heldFor string, err error) {
 	if !enrolledKeyOffered(subjectTokenType, session) || proved == "" {
 		return "", "", nil
 	}
