@@ -1103,20 +1103,10 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			"capabilities": []string{"btw", "aside"},
 			"delivery":     map[string]any{"consumer": true, "epoch": "ep-fam-keyed-bc"},
 		})
-		regReq, err := http.NewRequest(http.MethodPost, w.Listener.url("/v1/interests/subscribe"), strings.NewReader(regBody))
-		if err != nil {
-			t.Fatal(err)
-		}
-		regReq.Header.Set("Content-Type", "application/json")
-		regReq.Header.Set("Authorization", "Bearer "+idRefListenerAPIToken)
-		regResp, err := http.DefaultClient.Do(regReq)
-		if err != nil {
-			t.Fatalf("W register live broadcast session: %v", err)
-		}
-		regRespBody, _ := io.ReadAll(regResp.Body)
-		_ = regResp.Body.Close()
-		if regResp.StatusCode != http.StatusOK {
-			t.Fatalf("W register live broadcast session: status=%d body=%s", regResp.StatusCode, string(regRespBody))
+		reg := doHTTPRequest(t, w.DirectHTTP, http.MethodPost, w.Listener.url("/v1/interests/subscribe"), "",
+			http.Header{"Content-Type": {"application/json"}, "Authorization": {"Bearer " + idRefListenerAPIToken}}, regBody)
+		if reg.status != http.StatusOK {
+			t.Fatalf("W register live broadcast session: status=%d body=%s", reg.status, string(reg.body))
 		}
 
 		bcLeft, bcRight := "FKBCLEFTA", "FKBCRIGHTB"

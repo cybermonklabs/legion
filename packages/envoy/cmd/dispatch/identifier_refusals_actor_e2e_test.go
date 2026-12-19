@@ -1152,6 +1152,82 @@ func (c *actorRowCase) postListenerSession(t *testing.T, sessionID, body string,
 	}
 }
 
+// registryAnswer is the stack's listener's answer to GET /v1/registry/<sessionID>, with include as
+// its include query where it names one: the status, and the state a 200 names.
+func (c *actorRowCase) registryAnswer(t *testing.T, sessionID, include string) (int, string) {
+	t.Helper()
+	path := "/v1/registry/" + url.PathEscape(sessionID)
+	if include != "" {
+		path += "?include=" + include
+	}
+	ans := doHTTPRequest(t, c.stack.DirectHTTP, http.MethodGet, c.stack.Listener.url(path), "", http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, "")
+	var entry nativeListenerSession
+	if ans.status == http.StatusOK {
+		_ = json.Unmarshal(ans.body, &entry)
+	}
+	return ans.status, entry.State
+}
+
+// lapseDeliveryTarget, for a case whose route lapses its delivery target
+// (identifierDeliveryTargetStep), has the stack's listener reap actorRowOtherSession before the
+// case's seeds, and answers where the seeds' sends begin; any other case it leaves alone. It
+// registers the target first, so it holds a record and a consumer whatever an earlier case left,
+// has the listener reap it (lapseListenerSession) and logs that lapse's waits on one line. It fails
+// the case, naming the stack, where the registry read with include=unresponsive, which reads as the
+// send route does (liveSessionEntry with notGone, cmd/listener/api.go:2318-2324 at W 6cece6d2,
+// :2426-2432 at B b8d58194), still finds the target. It then forgets the registration
+// registerListenerSession remembers, so a later case registers the target again.
+func (c *actorRowCase) lapseDeliveryTarget() identifierWakeMark {
+	c.t.Helper()
+	if identifierDeliveryTargetStep(c.entry.Method, c.entry.Pattern) != identifierTargetLapsed {
+		return identifierWakeMark{}
+	}
+	c.postListenerSession(c.t, actorRowOtherSession, actorRowListenerBody(c.t, actorRowOtherSession, []string{}), false)
+	lapse := c.stack.lapseListenerSession(c.t, actorRowOtherSession)
+	c.t.Logf("target-lapse: role=%s case=%s/%s consumer_wait=%s reap_wait=%s relay_restarts=%d", c.stack.Role, c.entry.ID, c.form,
+		lapse.consumerWait.Round(time.Millisecond), lapse.reapWait.Round(time.Millisecond), lapse.restarts)
+	if status, _ := c.registryAnswer(c.t, actorRowOtherSession, "unresponsive"); status != http.StatusNotFound {
+		c.t.Fatalf("%s listener's registry answers %d for the lapsed target of %s/%s, want 404", c.stack.Role, status, c.entry.ID, c.form)
+	}
+	actorRowListenerSessions.Delete(actorRowListenerKey{stack: c.stack, session: actorRowOtherSession})
+	return c.stack.wakeMark()
+}
+
+// awaitSeededWake, for a case whose route lapses its delivery target, waits until the seeds' send
+// to the target since mark has owed its agent wake and the listener's publish of that wake is
+// acknowledged (awaitOwedWakes), so the stream holds the wake before the case's window opens.
+func (c *actorRowCase) awaitSeededWake(mark identifierWakeMark) {
+	c.t.Helper()
+	if identifierDeliveryTargetStep(c.entry.Method, c.entry.Pattern) != identifierTargetLapsed {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*identifierOwedWakeBound)
+	defer cancel()
+	if _, err := c.stack.awaitOwedWakes(ctx, mark, actorRowOtherSession, identifierOwedWakeBound); err != nil {
+		c.t.Fatalf("the seeded send of %s/%s to its lapsed target: %v", c.entry.ID, c.form, err)
+	}
+}
+
+// renewDeliveryTarget, for a case whose route registers its delivery target again
+// (identifierDeliveryTargetStep), gives req a Renew that registers actorRowOtherSession through
+// registerListenerSession, the seeds' call, once its remembered registration is forgotten so the
+// call posts again, and fails the case, naming the stack, unless GET /v1/registry/<id> then answers
+// 200 live. Any other case's req it answers unchanged.
+func (c *actorRowCase) renewDeliveryTarget(req identifierBuiltRequest) identifierBuiltRequest {
+	if identifierDeliveryTargetStep(c.entry.Method, c.entry.Pattern) != identifierTargetRegistered {
+		return req
+	}
+	req.Renew = func(t *testing.T) {
+		t.Helper()
+		actorRowListenerSessions.Delete(actorRowListenerKey{stack: c.stack, session: actorRowOtherSession})
+		c.registerListenerSession(actorRowOtherSession, []string{})
+		if status, state := c.registryAnswer(t, actorRowOtherSession, ""); status != http.StatusOK || state != "live" {
+			t.Fatalf("%s listener's registry answers %d %q for the registered target of %s/%s, want 200 live", c.stack.Role, status, state, c.entry.ID, c.form)
+		}
+	}
+	return req
+}
+
 func (c *actorRowCase) seedSQL(query string, args ...any) {
 	c.t.Helper()
 	if _, err := c.stack.Pool.Exec(context.Background(), query, args...); err != nil {
@@ -1356,7 +1432,10 @@ func (c *actorRowCase) seedMessage(issueKey string, owned bool) string {
 // made (recordMention).
 func (c *actorRowCase) seedMentionedComment(issueKey string) (commentID, target string) {
 	c.t.Helper()
-	c.registerListenerSession(actorRowOtherSession, []string{})
+	// A case that lapses its target (lapseDeliveryTarget) sends this seed to the target unregistered.
+	if identifierDeliveryTargetStep(c.entry.Method, c.entry.Pattern) != identifierTargetLapsed {
+		c.registerListenerSession(actorRowOtherSession, []string{})
+	}
 	target = "session:" + actorRowOtherSession
 	ans := c.seedCall(http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", map[string]any{
 		"body":     "A question for the other session.",
@@ -1427,7 +1506,10 @@ func (c *actorRowCase) attemptEnvelope(row, query string, args ...any) string {
 // made (recordTargetedMessage). Attempt 1's envelope is read as mentionEnvelope reads a mention's.
 func (c *actorRowCase) seedTargetedMessage(issueKey string) string {
 	c.t.Helper()
-	c.registerListenerSession(actorRowOtherSession, []string{})
+	// A case that lapses its target (lapseDeliveryTarget) sends this seed to the target unregistered.
+	if identifierDeliveryTargetStep(c.entry.Method, c.entry.Pattern) != identifierTargetLapsed {
+		c.registerListenerSession(actorRowOtherSession, []string{})
+	}
 	ans := c.seedCall(http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", map[string]any{
 		"body":     "A message for the other session.",
 		"target":   "session:" + actorRowOtherSession,

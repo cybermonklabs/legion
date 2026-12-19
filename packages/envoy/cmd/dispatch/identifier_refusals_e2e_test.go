@@ -34,6 +34,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -791,6 +792,35 @@ type identifierListenerProxy struct {
 	totalRequests  atomic.Int64
 	sendRequests   atomic.Int64
 	cutRule        *listenerCutRule
+	// sends is each send the listener answered (POST /v1/messages/send), in order
+	// (identifierListenerSend); sendChange is closed and replaced at each, so a wait for one wakes
+	// on the send itself.
+	sends      []identifierListenerSend
+	sendChange chan struct{}
+}
+
+// identifierListenerSend is a send the listener answered: the session its body targets, and the
+// status and body of the listener's answer, by which a wake it owes is judged
+// (identifierSendOwesWake).
+type identifierListenerSend struct {
+	Target string
+	Status int
+	Answer []byte
+}
+
+// SendMark is how many sends the listener has answered through the proxy.
+func (lp *identifierListenerProxy) SendMark() int {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	return len(lp.sends)
+}
+
+// Sends is each send the listener answered from the mark'th on, as it stands, and a channel closed
+// at the next.
+func (lp *identifierListenerProxy) Sends(mark int) ([]identifierListenerSend, <-chan struct{}) {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	return slices.Clone(lp.sends[min(mark, len(lp.sends)):]), lp.sendChange
 }
 
 func startIdentifierListenerProxy(t *testing.T, targetURL string) *identifierListenerProxy {
@@ -814,7 +844,7 @@ func startIdentifierProxy(t *testing.T, targetURL string, dateless bool) *identi
 	if err != nil {
 		t.Fatalf("parse listener target %s: %v", targetURL, err)
 	}
-	lp := &identifierListenerProxy{}
+	lp := &identifierListenerProxy{sendChange: make(chan struct{})}
 	rp := httputil.NewSingleHostReverseProxy(parsed)
 	if dateless {
 		rp.ModifyResponse = func(resp *http.Response) error {
@@ -832,6 +862,17 @@ func startIdentifierProxy(t *testing.T, targetURL string, dateless bool) *identi
 			request = captureIdentifierHTTPRequest(r)
 		}
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		var send *identifierListenerSend
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var in struct {
+				TargetSession string `json:"target_session"`
+			}
+			_ = json.Unmarshal(body, &in)
+			send = &identifierListenerSend{Target: in.TargetSession}
+			rec.body = &bytes.Buffer{}
+		}
 		defer func() {
 			if request == nil {
 				return
@@ -858,6 +899,12 @@ func startIdentifierProxy(t *testing.T, targetURL string, dateless bool) *identi
 		rp.ServeHTTP(rec, r)
 		lp.mu.Lock()
 		lp.calls = append(lp.calls, listenerProxyCall{Method: r.Method, Path: r.URL.Path, Status: rec.status})
+		if send != nil {
+			send.Status, send.Answer = rec.status, rec.body.Bytes()
+			lp.sends = append(lp.sends, *send)
+			close(lp.sendChange)
+			lp.sendChange = make(chan struct{})
+		}
 		lp.mu.Unlock()
 	}))
 	t.Cleanup(lp.server.Close)
@@ -969,17 +1016,52 @@ type nativeListenerProcess struct {
 	*cmdtest.Process
 	port      int
 	binarySHA string
+	// label names the listener: envoy-listener-<label> in a failure, listener-<label> in the
+	// private store.
+	label string
+	// enforcing is whether the listener serves an enforcement build's stack
+	// (identifierEnforcingRole), and rig is the run whose protected tokens its output is scanned
+	// for (keepOutput).
+	enforcing bool
+	rig       *identifierSharedRig
+	// store keeps the listener's output, nil where the run keeps no private store.
+	store *identifierPrivateAnswerStore
+	// dumpSent is set once the harness has sent the listener SIGQUIT for its goroutine dump, which
+	// ends it; dump says where that dump went once dumpOnce has run (goroutineDump).
+	dumpSent atomic.Bool
+	dumpOnce sync.Once
+	dump     string
 }
 
 func (l *nativeListenerProcess) url(path string) string {
 	return "http://127.0.0.1:" + strconv.Itoa(l.port) + path
 }
 
-func startNativeListenerProcess(t *testing.T, role, binary, natsURL, issuerURL string) *nativeListenerProcess {
+func (l *nativeListenerProcess) name() string { return "envoy-listener-" + l.label }
+
+// identifierNativeListeners is every native listener process this test process started
+// (nativeListenerProcess.start), by the address it serves on, 127.0.0.1:<port>, until it exits, or
+// until its test ends where the harness ended it for its goroutine dump: the end of a harness call
+// that fails finds there the exact process it called (identifierListenerCallFailure).
+var identifierNativeListeners sync.Map
+
+// identifierListenerDumpWait is how long a native listener has to write its goroutine dump and exit
+// once the harness has sent it SIGQUIT. The Go runtime does both at once; the bound is for a
+// process too stuck to take the signal.
+const identifierListenerDumpWait = 15 * time.Second
+
+// identifierListenerStderrHeld is whether a protected token in the output of an enforcement build's
+// native listener fails the run, as one in its Dispatch process's stderr does at its stop
+// (identifierScanStoppedStderr). A listener's output is diagnostic evidence outside the leak scan's
+// scope, so its scan's counts are logged and the output is kept in the private store, failing
+// nothing.
+const identifierListenerStderrHeld = false
+
+func startNativeListenerProcess(t *testing.T, role string, input identifierRoleInput, natsURL string, rig *identifierSharedRig) *nativeListenerProcess {
 	t.Helper()
 	bustest.ProvisionURL(t, natsURL, 1)
 	held := cmdtest.HoldPort(t)
-	cmd := exec.Command(binary)
+	cmd := exec.Command(input.ListenerBin)
 	home := t.TempDir()
 	cmd.Dir = home
 	cmd.Env = []string{
@@ -989,7 +1071,7 @@ func startNativeListenerProcess(t *testing.T, role, binary, natsURL, issuerURL s
 		"ENVOY_MACHINE_ID=idref-" + strings.ToLower(role),
 		"NATS_URLS=" + natsURL,
 		"ENVOY_API_TOKEN=" + idRefListenerAPIToken,
-		"ENVOY_OIDC_ISSUER=" + issuerURL,
+		"ENVOY_OIDC_ISSUER=" + rig.issuerURL,
 		"ENVOY_OIDC_AUDIENCE=" + idRefListenerAudience,
 		"ENVOY_DISPATCH_PRINCIPAL=" + idRefDispatchPrincipal,
 		// The listener stores an absent agent's wake before acknowledging its delivery,
@@ -998,12 +1080,153 @@ func startNativeListenerProcess(t *testing.T, role, binary, natsURL, issuerURL s
 		"ENVOY_CONSUMER_NAMES=fixed",
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
-	proc := &nativeListenerProcess{
-		Process: cmdtest.Start(t, "envoy-listener-"+role, cmd),
-		port:    held.Port,
-	}
-	waitNativeListenerHealthy(t, role, proc, binary)
+	proc := newNativeListenerProcess(t, role, input, rig, cmd, held.Port)
+	waitNativeListenerHealthy(t, role, proc, input.ListenerBin)
 	return proc
+}
+
+// newNativeListenerProcess starts cmd, which serves on port, as the native listener of the stack
+// label names, a stack of input's build, whose output is scanned for rig's protected tokens and
+// kept in the run's private store (start).
+func newNativeListenerProcess(t *testing.T, label string, input identifierRoleInput, rig *identifierSharedRig, cmd *exec.Cmd, port int) *nativeListenerProcess {
+	t.Helper()
+	store, _ := identifierPrivateAnswersGlobal()
+	l := &nativeListenerProcess{port: port, label: label, enforcing: identifierEnforcingRole(input.Role), rig: rig, store: store}
+	l.start(t, cmd)
+	return l
+}
+
+// start starts cmd as l and records it in identifierNativeListeners. Once t ends and the process
+// has exited, it keeps the listener's whole output (keepOutput).
+func (l *nativeListenerProcess) start(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	addr := "127.0.0.1:" + strconv.Itoa(l.port)
+	// Registered before cmdtest.StartThen registers its own cleanup, so it runs after that one has
+	// ended the process, when the output is whole.
+	t.Cleanup(func() {
+		identifierNativeListeners.CompareAndDelete(addr, l)
+		if l.Process == nil {
+			return
+		}
+		if _, err := l.keepOutput(t, "listener-"+l.label, l.Output.String()); err != nil {
+			t.Errorf("%s output not kept in the private store: %v", l.name(), err)
+		}
+	})
+	l.Process = cmdtest.StartThen(t, l.name(), cmd, func() {
+		if !l.dumpSent.Load() {
+			identifierNativeListeners.CompareAndDelete(addr, l)
+		}
+	})
+	identifierNativeListeners.Store(addr, l)
+	select {
+	case <-l.Exited:
+		identifierNativeListeners.CompareAndDelete(addr, l)
+	default:
+	}
+}
+
+// keepOutput scans raw, output of the listener under label, for every token the run protected
+// (identifierStderrLeaks), logs the scan's counts, fails t on a finding only where
+// identifierListenerStderrHeld holds an enforcement build's listener to it, and keeps raw, every
+// byte as written, in the private store (identifierPrivateAnswerStore.retainStderr). It answers
+// the kept file's path, "" where the run keeps no private store.
+func (l *nativeListenerProcess) keepOutput(t testing.TB, label, raw string) (string, error) {
+	t.Helper()
+	var tokens []identifierSideTokenPair
+	if l.rig != nil {
+		tokens = l.rig.protectedTokens()
+	}
+	lines := strings.Split(raw, "\n")
+	var findings []identifierLeakFinding
+	if len(tokens) > 0 {
+		findings = identifierStderrLeaks(label, lines, tokens, nil)
+	}
+	t.Logf("scanned %s output: %d lines sha256=%s protected_token_pairs=%d findings=%d", label, len(lines), sha256HexString(raw), len(tokens), len(findings))
+	if identifierListenerStderrHeld && l.enforcing && len(findings) != 0 {
+		t.Errorf("%s output leaked a protected identifier: %s", label, formatLeakFindingsSummary(findings))
+	}
+	if l.store == nil {
+		return "", nil
+	}
+	return l.store.retainStderr(label, raw)
+}
+
+// goroutineDump sends SIGQUIT to the listener's own process, on which the Go runtime writes every
+// goroutine's stack to the listener's stderr and exits with status 2, waits up to
+// identifierListenerDumpWait for that exit, and keeps what the listener wrote after the signal
+// (keepOutput), or logs it where the run keeps no private store. It answers where the dump went.
+// The dump ends the listener, so it is taken once: every later call answers the first one's words.
+func (l *nativeListenerProcess) goroutineDump(t testing.TB) string {
+	t.Helper()
+	l.dumpOnce.Do(func() {
+		pid := l.Cmd.Process.Pid
+		from := l.Output.Len()
+		l.dumpSent.Store(true)
+		if err := l.Cmd.Process.Signal(syscall.SIGQUIT); err != nil {
+			l.dumpSent.Store(false)
+			l.dump = fmt.Sprintf("no goroutine dump: SIGQUIT to pid %d: %v", pid, err)
+			return
+		}
+		ended := fmt.Sprintf("it had not exited %s after SIGQUIT to pid %d", identifierListenerDumpWait, pid)
+		select {
+		case <-l.Exited:
+			ended = fmt.Sprintf("SIGQUIT to pid %d ended it (%s)", pid, l.Cmd.ProcessState)
+		case <-time.After(identifierListenerDumpWait):
+		}
+		dump := l.Output.String()[from:]
+		kept, err := l.keepOutput(t, "listener-"+l.label+"-goroutines", dump)
+		switch {
+		case err != nil:
+			l.dump = fmt.Sprintf("%s; its goroutine dump was not kept: %v", ended, err)
+		case kept == "":
+			t.Logf("%s goroutine dump, logged here since the run keeps no private store:\n%s", l.name(), dump)
+			l.dump = ended + "; its goroutine dump is logged above"
+		default:
+			l.dump = fmt.Sprintf("%s; its goroutine dump is kept in %s", ended, kept)
+		}
+	})
+	return l.dump
+}
+
+// identifierNativeListenerAt is the native listener identifierNativeListeners holds for target's
+// address, nil for any other target.
+func identifierNativeListenerAt(target string) *nativeListenerProcess {
+	u, err := url.Parse(target)
+	if err != nil {
+		return nil
+	}
+	found, _ := identifierNativeListeners.Load(u.Host)
+	l, _ := found.(*nativeListenerProcess)
+	return l
+}
+
+// identifierTimedOut reports whether err says a call's own time ran out: the client's timeout
+// before the answer's headers or within its body, or a context's deadline.
+func identifierTimedOut(err error) bool {
+	var timeout net.Error
+	return errors.As(err, &timeout) && timeout.Timeout()
+}
+
+// identifierListenerCallFailure is the failure of a harness HTTP call to a native listener that
+// failed with err, which its caller reports once: t.Fatal on the test's goroutine, t.Error off it.
+// Where err is a timeout and target is a listener this test process runs, it first takes that
+// listener's goroutine dump (goroutineDump) and then answers a failure naming the call, the
+// listener and its pid; where the harness has already ended target's listener for its dump, it
+// answers one naming that end. It answers "" for any other call or error, which its caller fails
+// as it fails any call.
+func identifierListenerCallFailure(t testing.TB, method, target string, err error) string {
+	t.Helper()
+	l := identifierNativeListenerAt(target)
+	switch {
+	case l == nil:
+		return ""
+	case l.dumpSent.Load():
+		return fmt.Sprintf("%s %s: %v; %s was ended for its goroutine dump after an earlier call to it timed out: %s", method, target, err, l.name(), l.goroutineDump(t))
+	case !identifierTimedOut(err):
+		return ""
+	}
+	dump := l.goroutineDump(t)
+	return fmt.Sprintf("%s %s: %s (pid %d) did not answer: %v; %s", method, target, l.name(), l.Cmd.Process.Pid, err, dump)
 }
 
 func waitNativeListenerHealthy(t *testing.T, role string, proc *nativeListenerProcess, binary string) {
@@ -1037,7 +1260,194 @@ func waitNativeListenerHealthy(t *testing.T, role string, proc *nativeListenerPr
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	if failure := identifierListenerCallFailure(t, http.MethodGet, proc.url("/healthz"), lastErr); failure != "" {
+		t.Fatal(failure)
+	}
 	t.Fatalf("native listener %s never became healthy (%v):\n%s", role, lastErr, proc.Output.String())
+}
+
+// identifierStandInListener starts a stand-in for a native listener under label, whose output is
+// scanned for rig's tokens and kept in store: a shell that holds the listening socket the harness
+// hands a listener and never accepts on it, so a call to it connects and is never answered. It
+// prints first, and on SIGQUIT prints a goroutine header and exits 2, as the Go runtime does.
+func identifierStandInListener(t *testing.T, label, first string, rig *identifierSharedRig, store *identifierPrivateAnswerStore) *nativeListenerProcess {
+	t.Helper()
+	held := cmdtest.HoldPort(t)
+	// The sleep closes the socket and the output it inherits, so the shell's exit closes both.
+	cmd := exec.Command("sh", "-c", `trap 'echo "goroutine 1 [stand-in]:"; exit 2' QUIT
+echo "$0"
+while :; do sleep 1 3>&- >/dev/null 2>&1 & wait $!; done`, first)
+	held.Pass(cmd, "ENVOY_LISTEN_FD")
+	l := &nativeListenerProcess{port: held.Port, label: label, rig: rig, store: store}
+	l.start(t, cmd)
+	l.WaitForOutput(t, first)
+	return l
+}
+
+// identifierFailureWitness is a TB that hands the text of each failure to failed, and of each log
+// line to logged, before it passes them on, so a control reads what a helper reported and what had
+// happened by then.
+type identifierFailureWitness struct {
+	testing.TB
+	failed, logged func(string)
+}
+
+func (w *identifierFailureWitness) witness(text string) {
+	if w.failed != nil {
+		w.failed(text)
+	}
+}
+
+func (w *identifierFailureWitness) Error(args ...any) {
+	w.witness(fmt.Sprint(args...))
+	w.TB.Error(args...)
+}
+
+func (w *identifierFailureWitness) Errorf(format string, args ...any) {
+	w.witness(fmt.Sprintf(format, args...))
+	w.TB.Errorf(format, args...)
+}
+
+func (w *identifierFailureWitness) Fatal(args ...any) {
+	w.witness(fmt.Sprint(args...))
+	w.TB.Fatal(args...)
+}
+
+func (w *identifierFailureWitness) Fatalf(format string, args ...any) {
+	w.witness(fmt.Sprintf(format, args...))
+	w.TB.Fatalf(format, args...)
+}
+
+func (w *identifierFailureWitness) Logf(format string, args ...any) {
+	if w.logged != nil {
+		w.logged(fmt.Sprintf(format, args...))
+	}
+	w.TB.Logf(format, args...)
+}
+
+// TestIdentifierTimedOutListenerCallDumpsThatListenerFirst holds a harness call to a native
+// listener that times out to identifierListenerCallFailure: against a stand-in listener that never
+// answers, the call fails exactly once, naming the listener and its pid, after that listener's
+// goroutine dump is kept in the private store; SIGQUIT reached that process alone, which exited 2,
+// and not a second stand-in; a later call to the ended listener fails once, naming its dump; and
+// once the test that started the listener ends, its whole output is kept beside the dump.
+func TestIdentifierTimedOutListenerCallDumpsThatListenerFirst(t *testing.T) {
+	store, err := newIdentifierPrivateAnswerStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig := &identifierSharedRig{}
+	rig.protectTokens(identifierSideTokenPair{FieldID: "session_id", Left: "IDREFDUMPA", Right: "IDREFDUMPB"})
+	client := &http.Client{Transport: identifierOneConnectionEach{}, Timeout: 200 * time.Millisecond}
+	dumpFile := filepath.Join(store.dir, "private-stderr-listener-stand-in-goroutines-1.log")
+	t.Run("stand-in", func(t *testing.T) {
+		called := identifierStandInListener(t, "stand-in", "stand-in listening IDREFDUMPA", rig, store)
+		bystander := identifierStandInListener(t, "bystander", "bystander listening", rig, store)
+		var failures []string
+		call := func() int {
+			return identifierRunSoftly(t, func(tb testing.TB) {
+				witness := &identifierFailureWitness{TB: tb, failed: func(msg string) {
+					_, err := os.Stat(dumpFile)
+					failures = append(failures, fmt.Sprintf("dump kept=%t: %s", err == nil, msg))
+				}}
+				doHTTPRequest(witness, client, http.MethodGet, called.url("/v1/sessions"), "", nil, "")
+			})
+		}
+		if n := call(); n != 1 || len(failures) != 1 {
+			t.Fatalf("the timed-out call failed %d check(s) with %q, want one failure", n, failures)
+		}
+		want := fmt.Sprintf("dump kept=true: GET %s: envoy-listener-stand-in (pid %d) did not answer: ", called.url("/v1/sessions"), called.Cmd.Process.Pid)
+		if !strings.HasPrefix(failures[0], want) || !strings.Contains(failures[0], "Client.Timeout") || !strings.HasSuffix(failures[0], "; its goroutine dump is kept in "+dumpFile) {
+			t.Fatalf("failure %q, want it to begin %q, hold the timeout and name the dump file it was kept in before it", failures[0], want)
+		}
+		if dump, err := os.ReadFile(dumpFile); err != nil || string(dump) != "goroutine 1 [stand-in]:\n" {
+			t.Fatalf("dump file holds %q (%v), want what the listener wrote after SIGQUIT alone", dump, err)
+		}
+		select {
+		case <-called.Exited:
+			if code := called.Cmd.ProcessState.ExitCode(); code != 2 {
+				t.Fatalf("the called listener exited %d after SIGQUIT, want 2", code)
+			}
+		default:
+			t.Fatal("the called listener is still running after its dump")
+		}
+		select {
+		case <-bystander.Exited:
+			t.Fatal("a listener the call did not reach exited: SIGQUIT must go to the called process alone")
+		default:
+		}
+		if n := call(); n != 1 || len(failures) != 2 || !strings.Contains(failures[1], "; envoy-listener-stand-in was ended for its goroutine dump after an earlier call to it timed out: SIGQUIT to pid ") {
+			t.Fatalf("a call after the dump failed %d check(s) with %q, want one naming the dump", n, failures)
+		}
+	})
+	kept := filepath.Join(store.dir, "private-stderr-listener-stand-in-1.log")
+	if whole, err := os.ReadFile(kept); err != nil || string(whole) != "stand-in listening IDREFDUMPA\ngoroutine 1 [stand-in]:\n" {
+		t.Fatalf("%s holds %q (%v), want the listener's whole output once its test ended", kept, whole, err)
+	}
+}
+
+// TestIdentifierTimedOutCallToAnotherServerTakesNoDump holds identifierListenerCallFailure to the
+// native listeners alone: a call that times out against a server that never answers and is no
+// native listener fails as doHTTPRequest fails any call, with no dump kept, and a running stand-in
+// listener gets no signal.
+func TestIdentifierTimedOutCallToAnotherServerTakesNoDump(t *testing.T) {
+	store, err := newIdentifierPrivateAnswerStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := identifierStandInListener(t, "running", "running listener", nil, store)
+	release := make(chan struct{})
+	silent := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	t.Cleanup(silent.Close)
+	t.Cleanup(func() { close(release) })
+	client := &http.Client{Transport: identifierOneConnectionEach{}, Timeout: 200 * time.Millisecond}
+	var failures []string
+	n := identifierRunSoftly(t, func(tb testing.TB) {
+		witness := &identifierFailureWitness{TB: tb, failed: func(msg string) { failures = append(failures, msg) }}
+		doHTTPRequest(witness, client, http.MethodGet, silent.URL+"/v1/sessions", "", nil, "")
+	})
+	if n != 1 || len(failures) != 1 || !strings.Contains(failures[0], "Client.Timeout") || strings.Contains(failures[0], "goroutine dump") {
+		t.Fatalf("the timed-out call failed %d check(s) with %q, want doHTTPRequest's own timeout failure", n, failures)
+	}
+	select {
+	case <-listener.Exited:
+		t.Fatal("a call that timed out against another server ended a native listener")
+	default:
+	}
+	if entries, err := os.ReadDir(store.dir); err != nil || len(entries) != 0 {
+		t.Fatalf("the private store holds %d file(s) (%v), want none", len(entries), err)
+	}
+}
+
+// TestIdentifierListenerOutputScanFailsOnlyWhereHeld holds keepOutput to
+// identifierListenerStderrHeld: an enforcement build's listener output holding a protected token is
+// scanned, its findings counted on the scan's line, kept byte for byte in the private store, and
+// fails exactly where the switch holds such a listener to the scan.
+func TestIdentifierListenerOutputScanFailsOnlyWhereHeld(t *testing.T) {
+	store, err := newIdentifierPrivateAnswerStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig := &identifierSharedRig{}
+	rig.protectTokens(identifierSideTokenPair{FieldID: "session_id", Left: "IDREFKEEPA", Right: "IDREFKEEPB"})
+	l := &nativeListenerProcess{label: "H", enforcing: true, rig: rig, store: store}
+	raw := `{"level":"WARN","msg":"session read","session_id":"IDREFKEEPA\rIDREFKEEPB"}` + "\n"
+	var logged []string
+	var kept string
+	var keepErr error
+	failures := identifierRunSoftly(t, func(tb testing.TB) {
+		witness := &identifierFailureWitness{TB: tb, logged: func(msg string) { logged = append(logged, msg) }}
+		kept, keepErr = l.keepOutput(witness, "listener-H", raw)
+	})
+	if (failures != 0) != identifierListenerStderrHeld {
+		t.Fatalf("keepOutput failed %d check(s) with identifierListenerStderrHeld=%t", failures, identifierListenerStderrHeld)
+	}
+	if len(logged) != 1 || !strings.HasPrefix(logged[0], "scanned listener-H output: 2 lines ") || !strings.Contains(logged[0], " protected_token_pairs=1 ") || strings.HasSuffix(logged[0], " findings=0") {
+		t.Fatalf("scan lines %q, want one counting the token's findings", logged)
+	}
+	if got, err := os.ReadFile(kept); keepErr != nil || err != nil || kept != filepath.Join(store.dir, "private-stderr-listener-H-1.log") || string(got) != raw {
+		t.Fatalf("kept %q holding %q (%v, %v), want the output byte for byte in the private store", kept, got, keepErr, err)
+	}
 }
 
 type githubProxyCall struct {
@@ -1190,12 +1600,20 @@ var identifierWToBEventTables = map[string][]string{
 // deliveries, a document's reviews, versions and retirement). Elsewhere it is the tables of each
 // event type the entry's effects name (identifierWToBEventTables), and all of them for an events
 // effect that names no type, which may be any of them, an ask rewrite's ask.rewriting among them.
+// POST /api/v2/comments/{id}/deliveries alone also reads comment_mentions.
 func identifierWToBCaptureTables(entry identifierInventoryEntry) []string {
 	route := identifierWToBRouteKey{entry.Method, entry.Pattern}
 	if slices.Contains(identifierWB11aRoutes, route) || slices.Contains(identifierWB14aRoutes, route) {
 		return identifierWToBAfterTables
 	}
 	var tables []string
+	if route == (identifierWToBRouteKey{http.MethodPost, "/api/v2/comments/{id}/deliveries"}) {
+		// WB-15 keys the delivery's wake by the mode the comment recorded on its mention
+		// (wtobWB15DeliveryKey), which that mention's comment_mentions row alone holds; only the
+		// comment's create writes the table (api/comment_create.go:1134 at B), so the delivery
+		// leaves it as read.
+		tables = []string{"comment_mentions"}
+	}
 	for _, effect := range entry.Effects {
 		if effect == "events" {
 			return identifierWithTables(tables, []string{"messages", "user_threads", "ask_followers", "asks", "projects"})
@@ -1252,6 +1670,12 @@ func TestIdentifierWToBCapturingBuildersReadTheAfterTables(t *testing.T) {
 		"review":   {Method: http.MethodPost, Pattern: "/api/v1/artifacts/{id}/reviews", Field: "actor.id", Effects: []string{"artifact_reviews", "events"}},
 		"asked-of": {Method: http.MethodPut, Pattern: "/api/v1/asks/{id}/asked-of", Field: "?session", Effects: []string{"asks", "events:ask.asked_of"}},
 		"settings": {Method: http.MethodPut, Pattern: "/api/v1/issues/{key}/settings", Field: "actor.id", Effects: []string{"issues", "events:issue.updated"}},
+		"comment-delivery-v1": {Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/deliveries", Field: "actor.id",
+			Effects: []string{"comment_deliveries", "events:comment.delivery"}},
+		"comment-delivery-v2": {Method: http.MethodPost, Pattern: "/api/v2/comments/{id}/deliveries", Field: "actor.id",
+			Effects: []string{"comment_deliveries", "events:comment.delivery"}},
+		"message-delivery-v2": {Method: http.MethodPost, Pattern: "/api/v2/messages/{id}/deliveries", Field: "actor.id",
+			Effects: []string{"message_deliveries", "events:message.delivery"}},
 	}
 	registered := map[string]registeredEntryBuilder{}
 	own := map[string]identifierBuiltRequest{
@@ -1286,6 +1710,10 @@ func TestIdentifierWToBCapturingBuildersReadTheAfterTables(t *testing.T) {
 		"review":   {"user_threads", "messages", "ask_followers", "asks", "projects"},
 		"asked-of": {"asks", "projects"},
 		"settings": nil,
+		// Only the v2 comment delivery reads its mention's row (wtobWB15DeliveryKey).
+		"comment-delivery-v1": nil,
+		"comment-delivery-v2": {"comment_mentions"},
+		"message-delivery-v2": nil,
 	} {
 		req := requestOf(capturing, id)
 		if !slices.Equal(req.ReadTables, want) {
@@ -1875,7 +2303,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 	}
 
 	listenerNATS := newIdentifierNATSProxy(t, natsURL)
-	listener := startNativeListenerProcess(t, role, input.ListenerBin, listenerNATS.URL(), rig.issuerURL)
+	listener := startNativeListenerProcess(t, role, input, listenerNATS.URL(), rig)
 	listenerProxy := startIdentifierListenerProxy(t, listener.url(""))
 
 	probes := &identifierExternalProbes{
@@ -2225,7 +2653,7 @@ func identifierRetainWStderr(t testing.TB, label string, processes []*dispatchPr
 		if process == nil {
 			continue
 		}
-		if err := store.retainStderr(label, process.Output.String()); err != nil {
+		if _, err := store.retainStderr(label, process.Output.String()); err != nil {
 			t.Errorf("%s stderr not kept in the private store: %v", label, err)
 		}
 	}
@@ -3422,6 +3850,234 @@ func (s *identifierRoleStack) sessionBucket(t *testing.T) natsgo.KeyValue {
 	return kv
 }
 
+// identifierLapse is what a lapse of a session took (lapseListenerSession): the wait for its
+// consumer to stand after its registration, the reap's wait from the rewrite, and the deletes of its
+// consumer its relay made before the reap's own.
+type identifierLapse struct {
+	consumerWait, reapWait time.Duration
+	restarts               int
+}
+
+// identifierConsumerRestartBound bounds the wait for a registered session's consumer to stand
+// (identifierAwaitConsumer). The registration creates the consumer before it answers
+// (registerPass, cmd/listener/api.go:3828 at W 6cece6d2, :4037 at B b8d58194) and then
+// hands the session to its relay (:4228 at W, :4442 at B), whose restart deletes a consumer holding
+// unacknowledged frames and creates it again (RestartAtFloor, internal/bus/session_consumers.go:683
+// then :702 at W, :766 then :785 at B) within one call budget of 5 s (relayRestartCallBudget,
+// cmd/listener/session_relay.go:1339 at W, :1485 at B; sessionConsumerCallTimeout,
+// session_delivery.go:88 at W, :89 at B). The fixture's sessions answer no frame, so their consumers
+// hold such frames. A read can fall just after the delete, so the bound is twice that budget.
+const identifierConsumerRestartBound = 10 * time.Second
+
+// identifierAwaitConsumer waits until read finds a registered session's consumer standing, reading
+// again at each create advisory of that consumer on created, for at most bound, and answers how
+// long it waited. A session whose record read finds none is no registration to wait on, and fails at
+// once.
+func identifierAwaitConsumer(read func() identifierSessionReapReading, created <-chan *natsgo.Msg, bound time.Duration) (time.Duration, error) {
+	began := time.Now()
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	for {
+		reading := read()
+		switch {
+		case !reading.record:
+			return time.Since(began), errors.New("the session to lapse holds no record")
+		case reading.consumer:
+			return time.Since(began), nil
+		}
+		select {
+		case <-created:
+		case <-timer.C:
+			return time.Since(began), fmt.Errorf("the session to lapse held no consumer within %s of its registration", bound)
+		}
+	}
+}
+
+// identifierReapEvent is one event a wait for a session's reap reads (identifierReapWatch).
+type identifierReapEvent int
+
+const (
+	identifierReapRecordDeleted identifierReapEvent = iota
+	identifierReapFloor
+	identifierReapConsumerDeleted
+)
+
+// identifierReapWatch is what a wait for a lapsed session's reap has observed. The reaper deletes
+// the record (internal/session/reaper.go:239 at W 6cece6d2, :245 at B b8d58194) and then, in the
+// same pass and under the session's lock (cmd/listener/session_consumer_delete.go:168 at W, :329 at
+// B), records the consumer's resume floor before it deletes the consumer
+// (internal/bus/session_consumers.go:849 then :854 at W, :963 then :968 at B). The session's relay
+// deletes that consumer and creates it again under the same lock each time it restarts one holding
+// unacknowledged frames (RestartAtFloor, :683 then :702 at W, :766 then :785 at B): at a registration
+// that wakes it, and after each pause, 2 s doubling to 30 s, that follows a frame unanswered for 3 s
+// (cmd/listener/session_relay.go:78,96-97 at W and B). So a delete advisory before the floor is a
+// restart's, and the consumer counts as deleted only where a read made at the floor or at a delete
+// advisory after it finds none: the reaper's delete drops the start a restart would create the
+// consumer at (:853 at W, :967 at B), so no restart brings it back after the floor.
+type identifierReapWatch struct {
+	deleted, floored, removed bool
+	restarts                  int
+}
+
+// observe takes in event, reading whether the consumer stands (stands) where event can settle it.
+func (w *identifierReapWatch) observe(event identifierReapEvent, stands func() bool) {
+	switch event {
+	case identifierReapRecordDeleted:
+		w.deleted = true
+		return
+	case identifierReapFloor:
+		w.floored = true
+	case identifierReapConsumerDeleted:
+		if !w.floored {
+			w.restarts++
+			return
+		}
+	}
+	if !w.removed {
+		w.removed = !stands()
+	}
+}
+
+// done reports whether the reap's record delete, floor and consumer delete have all been observed.
+func (w identifierReapWatch) done() bool { return w.deleted && w.floored && w.removed }
+
+// lapseListenerSession has the stack's listener reap sessionID as it reaps a session left
+// unrenewed past its gone horizon. It waits for the session's consumer to stand
+// (identifierAwaitConsumer), rewrites the session's record at its current revision with only
+// updated_at changed, moved a minute past the gone horizon the listener runs with
+// (listenerSessionWindows), and reads that revision back. It then waits, for at most reapBound from
+// the rewrite, until the listener's own reaper has deleted the record, written the resume floor and
+// deleted the consumer (identifierReapWatch), and reads each state back. It fails t, naming the
+// stack, where the session holds no record, its consumer does not stand in time, its revision moved
+// before the rewrite, the rewrite reads back other than written, or the reap does not end in time.
+func (s *identifierRoleStack) lapseListenerSession(t *testing.T, sessionID string) identifierLapse {
+	t.Helper()
+	windows := s.listenerSessionWindows(t)
+	kv := s.sessionBucket(t)
+	consumer, named := bus.SessionConsumerName(sessionID)
+	if kv == nil || !named {
+		t.Fatalf("%s: the session to lapse has no session bucket or no consumer name", s.Role)
+	}
+	nc := s.Probes.NATSConn
+	advisory := func(kind string) string {
+		return "$JS.EVENT.ADVISORY.CONSUMER." + kind + "." + bus.Stream + "." + consumer
+	}
+	created := make(chan *natsgo.Msg, 8)
+	createSub, err := nc.ChanSubscribe(advisory("CREATED"), created)
+	if err != nil {
+		t.Fatalf("%s: subscribe to the session consumer's create advisory: %v", s.Role, err)
+	}
+	defer func() { _ = createSub.Unsubscribe() }()
+	// One channel takes the floor and the delete advisories, so they reach identifierReapWatch in the
+	// order the server sent them on this connection.
+	floorSubject := bus.SessionResumeSubject(sessionID)
+	reaped := make(chan *natsgo.Msg, 16)
+	floorSub, err := nc.ChanSubscribe(floorSubject, reaped)
+	if err != nil {
+		t.Fatalf("%s: subscribe to the session's resume floor: %v", s.Role, err)
+	}
+	defer func() { _ = floorSub.Unsubscribe() }()
+	deleteSub, err := nc.ChanSubscribe(advisory("DELETED"), reaped)
+	if err != nil {
+		t.Fatalf("%s: subscribe to the session consumer's delete advisory: %v", s.Role, err)
+	}
+	defer func() { _ = deleteSub.Unsubscribe() }()
+	if err := nc.Flush(); err != nil {
+		t.Fatalf("%s: flush the reap's subscriptions: %v", s.Role, err)
+	}
+	read := func() identifierSessionReapReading { return s.readSessionReap(t, kv, sessionID) }
+	var lapse identifierLapse
+	if lapse.consumerWait, err = identifierAwaitConsumer(read, created, identifierConsumerRestartBound); err != nil {
+		t.Fatalf("%s: %v", s.Role, err)
+	}
+	// The relay's later creates would fill a channel nobody reads any more.
+	_ = createSub.Unsubscribe()
+	watcher, err := kv.Watch(sessionID, natsgo.UpdatesOnly())
+	if err != nil {
+		t.Fatalf("%s: watch the session record: %v", s.Role, err)
+	}
+	defer func() { _ = watcher.Stop() }()
+	info, err := s.Probes.NATSJetStream.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("%s: read the notification stream: %v", s.Role, err)
+	}
+	current, err := kv.Get(sessionID)
+	if err != nil {
+		t.Fatalf("%s: read the session record to lapse: %v", s.Role, err)
+	}
+	raw := current.Value()
+	start, end, err := identifierUpdatedAtSpan(raw)
+	if err != nil {
+		t.Fatalf("%s: %v", s.Role, err)
+	}
+	lapsed := strconv.FormatInt(time.Now().Add(-windows.horizon-time.Minute).UnixMilli(), 10)
+	value := slices.Concat(raw[:start], []byte(lapsed), raw[end:])
+	revision, err := kv.Update(sessionID, value, current.Revision())
+	if err != nil {
+		t.Fatalf("%s: rewrite the session record at its revision %d: %v", s.Role, current.Revision(), err)
+	}
+	began := time.Now()
+	written, err := kv.GetRevision(sessionID, revision)
+	if err != nil {
+		t.Fatalf("%s: read the rewritten session record back: %v", s.Role, err)
+	}
+	if got := written.Value(); !bytes.Equal(got, value) || !bytes.Equal(got[:start], raw[:start]) || !bytes.Equal(got[len(got)-(len(raw)-end):], raw[end:]) {
+		t.Fatalf("%s: the rewritten session record reads back other than its record with updated_at alone moved", s.Role)
+	}
+	timer := time.NewTimer(windows.reapBound())
+	defer timer.Stop()
+	stands := func() bool { return read().consumer }
+	var watch identifierReapWatch
+	for !watch.done() {
+		select {
+		case entry := <-watcher.Updates():
+			if entry == nil || entry.Revision() <= revision {
+				continue
+			}
+			if entry.Operation() == natsgo.KeyValuePut {
+				t.Fatalf("%s: the lapsed session's record was written again before its reap", s.Role)
+			}
+			watch.observe(identifierReapRecordDeleted, stands)
+		case msg := <-reaped:
+			event := identifierReapConsumerDeleted
+			if msg.Subject == floorSubject {
+				event = identifierReapFloor
+			}
+			watch.observe(event, stands)
+		case <-timer.C:
+			t.Fatalf("%s's listener did not reap the lapsed session within %s (record deleted %t, resume floor written %t, consumer deleted after it %t, relay restarts before it %d)",
+				s.Role, windows.reapBound(), watch.deleted, watch.floored, watch.removed, watch.restarts)
+		}
+	}
+	lapse.reapWait, lapse.restarts = time.Since(began), watch.restarts
+	if reading := read(); reading.record || reading.consumer {
+		t.Fatalf("%s: the reaped session still holds record=%t consumer=%t", s.Role, reading.record, reading.consumer)
+	}
+	floor, err := s.Probes.NATSJetStream.GetLastMsg(bus.Stream, floorSubject)
+	if err != nil || floor.Sequence <= info.State.LastSeq {
+		t.Fatalf("%s: the stream holds no resume floor of the reaped session written after its rewrite (%v)", s.Role, err)
+	}
+	return lapse
+}
+
+// identifierUpdatedAtSpan is where the digits of a session record's one updated_at member stand in
+// its bytes, as the listener writes it: `"updated_at":` and a non-negative integer.
+func identifierUpdatedAtSpan(raw []byte) (start, end int, err error) {
+	key := []byte(`"updated_at":`)
+	if n := bytes.Count(raw, key); n != 1 {
+		return 0, 0, fmt.Errorf("the session record holds %d updated_at members, want one", n)
+	}
+	start = bytes.Index(raw, key) + len(key)
+	end = start
+	for end < len(raw) && raw[end] >= '0' && raw[end] <= '9' {
+		end++
+	}
+	if end == start {
+		return 0, 0, errors.New("the session record's updated_at is no integer")
+	}
+	return start, end, nil
+}
+
 // identifierSessionConsumerPrefix is what bus.SessionConsumerName puts before a session id.
 var identifierSessionConsumerPrefix = func() string {
 	name, _ := bus.SessionConsumerName("x")
@@ -3466,6 +4122,80 @@ func TestIdentifierSessionReapOwedDecision(t *testing.T) {
 				t.Errorf("owed=%v, want %v", got, c.owed)
 			}
 		})
+	}
+}
+
+// TestIdentifierReapWatchEndsOnTheReapersOwnConsumerDelete replays the events a lapse's wait reads
+// (identifierReapWatch) where the session's relay restarted its consumer before the reap: the
+// restart's delete advisory, the record's delete, and the floor, read while the reaper's consumer
+// delete is still to come. None of them ends the wait; the delete advisory after the floor whose
+// read finds the consumer gone does. A delete before the floor reads nothing and counts as a
+// restart, a floor whose read finds the consumer gone already ends the wait, and no consumer delete
+// ends it without the record's.
+func TestIdentifierReapWatchEndsOnTheReapersOwnConsumerDelete(t *testing.T) {
+	t.Parallel()
+	stands, reads := true, 0
+	read := func() bool { reads++; return stands }
+	var live identifierReapWatch
+	live.observe(identifierReapConsumerDeleted, read)
+	live.observe(identifierReapRecordDeleted, read)
+	live.observe(identifierReapFloor, read)
+	if live.done() || live.restarts != 1 || reads != 1 {
+		t.Fatalf("a restart's delete, the record's delete and a floor whose read finds the consumer standing: %+v after %d reads, want the wait going on after the floor's one read", live, reads)
+	}
+	stands = false
+	live.observe(identifierReapConsumerDeleted, read)
+	if !live.done() || live.restarts != 1 {
+		t.Fatalf("the delete after the floor whose read finds the consumer gone: %+v, want the wait ended", live)
+	}
+
+	unread := func() bool { t.Fatal("a delete before the floor read the consumer"); return false }
+	var restarted identifierReapWatch
+	restarted.observe(identifierReapRecordDeleted, unread)
+	restarted.observe(identifierReapConsumerDeleted, unread)
+	if restarted.done() || restarted.restarts != 1 {
+		t.Fatalf("a restart's delete after the record's: %+v, want one restart and the wait going on", restarted)
+	}
+
+	gone := func() bool { return false }
+	var dropped identifierReapWatch
+	dropped.observe(identifierReapRecordDeleted, gone)
+	dropped.observe(identifierReapFloor, gone)
+	if !dropped.done() {
+		t.Fatalf("a floor whose read finds the consumer gone already: %+v, want the wait ended", dropped)
+	}
+
+	var kept identifierReapWatch
+	kept.observe(identifierReapFloor, gone)
+	kept.observe(identifierReapConsumerDeleted, gone)
+	if kept.done() {
+		t.Fatalf("a floor and a consumer delete with the record never deleted: %+v, want the wait going on", kept)
+	}
+}
+
+// TestIdentifierAwaitConsumerWaitsOutARelayRestart holds the wait for a registered session's
+// consumer (identifierAwaitConsumer) to a read at each create advisory: a read that falls between a
+// relay restart's delete and its create waits for the create rather than failing, a session with no
+// record fails at once, and a consumer no create brings back fails once the bound passes.
+func TestIdentifierAwaitConsumerWaitsOutARelayRestart(t *testing.T) {
+	t.Parallel()
+	readings := []identifierSessionReapReading{{record: true}, {record: true, consumer: true}}
+	read := func() identifierSessionReapReading {
+		reading := readings[0]
+		readings = readings[1:]
+		return reading
+	}
+	created := make(chan *natsgo.Msg, 1)
+	created <- &natsgo.Msg{}
+	if _, err := identifierAwaitConsumer(read, created, time.Minute); err != nil || len(readings) != 0 {
+		t.Fatalf("a read in a restart's gap, then a create: err=%v with %d readings left, want the second read's consumer", err, len(readings))
+	}
+	if _, err := identifierAwaitConsumer(func() identifierSessionReapReading { return identifierSessionReapReading{consumer: true} }, nil, time.Minute); err == nil || !strings.Contains(err.Error(), "holds no record") {
+		t.Fatalf("a session with no record: err=%v, want it failing at once", err)
+	}
+	missing := func() identifierSessionReapReading { return identifierSessionReapReading{record: true} }
+	if _, err := identifierAwaitConsumer(missing, make(chan *natsgo.Msg), 10*time.Millisecond); err == nil || !strings.Contains(err.Error(), "held no consumer within 10ms") {
+		t.Fatalf("a consumer no create brings back: err=%v, want it failing at the bound", err)
 	}
 }
 
@@ -5567,14 +6297,16 @@ func runIdentifierSweepHoldFamily(t *testing.T, h *identifierRefusalsHarness) {
 // serving process registered (servingSince), and so are that process's writes, its newest write of
 // the document the one that left its room resident; and how many rows were created a tail before
 // that newest write plus identifierRoomIdleTimeout, the earliest moment its room's eviction
-// compacts it (identifierNextCompaction).
+// compacts it, and how many a tail before that write plus identifierRoomIdleTimeout and
+// identifierRoomIdleSweep, the latest (identifierNextCompaction).
 func (s *identifierRoleStack) compactionsDue(ctx context.Context, serving time.Time) (map[string]identifierCompactionDoc, error) {
 	rows, err := s.Pool.Query(ctx, `
 		SELECT artifact_id::text, array_agg(age ORDER BY age_rank) FILTER (WHERE later AND age_rank <= $1),
 			extract(epoch FROM now() - min(created_at) FILTER (WHERE later AND created_at >= $2))::float8,
 			max(created_at) FILTER (WHERE created_at >= $2),
 			extract(epoch FROM now() - max(created_at) FILTER (WHERE created_at >= $2))::float8,
-			count(*) FILTER (WHERE created_at < written_last + make_interval(secs => $3))
+			count(*) FILTER (WHERE created_at < written_last + make_interval(secs => $3)),
+			count(*) FILTER (WHERE created_at < written_last + make_interval(secs => $4))
 		FROM (
 			SELECT artifact_id, created_at, later, extract(epoch FROM now() - created_at)::float8 AS age,
 				row_number() OVER (PARTITION BY artifact_id, later ORDER BY created_at, version) AS age_rank,
@@ -5590,7 +6322,8 @@ func (s *identifierRoleStack) compactionsDue(ctx context.Context, serving time.T
 			) stored
 		) ranked
 		GROUP BY artifact_id
-		HAVING bool_or(later)`, identifierCompactMinRows, serving, (identifierRoomIdleTimeout - identifierCompactTail).Seconds())
+		HAVING bool_or(later)`, identifierCompactMinRows, serving, (identifierRoomIdleTimeout - identifierCompactTail).Seconds(),
+		(identifierRoomIdleTimeout + identifierRoomIdleSweep - identifierCompactTail).Seconds())
 	if err != nil {
 		return nil, err
 	}
@@ -5601,8 +6334,8 @@ func (s *identifierRoleStack) compactionsDue(ctx context.Context, serving time.T
 		var seconds []float64
 		var firstWritten, lastWrittenAgo *float64
 		var lastWritten *time.Time
-		var evictionRows int64
-		if err := rows.Scan(&artifact, &seconds, &firstWritten, &lastWritten, &lastWrittenAgo, &evictionRows); err != nil {
+		var evictionRows, lateEvictionRows int64
+		if err := rows.Scan(&artifact, &seconds, &firstWritten, &lastWritten, &lastWrittenAgo, &evictionRows, &lateEvictionRows); err != nil {
 			return nil, err
 		}
 		ages := make([]time.Duration, len(seconds))
@@ -5617,7 +6350,7 @@ func (s *identifierRoleStack) compactionsDue(ctx context.Context, serving time.T
 		if firstWritten != nil && lastWritten != nil && lastWrittenAgo != nil {
 			doc.Written, doc.FirstWritten = true, time.Duration(*firstWritten*float64(time.Second))
 			doc.LastWritten, doc.LastWrittenAgo = *lastWritten, time.Duration(*lastWrittenAgo*float64(time.Second))
-			doc.EvictionFolds = evictionRows >= 2
+			doc.EvictionFolds, doc.EvictionMayFold = evictionRows >= 2, lateEvictionRows >= 2
 		}
 		docs[artifact] = doc
 	}
@@ -5998,13 +6731,13 @@ func assertReadSnapshotUnchanged(t *testing.T, label string, before, after ident
 	}
 }
 
-func doHTTPRequest(t *testing.T, client *http.Client, method, target, host string, header http.Header, body string) httpAnswer {
+func doHTTPRequest(t testing.TB, client *http.Client, method, target, host string, header http.Header, body string) httpAnswer {
 	t.Helper()
 	ans, _ := doHTTPRequestWithTE(t, client, method, target, host, header, body)
 	return ans
 }
 
-func doHTTPRequestWithTE(t *testing.T, client *http.Client, method, target, host string, header http.Header, body string) (httpAnswer, []string) {
+func doHTTPRequestWithTE(t testing.TB, client *http.Client, method, target, host string, header http.Header, body string) (httpAnswer, []string) {
 	t.Helper()
 	identifierInventoryPhase(t, "")
 	var r io.Reader
@@ -6027,11 +6760,17 @@ func doHTTPRequestWithTE(t *testing.T, client *http.Client, method, target, host
 	identifierRecordPresentation(target, req.Header)
 	resp, err := client.Do(req)
 	if err != nil {
+		if failure := identifierListenerCallFailure(t, method, target, err); failure != "" {
+			t.Fatal(failure)
+		}
 		t.Fatalf("%s %s: %v", method, target, err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
+		if failure := identifierListenerCallFailure(t, method, target, err); failure != "" {
+			t.Fatal(failure)
+		}
 		t.Fatalf("%s %s read body: %v", method, target, err)
 	}
 	return httpAnswer{status: resp.StatusCode, header: resp.Header, body: data}, slices.Clone(resp.TransferEncoding)
@@ -8552,11 +9291,23 @@ type identifierInventoryEffectCapture struct {
 	// waits is how long the capture's settle held for each kind of work (identifierSettleWaits),
 	// which its send-phases line notes beside capture-settle.
 	waits identifierSettleWaits
+	// wakes is where the window opened among the listener's sends and wake publishes, from which
+	// the wakes its sends owe are awaited (awaitOwedWakes).
+	wakes identifierWakeMark
 }
 
 // identifierWakeSettle is how long the notification stream and the listener's wake report lines
 // stand still before an after snapshot is read (settleListenerWakes).
 const identifierWakeSettle = 300 * time.Millisecond
+
+// identifierOwedWakeBound bounds a wait for the agent wakes a stretch of a stack's sends owes
+// (awaitOwedWakes). The listener reports each off its send route's answer, on a goroutine of its
+// own, giving each publish attempt 2 s for the stream's acknowledgement and waiting 250 ms, then
+// 500 ms, between attempts (wakeReportAttempt, wakeReportRetry: cmd/listener/wake.go:78-79 at W
+// 6cece6d2, :101-102 at B b8d58194), so the bound covers three attempts with the waits between
+// them (6.75 s) and leaves the rest for B's read of the session's Legion entry before its first
+// (agentWakeProject). A window's wait takes no more than what is left of its span's bound.
+const identifierOwedWakeBound = 10 * time.Second
 
 // beginInventoryEffectCapture gives every project its meaning vector partition (settlePartitions),
 // failing the case naming each project still without one, and readies a window bounded at bound
@@ -8620,6 +9371,7 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 	if s.Probes != nil && s.Probes.BrokerFront != nil {
 		s.Probes.BrokerFront.awaitAnswerCaches(introspects)
 	}
+	capture.wakes = s.wakeMark()
 	ready := s.listenerReadyReports()
 	snap, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true, readTables...)
 	if err != nil {
@@ -8650,6 +9402,10 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 // (identifierQuietBackground). It also answers when the after snapshot, which closes the window,
 // began, zero where none was read. It releases the hold the capture took right after that snapshot,
 // or as it gives up before it. The after snapshot reads tables and readTables as the before one did.
+// Before the wakes settle, the window waits for each agent wake its sends owe to be published and
+// acknowledged (awaitOwedWakes), for no longer than the span's bound leaves, and fails, named,
+// where one is not; the delta then carries the window's wake publishes and the stored copies of
+// each owed wake (identifierRequestEffectDelta.StoredWakes).
 func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, caseTables, tables, readTables []string) (*identifierRequestEffectDelta, []string, time.Time) {
 	if c.failure != nil {
 		identifierReleaseSweepHold(c.t, c.hold)
@@ -8662,9 +9418,23 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 		identifierReleaseSweepHold(c.t, c.hold)
 		return identifierFailedEffects("after-quiesce", err), nil, time.Time{}
 	}
+	spanFrom := c.before.At
+	if !c.readyAt.IsZero() {
+		spanFrom = c.readyAt
+	}
+	owed, err := s.awaitOwedWakes(ctx, c.wakes, "", min(identifierOwedWakeBound, time.Until(spanFrom.Add(c.bound))))
+	if err != nil {
+		c.t.Errorf("%v", err)
+		identifierReleaseSweepHold(c.t, c.hold)
+		return identifierFailedEffects("owed-wake", err), nil, time.Time{}
+	}
 	if err := s.settleListenerWakes(ctx); err != nil {
 		identifierReleaseSweepHold(c.t, c.hold)
 		return identifierFailedEffects("wake-settle", err), nil, time.Time{}
+	}
+	var wakes []identifierWakePublish
+	if s.wakesObserved() {
+		wakes, _ = s.Probes.ListenerNATS.WakePublishes(c.wakes.wakes)
 	}
 	after, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true, readTables...)
 	identifierReleaseSweepHold(c.t, c.hold)
@@ -8672,6 +9442,12 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 		return identifierFailedEffects("after-snapshot", err), nil, time.Time{}
 	}
 	closedAt := after.At
+	var stored []identifierStoredWake
+	if len(owed) > 0 {
+		if stored, err = s.storedAgentWakes(ctx, slices.Sorted(maps.Keys(owed)), uint64(max(after.Probes["nats_stream_head"], 0))); err != nil {
+			return identifierFailedEffects("stored-wakes", err), nil, closedAt
+		}
+	}
 	guard := identifierTableGuard(c.before, after)
 	window := identifierTimeWindow{Start: c.before.At, End: time.Now()}
 	opened := c.before.At
@@ -8706,6 +9482,7 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 		return identifierFailedEffects("delta", err), guard, closedAt
 	}
 	delta.Endpoints, delta.SignInRefreshes = s.effectEndpoints(), refreshes
+	delta.StoredWakes, delta.WakePublishes = stored, wakes
 	delta.Settings = map[string]string{}
 	for _, name := range identifierWindowSettings {
 		if value, ok := s.dispatchEnv[name]; ok {
@@ -8769,6 +9546,181 @@ func (s *identifierRoleStack) settleListenerWakes(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// identifierWakeMark is where a stretch of a stack's work begins among the sends its listener
+// answered and the wake report publishes its NATS proxy relayed.
+type identifierWakeMark struct{ sends, wakes int }
+
+// wakesObserved reports whether the stack runs a listener whose sends and wake publishes the
+// harness's proxies record.
+func (s *identifierRoleStack) wakesObserved() bool {
+	return s.runsListener() && s.Probes != nil && s.Probes.ListenerProxy != nil && s.Probes.ListenerNATS != nil
+}
+
+func (s *identifierRoleStack) wakeMark() identifierWakeMark {
+	if !s.wakesObserved() {
+		return identifierWakeMark{}
+	}
+	return identifierWakeMark{sends: s.Probes.ListenerProxy.SendMark(), wakes: s.Probes.ListenerNATS.WakeMark()}
+}
+
+// awaitOwedWakes waits until each send the stack's listener answered since mark to a target session
+// that owes the target's agent wake (identifierSendOwesWake) has that wake published on the shared
+// wake subject and acknowledged by the stream's reply, as stored or as a duplicate of a copy stored
+// before, and, where want names a session, until a send to want that owes its wake is among them. A
+// send that names no target session, a role's, owes no agent wake. It answers how many wakes each
+// target was owed. The wait wakes on each send the listener answers and each publish and reply the
+// NATS proxy relays, for at most bound; a send answer that reads as neither of the listener's
+// shapes, and a bound that passes first, fail, naming the stack.
+func (s *identifierRoleStack) awaitOwedWakes(ctx context.Context, mark identifierWakeMark, want string, bound time.Duration) (map[string]int, error) {
+	if !s.wakesObserved() {
+		if want != "" {
+			return nil, fmt.Errorf("%s runs no listener whose wakes the harness observes", s.Role)
+		}
+		return nil, nil
+	}
+	timer := time.NewTimer(max(bound, 0))
+	defer timer.Stop()
+	for {
+		sends, sent := s.Probes.ListenerProxy.Sends(mark.sends)
+		wakes, published := s.Probes.ListenerNATS.WakePublishes(mark.wakes)
+		owed, total := map[string]int{}, 0
+		for _, send := range sends {
+			if send.Target == "" {
+				continue
+			}
+			owes, err := identifierSendOwesWake(send.Status, send.Answer)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", s.Role, err)
+			}
+			if owes {
+				owed[send.Target]++
+				total++
+			}
+		}
+		missing := identifierWakesUnacked(owed, wakes)
+		if (want == "" || owed[want] > 0) && missing == 0 {
+			if total == 0 {
+				return nil, nil
+			}
+			return owed, nil
+		}
+		select {
+		case <-sent:
+		case <-published:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%s: awaiting the agent wakes its listener's sends owe: %w", s.Role, ctx.Err())
+		case <-timer.C:
+			if want != "" && owed[want] == 0 {
+				return nil, fmt.Errorf("%s listener answered no send to the lapsed target that owes its wake within %s", s.Role, bound)
+			}
+			return nil, fmt.Errorf("%s listener had no wake report acknowledged for %d of the %d agent wakes its sends owed within %s", s.Role, missing, total, bound)
+		}
+	}
+}
+
+// identifierWakesUnacked is how many of the agent wakes owed, by target, no acknowledged publish of
+// wakes answers: one on the shared wake subject of an agent report (identifierAgentWakeKind) of the
+// target's session, which both builds publish (publishWakeReport, cmd/listener/wake.go:220-233 at W,
+// storeWakeCopies :428-433 at B).
+func identifierWakesUnacked(owed map[string]int, wakes []identifierWakePublish) int {
+	acked := map[string]int{}
+	for _, wake := range wakes {
+		if wake.Subject == bus.LegionWakeTopic && wake.Kind == identifierAgentWakeKind && wake.acked() {
+			acked[wake.Session]++
+		}
+	}
+	missing := 0
+	for session, n := range owed {
+		missing += max(n-acked[session], 0)
+	}
+	return missing
+}
+
+// TestIdentifierWakesUnackedCountsTheBuildsAgentReport holds the owed-wake count
+// (identifierWakesUnacked) to the agent report each build publishes: an acknowledged report of
+// identifierAgentWakeKind on the shared wake subject answers its target's owed wake, as a duplicate
+// too, and a report of the kind agent, which no build publishes, one of another kind, one the stream
+// did not acknowledge, one it refused and one of another session answer none.
+func TestIdentifierWakesUnackedCountsTheBuildsAgentReport(t *testing.T) {
+	t.Parallel()
+	acked := identifierWakePublish{Subject: bus.LegionWakeTopic, Kind: identifierAgentWakeKind, Session: "sess-a", Replied: true, Stream: bus.Stream, Seq: 7}
+	for _, c := range []struct {
+		name    string
+		change  func(*identifierWakePublish)
+		missing int
+	}{
+		{"an acknowledged agent report", func(*identifierWakePublish) {}, 0},
+		{"a duplicate of a stored agent report", func(w *identifierWakePublish) { w.Duplicate = true }, 0},
+		{"a report of the kind agent", func(w *identifierWakePublish) { w.Kind = "agent" }, 1},
+		{"a followed topic's report", func(w *identifierWakePublish) { w.Kind = "followed_topic" }, 1},
+		{"a report with no reply", func(w *identifierWakePublish) { w.Replied, w.Stream, w.Seq = false, "", 0 }, 1},
+		{"a refused report", func(w *identifierWakePublish) { w.Stream, w.Seq, w.Error = "", 0, "refused" }, 1},
+		{"another session's report", func(w *identifierWakePublish) { w.Session = "sess-b" }, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			wake := acked
+			c.change(&wake)
+			if missing := identifierWakesUnacked(map[string]int{"sess-a": 1}, []identifierWakePublish{wake}); missing != c.missing {
+				t.Errorf("missing=%d, want %d", missing, c.missing)
+			}
+		})
+	}
+}
+
+// storedAgentWakes is each message the notification stream holds at or below head on the shared
+// wake subject whose Nats-Msg-Id is an agent wake key of one of sessions
+// (legion.wake.agent.<session>.<dedupe key>, agentWakeID at B), read one after another with
+// STREAM.MSG.GET and next_by_subj, as the listener reads a stored copy
+// (bus.Client.NextStoredMessage).
+func (s *identifierRoleStack) storedAgentWakes(ctx context.Context, sessions []string, head uint64) ([]identifierStoredWake, error) {
+	if s.Probes == nil || s.Probes.NATSConn == nil {
+		return nil, fmt.Errorf("%s has no NATS connection to read its stored wakes on", s.Role)
+	}
+	var out []identifierStoredWake
+	for seq := uint64(1); seq <= head; {
+		request, err := json.Marshal(struct {
+			Seq     uint64 `json:"seq"`
+			NextFor string `json:"next_by_subj"`
+		}{seq, bus.LegionWakeTopic})
+		if err != nil {
+			return nil, err
+		}
+		reply, err := s.Probes.NATSConn.RequestWithContext(ctx, "$JS.API.STREAM.MSG.GET."+bus.Stream, request)
+		if err != nil {
+			return nil, fmt.Errorf("%s: read the stream's wake reports from sequence %d: %w", s.Role, seq, err)
+		}
+		var answer struct {
+			Message *struct {
+				Subject string `json:"subject"`
+				Seq     uint64 `json:"seq"`
+				Header  []byte `json:"hdrs"`
+			} `json:"message"`
+			Error *struct {
+				Code        int    `json:"code"`
+				Description string `json:"description"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(reply.Data, &answer); err != nil {
+			return nil, fmt.Errorf("%s: decode the stream's wake report from sequence %d: %w", s.Role, seq, err)
+		}
+		if answer.Error != nil && answer.Error.Code == http.StatusNotFound {
+			break
+		}
+		if answer.Error != nil || answer.Message == nil || answer.Message.Seq < seq {
+			return nil, fmt.Errorf("%s: the stream answered no wake report from sequence %d (%+v)", s.Role, seq, answer.Error)
+		}
+		if answer.Message.Seq > head {
+			break
+		}
+		msgID := identifierNATSHeaderValue(answer.Message.Header, "Nats-Msg-Id")
+		if slices.ContainsFunc(sessions, func(session string) bool { return strings.HasPrefix(msgID, "legion.wake.agent."+session+".") }) {
+			out = append(out, identifierStoredWake{Sequence: answer.Message.Seq, Subject: answer.Message.Subject, MsgID: msgID})
+		}
+		seq = answer.Message.Seq + 1
+	}
+	return out, nil
 }
 
 // effectEndpoints is, by call log, the host s's own stand-in answers that log's calls on, as
