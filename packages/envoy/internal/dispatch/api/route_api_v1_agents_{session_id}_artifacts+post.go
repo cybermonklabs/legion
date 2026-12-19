@@ -4,7 +4,7 @@ import (
 	"net/http"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1AgentsSessionIdArtifacts = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/agents/{session_id}/artifacts",
 	Auth:    authAny,
@@ -30,6 +30,8 @@ var _ = declareRoute(routeDecl{
 		"holds /, ?, #, whitespace, a control character or a character that ends a reference in text " +
 		"(<>\"'`[]|) is 400 INVALID_SESSION_ID on every agent artifact route.",
 	Handler:    (*server).uploadAgentArtifact,
+	Replay:     uploadReplayV1,
+	BodyLimit:  uploadBodyLimit,
 	Successor:  successorIs(http.MethodPost, "/agents/{session_id}/artifacts"),
 	WriteClass: scopeSession,
 	Shape: routeShape{

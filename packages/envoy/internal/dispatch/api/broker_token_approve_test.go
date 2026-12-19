@@ -243,26 +243,22 @@ func TestABoxSignInsApproveTokenActsWithPersonAndApproveAndNeverP0(t *testing.T)
 }
 
 // credentialCreationRows is the fixed inventory. A nil state list marks a whole row.
-var credentialCreationRows = map[string][]string{
-	"POST /api/v1/me/agent-tokens":                    nil,
-	"PATCH /api/v1/me/agent-tokens/{id}":              nil,
-	"POST /api/v2/me/agent-tokens":                    nil,
-	"PATCH /api/v2/me/agent-tokens/{id}":              nil,
-	"POST /api/v1/credential-requests/machine-lookup": nil,
-	"POST /api/v1/credential-requests/{id}/approve":   nil,
-	"POST /api/v1/credential-requests/{id}/deny":      nil,
-	"POST /api/v2/machine-login-lookups":              nil,
-	"PUT /api/v2/credential-requests/{id}/state":      {"approved", "denied"},
+var credentialCreationRows = map[string][]string{}
+
+// AddCredentialCreationRows adds entries to credentialCreationRows, each from the module file of its route (addToMap).
+func AddCredentialCreationRows(entries map[string][]string) struct{} {
+	return addToMap("credentialCreationRows", credentialCreationRows, entries, servedAsKeyed)
 }
 
-func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *testing.T) {
-	t.Parallel()
+// everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken is
+// TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken's walk of routes, the
+// composed routes, each held to credentialCreationRows and each row of it sent to the rig.
+func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *testing.T, routes []apiRoute) {
 	broker, rig := newCredentialRelayRig(t)
 	caller := newBrokerCaller(t)
 	const token = "confirmed-box-with-approve"
 	rig.broker.Says(token, signInApproveAnswer(caller.jkt))
 	existing := mintPersonalToken(t, rig.handler, brokerTestPerson, "existing", []string{model.ScopePerson})
-	routes := rig.served.routes()
 	t.Run("declarations", func(t *testing.T) {
 		seen := 0
 		for _, route := range routes {

@@ -205,7 +205,7 @@ type issueFiltersV2 struct {
 	pageQuery
 	// Sort is status, the default, or rank, the one board order across every project
 	// (issuelist.SortRank); -status and -rank read each backwards.
-	Sort   querySort `query:"sort" enum:"status,rank" default:"status"`
+	Sort   QuerySort `query:"sort" enum:"status,rank" default:"status"`
 	Status []string  `query:"status"`
 	Parent string    `query:"parent"`
 	Label  []string  `query:"label"`

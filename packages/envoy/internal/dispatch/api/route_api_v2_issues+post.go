@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePostIssues = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues", Auth: authAny, Versions: onlyV2,
 		Description: fmt.Sprintf("Create an issue, a bearer naming its session in actor: a "+

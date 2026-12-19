@@ -14,6 +14,7 @@ var _ = declareRoute(routeDecl{
 		" Read-only tokens are stored in agent_read_tokens, so a build without that table returns 401 for them. Settings labels read as \"Read only\", p0 as \"Set P0\", and issue-create as \"Create issues\". It offers p0 and issue-create only after GET /api/v1/whoami names the corresponding scope. A confirmed box sign-in token gets 403 BROWSER_SIGN_IN_REQUIRED on this route.",
 	Handler:           (*server).createAgentToken,
 	CreatesCredential: true,
+	AnswerHoldsSecret: true,
 	Successor:         successorIs(http.MethodPost, "/me/agent-tokens"),
 	WriteClass:        scopeSession,
 	OAuthScopes:       routeScopeSet{model.ScopePerson, model.ScopeApprove},

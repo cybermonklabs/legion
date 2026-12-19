@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -44,7 +45,7 @@ func (state *startupState) prepareServer() {
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 	})
 
-	routesHandler, background := routes.New(appCtx)
+	routesHandler, background := routes.New(appCtx, app.MountAPI)
 	if err := background.PrepareOpenAPI(); err != nil {
 		slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
 		cancel()

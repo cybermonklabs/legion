@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePutResultsIdState = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/results/{id}/state", Auth: authAny, Versions: onlyV2,
 		Description: "Retract one recorded result, with the reason it is wrong, a bearer " +

@@ -66,7 +66,7 @@ func keyedSend(t *testing.T, handler http.Handler, method, target string, body m
 }
 
 // The census: every keyed route whose kept answer can carry the text of a comment or of an issue
-// message and is not answered by a reread of the post (keyedRereads, whose rows are
+// message and is not answered by a reread of the post (routeDecl.Reread, whose rows are
 // TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow), one row each. A row's write is sent
 // under a key and answers the deleted text - a post's snippet in a related-item check, in its own
 // route or in a write's advice; a document version an accept named after a suggestion's body; a
@@ -113,7 +113,7 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 
 	rows := []struct {
 		route string
-		// recovered is a route that commits a recovery point (keyedReplays), and carries one whose
+		// recovered is a route that commits a recovery point (routeDecl.Replay), and carries one whose
 		// first answer holds a member a replay keeps (replayKeptMembers): an issue's post carries
 		// the write's advice, and a project document's comment carries none (createCommentFor).
 		// afresh is a recovered row whose first answer holds the deleted text only in what the

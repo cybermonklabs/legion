@@ -24,8 +24,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
-- A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
-  A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
+- A route is one operation file in its module's operation package and one binding in its module's handler package.
+  Its policy comes from the operation or the module's defaults, and its entries go in the module's own test files.
+  A route still in package `api` keeps its route file there until its module moves; there a new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
@@ -74,6 +75,10 @@ The three share one module, which pins their dependency versions, and one image;
   CI's lint refuses a new break, in an excluded file as in any other; to change the order, change a note and run `go run ./cmd/dispatch-modules write`.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
+- Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
+  The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
+  A route states its policy on its declaration, so no layer of the request chain compares a route's name.
+
 ## Decisions
 
 - Envoy holds no Legion workflow policy: the daemon decides what to do, and Envoy moves events to the right session.
@@ -91,7 +96,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `docs/architecture.md`, then `cmd/listener/main.go`.
 
-- `cmd/dispatch/main.go` and `internal/dispatch/api/routes_table.go`.
+- `cmd/dispatch/main.go`, `internal/dispatch/app/compose.go` and `internal/dispatch/api/routes_table.go`.
 
 - `infra/README.md`.
 

@@ -344,8 +344,8 @@ func declaredOpenAPIParameters(t *testing.T, row apiRoute) []string {
 		if err != nil {
 			t.Fatalf("%s %s: %v", row.Method, row.Pattern, err)
 		}
-		for _, field := range query.fields {
-			parameters = append(parameters, "query:"+field.key)
+		for _, field := range query.Fields {
+			parameters = append(parameters, "query:"+field.Key)
 		}
 	} else if shape := row.shape(); shape.Params != nil {
 		structure := reflect.TypeOf(shape.Params)

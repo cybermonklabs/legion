@@ -86,8 +86,10 @@ func cutTokenRefusalDifference(response *httptest.ResponseRecorder, cut asof.Cut
 // on a row of kind answers, and a token that carries a cut never has it read.
 const malformedAsOf = "yesterday"
 
-// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends reads every route of kind answers, taken
-// from the routes' declarations (declaredReads), with a read-only token cut at the cut. The world
+// aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends is
+// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends's walk of routes, the composed routes with
+// their test hooks in. It reads every route of kind answers, taken from the declarations those
+// routes were mounted from (declaredReads), with a read-only token cut at the cut. The world
 // is the t-routes harness's (seedAsOfWorld), written again after the cut (writeAfterTheCut), and
 // each read is the harness's read of that route (asOfEqualityRows). For each read, the read-only
 // token that holds person and no cut, sent as_of at the cut, gives the answer the cut token must
@@ -99,8 +101,7 @@ const malformedAsOf = "yesterday"
 // same Dispatch-As-Of and Dispatch-As-Of-Absent, and the same body but for took_ms. A token whose
 // cut lost to its as_of, whose as_of was read at all, or that was answered the present, answers
 // otherwise.
-func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
-	t.Parallel()
+func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []apiRoute) {
 	rig := newAsOfRig(t)
 	world := seedAsOfWorld(t, rig.handler, rig.database)
 	rig.settle(t)
@@ -126,7 +127,7 @@ func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 		rows[row.route] = row
 	}
 	answers := 0
-	reads := declaredReads()
+	reads := declaredReads(declarationsOf(routes))
 	for _, name := range slices.Sorted(maps.Keys(reads)) {
 		if reads[name].AsOf != asOfAnswers {
 			continue

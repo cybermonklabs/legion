@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -17,10 +18,16 @@ var _ = declareRoute(routeDecl{
 		"reads by session topic and window start in one index condition. Migration 20261125131000 defines the " +
 		"index. For a window with few events from people, the planner can read " +
 		"events_person_words_with_declines by time and then filter by topic.",
-	Handler:   (*server).listSessionAnswers,
-	Successor: successorIs(http.MethodGet, "/agents/{session_id}/answers"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the window counts from the cut: since defaults to 72 hours before the cut, a since more than 7 days before the cut is 400 INVALID_QUERY, and a since after the cut answers no items. Each item has its words at the cut. An event in the window counts as outbox delivery to the session only if published_at is at or before the cut. If a qualifying event names the session's topic but has no such publication time, the answer leaves out both items and total."},
+	Handler:        (*server).listSessionAnswers,
+	AnswersLatency: true,
+	Successor:      successorIs(http.MethodGet, "/agents/{session_id}/answers"),
+	Read:           readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the window counts from the cut: since defaults to 72 hours before the cut, a since more than 7 days before the cut is 400 INVALID_QUERY, and a since after the cut answers no items. Each item has its words at the cut. An event in the window counts as outbox delivery to the session only if published_at is at or before the cut. If a qualifying event names the session's topic but has no such publication time, the answer leaves out both items and total."},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.SessionAnswersResponse{}, Params: sessionAnswersQuery{},
+	},
+	AbsentFields: []asof.AbsentField{
+		{Pointer: "/items", Reason: asof.ReasonSessionPublication},
+		{Pointer: "/items/*/ask/question", Reason: asof.ReasonAskWording},
+		{Pointer: "/total", Reason: asof.ReasonSessionPublication},
 	},
 })

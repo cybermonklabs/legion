@@ -46,7 +46,7 @@ func putChangesNothing[T any](sent, current T, setter putSetter, caller string) 
 // sameMembers reports whether two values of one type hold the same state, as putChangesNothing
 // compares a body with an object's present state.
 func sameMembers(sent, current reflect.Value) bool {
-	if sent.Type() == timeType {
+	if sent.Type() == TimeType() {
 		return sent.Interface().(time.Time).Equal(current.Interface().(time.Time))
 	}
 	switch sent.Kind() {

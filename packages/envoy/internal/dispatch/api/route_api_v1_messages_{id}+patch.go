@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRoute(routeDecl{
+var routePatchV1MessagesId = declareRoute(routeDecl{
 	Method:  http.MethodPatch,
 	Pattern: "/api/v1/messages/{id}",
 	Auth:    authAny,
@@ -16,6 +16,7 @@ var _ = declareRoute(routeDecl{
 		"PATCH /api/v2/messages/{id} succeeds this route and uses the same edit. The v2 route gives 404 " +
 		"MESSAGE_NOT_FOUND for a missing message.",
 	Handler:    (*server).editMessage,
+	Reread:     (*server).rereadMessage,
 	Successor:  successorIs(http.MethodPatch, "/messages/{id}"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "message", NotFound: apicode.NotFound},

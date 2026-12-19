@@ -4,23 +4,29 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-var authStartPath = routing.Mount(routing.RouterMux, http.MethodGet, "/auth/start", "Starts browser sign-in with the configured issuer.")
-var authCallbackPath = routing.Mount(routing.RouterMux, http.MethodGet, "/auth/callback", "Completes issuer sign-in and sets the session cookie.")
-var authLogoutPath = routing.Mount(routing.RouterMux, http.MethodPost, "/auth/logout", "Revokes the browser session and clears its cookie.")
-var authWhoamiPath = routing.Mount(routing.RouterMux, http.MethodGet, "/auth/whoami", "Returns the browser's sign-in status and identity.")
-var githubLinkStartRoute = routing.Mount(routing.RouterMux, http.MethodPost, githubLinkStartPath,
+// The modules whose code serves these mounts: identity's for the GitHub account link, and the
+// platform's for every other mount of this package, until each module's move takes its own.
+const (
+	identityModule = "identity"
+	platformModule = "platform"
+)
+
+var authStartPath = routing.Mount(platformModule, routing.RouterMux, http.MethodGet, "/auth/start", "Starts browser sign-in with the configured issuer.")
+var authCallbackPath = routing.Mount(platformModule, routing.RouterMux, http.MethodGet, "/auth/callback", "Completes issuer sign-in and sets the session cookie.")
+var authLogoutPath = routing.Mount(platformModule, routing.RouterMux, http.MethodPost, "/auth/logout", "Revokes the browser session and clears its cookie.")
+var authWhoamiPath = routing.Mount(platformModule, routing.RouterMux, http.MethodGet, "/auth/whoami", "Returns the browser's sign-in status and identity.")
+var githubLinkStartRoute = routing.Mount(identityModule, routing.RouterMux, http.MethodPost, "/auth/github/start",
 	"Starts linking the signed-in person's GitHub account through GitHub's OAuth web flow, apart from Dispatch sign-in.")
-var githubLinkCallbackRoute = routing.Mount(routing.RouterMux, http.MethodGet, githubLinkCallbackPath,
+var githubLinkCallbackRoute = routing.Mount(identityModule, routing.RouterMux, http.MethodGet, "/auth/github/callback",
 	"Takes GitHub's OAuth callback at the canonical origin and relays the code to the origin the link started at, exchanging nothing.")
-var githubLinkRelayRoute = routing.Mount(routing.RouterMux, http.MethodGet, githubLinkCompletePath,
+var githubLinkRelayRoute = routing.Mount(identityModule, routing.RouterMux, http.MethodGet, "/auth/github/complete",
 	"Serves the relay document that hands GitHub's code from the address's fragment to the link's completion.")
-var githubLinkCompleteRoute = routing.Mount(routing.RouterMux, http.MethodPost, githubLinkCompletePath,
+var githubLinkCompleteRoute = routing.Mount(identityModule, routing.RouterMux, http.MethodPost, "/auth/github/complete",
 	"Completes a GitHub account link for the person who started it, storing the sealed tokens of the verified GitHub account.")
-var cspReportsPath = routing.Mount(routing.RouterMux, http.MethodPost, cspReportsRoute,
+var cspReportsPath = routing.Mount(platformModule, routing.RouterMux, http.MethodPost, "/api/csp-reports",
 	fmt.Sprintf("Takes browser CSP reports without reading a credential or writing as anyone. "+
 		"The cookie-origin guard permits any cookie, Origin or Sec-Fetch-Site. "+
 		"Accepts application/csp-report and application/json as one {\"csp-report\": {...}} object, "+
@@ -42,7 +48,7 @@ var cspReportsPath = routing.Mount(routing.RouterMux, http.MethodPost, cspReport
 		"and no report lines, and the refused count shows whether the report count is complete. "+
 		"Other methods receive the unknown /api path's JSON 404.",
 		maxCSPReportPageBytes, float64(cspReportsPerSecond), cspReportBurst, maxCSPReportBytes>>10, cspReportBurst))
-var rumForwardRoute = routing.Mount(routing.RouterMux, http.MethodPost, rumForwardPath, "Forwards a signed-in browser's RUM batch to the configured RUM intake.")
-var githubRESTPath = routing.Mount(routing.RouterMux, "", githubapi.Prefix, "Proxies GitHub REST reads.")
-var dashboardPath = routing.Mount(routing.RouterMux, "", "/", "Serves the dashboard shell and its assets.")
-var devSignInPath = routing.Mount(routing.RouterMux, http.MethodGet, "/auth/_dev/signin", "Sets a session cookie without an issuer when local dev sign-in is enabled.")
+var rumForwardRoute = routing.Mount(platformModule, routing.RouterMux, http.MethodPost, "/api/v2/rum/forward", "Forwards a signed-in browser's RUM batch to the configured RUM intake.")
+var githubRESTPath = routing.Mount(platformModule, routing.RouterMux, "", "/api/github/rest/", "Proxies GitHub REST reads.")
+var dashboardPath = routing.Mount(platformModule, routing.RouterMux, "", "/", "Serves the dashboard shell and its assets.")
+var devSignInPath = routing.Mount(platformModule, routing.RouterMux, http.MethodGet, "/auth/_dev/signin", "Sets a session cookie without an issuer when local dev sign-in is enabled.")
