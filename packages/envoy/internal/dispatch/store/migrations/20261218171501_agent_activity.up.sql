@@ -217,9 +217,16 @@ $$;
 -- sorted order, then user_agent_unread's (login, session_id) pairs in sorted order, the orders of
 -- agent_activity_refresh and user_agent_unread_refresh. Each row it writes stays locked to the
 -- commit, so two transactions take the kept rows they share in one order, whatever order their
--- writes came in, and cannot deadlock on them; and taken at the commit, those rows are locked
--- after every lock the transaction's statements took. Every later trigger of the transaction finds
--- nothing owed and returns.
+-- writes came in. Before its first kept row it takes priority_members_lock
+-- (priority_members_lock_shared, 20261206010100: shared, or exclusive in a transaction a twin
+-- marked), as events_session_title takes it before a session's title row: a holder of that lock
+-- locks the kept rows of its own sessions at its commit, so no transaction may hold such a row while
+-- it waits for the lock (cmd/dispatch/README.md, the lock of priority_members). A transaction that
+-- appends an event of a session on one issue beside the same session's child made under a member
+-- would otherwise lock the session's agent_activity row in its settle, then wait for the lock in
+-- events_session_title, while the child's transaction holds the lock and waits for that row. Taken
+-- at the commit, the kept rows are locked after every lock the transaction's statements took.
+-- Every later trigger of the transaction finds nothing owed and returns.
 --
 -- Where a transaction sets its constraints immediate, each deferred trigger fires at the end of
 -- its statement right after its row's immediate one, since Postgres fires a row's triggers in name
@@ -246,6 +253,7 @@ begin
     return null;
   end if;
   perform pg_catalog.set_config('dispatch.kept_values_owed', '', true);
+  perform public.priority_members_lock_shared();
   for owed in
     with taken as (delete from pg_temp.agent_activity_owed returning session_id, counted)
     select session_id, bool_or(counted) as counted from taken group by session_id order by session_id
