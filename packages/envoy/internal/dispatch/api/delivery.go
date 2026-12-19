@@ -387,15 +387,6 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	// loses no consistency they had. Each takes one connection under a hold mark of its own
 	// (poolguard.ForConcurrentRead): on the request's shared mark one read's open cursor would refuse
 	// the rest. The run jobs depend on the runs, so they follow the runs within the runs' own read.
-	//
-	// A timeline request therefore holds up to eight of the request pool's connections
-	// (store.requestPoolSize) for the length of its longest read, where it held one at a time (the
-	// window's pull requests beside its runs, and its runs' two reads of jobs, run side by side
-	// within their own read). That is fine because none of them holds a lock or opens a
-	// transaction, so none waits on another caller or makes another caller wait on it: the
-	// deadlock the pool's guard exists to prevent needs a caller already holding a connection,
-	// which ForConcurrentRead refuses. A read past the pool's free connections waits for one, as
-	// any request does.
 	var deploys delivery.Deploys
 	independent := []func(ctx context.Context) error{
 		// The pull requests merged in the window, each with its attributed deploy, every deploy
