@@ -174,14 +174,20 @@ var (
 	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
 	ArtifactLinked       = both("ARTIFACT_LINKED", http.StatusBadRequest)
 	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
-	// ArtifactNotFound also answers a caller that cannot see a document's project (access.Resolve),
-	// as do IssueNotFound and ProjectNotFound for a path that names the document by its issue's or
-	// project's key. A route that reads the document by its id runs its handler, marked
-	// (markDocumentHidden), whose read by id gives the 404 of an id no document has; every other
-	// route is answered before its handler runs, from the caller's own spelling of the path
-	// (withinSeenDocument, missingDocumentAnswer, hiddenDocumentRefs in api's document_project.go).
-	// A short id that only such items carry answers as one that names none, and no candidates list
-	// names an item of a project the caller cannot see.
+	// ArtifactNotFound also answers a caller that cannot see a document's project, as do
+	// IssueNotFound and ProjectNotFound for a path that names the document by its issue's or
+	// project's key. A route whose path names a document is sightPath on that row, so the sight
+	// gate is its one rule and answers such a caller before the project check, the body's decoder,
+	// the Idempotency-Key layer or the route reads anything (api's sight.go). The two pairs held
+	// until a project is private (sightUntilPrivate), a person's read state of a document and the
+	// target of a document mark, are held behind the gate by a check of their own, on the viewer
+	// the gate resolved: a route that reads the document by its id runs its handler marked
+	// (markDocumentHidden), whose read by id gives the 404 of an id no document has, and the other
+	// is answered from the caller's own spelling of the path (withinSeenDocument,
+	// missingDocumentAnswer). A read whose query or body names a document answers it the same way
+	// (hiddenDocumentRefs, all in api's document_project.go). A short id that only such items carry
+	// answers as one that names none, and no candidates list names an item of a project the caller
+	// cannot see.
 	ArtifactNotFound = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
 	// ArtifactNotUntouched refuses the removal of a document that holds something or that
 	// something names, of the issue's spec, of a document that plays a role and of an artifact that
