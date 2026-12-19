@@ -10,8 +10,7 @@ test's own sockets.
 
 Every other test of the package's race build runs in api_test's shards, which rules_go's test main
 deals by each test's place in the binary's list (bazel/go/defs.bzl's go_test shards), so a test
-added, renamed or removed needs no edit here or in BUILD.bazel. The tests that read the whole
-repository are in no list here: they are REPOSITORY_WALKS of the package's BUILD.bazel.
+added, renamed or removed needs no edit here or in BUILD.bazel.
 """
 
 NO_DATABASE = [
@@ -141,7 +140,6 @@ NO_DATABASE = [
     "TestEachFieldOfAStatusChangesRecoveryPointIsTaggedWithItsMember",
     "TestEachLetterOfTheLegionLabelFoldsOnlyBetweenItsASCIICases",
     "TestEachPipelineInputChangesTheVersion",
-    "TestEachRouteIsDeclaredInTheFileItsNameNames",
     "TestEachSocketsAgeFallsInItsWindow",
     "TestEmbeddingsKindsBoundReadsEachFormOfABound",
     "TestEqualPipelineInputsGiveOneVersion",
@@ -151,7 +149,6 @@ NO_DATABASE = [
     "TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument",
     "TestEveryAnswersRouteHasAnEqualityRow",
     "TestEveryArtifactSlugReadsBackAsItsArtifact",
-    "TestEveryCallerOfRunSearchIsAnEntryPointTheRecordTestDrives",
     "TestEveryEnumSitsWhereItsGoFieldPutsIt",
     "TestEveryGETRouteStatesOneReadClass",
     "TestEveryGETRowHasADrive",
@@ -166,7 +163,6 @@ NO_DATABASE = [
     "TestEveryMutatingRouteIsClassed",
     "TestEveryNodeStateAndVisibilityEnumIsTheStoresValues",
     "TestEveryProjectAddressHasAnAddressedWrite",
-    "TestEveryQueryKeyAHandlerReadsIsNamedByItsParameters",
     "TestEveryRefusalTheRoundTripsDeclareHasATextRefusalRow",
     "TestEveryResponseFieldHasOneClass",
     "TestEveryRouteKeyedByADocumentHasItsDeletedAnswer",
@@ -178,6 +174,7 @@ NO_DATABASE = [
     "TestEverySendHeldPastTheThresholdIsReportedOnce",
     "TestEverySendOnAHeldLaneIsCounted",
     "TestEveryStatusFallsInOneGroup",
+    "TestEveryTSGateNameIsDeclared",
     "TestEveryTestCallsParallelOrSaysWhyNot",
     "TestEveryV1RowNamesItsV2Route",
     "TestEveryVersionOperationDeclaresTheDownloadParameterInTheOpenAPIDocument",
@@ -212,7 +209,6 @@ NO_DATABASE = [
     "TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg",
     "TestNoRouteIsDeclaredTwice",
     "TestNoSchemaRequiresOneNameTwice",
-    "TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters",
     "TestOneConditionOneCode",
     "TestOneMergeSendsOnlyTheCountsItMoved",
     "TestOpenAPIDocumentDeclaresEverySchemaItReferences",
@@ -241,7 +237,6 @@ NO_DATABASE = [
     "TestRouteShapesDescribeASuccess",
     "TestRouteStatusFilterTakesHolderUnresponsive",
     "TestRoutesTablePinsEveryRegisteredRoute",
-    "TestRunSearchWithoutAnOriginDoesNotTypeCheck",
     "TestScanRowsReadsEveryScanNodeOfAPlan",
     "TestSearchFallbackReasonReadsTheContexts",
     "TestSearchKindFilterIsLiteralSQLThatBindsNothing",
@@ -287,17 +282,14 @@ NO_DATABASE = [
     "TestTheKeywordFallbacksOutcomeReadsTheContexts",
     "TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut",
     "TestTheLiveFixturesAreWhatTheDiffWrites",
-    "TestTheLockSiteListNamesTheSendersLocks",
     "TestTheLockTablePlacesEveryWriterTheCensusNames",
     "TestTheLongestAcceptedSummaryFitsTheBoundAtEveryVersion",
     "TestTheMentionDrainGivesBackItsClaimsAfterItsSendContextIsCancelled",
     "TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEachLine",
     "TestTheMutatingRoutesNoToolSpecNames",
     "TestTheParallelFillAnswersTheTreeOfEveryRowInOrder",
-    "TestThePlainPunctuationIsWhatItsDocCommentLists",
     "TestThePointerRouteKindEnumIsTheStoresPointerKinds",
     "TestTheProjectCreateRouteNamesItsDefaultAssigneeFieldAndRefusal",
-    "TestTheQueryKeyWalkSeesEveryFormThisPackageReadsAKeyIn",
     "TestTheRankingIsTheKeywordArmsLessTheRankFreeArms",
     "TestTheReasonOfAnUnknownCheckNamesAPassAndAFailAtAnyOfItsHeads",
     "TestTheReferenceTargetsETagHashesAMembersStatus",
