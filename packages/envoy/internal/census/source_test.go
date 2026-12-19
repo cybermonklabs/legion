@@ -189,6 +189,25 @@ func TestCallbackMachineFactsSurviveRenewalAndDeletion(t *testing.T) {
 	}
 }
 
+// A session the listener's cache already holds when the census starts, its admission token long
+// set, has its machine recorded at that first sight: no token change and no callback is needed,
+// so one registration through a third machine keeps the window incomplete.
+func TestASessionInTheFirstSnapshotHasItsMachineRecordedAtFirstSight(t *testing.T) {
+	t.Parallel()
+	window := time.Unix(1000, 0)
+	written := window.Add(time.Second).UnixMilli()
+	cache := &callbackCache{rows: map[string]session.Registration{
+		"third":      {AdmissionToken: token("a"), MachineID: "laptop", UpdatedAt: written, WrittenAt: written},
+		"configured": {AdmissionToken: token("b"), MachineID: "gke", UpdatedAt: written, WrittenAt: written},
+	}}
+	source := newListenerSource(cache, nil, machines)
+	defer source.stop()
+	seen := map[string]bool{}
+	if older := source.writesSince(window.UnixNano(), func(machine string) { seen[machine] = true }); older || !seen[""] || !seen["gke"] {
+		t.Fatalf("the first snapshot's machines read %v, older build %v; want the unexpected machine and gke", seen, older)
+	}
+}
+
 type movingClock struct {
 	mu sync.Mutex
 	at time.Time

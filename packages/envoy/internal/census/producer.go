@@ -15,6 +15,8 @@ import (
 
 var errFenced = errors.New("census clock ownership changed")
 
+var errRecordBound = errors.New("the census keeps its bound of state records")
+
 type storage interface {
 	readClock(context.Context) (clockEntry, error)
 	writeClock(context.Context, uint64, clockRecord) (clockEntry, error)
@@ -64,17 +66,33 @@ func WithTick(tick time.Duration) Option {
 	return func(p *Producer) { p.tick = tick }
 }
 
+// MaxStateRecords is the most census state records a producer keeps: twice the ten-times
+// known-session subject count of the 2026-12-10 reading (2 × 354,130). A record lives only
+// while its session's known-session record exists, and both share the bucket's 30-day age, so
+// the rows held at any time are at most the known population of 30 days ago plus today's.
+const MaxStateRecords = 708_260
+
+// WithRecordBound sets the most state records the producer keeps, in place of MaxStateRecords,
+// for a test. No deployment sets it.
+func WithRecordBound(bound int) Option {
+	return func(p *Producer) { p.bound = bound }
+}
+
 // Producer runs the absence census. Every listener runs one; the holder of the clock lease
 // computes and exports the aggregate.
 type Producer struct {
-	config    Config
-	tick      time.Duration
-	owner     string
-	store     storage
-	source    source
-	log       *slog.Logger
-	refused   *metrics.Counter
-	published atomic.Pointer[report]
+	config  Config
+	tick    time.Duration
+	owner   string
+	store   storage
+	source  source
+	log     *slog.Logger
+	refused *metrics.Counter
+	// bound is the most state records kept (MaxStateRecords); boundRefused counts each record
+	// refused past it.
+	bound        int
+	boundRefused *metrics.Counter
+	published    atomic.Pointer[report]
 
 	clock           clockEntry
 	seenRevision    uint64
@@ -96,7 +114,7 @@ type Producer struct {
 
 // New registers the census metrics. A disabled producer stores nothing and exports no aggregate.
 func New(met *metrics.Registry, log *slog.Logger, config Config, options ...Option) *Producer {
-	p := &Producer{config: config, tick: Tick, owner: id.New(), log: log}
+	p := &Producer{config: config, tick: Tick, bound: MaxStateRecords, owner: id.New(), log: log}
 	for _, option := range options {
 		option(p)
 	}
@@ -278,11 +296,30 @@ func (p *Producer) startAgain(why cause) {
 // revision written. No record is ever deleted: the bucket's age removes one no owner keeps.
 // owned is false once a write found the clock moved.
 func (p *Producer) settle(ctx context.Context, clock clockEntry, desired map[string]absenceRecord) (settled, owned bool) {
-	refresh := p.store.maxAge() / 2
+	age := p.store.maxAge()
+	refresh := age / 2
+	if age > 0 {
+		// A record written a whole age ago is gone from the bucket and no longer counts against
+		// the bound.
+		for key, mark := range p.written {
+			if clock.Stored.Sub(mark.Written) >= age {
+				delete(p.written, key)
+			}
+		}
+	}
 	settled = true
 	for key, record := range desired {
 		old, found := p.written[key]
 		if found && old.Record == record && (refresh <= 0 || clock.Stored.Sub(old.Written) < refresh) {
+			continue
+		}
+		if !found && len(p.written) >= p.bound {
+			// Refused before any write, so the census never takes room the bucket's other writers
+			// need. The session it would record is not counted, so the pass stays unsettled and
+			// the capture incomplete.
+			p.boundRefused.Inc()
+			p.failed("store a state record past the census's bound", errRecordBound, false)
+			settled = false
 			continue
 		}
 		if err := p.store.put(ctx, clock.Revision, key, record); err != nil {

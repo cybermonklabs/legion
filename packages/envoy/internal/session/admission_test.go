@@ -3,10 +3,47 @@ package session
 import (
 	"encoding/json"
 	"math"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
+
+// recordWriters maps each method of SessionRegistry that writes a session's record to the case of
+// TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken that writes through it.
+var recordWriters = map[string]string{
+	"Put":                "registration",
+	"PutWithin":          "registration",
+	"PutClearingGap":     "role claim",
+	"RenewWithin":        "edge renewal",
+	"SetRepositoryGap":   "gap set",
+	"ClearRepositoryGap": "gap clear",
+}
+
+// recordNonWriters are the other methods of SessionRegistry: each reads, deletes a record, or
+// moves or ends the cache's watcher, and writes no record's value.
+var recordNonWriters = []string{
+	"CacheReady", "CacheSize", "CachedRegistration", "CopyRegistrations", "Delete", "DeleteIf",
+	"Disconnected", "EndWatch", "EntryState", "Get", "LastSeen", "List", "ListByIDs", "LiveCount",
+	"Lookup", "NeedsRead", "Observe", "OnChange", "OnDelete", "OnLapse", "Ping", "PruneLapsed",
+	"ReapSessions", "Refresh", "RefreshFromLeader", "Rewatch", "Servable",
+	"SetStoredByWriterSeamForTest", "SetTTL", "StartSessionReaper", "StopWatch", "StoredByWriter",
+	"TTL", "WaitForCacheReady", "WaitForCompleteRead", "WatchErr", "Windows",
+}
+
+// A method added to the registry must say whether it writes a record, and a writer must have its
+// case in the stamp test below, so no later writer can skip written_at unseen.
+func TestEveryRegistryMethodIsInTheRecordWriterInventory(t *testing.T) {
+	t.Parallel()
+	registry := reflect.TypeFor[*SessionRegistry]()
+	for i := range registry.NumMethod() {
+		name := registry.Method(i).Name
+		if _, writes := recordWriters[name]; !writes && !slices.Contains(recordNonWriters, name) {
+			t.Errorf("SessionRegistry.%s is in neither recordWriters nor recordNonWriters", name)
+		}
+	}
+}
 
 // Every writer of a session's record: the registration's PutWithin, the role claim's refresh,
 // the edge's renewal and the gap mark's set and clear. Each stamps written_at equal to the
@@ -62,6 +99,7 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 			t.Fatal(err)
 		}
 	}
+	covered := map[string]bool{"registration": true}
 	for _, row := range []struct {
 		name   string
 		renews bool
@@ -77,6 +115,7 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 			return reg.ClearRepositoryGap(t.Context(), key, "owed")
 		}},
 	} {
+		covered[row.name] = true
 		t.Run(row.name, func(t *testing.T) {
 			olderBuild(t)
 			if err := row.write(); err != nil {
@@ -96,6 +135,11 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 				t.Fatal("the write lost a newer build's key")
 			}
 		})
+	}
+	for method, written := range recordWriters {
+		if !covered[written] {
+			t.Errorf("SessionRegistry.%s writes a record through case %q, which this test does not run", method, written)
+		}
 	}
 	if _, _, _, err := reg.PutClearingGap(t.Context(), "claim-without-admission", "listener", true, nil); err != nil {
 		t.Fatal(err)

@@ -96,3 +96,35 @@ func TestCensusKeysReachOnlyAnEnabledCensusViewAndNoKnownSessionReader(t *testin
 		})
 	}
 }
+
+// The bucket's age removes a census row as it removes a record, and no watcher delivers that
+// removal, so the sweep drops from the census view a row as old as the retention, and the view
+// holds no more than the bucket keeps.
+func TestTheSweepDropsACensusRowAsOldAsTheRetentionFromItsView(t *testing.T) {
+	t.Parallel()
+	client := setupNATS(t)
+	clock := &knownClock{at: time.Now()}
+	known := openKnownOn(t, client.Conn, clock.Now, WithKnownSessionCensusView(true))
+	key := CensusKeyPrefix + "s." + strings.Repeat("e", 64)
+	if _, err := watchHandle(known).Put(key, []byte(censusRows[key])); err != nil {
+		t.Fatal(err)
+	}
+	if observed, err := known.Observe(t.Context(), 5*time.Second); err != nil || !observed.CaughtUp {
+		t.Fatalf("the watcher did not apply the census row: %+v, %v", observed, err)
+	}
+	held := func() int {
+		rows := 0
+		known.EachCensusRow(func(string, CensusRow) { rows++ })
+		return rows
+	}
+	clock.set(clock.Now().Add(KnownSessionRetention - time.Minute))
+	known.sweep()
+	if held() != 1 {
+		t.Fatal("the sweep dropped a census row younger than the retention")
+	}
+	clock.set(clock.Now().Add(2 * time.Minute))
+	known.sweep()
+	if held() != 0 {
+		t.Fatal("the census view still holds a row older than the retention, which the bucket has removed")
+	}
+}

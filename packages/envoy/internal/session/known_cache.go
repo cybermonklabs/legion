@@ -35,8 +35,8 @@ func (c knownCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 		c.s.markers.Delivered(entry, c.s.now())
 		return
 	}
-	// The census's keys go to a view of their own, which no read of known sessions and no sweep
-	// reaches, and only in a process whose census runs; every other process holds none of them.
+	// The census's keys go to a view of their own, which no read of known sessions reaches, and
+	// only in a process whose census runs; every other process holds none of them.
 	if strings.HasPrefix(entry.Key, CensusKeyPrefix) {
 		if c.s.censusView {
 			_ = c.s.census.Delivered(entry)

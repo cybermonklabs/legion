@@ -1388,11 +1388,11 @@ func (s *KnownSessions) pass(ctx context.Context) {
 
 // sweep drops every record that has aged out of KnownSessionRetention, giving back the strings and
 // topic lists it held, the keys of it this build does not name, and the index nodes its topics
-// alone kept. The bucket's TTL removes such a record with no record of the removal a watcher
-// delivers, so nothing else would ever drop it. The copy keeps the key's revision in its fence
-// (kvwatch.Copy.Remove) until a completed read finds the bucket no longer holds the key. It writes
-// nothing to the bucket: the touches that follow it in the pass are the sweep's only record writes
-// (touchDue).
+// alone kept, and every census row as old. The bucket's TTL removes such a record or row with no
+// record of the removal a watcher delivers, so nothing else would ever drop it. The copy keeps the
+// key's revision in its fence (kvwatch.Copy.Remove) until a completed read finds the bucket no
+// longer holds the key. It writes nothing to the bucket: the touches that follow it in the pass are
+// the sweep's only record writes (touchDue).
 func (s *KnownSessions) sweep() {
 	cutoff := s.cutoff()
 	s.mu.Lock()
@@ -1402,6 +1402,11 @@ func (s *KnownSessions) sweep() {
 			s.records.Remove(key)
 			s.topics.Remove(key)
 			delete(s.unknown, key)
+		}
+	}
+	for key, row := range s.census.All() {
+		if row.Written.UnixMilli() < cutoff {
+			s.census.Remove(key)
 		}
 	}
 }

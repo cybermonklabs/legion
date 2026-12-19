@@ -373,7 +373,7 @@ After a newer replica writes a marked run, that holder can wait up to `verifyCla
 | `ENVOY_GITHUB_REPOSITORY_RENAMES` | no | Comma-separated `<former owner>/<name>=<current owner>/<name>` pairs, read when GitHub webhooks are enabled: each GitHub envelope of a pair's current repository is published a second time under its former name, the copy differing only in its topic, so a session that subscribed before the rename keeps hearing about the repository. One-way. Spell the former name as GitHub spelled it, capitals included: a NATS subject is compared with case, so another spelling addresses every copy to a subject nothing subscribes to, and the start-up line names each pair's copy subject prefix. A value it cannot read refuses startup naming the variable (`internal/ghrename`). Keep it in step with the daemon's `repository_renames` in `legion.yaml`. |
 | `ENVOY_SLACK_SIGNING_SECRET` | conditional | Required when Slack webhooks are enabled. |
 | `ENVOY_WEBHOOK_BODY_BUDGET` | no | The bytes of webhook body the listener holds at once across every webhook route, a positive whole number; defaults to `67108864` (64 MiB). A body is charged as its bytes arrive and held until its handler returns; a delivery that finds no room within its route's wait (Slack 1 s, GitHub 5 s) is answered `503` with `Retry-After: 1`. The start logs the value (`listener webhook body budget: ...`), and any other value refuses startup naming the variable. |
-| `ENVOY_ABSENCE_CENSUS` | no | `off`, the default, or exactly `gke,envoy-hub` (either order). Enabled, one listener holds the `census.clock` lease in `envoy_known_sessions` and writes session state under `census.s.<SHA-256 of its id>`, with every write conditional on the clock's last sequence. Only a fresh owner exports the aggregate gauges on `/metrics`; disabled and nonowner processes export only `envoy_absence_census_owner 0` and their per-process refusal counter. Other machine ids keep the window incomplete, and a registry write with `written_at` absent or different from `updated_at` restarts it. Any other setting refuses startup naming the variable. See "Capturing the absence census" below before enabling or using a report. |
+| `ENVOY_ABSENCE_CENSUS` | no | `off`, the default, or exactly `gke,envoy-hub` (either order). Enabled, one listener holds the `census.clock` lease in `envoy_known_sessions` and writes session state under `census.s.<SHA-256 of its id>`, with every write conditional on the clock's last sequence. Only a fresh owner exports the aggregate gauges on `/metrics`; disabled and nonowner processes export only `envoy_absence_census_owner 0` and their per-process refusal counters, `envoy_absence_census_write_refused_total` and `envoy_absence_census_records_refused_total`. Other machine ids keep the window incomplete, and a registry write with `written_at` absent or different from `updated_at` restarts it. Any other setting refuses startup naming the variable. See "Capturing the absence census" below before enabling or using a report. |
 
 Once it serves, the listener logs one JSON line `"msg":"envoy-listener listening"` whose `addr` is
 the address it is bound to, in either mode: the port the kernel chose for `PORT=0` or for an
@@ -386,8 +386,23 @@ refuses the nkey (`nats: nkeys not supported by the server`) instead of connecti
 
 ## Capturing the absence census
 
-Before enabling the setting, verify that the storage capacity rows for both `envoy_sessions` and `envoy_known_sessions` include the census terms and have merged, and that both listener Deployments run a token-writing build.
-These are operator prerequisites; the listener does not check storage rows or deployed images.
+Before enabling the setting, read the census's fit in production, and verify that both listener Deployments run a token-writing build.
+These are operator prerequisites; the listener checks neither the fit nor the deployed images.
+The fit read sums three terms, each read at the same time:
+
+- the census's derived bound, 307,385,195 bytes: twice the ten-times known-session subject count of the 2026-12-10 reading (2 × 354,130), times the 434-byte encoded maximum of a census state record, plus the 355-byte clock record;
+
+- `envoy_known_sessions`' measured term: its largest stored bytes over the last 7 days, read with the query that sizes the bucket, whose subject count leaves out `census.` keys;
+
+- 86 bytes for each value of `envoy_sessions`, the growth described below, which every token-writing build adds even with the census off.
+
+The sum must fit in the least free file-store space among the NATS servers that hold a replica of either bucket, and each bucket's applied byte limit must hold its own terms.
+So the read takes both buckets' value counts, stored bytes and byte limits, and each of those servers' free file-store space.
+Record the read: its command, its time and each number.
+Read the fit again just before the change that sets the variable deploys, and record that read too.
+A read that does not fit leaves the census off until a later sizing gives the buckets room.
+The producer refuses a state record past 708,260 records (2 × 354,130) before it writes it, and counts each refusal in `envoy_absence_census_records_refused_total`; a refusal keeps the capture incomplete.
+
 The session registry's added fields grow each JSON value by at most 86 bytes: 53 for the 32-character lowercase-hex `admission_token`, and 33 for `written_at` at the largest positive int64.
 The census keeps its clock and session-state records in the existing known-session bucket without changing its retention, grants or topology.
 

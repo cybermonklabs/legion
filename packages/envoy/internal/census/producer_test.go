@@ -402,7 +402,8 @@ func TestADisabledCensusWritesNothingAndExportsNoAggregate(t *testing.T) {
 	for _, line := range strings.Split(body, "\n") {
 		if strings.HasPrefix(line, "envoy_absence_census_") &&
 			!strings.HasPrefix(line, "envoy_absence_census_owner ") &&
-			!strings.HasPrefix(line, "envoy_absence_census_write_refused_total ") {
+			!strings.HasPrefix(line, "envoy_absence_census_write_refused_total ") &&
+			!strings.HasPrefix(line, "envoy_absence_census_records_refused_total ") {
 			t.Fatalf("a disabled census exported an aggregate: %s", line)
 		}
 	}

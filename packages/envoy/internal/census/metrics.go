@@ -25,64 +25,56 @@ func (p *Producer) current() (report, bool) {
 func (p *Producer) registerMetrics(met *metrics.Registry) {
 	p.refused = met.NewCounter("envoy_absence_census_write_refused_total", "Census clock or state writes refused at the stream's byte bound in this process")
 	p.refused.Declare()
-	met.NewGaugeFunc("envoy_absence_census_owner", "1 while this listener exports a settled census capture whose clock write landed within one tick", func() int64 {
-		if _, owner := p.current(); owner {
-			return 1
-		}
-		return 0
-	})
-	owned := func(name, help string, value func(report) int64) {
-		met.NewOptionalGaugeFunc(name, help, func() (int64, bool) {
-			r, owner := p.current()
-			return value(r), owner
-		})
-	}
-	owned("envoy_absence_census_absent_sessions", "Decoded logical known sessions absent less than 72 observed hours; an upper bound", func(r report) int64 { return int64(r.absent) })
-	owned("envoy_absence_census_known_sessions", "Decoded logical known sessions at this capture", func(r report) int64 { return int64(r.known) })
-	owned("envoy_absence_census_capture_timestamp_seconds", "Stored time of the clock write behind this capture", func(r report) int64 { return r.capture / int64(time.Second) })
-	owned("envoy_absence_census_window_start_timestamp_seconds", "Stored time of the clock write that began the census window", func(r report) int64 { return r.start / int64(time.Second) })
-	owned("envoy_absence_census_observed_seconds", "Credited continuously observed census clock", func(r report) int64 { return int64(r.observed / uint64(time.Second)) })
-	owned("envoy_absence_census_paused_seconds", "Stored time in the census window that was not credited", func(r report) int64 { return int64(r.paused / uint64(time.Second)) })
-	owned("envoy_absence_census_unexpected_machine", "1 once a listener outside the census's configured machines registered a session in the window", func(r report) int64 {
-		if r.unexpected {
-			return 1
-		}
-		return 0
-	})
-	owned("envoy_absence_census_complete", "1 after 72 observed hours with settled writes, continuing observation and only configured machines", func(r report) int64 {
-		if r.complete {
-			return 1
-		}
-		return 0
-	})
-	met.NewGaugeSetFunc("envoy_absence_census_info", "The census method, window and bound, exported by its owner", func() []metrics.GaugeSample {
-		if _, owner := p.current(); !owner {
-			return nil
-		}
-		return []metrics.GaugeSample{{Labels: [][2]string{
-			{"method", method}, {"window", "72h"}, {"bound", "upper"},
-		}, Value: 1}}
-	})
-	met.NewGaugeSetFunc("envoy_absence_census_registering_machine", "1 for each configured machine that registered a session in the window, 0 for one that has not, exported by the owner", func() []metrics.GaugeSample {
+	p.boundRefused = met.NewCounter("envoy_absence_census_records_refused_total", "Census state records this process refused before writing them, past the census's bound of kept records")
+	p.boundRefused.Declare()
+	// One call reads the report for every gauge of a scrape, so no scrape pairs one capture's
+	// count with another's times, or an owner of 1 with no aggregate.
+	met.NewGaugeGroupFunc([]metrics.GaugeFamily{
+		{Name: "envoy_absence_census_owner", Help: "1 while this listener exports a settled census capture whose clock write landed within one tick"},
+		{Name: "envoy_absence_census_absent_sessions", Help: "Decoded logical known sessions absent less than 72 observed hours; an upper bound"},
+		{Name: "envoy_absence_census_known_sessions", Help: "Decoded logical known sessions at this capture"},
+		{Name: "envoy_absence_census_capture_timestamp_seconds", Help: "Stored time of the clock write behind this capture"},
+		{Name: "envoy_absence_census_window_start_timestamp_seconds", Help: "Stored time of the clock write that began the census window"},
+		{Name: "envoy_absence_census_observed_seconds", Help: "Credited continuously observed census clock"},
+		{Name: "envoy_absence_census_paused_seconds", Help: "Stored time in the census window that was not credited"},
+		{Name: "envoy_absence_census_unexpected_machine", Help: "1 once a listener outside the census's configured machines registered a session in the window"},
+		{Name: "envoy_absence_census_complete", Help: "1 after 72 observed hours with settled writes, continuing observation and only configured machines"},
+		{Name: "envoy_absence_census_info", Help: "The census method, window and bound, exported by its owner"},
+		{Name: "envoy_absence_census_registering_machine", Help: "1 for each configured machine that registered a session in the window, 0 for one that has not, exported by the owner"},
+		{Name: "envoy_absence_census_window_start_cause", Help: "Why the current census window started (first, older_build_write or clock_replaced), exported by the owner"},
+	}, func() [][]metrics.GaugeSample {
 		r, owner := p.current()
 		if !owner {
-			return nil
+			return [][]metrics.GaugeSample{{{Value: 0}}}
 		}
-		samples := make([]metrics.GaugeSample, 0, len(p.config.Machines))
+		one := func(value int64) []metrics.GaugeSample { return []metrics.GaugeSample{{Value: value}} }
+		flag := func(set bool) []metrics.GaugeSample {
+			if set {
+				return one(1)
+			}
+			return one(0)
+		}
+		machines := make([]metrics.GaugeSample, 0, len(p.config.Machines))
 		for at, machine := range p.config.Machines {
 			var value int64
 			if at < 8 && r.seen&(1<<at) != 0 {
 				value = 1
 			}
-			samples = append(samples, metrics.GaugeSample{Labels: [][2]string{{"machine", machine}}, Value: value})
+			machines = append(machines, metrics.GaugeSample{Labels: [][2]string{{"machine", machine}}, Value: value})
 		}
-		return samples
-	})
-	met.NewGaugeSetFunc("envoy_absence_census_window_start_cause", "Why the current census window started (first, older_build_write or clock_replaced), exported by the owner", func() []metrics.GaugeSample {
-		r, owner := p.current()
-		if !owner {
-			return nil
+		return [][]metrics.GaugeSample{
+			one(1),
+			one(int64(r.absent)),
+			one(int64(r.known)),
+			one(r.capture / int64(time.Second)),
+			one(r.start / int64(time.Second)),
+			one(int64(r.observed / uint64(time.Second))),
+			one(int64(r.paused / uint64(time.Second))),
+			flag(r.unexpected),
+			flag(r.complete),
+			{{Labels: [][2]string{{"method", method}, {"window", "72h"}, {"bound", "upper"}}, Value: 1}},
+			machines,
+			{{Labels: [][2]string{{"cause", r.cause.String()}}, Value: 1}},
 		}
-		return []metrics.GaugeSample{{Labels: [][2]string{{"cause", r.cause.String()}}, Value: 1}}
 	})
 }
