@@ -1067,8 +1067,9 @@ conflict, the walk stores the expiry notice below, whatever the copy's age, with
 `Envoy-Keep-Key` value as its dedupe key and `keep_for`, the keep time it was kept for, which is
 how a reader of the notice tells its kind (`bus.KeptCopyExpiry.CopyKind`); the expired count
 names it `kept_by="dispatch_keep_for"`. A Legion daemon's copy with a keep time names the daemon's
-session as its sender, so it is a copy owed a dead letter, which goes to that session's agent
-subject, and never a notice on Dispatch's expiry lane. A publish that names a Dispatch post and
+session as its sender, so it is a copy owed a dead letter, which goes to the daemon's report
+subject, `notifications.legion.<project>.reports` (`daemonReports`), and never a notice on
+Dispatch's expiry lane. A publish that names a Dispatch post and
 asks for a keep time stays a copy of that post, kept for that time on that time's lane.
 
 Each frame the listener stores for a holder of a send with a keep time carries both headers: the
