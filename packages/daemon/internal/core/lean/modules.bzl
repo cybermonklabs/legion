@@ -1767,6 +1767,9 @@ MODULES = {
     "Cores.Workflow.Witnesses.HandOffLegacy": [
         "Cores.Workflow.HandOffEndsWait",
     ],
+    "Cores.Workflow.Witnesses.HeadsRoutes": [
+        "Cores.Workflow.ProgressHeads",
+    ],
     "Cores.Workflow.Witnesses.Main9982": [
         "Cores.Workflow.Witnesses.MergedGate",
         "Cores.Workflow.Witnesses.UnreadReturn",
@@ -1994,6 +1997,7 @@ ENTRIES = {
             "Cores.Workflow.StartOneDecider",
             "Cores.Workflow.StartRunFrame",
             "Cores.Workflow.StartRunOnce",
+            "Cores.Workflow.Witnesses.HeadsRoutes",
             "Cores.Workflow.Witnesses.ReachFinishedOnMain",
             "Cores.Workflow.Witnesses.ReachMergeMissing",
             "Cores.Workflow.Witnesses.WorkStandsGap",

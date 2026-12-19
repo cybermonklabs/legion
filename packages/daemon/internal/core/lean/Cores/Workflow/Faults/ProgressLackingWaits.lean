@@ -253,12 +253,12 @@ theorem acts_okN (stepFn : State → Event → State × List Effect)
       (by decide +kernel),
     ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, ?_, h1, ?_, h2⟩ <;> inv_decide
 
-/-- The fact's loads (`FactLoads`) with the plant: its acts as `FactActsN` admits them, its write narrowed
-(`Progress.WriteNarrowed`: no end of every task) with the rows sorted, no act inside its close, and its result's lines
+/-- The fact's loads (`FactLoads`) with the plant: its acts as `FactActsN` admits them, the rows after its write
+sorted, no act inside its close, and its result's lines
 of the shape. -/
 theorem acts_loads : Progress.FactLoads stepWith before acts 100 [] :=
   ⟨acts_okN stepWith (by unfold IdsPositive; decide +kernel) (by unfold IdsPositive; decide +kernel),
-    ⟨Progress.writeNarrowed_of (by decide +kernel), by decide +kernel, trivial⟩, trivial, by decide +kernel⟩
+    ⟨by decide +kernel, trivial⟩, trivial, by decide +kernel⟩
 
 /-- With the plant, `c` is open and has no next move, whatever notices reach: passed, so neither idle nor waiting for
 its agent or a join; its head's read stands, so none is due; `a` is done and no task attests. -/

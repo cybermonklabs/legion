@@ -9,10 +9,11 @@ The guarantee (`ProgressStated.lean`) assumes of its start state, beside the inv
 evidence and the plan that every fact keeps, and of each fact the contracts of the loader and of the events it reads.
 
 `KeptAll s`: `Kept` (every pass records a read head, no passed task merges; `ProgressKept.lean`), `Heads.HeadsKept`
-(every pass the plan reads records a head; `ProgressHeads.lean`), its sibling `Heads.StartsKept` (a started task's needs
-are started tasks, a task that waits for its agent stands at a step; `ProgressHeads.lean`) and `SelfFrame` (a passed
-task that implements holds its own current pass at each of its attesting places, inductively;
-`ProgressSelfCoveredStep*.lean`).
+(every pass the plan reads records a head) or the ended state `Heads.EndedState` (every task done or verifying,
+waiting for nothing, after an end of every task: the leave, the close on the checks, the end of a change with no pull
+request; `ProgressHeads.lean`), its sibling `Heads.StartsKept` (a started task's needs are started tasks, a task that
+waits for its agent stands at a step; `ProgressHeads.lean`) and `SelfFrame` (a passed task that implements holds its own
+current pass at each of its attesting places, inductively; `ProgressSelfCoveredStep*.lean`).
 
 `FactLoads stepFn s acts at mid`: what a fact reads beside its contract `FactActs` (`Progress.lean`), each of the two
 proofs' act contracts, and the shape of the lines the fact leaves:
@@ -22,9 +23,8 @@ proofs' act contracts, and the shape of the lines the fact leaves:
   load). `FactActsN.toFactActs` drops the extras.
 - `ActsHeadsOf` for the acts and for the close's acts (`Heads.ActsHeads` over the step function `stepFn`): each report
   of the step its task stands at (`Heads.ReportOfStep`), each own pull request event that moves an implementation names
-  a head (`Heads.PullOfStep`), each write narrowed (`Heads.HeadsNarrowed`: no end of every task, `NotEndTasks`, until
-  the heads' walk takes `endTasks`), the rows after each write sorted
-  (`Heads.RowsSorted`, `load.go:439-441`).
+  a head (`Heads.PullOfStep`), the rows after each write sorted (`Heads.RowsSorted`, `load.go:439-441`). Every engine
+  write is admitted.
 - `shapes`: each task of the fact's result has the line's shape (`Heads.Shape`): fewer than `2 ^ 62` steps, the step
   places first, implementation and attestation only at a step place, a step place at all, each step of its role's
   phase. A loader contract: the plan's line is its steps, then the retro, then the merge (`plan.Line`,
@@ -35,7 +35,7 @@ proofs' act contracts, and the shape of the lines the fact leaves:
 
 `factOf_keptAll` and `runFacts_keptAll`: every fact, and every prefix of a run, keeps `KeptAll`. `excluded_of_stated`:
 on a state that keeps `Inv` and `KeptAll`, whose lines have the shape, the stated exclusions (`Close.StatedExcluded`)
-give all of `Close.Excluded`: `HeadsRecorded` by `Heads.headsRecorded_of_inv`, `¬ OwnAttestationStale` and
+give all of `Close.Excluded`: `HeadsRecorded` by `Heads.headsRecorded_of_keptOrEnded`, `¬ OwnAttestationStale` and
 `¬ FailedAtHead` by `SelfCovStep.excludes_of_frame`.
 -/
 
@@ -47,92 +47,23 @@ open Close (Excluded StatedExcluded)
 /-- **The evidence's and the plan's invariants a fact keeps besides `Inv`.** -/
 structure KeptAll (s : State) : Prop where
   kept : Kept s
-  heads : Heads.HeadsKept s
+  heads : Heads.HeadsKept s ∨ Heads.EndedState s
   starts : Heads.StartsKept s
   frame : SelfFrame s
 
-/-- `ts` is `s`'s tasks each ended as `EngineWrite.endTasks` ends them: done, waiting for nothing, but the merging
-task of an ended change (`leave = false`) verifying. -/
-def EndedTasks (s : State) (ts : List Task) (leave : Bool) : Prop :=
-  ts.length = s.tasks.length ∧ ∀ k < s.tasks.length, ts.getD k default =
-    { taskAt s k with state := (if leave = false ∧ merges (taskAt s k) = true then TaskVerifying else TaskDone),
-                      wait := "" }
-
-instance (s : State) (ts : List Task) (leave : Bool) : Decidable (EndedTasks s ts leave) := by
-  unfold EndedTasks; infer_instance
-
-/-- A write from `s` to `s'` is no end of every task (`EngineWrite.endTasks`: `s'` is `s` with its tasks ended,
-`EndedTasks`, and out of the workflow where it leaves), which `Heads.HeadsNarrowed` does not narrow yet. -/
-def NotEndTasks (s s' : State) : Prop :=
-  ∀ ts leave, s' = { s with tasks := ts, outOfWorkflow := leave || s.outOfWorkflow } → ¬ EndedTasks s ts leave
-
-/-- `NotEndTasks` of a concrete write: the written tasks are not every task ended, whether or not it leaves. -/
-theorem notEndTasks_of {s s' : State} (h : ∀ leave, ¬ EndedTasks s s'.tasks leave) : NotEndTasks s s' := by
-  intro ts leave he
-  have ht : s'.tasks = ts := by rw [he]
-  rw [← ht]
-  exact h leave
-
-/-- What the heads' walk asks of a write: it is no end of every task (`NotEndTasks`). -/
-def WriteNarrowed (s s' : State) : Prop := NotEndTasks s s'
-
-/-- `WriteNarrowed` of a concrete write, from its concrete premise (decidable on a concrete state). -/
-theorem writeNarrowed_of {s s' : State} (he : ∀ leave, ¬ EndedTasks s s'.tasks leave) : WriteNarrowed s s' :=
-  notEndTasks_of he
-
-/-- Every engine write `WriteNarrowed` admits is narrowed as `Heads.HeadsNarrowed` reads it: each constructor of the
-write but `endTasks` is narrowed as it stands (its premises are the write's own); `endTasks` is excluded. -/
-theorem headsNarrowed_of {s s' : State} {Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
-    (he : WriteNarrowed s s') : Heads.HeadsNarrowed hw := by
-  cases hw
-  case readAnswer => apply Heads.HeadsNarrowed.readAnswer <;> assumption
-  case joinAnswer => apply Heads.HeadsNarrowed.joinAnswer <;> assumption
-  case startRun => apply Heads.HeadsNarrowed.startRun <;> assumption
-  case runEnd => apply Heads.HeadsNarrowed.runEnd <;> assumption
-  case gitHub => apply Heads.HeadsNarrowed.gitHub <;> assumption
-  case snapshot => apply Heads.HeadsNarrowed.snapshot <;> assumption
-  case ancestry => apply Heads.HeadsNarrowed.ancestry <;> assumption
-  case engineMove => apply Heads.HeadsNarrowed.engineMove <;> assumption
-  case wanted => apply Heads.HeadsNarrowed.wanted
-  case endTasks ts leave h1 h2 _ => exact absurd ⟨h1, h2⟩ (he ts leave rfl)
-  case reviewHandler => apply Heads.HeadsNarrowed.reviewHandler <;> assumption
-  case roundSettle => apply Heads.HeadsNarrowed.roundSettle <;> assumption
-  case moved => apply Heads.HeadsNarrowed.moved <;> assumption
-  case closeHeldWrite => apply Heads.HeadsNarrowed.closeHeldWrite
-  case tell => apply Heads.HeadsNarrowed.tell <;> assumption
-  case waitAttest => apply Heads.HeadsNarrowed.waitAttest <;> assumption
-  case passHead => apply Heads.HeadsNarrowed.passHead <;> assumption
-  case joinAgain => apply Heads.HeadsNarrowed.joinAgain <;> assumption
-  case readyJoin => apply Heads.HeadsNarrowed.readyJoin <;> assumption
-  case runStarted => apply Heads.HeadsNarrowed.runStarted <;> assumption
-  case signedOff => apply Heads.HeadsNarrowed.signedOff <;> assumption
-  case signOffTaken => apply Heads.HeadsNarrowed.signOffTaken <;> assumption
-  case retroOpens => apply Heads.HeadsNarrowed.retroOpens <;> assumption
-  case rowWrite => apply Heads.HeadsNarrowed.rowWrite <;> assumption
-  case replan => apply Heads.HeadsNarrowed.replan <;> assumption
-  case newRun => apply Heads.HeadsNarrowed.newRun <;> assumption
-  case readmitCarried => apply Heads.HeadsNarrowed.readmitCarried <;> assumption
-  case treeClear => apply Heads.HeadsNarrowed.treeClear <;> assumption
-  case owner => apply Heads.HeadsNarrowed.owner
-  case tree => apply Heads.HeadsNarrowed.tree
-  case treeWaits => apply Heads.HeadsNarrowed.treeWaits
-  case childrenWaitEnd => apply Heads.HeadsNarrowed.childrenWaitEnd <;> assumption
-  case defaultPlanAtClose => apply Heads.HeadsNarrowed.defaultPlanAtClose <;> assumption
-  case joinUnqueue => apply Heads.HeadsNarrowed.joinUnqueue <;> assumption
-
 /-- `Heads.ActsHeads` (`ProgressHeads.lean`) over a step function: what the heads' walk reads of a list of acts, from the
-state `s` it is applied to; a write's narrowing as `WriteNarrowed`. -/
+state `s` it is applied to. -/
 def ActsHeadsOf (stepFn : State → Event → State × List Effect) : State → List Act → Prop
   | _, [] => True
   | s, .event e :: acts => (e.kind = EventReport → Heads.ReportOfStep s e.report) ∧
       (e.kind = EventPullRequest → Heads.PullOfStep s e.pullRequest) ∧ ActsHeadsOf stepFn (stepFn s e).1 acts
-  | s, .write s' :: acts => WriteNarrowed s s' ∧ Heads.RowsSorted s'.rows ∧ ActsHeadsOf stepFn s' acts
+  | _, .write s' :: acts => Heads.RowsSorted s'.rows ∧ ActsHeadsOf stepFn s' acts
 
-/-- `ActsHeadsOf step` gives `Heads.ActsHeads`: each write it admits is narrowed (`headsNarrowed_of`). -/
+/-- `ActsHeadsOf step` is `Heads.ActsHeads`. -/
 theorem actsHeadsOf_step : ∀ (s : State) (acts : List Act), ActsHeadsOf step s acts → Heads.ActsHeads s acts
   | _, [], _ => trivial
   | s, .event e :: acts, ⟨hR, hP, h⟩ => ⟨hR, hP, actsHeadsOf_step (step s e).1 acts h⟩
-  | _, .write s' :: acts, ⟨hn, hr, h⟩ => ⟨fun _ _ hw => headsNarrowed_of hw hn, hr, actsHeadsOf_step s' acts h⟩
+  | _, .write s' :: acts, ⟨hr, h⟩ => ⟨hr, actsHeadsOf_step s' acts h⟩
 
 /-- **The loads a fact reads beside its contract `FactActs`**: its acts as `FactActsN` admits them, its acts and its
 close's acts as the heads' walk reads them, and the shape of each line it leaves (a loader contract). -/
@@ -187,12 +118,14 @@ theorem FactsLoads.toFactsOKN :
   | (_acts, _at, _mid) :: facts, _s, ⟨hL, hrest⟩ => ⟨hL.contract, FactsLoads.toFactsOKN facts _ hrest⟩
 
 /-- **The stated exclusions give all of `Close.Excluded`** on a state that keeps `Inv` and `KeptAll` and whose lines
-have the shape: `HeadsRecorded` by `Heads.headsRecorded_of_inv`, `¬ OwnAttestationStale` and `¬ FailedAtHead` by
-`SelfCovStep.excludes_of_frame`. -/
+have the shape: `HeadsRecorded` by `Heads.headsRecorded_of_keptOrEnded` (an attesting task's plan attests, `Carried`),
+`¬ OwnAttestationStale` and `¬ FailedAtHead` by `SelfCovStep.excludes_of_frame`. -/
 theorem excluded_of_stated {s : State} (hI : Inv s) (h : KeptAll s) (hS : ∀ u ∈ s.tasks, Heads.Shape u)
     (hX : StatedExcluded s) : Excluded s :=
   ⟨hX.mergeAtClosedPull, (SelfCovStep.excludes_of_frame h.frame).1, (SelfCovStep.excludes_of_frame h.frame).2,
-    hX.finishedAttesterUncovered, hX.workNotStanding, Heads.headsRecorded_of_inv hI hS h.heads⟩
+    hX.finishedAttesterUncovered, hX.workNotStanding,
+    Heads.headsRecorded_of_keptOrEnded h.heads hS (Close.nodup_of_inv hI) fun t ht hA =>
+      (Close.carried_of_inv hI ht).2.2.2.1 (by rcases hA with h | ⟨-, h⟩ <;> simp [h])⟩
 
 /-! ## Deciding the invariants and the loads on a concrete state
 
@@ -251,7 +184,7 @@ instance (s : State) : Decidable (Kept s) :=
   decidable_of_iff (PassReadHead s ∧ PassedNoMerge s) ⟨fun ⟨a, b⟩ => ⟨a, b⟩, fun ⟨a, b⟩ => ⟨a, b⟩⟩
 
 instance (s : State) : Decidable (KeptAll s) :=
-  decidable_of_iff (Kept s ∧ Heads.HeadsKept s ∧ Heads.StartsKept s ∧ SelfFrame s)
+  decidable_of_iff (Kept s ∧ (Heads.HeadsKept s ∨ Heads.EndedState s) ∧ Heads.StartsKept s ∧ SelfFrame s)
     ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩⟩
 
 end Progress

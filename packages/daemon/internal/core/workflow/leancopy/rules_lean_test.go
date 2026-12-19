@@ -2886,6 +2886,150 @@ func TestLean_Witnesses_RerunUnmerged_unmerged_after_second_pull_route(t *testin
 	witnessesRerunUnmerged.Check(t, "Workflow.Witnesses.RerunUnmerged.unmerged_after_second_pull_route")
 }
 
+var witnessesHeadsRoutes = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.HeadsRoutes",
+	"Workflow.Witnesses.HeadsRoutes.r1",
+	"Workflow.Witnesses.HeadsRoutes.r2",
+	"Workflow.Witnesses.HeadsRoutes.r3",
+	"Workflow.Witnesses.HeadsRoutes.r4",
+	"Workflow.Witnesses.HeadsRoutes.endedRerun_route",
+	"Workflow.Witnesses.HeadsRoutes.endChangeNoMerge_route",
+	"Workflow.Witnesses.HeadsRoutes.versionOverEnded_route_breaks")
+
+func TestLean_Witnesses_HeadsRoutes_r1(t *testing.T) {
+	witnessesHeadsRoutes.Check(t, "Workflow.Witnesses.HeadsRoutes.r1")
+}
+
+func TestLean_Witnesses_HeadsRoutes_r2(t *testing.T) {
+	witnessesHeadsRoutes.Check(t, "Workflow.Witnesses.HeadsRoutes.r2")
+}
+
+func TestLean_Witnesses_HeadsRoutes_r3(t *testing.T) {
+	witnessesHeadsRoutes.Check(t, "Workflow.Witnesses.HeadsRoutes.r3")
+}
+
+func TestLean_Witnesses_HeadsRoutes_r4(t *testing.T) {
+	witnessesHeadsRoutes.Check(t, "Workflow.Witnesses.HeadsRoutes.r4")
+}
+
+func TestLean_Witnesses_HeadsRoutes_endedRerun_route(t *testing.T) {
+	witnessesHeadsRoutes.Check(t, "Workflow.Witnesses.HeadsRoutes.endedRerun_route")
+}
+
+func TestLean_Witnesses_HeadsRoutes_endChangeNoMerge_route(t *testing.T) {
+	witnessesHeadsRoutes.Check(t, "Workflow.Witnesses.HeadsRoutes.endChangeNoMerge_route")
+}
+
+func TestLean_Witnesses_HeadsRoutes_versionOverEnded_route_breaks(t *testing.T) {
+	witnessesHeadsRoutes.Check(t, "Workflow.Witnesses.HeadsRoutes.versionOverEnded_route_breaks")
+}
+
+var progressHeads = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeads",
+	"Workflow.Progress.Heads.factOf_headsKept",
+	"Workflow.Progress.Heads.runFacts_headsKept",
+	"Workflow.Progress.Heads.acts_headsKept",
+	"Workflow.Progress.Heads.close_headsKept",
+	"Workflow.Progress.Heads.step_headsKept",
+	"Workflow.Progress.Heads.step_endedK",
+	"Workflow.Progress.Heads.write_headsKept",
+	"Workflow.Progress.Heads.write_startsKept",
+	"Workflow.Progress.Heads.write_ended",
+	"Workflow.Progress.Heads.write_keptOrEnded",
+	"Workflow.Progress.Heads.replan_failHeld",
+	"Workflow.Progress.Heads.headsRecorded_of_inv",
+	"Workflow.Progress.Heads.headsRecorded_of_keptOrEnded",
+	"Workflow.Progress.Heads.reviewOnMain_rejoins",
+	"Workflow.Progress.Heads.ownMergeOnMain_rejoins",
+	"Workflow.Progress.Heads.cx_engineMoveInPlace",
+	"Workflow.Progress.Heads.cx_waitAttestHeadless",
+	"Workflow.Progress.Heads.cx_foreignRoleReport",
+	"Workflow.Progress.Heads.cx_foreignRoleReport_controls",
+	"Workflow.Progress.Heads.control_emptyHead",
+	"Workflow.Progress.Heads.headless_route")
+
+func TestLean_Progress_Heads_factOf_headsKept(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.factOf_headsKept")
+}
+
+func TestLean_Progress_Heads_runFacts_headsKept(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.runFacts_headsKept")
+}
+
+func TestLean_Progress_Heads_acts_headsKept(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.acts_headsKept")
+}
+
+func TestLean_Progress_Heads_close_headsKept(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.close_headsKept")
+}
+
+func TestLean_Progress_Heads_step_headsKept(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.step_headsKept")
+}
+
+func TestLean_Progress_Heads_step_endedK(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.step_endedK")
+}
+
+func TestLean_Progress_Heads_write_headsKept(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.write_headsKept")
+}
+
+func TestLean_Progress_Heads_write_startsKept(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.write_startsKept")
+}
+
+func TestLean_Progress_Heads_write_ended(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.write_ended")
+}
+
+func TestLean_Progress_Heads_write_keptOrEnded(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.write_keptOrEnded")
+}
+
+func TestLean_Progress_Heads_replan_failHeld(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.replan_failHeld")
+}
+
+func TestLean_Progress_Heads_headsRecorded_of_inv(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.headsRecorded_of_inv")
+}
+
+func TestLean_Progress_Heads_headsRecorded_of_keptOrEnded(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.headsRecorded_of_keptOrEnded")
+}
+
+func TestLean_Progress_Heads_reviewOnMain_rejoins(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.reviewOnMain_rejoins")
+}
+
+func TestLean_Progress_Heads_ownMergeOnMain_rejoins(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.ownMergeOnMain_rejoins")
+}
+
+func TestLean_Progress_Heads_cx_engineMoveInPlace(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.cx_engineMoveInPlace")
+}
+
+func TestLean_Progress_Heads_cx_waitAttestHeadless(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.cx_waitAttestHeadless")
+}
+
+func TestLean_Progress_Heads_cx_foreignRoleReport(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.cx_foreignRoleReport")
+}
+
+func TestLean_Progress_Heads_cx_foreignRoleReport_controls(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.cx_foreignRoleReport_controls")
+}
+
+func TestLean_Progress_Heads_control_emptyHead(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.control_emptyHead")
+}
+
+func TestLean_Progress_Heads_headless_route(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.headless_route")
+}
+
 var witnessesReachMergeMissing = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReachMergeMissing",
 	"Workflow.Witnesses.ReachMergeMissing.r2_moves",
 	"Workflow.Witnesses.ReachMergeMissing.acts1_ok",

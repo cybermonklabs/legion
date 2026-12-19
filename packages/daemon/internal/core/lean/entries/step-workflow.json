@@ -92,6 +92,7 @@
       "Cores.Workflow.Faults.ProgressWaitingOnMain",
       "Cores.Workflow.Witnesses.ReachMergeMissing",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
+      "Cores.Workflow.Witnesses.HeadsRoutes",
       "Cores.Workflow.MergedNeverBackStep",
       "Cores.Workflow.Faults.MergedSentBack",
       "Cores.Workflow.Faults.FirstStartRejoin",
@@ -6626,6 +6627,146 @@
       "name": "Workflow.Witnesses.RerunUnmerged.unmerged_after_second_pull_route",
       "module": "Cores.Workflow.Witnesses.RerunUnmerged",
       "test": "TestLean_Witnesses_RerunUnmerged_unmerged_after_second_pull_route"
+    },
+    {
+      "name": "Workflow.Witnesses.HeadsRoutes.r1",
+      "module": "Cores.Workflow.Witnesses.HeadsRoutes",
+      "test": "TestLean_Witnesses_HeadsRoutes_r1"
+    },
+    {
+      "name": "Workflow.Witnesses.HeadsRoutes.r2",
+      "module": "Cores.Workflow.Witnesses.HeadsRoutes",
+      "test": "TestLean_Witnesses_HeadsRoutes_r2"
+    },
+    {
+      "name": "Workflow.Witnesses.HeadsRoutes.r3",
+      "module": "Cores.Workflow.Witnesses.HeadsRoutes",
+      "test": "TestLean_Witnesses_HeadsRoutes_r3"
+    },
+    {
+      "name": "Workflow.Witnesses.HeadsRoutes.r4",
+      "module": "Cores.Workflow.Witnesses.HeadsRoutes",
+      "test": "TestLean_Witnesses_HeadsRoutes_r4"
+    },
+    {
+      "name": "Workflow.Witnesses.HeadsRoutes.endedRerun_route",
+      "module": "Cores.Workflow.Witnesses.HeadsRoutes",
+      "test": "TestLean_Witnesses_HeadsRoutes_endedRerun_route"
+    },
+    {
+      "name": "Workflow.Witnesses.HeadsRoutes.endChangeNoMerge_route",
+      "module": "Cores.Workflow.Witnesses.HeadsRoutes",
+      "test": "TestLean_Witnesses_HeadsRoutes_endChangeNoMerge_route"
+    },
+    {
+      "name": "Workflow.Witnesses.HeadsRoutes.versionOverEnded_route_breaks",
+      "module": "Cores.Workflow.Witnesses.HeadsRoutes",
+      "test": "TestLean_Witnesses_HeadsRoutes_versionOverEnded_route_breaks"
+    },
+    {
+      "name": "Workflow.Progress.Heads.factOf_headsKept",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_factOf_headsKept"
+    },
+    {
+      "name": "Workflow.Progress.Heads.runFacts_headsKept",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_runFacts_headsKept"
+    },
+    {
+      "name": "Workflow.Progress.Heads.acts_headsKept",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_acts_headsKept"
+    },
+    {
+      "name": "Workflow.Progress.Heads.close_headsKept",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_close_headsKept"
+    },
+    {
+      "name": "Workflow.Progress.Heads.step_headsKept",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_step_headsKept"
+    },
+    {
+      "name": "Workflow.Progress.Heads.step_endedK",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_step_endedK"
+    },
+    {
+      "name": "Workflow.Progress.Heads.write_headsKept",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_write_headsKept"
+    },
+    {
+      "name": "Workflow.Progress.Heads.write_startsKept",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_write_startsKept"
+    },
+    {
+      "name": "Workflow.Progress.Heads.write_ended",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_write_ended"
+    },
+    {
+      "name": "Workflow.Progress.Heads.write_keptOrEnded",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_write_keptOrEnded"
+    },
+    {
+      "name": "Workflow.Progress.Heads.replan_failHeld",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_replan_failHeld"
+    },
+    {
+      "name": "Workflow.Progress.Heads.headsRecorded_of_inv",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_headsRecorded_of_inv"
+    },
+    {
+      "name": "Workflow.Progress.Heads.headsRecorded_of_keptOrEnded",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_headsRecorded_of_keptOrEnded"
+    },
+    {
+      "name": "Workflow.Progress.Heads.reviewOnMain_rejoins",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_reviewOnMain_rejoins"
+    },
+    {
+      "name": "Workflow.Progress.Heads.ownMergeOnMain_rejoins",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_ownMergeOnMain_rejoins"
+    },
+    {
+      "name": "Workflow.Progress.Heads.cx_engineMoveInPlace",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_cx_engineMoveInPlace"
+    },
+    {
+      "name": "Workflow.Progress.Heads.cx_waitAttestHeadless",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_cx_waitAttestHeadless"
+    },
+    {
+      "name": "Workflow.Progress.Heads.cx_foreignRoleReport",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_cx_foreignRoleReport"
+    },
+    {
+      "name": "Workflow.Progress.Heads.cx_foreignRoleReport_controls",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_cx_foreignRoleReport_controls"
+    },
+    {
+      "name": "Workflow.Progress.Heads.control_emptyHead",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_control_emptyHead"
+    },
+    {
+      "name": "Workflow.Progress.Heads.headless_route",
+      "module": "Cores.Workflow.ProgressHeads",
+      "test": "TestLean_Progress_Heads_headless_route"
     },
     {
       "name": "Workflow.Witnesses.ReachMergeMissing.r2_moves",
