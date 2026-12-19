@@ -1,0 +1,222 @@
+# Never merged: one narrow c-rebuild-outage run before H (INFRA-8857, plan v56, t-smoke's loop):
+# one platform, x86-64, where the image tests run; each image's target and one of its tests.
+#
+# The branch below is first H alone, filled by one dispatch of ci-caches.yaml with only=bazel,
+# which saves the branch's repository cache and repo contents cache; then this commit is pushed on
+# it, which runs:
+#
+# first-run  the targets and tests with upstream hosts reachable, no remote cache, and scratch
+#            repository and repo contents caches, writing a disk cache, which stands in for the
+#            bucket; saved under a key that holds H (OUTAGE_HEAD), not this commit.
+# outage     on a fresh runner: the restores the image's CI job makes (the fill's repository and
+#            repo contents caches through setup-bazel, the Go module cache, Bun's install cache and
+#            DISPATCH_BUILD_CACHE) and the first run's disk cache, all before the block; then,
+#            inside the block (.github/scratch/outage-block.sh, which this commit adds), the same
+#            targets and tests with a fresh output base, the test Docker, OUTAGE_TEST_FLAGS
+#            (--nocache_test_results), that disk cache and no remote cache; then a refused
+#            connection to each host the listener's lock names, and each test's result read from
+#            the BEP, which must show it executed.
+#
+# The two jobs take the same setup (the anchors below), so the first run's build actions have the
+# outage run's keys.
+name: Scratch narrow rebuild outage
+
+on:
+  push:
+    branches: [scratch/smoke-narrow-outage]
+
+permissions:
+  contents: read
+
+env:
+  OUTAGE_HEAD: b46213c99ecfa6fbb21e2b08195035492985dbde
+  TARGETS: >-
+    //packages/envoy/image:listener //packages/envoy/image:heldport
+    //packages/envoy/image:listener_contents_test //packages/envoy/image:heldport_contents_test
+  TESTS: //packages/envoy/image:listener_contents_test //packages/envoy/image:heldport_contents_test
+  TESTCONTAINERS_RYUK_DISABLED: "true"
+  GOPROXY: https://proxy.golang.org|direct
+  TWO_BUILDS_PREVIOUS: ""
+
+jobs:
+  first-run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &history
+        name: Fetch HEAD's and main's history, without their files
+        timeout-minutes: 2
+        run: .github/scripts/fetch-main-history.sh
+      - &setup-go
+        id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - &go-daemon
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+      - &writable-go-modules
+        name: Make the module cache writable for the go-envoy-test restore
+        run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
+      - &go-envoy-test
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - &resolve-builds
+        name: Resolve the earlier Dispatch builds
+        id: builds
+        run: |
+          for build in previous first-rollout; do
+            echo "$build=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve "$build")" >> "$GITHUB_OUTPUT"
+          done
+          echo "DISPATCH_BUILD_CACHE=$RUNNER_TEMP/dispatch-previous:$RUNNER_TEMP/dispatch-first-rollout" >> "$GITHUB_ENV"
+      - &previous-build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-previous
+          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.previous }}
+      - &first-rollout-build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-first-rollout
+          key: dispatch-first-rollout-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.first-rollout }}
+      - &setup-bun
+        uses: ./.github/actions/setup-bun
+      - &undeclared-tools
+        name: Shadow the runner's copies of the declared tools for cacheable tests
+        run: sudo bash .github/scripts/undeclared-tool-stubs.sh /opt/legion-undeclared-tools
+      # ci.yaml's &setup-bazel but for the four remote-cache inputs: the job reads no secret.
+      - &setup-bazel
+        id: setup-bazel
+        name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          export-go-env: 'true'
+          test-docker: 'true'
+          repo-contents: 'true'
+      - name: Build and test with upstream hosts reachable, into a disk cache
+        shell: bash
+        run: |
+          read -ra targets <<< "$TARGETS"
+          bazel test --config=ci --remote_cache= --disk_cache="$RUNNER_TEMP/disk-cache" \
+            --repository_cache="$RUNNER_TEMP/first-run/repository-cache" \
+            --repo_contents_cache="$RUNNER_TEMP/first-run/repo-contents" \
+            "${targets[@]}"
+          echo "disk cache: $(du -sh "$RUNNER_TEMP/disk-cache" | cut -f1)"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/disk-cache
+          key: smoke-narrow-outage-disk-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.OUTAGE_HEAD }}
+
+  outage:
+    needs: first-run
+    if: ${{ always() && (needs.first-run.result == 'success' || needs.first-run.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      OUTAGE_TEST_FLAGS: --nocache_test_results
+    steps:
+      - *checkout
+      - *history
+      - *setup-go
+      - *go-daemon
+      - *writable-go-modules
+      - *go-envoy-test
+      - *resolve-builds
+      - *previous-build
+      - *first-rollout-build
+      - *setup-bun
+      - *undeclared-tools
+      - *setup-bazel
+      - name: Restore the first run's disk cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/disk-cache
+          key: smoke-narrow-outage-disk-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.OUTAGE_HEAD }}
+          fail-on-cache-miss: true
+      - name: Pin the registry's addresses
+        run: bash .github/scratch/outage-block.sh pin
+      - name: Close the block
+        run: bash .github/scratch/outage-block.sh close
+      - name: Build and test inside the block, from the caches alone
+        shell: bash
+        run: |
+          bash .github/scratch/outage-block.sh join $$
+          read -ra targets <<< "$TARGETS"
+          read -ra tests <<< "$TESTS"
+          read -ra test_flags <<< "$OUTAGE_TEST_FLAGS"
+          evidence=$RUNNER_TEMP/outage-evidence
+          base=$RUNNER_TEMP/outage-output-base
+          mkdir -p "$evidence"
+          status=0
+          bazel --output_base="$base" test --config=ci "${test_flags[@]}" \
+            --remote_cache= --disk_cache="$RUNNER_TEMP/disk-cache" \
+            --build_event_json_file="$evidence/bep.json" \
+            --execution_log_compact_file="$evidence/execution-log.binpb.zst" \
+            "${targets[@]}" || status=$?
+          echo "outage run: bazel exited $status"
+          if testlogs=$(bazel --output_base="$base" info --config=ci bazel-testlogs); then
+            for test in "${tests[@]}"; do
+              path=${test#//}
+              path=${path/://}
+              if [ -d "$testlogs/$path" ]; then
+                mkdir -p "$evidence/testlogs/$path"
+                cp -RL "$testlogs/$path/." "$evidence/testlogs/$path/"
+              fi
+            done
+          fi
+          failed=0
+          [ "$status" -eq 0 ] || failed=1
+          mapfile -t hosts < <(bash .github/scratch/outage-block.sh lock-hosts)
+          bash .github/scratch/outage-block.sh refused "${hosts[@]}" || failed=1
+          # leg-evidence.sh's classification of a test result.
+          jq -R -c 'fromjson? | select(.id.testResult) |
+            {label: .id.testResult.label, status: .testResult.status,
+             execution: (if .testResult.cachedLocally then "reused-local"
+                         elif .testResult.executionInfo.cachedRemotely then "reused-remote"
+                         else "executed" end)}' "$evidence/bep.json" | tee "$evidence/test-results.jsonl"
+          for test in "${tests[@]}"; do
+            result=$(jq -r --arg label "$test" 'select(.label == $label) | "\(.execution) \(.status)"' "$evidence/test-results.jsonl")
+            if [ "$result" = "executed PASSED" ]; then
+              echo "outage run: $test executed and passed"
+            else
+              echo "::error::outage run: $test: '${result:-no result in the BEP}', not 'executed PASSED'"
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: Keep the outage run's evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: narrow-outage-evidence
+          path: ${{ runner.temp }}/outage-evidence
+          if-no-files-found: warn
+          retention-days: 90
+      - name: Report from outside the block
+        if: ${{ always() }}
+        run: |
+          echo "this step's cgroup: $(cat /proc/self/cgroup)"
+          echo "outage run: the job reached its last step"
