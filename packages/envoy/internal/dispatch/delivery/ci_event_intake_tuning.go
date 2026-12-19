@@ -80,6 +80,7 @@ type ciIntakeMetrics struct {
 	gapMessages   *metrics.Counter
 	parked        *metrics.Counter
 	replayed      *metrics.Counter
+	refused       *metrics.Counter
 }
 
 // ciApplyBuckets are the bounds, in seconds, of a batch's apply and commit.
@@ -87,8 +88,9 @@ var ciApplyBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5,
 
 // registerCIIntakeMetrics adds the CI intake's series to registry: the apply time of each batch by
 // its size class, the lag in messages and the oldest pending message's age, the gap counter, the
-// parked counter by kind and reason, the held messages, the replayed counter by kind, and the most
-// RetryLater attempts of a waiting parked row by kind (cievents.Replayer.Attempts).
+// parked counter by kind and reason, the refused counter by reason, the held messages, the replayed
+// counter by kind, and the most RetryLater attempts of a waiting parked row by kind
+// (cievents.Replayer.Attempts).
 func registerCIIntakeMetrics(registry *metrics.Registry, held func() int, attempts func() map[string]int) *ciIntakeMetrics {
 	registry.NewGaugeFunc("envoy_dispatch_ci_intake_held_messages",
 		"CI-lane messages a handler holds, which the CI intake neither acknowledges nor hands back", func() int64 { return int64(held()) })
@@ -114,6 +116,8 @@ func registerCIIntakeMetrics(registry *metrics.Registry, held func() int, attemp
 			"CI-lane messages the CI intake parked, by kind and reason (undecodable, no_handler, poison)"),
 		replayed: registry.NewCounter("envoy_dispatch_ci_intake_replayed_total",
 			"Replay messages (parked messages published again) the CI intake applied, by kind"),
+		refused: registry.NewCounter("envoy_dispatch_ci_intake_refused_total",
+			"JetStream API answers on the CI lane the CI intake acknowledged and refused, by reason (direct_get, api_response)"),
 	}
 }
 

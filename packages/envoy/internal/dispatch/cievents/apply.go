@@ -14,14 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// Raw is one CI-lane message as the stream holds it: its subject, its data (the envelope, as the
-// publisher encoded it), the stream's epoch at the fetch and the message's stream sequence, and its
-// publish time. CanHold and Hold are the intake's for a live message: a handler that holds it calls
-// its Message's AfterCommit, which registers the work through Hold with the message's id and the
-// handler's effect, so the work's NakWithDelay can drop that claim. A message with neither, one the
-// intake read from a parked row, cannot be held.
+// Raw is one CI-lane message as the stream holds it: its subject, its headers, its data (the
+// envelope, as the publisher encoded it), the stream's epoch at the fetch and the message's stream
+// sequence, and its publish time. CanHold and Hold are the intake's for a live message: a handler
+// that holds it calls its Message's AfterCommit, which registers the work through Hold with the
+// message's id and the handler's effect, so the work's NakWithDelay can drop that claim. A message
+// with neither, one the intake read from a parked row, cannot be held.
 type Raw struct {
 	Subject     string
+	Header      map[string][]string
 	Data        []byte
 	StreamEpoch int64
 	StreamSeq   uint64
@@ -57,25 +58,74 @@ const (
 	HandBackLater
 )
 
+// The reasons a message on the lane is refused (D6, plan v11.4): acknowledged, never applied and
+// never parked. Any NATS user with a JetStream API request can name a lane subject as its reply and
+// so put the server's answer on the lane: a direct get's answer, which carries the server's headers
+// whatever body it holds (RefusedDirectGet), and another API answer, such as a STREAM.MSG.GET
+// wrapper, whose top-level type names the API (RefusedAPIResponse).
+const (
+	RefusedDirectGet   = "direct_get"
+	RefusedAPIResponse = "api_response"
+)
+
+// directGetHeaders are the headers the server sets on a direct get's answer, none of which a lane
+// publisher sets.
+var directGetHeaders = []string{"Nats-Stream", "Nats-Sequence", "Nats-Subject", "Nats-Time-Stamp"}
+
+// apiResponseType begins the top-level type of every JetStream API answer.
+const apiResponseType = "io.nats.jetstream.api.v1."
+
+// Refusal is Decode's error for a message on the lane that is a JetStream API answer, with the
+// reason (Refused*).
+type Refusal struct {
+	Reason string
+	Err    error
+}
+
+func (r *Refusal) Error() string { return "cievents: refused (" + r.Reason + "): " + r.Err.Error() }
+
+func (r *Refusal) Unwrap() error { return r.Err }
+
+// refusal is raw's Refusal, nil for a message that is no JetStream API answer: checked before the
+// envelope decodes and before any claim.
+func refusal(raw Raw) *Refusal {
+	for name := range raw.Header {
+		for _, direct := range directGetHeaders {
+			if strings.EqualFold(name, direct) {
+				return &Refusal{Reason: RefusedDirectGet, Err: fmt.Errorf("the message carries %s", name)}
+			}
+		}
+	}
+	var typed struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(raw.Data, &typed) == nil && strings.HasPrefix(typed.Type, apiResponseType) {
+		return &Refusal{Reason: RefusedAPIResponse, Err: fmt.Errorf("the body is a JetStream API answer, %s", typed.Type)}
+	}
+	return nil
+}
+
 // Result is what applying one message did: the kind it was applied or parked under, what the
-// intake does with it after the commit, the reason it was parked ("" where it was not) with the
-// error that parked it or handed it back, whether it was a replay message (contracts.RepairReplay),
-// and what each handler that applied it changed.
+// intake does with it after the commit, the reason it was parked or refused ("" where it was not)
+// with the error that parked, refused or handed it back, whether it was a replay message
+// (contracts.RepairReplay), and what each handler that applied it changed.
 type Result struct {
 	Kind    string
 	Outcome Outcome
 	Parked  string
+	Refused string
 	Err     error
 	Replay  bool
 	Applied []Applied
 }
 
-// Decode reads raw as the message its handlers apply (Message). The kind is the subject's last
-// token, or a repair's payload kind. A replay message (contracts.RepairReplay) is decoded as the
-// delivery it stands for: its original delivery's id as its claim, its parked message's pair and
-// publish time, its original body as the envelope's payload, and Replayed true. A message whose
-// envelope or repair payload does not decode, or that names no message id, is an error, which
-// parks it as undecodable.
+// Decode reads raw as the message its handlers apply (Message). A JetStream API answer on the lane
+// is refused (a *Refusal): one with a direct get's headers, and one whose top-level type names the
+// API. The kind is the subject's last token, or a repair's payload kind. A replay message
+// (contracts.RepairReplay) is decoded as the delivery it stands for: its original delivery's id as
+// its claim, its parked message's pair and publish time, its original body as the envelope's
+// payload, and Replayed true. A message whose envelope or repair payload does not decode, or that
+// names no message id, is an error, which parks it as undecodable.
 func Decode(raw Raw) (Message, error) {
 	msg := Message{
 		Subject: raw.Subject, Kind: subjectKind(raw.Subject), StreamEpoch: raw.StreamEpoch, StreamSeq: raw.StreamSeq,
@@ -83,6 +133,9 @@ func Decode(raw Raw) (Message, error) {
 	}
 	if msg.CanHold == nil {
 		msg.CanHold = func() bool { return false }
+	}
+	if refused := refusal(raw); refused != nil {
+		return msg, refused
 	}
 	if err := json.Unmarshal(raw.Data, &msg.Envelope); err != nil {
 		return msg, fmt.Errorf("cievents: decode the envelope: %w", err)
@@ -170,6 +223,10 @@ func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Re
 // applyOne applies raw under a savepoint of tx; parkAny parks it poison on any error of its apply.
 func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw, parkAny bool) (Result, error) {
 	msg, err := Decode(raw)
+	var refusal *Refusal
+	if errors.As(err, &refusal) {
+		return Result{Kind: msg.Kind, Refused: refusal.Reason, Err: refusal}, nil
+	}
 	if err != nil {
 		result := Result{Kind: msg.Kind, Parked: ParkedUndecodable, Err: err}
 		return result, parkOn(ctx, tx, msg, raw.Data, ParkedUndecodable, err)

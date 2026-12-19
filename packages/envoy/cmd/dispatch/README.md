@@ -1304,6 +1304,7 @@ A process that starts before the listener created it logs WARN `dispatch ci inta
   A parked repair answer that names its object still records that object's read (`read_at`, `read_status` 0).
   `workflow_job` is never parked: the build applies it with a handler that writes nothing.
   Rows parked `poison` or `undecodable` are never replayed, even after a build fixes their cause; an operator reads them and runs the backfill for the heads they name.
+- **Refusal.** Any NATS user with a JetStream API request can name a lane subject as its reply, so the server's answer lands on the lane. Before it decodes a message or claims it, the intake refuses a direct get's answer (any of the headers `Nats-Stream`, `Nats-Sequence`, `Nats-Subject`, `Nats-Time-Stamp`; reason `direct_get`) and a body whose top-level `type` begins `io.nats.jetstream.api.v1.`, such as a `STREAM.MSG.GET` wrapper (reason `api_response`): it acknowledges it, never applies or parks it, counts it, and logs ERROR `dispatch ci intake: refused a JetStream API answer on the CI lane` with the stream epoch and sequence. Any other body that is no envelope is parked `undecodable`.
 - **Replay.** At each bind, and after each fetch that brought a message, one index-only query asks whether a `no_handler` row of a kind this build handles is due: per kind it reads the earliest `not_before` (`ci_event_parked_due`) and the most attempts of a retried row (`ci_event_parked_retried`), one index entry each whatever the backlog; no timer replays.
   While rows remain, one parked batch of up to 100 rows, in stream order, runs between two fetched batches, each row under a savepoint with its claims, and each replayed row is deleted.
   A replayed row has no message to hold, so its handler finishes it inline or answers `RetryLater`, which leaves it parked with `attempts + 1` and `not_before` `2^attempts` minutes on, at most an hour; past 24 attempts it is parked `poison` with the last error.
@@ -1326,6 +1327,7 @@ A process that starts before the listener created it logs WARN `dispatch ci inta
   `envoy_dispatch_ci_intake_oldest_pending_seconds` (now less the last applied message's publish time while messages are pending, else 0),
   `envoy_dispatch_ci_intake_gap_messages_total`,
   `envoy_dispatch_ci_intake_parked_total{kind,reason}`,
+  `envoy_dispatch_ci_intake_refused_total{reason}` (JetStream API answers refused: `direct_get`, `api_response`),
   `envoy_dispatch_ci_intake_held_messages`,
   `envoy_dispatch_ci_intake_replayed_total{kind}` (replay messages applied, never counted as repair answers),
   and `envoy_dispatch_ci_parked_retry_attempts{kind}` (the most `RetryLater` attempts of a parked row of each kind that waits after one, set by the check after each fetch and at each bind, from the same query that asks whether a row is due).

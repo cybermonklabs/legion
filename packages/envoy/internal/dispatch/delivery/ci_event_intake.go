@@ -382,7 +382,7 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 	for i, msg := range messages {
 		seq := msg.StreamSeq
 		raws[i] = cievents.Raw{
-			Subject: msg.Subject, Data: msg.Data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: msg.Published,
+			Subject: msg.Subject, Header: msg.Header, Data: msg.Data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: msg.Published,
 			CanHold: c.canHold,
 			Hold: func(id, effect string, work func(cievents.HeldMessage)) {
 				c.registerHold(seq, func(h cievents.HeldMessage) { work(c.claimDroppedOnHandBack(h, id, effect)) })
@@ -409,7 +409,7 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 	c.backoff = 0
 	c.metrics.applySeconds.Observe(time.Since(began).Seconds(), [2]string{"size", ciBatchSize(len(messages))})
 	for i, result := range results {
-		c.settle(messages[i], result)
+		c.settle(messages[i], result, epoch)
 	}
 }
 
@@ -441,11 +441,20 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	return results, tx.Commit(ctx)
 }
 
+// ciRefused is the ERROR line of a JetStream API answer the intake found on the lane and refused.
+const ciRefused = "dispatch ci intake: refused a JetStream API answer on the CI lane"
+
 // settle acts on one committed message's outcome: an acknowledgement, a hold's start, or a hand-back
-// with the RetryLater delay; and counts it.
-func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result) {
+// with the RetryLater delay; and counts it. A refused message is acknowledged, counted and logged
+// with its stream epoch and sequence.
+func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64) {
 	if result.Parked != "" {
 		c.metrics.parked.Inc([2]string{"kind", result.Kind}, [2]string{"reason", result.Parked})
+	}
+	if result.Refused != "" {
+		c.metrics.refused.Inc([2]string{"reason", result.Refused})
+		c.tuning.log.Error(ciRefused, "reason", result.Refused, "stream_epoch", epoch, "stream_seq", msg.StreamSeq,
+			"subject", msg.Subject, "error", result.Err)
 	}
 	// A replay message counts once a handler applied it: a copy whose claims were all taken before
 	// applied nothing.
