@@ -3630,8 +3630,8 @@ const DaemonAPIFirstFloor = 293
 // fails no step, a production check's report included, `400 RETURN_TO_NEEDS_FAIL`
 // (`api.returnToRefusal`); the workflow refuses a step it may not name, one that is not earlier in
 // the task, `409 RETURN_REFUSED`. For
-// an issue whose task was stopped the completion route may also answer `409 TASK_STOPPED` to a
-// late completion of the step the stop ended, and `retry_or_escalate` and
+// an issue whose task was stopped the completion route answers a late completion of the step the
+// stop ended `409 HANDOFF_NOT_CURRENT_PHASE`, and `retry_or_escalate` and
 // `legion claims retry` answer `409 TASK_STOPPED` or `409 HELD_FOR_CHILDREN` on a hold of one of
 // the two new reasons; only this release writes plan rows and those reasons, so no issue a release
 // before ran gets the new answers. `readBody` refuses an unknown field, so a plugin sending
