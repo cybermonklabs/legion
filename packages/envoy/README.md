@@ -57,6 +57,11 @@ The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secre
 
 - `github-app`: stores an App id and private key; releases installation tokens for its listed GitHub owners.
 
+- `github-app-kms`: stores an App id and the full name of the Cloud KMS key version that holds the App's private key, and no key;
+  releases installation tokens as `github-app` does, each App JSON Web Token signed by Cloud KMS, and no App JSON Web Token itself.
+  `BROKER_KMS_APP_SECRETS` binds each such secret, by name, to its one key version (whitespace-separated `<SECRET NAME>=<key version>` entries), and the binding, not the value, chooses what Cloud KMS signs: a secret it binds to no version, or to another, is refused and signs nothing (`class=binding`).
+  The broker's Google identity needs `roles/cloudkms.signer` on the key, and `roles/cloudkms.publicKeyViewer` for each binding check to log the key version's public-key fingerprint, in the form the App's settings page lists its keys in.
+
 - `google-login`: stores an `authorized_user` credential; releases a Google access token, not the refresh token.
 
 - `azure-login`: stores `{"tenant_id":"<tenant>","client_id":"<client>"}`;
@@ -221,9 +226,10 @@ Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares 
 For each forward-merge pair, both rules require `from` to be an ancestor of `to`.
 They examine the commits reachable from `to` that neither `from` nor `base` reaches (`git rev-list from..to ^base`).
 Each commit must have exactly two parents, at least one of which `base` reaches, in either parent position.
+A commit beside a parent the branch already holds brings no `base` commit in: both rules accept it only where it records the tree of its other parent, so it hides no edit.
 `forward_merge_only` is true only when every re-merge of those parents is clean and writes the commit's recorded tree.
-`base_merges_only` also accepts two-parent base merges whose parents conflict when re-merged.
-Both rules reject ordinary commits, clean merges with an edited tree, and merges of three or more parents.
+`base_merges_only` accepts each such merge whatever tree it records: one whose parents conflict when re-merged, and one whose tree differs from the tree a clean re-merge writes.
+Both rules reject ordinary commits and merges of three or more parents.
 
 A forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
 For a future deadline, the worker returns all completed pairs five seconds before it, or sooner if every pair has finished.

@@ -123,12 +123,7 @@ func newFakeDocker(t *testing.T, mode string) *fakeDocker {
 		t.Fatal(err)
 	}
 	f := &fakeDocker{listener: listener, removal: filepath.Join(t.TempDir(), "removed.json")}
-	t.Cleanup(func() {
-		_ = listener.Close()
-		for _, conn := range f.conns {
-			_ = conn.Close()
-		}
-	})
+	t.Cleanup(f.close)
 	bin := t.TempDir()
 	wrapper := "#!/bin/sh\nexec \"$QUALITY_DOCKER_BINARY\" -test.run=^TestDockerCommandHelper$ -- \"$@\"\n"
 	if err := testexec.WriteFile(filepath.Join(bin, "docker"), []byte(wrapper), 0o755); err != nil {
@@ -143,9 +138,23 @@ func newFakeDocker(t *testing.T, mode string) *fakeDocker {
 	return f
 }
 
+// close ends the fixture's listener and every connection it accepted, so a helper blocked on one
+// of them ends too.
+func (f *fakeDocker) close() {
+	_ = f.listener.Close()
+	for _, conn := range f.conns {
+		_ = conn.Close()
+	}
+}
+
 func (f *fakeDocker) wait(t *testing.T, phase string) []string {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	return f.waitUntil(t, phase, time.Now().Add(10*time.Second))
+}
+
+// waitUntil is wait with the accept and the read of the command ending at deadline.
+func (f *fakeDocker) waitUntil(t *testing.T, phase string, deadline time.Time) []string {
+	t.Helper()
 	if err := f.listener.SetDeadline(deadline); err != nil {
 		t.Fatal(err)
 	}
@@ -231,21 +240,35 @@ func TestDockerCancellationWaitsForRemovalAcknowledgement(t *testing.T) {
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(previous) })
 	dir := t.TempDir()
+	// The removal's deadline counts from the cancellation, and the original client's cleanup and the
+	// rm process's start, which load stretches, come out of it before the hold below begins. So this
+	// row gives the removal a minute rather than dockerCleanupWait, and every bound of the row ends
+	// where that minute does: only the release ends the removal. The stalled-removal row of
+	// TestDockerCommandCancellationBoundsFailedRemoval holds the product's budget from below, and
+	// the check below holds that budget above the hold.
+	const removalWait = time.Minute
+	// The hold crosses the one-second removal limit #9000 removed, so the product's budget must
+	// exceed it.
+	const removalHold = 2 * time.Second
+	if dockerCleanupWait <= removalHold {
+		t.Fatalf("dockerCleanupWait is %v, not more than the %v removal this row holds", dockerCleanupWait, removalHold)
+	}
 	cancel, done := startDockerCall(t, func(ctx context.Context) error {
-		_, err := dockerRun(ctx, dir, "test-image")
+		_, err := dockerRunNamed(ctx, dir, "quality-acknowledged-removal", removalWait, "test-image")
 		return err
 	})
+	// A row that fails while the removal is held must not leave the call blocked on its
+	// connection for the whole minute: close the fixture before startDockerCall joins the call.
+	t.Cleanup(f.close)
 	name := ownedName(t, f.wait(t, "run"))
 	cancelled := time.Now()
 	cancel()
-	if got, want := f.wait(t, "rm"), []string{"rm", "-f", "-v", name}; !reflect.DeepEqual(got, want) {
+	removalEnds := cancelled.Add(removalWait)
+	if got, want := f.waitUntil(t, "rm", removalEnds), []string{"rm", "-f", "-v", name}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("removal = %q, want only the owned container: %q", got, want)
 	}
 	conn := f.conns[len(f.conns)-1]
 	// Hold removal after the rm acknowledgement so process startup is not part of the hold.
-	// The hold crosses the one-second removal boundary while leaving room inside the
-	// observation-anchored deadline.
-	const removalHold = 2 * time.Second
 	phase := time.NewTimer(removalHold)
 	defer phase.Stop()
 	select {
@@ -253,7 +276,7 @@ func TestDockerCancellationWaitsForRemovalAcknowledgement(t *testing.T) {
 		t.Fatalf("finite removal returned before its completion release: %v", err)
 	case <-phase.C:
 	}
-	if err := conn.SetDeadline(cancelled.Add(10 * time.Second)); err != nil {
+	if err := conn.SetDeadline(removalEnds); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.NewEncoder(conn).Encode("complete-removal"); err != nil {
@@ -274,8 +297,8 @@ func TestDockerCancellationWaitsForRemovalAcknowledgement(t *testing.T) {
 		if errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "remove container "+name) {
 			t.Fatalf("acknowledged finite removal returned a cleanup failure: %v", err)
 		}
-	case <-time.After(10*time.Second - time.Since(cancelled)):
-		t.Fatal("acknowledged finite removal exceeded run's 10s abandonment allowance")
+	case <-time.After(time.Until(removalEnds)):
+		t.Fatalf("acknowledged finite removal did not return within its %v removal wait", removalWait)
 	}
 	f.requireExactRemoval(t, name)
 	if strings.Contains(logs.String(), "Docker cancellation cleanup") {
@@ -299,8 +322,21 @@ func TestDockerCommandCancellationBoundsFailedRemoval(t *testing.T) {
 			name := ownedName(t, f.wait(t, "run"))
 			cancelled := time.Now()
 			cancel()
+			// The stalled rm holds its connection until the product kills it at the removal
+			// deadline, so the connection's end is when the budget ran out.
+			var rmEnded <-chan time.Time
 			if mode == "remove-stalls" {
 				f.wait(t, "rm")
+				conn := f.conns[len(f.conns)-1]
+				if err := conn.SetReadDeadline(time.Time{}); err != nil {
+					t.Fatal(err)
+				}
+				ended := make(chan time.Time, 1)
+				go func() {
+					_, _ = io.Copy(io.Discard, conn)
+					ended <- time.Now()
+				}()
+				rmEnded = ended
 			}
 			want := "removal refused"
 			if mode == "remove-stalls" {
@@ -316,6 +352,20 @@ func TestDockerCommandCancellationBoundsFailedRemoval(t *testing.T) {
 				}
 			case <-time.After(10*time.Second - time.Since(cancelled)):
 				t.Fatal("Docker cancellation exceeded run's 10s abandonment allowance")
+			}
+			// The product kills the stalled rm dockerCleanupWait after it observed the
+			// cancellation, which is after `cancelled`, so the rm cannot end sooner and load only
+			// makes it later; a product path that does not pass dockerCleanupWait ends it before
+			// then. The call has returned, so the rm is gone.
+			if rmEnded != nil {
+				select {
+				case at := <-rmEnded:
+					if lived := at.Sub(cancelled); lived < dockerCleanupWait {
+						t.Fatalf("stalled rm ended %v after the cancellation, before the %v budget", lived, dockerCleanupWait)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("stalled rm's connection did not end after the call returned")
+				}
 			}
 			f.requireExactRemoval(t, name)
 			if !strings.Contains(logs.String(), "Docker cancellation cleanup") || !strings.Contains(logs.String(), want) {

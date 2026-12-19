@@ -1,0 +1,42 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "boardrank",
+    srcs = [
+        "allocate.go",
+        "create.go",
+        "lock.go",
+        "plan.go",
+        "probe.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/boardrank",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/rank",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "boardrank_test",
+    srcs = [
+        "boardrank_test.go",
+        "parallel_rule_test.go",
+        "plan_test.go",
+    ],
+    embed = [":boardrank"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

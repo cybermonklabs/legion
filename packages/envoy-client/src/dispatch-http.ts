@@ -891,6 +891,8 @@ function statusChangeNoRouteRefusal(baseUrl: string, route: string): DispatchSer
 }
 
 export interface ListIssuesOptions {
+  /** `rank` reads the one board order across every project in place of the status-first order. */
+  readonly order?: "rank";
   readonly project?: string;
   readonly status?: string;
   readonly parent?: string;

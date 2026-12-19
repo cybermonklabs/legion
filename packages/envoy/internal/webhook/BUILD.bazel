@@ -50,6 +50,7 @@ go_test(
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
         "//packages/envoy/scripts:fixtures/github/workflow-run-default-branch-schedule.json",  # keep
+        "//packages/envoy/topology:testdata/ci-events-readings.json",  # keep
     ],
     embed = [":webhook"],
     deps = [
