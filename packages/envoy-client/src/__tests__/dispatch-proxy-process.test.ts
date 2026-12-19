@@ -27,8 +27,10 @@ import {
 } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { brokerStandIns } from "./broker-stand-ins";
 
 /** One proxy process a row started, and the files of its standard streams. */
@@ -184,40 +186,34 @@ function accepts(path: string): Promise<boolean> {
   return promise;
 }
 
-/** Waits, at most `ms`, until the run's socket accepts a connection; fails at once, naming what
- *  it wrote, where the process exits first. */
-async function untilAccepting(run: Spawned, ms = 10_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (true) {
+/** Waits until the run's socket accepts a connection; fails at once, naming what it wrote,
+ *  where the process exits first. */
+async function untilAccepting(run: Spawned): Promise<void> {
+  await until(`proxy socket ${run.socket} to accept a connection`, async () => {
     if (run.child.exitCode !== null || run.child.signalCode !== null) {
       const { stdout, stderr } = written(run);
       throw new Error(
         `dispatch proxy exited ${run.child.exitCode ?? run.child.signalCode} before its socket ${run.socket} accepted a connection; standard output: ${JSON.stringify(stdout)}; standard error: ${JSON.stringify(stderr)}`
       );
     }
-    if (await accepts(run.socket)) return;
-    if (Date.now() > deadline) {
-      throw new Error(`the proxy's socket ${run.socket} accepted no connection within ${ms} ms`);
-    }
-    await Bun.sleep(20);
-  }
+    return accepts(run.socket);
+  });
 }
 
-/** Waits, at most `ms`, until `path` exists: a file a row's command makes once it is ready. */
-async function untilMade(path: string, run: Spawned, ms = 10_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!existsSync(path)) {
+/** Waits until `path` exists: a file a row's command makes once it is ready. */
+async function untilMade(path: string, run: Spawned): Promise<void> {
+  await until(`${path} to exist`, () => {
+    if (existsSync(path)) return true;
     if (run.child.exitCode !== null) {
       throw new Error(`dispatch proxy exited ${run.child.exitCode} before ${path} was made`);
     }
-    if (Date.now() > deadline) throw new Error(`${path} was not made within ${ms} ms`);
-    await Bun.sleep(20);
-  }
+    return false;
+  });
 }
 
 /** The run's exit status, once it exits, and what it wrote. */
 async function exitOf(run: Spawned): Promise<{ code: number; stdout: string; stderr: string }> {
-  const code = await within(run.child.exited, 15_000, "dispatch proxy exited");
+  const code = await settled("dispatch proxy exited", run.child.exited);
   return { code, ...written(run) };
 }
 
@@ -390,6 +386,7 @@ function bearerFile(): { readonly path: string; readonly bearer: string } {
 // than on a hang. Each row fails at once where the proxy exits before it makes its socket.
 
 test("opens no TCP listener", async () => {
+  useRowGuard(30_000);
   const broker = stubBroker(3600);
   const dispatch = stubDispatch();
   const run = spawnProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -409,6 +406,7 @@ test("opens no TCP listener", async () => {
 }, 30_000);
 
 test("gives its command its own standard input, output and error", async () => {
+  useRowGuard(30_000);
   const broker = stubBroker(3600);
   const dispatch = stubDispatch();
   const line = `a line from the test ${randomUUID()}`;
@@ -438,6 +436,7 @@ test("gives its command its own standard input, output and error", async () => {
 }, 30_000);
 
 test("exits with its command's status", async () => {
+  useRowGuard(30_000);
   const broker = stubBroker(3600);
   const dispatch = stubDispatch();
   const env = podProxyEnvironment(broker.url, dispatch.url);
@@ -452,6 +451,7 @@ test("exits with its command's status", async () => {
 }, 30_000);
 
 test("answers 127 for a command that does not exist and 126 for one that is not executable", async () => {
+  useRowGuard(30_000);
   const broker = stubBroker(3600);
   const dispatch = stubDispatch();
   const env = podProxyEnvironment(broker.url, dispatch.url);
@@ -471,6 +471,7 @@ test("answers 127 for a command that does not exist and 126 for one that is not 
 }, 30_000);
 
 test("sends SIGTERM and SIGINT to its command, keeps serving until the command ends, and exits with its status", async () => {
+  useRowGuard(60_000);
   const broker = stubBroker(3600);
   const dispatch = stubDispatch();
   const env = podProxyEnvironment(broker.url, dispatch.url);
@@ -514,6 +515,7 @@ test("sends SIGTERM and SIGINT to its command, keeps serving until the command e
 // exits with: 7 where the hangup reached it, else 9 once the done file is made. Either way the
 // proxy's status is that one.
 test("exits with its command's status, removes its socket and ends with its exit line when it is sent SIGHUP", async () => {
+  useRowGuard(30_000);
   const broker = stubBroker(3600);
   const dispatch = stubDispatch();
   const dir = makeDirectory("hangup");
@@ -551,6 +553,7 @@ test("exits with its command's status, removes its socket and ends with its exit
 }, 30_000);
 
 test("prints the exit line on every exit of a run: the command's end, a signal, a command that cannot run, and each start failure", async () => {
+  useRowGuard(90_000);
   const broker = stubBroker(3600);
   const dispatch = stubDispatch();
   const refusing = refusingBroker();
@@ -613,6 +616,7 @@ test("prints the exit line on every exit of a run: the command's end, a signal, 
 }, 90_000);
 
 test("prints no credential", async () => {
+  useRowGuard(60_000);
   const broker = stubBroker(3600);
   const dispatch = stubDispatch();
   const refusing = refusingBroker();

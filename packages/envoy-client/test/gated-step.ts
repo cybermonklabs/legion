@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { type Checkout, DISPATCH_CLI, outcomes, type Reported } from "./ci-report-step";
 import type { CIResultsStack, JobRun, StoredResult } from "./ci-results-stack";
 
@@ -114,7 +114,7 @@ export function gatedStepOf({
         existsSync(path) ? resolve() : reject(new Error(`the gate wrote no ${file}: ${why}`))
       );
       try {
-        await promise;
+        await settled(`gate file ${file} to appear`, promise);
       } finally {
         watcher.close();
       }

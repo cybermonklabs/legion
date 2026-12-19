@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { settled as waitSettled } from "@legion/test-fixtures/wait";
 import { decode } from "@toon-format/toon";
 import {
   type ConsumerDeliveryOptions,
@@ -187,7 +188,10 @@ function setup(
     let seen: number;
     do {
       seen = running.length + notices.length;
-      await Promise.allSettled([...running, ...notices]);
+      await waitSettled(
+        "pending consumer deliveries and notices to finish",
+        Promise.allSettled([...running, ...notices])
+      );
       // The settle runs in the notice's own `then`, one microtask after it resolves.
       await Promise.resolve();
     } while (running.length + notices.length !== seen);
@@ -1163,8 +1167,9 @@ describe("hand-off order", () => {
       delivery.receive(relay({ seq: 2, delivered: 2 }));
       expect(seqs(handed)).toEqual([1]);
 
-      monotonicMs = 40;
       first.resolve();
+      // `settled` waits through the shared wait, which reads performance.now for its deadline.
+      now.mockRestore();
       await settled();
 
       expect(seqs(handed)).toEqual([1, 2]);
