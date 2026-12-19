@@ -863,13 +863,18 @@ type sqlToken struct {
 	text string
 }
 
-// normalizeStatement normalizes SQL text so statements that differ only in values, list lengths,
-// tuple counts, comments, casing of keywords/unquoted identifiers, whitespace, or loop-repeated
-// terms normalize to the same canonical string:
+// normalizeStatement normalizes SQL text so statements that differ only in values, quoted names,
+// list lengths, tuple counts, comments, casing of keywords/unquoted identifiers, whitespace, or
+// loop-repeated terms normalize to the same canonical string:
 //   - line (-- ...) and nested block (/* ... */) comments are dropped;
 //   - string literals (single-quoted, E'/B'/X'/N'/U&', dollar-quoted), number literals, and
 //     positional parameters ($1, $2, ...) become ?;
 //   - unquoted keywords and identifiers are lowercased;
+//   - every double-quoted identifier becomes "?", which no literal's ? matches: the server quotes
+//     each name it builds from the data (pgx.Identifier.Sanitize), such as a project's partition
+//     of meaning_vectors, its constraint and its index, so one statement keeps one name however
+//     many projects it is sent for; a name static SQL quotes, as the collation "C", folds too,
+//     which merges only two statements of one function that differ in that name alone;
 //   - inside every parenthesized/bracketed group and at top level, contiguous repetitions of a
 //     sequence of terms joined by +, and, or, comma (,), or union all, or of CASE WHEN...THEN
 //     arms separated by whitespace only, are folded to a single copy;
@@ -937,7 +942,6 @@ func lexSQL(s string) []sqlToken {
 		}
 		// Double-quoted identifier: "..."
 		if c == '"' {
-			start := i
 			i++
 			for i < n {
 				if s[i] == '"' {
@@ -950,7 +954,7 @@ func lexSQL(s string) []sqlToken {
 				}
 				i++
 			}
-			out = append(out, sqlToken{kind: tokWord, text: s[start:i]})
+			out = append(out, sqlToken{kind: tokWord, text: `"?"`})
 			continue
 		}
 		// Positional parameter ($1, $2, ...) or dollar-quoted string ($tag$...$tag$).

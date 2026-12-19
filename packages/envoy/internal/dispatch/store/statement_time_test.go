@@ -151,6 +151,29 @@ func TestStatementFingerprintIgnoresValues(t *testing.T) {
 		}
 		return strings.Join(parts, sep)
 	}
+	// The statements the server writes from a project's key, each as its site builds them: the
+	// partition (attachMeaningVectorPartitionInTx), its index (pgmigrate.IndexBuild and the drop of
+	// its leftover) and its freeze (hnswfreeze's vacuum).
+	partition := func(key string) string { return "meaning_vectors_p_" + key }
+	partitionTable := func(key string) string { return pgx.Identifier{"public", partition(key)}.Sanitize() }
+	createPartition := func(key string) string {
+		return "create table " + partitionTable(key) + " (like public.meaning_vectors including all)"
+	}
+	constrainPartition := func(key string) string {
+		return "alter table " + partitionTable(key) + " add constraint " + pgx.Identifier{partition(key) + "_project_check"}.Sanitize() +
+			" check (project_key = '" + strings.ToUpper(key) + "')"
+	}
+	attachPartition := func(key string) string {
+		return "alter table public.meaning_vectors attach partition " + partitionTable(key) + " for values in ('" + strings.ToUpper(key) + "')"
+	}
+	buildPartitionIndex := func(key string) string {
+		return "create index concurrently if not exists " + pgx.Identifier{partition(key) + "_hnsw"}.Sanitize() + " on " + partitionTable(key) +
+			" using hnsw (embedding_prefix halfvec_cosine_ops)\n\t\twith (m = 16, ef_construction = 64)"
+	}
+	dropPartitionIndex := func(key string) string {
+		return "drop index concurrently if exists " + pgx.Identifier{"public", partition(key) + "_hnsw"}.Sanitize()
+	}
+	const freeze = "VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) "
 
 	samePairs := []struct {
 		name string
@@ -241,6 +264,36 @@ func TestStatementFingerprintIgnoresValues(t *testing.T) {
 			a:    "select case lower(repo) when 'a/b' then 'c/d' else repo end from pr",
 			b:    "select case lower(repo) when 'a/b' then 'c/d' when 'e/f' then 'g/h' when 'i/j' then 'k/l' else repo end from pr",
 		},
+		{
+			name: "a project's partition, of two projects",
+			a:    createPartition("acme"),
+			b:    createPartition("infra2"),
+		},
+		{
+			name: "a project's partition constraint, of two projects",
+			a:    constrainPartition("acme"),
+			b:    constrainPartition("infra2"),
+		},
+		{
+			name: "the attach of a project's partition, of two projects",
+			a:    attachPartition("acme"),
+			b:    attachPartition("infra2"),
+		},
+		{
+			name: "the index build of a project's partition, of two projects",
+			a:    buildPartitionIndex("acme"),
+			b:    buildPartitionIndex("infra2"),
+		},
+		{
+			name: "the drop of a project's leftover index, of two projects",
+			a:    dropPartitionIndex("acme"),
+			b:    dropPartitionIndex("infra2"),
+		},
+		{
+			name: "the freeze of two tables, one whose names hold a space and a quote",
+			a:    freeze + partitionTable("acme"),
+			b:    freeze + pgx.Identifier{"tenant two", `vectors "b"`}.Sanitize(),
+		},
 	}
 
 	for _, tc := range samePairs {
@@ -306,6 +359,11 @@ func TestStatementFingerprintIgnoresValues(t *testing.T) {
 			name: "shared operand across and is not folded",
 			a:    "select id from t where a = b and b = c",
 			b:    "select id from t where a = b = c",
+		},
+		{
+			name: "a quoted identifier and a string literal",
+			a:    `select "kind" from t`,
+			b:    `select 'kind' from t`,
 		},
 	}
 

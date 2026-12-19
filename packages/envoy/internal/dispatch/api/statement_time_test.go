@@ -8,13 +8,19 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -267,18 +273,26 @@ func storeWrapper(function string) bool {
 	return slices.Contains([]string{"queryAtCut", "queryRowAtCut", "execAtCut", "sendBatchAtCut", "bindBatch", "endRead", "QueueExec", "RunWrite"}, function)
 }
 
-// TestTheIssueCreateLabelsEachStatementByItsQueueingModule: one POST /api/v1/issues queues
-// graphstore's node writes and api's own insert into one batch that api sends (store.RunWrite),
-// and each statement is named by the module that queued it: graphstore's under graphstore's
-// queueNodes, api's under api.
+// TestTheIssueCreateLabelsEachStatementByItsQueueingModule: one POST /api/v1/issues sends one
+// batch (store.RunWrite) holding graphstore's write of the issue's nodes (graphstore.QueueNodes)
+// and api's own insert of the issue's row, and each statement of that batch is named by the
+// module that queued it, not by the api function that sends the batch: api's insert once under
+// (*server).createIssueFrom, and each of graphstore's under graphstore and under no function of
+// api. The batch's statements are read off the pool beside the timer that names them
+// (queuedBatches), so a statement graphstore adds to its write is checked too.
 func TestTheIssueCreateLabelsEachStatementByItsQueueingModule(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	batches := &queuedBatches{}
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, batches)
+	})
+	handler, _, _ := newTestServer(t, testServerOptions{store: database})
 	createReferenceAPIProject(t, handler, "OWNED")
 	awaitSettledDocuments(t, database)
 	registry := metrics.New()
 	database.Pool.ObserveStatements(registry)
 
+	batches.take()
 	before := statementObservations(t, registry)
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "OWNED", "title": "Labelled by who queued each statement",
@@ -287,21 +301,80 @@ func TestTheIssueCreateLabelsEachStatementByItsQueueingModule(t *testing.T) {
 		t.Fatalf("create the issue: status=%d body=%s", created.Code, created.Body.String())
 	}
 	gained := observedSince(before, statementObservations(t, registry))
-	var queuedNodes, api int64
-	for name, count := range gained {
-		switch {
-		case name.module == "graphstore" && name.function() == "queueNodes":
-			queuedNodes += count
-		case name.module == "api":
-			api += count
+	const issueInsert = `insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`
+	insertFingerprint := store.StatementFingerprint(issueInsert)
+	var queued []string
+	for _, batch := range batches.take() {
+		if slices.ContainsFunc(batch, func(sql string) bool { return store.StatementFingerprint(sql) == insertFingerprint }) {
+			if queued != nil {
+				t.Fatalf("two batches of the create hold the issue's insert:\n%q\n%q", queued, batch)
+			}
+			queued = batch
 		}
 	}
-	if queuedNodes == 0 {
-		t.Errorf("no observation under graphstore's queueNodes, which queues the issue's nodes into the create's batch (all=%v)", gained)
+	if len(queued) < 2 {
+		t.Fatalf("the create sent no batch holding the issue's insert and graphstore's node write, only %q", queued)
 	}
-	if api == 0 {
-		t.Errorf("no observation under module api, which queues the issue's own insert (all=%v)", gained)
+	if got := gained[helperStatement("api", "(*server).createIssueFrom", issueInsert)]; got != 1 {
+		t.Errorf("observations of the issue's insert under api's (*server).createIssueFrom = %d, want 1 (all=%v)", got, gained)
 	}
+	for _, sql := range queued {
+		fingerprint := store.StatementFingerprint(sql)
+		if fingerprint == insertFingerprint {
+			continue
+		}
+		var underGraphstore bool
+		for name := range gained {
+			if !strings.HasSuffix(name.statement, "/"+fingerprint) {
+				continue
+			}
+			underGraphstore = underGraphstore || name.module == "graphstore"
+			if name.module == "api" {
+				t.Errorf("graphstore's statement %q of the create's batch is named %+v, the function that sends the batch", sql, name)
+			}
+		}
+		if !underGraphstore {
+			t.Errorf("graphstore's statement %q of the create's batch is named under no function of graphstore (all=%v)", sql, gained)
+		}
+	}
+}
+
+// queuedBatches records the statements of each batch the pool it traces sends, in the order they
+// were queued (pgx.BatchTracer).
+type queuedBatches struct {
+	mu      sync.Mutex
+	batches [][]string
+}
+
+func (q *queuedBatches) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (q *queuedBatches) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (q *queuedBatches) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	statements := make([]string, len(data.Batch.QueuedQueries))
+	for index, query := range data.Batch.QueuedQueries {
+		statements[index] = query.SQL
+	}
+	q.mu.Lock()
+	q.batches = append(q.batches, statements)
+	q.mu.Unlock()
+	return ctx
+}
+
+func (q *queuedBatches) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (q *queuedBatches) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// take answers the batches q has recorded since the last take, and starts again.
+func (q *queuedBatches) take() [][]string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	taken := q.batches
+	q.batches = nil
+	return taken
 }
 
 // TestEveryDeferredRouteStatementKeepsItsQueueingOwner holds api's rows of
@@ -360,57 +433,105 @@ func statementNamesOf(gained map[statementName]int64) []statementName {
 	return names
 }
 
-// TestStatementNamesDoNotGrowWithTheData: the issue read, an issue list, a search with filters and
-// an issue create, run over 3 issues and again over 300 issues with other values, name the same set
-// of statements, since no value of the data reaches a statement's name. Both arms write the same
-// words, and the create's title shares none with the issues, so the related-item check takes the
-// same path in each (its keyword query runs only for a word some other item holds); the names are
-// read once the server is quiet, so a write's settlement lands in both.
+// TestStatementNamesDoNotGrowWithTheData: each row runs a path over a few rows of the data and again
+// over many with other values, and both name the same set of statements, since no value of the data
+// reaches a statement's name. The names are read once the server is quiet, so a write's settlement
+// lands in both.
 func TestStatementNamesDoNotGrowWithTheData(t *testing.T) {
 	t.Parallel()
-	namesOver := func(t *testing.T, project string, issues int) []statementName {
-		t.Helper()
-		handler, database, _ := newTestServer(t, testServerOptions{})
-		createReferenceAPIProject(t, handler, project)
-		var keys []string
-		for index := range issues {
-			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-				"project": project, "title": fmt.Sprintf("Shape number %d holds the word grown", index), "force": true,
-			}, "alice")
-			if created.Code != http.StatusCreated {
-				t.Fatalf("create issue %d: status=%d body=%s", index, created.Code, created.Body.String())
+	for _, row := range []struct {
+		name      string
+		few, many int
+		namesOver func(t *testing.T, arm string, size int) []statementName
+	}{
+		{"the issue read, list, search and create over issues", 3, 300, issueRouteStatementNames},
+		{"the meaning vector pass over new projects", 1, 5, meaningVectorPassStatementNames},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			few := row.namesOver(t, "FEW", row.few)
+			many := row.namesOver(t, "MANY", row.many)
+			for _, names := range [][]statementName{few, many} {
+				slices.SortFunc(names, func(a, b statementName) int {
+					return strings.Compare(a.module+" "+a.statement, b.module+" "+b.statement)
+				})
 			}
-			keys = append(keys, decodeBody[model.Issue](t, created).Key)
-		}
-		awaitSettledDocuments(t, database)
-		registry := metrics.New()
-		database.Pool.ObserveStatements(registry)
-		before := statementObservations(t, registry)
-		for _, request := range []struct {
-			method, path string
-			body         any
-			status       int
-		}{
-			{http.MethodGet, "/api/v1/issues/" + keys[len(keys)-1], nil, http.StatusOK},
-			{http.MethodGet, "/api/v1/issues?project=" + project, nil, http.StatusOK},
-			{http.MethodGet, "/api/v1/search?q=grown&kind=issue&project=" + project, nil, http.StatusOK},
-			{http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": "Quokka zephyr lantern", "force": true}, http.StatusCreated},
-		} {
-			response := dispatchRequest(t, handler, request.method, request.path, request.body, "alice")
-			if response.Code != request.status {
-				t.Fatalf("%s %s = %d: %s", request.method, request.path, response.Code, response.Body.String())
+			if !slices.Equal(few, many) {
+				t.Errorf("over %d the path named %d statements, over %d %d:\n%d: %v\n%d: %v",
+					row.few, len(few), row.many, len(many), row.few, few, row.many, many)
 			}
-		}
-		awaitSettledDocuments(t, database)
-		names := statementNamesOf(observedSince(before, statementObservations(t, registry)))
-		slices.SortFunc(names, func(a, b statementName) int {
-			return strings.Compare(a.module+" "+a.statement, b.module+" "+b.statement)
 		})
-		return names
 	}
-	few := namesOver(t, "FEW", 3)
-	many := namesOver(t, "MANY", 300)
-	if !slices.Equal(few, many) {
-		t.Errorf("the reads over 3 issues named %d statements, over 300 issues %d:\n3:   %v\n300: %v", len(few), len(many), few, many)
+}
+
+// issueRouteStatementNames is the statements the issue read, an issue list, a search with filters
+// and an issue create name over that many issues of the project arm. Every arm writes the same
+// words, and the create's title shares none with the issues, so the related-item check takes the
+// same path in each (its keyword query runs only for a word some other item holds).
+func issueRouteStatementNames(t *testing.T, arm string, issues int) []statementName {
+	t.Helper()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	createReferenceAPIProject(t, handler, arm)
+	var keys []string
+	for index := range issues {
+		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": arm, "title": fmt.Sprintf("Shape number %d holds the word grown", index), "force": true,
+		}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create issue %d: status=%d body=%s", index, created.Code, created.Body.String())
+		}
+		keys = append(keys, decodeBody[model.Issue](t, created).Key)
 	}
+	awaitSettledDocuments(t, database)
+	registry := metrics.New()
+	database.Pool.ObserveStatements(registry)
+	before := statementObservations(t, registry)
+	for _, request := range []struct {
+		method, path string
+		body         any
+		status       int
+	}{
+		{http.MethodGet, "/api/v1/issues/" + keys[len(keys)-1], nil, http.StatusOK},
+		{http.MethodGet, "/api/v1/issues?project=" + arm, nil, http.StatusOK},
+		{http.MethodGet, "/api/v1/search?q=grown&kind=issue&project=" + arm, nil, http.StatusOK},
+		{http.MethodPost, "/api/v1/issues", map[string]any{"project": arm, "title": "Quokka zephyr lantern", "force": true}, http.StatusCreated},
+	} {
+		response := dispatchRequest(t, handler, request.method, request.path, request.body, "alice")
+		if response.Code != request.status {
+			t.Fatalf("%s %s = %d: %s", request.method, request.path, response.Code, response.Body.String())
+		}
+	}
+	awaitSettledDocuments(t, database)
+	return statementNamesOf(observedSince(before, statementObservations(t, registry)))
+}
+
+// meaningVectorPassStatementNames is the statements that one pass of a serving process's meaning
+// vector loop (RunMeaningVectorIndexBuild) names over that many new projects: it makes each one's
+// partition and the partition's index, under names it builds from the project's key.
+func meaningVectorPassStatementNames(t *testing.T, arm string, projects int) []statementName {
+	t.Helper()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	ctx := context.Background()
+	keys := make([]string, projects)
+	for index := range keys {
+		keys[index] = arm + string(rune('A'+index))
+		createReferenceAPIProject(t, handler, keys[index])
+	}
+	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test backup'`); err != nil {
+		t.Fatal(err)
+	}
+	awaitSettledDocuments(t, database)
+	registry := metrics.New()
+	database.Pool.ObserveStatements(registry)
+	before := statementObservations(t, registry)
+	runMeaningVectorIndexPass(ctx, database)
+	names := statementNamesOf(observedSince(before, statementObservations(t, registry)))
+	for _, key := range keys {
+		var valid bool
+		if err := database.Pool.QueryRow(ctx, `select coalesce((select indisvalid and indisready and indislive from pg_index
+			where indexrelid = to_regclass('public.' || public.meaning_vectors_partition_name($1) || '_hnsw')), false)`, key).Scan(&valid); err != nil || !valid {
+			t.Fatalf("the pass left project %s's partition without a valid index: valid=%t error=%v", key, valid, err)
+		}
+	}
+	return names
 }
