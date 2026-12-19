@@ -100,13 +100,17 @@ func init() {
 	programbound.Register(&warmUpDrainFloor)
 }
 
-// Clock is the time the shim waits on: dial backoff, kill grace and command budgets.
+// Clock is the time the shim reads and waits on: dial backoff and its log lines, kill grace and
+// command budgets.
 type Clock interface {
+	Now() time.Time
 	After(d time.Duration) <-chan time.Time
 	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 type realClock struct{}
+
+func (realClock) Now() time.Time { return time.Now() }
 
 func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 

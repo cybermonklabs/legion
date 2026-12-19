@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
@@ -116,6 +117,13 @@ type Config struct {
 // reconnectDelay is the pause between daemon connections. A lost connection never stops the
 // child: a daemon restart re-adopts the role process the launcher still owns.
 const reconnectDelay = time.Second
+
+// redialClock is the part of clock.Clock that serveUntil reads and waits on between a role's
+// daemon connections.
+type redialClock interface {
+	Now() time.Time
+	After(d time.Duration) <-chan time.Time
+}
 
 // Run serves launcher commands until ctx ends. A stopped child is reported, never restarted by
 // the launcher: the daemon owns generations and decides whether a new generation should start.
@@ -392,8 +400,12 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 // serveUntil serves one role's daemon connections until ctx ends, reconnecting between them, and
 // stops that role's child when it does.
 func (m *manager) serveUntil(ctx context.Context, address string) error {
+	clk := m.clock
+	if clk == nil {
+		clk = clock.Real()
+	}
 	for {
-		err := m.serve(ctx, address)
+		_, err := m.serve(ctx, address)
 		if ctx.Err() != nil {
 			m.stopActive()
 			return ctx.Err()
@@ -403,7 +415,7 @@ func (m *manager) serveUntil(ctx context.Context, address string) error {
 		case <-ctx.Done():
 			m.stopActive()
 			return ctx.Err()
-		case <-time.After(reconnectDelay):
+		case <-clk.After(reconnectDelay):
 		}
 	}
 }
@@ -432,11 +444,12 @@ func (m *manager) logf(format string, args ...any) {
 // the writer (applyAck). The commands are read by a goroutine of their own (commandQueue) and
 // handled here one at a time, in the order they arrived, so a stop that arrives while a start
 // waits for its role's gh files is read at once and ends that wait, whatever the daemon sent
-// between them.
-func (m *manager) serve(ctx context.Context, address string) error {
+// between them. It reports whether the daemon acknowledged the hello, and why the connection
+// ended.
+func (m *manager) serve(ctx context.Context, address string) (acknowledged bool, err error) {
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 	if err != nil {
-		return fmt.Errorf("dial %s: %w", address, err)
+		return false, fmt.Errorf("dial %s: %w", address, err)
 	}
 	defer conn.Close()
 	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -448,16 +461,16 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
-		return fmt.Errorf("hello: %w", err)
+		return false, fmt.Errorf("hello: %w", err)
 	}
 	reader := shimwire.NewReader(conn)
 	frame, err := readFrame(reader)
 	if err != nil {
-		return fmt.Errorf("hello acknowledgement: %w", err)
+		return false, fmt.Errorf("hello acknowledgement: %w", err)
 	}
 	ack, ok := frame.(shimwire.LauncherHelloAck)
 	if !ok {
-		return fmt.Errorf("hello acknowledgement: got %T, want launcher_hello_ack", frame)
+		return false, fmt.Errorf("hello acknowledgement: got %T, want launcher_hello_ack", frame)
 	}
 	m.logf("launcher: connected to the daemon at %s as launcher %s (sandbox %s, role %s, pod %s)",
 		address, m.launcherID, m.cfg.Sandbox, m.role, m.cfg.PodUID)
@@ -488,7 +501,7 @@ func (m *manager) serve(ctx context.Context, address string) error {
 		m.mu.Unlock()
 	}()
 	if err := m.state(); err != nil {
-		return err
+		return true, err
 	}
 	// The kill reports of this role's processes go on this connection from here, after its state,
 	// or are dropped where the daemon behind it may not know them: a gVisor pod's launcher sends
@@ -523,7 +536,7 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	for {
 		next := commands.next()
 		if next.err != nil {
-			return fmt.Errorf("read command: %w", next.err)
+			return true, fmt.Errorf("read command: %w", next.err)
 		}
 		var answer shimwire.Frame
 		switch command := next.frame.(type) {
@@ -540,10 +553,10 @@ func (m *manager) serve(ctx context.Context, address string) error {
 			go m.readWorkspace(ctx, writer, command)
 			continue
 		default:
-			return fmt.Errorf("command: got %T", next.frame)
+			return true, fmt.Errorf("command: got %T", next.frame)
 		}
 		if err := writer.WriteFrame(answer); err != nil {
-			return fmt.Errorf("answer %T: %w", answer, err)
+			return true, fmt.Errorf("answer %T: %w", answer, err)
 		}
 	}
 }
@@ -950,6 +963,10 @@ type manager struct {
 	// stopAsked, where a test sets it, is called in credentialEnded once it found no stop and
 	// before it asks the connection's end: a case closes a stop there. Nil outside tests.
 	stopAsked func()
+	// clock, where a test sets it, is what serveUntil reads the time from and waits on between
+	// this role's daemon connections, so a case drives minutes of redials without waiting them.
+	// Nil outside tests, which is clock.Real.
+	clock redialClock
 	// gitLocks is the pod's one sweep of the clone's stale git locks, which every role manager
 	// of the container shares: the first role start that carries a workspace tells it which
 	// clone to sweep, when the container's working directory did not (gitLockSweep.learn). It is

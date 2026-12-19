@@ -36,6 +36,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/leakguard",
@@ -95,6 +96,7 @@ go_test(
         "process_linux_test.go",
         "processrig_orphan_test.go",
         "reaporphans_test.go",
+        "redial_test.go",
         "roleinit_fork_test.go",
         "roleinit_group_test.go",
         "roleinit_microvm_helpers_test.go",
@@ -159,6 +161,7 @@ go_test(
     tools = ["postgresql_server"],  # keep
     deps = [
         "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghconfig",
