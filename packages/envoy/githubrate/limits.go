@@ -40,7 +40,7 @@ func ClassifyLimit(status int, header http.Header, body []byte, now time.Time) (
 	case header.Get("X-RateLimit-Remaining") == "0":
 		kind = PrimaryLimit
 	case status == http.StatusTooManyRequests || header.Get("Retry-After") != "" ||
-		ContainsFold(body, rateLimitPhrase):
+		containsFold(body, rateLimitPhrase):
 		kind = SecondaryLimit
 	default:
 		return NoLimit, 0
@@ -49,11 +49,12 @@ func ClassifyLimit(status int, header http.Header, body []byte, now time.Time) (
 }
 
 // NamesSecondaryLimit is whether body holds GitHub's wording of a secondary limit, in any case:
-// "secondary rate limit", "secondary rate-limit" or "abuse detection mechanism". Every reader
-// of a limit's kind takes it from here, so no two readers call one answer two different limits.
+// "secondary rate limit", "secondary rate-limit" or "abuse detection mechanism". ClassifyLimit and
+// Dispatch's GraphQL envelope reader both take it from here, so neither calls an answer secondary
+// that the other does not.
 func NamesSecondaryLimit(body []byte) bool {
-	return ContainsFold(body, secondaryRateLimitPhrase) || ContainsFold(body, secondaryRateLimitHyphen) ||
-		ContainsFold(body, abuseDetectionPhrase)
+	return containsFold(body, secondaryRateLimitPhrase) || containsFold(body, secondaryRateLimitHyphen) ||
+		containsFold(body, abuseDetectionPhrase)
 }
 
 // LimitWait reads GitHub's Retry-After, then X-RateLimit-Reset if no requests remain.
@@ -114,10 +115,10 @@ func parseLimitSeconds(value string) (int64, bool) {
 	return seconds, true
 }
 
-// ContainsFold reports whether body holds phrase in any case, without copying the
+// containsFold reports whether body holds phrase in any case, without copying the
 // body. Phrase must be lower-case ASCII and start with a letter. Scanning for that
 // first letter in either case took about half the time of copying a 1 MiB answer.
-func ContainsFold(body []byte, phrase string) bool {
+func containsFold(body []byte, phrase string) bool {
 	first := string([]byte{phrase[0], phrase[0] - 'a' + 'A'})
 	for len(body) >= len(phrase) {
 		at := bytes.IndexAny(body[:len(body)-len(phrase)+1], first)

@@ -289,6 +289,24 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 		limited:   true,
 		secondary: true,
 		wait:      time.Minute,
+	}, {
+		// GitHub's secondary wording outranks a RATE_LIMITED entry beside it, as it does in the
+		// classifier and in the same body at 200.
+		name:      "a 403 with a RATE_LIMITED entry and the secondary wording",
+		status:    http.StatusForbidden,
+		body:      `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"},{"message":"You have exceeded a secondary rate limit"}]}`,
+		limited:   true,
+		secondary: true,
+		wait:      time.Minute,
+	}, {
+		// The classifier reads this body as a secondary limit, since requests remain; the entry
+		// says the GraphQL budget is spent, which only the GraphQL reader can read.
+		name:    "a 403 whose only entry is RATE_LIMITED, with requests left",
+		status:  http.StatusForbidden,
+		header:  http.Header{"X-Ratelimit-Remaining": {"4999"}},
+		body:    `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]}`,
+		limited: true,
+		wait:    time.Minute,
 	}}
 	for _, want := range cases {
 		t.Run(want.name, func(t *testing.T) {

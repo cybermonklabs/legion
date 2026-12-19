@@ -4,6 +4,10 @@ body: |-
   GitHub's rate-limit waits without cutting them to an hour. A pagination link whose page or
   cursor Dispatch cannot read fails the listing, a commit's pull requests are read past their
   first page, and the merged pull request search names at most 2,000 repositories in one query.
+  A 403 that names an abuse detection mechanism is a rate limit. A GraphQL answer GitHub refuses
+  with that wording, with "secondary rate-limit", or with "rate limit" while requests remain is held
+  under the installation's scope with its REST calls, as a secondary limit, not as the installation's
+  spent GraphQL budget.
   The dashboard's GitHub proxy returns `404 GITHUB_APP_NOT_INSTALLED` for a missing or suspended
   installation and remembers either result for one minute. The error text says when the
   installation is suspended.
