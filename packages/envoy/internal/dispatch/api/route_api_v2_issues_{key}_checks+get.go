@@ -117,7 +117,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"attribution was stored from a read missing a source (attribution_complete false) and names another issue or none. " +
 			"If returned pull requests have no matching head and none failed the claim, that pair waits " +
 			countInWords(wholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + " before retrying. " +
-			"\n\nA check is CI-proved only with ci_check, when=before_merge, no run, a negative_control and no recorded result. " +
+			"\n\nA check is CI-proved only with a ci_check that names a GitHub check run other than merge-bot or merge-window, when=before_merge, no run, a negative_control and no recorded result. " +
 			"Otherwise ci_check leaves it an ordinary check. CI reads every open head, or the newest merged final head if none is open. " +
 			"A check that names branches takes these reads only at the heads on its branches, and a check that is not yet due carries no ci. " +
 			"ci_repo restricts bases, required heads and CI reads to that repository, and every check class to that repository's actual heads or branches, " +
