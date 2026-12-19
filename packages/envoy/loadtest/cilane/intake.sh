@@ -126,7 +126,7 @@ log "==== POSTGRES"
 for _ in $(seq 1 120); do pg_isready -q -h 127.0.0.1 -p 5432 -U postgres && break; sleep 1; done
 psqlc -d postgres -c 'drop database if exists cilane_intake' -c 'create database cilane_intake' || exit 72
 psqlc -d cilane_intake -c 'create extension if not exists pg_stat_statements' || exit 72
-psqlc -d cilane_intake -Atc "select version()" -c "select name || '=' || setting || coalesce(unit, '') from pg_settings where name in
+psqlc -d cilane_intake -Atc "select version()" -c "select name || '=' || current_setting(name) from pg_settings where name in
   ('max_connections', 'shared_buffers', 'effective_cache_size', 'work_mem', 'maintenance_work_mem', 'max_wal_size', 'checkpoint_timeout',
    'synchronous_commit', 'fsync', 'full_page_writes', 'wal_compression', 'shared_preload_libraries', 'max_worker_processes') order by 1" | tee "$OUT/pg-settings.txt"
 
