@@ -55,18 +55,17 @@ import type { GanttArrow, GanttBars, GanttCycle, GanttLayout, GanttRow } from ".
  * pixels wide (`spanStyle`). A row that draws no planned bar says why in its track, in muted
  * words: "Waits on" and the label of the row it waits on; "Ended" and its end, then "start not
  * recorded", where its end is known and its start is not; "Not run; the issue closed" and the
- * close, where it never ran on a closed issue; "No time recorded for this task", where a default
- * that has ended carries it and it has no record of its own; or "No estimate". Each arrow joins
- * the end of the row depended on to the start of the dependent, measured from where the browser
- * laid out the shapes it joins, in the
- * page's orange and dashed where the actual times break its order. Each shape stands beside
- * words, since the shapes are hidden from a screen reader and forced colours change their
- * colours: under its facts a row says when its actual bar started and ended in the reader's time
- * zone, that it is past its planned end where it draws an overrun, and the label of each row
+ * close, where it never ran on a closed issue; "No estimate"; or "No time recorded for this
+ * task", where it holds an estimate, has no record of its own and no planned start, and a default
+ * that has ended carries it (`GanttReason`, in that order). Each arrow joins the end of the row
+ * depended on to the start of the dependent, measured from where the browser laid out the shapes
+ * it joins, in the page's orange and dashed where the actual times break its order. Each shape
+ * stands beside words, since the shapes are hidden from a screen reader and forced colours change
+ * their colours: under its facts a row says when its actual bar started and ended in the reader's
+ * time zone, that it is past its planned end where it draws an overrun, and the label of each row
  * whose arrow into it warns, which it started before the end of. The head row names the axis's
- * ticks in the reader's time zone - a
- * tick at the start of a day by its date, each other by its hour - and "Now" and "Due" with the
- * date at their lines, each ending at its line.
+ * ticks in the reader's time zone - a tick at the start of a day by its date, each other by its
+ * hour - and "Now" and "Due" with the date at their lines, each ending at its line.
  *
  * Each shape carries what the checks read: `data-plan-bar`, `data-plan-actual` and
  * `data-plan-overrun`, each with `data-from` and `data-to`; `data-plan-now`, `data-plan-due` and

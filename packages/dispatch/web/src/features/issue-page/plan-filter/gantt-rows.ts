@@ -136,8 +136,9 @@ function mergedAt(task: StepTask): string | null {
 
 /**
  * The earliest record starts the task. Its merge (`mergedAt`) or a replacement (`replacedAt`)
- * ends it, and else the issue's close, once it started. A task that neither started nor ended
- * never ran: on a closed issue it carries the close instead.
+ * ends it, and else the issue's close, once it has a record: one whose start never landed ends
+ * there too, with no start. Only a task with no record of its own never ran: on a closed issue it
+ * carries the close instead.
  */
 function actualTimes(
   task: StepTask,
@@ -145,7 +146,8 @@ function actualTimes(
   closedAt: string | null
 ): Pick<GanttRow, "closed" | "end" | "start"> {
   const start = startOf(task);
-  const end = mergedAt(task) ?? replacedAt(task, read) ?? (start === undefined ? null : closedAt);
+  const recorded = (task.steps?.length ?? 0) > 0;
+  const end = mergedAt(task) ?? replacedAt(task, read) ?? (recorded ? closedAt : null);
   return {
     ...(end === null && closedAt !== null ? { closed: Date.parse(closedAt) } : {}),
     ...(end === null ? {} : { end: Date.parse(end) }),
@@ -158,8 +160,9 @@ function actualTimes(
  * document matches an estimate or a Legion task. While the issue runs the default plan, tasks
  * without their own Legion task plan from default's start and are marked ended once it ends. A
  * replaced default carries none: the issue then runs an owner's plan, so such a task has not
- * started and plans as any row with no start does. On a closed issue, a task that nothing ran -
- * no record of its own, nor a default that carries it and started or ended - carries the close.
+ * started and plans as any row with no start does. On a closed issue, a task that never ran -
+ * neither it nor a default that carries it has a record - carries the close, once the steps read
+ * has answered; while it stands refused, such a task is ended, with no time.
  * None of them gets an actual bar.
  */
 export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): readonly GanttRow[] {
@@ -169,8 +172,16 @@ export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): re
   const byBlock = new Map((blocks ?? []).map((block) => [block.id, block]));
   const timesOf = (one: StepTask) => actualTimes(one, read, issue.closed_at);
   const carrier = read.find((one) => one.task === DEFAULT_TASK && replacedAt(one, read) === null);
-  const carried = carrier === undefined ? {} : timesOf(carrier);
   const closed = issue.closed_at === null ? undefined : Date.parse(issue.closed_at);
+  // With no default to carry them, the tasks carry what a default that never ran would: the
+  // close. Only an answered steps read says that nothing ran; while it stands refused, a task of
+  // a closed issue is ended, with no time.
+  const carried: Pick<GanttRow, "closed" | "end" | "start"> =
+    carrier !== undefined
+      ? timesOf(carrier)
+      : steps === undefined || closed === undefined
+        ? {}
+        : { closed };
   const notTasks = new Set(tasks.flatMap((task) => (task.type === "plan_task" ? [] : [task.id])));
   const matched = new Set<StepTask>();
   const rows = tasks.map((task): GanttRow => {
@@ -188,10 +199,10 @@ export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): re
       legion === undefined
         ? {
             ...(carried.start === undefined ? {} : { plansFrom: carried.start }),
-            ...(carried.end === undefined ? {} : { ended: true }),
-            ...(carried.start === undefined && carried.end === undefined && closed !== undefined
-              ? { closed }
+            ...(carried.end !== undefined || (steps === undefined && closed !== undefined)
+              ? { ended: true }
               : {}),
+            ...(carried.closed === undefined ? {} : { closed: carried.closed }),
           }
         : timesOf(legion);
     return {

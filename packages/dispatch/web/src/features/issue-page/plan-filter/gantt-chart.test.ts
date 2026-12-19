@@ -2020,6 +2020,51 @@ test("a task with an end is done whichever record lands first: no planned bar fr
   });
 });
 
+// A task a finished default carries says "No estimate" where it has no estimate, also where it
+// waits on a task whose end is not known; one with an estimate and no planned start says no time
+// is recorded for it.
+test("a task a finished default carries says no estimate where it has none, and no time recorded where it has one and no planned start", () => {
+  const layout = chartOf(
+    planTaskRows({
+      blocks: blocks({ b: 30 }),
+      issue: theIssue(clock("18:30")),
+      steps: steps({
+        needs: null,
+        steps: [record("default", "step", clock("17:00"), clock("17:30"), "passed")],
+        task: "default",
+      }),
+      tasks: [task("a"), task("b", { chips: needs("a") }), task("c", { chips: needs("a") })],
+    })
+  );
+  expect(drawing(layout)).toEqual({
+    [PLAN_WORDS.legion_run]: {
+      actual: [t("17:00"), t("18:30")],
+      end: t("18:30"),
+      reason: "no-estimate",
+    },
+    "Task a.": { reason: "no-estimate" },
+    "Task b.": { reason: "no-time" },
+    "Task c.": { reason: "no-estimate" },
+  });
+});
+
+// Only an answered steps read says that nothing ran (TD6539b F1): while it stands refused, a task
+// of a closed issue is ended with no time, and none says it never ran.
+test("while the steps read stands refused, no task of a closed issue says it never ran", () => {
+  const layout = chartOf(
+    planTaskRows({
+      blocks: blocks({ a: 60, b: 30 }),
+      issue: theIssue(clock("18:00")),
+      steps: undefined,
+      tasks: [task("a"), task("b", { chips: needs("a") })],
+    })
+  );
+  expect(drawing(layout)).toEqual({
+    "Task a.": { reason: "no-time" },
+    "Task b.": { reason: "no-time" },
+  });
+});
+
 // TD6539 N2, as the plan owner ruled: on an issue closed at 18:00 whose plan never ran, each task
 // says it never ran, at the issue's close - with Legion's `default` and no record of it, and with
 // no Legion task at all. None plans, so none draws a planned bar, and none ends.
@@ -2060,6 +2105,29 @@ test("a finished task with its own end and no start says so at that end, on an o
     expect(line?.kind === "row" ? [line.planned, line.reason] : line).toEqual([
       undefined,
       { end: Date.parse(clock("18:00")), kind: "no-start" },
+    ]);
+  }
+});
+
+// The plan owner's ruling on R6539b's question: a task with a record of its own did run. On an
+// issue closed at 18:20, task s, whose own step record has an end and no start - it passed, or it
+// stopped before its start landed - or has neither, ends at the close as a task that started
+// would, and says "Ended" and the close, then that its start is not recorded. Task u, with no
+// record of its own, is the one that says it never ran.
+test("on a closed issue, a task with a record of its own and no start says it ended at the close, and only one with no record says it never ran", () => {
+  const closedAt = clock("18:20");
+  for (const own of [
+    record("s", "step", null, clock("17:30"), "passed"),
+    record("s", "step", null, clock("17:30"), "stopped"),
+    record("s", "step", null, null, ""),
+  ]) {
+    expect(
+      sThenU([own], closedAt).rows.map((line) =>
+        line.kind === "row" ? [line.row.label, line.planned, line.reason] : line.kind
+      )
+    ).toEqual([
+      ["Task s.", undefined, { end: Date.parse(closedAt), kind: "no-start" }],
+      ["Task u.", undefined, { closed: Date.parse(closedAt), kind: "not-run" }],
     ]);
   }
 });
