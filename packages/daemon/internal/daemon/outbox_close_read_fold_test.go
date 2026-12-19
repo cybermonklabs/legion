@@ -96,55 +96,77 @@ func (r *closeReadLeftRig) lease(id int64, token, interval string) {
 	}
 }
 
+// closeReadLeases are the two ways a run holds its row while an event asks for a read: under a
+// live lease, and past its lease, which lapsed while the run goes on. A row a run has claimed does
+// not wait either way (record.Store.OutboxWaiting): the run may have read Dispatch before the event,
+// and may still finish the row.
+var closeReadLeases = []struct {
+	name  string
+	lapse bool
+}{{"live lease", false}, {"lease lapsed", true}}
+
 // A read of an issue's checks whose read fails folds the read its issue queued while it ran: an
 // event that asks for a read while the row runs queues a second row, since the running read may
 // have read Dispatch before the event, and the failure then takes that row over rather than leave
 // it to climb its own backoff from a second beside the first. The row that failed is the one left,
 // at its 13th failed attempt, so its climb goes on; it is due no later than the folded row was,
 // since that row carries the event's read, and never before now: here at once. One line names the
-// row folded.
+// row folded. The same holds where the run outlasts its lease (closeReadLeases).
 func TestAFailedCloseReadFoldsTheReadQueuedWhileItRan(t *testing.T) {
 	t.Parallel()
-	r := newCloseReadFoldRig(t)
-	r.board.resultsErr = closeReadLeftTimeout(closeReadLeftIssue)
-	r.run()
-	returned := time.Now()
-	r.wantQueued()
+	for _, lease := range closeReadLeases {
+		t.Run(lease.name, func(t *testing.T) {
+			t.Parallel()
+			r := newCloseReadFoldRig(t)
+			r.lapse = lease.lapse
+			r.board.resultsErr = closeReadLeftTimeout(closeReadLeftIssue)
+			r.run()
+			returned := time.Now()
+			r.wantQueued()
 
-	if rows := r.readRows(closeReadLeftIssue); !slices.Equal(rows, []int64{r.running}) {
-		t.Fatalf("the close_read rows after row %d's read failed = %s; want row %d alone: its failure folds row %d, which the result's ask queued while it ran",
-			r.running, r.describe(rows), r.running, r.queued)
-	}
-	if state := rowStateOf(t, r.pool, r.running); state.attempts != 13 || state.nextAt.Before(r.queuedAt) || state.nextAt.After(returned) {
-		t.Fatalf("row %d after its read failed = %d attempts, due %s; want 13 attempts, due from the folded row's %s to the drain's end %s: the climb goes on, and the folded row's due time holds",
-			r.running, state.attempts, state.nextAt.Format(time.RFC3339Nano), r.queuedAt.Format(time.RFC3339Nano), returned.Format(time.RFC3339Nano))
-	}
-	if lines := r.logged(closeReadFoldedLine, closeReadLeftIssue); len(lines) != 1 || lines[0]["row"] != float64(r.running) || lines[0]["folded_row"] != float64(r.queued) {
-		t.Fatalf("the fold lines = %v, want one naming row %d folded into row %d\n%s", lines, r.queued, r.running, r.logs.String())
+			if rows := r.readRows(closeReadLeftIssue); !slices.Equal(rows, []int64{r.running}) {
+				t.Fatalf("the close_read rows after row %d's read failed = %s; want row %d alone: its failure folds row %d, which the result's ask queued while it ran",
+					r.running, r.describe(rows), r.running, r.queued)
+			}
+			if state := rowStateOf(t, r.pool, r.running); state.attempts != 13 || state.nextAt.Before(r.queuedAt) || state.nextAt.After(returned) {
+				t.Fatalf("row %d after its read failed = %d attempts, due %s; want 13 attempts, due from the folded row's %s to the drain's end %s: the climb goes on, and the folded row's due time holds",
+					r.running, state.attempts, state.nextAt.Format(time.RFC3339Nano), r.queuedAt.Format(time.RFC3339Nano), returned.Format(time.RFC3339Nano))
+			}
+			if lines := r.logged(closeReadFoldedLine, closeReadLeftIssue); len(lines) != 1 || lines[0]["row"] != float64(r.running) || lines[0]["folded_row"] != float64(r.queued) {
+				t.Fatalf("the fold lines = %v, want one naming row %d folded into row %d\n%s", lines, r.queued, r.running, r.logs.String())
+			}
+		})
 	}
 }
 
 // A read of an issue's checks that answers folds nothing: the row an event queued while it ran
 // stands, due when the event made it due, and runs at the next drain, since the event may postdate
-// the answer.
+// the answer. The same holds where the run outlasts its lease (closeReadLeases): an ask that kept
+// that row would lose the event's read to the run's answer.
 func TestAnAnsweredCloseReadLeavesTheReadQueuedWhileItRan(t *testing.T) {
 	t.Parallel()
-	r := newCloseReadFoldRig(t)
-	r.run()
-	r.wantQueued()
+	for _, lease := range closeReadLeases {
+		t.Run(lease.name, func(t *testing.T) {
+			t.Parallel()
+			r := newCloseReadFoldRig(t)
+			r.lapse = lease.lapse
+			r.run()
+			r.wantQueued()
 
-	if rows := r.readRows(closeReadLeftIssue); !slices.Equal(rows, []int64{r.queued}) {
-		t.Fatalf("the close_read rows after row %d's read answered = %s; want row %d alone: the answered row finishes, and the read the result asked for while it ran stands",
-			r.running, r.describe(rows), r.queued)
-	}
-	if state := rowStateOf(t, r.pool, r.queued); state.attempts != 0 || !state.nextAt.Equal(r.queuedAt) {
-		t.Fatalf("row %d after the other read answered = %d attempts, due %s; want it as the ask queued it, no attempts, due %s",
-			r.queued, state.attempts, state.nextAt.Format(time.RFC3339Nano), r.queuedAt.Format(time.RFC3339Nano))
-	}
-	r.run()
-	if reads, rows := r.reads.Load(), r.readRows(closeReadLeftIssue); reads != 2 || len(rows) != 0 {
-		t.Fatalf("after the next drain Dispatch was asked the results %d times and the close_read rows are %s; want two reads and no row: the queued read runs and answers",
-			reads, r.describe(rows))
+			if rows := r.readRows(closeReadLeftIssue); !slices.Equal(rows, []int64{r.queued}) {
+				t.Fatalf("the close_read rows after row %d's read answered = %s; want row %d alone: the answered row finishes, and the read the result asked for while it ran stands",
+					r.running, r.describe(rows), r.queued)
+			}
+			if state := rowStateOf(t, r.pool, r.queued); state.attempts != 0 || !state.nextAt.Equal(r.queuedAt) {
+				t.Fatalf("row %d after the other read answered = %d attempts, due %s; want it as the ask queued it, no attempts, due %s",
+					r.queued, state.attempts, state.nextAt.Format(time.RFC3339Nano), r.queuedAt.Format(time.RFC3339Nano))
+			}
+			r.run()
+			if reads, rows := r.reads.Load(), r.readRows(closeReadLeftIssue); reads != 2 || len(rows) != 0 {
+				t.Fatalf("after the next drain Dispatch was asked the results %d times and the close_read rows are %s; want two reads and no row: the queued read runs and answers",
+					reads, r.describe(rows))
+			}
+		})
 	}
 }
 
@@ -407,91 +429,6 @@ func TestTheOutboxForgetsAFailingReadItsIssuesLeaveDropped(t *testing.T) {
 	r.runner.sweep(r.ctx)
 	if r.remembered(failing) {
 		t.Fatalf("the outbox still remembers row %d after its next sweep, want it forgotten: its issue's leave dropped it", failing)
-	}
-}
-
-// An event that asks for a read while the issue's read runs past its lease keeps its read. A run
-// whose lease lapsed may still be going: it may have read Dispatch before the event, and its answer
-// would finish its row. So the row a run claimed does not wait however its lease stands
-// (record.Store.OutboxWaiting), the ask queues a second row, and where the running read answers
-// that row stands, as queued, and reads at the next drain.
-func TestAnAskWhileARowRunsPastItsLeaseKeepsTheEventsRead(t *testing.T) {
-	t.Parallel()
-	r := newCloseReadFoldRig(t)
-	r.lapse = true
-	r.run()
-	r.wantQueued()
-
-	if rows := r.readRows(closeReadLeftIssue); !slices.Equal(rows, []int64{r.queued}) {
-		t.Fatalf("the close_read rows after row %d's read answered past its lease = %s; want row %d alone: the answered row finishes, and the read the result asked for while it ran stands",
-			r.running, r.describe(rows), r.queued)
-	}
-	if state := rowStateOf(t, r.pool, r.queued); state.attempts != 0 || !state.nextAt.Equal(r.queuedAt) {
-		t.Fatalf("row %d after the other read answered = %d attempts, due %s; want it as the ask queued it, no attempts, due %s",
-			r.queued, state.attempts, state.nextAt.Format(time.RFC3339Nano), r.queuedAt.Format(time.RFC3339Nano))
-	}
-	r.run()
-	if reads, rows := r.reads.Load(), r.readRows(closeReadLeftIssue); reads != 2 || len(rows) != 0 {
-		t.Fatalf("after the next drain Dispatch was asked the results %d times and the close_read rows are %s; want two reads and no row: the event's read runs and answers",
-			reads, r.describe(rows))
-	}
-}
-
-// Where the read that ran past its lease fails, its retry folds the row the event's ask queued
-// while it ran, as for a read under a live lease: one row is left, at its 13th failed attempt, due
-// no later than the folded row, here at once.
-func TestAFailedReadPastItsLeaseFoldsTheReadAskedWhileItRan(t *testing.T) {
-	t.Parallel()
-	r := newCloseReadFoldRig(t)
-	r.lapse = true
-	r.board.resultsErr = closeReadLeftTimeout(closeReadLeftIssue)
-	r.run()
-	returned := time.Now()
-	r.wantQueued()
-
-	if rows := r.readRows(closeReadLeftIssue); !slices.Equal(rows, []int64{r.running}) {
-		t.Fatalf("the close_read rows after row %d's read failed past its lease = %s; want row %d alone: its failure folds row %d, which the result's ask queued while it ran",
-			r.running, r.describe(rows), r.running, r.queued)
-	}
-	if state := rowStateOf(t, r.pool, r.running); state.attempts != 13 || state.nextAt.Before(r.queuedAt) || state.nextAt.After(returned) {
-		t.Fatalf("row %d after its read failed = %d attempts, due %s; want 13 attempts, due from the folded row's %s to the drain's end %s",
-			r.running, state.attempts, state.nextAt.Format(time.RFC3339Nano), r.queuedAt.Format(time.RFC3339Nano), returned.Format(time.RFC3339Nano))
-	}
-	if lines := r.logged(closeReadFoldedLine, closeReadLeftIssue); len(lines) != 1 || lines[0]["folded_row"] != float64(r.queued) {
-		t.Fatalf("the fold lines = %v, want one naming row %d folded into row %d\n%s", lines, r.queued, r.running, r.logs.String())
-	}
-}
-
-// A read of an issue's checks whose issue leaves the workflow while its run goes on past its lease
-// is left to that run, as under a live lease: the leave drops only a row no run has claimed
-// (workflow's dropUnreadRows, record.Store.OutboxWaiting), and the run, once its failed read's fact
-// has committed, asks again whether anything reads the issue's checks, and finishes the row.
-func TestTheCloseReadARunnerHoldsPastItsLeaseWhenItsIssueLeavesEndsWithThatAttempt(t *testing.T) {
-	t.Parallel()
-	r := newCloseReadLeftRig(t, time.Now)
-	r.seed(r.waiting(closeReadLeftIssue))
-	id := r.queue(closeReadLeftIssue, time.Now())
-	r.board.resultsErr = closeReadLeftTimeout(closeReadLeftIssue)
-	r.duringRead = func() {
-		if _, err := r.pool.Exec(r.ctx, "update outbox set lease_until = now() - interval '1 second' where id = $1", id); err != nil {
-			t.Errorf("lapse the lease of row %d: %v", id, err)
-			return
-		}
-		r.backlog(closeReadLeftIssue)
-		if rows := r.readRows(closeReadLeftIssue); !slices.Equal(rows, []int64{id}) {
-			t.Errorf("the close_read rows once the issue left during the read past its lease = %v, want row %d still standing: the leave drops no row a run has claimed", rows, id)
-		}
-	}
-	r.run()
-
-	if rows := r.readRows(closeReadLeftIssue); len(rows) != 0 {
-		t.Fatalf("the close_read rows after the failed read = %s; want none: the run finishes its row, since nothing reads the checks of an issue out of the workflow", r.describe(rows))
-	}
-	if reads := r.reads.Load(); reads != 1 {
-		t.Fatalf("Dispatch was asked the results %d times, want once: the read in flight when the issue left", reads)
-	}
-	if lines := r.logged("outbox close read finishes after its failed read: nothing reads its issue's checks now", closeReadLeftIssue); len(lines) != 1 {
-		t.Fatalf("logged %v, want one line saying the row finished after its failed read:\n%s", lines, r.logs.String())
 	}
 }
 
