@@ -44,7 +44,7 @@ const readAsBeforeRewrite = "go -C packages/envoy test -count=1 -run '^TestTheDe
 // row it drives a write to that outcome through a stand-in listener, waits until no attempt is
 // pending (awaitNoPendingAttempt), and holds the row's deliveries as GET
 // /api/v1/issues/{key}/comments and GET /api/v2/issues/{key}/comments read them, or as GET
-// /api/v1/messages/{id} and GET /api/v2/messages/{id} do, and the payload of every
+// /api/v1/messages/{id} and GET /api/v2/messages/{id} do, and the actor and the payload of every
 // comment.delivery or message.delivery receipt of the post. It holds too the comment create's
 // 201 answer and the comment.created payload of a role: mention whose lookup the listener did not
 // answer, and of a session: mention whose lookup pinned its session; the second answer is held
@@ -170,8 +170,9 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		rows = append(rows, readAsBeforeRow{name: name, rig: rig, comment: id})
 	}
 	// An older attempt a Retry's attempt delivered: the comment's attempt 1 waits on its
-	// session's lane behind an earlier comment whose send the listener holds, and a person's Retry
-	// opens attempt 2, which is sent; attempt 1 then settles superseded.
+	// session's lane behind an earlier comment whose send the listener holds, and another person's
+	// Retry (bob's, of alice's comment) opens attempt 2, which is sent, its receipt naming bob;
+	// attempt 1 then settles superseded.
 	{
 		const name = "a mention's older attempt whose mention a Retry's attempt delivered"
 		const holder = "An earlier comment that holds the superseded session's lane."
@@ -179,7 +180,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		rig.mention(t, holder, "session:s-superseded")
 		id, _ := rig.mention(t, name, "session:s-superseded")
 		retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+id+"/deliveries",
-			map[string]any{"delivery": "steer"}, "alice")
+			map[string]any{"delivery": "steer"}, "bob")
 		if retried.Code != http.StatusCreated {
 			t.Fatalf("retry the mention: status=%d body=%s", retried.Code, retried.Body.String())
 		}
@@ -227,15 +228,16 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		rows = append(rows, readAsBeforeRow{name: name, rig: rig, message: id})
 	}
 	// An older attempt beside a Retry's of the same mode: attempt 1's send is held at the
-	// listener under its claim while a person's Retry opens attempt 2 and sends it, under the same
-	// key; attempt 1's send then lands as the repeat it is.
+	// listener under its claim while another person's Retry (bob's, of alice's message) opens
+	// attempt 2 and sends it, under the same key, its receipt naming bob; attempt 1's send then
+	// lands as the repeat it is.
 	{
 		const name = "a message's older attempt sent after a Retry's attempt of the same mode landed"
 		releaseFirst := listener.stall(t, name, 1)
 		answered := rig.issueMessageInBackground(t, name, "session:s-message-retried")
 		id := rig.messageWithFirstAttempt(t, name, true)
 		retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+id+"/deliveries",
-			map[string]any{"delivery": "steer"}, "alice")
+			map[string]any{"delivery": "steer"}, "bob")
 		if retried.Code != http.StatusCreated {
 			t.Fatalf("retry the message: status=%d body=%s", retried.Code, retried.Body.String())
 		}
@@ -593,7 +595,7 @@ type readAsBeforeRow struct {
 }
 
 // readAsBeforeDeliveries is a row's entry in the golden file: its deliveries as the v1 and the v2
-// read give them, and its receipts' payloads, oldest attempt first.
+// read give them, and each of its receipts' actor and payload, oldest attempt first.
 type readAsBeforeDeliveries struct {
 	Row      string            `json:"row"`
 	V1       json.RawMessage   `json:"v1_deliveries"`
@@ -675,12 +677,12 @@ func readDecoded[T any](t *testing.T, handler http.Handler, target string) T {
 	return decodeBody[T](t, response)
 }
 
-// readAsBeforeReceipts is the payload of every receipt of eventType whose field names id, as the
-// event log stores it, oldest attempt first.
+// readAsBeforeReceipts is the actor and the payload of every receipt of eventType whose field
+// names id, as the event log stores them, oldest attempt first.
 func readAsBeforeReceipts(t *testing.T, database *store.Store, eventType, field, id string) []json.RawMessage {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select payload::text from events
+		select jsonb_build_object('actor', actor, 'payload', payload)::text from events
 		where type = $1 and payload ->> $2 = $3
 		order by (payload ->> 'attempt')::int, id
 	`, eventType, field, id)
