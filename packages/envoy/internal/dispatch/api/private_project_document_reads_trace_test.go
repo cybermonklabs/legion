@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -33,28 +34,26 @@ type hiddenDocumentStatements struct {
 	naming  []string
 }
 
-// markedID is the id ctx carries the hidden mark of (markPathIDHidden), and "" where it carries
-// none.
-func markedID(ctx context.Context) string {
+// markedIDs is every id ctx carries the hidden mark of (markHidden), none where it carries none.
+func markedIDs(ctx context.Context) []string {
 	held, _ := ctx.Value(hiddenKey{}).(hiddenNames)
-	if len(held.ids) == 0 {
-		return ""
-	}
-	return held.ids[0]
+	return held.ids
 }
 
-// heard records sql and its arguments where ctx carries the document check's mark.
+// heard records sql and its arguments where ctx carries the document check's mark: as naming a
+// marked document where its text or an argument names any id ctx marks.
 func (trace *hiddenDocumentStatements) heard(ctx context.Context, sql string, args []any) {
-	marked := markedID(ctx)
-	if marked == "" {
+	marked := markedIDs(ctx)
+	if len(marked) == 0 {
 		return
 	}
-	id := strings.ReplaceAll(marked, "-", "")
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
 	trace.sent = append(trace.sent, sql)
 	for _, text := range append([]string{sql}, statementArgumentTexts(args)...) {
-		if strings.Contains(strings.ReplaceAll(strings.ToLower(text), "-", ""), id) || (trace.address != "" && strings.Contains(text, trace.address)) {
+		flat := strings.ReplaceAll(strings.ToLower(text), "-", "")
+		names := slices.ContainsFunc(marked, func(id string) bool { return strings.Contains(flat, strings.ReplaceAll(id, "-", "")) })
+		if names || (trace.address != "" && strings.Contains(text, trace.address)) {
 			trace.naming = append(trace.naming, fmt.Sprintf("%s with %v", strings.Join(strings.Fields(sql), " "), args))
 			return
 		}
@@ -138,16 +137,16 @@ func (rig *privateDocumentRig) hiddenStatementFaults(t *testing.T, trace *hidden
 		}
 		routes++
 		name := route.Method + " " + route.Pattern
-		handler, reached, marked := route.Handler, false, ""
+		handler, reached, marked := route.Handler, false, []string(nil)
 		route.Handler = func(w http.ResponseWriter, r *http.Request) {
 			reached = true
-			marked = markedID(r.Context())
+			marked = markedIDs(r.Context())
 			handler(w, r)
 		}
 		mux := http.NewServeMux()
 		mux.Handle(name, serve(route))
-		send := func(caller documentCaller, place documentPlace, body, key string) (*httptest.ResponseRecorder, bool, string) {
-			reached, marked = false, ""
+		send := func(caller documentCaller, place documentPlace, body, key string) (*httptest.ResponseRecorder, bool, []string) {
+			reached, marked = false, nil
 			return rig.answerOn(mux, caller, route.Method, place.path(route.Pattern), body, key), reached, marked
 		}
 		ran := 0
@@ -181,8 +180,8 @@ func (rig *privateDocumentRig) hiddenStatementFaults(t *testing.T, trace *hidden
 					if silent[name] && len(sent) > 0 {
 						faults = append(faults, request+": the request of the private project's document sent "+strings.Join(sent, "; ")+"; want no statement")
 					}
-					if hiddenReached && hiddenMark != rig.private.document {
-						faults = append(faults, fmt.Sprintf("%s: the request of the private project's document reached its handler marked %q, want marked with the document",
+					if hiddenReached && !slices.Equal(hiddenMark, []string{rig.private.document}) {
+						faults = append(faults, fmt.Sprintf("%s: the request of the private project's document reached its handler marked %q, want marked with the document alone",
 							request, hiddenMark))
 					}
 					if hiddenReached != missingReached {

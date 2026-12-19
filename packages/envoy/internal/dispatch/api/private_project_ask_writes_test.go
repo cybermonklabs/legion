@@ -5,7 +5,9 @@
 // each whose path names an ask by its id is in the walk without any list naming it: among them a
 // reply in the ask's thread and a comment on its issue, which answer as for an issue that does not
 // exist. So are the writes that name the ask in their body: Define of its words, the caller's
-// batch of marks on it and its thread, and the Inbox's dismissal of its thread.
+// batch of marks on it and its thread, and the Inbox's dismissal of its thread. One row reads an
+// ask on a file of an agent's conversation, which no project owns, by a caller the access rule of
+// an ask (access.ItemOwnerClause) holds it from: that conversation's party, its session, reads it.
 package api
 
 import (
@@ -36,10 +38,12 @@ const (
 // {event} for its answer's event and {soon} for a time half a minute ahead of the request. What the
 // ask holds before its project turns private is what the request needs to change or read
 // something: a person's answer (answered), the follower session (followed), the caller's snooze
-// (snoozed), or the caller's reply in its thread (replied).
+// (snoozed), or the caller's reply in its thread (replied). An ask on a file of an agent's
+// conversation (onFile), which no project owns, stands on no issue: its own session reads it, and
+// the unlisted person does not (access.ItemOwnerClause, by the conversation's party, that session).
 type askWrite struct {
-	route, path, body                    string
-	answered, followed, snoozed, replied bool
+	route, path, body                            string
+	answered, followed, snoozed, replied, onFile bool
 }
 
 // name is write's name in the walk's rows: its route, its path, its body and what it was prepared
@@ -52,7 +56,7 @@ func (write askWrite) name() string {
 	for _, held := range []struct {
 		name  string
 		holds bool
-	}{{"answered", write.answered}, {"followed", write.followed}, {"snoozed", write.snoozed}, {"replied", write.replied}} {
+	}{{"answered", write.answered}, {"followed", write.followed}, {"snoozed", write.snoozed}, {"replied", write.replied}, {"on a conversation's file", write.onFile}} {
 		if held.holds {
 			name += ", " + held.name
 		}
@@ -107,6 +111,9 @@ func askWrites() []askWrite {
 		{route: "POST /api/v2/issues/{key}/comments", path: "/api/v2/issues/{key}/comments", body: comment},
 		{route: "POST /api/v1/definitions", path: "/api/v1/definitions", body: `{"ask_id":"{ask}","words":["node"]}`},
 		{route: "POST /api/v2/definitions", path: "/api/v2/definitions", body: `{"ask_id":"{ask}","words":["node"]}`},
+		// The ask on a conversation's file holds no opening event and no node, which the whole ask's
+		// read needs; its followers read stands on the ask's row alone.
+		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", onFile: true},
 	}
 }
 
@@ -170,6 +177,35 @@ func (rig *privateProjectRig) openAsk(t *testing.T, issue string) string {
 	return decodeBody[struct {
 		ID string `json:"id"`
 	}](t, opened).ID
+}
+
+// fileAsk stores a file of conversationSession's conversation and an ask on it, and answers the
+// ask's id. No route writes an ask on a conversation's file; a row an older binary left is what a
+// read finds, as TestBM25CountsOnlyConversationFilesTheViewerMayRead seeds one.
+func (rig *privateProjectRig) fileAsk(t *testing.T) string {
+	t.Helper()
+	var ask string
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		with file as (
+			insert into artifacts (session_id, slug, name, kind, created_by)
+			values ($1, 'walk-' || gen_random_uuid()::text, 'walk.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
+			returning id)
+		insert into asks (artifact_id, author, question)
+		select id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which photo goes on the cover?' from file
+		returning id::text`, conversationSession).Scan(&ask); err != nil {
+		t.Fatalf("store an ask on a conversation's file: %v", err)
+	}
+	return ask
+}
+
+// fileSessionToken is a broker token of the rig's caller whose session is conversationSession,
+// the one party of the conversation fileAsk's file is in, acting for the listed person.
+func (rig *privateProjectRig) fileSessionToken() string {
+	token := "the conversation's own session's token"
+	answer := liveNamedToken(rig.caller.jkt)
+	answer.Session, answer.Person = conversationSession, listedPerson
+	rig.broker.Says(token, answer)
+	return token
 }
 
 // prepare gives ask what write needs to change something, while its project is public:
@@ -292,7 +328,9 @@ func namesAskByPath(route apiRoute) bool {
 // with a body its route takes, so the control, the same request by the person the access list
 // names for an ask of its own, is taken, but where the route refuses that kind of credential for
 // any ask: for a scope it lacks, before anything is read (refusedForScope), or as askCaller.refuses
-// lists. Every route that names an ask or its issue by its path (namesAskByPath) has a request in
+// lists. The ask on a conversation's file (askWrite.onFile) answers the unlisted person as a missing
+// one too, and its control is the same read by that conversation's own session, which is taken.
+// Every route that names an ask or its issue by its path (namesAskByPath) has a request in
 // askWrites, so a route added later is walked.
 func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
@@ -311,14 +349,21 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		caller                    askCaller
 		issue, hidden, control    string
 		hiddenEvent, controlEvent int64
+		controlBy                 func(*http.Request)
 	}
 	var cases []sent
 	for _, caller := range rig.askCallers(t) {
 		for _, write := range writes {
+			if write.onFile {
+				ask := rig.fileAsk(t)
+				cases = append(cases, sent{write: write, caller: caller, hidden: ask, control: ask, controlBy: rig.presenting(t, rig.fileSessionToken())})
+				continue
+			}
 			issue := rig.issue(t, privateTestProject, "The asks of "+write.path, nil)
 			hidden, control := rig.openAsk(t, issue), rig.openAsk(t, issue)
 			cases = append(cases, sent{write: write, caller: caller, issue: issue, hidden: hidden, control: control,
-				hiddenEvent: rig.prepare(t, write, issue, hidden, unlistedPerson), controlEvent: rig.prepare(t, write, issue, control, listedPerson)})
+				hiddenEvent: rig.prepare(t, write, issue, hidden, unlistedPerson), controlEvent: rig.prepare(t, write, issue, control, listedPerson),
+				controlBy: caller.control})
 		}
 	}
 	rig.makePrivate(t)
@@ -358,7 +403,7 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		if after != before {
 			t.Errorf("%s: the write to the private project's ask changed %s to %s, want nothing written", name, before, after)
 		}
-		taken := rig.sendWrite(c.write, c.issue, c.control, c.controlEvent, soon, c.caller.control, "")
+		taken := rig.sendWrite(c.write, c.issue, c.control, c.controlEvent, soon, c.controlBy, "")
 		refused, listed := c.caller.refuses[c.write.route]
 		switch {
 		case taken.Code >= 200 && taken.Code <= 299:
