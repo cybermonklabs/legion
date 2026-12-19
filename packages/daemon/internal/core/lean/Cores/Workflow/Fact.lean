@@ -749,7 +749,10 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   where the run has no row (`record/run_retro.go:131-157`); a retro step's start writes the row first
   (`workflow/steps.go:382-387`, `markRunStartedAtRetro`, `engine_phase_start.go:258-280`), so with no row every task
   stands at place 0, or the task that just moved stands at its first step, a working step (`plan/validate.go:827`;
-  `line.go:30-46`). [Not traced: an ancestor run started under the earlier release, at cutover.] -/
+  `line.go:30-46`). A run started under the earlier release has its row: migration `20261126164240_run_retros` wrote
+  one for every started run and its ancestors, and later migrations (`20261201090000`, `20261206214137`) keep existing
+  rows' lines. **Named deploy-time gap**: a database where a daemon older than that migration starts runs after it, or
+  rolled back past it, which the migration's header forbids. -/
   | runStarted (s : State) (tasks : List Task) : s.attests = false → tasks.length = s.tasks.length →
       (∀ k, k < s.tasks.length → tasks.getD k default = { taskAt s k with line := (tasks.getD k default).line } ∧
         ((tasks.getD k default).line = (taskAt s k).line ∨ (tasks.getD k default).line = besideMerge (taskAt s k).line)) →
