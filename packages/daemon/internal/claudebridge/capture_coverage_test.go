@@ -211,6 +211,24 @@ func coverageResumeCases() []coverageResumeCase {
 		{"fork briefing last in the file", []string{"Q", "A", "SEND"}},
 		{"fork briefing after an explicit checkpoint", []string{"Q", "A", "SEND"}},
 		{"uuid written again", []string{"Q", "A", "SEND"}},
+		{"newer conversation, later Send with a valid time, as restored", []string{"NEWQ", "NEWA", "SEND"}},
+		{"newer conversation, later Send with a valid time, never lost", []string{"NEWQ", "NEWA", "SEND"}},
+		{"newer conversation, later Send with a valid time, repaired", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
+		{"newer conversation, later Send with a valid time, repaired, naming the newer answer", []string{"NEWQ", "NEWA", "SEND"}},
+		{"newer conversation, later Send with no time, as restored", []string{"NEWQ", "NEWA", "SEND"}},
+		{"newer conversation, later Send with no time, never lost", []string{"NEWQ", "NEWA", "SEND"}},
+		{"newer conversation, later Send with no time, repaired", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
+		{"newer conversation, later Send with no time, repaired, naming the newer answer", []string{"NEWQ", "NEWA", "SEND"}},
+		{"newer conversation, later Send with an empty time, as restored", []string{"NEWQ", "NEWA", "SEND"}},
+		{"newer conversation, later Send with an empty time, never lost", []string{"NEWQ", "NEWA", "SEND"}},
+		{"newer conversation, later Send with an empty time, repaired", nil},
+		{"newer conversation, later Send with an empty time, repaired, naming the answer", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
+		{"newer conversation, later Send with an empty time, repaired, naming the newer answer", []string{"NEWQ", "NEWA", "SEND"}},
+		{"newer conversation, later Send with an unreadable time, as restored", []string{"NEWQ", "NEWA", "SEND"}},
+		{"newer conversation, later Send with an unreadable time, never lost", []string{"NEWQ", "NEWA", "SEND"}},
+		{"newer conversation, later Send with an unreadable time, repaired", nil},
+		{"newer conversation, later Send with an unreadable time, repaired, naming the answer", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
+		{"newer conversation, later Send with an unreadable time, repaired, naming the newer answer", []string{"NEWQ", "NEWA", "SEND"}},
 		{"unreadable time off the chain", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"checkpoint descent", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"explicit checkpoint", []string{"Q", "A", "SEND"}},
@@ -247,7 +265,7 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 	t := run.t
 	t.Helper()
 	ids := map[string]string{}
-	for _, key := range []string{"Q", "A", "LOST", "REPAIRED", "LATER", "TIE", "SIDE", "MISSING", "GAP", "FORK"} {
+	for _, key := range []string{"Q", "A", "LOST", "REPAIRED", "LATER", "TIE", "SIDE", "MISSING", "GAP", "FORK", "NEWQ", "NEWA"} {
 		ids[key] = newCaptureUUID(t)
 	}
 	stamp := func(ms int) string {
@@ -278,6 +296,42 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 	later := row("LATER", "MISSING", "user", 9900)
 	checkpoint := map[string]any{"type": "last-prompt", "leafUuid": ids["LATER"], "sessionId": run.session}
 	rows := []map[string]any{q, a, later, checkpoint, lost, repaired}
+	// The turn LOST, REPAIRED lost, a later Send resting on its answer, and a newer conversation of
+	// Claude Code's own, NEWQ and NEWA, after them: the file as restored, without the turn; as it
+	// would stand had no row been lost, the turn in its place; and as a repair leaves it, the turn
+	// written after the newer conversation, with no last-prompt row or with Legion's naming the
+	// turn's answer or the newer answer.
+	if shape, ok := strings.CutPrefix(name, "newer conversation, later Send with "); ok {
+		at, file, _ := strings.Cut(shape, ", ")
+		later["parentUuid"] = ids["REPAIRED"]
+		switch at {
+		case "no time":
+			delete(later, "timestamp")
+		case "an empty time":
+			later["timestamp"] = ""
+		case "an unreadable time":
+			later["timestamp"] = "not-a-time"
+		}
+		newer := []map[string]any{row("NEWQ", "", "user", 33000), row("NEWA", "NEWQ", "assistant", 33100)}
+		repairedRows := append(append([]map[string]any{q, a, later}, newer...), lost, repaired)
+		leaf := func(key string) map[string]any {
+			return map[string]any{"type": "last-prompt", "leafUuid": ids[key], "sessionId": run.session, "legion": map[string]string{"repair": labelLeaf}}
+		}
+		switch file {
+		case "as restored":
+			rows = append([]map[string]any{q, a, later}, newer...)
+		case "never lost":
+			delete(lost, "legion")
+			delete(repaired, "legion")
+			rows = append([]map[string]any{q, a, lost, repaired, later}, newer...)
+		case "repaired":
+			rows = repairedRows
+		case "repaired, naming the answer":
+			rows = append(repairedRows, leaf("REPAIRED"))
+		case "repaired, naming the newer answer":
+			rows = append(repairedRows, leaf("NEWA"))
+		}
+	}
 	switch name {
 	case "zero gap":
 		later["timestamp"] = stamp(5100)
@@ -522,7 +576,7 @@ func coverageMarkers(t *testing.T, run *coverageRun, prefix, name string) []stri
 			t.Error(`the resumed request's messages expose the gap row's "legion" label`)
 		}
 	}
-	got := regexp.MustCompile(regexp.QuoteMeta(prefix)+`(Q|A|LOST|REPAIRED|LATER|TIE|SIDE|FORK|SEND)\b`).FindAllString(string(fields.Messages), -1)
+	got := regexp.MustCompile(regexp.QuoteMeta(prefix)+`(Q|A|LOST|REPAIRED|LATER|TIE|SIDE|FORK|NEWQ|NEWA|SEND)\b`).FindAllString(string(fields.Messages), -1)
 	for i := range got {
 		got[i] = strings.TrimPrefix(got[i], prefix)
 	}

@@ -207,14 +207,17 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A lost row is written back on the branch Claude Code resumes and never under a made-up identity, and a loss that no source covers is reported, never invented, so the resumed session holds nothing in its place.
   A tool call that a kill cut, whose answer the journal holds with no result of the call and no result of its turn, gets the result row Claude Code writes for it when it resumes that turn, in Claude Code's own interrupted form, labelled as Legion's under a uuid of Legion's own, since Claude Code never shows that row on its stdout and leaves a call with no result out of the next model request.
   A turn that a kill ended before its result gets the interrupt row a Stop leaves after its last row, after those result rows, so the resumed session holds it as stopped.
-  With its rows the repair writes the rows that decide what Claude Code's resume holds of them, by the loader rules of Claude Code 2.1.310 and 2.1.311, each labelled as Legion's.
-  A failed write can lose a row Claude Code never shows on its stdout, such as a hook's note, while the rows after it reach the file, and a resume then holds none of the rows before that gap: a gap row under a uuid of Legion's own bridges each such loss, so the resume reaches the repaired rows.
-  Where Claude Code's own rule for the row it resumes from would pick an older row than the repaired ones, a leaf row names the newest row whose resume holds them.
-  Where that rule resumes no earlier row, as after a person's own clear, the repair writes no gap row, and after its rows a leaf row that names no row, so the resume holds none of them and Claude Code takes the next Send in a fresh conversation.
-  Each is written once, with the repair.
   A turn that holds no hand-over, such as the agent's own turn or a plugin's prompt, is not recorded, so a step that a kill or a failed write cut from it stays missing from a reload and history.
   The same rules hold as for the stopped turn: no write while a Claude Code process that a hand-over names may still run, a repair owed before it writes and done only once a read of the synced file holds every row after its parent, and a crash between leaves the next start to finish it, writing each row once.
   The journal keeps each such record until a read finds, and a sync covers, its row, and while a repair that names it is owed.
+
+- With the rows it writes back, a start writes the rows that decide what Claude Code's resume holds of them, by the loader rules of Claude Code 2.1.310 and 2.1.311, each labelled as Legion's.
+  A failed write can lose a row Claude Code never shows on its stdout, such as a hook's note, while the rows after it reach the file, and a resume then holds none of the rows before that gap: a gap row under a uuid of Legion's own bridges each such loss, so the resume reaches the repaired rows.
+  The resume of the repaired file holds what it would have held had no row been lost: where Claude Code's own rule resumes the repaired file from another row than the file with each lost row in its place, a leaf row names the row that file resumes from, which may be a newer conversation than the repaired turn.
+  Where the repaired file's resume would exit, as on a row below the repaired ones with no time that parses, the leaf row names the row the file resumed from before the repair, so the repair moves nobody; only a file that exits with and without the repaired rows gets no leaf row.
+  Each start judges the file before the repair without the rows of a repair it finishes, so a write cut short is finished as a whole write would have ended.
+  Where that rule resumes no earlier row, as after a person's own clear, the repair writes no gap row, and after its rows a leaf row that names no row, so the resume holds none of them and Claude Code takes the next Send in a fresh conversation.
+  Each is written once, with the repair.
 
 - The first-start rule (`internal/claudebridge/native_writes.go`) is the one exception to telling a line by its uuid: after a run of a bridge that kept no journal and gave Claude Code no uuid of its own, a card or a person's Send is matched to a restored row by its words.
   Its rows are only those such a run could have written: every restored row where the journal holds no record of a read of the transcript, as after an upgrade from a release whose bridge keeps no journal or a first start refused before Claude Code started, and none where it holds one.

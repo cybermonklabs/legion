@@ -439,18 +439,30 @@ func (l *lostRows) repairedRows(targets []lostRowTarget, owing map[string]bool, 
 // continuity is what the repair writes after targets, the rows it writes into f, so a resume of
 // Claude Code holds the repaired rows, those of repaired: the gap rows (gapRows) and the
 // last-prompt row (leafRow), nil where it needs none. What Claude Code does with the file decides
-// first. Where f as it stands resumes no earlier row, as after a person's own clear, targets would
-// end that, so the repair writes no gap row and, after targets, a last-prompt row naming no row, so
-// Claude Code still takes the next Send in a fresh conversation. Where Claude Code's resume of f
-// exits as it stands and with targets too, the repair writes neither, since only a resume reads
-// them. Neither alone decides that: targets can end an exit of f, as where they rest on the row
-// with no time it would resume from, and they can make one, as where they move the resume onto a
-// row below them with no time that parses, an exit of the repair's own that its last-prompt row
-// ends. logf says what it writes and what it leaves as it is; a read that checks a written repair
-// passes none.
+// first, both as it stood before the repair, without the repair's own rows (beforeRepair), which a
+// start that finishes a repair a crash cut short finds in f already, and with them. Where the file
+// before the repair resumes no earlier row, as after a person's own clear, the repaired rows end
+// that, so the repair writes no gap row and, after them, a last-prompt row naming no row, so Claude
+// Code still takes the next Send in a fresh conversation, unless f ends with such a row of its own
+// after them already. Where Claude Code's resume exits both before the repair and with its rows,
+// the repair writes neither, since only a resume reads them. Neither alone decides that: the
+// repaired rows can end an exit, as where they rest on the row with no time it would resume from,
+// and they can make one, as where they move the resume onto a row below them with no time that
+// parses, an exit of the repair's own that its last-prompt row ends. logf says what it writes and
+// what it leaves as it is; a read that checks a written repair passes none.
 func (l *lostRows) continuity(logf func(string, ...any), f transcriptFileRows, targets []lostRowTarget, repaired []string, session string) ([]lostRowTarget, json.RawMessage) {
 	if logf == nil {
 		logf = func(string, ...any) {}
+	}
+	own := make(map[string]bool, len(repaired))
+	for _, u := range repaired {
+		own[u] = true
+	}
+	var back []repairRow
+	for _, r := range f.rows {
+		if r.Legion != nil && own[r.UUID] && !r.gap() {
+			back = append(back, r)
+		}
 	}
 	planned := make([]repairRow, 0, len(targets))
 	for _, t := range targets {
@@ -458,23 +470,22 @@ func (l *lostRows) continuity(logf func(string, ...any), f transcriptFileRows, t
 			planned = append(planned, r)
 		}
 	}
+	base := beforeRepair(f, own)
+	before := newClaudeResume(base, nil)
 	c := newClaudeResume(f, planned)
+	_, was := before.leaf()
 	_, outcome := c.leaf()
-	before := outcome
-	if len(planned) > 0 {
-		_, before = newClaudeResume(f, nil).leaf()
-	}
 	switch {
-	case before == resumesEmpty && len(planned) == 0:
+	case was == resumesEmpty && outcome == resumesEmpty:
 		return nil, nil
-	case before == resumesEmpty:
+	case was == resumesEmpty:
 		data, err := json.Marshal(leafRowOut{Type: "last-prompt", Explicit: true, SessionID: session, Legion: repairLabel{Repair: labelLeaf}})
 		if err != nil {
 			return nil, nil
 		}
 		logf("%s ends with a last-prompt row that names no row, so Claude Code takes the next Send in a fresh conversation, as after a person's clear; the start writes no gap row, and after the repaired rows, which would end that, Legion's last-prompt row naming no row", f.path)
 		return nil, data
-	case outcome == resumeExits && before == resumeExits:
+	case outcome == resumeExits && was == resumeExits:
 		logf("Claude Code's resume of %s finds no conversation and exits, with the repaired rows and without them, since the row it would resume from has no time that parses, so the start writes no gap row and no last-prompt row, which only a resume reads", f.path)
 		return nil, nil
 	}
@@ -488,7 +499,83 @@ func (l *lostRows) continuity(logf func(string, ...any), f transcriptFileRows, t
 	if len(need) == 0 {
 		return gaps, nil
 	}
-	return gaps, leafRow(logf, c, f.path, need, session)
+	return gaps, leafRow(logf, c, before, l.neverLost(base, append(back, planned...)), f.path, need, session)
+}
+
+// beforeRepair is f as it stood before the repair: without the rows of own it wrote, those
+// labelled as Legion's, gap rows among them, and without Legion's last-prompt rows after the first
+// of those rows, which the repair writes after its rows.
+func beforeRepair(f transcriptFileRows, own map[string]bool) transcriptFileRows {
+	g := transcriptFileRows{path: f.path, rows: make([]repairRow, 0, len(f.rows))}
+	cut, next := false, 0
+	prompts := func(upTo int) {
+		for ; next < len(f.prompts) && f.prompts[next].at <= upTo; next++ {
+			if p := f.prompts[next]; !p.ours || !cut {
+				p.at = len(g.rows)
+				g.prompts = append(g.prompts, p)
+			}
+		}
+	}
+	for i, r := range f.rows {
+		prompts(i)
+		if r.Legion != nil && own[r.UUID] {
+			cut = true
+			continue
+		}
+		g.rows = append(g.rows, r)
+	}
+	prompts(len(f.rows))
+	return g
+}
+
+// neverLost is Claude Code's read of the file as it would stand had no row been lost: base, the
+// file before the repair, with rows, those the repair writes back, where Claude Code wrote them,
+// each after its parent and the rows that follow that parent at or before its own time, so before
+// the rows Claude Code wrote after it; and, for each row of base whose parent no source keeps, as
+// gapRows reads one, a row of that parent's uuid 1ms before it, resting on the row the step back
+// with no limit finds: the closing row of a turn Claude Code never shows, which the lost write took.
+func (l *lostRows) neverLost(base transcriptFileRows, rows []repairRow) *claudeResume {
+	f := transcriptFileRows{path: base.path, rows: slices.Clone(base.rows), prompts: slices.Clone(base.prompts)}
+	insert := func(at int, r repairRow) {
+		f.rows = slices.Insert(f.rows, at, r)
+		for i := range f.prompts {
+			if f.prompts[i].at > at {
+				f.prompts[i].at++
+			}
+		}
+	}
+	for _, r := range rows {
+		at := len(f.rows)
+		if p := slices.IndexFunc(f.rows, func(x repairRow) bool { return x.UUID == r.parent() }); p >= 0 {
+			at = p + 1
+			for t, err := time.Parse(time.RFC3339Nano, r.timestamp()); err == nil && at < len(f.rows); at++ {
+				if u, err := time.Parse(time.RFC3339Nano, f.rows[at].timestamp()); err != nil || u.After(t) {
+					break
+				}
+			}
+		}
+		insert(at, r)
+	}
+	c := newClaudeResume(f, nil)
+	type closing struct {
+		before string
+		row    repairRow
+	}
+	var closings []closing
+	for i, r := range c.rows {
+		p := r.parent()
+		if _, kept := c.held(p); c.at[r.UUID] != i || r.IsSidechain || r.Legion != nil || p == "" || kept || l.observed[p] || !c.timed[i] {
+			continue
+		}
+		if j, ok := c.stepBack(i, c.below(r.UUID), -1); ok {
+			parent, at := c.rows[j].UUID, transcriptTime(time.UnixMilli(c.ms[i]-1))
+			closings = append(closings, closing{r.UUID, repairRow{Type: "system", UUID: p, ParentUUID: &parent, Timestamp: &at}})
+		}
+	}
+	for _, s := range closings {
+		insert(slices.IndexFunc(f.rows, func(x repairRow) bool { return x.UUID == s.before }), s.row)
+	}
+	return newClaudeResume(f, nil)
 }
 
 // gapRowOf is the uuid of the gap row before row.
@@ -582,38 +669,50 @@ type leafRowOut struct {
 	Legion    repairLabel `json:"legion"`
 }
 
-// leafRow is the last-prompt row the repair writes, labelled as Legion's, naming the newest main
-// user or assistant row of c whose resume holds every row of need (rightLeaf), where Claude Code's
-// own leaf rule (claudeResume.leaf) resumes from an older row or tells none. Claude Code writes its
-// last-prompt rows only as it writes the session's metadata, not at each turn, so its last one may
-// name a row older than the repaired rows past a later row, and with none it resumes from the
-// file's last row, where the repair writes. It is nil where Claude Code resumes from that row
-// already, where the file holds the repair's row naming it already, and where Claude Code resumes
-// from a newer row whose resume lacks a repaired row, as after a person went back in the
-// conversation: naming an older row would drop the newer ones.
-func leafRow(logf func(string, ...any), c *claudeResume, path string, need map[string]bool, session string) json.RawMessage {
-	right := c.rightLeaf(need)
-	if right == "" {
-		logf("no user or assistant row of %s has a resume that holds every repaired row, so the start writes no last-prompt row; consequence: a resume lacks some of them", path)
-		return nil
+// leafRow is the last-prompt row the repair writes, labelled as Legion's, so Claude Code resumes
+// the repaired file, c, as it would have resumed the file had no row been lost (never, neverLost):
+// naming the row that file resumes from, where Claude Code's own leaf rule resumes c from another.
+// The repaired rows stand after rows Claude Code wrote after them, so c's last row can lie on
+// another branch than the never-lost file's, which Claude Code resumes from. Where the never-lost
+// file resumes no conversation, it names the row the file resumed from before the repair (before)
+// where the resume of c exits, so the repair moves nobody into an exit; and otherwise the newest
+// main user or assistant row of c whose resume holds every row of need (rightLeaf), where Claude
+// Code resumes from an older row or tells none. It is nil where Claude Code resumes from that row
+// already, where the file holds the repair's row naming it already, and, for rightLeaf's row, where
+// Claude Code resumes from a newer row whose resume lacks a repaired row, as after a person went
+// back in the conversation: naming an older row would drop the newer ones.
+func leafRow(logf func(string, ...any), c, before, never *claudeResume, path string, need map[string]bool, session string) json.RawMessage {
+	resumed, outcome := c.leaf()
+	target, why := "", ""
+	if leaf, out := never.leaf(); leaf != "" && out == resumesRows {
+		target, why = leaf, "the file as it would stand had no row been lost resumes from it"
+	} else if own, was := before.leaf(); own != "" && was == resumesRows && outcome == resumeExits {
+		target, why = own, "the file resumed from it before the repair, and it would resume no conversation had no row been lost"
 	}
-	resumed, _ := c.leaf()
+	if target == "" {
+		right := c.rightLeaf(need)
+		if right == "" {
+			logf("no user or assistant row of %s has a resume that holds every repaired row, so the start writes no last-prompt row; consequence: a resume lacks some of them", path)
+			return nil
+		}
+		if resumed != "" && resumed != right && c.newer(resumed, right) {
+			logf("Claude Code's leaf rule resumes %s from row %s, newer than row %s, the newest row whose resume holds every repaired row, so the start writes no last-prompt row; consequence: a resume lacks repaired rows", path, resumed, right)
+			return nil
+		}
+		target, why = right, "it is the newest row whose resume holds every repaired row"
+	}
 	switch {
-	case resumed == right:
+	case resumed == target:
 		return nil
-	case slices.ContainsFunc(c.prompts, func(p lastPrompt) bool { return p.ours && p.leaf == right }):
-		logf("%s holds Legion's last-prompt row naming row %s already, and Claude Code's leaf rule resumes from row %s; the start writes that row once", path, right, cmpOr(resumed, "none"))
-		return nil
-	case resumed != "" && c.newer(resumed, right):
-		logf("Claude Code's leaf rule resumes %s from row %s, newer than row %s, the newest row whose resume holds every repaired row, so the start writes no last-prompt row; consequence: a resume lacks repaired rows", path, resumed, right)
+	case slices.ContainsFunc(c.prompts, func(p lastPrompt) bool { return p.ours && p.leaf == target }):
+		logf("%s holds Legion's last-prompt row naming row %s already, and Claude Code's leaf rule resumes from row %s; the start writes that row once", path, target, cmpOr(resumed, "none"))
 		return nil
 	}
-	data, err := json.Marshal(leafRowOut{Type: "last-prompt", LeafUUID: &right, SessionID: session, Legion: repairLabel{Repair: labelLeaf}})
+	data, err := json.Marshal(leafRowOut{Type: "last-prompt", LeafUUID: &target, SessionID: session, Legion: repairLabel{Repair: labelLeaf}})
 	if err != nil {
 		return nil
 	}
-	logf("the start writes Legion's last-prompt row naming row %s into %s: Claude Code's leaf rule resumes the repaired file from row %s, and row %s is the newest row whose resume holds every repaired row",
-		right, path, cmpOr(resumed, "none"), right)
+	logf("the start writes Legion's last-prompt row naming row %s into %s: Claude Code's leaf rule resumes the repaired file from row %s, and %s", target, path, cmpOr(resumed, "none"), why)
 	return data
 }
 
