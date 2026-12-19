@@ -228,6 +228,15 @@ func TestStaleEntryInstructionGolden(t *testing.T) {
 	golden(t, "stale-entry.json", map[string]string{"code": "HANDOFF_STALE_ENTRY", "instruction": coreworkflow.StaleEntryInstruction})
 }
 
+// What a worker refused HANDOFF_RUN_SUPERSEDED is told to do is one text in two languages, as for
+// HANDOFF_STALE_ENTRY: the workflow core ends every such refusal with its RunSupersededInstruction,
+// and the legion tool's description (RUN_SUPERSEDED_INSTRUCTION in
+// `packages/pi-shared/src/legion-phase-ops.ts`) carries it after the code. This golden is where the
+// two meet; `packages/pi-shared/src/legion-phase-ops.test.ts` holds the description to the file.
+func TestRunSupersededInstructionGolden(t *testing.T) {
+	golden(t, "run-superseded.json", map[string]string{"code": "HANDOFF_RUN_SUPERSEDED", "instruction": coreworkflow.RunSupersededInstruction})
+}
+
 // The comparison is made only when both sides name an entry, which is what carries a daemon
 // upgraded in place: every worker live at the release has a zero on both sides, and the first
 // start each role is given stamps both at once. A row no start has stamped and a claim that has

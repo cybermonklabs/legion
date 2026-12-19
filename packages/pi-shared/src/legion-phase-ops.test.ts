@@ -18,6 +18,7 @@ import {
   type PhaseOpField,
   type PhaseOpRuntime,
   phaseOpParameters,
+  RUN_SUPERSEDED_INSTRUCTION,
   STALE_ENTRY_INSTRUCTION,
 } from "./legion-phase-ops";
 
@@ -416,6 +417,28 @@ test("the description ends HANDOFF_STALE_ENTRY's clause with the instruction the
   expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
   const clause = description.slice(opens, description.indexOf("), ", opens));
   expect(clause).toEndWith(STALE_ENTRY_INSTRUCTION);
+});
+
+// The daemon refuses a completion read against a run that a later owed start supersedes (a start
+// refused because the deployment lost its step's role or model) HANDOFF_RUN_SUPERSEDED and ends
+// that refusal with an instruction of its own (`RunSupersededInstruction` in
+// packages/daemon/internal/core/workflow/words.go). The daemon's golden test
+// (`packages/daemon/internal/api`, TestRunSupersededInstructionGolden) writes its code and its
+// constant to `run-superseded.json`: this case holds the tool's constant to the daemon's, and the
+// description to ending that code's clause, `HANDOFF_RUN_SUPERSEDED (` up to its `), `, with the
+// constant. It holds no word of the description.
+test("the description ends HANDOFF_RUN_SUPERSEDED's clause with the instruction the daemon's refusal ends with", () => {
+  const { code, instruction } = daemonFixture("run-superseded.json") as {
+    readonly code: string;
+    readonly instruction: string;
+  };
+  expect(code).toBe("HANDOFF_RUN_SUPERSEDED");
+  expect(RUN_SUPERSEDED_INSTRUCTION).toBe(instruction);
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  const opens = description.indexOf(`${code} (`);
+  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
+  const clause = description.slice(opens, description.indexOf("), ", opens));
+  expect(clause).toEndWith(RUN_SUPERSEDED_INSTRUCTION);
 });
 
 // The daemon refuses an implementer's completion whose open pull request stands at another head

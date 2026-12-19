@@ -12,6 +12,10 @@ const (
 // names the entries: the one text the plugins' STALE_ENTRY_INSTRUCTION holds.
 const StaleEntryInstruction = "End this turn without completing. The daemon has queued the task of the entry the phase is on to this claim, and it comes as your next prompt. That task is work of its own: do what it asks at the head it names and complete it with a report of its own, never this completion's report, commit or verdict"
 
+// RunSupersededInstruction is what a HANDOFF_RUN_SUPERSEDED refusal tells the worker after the
+// clause that names the entries: the one text the plugins' RUN_SUPERSEDED_INSTRUCTION holds.
+const RunSupersededInstruction = "end this turn without completing and tell the architect"
+
 func staleGenerationWords(issue string, generation, reported int64) string {
 	return fmt.Sprintf("%s is on generation %d and this completion is generation %d's; the run it reports is over", issue, generation, reported)
 }
@@ -47,8 +51,8 @@ func staleEntryWords(issue, role string, p Phase, current, serving int64, clause
 }
 
 func runSupersededWords(issue, role string, p Phase, current, superseding int64) string {
-	return fmt.Sprintf("%s owes the %s's step of phase %s a start at entry %d, above the entry %d of the run this completion is read against: that run is superseded, and the start that supersedes it has not run, so this completion reports no step that stands. Nothing was recorded; end this turn without completing and tell the architect",
-		issue, role, p, superseding, current)
+	return fmt.Sprintf("%s owes the %s's step of phase %s a start at entry %d, above the entry %d of the run this completion is read against: that run is superseded, and the start that supersedes it has not run, so this completion reports no step that stands. Nothing was recorded; ",
+		issue, role, p, superseding, current) + RunSupersededInstruction
 }
 
 // behindClause is "" where a report behind its role's entry is taken, and otherwise what refuses it:
