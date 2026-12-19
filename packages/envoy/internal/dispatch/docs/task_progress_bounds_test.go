@@ -71,6 +71,10 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		// row's run did (#10311's merge-group run 50305104428).
 		bounds := taskProgressLimits
 		bounds.idle = 0
+		// The statement bound is at the transaction bound, where it ends no statement before the
+		// transaction bound ends the transaction: a loaded runner can stretch the publish's owner
+		// lock statement past the 1 s bound, which would end that attempt before it meets the lock.
+		bounds.statement = bounds.transaction
 		rig.test.bounds = &bounds
 		count := newParkOnce(t)
 		rig.test.inCount = func(context.Context, []string) { count.park(0) }
@@ -114,6 +118,8 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		// The idle bound is off, as in the row above, so the lock bound alone ends the publish.
 		bounds := taskProgressLimits
 		bounds.idle = 0
+		// The statement bound is at the transaction bound, as in the row above.
+		bounds.statement = bounds.transaction
 		rig.test.bounds = &bounds
 		if !reconcilePass(t, rig.service) {
 			t.Fatal("the pass found no drift left, with a row held")
@@ -135,6 +141,12 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		database := storetest.Open(t)
 		keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
 		rig := newLifetimeRig(t, database)
+		// The statement bound is at the transaction bound, as in the first lock-timeout row, so an
+		// attempt whose owner lock statement a loaded runner stretches past 1 s does not take the
+		// parked publish's place.
+		bounds := taskProgressLimits
+		bounds.statement = bounds.transaction
+		rig.test.bounds = &bounds
 		publish := newParkOnce(t)
 		rig.test.inPublish = func(_ context.Context, pid uint32) { publish.park(pid) }
 		returned := reconcileInTheBackground(t, rig.service)
@@ -240,6 +252,8 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		rig := newLifetimeRig(t, database)
 		bounds := taskProgressLimits
 		bounds.idle = 0
+		// The statement bound is at the transaction bound, as in the idle bound's row.
+		bounds.statement = bounds.transaction
 		rig.test.bounds = &bounds
 		publish := newParkOnce(t)
 		rig.test.inPublish = func(_ context.Context, pid uint32) { publish.park(pid) }
@@ -300,17 +314,21 @@ func requireLockTimeoutEndedThePublish(t *testing.T, records []*taskProgressTran
 	t.Error("the pass ran no publish")
 }
 
-// requireEndedByTheServer answers the publish of backend pid among records, and fails unless it
-// ended with an error, which wraps want where it wraps the server's own error.
+// requireEndedByTheServer answers the publish that parked on backend pid among records, and fails
+// unless it ended with an error, which wraps want where it wraps the server's own error. That
+// publish is the last one recorded on pid: the server ended its session, so no later transaction
+// ran on it, and an earlier publish on that pooled backend is an attempt the round retried.
 func requireEndedByTheServer(t *testing.T, records []*taskProgressTransaction, pid uint32, want string) *taskProgressTransaction {
 	t.Helper()
-	index := slices.IndexFunc(records, func(record *taskProgressTransaction) bool {
-		return record.phase == "publish" && record.pid == pid
-	})
-	if index < 0 {
+	var parked *taskProgressTransaction
+	for _, record := range records {
+		if record.phase == "publish" && record.pid == pid {
+			parked = record
+		}
+	}
+	if parked == nil {
 		t.Fatalf("the worker recorded no publish on backend %d", pid)
 	}
-	parked := records[index]
 	if parked.err == nil {
 		t.Fatal("the parked publish succeeded, want a failure")
 	}
