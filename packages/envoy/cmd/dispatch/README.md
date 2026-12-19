@@ -3451,7 +3451,7 @@ It stops at the end of that list, when the process shuts down, or when the kept 
 It runs as the server's detached work, so shutdown waits for the build in flight to end before the database pool closes.
 A list it could not build is logged at WARN and left to its first read.
 
-**The search table's worker and fill** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, Search below) keep `search_items`, and neither has one of the three shapes above.
+**The search table's worker, fill and refresh** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, `api.RunSearchItemsRefresh`, Search below) keep `search_items`, and none has one of the three shapes above.
 The worker runs in every process with no lease: every second it drains `search_items_queue`, at once again while a batch of 500 queue rows (`store.SearchItemsQueueBatch`) comes back full.
 It polls because nothing notifies: inside a person's transaction a trigger writes at most one queue row and nothing else.
 Each batch is one transaction that first takes one advisory lock, `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`, and only then reads the live tables, so two processes' workers and the fill write the table one batch at a time, and no row read earlier lands over a row read later.
@@ -3461,6 +3461,11 @@ It walks the five kinds in key order, each batch one transaction under the same 
 A batch reads at most 200 items (`store.SearchItemsFillBatch`), and the pass sizes each batch by how long the one before it held the lock, since a worker batch waits behind the fill batch that holds it: a pass, a resumed one too, starts at one item, and so does each kind after the first, because the next kind's items cost what the pass has not measured; a batch past 250 ms (`store.SearchItemsFillBatchTarget`) sets the next to its size scaled down by 250 ms over the time it held, down to one item, so one long batch is corrected at once; and a batch under half of that doubles it, up to 200.
 It logs `dispatch: the search items fill began` with its cursor, `dispatch: the search items fill is writing` every 30 s while it runs with the size of its next batch, and `dispatch: the search items fill finished` with its rows, batches and duration; a pass whose record reads done logs `dispatch: the search items fill has nothing to do: every searchable item has its row` and reads nothing else.
 A failure is logged at ERROR and the process serves on, and a record that is gone, its row or its table, is logged once and the process does not try again.
+Once the search items fill's pass returns, the same goroutine makes the search items refresh's pass (migration `20261217015906_search_items_slash_words`) under the same lease `search-items-fill` and its reservation, so at most one process makes either pass at a time.
+The refresh takes nothing and writes nothing until the process serves, as the keyword fill (below) waits, because its pause before each batch reads the answers reads this process serves, and a process that does not serve times none.
+The refresh walks as the fill walks, over its own record `search_items_refresh`, and writes only the rows whose form changed; it logs `dispatch: the search items refresh began`, `dispatch: the search items refresh is writing` and `dispatch: the search items refresh finished` as the fill logs its three lines, and a refresh whose record reads done takes no lease and logs nothing.
+A search of the present never waits for it.
+Each row it rewrites stays counted twice in the `bm25` indexes' statistics until `search_items` is repacked after it (migration `20261217015906_search_items_slash_words`, Database migrations below).
 
 **Coverage maintenance** starts after the server listens and the registry admits the process, with an embedder or with none.
 No startup waits for a coverage count.
@@ -5224,6 +5229,32 @@ The migration drops the fill's record first, so it waits for an older build's fi
 A process of the older build that still runs its fill during a roll stops that fill for good on its next read of the dropped record, and logs it; nothing else of that process changes.
 The `text_config` reloption and the index builder are unchanged: the builder sets the reloption to the configuration used to build the index, and changing the reloption alone does not change the metapage.
 Do not change it to another configuration, reindex, and then restore the original reloption: the reloption would no longer describe the metapage.
+
+Migration `20261217015906_search_items_slash_words` adds four functions, a trigger on `search_items` and the record of the search items refresh, `search_items_refresh`.
+`search_token_words` reads the default parser's own tokens of a text: the words of each `file` token that holds a `/` and each `url` token that ends in punctuation the parser took into it, without that punctuation, each token's on a line of its own.
+`search_vector_with_words` adds their english lexemes to a vector with eight empty positions before each token's, and answers the vector alone where the two would pass the 1 MB limit of a tsvector.
+So a quoted phrase matches one token's words side by side, and a phrase that runs on from the text into the added words, or from one token's words into the next token's, matches only where it writes eight stop words or more in a row across that end; each token's line takes eight positions more toward 16,383, the last position a tsvector counts.
+The `before insert` trigger `search_items_words` appends the words to the text and their lexemes to the vector of each row an insert writes, and stores a name the release before wrote as this build writes it (`search_items_name_of_the_release_before`, which reads a `/` as a space, as `store.SearchNameWords` does).
+The trigger and the functions it calls name every function and table with its schema, so a data-only restore, which loads with `search_path` empty, fires it as any write does.
+It adds nothing to a text that already ends with its words, whose words are those words again, so it leaves a stored row inserted again, as a data-only restore inserts it, as it was.
+Creating the trigger takes `SHARE ROW EXCLUSIVE` on `search_items`, which waits for the table's open writers and holds new ones while the migration runs, under a 500 ms lock timeout after which the runner tries again; searches read on.
+A database that holds no search item records the refresh done at once.
+The trigger parses each inserted text that holds a `/`, on every write, a row the upsert then leaves as it is included.
+On the CI image, over legion's own markdown (2,893 documents and 23,805 of their paragraphs as comments), a worker batch of 500 rows that all changed took 0.77 to 0.87 s at the median with the trigger and 0.60 to 0.69 s without it, 1.25 to 1.28 s at p95 with it, and a batch of 500 unchanged rows 0.19 s against 0.06 s at the median: about 0.2 to 0.4 ms a row.
+A write's way to its row, bounded at 2 s at p95 with the worker's one-second tick inside it, therefore grows by about that much a row; only a burst that fills a whole batch of such texts adds a few hundred milliseconds.
+
+The release before runs beside it with no change.
+Its worker writes through the same upsert, an insert, so the trigger adds the words to each row it writes and splits its name, during a roll and after a rollback alike, and the upsert compares the row the trigger made with the stored one, so an unchanged row stays as it is.
+Its words keep `/`, so it never reads the slug of a document named with one as the name's words, and writes them twice (`dispatch/legion dispatch legion` for `Dispatch/Legion` with the slug `dispatch-legion`, where this build writes `dispatch legion`); `search_items_name_of_the_release_before` keeps one half of a document's name that, once `/` is a space, is two equal halves, the second its slug's words with the name's extension left off their end as `store.SearchNameOfDocument` leaves it, so neither build leaves a name's words doubled.
+So the two builds write the same row, and a roll forward after a rollback finds no row to refresh again.
+Its search keeps `/` in a typed name, so during a roll it misses through the title list a name with `/` that the trigger split; the body list still finds that row by the whole token.
+This build splits `/` in a typed name from the moment it serves, so a name query of a slash-joined title misses through the title list a row written before the migration until the refresh reaches it; the body list still finds that row by the whole token.
+
+The refresh rewrites, through the fill's read and the upsert, each row written before the migration whose text holds such a token, after the search items fill and under its lease, pausing while answers reads are slow and resting after each batch as long as the batch took; `select done, completed_at from search_items_refresh` shows whether it has finished.
+pg_textsearch 1.5.1 keeps each old row version in the `bm25` indexes' statistics, and `VACUUM` does not take it out of an index built over the filled table, as production's indexes are: an index over 20,000 rows, 2,000 of them rewritten, read `total_docs` 22,000 after `VACUUM (ANALYZE)` and 20,000 after `REINDEX`, and one document's score for `legion` moved from -1.9815 to -2.0386.
+So the refresh leaves those statistics stale, and the scores and ranks of a search with them, until `pg_repack` copies `search_items` to a new heap and builds every index there.
+The order is: the refresh finishes (`select done from search_items_refresh` reads `true`), then the deployment's repack of `search_items` runs, by the deployment's repack runbook; a repack begun before the refresh's record reads done leaves the rows the refresh rewrites after it counted twice again.
+No `REINDEX` stands in for the repack: pg_textsearch 1.5.1 drops terms from multi-term scores in a `bm25` index built over a heap that holds HOT chains, and a `REINDEX` reads the same heap.
 
 Migration `20261101182508_search_term_queue` creates `search_term_queue`, the items whose search text has changed since each project's word counts were last written.
 The related-terms refresh counted every issue, document, comment, ask and message of every project every ten minutes, 1,882 s of database time in the 24 hours to 2026-10-30;

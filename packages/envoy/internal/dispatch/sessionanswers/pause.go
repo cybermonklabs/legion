@@ -19,7 +19,8 @@ type PauseLines struct {
 
 // Pause is the pause a fill asks before each batch, on the statistic of the answers reads this
 // process serves (Latency), which the answers routes of both versions record and the fills share.
-// The keyword fill (textversions) pauses on it, logging its own lines to its own logger.
+// The keyword fill (textversions) and the search items refresh (api.RunSearchItemsRefresh) pause
+// on it, each logging its own lines to its own logger.
 //
 // The pause asks whether a read that took longer than SlowRead ended within the last SlowWithin,
 // or one has run longer than that and not ended (Latency.Slow). While neither holds it returns at

@@ -1912,6 +1912,7 @@ go_test(
         "search_results_route_test.go",
         "search_round_trips_test.go",
         "search_scan_work_mem_test.go",
+        "search_slash_words_test.go",
         "search_snippet_tags_test.go",
         "search_split_production_test.go",
         "search_split_test.go",
