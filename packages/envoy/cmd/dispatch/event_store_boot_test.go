@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
-	"github.com/sjawhar/envoy/internal/testpg"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -75,7 +73,7 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.WithoutCI = true
 	store := telemetrytest.Start(t, options)
-	databaseURL := testdb.WithConnectDeadline(t, testpg.URL(t))
+	databaseURL := telemetrytest.DispatchDatabaseURL(t)
 	settings := map[string]string{
 		"DISPATCH_CLICKHOUSE_URL":             store.URL,
 		"DISPATCH_CLICKHOUSE_SCHEMA_USER":     telemetrytest.Schema.User,

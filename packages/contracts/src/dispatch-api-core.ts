@@ -246,7 +246,8 @@ export type ExternalLink = z.output<typeof ExternalLinkSchema>;
  *  writes it nowhere. */
 export type GatedStep = (typeof GATED_STEPS)[number];
 
-/** `project.created` and `project.updated` carry the project row itself. */
+/** The project row: what the project reads answer and `project.updated` carries.
+ *  `project.created` carries it with the project's visibility (ProjectCreatedEventPayloadSchema). */
 export const ProjectSchema = z
   .strictObject({
     key: z.string(),
@@ -273,12 +274,22 @@ export const ProjectSchema = z
      *  advances: 0 for a project whose setting and visibility never changed. Older events and
      *  servers omit it. */
     rank_revision: z.number().int().nonnegative().optional(),
-    /** The project's visibility after the create: `project.created`'s row carries it, and
-     *  `project.updated`'s row and the project reads do not. Older events omit it. */
-    visibility: z.enum(["public", "private"]).optional(),
     created_at: z.string(),
   })
   .readonly();
+
+/** `project.created`'s row: the project row, and the project's visibility after the create,
+ *  which Legion's event store reads to keep a private project's rows out of what every tailnet
+ *  member reads. `project.updated`'s row and the project reads carry no visibility, so the
+ *  project row's schema leaves it out. Older events omit it. */
+export const ProjectCreatedEventPayloadSchema = z
+  .strictObject({
+    ...ProjectSchema.unwrap().shape,
+    visibility: z.enum(["public", "private"]).optional(),
+  })
+  .readonly();
+
+export type ProjectCreatedEventPayload = z.output<typeof ProjectCreatedEventPayloadSchema>;
 
 /** The `mapping` of a stored `settings.repo_project.updated` event. No current build writes
  *  these events. Dispatch keeps events from earlier builds as history. */

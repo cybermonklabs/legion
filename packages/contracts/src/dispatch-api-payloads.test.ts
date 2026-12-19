@@ -13,6 +13,7 @@ import {
   DocumentRetiredEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
+  ProjectCreatedEventPayloadSchema,
   ProjectSchema,
   WrittenAskEditEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
@@ -429,11 +430,19 @@ test("the project event schema reads both rank orders and accepts older events",
     expect(ProjectSchema.parse({ ...project, rank_order })).toEqual({ ...project, rank_order });
   }
   expect(ProjectSchema.safeParse({ ...project, rank_order: "unknown" }).success).toBe(false);
-  // project.created's row carries the visibility after the create; older events and the reads omit it.
+  // project.created's row carries the visibility after the create; older events, project.updated's
+  // row and the reads omit it, so the project row's schema refuses it.
   for (const visibility of ["public", "private"] as const) {
-    expect(ProjectSchema.parse({ ...project, visibility })).toEqual({ ...project, visibility });
+    expect(ProjectCreatedEventPayloadSchema.parse({ ...project, visibility })).toEqual({
+      ...project,
+      visibility,
+    });
+    expect(ProjectSchema.safeParse({ ...project, visibility }).success).toBe(false);
   }
-  expect(ProjectSchema.safeParse({ ...project, visibility: "hidden" }).success).toBe(false);
+  expect(ProjectCreatedEventPayloadSchema.parse(project)).toEqual(project);
+  expect(
+    ProjectCreatedEventPayloadSchema.safeParse({ ...project, visibility: "hidden" }).success
+  ).toBe(false);
 });
 
 describe("an ask event reads the same with and without the document of its question map", () => {

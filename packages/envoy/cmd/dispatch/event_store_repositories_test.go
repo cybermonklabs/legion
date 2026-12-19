@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
-	"github.com/sjawhar/envoy/internal/testpg"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // accessDeniedCode is ClickHouse's exception code for a statement its login may not run.
@@ -139,7 +137,7 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	eventStore.Migrate(t)
 	eventStore.GrantReaders(t)
-	database, err := store.Open(ctx, testdb.WithConnectDeadline(t, testpg.URL(t)))
+	database, err := store.Open(ctx, telemetrytest.DispatchDatabaseURL(t))
 	if err != nil {
 		t.Fatalf("open Dispatch's database: %v", err)
 	}
