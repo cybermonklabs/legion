@@ -440,17 +440,25 @@ func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer,
 	return readingLines(t, written)
 }
 
-// readingLines is the rate reading's own lines (githubrate.Msg) among the JSON lines of written.
+// readingLines is the rate reading's own lines (githubrate.Msg) among the lines of written.
 func readingLines(t *testing.T, written *logtest.Buffer) []map[string]any {
 	t.Helper()
+	return messageLines(t, written, githubrate.Msg)
+}
+
+// messageLines is the lines of written whose message is message. readRates logs through
+// logging.NewCloudHandler, so a line's message is its "message" member, and a read of "msg" finds
+// none.
+func messageLines(t *testing.T, written *logtest.Buffer, message string) []map[string]any {
+	t.Helper()
 	lines := logtest.JSONLines(t, written.String())
-	readings := lines[:0]
+	matched := lines[:0]
 	for _, line := range lines {
-		if line["message"] == githubrate.Msg {
-			readings = append(readings, line)
+		if line["message"] == message {
+			matched = append(matched, line)
 		}
 	}
-	return readings
+	return matched
 }
 
 // installationsOf is the installation ids lines name, in order.

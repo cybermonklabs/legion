@@ -3,16 +3,15 @@ package main
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -25,10 +24,8 @@ const runtimeResultsVerification = ":::check{#c1 when=\"before_merge\" negative_
 	"The Go checks pass at the head.\n:::\n"
 
 // runtimeResultsLine is the line the merge bot writes for each step that read issues' results,
-// and runtimeResultsHeads its count of the heads those reads selected for checks CI proves.
+// whose ci_heads counts the heads those reads selected for checks CI proves.
 const runtimeResultsLine = "dispatch: merge bot: read the issues' results"
-
-var runtimeResultsHeads = regexp.MustCompile(`ci_heads"?[:=]"?(\d+)`)
 
 // TestMergeBotResultsReadsRuntime is the whole process's proof that the merge bot answers its
 // issue's checks CI proves from the window's snapshot: a real envoy-dispatch in print mode, with
@@ -109,13 +106,13 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		}
 	}
 	most, lines := 0, 0
-	for line := range strings.Lines(h.process.Output.String()) {
-		if !strings.Contains(line, runtimeResultsLine) {
+	for _, line := range logtest.ServerLines(h.process.Output.String()) {
+		if line.Message != runtimeResultsLine {
 			continue
 		}
 		lines++
-		if match := runtimeResultsHeads.FindStringSubmatch(line); match != nil {
-			if heads, err := strconv.Atoi(match[1]); err == nil {
+		if value, found := line.Field("ci_heads"); found {
+			if heads, err := strconv.Atoi(value); err == nil {
 				most = max(most, heads)
 			}
 		}
