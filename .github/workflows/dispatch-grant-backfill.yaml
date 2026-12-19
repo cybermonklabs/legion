@@ -73,6 +73,17 @@ jobs:
           FIRST: ${{ inputs.first }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Inline ci-log-guard.sh, as in the credentialed upload job's step below.
+          ci_log_guard_stderr() {
+            local t s=0
+            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+            [ "${#t}" -eq 32 ] || return 1
+            printf '\n::stop-commands::%s\n' "$t" >&2
+            "$@" || s=$?
+            printf '\n::%s::\n' "$t" >&2
+            return "$s"
+          }
+          ci_log_guard() { ci_log_guard_stderr "$@" >&2; }
           pattern='^legion-envoy-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
           if [[ ! $FIRST =~ $pattern ]] || ! git rev-parse --verify --quiet "refs/tags/$FIRST^{commit}" >/dev/null; then
             printf -v shown '%q' "$FIRST"
@@ -91,7 +102,7 @@ jobs:
                 echo "$tag has no published release"
                 continue
               fi
-              cat "$RUNNER_TEMP/gh-error" >&2
+              ci_log_guard cat "$RUNNER_TEMP/gh-error"
               exit 1
             fi
             if [ "$has" = true ]; then
@@ -120,11 +131,22 @@ jobs:
       - name: Render each release's document at its own commit
         if: steps.list.outputs.count != '0'
         run: |
+          # Inline ci-log-guard.sh, as in the credentialed upload job's step below.
+          ci_log_guard_stderr() {
+            local t s=0
+            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+            [ "${#t}" -eq 32 ] || return 1
+            printf '\n::stop-commands::%s\n' "$t" >&2
+            "$@" || s=$?
+            printf '\n::%s::\n' "$t" >&2
+            return "$s"
+          }
+          ci_log_guard() { ci_log_guard_stderr "$@" >&2; }
           renderer=packages/envoy/cmd/dispatch-grant
           tree="$RUNNER_TEMP/release"
           while IFS= read -r tag; do
             commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
-            echo "::group::$tag, commit $commit"
+            echo "::group::$tag, commit $commit" >&2
             git worktree add --quiet --detach "$tree" "$commit"
             # A release older than the renderer gets main's copy of it, beside the release's own natsgrant.
             if [ ! -f "$tree/$renderer/main.go" ]; then
@@ -133,10 +155,10 @@ jobs:
               echo "$tag holds no renderer: rendering with main's"
             fi
             mkdir -p "$RUNNER_TEMP/grants/$tag"
-            (cd "$tree/packages/envoy" && go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/grants/$tag/dispatch-grant.json")
+            (cd "$tree/packages/envoy" && ci_log_guard go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/grants/$tag/dispatch-grant.json")
             sha256sum "$RUNNER_TEMP/grants/$tag/dispatch-grant.json"
             git worktree remove --force "$tree"
-            echo "::endgroup::"
+            echo "::endgroup::" >&2
           done < "$RUNNER_TEMP/releases"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.list.outputs.count != '0'
@@ -184,6 +206,17 @@ jobs:
             all(.[]; type == "object" and keys == ["allow", "deny"] and
             all(.[]; type == "array" and all(.[]; type == "string")))
         run: |
+          # Inline ci-log-guard.sh: this job holds a credential and runs no checked-out script.
+          ci_log_guard_stderr() {
+            local t s=0
+            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+            [ "${#t}" -eq 32 ] || return 1
+            printf '\n::stop-commands::%s\n' "$t" >&2
+            "$@" || s=$?
+            printf '\n::%s::\n' "$t" >&2
+            return "$s"
+          }
+          ci_log_guard() { ci_log_guard_stderr "$@" >&2; }
           shopt -s nullglob dotglob
           dirs=("$RUNNER_TEMP"/grants/*)
           if [ "${#dirs[@]}" -eq 0 ]; then
@@ -220,11 +253,11 @@ jobs:
             tag=${dir##*/}
             file=$dir/dispatch-grant.json
             if ! names=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[].name' 2> "$RUNNER_TEMP/gh-error"); then
-              cat "$RUNNER_TEMP/gh-error" >&2
+              ci_log_guard cat "$RUNNER_TEMP/gh-error"
               if grep -qF '(HTTP 404)' "$RUNNER_TEMP/gh-error"; then
-                echo "::error::$tag is no published release now, so nothing was put on it"
+                echo "::error::$tag is no published release now, so nothing was put on it" >&2
               else
-                echo "::error::GitHub's release lookup for $tag failed, as gh says above, so nothing was put on it"
+                echo "::error::GitHub's release lookup for $tag failed, as gh says above, so nothing was put on it" >&2
               fi
               status=1
               continue
@@ -239,11 +272,11 @@ jobs:
               esac
             fi
             rm -rf "$RUNNER_TEMP/carried"
-            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern dispatch-grant.json --dir "$RUNNER_TEMP/carried"
+            ci_log_guard gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern dispatch-grant.json --dir "$RUNNER_TEMP/carried"
             if cmp -s "$file" "$RUNNER_TEMP/carried/dispatch-grant.json"; then
               echo "$tag carries these bytes already"
             else
-              echo "::error::$tag carries a dispatch-grant.json whose bytes differ from the one rendered at its commit, and it is left as it is"
+              echo "::error::$tag carries a dispatch-grant.json whose bytes differ from the one rendered at its commit, and it is left as it is" >&2
               status=1
             fi
           done

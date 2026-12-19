@@ -6,6 +6,8 @@ set +x
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 scratch=${TMPDIR:-${RUNNER_TEMP:-}}
 [[ $scratch == /* && $scratch != /tmp && $scratch != /tmp/* ]] || {
   echo 'TMPDIR or RUNNER_TEMP must name an absolute scratch directory outside /tmp' >&2
@@ -93,14 +95,14 @@ for proof in controller_exchange_live_test.go automatic_upgrade_world_live_test.
 done
 
 begin build-services
-CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/cipherd" ./cmd/cipherd
-CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/dispatch" ./cmd/dispatch
-CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/listener" ./cmd/listener
-CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+CGO_ENABLED=0 ci_log_guard go -C "$source/packages/envoy" build -o "$work/bin/cipherd" ./cmd/cipherd
+CGO_ENABLED=0 ci_log_guard go -C "$source/packages/envoy" build -o "$work/bin/dispatch" ./cmd/dispatch
+CGO_ENABLED=0 ci_log_guard go -C "$source/packages/envoy" build -o "$work/bin/listener" ./cmd/listener
+CGO_ENABLED=0 ci_log_guard go -C "$source/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 CGO_ENABLED=0 build_nats_server "$source/packages/envoy" v2.15.4 "$work/bin/nats-server"
 
 build_driver() {
-  CGO_ENABLED=0 go -C "$1/packages/daemon" test -c -tags e2e -o "$2" ./internal/daemon
+  CGO_ENABLED=0 ci_log_guard go -C "$1/packages/daemon" test -c -tags e2e -o "$2" ./internal/daemon
 }
 begin build-drivers
 build_driver "$source" "$work/head.test"
@@ -123,7 +125,7 @@ node_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddres
 [ -n "$node_ip" ] || fail 'kind has no node address'
 
 begin postgres
-docker run -d --name "$pg" --cpus 2 --memory 2g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" -c pg_textsearch.compress_segments=off >/dev/null
+ci_log_guard_stderr docker run -d --name "$pg" --cpus 2 --memory 2g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" -c pg_textsearch.compress_segments=off >/dev/null
 for _ in $(seq 1 60); do
   if docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then break; fi
   sleep 1
@@ -155,7 +157,7 @@ drive() {
   (umask 077 && printf 'LEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\nLEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nCONTROLLER_EXCHANGE_BROKER_DSN=postgres://postgres:p@%s:5432/broker_%s?sslmode=disable\n' "$pg_ip" "$pg_ip" "$pg_ip" "$arm" >"$work/driver.env")
   # The worker image has no ip(8); Docker writes the container's kind-network address under its
   # hostname in /etc/hosts, so the driver reads its own address from there.
-  docker run --rm --name "$driver" --cpus 2 --memory 6g --network kind --user "$(id -u):$(id -g)" \
+  ci_log_guard_stderr docker run --rm --name "$driver" --cpus 2 --memory 6g --network kind --user "$(id -u):$(id -g)" \
     -v "$work:$work" -v "$evidence:$evidence" -v "$tree:$tree:ro" -w "$tree/packages/daemon/internal/daemon" \
     --env-file "$work/driver.env" -e HOME="$work/driver-$arm-home" -e TMPDIR="$work/tmp" \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \

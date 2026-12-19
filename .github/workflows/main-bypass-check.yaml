@@ -96,6 +96,7 @@ jobs:
           # Every call below waits out a spent API budget within this job's limit, and fails by
           # name past it.
           source .github/scripts/gh-read.sh
+          . .github/scripts/ci-log-guard.sh
           # The merge-group runs at the push's head. `--workflow ci.yaml` is what holds the list
           # to this repository's main CI workflow; the decision reads each run's headSha itself, so a run
           # this filter returned for another commit is no run of this head.
@@ -119,7 +120,7 @@ jobs:
           # their trees, so a fault in either fails the step rather than hand the decision less.
           HEAD_TREE=$(git rev-parse --verify "$HEAD_SHA^{tree}")
           export HEAD_TREE
-          git fetch --quiet --no-tags --filter=tree:0 --depth=100 origin "$HEAD_SHA"
+          ci_log_guard git fetch --quiet --no-tags --filter=tree:0 --depth=100 origin "$HEAD_SHA"
           HEAD_HISTORY_FILE="$RUNNER_TEMP/main-bypass-head-history.json"
           first_parents "$HEAD_SHA" > "$HEAD_HISTORY_FILE"
           export HEAD_HISTORY_FILE
@@ -156,7 +157,7 @@ jobs:
               if gh_wait_reset gh run download "$id" --repo "$GITHUB_REPOSITORY" -n event-fields -D "$RUNNER_TEMP/event-fields-$id" </dev/null >/dev/null; then
                 inputs=$(jq -c '.inputs // null' "$RUNNER_TEMP/event-fields-$id/event-fields.json")
               fi
-              if git fetch --quiet --no-tags --filter=tree:0 --depth=100 origin "$head" </dev/null; then
+              if ci_log_guard git fetch --quiet --no-tags --filter=tree:0 --depth=100 origin "$head" </dev/null; then
                 group=$(first_parents "$head")
               fi
             fi
@@ -180,8 +181,8 @@ jobs:
 
           while read -r act sha; do
             case $act in dispatch) ;; *) continue ;; esac
-            gh_wait_reset gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f migration-base="$BASE_SHA"
-            echo "::notice::$sha reached $GITHUB_REF_NAME with no passing merge-group ci-ok, ending no passing group's landing, so ci.yaml was started on $GITHUB_REF_NAME, whose tip contains it"
+            gh_wait_reset gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f migration-base="$BASE_SHA" >&2
+            echo "::notice::$sha reached $GITHUB_REF_NAME with no passing merge-group ci-ok, ending no passing group's landing, so ci.yaml was started on $GITHUB_REF_NAME, whose tip contains it" >&2
             {
               echo
               echo "Started \`ci.yaml\` on \`$GITHUB_REF_NAME\` for commit \`$sha\`."

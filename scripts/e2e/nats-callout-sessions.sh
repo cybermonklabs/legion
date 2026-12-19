@@ -230,6 +230,8 @@ withholds() {
 source "$root/scripts/e2e/lib/codex-host.sh"
 # shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
 source "$root/packages/envoy/scripts/lib/rig-banner.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+source "$root/.github/scripts/ci-log-guard.sh"
 [ -n "$pg_dsn" ] || refuse "name a Postgres server it may create databases on: LEGION_TEST_PG_DSN or DATABASE_URL"
 for tool in bun psql curl jq python3; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
@@ -580,7 +582,10 @@ client_fifo omp
     bun --preload "$drivers/host-stub.ts" "$drivers/omp-client.ts") \
   <"$work/omp.stdin" >"${client_out[omp]}" 2>"$work/logs/omp.err" &
 scenario_pids+=($!)
-wait_for 90 client_ready omp || refuse "the Oh My Pi client did not start: $(tail -n 10 "$work/logs/omp.err")"
+wait_for 90 client_ready omp || {
+  ci_log_guard tail -n 10 "$work/logs/omp.err" || :
+  refuse "the Oh My Pi client did not start (the last lines of its log are above)"
+}
 send omp "$(jq -cn --arg s "$omp_session" '{op: "start", session: $s}')"
 
 # The Claude Code session, told `natsAuth: broker` in its envoy.json.
@@ -615,8 +620,11 @@ fi
     "${claude_flags[@]}") \
   <"$work/claude.stdin" >"${client_out[claude]}" 2>"$work/logs/claude.err" &
 scenario_pids+=($!)
-wait_for 120 "$claude_startup" claude ||
-  refuse "the Claude Code client did not start: $(tail -n 10 "$work/logs/claude.err") $(tail -n 10 "$work/logs/claude-channel.err" 2>/dev/null)"
+wait_for 120 "$claude_startup" claude || {
+  ci_log_guard tail -n 10 "$work/logs/claude.err" || :
+  [ ! -e "$work/logs/claude-channel.err" ] || ci_log_guard tail -n 10 "$work/logs/claude-channel.err" || :
+  refuse "the Claude Code client did not start (the last lines of its logs are above)"
+}
 else
   # Real Oh My Pi in RPC mode, this checkout's packed pi-envoy its one extension, told
   # NATS_AUTH=broker in its environment and its Envoy in ~/.config/legion/envoy.json.
@@ -642,7 +650,10 @@ else
     [ -f "$omp_home/rpc.log" ] &&
       jq -ecnR 'first(inputs | fromjson? | select(.type == "response" and .id == "ncs-state"))' "$omp_home/rpc.log"
   }
-  wait_for 120 rpc_state >/dev/null || refuse "Oh My Pi did not answer get_state: $(tail -n 10 "$omp_home/stderr.log")"
+  wait_for 120 rpc_state >/dev/null || {
+    ci_log_guard tail -n 10 "$omp_home/stderr.log" || :
+    refuse "Oh My Pi did not answer get_state (the last lines of its log are above)"
+  }
   state=$(rpc_state)
   omp_session=$(jq -r '.data.sessionId' <<<"$state")
   omp_transcript=$(jq -r '.data.sessionFile' <<<"$state")
@@ -696,8 +707,10 @@ else
   # admit (the seedless control) may never register, and its receives then say so.
   jq -cn '{type: "prompt", id: "ncs-first", message: "Reply with the one word: ready."}' >&"$claude_fd"
   claude_registered() { printf 'Authorization: Bearer %s' "$ENVOY_TOKEN" | curl -fs --max-time 5 -o /dev/null -H @- "$ENVOY_URL/v1/registry/$claude_session"; }
-  wait_for 240 claude_registered ||
-    note "Claude Code's channel server has not registered $claude_session: $(tail -n 3 "$claude_home/stderr.log")"
+  wait_for 240 claude_registered || {
+    note "Claude Code's channel server has not registered $claude_session; the last lines of its log:"
+    ci_log_guard tail -n 3 "$claude_home/stderr.log" || :
+  }
   note "Claude Code session $claude_session"
 fi
 

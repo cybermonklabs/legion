@@ -7,6 +7,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 pinned=4803fa099a4d9cf439f8814daa4d8f76bdf4ff65
 cases=readers
 cases_given=
@@ -120,14 +122,14 @@ fi
 source_repo=$root
 if ! git -C "$root" cat-file -e "$pinned^{commit}" 2>/dev/null; then
   git init --bare "$scratch/source.git"
-  git -C "$scratch/source.git" fetch --depth=1 https://github.com/cybermonklabs/legion.git "$pinned"
+  ci_log_guard git -C "$scratch/source.git" fetch --depth=1 https://github.com/cybermonklabs/legion.git "$pinned"
   source_repo=$scratch/source.git
 fi
 mkdir "$scratch/previous"
 git -C "$source_repo" archive "$pinned" >"$scratch/producer.tar"
 sha256sum "$scratch/producer.tar" | awk '{print $1}' >"$evidence/producer-archive.sha256"
 tar -xf "$scratch/producer.tar" -C "$scratch/previous"
-(cd "$scratch/previous" && bun install --frozen-lockfile --ignore-scripts)
+(cd "$scratch/previous" && ci_log_guard bun install --frozen-lockfile --ignore-scripts)
 # The reader case starts the previous release's Dispatch, before and after the current one, and
 # runs that release's daemon client (PlanDocument) against the current server. The client's test
 # binary is compiled from the same archive with one _test.go file added after the Dispatch build;
@@ -137,10 +139,10 @@ tar -xf "$scratch/producer.tar" -C "$scratch/previous"
 reader_overlay=packages/daemon/internal/dispatch/composed_previous_reader_test.go
 reader_overlay_sha=
 if [[ -z "$writer" ]]; then
-  go -C "$scratch/previous/packages/envoy" build -o "$scratch/previous-dispatch" ./cmd/dispatch
+  ci_log_guard go -C "$scratch/previous/packages/envoy" build -o "$scratch/previous-dispatch" ./cmd/dispatch
   cp "$root/$reader_overlay" "$scratch/previous/$reader_overlay"
   reader_overlay_sha=$(sha256sum "$scratch/previous/$reader_overlay" | awk '{print $1}')
-  go -C "$scratch/previous/packages/daemon" test -c -tags e2e -o "$scratch/previous-plan-reader.test" ./internal/dispatch
+  ci_log_guard go -C "$scratch/previous/packages/daemon" test -c -tags e2e -o "$scratch/previous-plan-reader.test" ./internal/dispatch
 fi
 harness_revision=${LEGION_E2E_COMPOSED_HARNESS_REVISION:-}
 if [[ -z "$harness_revision" ]]; then harness_revision=$(git -C "$root" rev-parse HEAD); fi
@@ -200,7 +202,7 @@ set +e
     export LEGION_E2E_COMPOSED_PREVIOUS_PLAN_READER="$scratch/previous-plan-reader.test"
     # A missing manifest row must fail its real value/creation test, not be hidden by an already
     # installed store's schema nodes. The process proof below independently reads the stored row.
-    go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
+    go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion$' ./internal/dispatch/pmdoc 2>&1 | ci_log_guard tee "$evidence/manifest.log"
     missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion) || fail "manifest case did not run: $missing"
     require_dispatch_cli
     live_daemon_proof "$composed_label" composed-workflows TestComposedWorkflowsLive "$evidence"

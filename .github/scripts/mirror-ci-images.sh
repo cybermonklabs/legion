@@ -68,6 +68,8 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. .github/scripts/ci-log-guard.sh
 
 if ! command -v crane >/dev/null 2>&1; then
   echo "::error file=.github/scripts/mirror-ci-images.sh::crane is not on PATH, and this script copies with it. Run .github/actions/install-crane first." >&2
@@ -132,7 +134,7 @@ fi
 # image_go <reference>: the GOLANG_VERSION of that image's config, which library/golang's own
 # build writes there. Prints nothing where the config carries no such entry.
 image_go() {
-  crane config --platform linux/amd64 "$1" | PYTHONDONTWRITEBYTECODE=1 python3 -c '
+  ci_log_guard_stderr crane config --platform linux/amd64 "$1" | PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import json
 import sys
 
@@ -186,8 +188,8 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
     check_go "$source" "$claimed_go" "${source%@*}"
   fi
   echo "copy   $source -> $registry:$tag"
-  crane copy "$source" "$registry:$tag"
-  have=$(crane digest "$registry:$tag")
+  ci_log_guard crane copy "$source" "$registry:$tag"
+  have=$(ci_log_guard_stderr crane digest "$registry:$tag")
   if [ "$have" != "$digest" ]; then
     echo "::error file=.github/ci-images.yaml::$registry:$tag landed at $have, and the row says $digest. This copy read $source, so the bytes it copied are the row's: another writer moved this tag after the copy. Read the package for what else writes this tag, then re-run the ci-images job." >&2
     exit 1

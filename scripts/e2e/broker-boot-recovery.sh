@@ -3,6 +3,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 started=$SECONDS
 check=arguments
 
@@ -204,7 +206,7 @@ if sys.argv[4] == "1":
     print("K9_SOURCE unpaced broker-client-manifest", hashlib.sha256((evidence / "candidate-client-sources.json").read_bytes()).hexdigest())
 overlay.write_text(json.dumps({"Replace": replacements}) + "\n")
 PY
-  go -C "$tree/packages/daemon" test -overlay "$overlay" -c -tags e2e -o "$out" ./internal/daemon/ || return 1
+  ci_log_guard go -C "$tree/packages/daemon" test -overlay "$overlay" -c -tags e2e -o "$out" ./internal/daemon/ || return 1
   printf 'K9_SOURCE driver %s\n' "$(sha256sum "$out")"
   go version -m "$out" >"$evidence/$(basename "$out")-buildinfo.txt"
 }
@@ -224,7 +226,7 @@ flags = shlex.split(json.loads(pathlib.Path(sys.argv[1]).read_text())["GOFLAGS"]
 if any(flag == "-overlay" or flag.startswith("-overlay=") for flag in flags):
     sys.exit("broker-client binding: GOFLAGS must not supply an unrecorded source overlay")
 PY
-  go -C "$tree/packages/daemon" list -deps -json -tags e2e github.com/sjawhar/envoy/cipheraddr github.com/sjawhar/envoy/cipherclient \
+  ci_log_guard_stderr go -C "$tree/packages/daemon" list -deps -json -tags e2e github.com/sjawhar/envoy/cipheraddr github.com/sjawhar/envoy/cipherclient \
     >"$work/$name-client-packages.json" || return 1
   python3 - "$tree" "$work/$name-client-packages.json" "$evidence/$name-client-sources.json" <<'PY'
 import hashlib
@@ -669,12 +671,12 @@ psql_env LEGION_TEST_PG_DSN -X -q -t -c 'select 1' >/dev/null 2>&1 || refuse "th
 check=build
 declare -A built
 for name in cipherd dispatch dev-oidc-issuer; do
-  go -C "$root/packages/envoy" build -o "$work/bin/$name" "./cmd/$name" || fail "the head's ./cmd/$name did not build"
+  ci_log_guard go -C "$root/packages/envoy" build -o "$work/bin/$name" "./cmd/$name" || fail "the head's ./cmd/$name did not build"
   built[$name]=$(sha256sum "$work/bin/$name" | cut -d' ' -f1)
   echo "Built $name, sha256 ${built[$name]}" | tee -a "$evidence/sources.log"
 done
 check=image
-docker pull -q "$nginx_image" >/dev/null || fail "could not pull $nginx_image"
+ci_log_guard_stderr docker pull -q "$nginx_image" >/dev/null || fail "could not pull $nginx_image"
 check=cgroup
 cgroup_version=$(docker info --format '{{.CgroupVersion}}' 2>/dev/null) || cgroup_version=''
 [ "$cgroup_version" = 2 ] ||

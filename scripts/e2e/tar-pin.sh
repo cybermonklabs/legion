@@ -59,6 +59,8 @@ mkdir -p "$evidence"
 transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/tar-pin-verdict.sh
 . "$root/scripts/e2e/lib/tar-pin-verdict.sh"
 
@@ -170,14 +172,14 @@ begin wrapper
 docker run --rm --network none --cpus 1 --memory 1g -v "$root:/repo:ro" -v "$work:/work" "$tar_build_image" \
   sh -c 'gcc --version | sed -n 1p && gcc -static -O2 -Wall -Wextra -Werror -o /work/openat2-enosys /repo/packages/daemon/docker/tar/openat2-enosys.c && chown "$1:$2" /work/openat2-enosys' \
   sh "$(id -u)" "$(id -g)" > "$evidence/wrapper.log" 2>&1 || {
-  indent "$evidence/wrapper.log"
+  ci_log_guard indent "$evidence/wrapper.log"
   fail "the tar-build image did not compile packages/daemon/docker/tar/openat2-enosys.c; its log is above"
 }
-indent "$evidence/wrapper.log"
+ci_log_guard indent "$evidence/wrapper.log"
 pass
 
 begin ubuntu-apt
-docker run -d --rm --cpus 2 --memory 2g --name "$ubuntu" -v "$root:/repo:ro" -v "$work:/work:ro" "$ubuntu_image" sleep infinity >/dev/null ||
+ci_log_guard_stderr docker run -d --rm --cpus 2 --memory 2g --name "$ubuntu" -v "$root:/repo:ro" -v "$work:/work:ro" "$ubuntu_image" sleep infinity >/dev/null ||
   fail "docker run of ubuntu 26.04 failed"
 # shellcheck disable=SC2016 # expanded by the container's shell
 note "$(in_ubuntu sh -c '. /etc/os-release && echo "$PRETTY_NAME"')"
@@ -187,7 +189,7 @@ in_ubuntu cat /etc/apt/sources.list.d/ubuntu.sources > "$evidence/ubuntu.sources
   fail "ubuntu 26.04 holds no /etc/apt/sources.list.d/ubuntu.sources"
 indent "$evidence/ubuntu.sources"
 in_ubuntu apt-get update --error-on=any -o Acquire::Retries=3 > "$evidence/ubuntu-apt.log" 2>&1 || {
-  indent "$evidence/ubuntu-apt.log"
+  ci_log_guard indent "$evidence/ubuntu-apt.log"
   fail "apt-get update failed in ubuntu 26.04; its log is above"
 }
 # shellcheck disable=SC2016 # apt's own format fields, not the shell's
@@ -217,12 +219,12 @@ control ubuntu-enosys "$ubuntu" setpriv --reuid=1000 --regid=1000 --clear-groups
 pass
 
 begin debian-tar
-docker run -d --rm --cpus 2 --memory 2g --name "$debian" -v "$root:/repo:ro" -v "$work:/work:ro" "$debian_image" sleep infinity >/dev/null ||
+ci_log_guard_stderr docker run -d --rm --cpus 2 --memory 2g --name "$debian" -v "$root:/repo:ro" -v "$work:/work:ro" "$debian_image" sleep infinity >/dev/null ||
   fail "docker run of debian trixie-slim failed"
 # shellcheck disable=SC2016 # expanded by the container's shell
 note "$(in_debian sh -c '. /etc/os-release && echo "$PRETTY_NAME"')"
 { in_debian apt-get update --error-on=any -o Acquire::Retries=3 && in_debian apt-get install -y --only-upgrade tar; } > "$evidence/debian-apt.log" 2>&1 || {
-  indent "$evidence/debian-apt.log"
+  ci_log_guard indent "$evidence/debian-apt.log"
   fail "apt-get update or the upgrade of tar failed in debian trixie-slim; its log is above"
 }
 note "installed: nothing beyond the upgrade of tar, since tar-check.sh's runs need no program trixie-slim lacks"

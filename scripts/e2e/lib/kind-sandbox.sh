@@ -67,10 +67,13 @@ kind_agent_sandbox_sha256=725fafdabe6aac202a89dc57f1cfe0e2e92f3164c8c2bd343fffca
 kind_gvisor_url=https://storage.googleapis.com/gvisor/releases/release/20261012.0/x86_64/gvisor.tar.zstd
 kind_gvisor_sha512=ce2e1aeb853c104e854dea6644333a1dba0fbc9dd1646af97e1d013fdf810da6d4176dd96f2139d7b055e5382117c0d7c4567ebd64ed9bef47fdd15f80fd67ab
 
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/.github/scripts/ci-log-guard.sh"
+
 kind_k() { kubectl --kubeconfig "$kind_kubeconfig" --context "$kind_context" "$@"; }
 
 kind_sandbox_install_kind() {
-  curl -fsSLo "$1/kind" "$kind_release_url"
+  ci_log_guard curl -fsSLo "$1/kind" "$kind_release_url"
   echo "$kind_release_sha256  $1/kind" | sha256sum -c -
   chmod +x "$1/kind"
   kind_bin=$1/kind
@@ -90,21 +93,21 @@ nodes:
         containerPath: /var/local-path-provisioner
 EOF
   fi
-  "$kind_bin" create cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" --wait 180s ${kind_node_image:+--image "$kind_node_image"} ${3:+--config "$2/kind-config.yaml"}
+  ci_log_guard "$kind_bin" create cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" --wait 180s ${kind_node_image:+--image "$kind_node_image"} ${3:+--config "$2/kind-config.yaml"}
   kind_k create namespace legion
   kind_k get storageclass standard -o name
   note "kind $("$kind_bin" version), node $(kind_k get node "$kind_node" -o jsonpath='{.status.nodeInfo.kubeletVersion} {.status.allocatable.cpu} cpu {.status.allocatable.memory} memory')${3:+, local-path volumes in $3}"
 }
 
 kind_sandbox_install_agent_sandbox() {
-  curl -fsSLo "$1/sandbox.yaml" "$kind_agent_sandbox_url"
+  ci_log_guard curl -fsSLo "$1/sandbox.yaml" "$kind_agent_sandbox_url"
   echo "$kind_agent_sandbox_sha256  $1/sandbox.yaml" | sha256sum -c -
   kind_k apply -f "$1/sandbox.yaml"
   kind_k -n agent-sandbox-system rollout status deployment/agent-sandbox-controller --timeout=300s
 }
 
 kind_sandbox_install_gvisor() {
-  curl -fsSLo "$1/gvisor.tar.zstd" "$kind_gvisor_url"
+  ci_log_guard curl -fsSLo "$1/gvisor.tar.zstd" "$kind_gvisor_url"
   echo "$kind_gvisor_sha512  $1/gvisor.tar.zstd" | sha512sum -c -
   mkdir -p "$1/gvisor"
   tar --zstd -xf "$1/gvisor.tar.zstd" -C "$1/gvisor"
@@ -138,7 +141,7 @@ EOF
 
 kind_sandbox_load_image() {
   [[ $1 == *@sha256:* ]] || fail "the image to load must be named by digest (<image>@sha256:<64 hex>), got $1"
-  docker exec "$kind_node" crictl pull "$1" >/dev/null
+  ci_log_guard_stderr docker exec "$kind_node" crictl pull "$1" >/dev/null
   note "the node's containerd holds $1: $(docker exec "$kind_node" crictl inspecti -o go-template --template '{{.status.size}}' "$1") bytes"
 }
 
@@ -154,16 +157,16 @@ kind_sandbox_on_kind() {
     shift
   done
   shift
-  docker run --rm --name "$kind_cluster-$name" --cpus 2 --memory 2g --network kind --user "$(id -u):$(id -g)" \
+  ci_log_guard_stderr docker run --rm --name "$kind_cluster-$name" --cpus 2 --memory 2g --network kind --user "$(id -u):$(id -g)" \
     -v "$work:$work" -e HOME=/tmp "${options[@]}" "$kind_busybox" "$@"
 }
 
 kind_sandbox_worker_image() {
   local token digest
-  token=$(curl -fsS "https://ghcr.io/token?scope=repository:cybermonklabs/legion-worker:pull" | jq -er .token) ||
+  token=$(ci_log_guard_stderr curl -fsS "https://ghcr.io/token?scope=repository:cybermonklabs/legion-worker:pull" | jq -er .token) ||
     fail "no anonymous pull token for ghcr.io/cybermonklabs/legion-worker"
   # The pull token goes to curl on standard input, never as an argument every process can read.
-  digest=$(printf 'Authorization: Bearer %s\n' "$token" | curl -fsSI -H @- \
+  digest=$(printf 'Authorization: Bearer %s\n' "$token" | ci_log_guard_stderr curl -fsSI -H @- \
     -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
     "https://ghcr.io/v2/cybermonklabs/legion-worker/manifests/sha-${1:0:12}" | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" {print $2}') || true
   [[ $digest == sha256:* ]] || return 1

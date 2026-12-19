@@ -42,6 +42,8 @@
 #   GITHUB_SERVER_URL=... GITHUB_OUTPUT=... .github/scripts/worker-image-keep-tag.sh
 # Its tests are in worker-image-keep-tag.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 for input in IMAGE TAG BUILT_SHA GITHUB_REPOSITORY GITHUB_SERVER_URL GITHUB_OUTPUT; do
   if [ -z "${!input:-}" ]; then
@@ -52,7 +54,8 @@ done
 RELEASE_VERSION=${RELEASE_VERSION:-}
 
 error_file=$(mktemp)
-trap 'rm -f -- "$error_file"' EXIT
+answer_file=$(mktemp)
+trap 'rm -f -- "$error_file" "$answer_file"' EXIT
 
 # rebuild <why>: prints that this run builds its own image and moves TAG to it, and why, and exits 0.
 rebuild() {
@@ -69,12 +72,12 @@ if ! digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "
     echo "The registry holds no $TAG: this run builds, probes and pushes it."
     exit 0
   fi
-  cat "$error_file" >&2
-  echo "::error::buildx cannot read $TAG (its words are above), so this run cannot tell whether the registry holds that tag; it builds and pushes nothing"
+  ci_log_guard cat "$error_file"
+  echo "::error::buildx cannot read $TAG (its words are above), so this run cannot tell whether the registry holds that tag; it builds and pushes nothing" >&2
   exit 1
 fi
 if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
-  echo "::error::buildx answered '$digest' as the digest of $TAG, which is not sha256:<64 hex>"
+  echo "::error::buildx answered '$(ci_log_first_line <<<"$digest")' as the digest of $TAG, which is not sha256:<64 hex>"
   exit 1
 fi
 ref="$IMAGE@$digest"
@@ -107,8 +110,8 @@ case "$read_status|$status" in
   "0|HTTP/"*" 200 "*) ;;
   *"|HTTP/"*" 404 "*) rebuild "which has no provenance attestation in $GITHUB_REPOSITORY" ;;
   *)
-    cat "$error_file" >&2
-    echo "::error::GitHub answered the read of the attestations of $ref with '$status' (gh's words are above), so this run cannot tell whether a run on main attested it; it builds and pushes nothing"
+    ci_log_guard cat "$error_file"
+    echo "::error::GitHub answered the read of the attestations of $ref with '$(ci_log_first_line <<<"$status")' (gh's words are above), so this run cannot tell whether a run on main attested it; it builds and pushes nothing" >&2
     exit 1
     ;;
 esac
@@ -131,22 +134,23 @@ not_attested='^Error: (no attestations found|verifying with issuer "[^"]*"|expec
 # worker_image_release verifies a digest before it names it, with BUILT_SHA as the source digest.
 if ! gh attestation verify "oci://$ref" --repo "$GITHUB_REPOSITORY" --source-digest "$BUILT_SHA" \
   --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/worker-image.yaml@refs/heads/main" \
-  --source-ref refs/heads/main --deny-self-hosted-runners 2>"$error_file"; then
-  cat "$error_file" >&2
+  --source-ref refs/heads/main --deny-self-hosted-runners >"$answer_file" 2>"$error_file"; then
+  ci_log_guard cat "$answer_file" "$error_file"
   if [[ $(tail -n 1 "$error_file") =~ $not_attested ]]; then
     rebuild "which no run of worker-image.yaml on main attested as built from $BUILT_SHA (gh's words are above)"
   fi
-  echo "::error::gh cannot verify the attestations of $ref (its words are above), so this run cannot tell whether a run on main attested it; it builds and pushes nothing"
+  echo "::error::gh cannot verify the attestations of $ref (its words are above), so this run cannot tell whether a run on main attested it; it builds and pushes nothing" >&2
   exit 1
 fi
+ci_log_guard cat "$answer_file"
 
 if ! labels=$(docker buildx imagetools inspect --format '{{json .Image.Config.Labels}}' "$ref" 2>"$error_file"); then
-  cat "$error_file" >&2
-  echo "::error::buildx cannot read the labels of $ref, which $TAG names (its words are above)"
+  ci_log_guard cat "$error_file"
+  echo "::error::buildx cannot read the labels of $ref, which $TAG names (its words are above)" >&2
   exit 1
 fi
 if ! version=$(jq -r '.["org.opencontainers.image.version"] // ""' <<<"$labels" 2>"$error_file"); then
-  echo "::error::buildx answered the labels of $ref, which $TAG names, with no JSON object: $(head -n 1 "$error_file")"
+  echo "::error::buildx answered the labels of $ref, which $TAG names, with no JSON object: $(ci_log_first_line "$error_file")"
   exit 1
 fi
 if [ "$version" != "$RELEASE_VERSION" ]; then

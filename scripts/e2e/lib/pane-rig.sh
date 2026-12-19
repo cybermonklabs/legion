@@ -168,6 +168,8 @@ pane_rig_nats_version=v2.15.4
 # pane_rig_cleanup prints from it (run_verdict).
 # shellcheck source-path=SCRIPTDIR source=run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 # shellcheck source-path=SCRIPTDIR source=transcript.sh
 . "$root/scripts/e2e/lib/transcript.sh"
 # shellcheck source-path=SCRIPTDIR source=nats-server.sh
@@ -360,7 +362,7 @@ pane_rig_build() {
     note "the caller built $legion and named it to this run; this check builds nothing"
   else
     legion=$work/bin/legion
-    go -C "$root/packages/daemon" build -o "$legion" ./cmd/legion ||
+    ci_log_guard go -C "$root/packages/daemon" build -o "$legion" ./cmd/legion ||
       fail "packages/daemon/cmd/legion did not build"
   fi
   bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$legion" | sed 's/^/   /'

@@ -546,6 +546,7 @@ class Scripts(unittest.TestCase):
         self.addCleanup(shutil.rmtree, planted_dir, ignore_errors=True)
         (planted_dir / "ci-targets").mkdir()
         shutil.copy(HERE.parent / "gh-read.sh", planted_dir / "gh-read.sh")
+        shutil.copy(HERE.parent / "ci-log-guard.sh", planted_dir / "ci-log-guard.sh")
         (planted_dir / "ci-targets/cancel-runs.sh").write_text(text.replace(".id < $self)", ".id != $self)"))
         self.out.mkdir(exist_ok=True)
         (self.out / "gate.json").write_text(json.dumps({"decision": "test", "kind": "push", "head": EVENT_HEAD, "read": True}))
@@ -647,6 +648,7 @@ class Scripts(unittest.TestCase):
         self.addCleanup(shutil.rmtree, copy_dir, ignore_errors=True)
         shutil.copytree(HERE, copy_dir / "ci-targets")
         shutil.copy(HERE.parent / "gh-read.sh", copy_dir / "gh-read.sh")
+        shutil.copy(HERE.parent / "ci-log-guard.sh", copy_dir / "ci-log-guard.sh")
         text = (HERE / "gate.sh").read_text()
         self.assertEqual(text.count('"$script_dir/cancel-runs.sh"'), 1)
         (copy_dir / "ci-targets/gate.sh").write_text(

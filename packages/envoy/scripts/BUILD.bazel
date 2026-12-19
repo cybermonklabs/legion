@@ -101,7 +101,10 @@ harness_test(
 harness_test(
     name = "build_dispatch_build_test",
     src = "build-dispatch-build.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci-log-guard.sh",
+    ],
 )
 
 # Job test-x86_64: the verdict test for callout-check.sh (fakes natsprobe and curl; no stack).
@@ -465,12 +468,14 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# pi-legion's skill-scenario rig (scripts/skill-scenarios/rig.sh) sources both libraries.
+# pi-legion's skill-scenario rig (scripts/skill-scenarios/rig.sh) sources both libraries, and
+# nats-host.sh's build of loopbackhost sources the log guard.
 filegroup(
     name = "reads_pi_legion",
     srcs = [
         "lib/nats-host.sh",
         "lib/pg-url.sh",
+        "//.github/scripts:ci-log-guard.sh",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
@@ -851,9 +856,10 @@ exports_files(
 )
 
 # What a two-build target runs to prepare an earlier Dispatch build in a directory of its own
-# (dispatch-build-prepare.sh): the script, the build script it runs, and the pins of the
-# first-rollout and base builds, which .github/workflows/ci-caches.yaml's dispatch-builds fill reads
-# too (.github/scripts/dispatch-build-pin.sh). The two-build scenarios of
+# (dispatch-build-prepare.sh): the script, the build script it runs with the log guard that one
+# sources, and the pins of the first-rollout and base builds, which
+# .github/workflows/ci-caches.yaml's dispatch-builds fill reads too
+# (.github/scripts/dispatch-build-pin.sh). The two-build scenarios of
 # //packages/envoy/cmd/dispatch (dispatch_build_test, defs.bzl), the cross-build pair and the
 # multiprocess target of //packages/dispatch, and the two builders below run it from the checkout.
 filegroup(
@@ -862,6 +868,7 @@ filegroup(
         "build-dispatch-build.sh",
         "dispatch-build-pins.txt",
         "dispatch-build-prepare.sh",
+        "//.github/scripts:ci-log-guard.sh",
     ],
     visibility = [
         "//.github/scripts:__pkg__",

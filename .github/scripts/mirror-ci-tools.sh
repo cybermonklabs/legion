@@ -109,8 +109,8 @@ cd "$script_dir/../.."
 
 # The fetch helper every install goes through, which is where this script reads the manifest,
 # the digest check, the token, the fetch and the blob's address from, so the filler and the
-# reader of a copy cannot disagree about any of them. It defines only ci_tools_* names and runs
-# nothing at load.
+# reader of a copy cannot disagree about any of them. It defines only ci_tools_* names and the
+# log guard's ci_log_* (ci-log-guard.sh, which it sources), and runs nothing at load.
 # shellcheck source=.github/scripts/ci-tools.sh
 . "$script_dir/ci-tools.sh"
 
@@ -202,7 +202,7 @@ header_value() {
 push_blob() {
   local row=$1 file=$2 digest=$3 what=$4 status location separator
   status=$(printf 'Authorization: Bearer %s' "$token" |
-    curl -sS -X POST -o /dev/null -D "$headers" -w '%{http_code}' \
+    ci_log_guard_stderr curl -sS -X POST -o /dev/null -D "$headers" -w '%{http_code}' \
       -H @- -H 'Content-Length: 0' "$registry_url/blobs/uploads/") || status=000
   if [ "$status" != 202 ]; then
     error "$row: the upload of the $what started with POST $registry_url/blobs/uploads/, and the package answered $status where the registry API answers 202. The copy of this row is unchanged."
@@ -222,7 +222,7 @@ push_blob() {
     *) separator='?' ;;
   esac
   status=$(printf 'Authorization: Bearer %s' "$token" |
-    curl -sS -X PUT -o /dev/null -w '%{http_code}' \
+    ci_log_guard_stderr curl -sS -X PUT -o /dev/null -w '%{http_code}' \
       -H @- -H 'Content-Type: application/octet-stream' \
       --data-binary "@$file" "${location}${separator}digest=sha256:$digest") || status=000
   if [ "$status" != 201 ]; then
@@ -292,7 +292,7 @@ with open(path, "w") as handle:
     handle.write(json.dumps(document, separators=(",", ":")))
 PY
   status=$(printf 'Authorization: Bearer %s' "$token" |
-    curl -sS -X PUT -o /dev/null -w '%{http_code}' \
+    ci_log_guard_stderr curl -sS -X PUT -o /dev/null -w '%{http_code}' \
       -H @- -H "Content-Type: $MANIFEST_TYPE" \
       --data-binary "@$document" "$registry_url/manifests/$tag") || status=000
   if [ "$status" != 201 ]; then

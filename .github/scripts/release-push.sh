@@ -9,6 +9,8 @@
 # `release-section`, `restart`, `push-tag`, `hand-over`, `plugin-pair` and
 # `legion-assets` the publish job's; `tag`, `tagged` and `handed` serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
+# A command that reaches a server, and a server's saved answer it prints, write to the log inside a
+# stop-commands block of ci-log-guard.sh, beside this file, which each such command sources.
 #
 # version:   the one version step every build job calls: print the release
 #            this checkout gets, as the three lines `version=`, `tag=` and
@@ -192,7 +194,7 @@
 #            beside this file, which waits out a spent API budget within the
 #            step's JOB_TIMEOUT_MINUTES and fails by name past it; it runs gh,
 #            the shell, mktemp, cat, rm, grep, head, date, sleep, timeout, awk
-#            and getconf, reads /proc, and sources nothing. A `release` create
+#            and getconf, reads /proc, and sources ci-log-guard.sh. A `release` create
 #            GitHub refuses after gh created the draft leaves the draft, which
 #            the step's re-run publishes, as any other failed upload does.
 # push-tag:  push the local tag <tag> to $GITHUB_REPOSITORY on GitHub over SSH
@@ -540,7 +542,9 @@ leak_guard() {
           fail_error "$setup the job's scanner archive could not be read"
         reused=true
       else
-        curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
+        # shellcheck source=.github/scripts/ci-log-guard.sh
+        source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
+        ci_log_guard curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
           --output "$archive" "$leak_engine_url" ||
           fail_error "$setup $leak_engine_url could not be fetched"
       fi
@@ -1224,7 +1228,9 @@ case "$command" in
     # alone, which is what `--tags` adds, without the remote's branches beside
     # them: a checkout that fetched only its own history would otherwise fetch
     # every branch here.
-    git fetch origin 'refs/tags/*:refs/tags/*'
+    # shellcheck source=.github/scripts/ci-log-guard.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
+    ci_log_guard git fetch origin 'refs/tags/*:refs/tags/*'
     if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
       tagged_commit=$(git rev-parse "$tag^{commit}")
       if [ "$tagged_commit" != "$sha" ]; then
@@ -1288,10 +1294,12 @@ case "$command" in
         on_exit_remove "$npm_out"
         npm_err=$(mktemp)
         on_exit_remove "$npm_err"
+        # shellcheck source=.github/scripts/ci-log-guard.sh
+        source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
         if npm view --json "$first_npm" version >"$npm_out" 2>"$npm_err"; then
           prev_version=$(jq -er 'if type == "string" then . else error("no version string") end' "$npm_out") || {
             echo "::error::release-push.sh version: npm view --json $first_npm answered no version string, so the version npm carries is unknown; its answer follows" >&2
-            cat "$npm_out" >&2
+            ci_log_guard cat "$npm_out"
             exit 1
           }
         else
@@ -1299,8 +1307,8 @@ case "$command" in
           if [ "$npm_code" = E404 ]; then
             prev_version=0.0.0
           else
-            echo "::error::release-push.sh version: npm view $first_npm failed with ${npm_code:-no error code in its JSON answer}, not E404, so the version npm carries is unknown; npm's own output follows" >&2
-            cat "$npm_out" "$npm_err" >&2
+            echo "::error::release-push.sh version: npm view $first_npm failed with $(ci_log_first_line <<<"${npm_code:-no error code in its JSON answer}"), not E404, so the version npm carries is unknown; npm's own output follows" >&2
+            ci_log_guard cat "$npm_out" "$npm_err"
             exit 1
           fi
         fi
@@ -1400,7 +1408,7 @@ case "$command" in
       '.[] | select(.status != "completed" and .number > $self) | "\(.databaseId) \(.headSha)"' <<< "$runs")
     # The branch is fetched after the list, so every run the list names has its commit here; a
     # commit still missing counts as not holding HEAD, and a run is started.
-    git fetch -q origin "refs/heads/$branch"
+    ci_log_guard git fetch -q origin "refs/heads/$branch"
     while read -r id sha; do
       { [[ $id =~ ^[0-9]+$ ]] && is_commit_sha "$sha"; } || continue
       if git merge-base --is-ancestor "$head" "$sha" 2>/dev/null; then
@@ -1477,26 +1485,26 @@ case "$command" in
       # .github/scripts/check-pr-text.sh at the merge is what holds that half.
       leak_guard 'the release create' "$@" -- "$tag" "$title" "${notes[@]}"
       gh_wait_reset gh release create "$tag" "$@" --repo "$repo" --title "$title" "${notes[@]}" \
-        --verify-tag
+        --verify-tag >&2
       exit 0
     fi
     case $is_draft in
       true)
         leak_guard 'the asset upload to the draft release' "$@" --
-        gh_wait_reset gh release upload "$tag" "$@" --repo "$repo" --clobber || {
-          echo "::error::Uploading this run's assets to the draft release $tag failed; the draft is left unpublished."
+        gh_wait_reset gh release upload "$tag" "$@" --repo "$repo" --clobber >&2 || {
+          echo "::error::Uploading this run's assets to the draft release $tag failed; the draft is left unpublished." >&2
           exit 1
         }
         # The draft as GitHub holds it now, which publishing it makes public: an
         # earlier attempt wrote that title and body, and this run has not read
         # them before.
         draft=$(gh_wait_reset gh release view "$tag" --repo "$repo" --json name,body -q '.name, .body') || {
-          echo "::error::Reading the draft release $tag back before publishing it failed; it is left unpublished."
+          echo "::error::Reading the draft release $tag back before publishing it failed; it is left unpublished." >&2
           exit 1
         }
         leak_guard 'the draft release publish' -- "$draft"
-        gh_wait_reset gh release edit "$tag" --repo "$repo" --draft=false || {
-          echo "::error::Publishing the draft release $tag failed; it holds this run's assets and is still a draft."
+        gh_wait_reset gh release edit "$tag" --repo "$repo" --draft=false >&2 || {
+          echo "::error::Publishing the draft release $tag failed; it holds this run's assets and is still a draft." >&2
           exit 1
         }
         echo "Published the draft release $tag with this run's assets"
@@ -1504,8 +1512,8 @@ case "$command" in
       false)
         if [ "$upload_to_published" = true ]; then
           leak_guard 'the asset upload to the published release' "$@" --
-          gh_wait_reset gh release upload "$tag" "$@" --repo "$repo" --clobber || {
-            echo "::error::Uploading this run's assets to the published release $tag failed."
+          gh_wait_reset gh release upload "$tag" "$@" --repo "$repo" --clobber >&2 || {
+            echo "::error::Uploading this run's assets to the published release $tag failed." >&2
             exit 1
           }
           echo "Release $tag already exists; uploaded this run's assets over its own"
@@ -1515,7 +1523,7 @@ case "$command" in
         ;;
       *)
         printf -v shown '%q' "$is_draft"
-        echo "::error::GitHub's release lookup for $tag answered $shown for isDraft, not true or false"
+        echo "::error::GitHub's release lookup for $tag answered $shown for isDraft, not true or false" >&2
         exit 1
         ;;
     esac
@@ -1540,7 +1548,7 @@ case "$command" in
       if grep -qF '(HTTP 404)' "$answers/read"; then
         fail_error "$tag is no published release, so nothing was put on it"
       fi
-      cat "$answers/read" >&2
+      ci_log_guard cat "$answers/read"
       fail_error "GitHub's release lookup for $tag failed, as gh says above, so nothing was put on it"
     fi
     [ "$draft" = false ] ||
@@ -1551,7 +1559,7 @@ case "$command" in
     # release asset": a second asset of one name is refused until the first is deleted), and
     # never replaced.
     uploaded=0
-    gh_wait_reset gh release upload "$tag" "$asset" --repo "$repo" || uploaded=$?
+    gh_wait_reset gh release upload "$tag" "$asset" --repo "$repo" >&2 || uploaded=$?
     if [ "$uploaded" -eq 0 ]; then
       echo "Put $name on the published release $tag"
       exit 0
@@ -1622,7 +1630,7 @@ case "$command" in
     fi
     # The bytes of $new are the release's public body after this edit.
     leak_guard 'the release-section body write' -- "$(<"$new")"
-    gh_wait_reset gh release edit "$tag" --repo "$repo" --notes-file "$new"
+    gh_wait_reset gh release edit "$tag" --repo "$repo" --notes-file "$new" >&2
     echo "Wrote the $heading section into the body of release $tag"
     ;;
   push-tag)
@@ -1631,7 +1639,9 @@ case "$command" in
     # the tag name is the whole of what this write puts on GitHub.
     leak_guard 'the tag push' -- "$tag"
     deploy_key_env
-    git push "$remote" "refs/tags/$tag"
+    # shellcheck source=.github/scripts/ci-log-guard.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
+    ci_log_guard git push "$remote" "refs/tags/$tag"
     ;;
   check-built)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh check-built <tar>"

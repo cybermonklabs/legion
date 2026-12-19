@@ -5,6 +5,8 @@
 # server. A failed query fails the script, so ci-ok reads the leg as unexplained.
 set -euo pipefail
 shopt -s inherit_errexit
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 usage='usage: leg-failed-targets.sh <job> <leg> <frozen rc>'
 [ "$#" -eq 3 ] || { echo "$usage" >&2; exit 2; }
@@ -23,7 +25,7 @@ fail() {
 rc_query() {
   local file="$work/query.txt"
   printf '%s\n' "$2" > "$file"
-  bazel --bazelrc="$rc" query --query_file="$file" --output=label || fail "the query of $1 failed"
+  ci_log_guard_stderr bazel --bazelrc="$rc" query --query_file="$file" --output=label || fail "the query of $1 failed"
 }
 
 rm -rf "$out" "$work"
@@ -49,10 +51,10 @@ fi
 : > "$work/rules.jsonl"
 if [ -n "$labels" ]; then
   printf 'set(%s)\n' "${labels# }" > "$work/rules.query"
-  bazel --bazelrc="$rc" query --query_file="$work/rules.query" --output=streamed_jsonproto \
+  ci_log_guard_stderr bazel --bazelrc="$rc" query --query_file="$work/rules.query" --output=streamed_jsonproto \
     --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=tags,local \
     > "$work/rules.jsonl" || fail "the query of the failed targets' rules failed"
 fi
-bazel --bazelrc="$rc" run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets \
+ci_log_guard bazel --bazelrc="$rc" run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets \
   --verdict "$verdict" --inputs "$work/inputs" --tools "$work/tools.txt" \
   --executed "$executed" --rules "$work/rules.jsonl" --workspace "$PWD" --out "$out/failed-targets.json"

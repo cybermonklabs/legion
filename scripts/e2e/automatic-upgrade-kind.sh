@@ -35,6 +35,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 evidence=${AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR:-$(mktemp -d /tmp/legion-e2e-automatic-upgrade-kind-evidence.XXXXXXXX)}
 mkdir -p "$evidence"
 # shellcheck source-path=SCRIPTDIR source=lib/transcript.sh
@@ -135,11 +137,11 @@ pass
 
 begin build
 mkdir -p "$work/bin" "$work/tmp"
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
+CGO_ENABLED=0 ci_log_guard go -C "$root/packages/daemon" test -c -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
   fail "the driver did not build"
-CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
+CGO_ENABLED=0 ci_log_guard go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "the Envoy listener did not build"
-CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+CGO_ENABLED=0 ci_log_guard go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "fixturebuckets did not build"
 CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" ||
   fail "could not build nats-server $nats_version"
@@ -171,9 +173,9 @@ begin upgrade-image
 # repository at that digest. So the run reads the digest the node's tag names and tags it there as
 # docker.io/library/legion-e2e-upgrade@<digest>, the reference the driver pins, which a pod's start
 # then resolves on the node with no registry pull.
-docker pull --quiet "$image" >/dev/null || fail "docker could not pull $image"
+ci_log_guard_stderr docker pull --quiet "$image" >/dev/null || fail "docker could not pull $image"
 printf 'FROM %s\nLABEL dev.legion.e2e.automatic-upgrade=%s\n' "$image" "$cluster" |
-  docker build --quiet --tag "$new_tag" - >/dev/null || fail "docker could not build $new_tag from $image"
+  ci_log_guard_stderr docker build --quiet --tag "$new_tag" - >/dev/null || fail "docker could not build $new_tag from $image"
 "$kind_bin" load docker-image "$new_tag" --name "$kind_cluster" >/dev/null || fail "kind could not load $new_tag into $kind_node"
 digest=$(docker exec "$kind_node" ctr -n k8s.io images ls | awk -v ref="docker.io/library/$new_tag" '$1 == ref { print $3 }') ||
   fail "could not list the images of $kind_node's containerd"
@@ -193,7 +195,7 @@ note "the image the run upgrades to is $new_image: the node's containerd holds i
 pass
 
 begin store
-docker run -d --name "$pg" --cpus 2 --memory 2g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
+ci_log_guard_stderr docker run -d --name "$pg" --cpus 2 --memory 2g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
 for _ in $(seq 1 60); do
   docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1 && break
   sleep 1
@@ -218,7 +220,7 @@ run_driver() {
   kind_k delete sandboxes --all -n legion --wait=true --timeout=300s >/dev/null 2>&1 || true
   kind_k delete pods,pvc --all -n legion --wait=true --timeout=300s >/dev/null 2>&1 || true
   driver=$cluster-$name
-  docker run -d --name "$driver" --cpus 4 --memory 6g --network kind --user "$(id -u):$(id -g)" \
+  ci_log_guard_stderr docker run -d --name "$driver" --cpus 4 --memory 6g --network kind --user "$(id -u):$(id -g)" \
     -v "$work:$work" -v "$evidence:$evidence" -w "$work" -e HOME=/tmp -e TMPDIR="$work/tmp" \
     --entrypoint sleep "$image" infinity >/dev/null || fail "could not start the driver's container"
   host=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$driver")

@@ -110,7 +110,7 @@ jobs:
             ~/.cache/go-build
           key: go-docs-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-docs-{0}-{1}-', runner.os, runner.arch) || '' }}
-      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: . .github/scripts/ci-log-guard.sh && ci_log_guard bun install --frozen-lockfile --ignore-scripts
       # The screenshots' Chromium, under the runner's HOME, which the site's target reads
       # (--test_env=HOME below).
       - name: Install Playwright Chromium
@@ -128,7 +128,7 @@ jobs:
         # the image already. With the apt call goes this step's removal of the runner image's
         # chrome-stable apt source, which it carried only because that source's index
         # intermittently failed `apt-get update` and took `--with-deps` down with it.
-        run: bunx playwright install chromium
+        run: . ../../.github/scripts/ci-log-guard.sh && ci_log_guard bunx playwright install chromium
         working-directory: docs/site
       # The service with crash safety off (.github/scripts/postgres-service-settings.sh), as the
       # e2e harness's own Postgres runs (packages/dispatch/e2e/harness-postgres.ts), so no commit
@@ -161,7 +161,7 @@ jobs:
       # failing on a package whose license cannot be determined. All of it in the checkout, where
       # the uploads below read it.
       - name: Typecheck and build the docs site and its screenshots with Bazel
-        run: bazel test --config=ci --test_env=HOME //docs/site:typecheck //docs/site:build
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard bazel test --config=ci --test_env=HOME //docs/site:typecheck //docs/site:build
       # Every shot this run took, on every run and not on a failure alone, with the time
       # elements of each beside it. The pages' images are made rather than committed, so nothing
       # else in this repository can say whether two builds render them the same; and the

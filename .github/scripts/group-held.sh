@@ -52,6 +52,8 @@
 #
 # Usage: .github/scripts/group-held.sh [--withhold]
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 withhold=false
 case "${1:-}:$#" in
@@ -100,7 +102,7 @@ read_branch() {
   local out status=0 listed tip
   out=$(cd / && timeout 30 git ls-remote "$remote" HEAD "refs/heads/$branch" 2>&1) || status=$?
   if [ "$status" != 0 ]; then
-    echo "::warning::group-held: the $1 read of $remote failed (exit $status): $(tail -n 1 <<<"$out")" >&2
+    echo "::warning::group-held: the $1 read of $remote failed (exit $status): $(tail -n 1 <<<"$out" | ci_log_first_line)" >&2
     return 1
   fi
   listed=$(awk '$2 == "HEAD" { print $1 }' <<<"$out")
@@ -125,7 +127,7 @@ contains() {
     "$remote" "$dir/history.git" 2>&1 && git -C "$dir/history.git" remote remove origin 2>&1) || status=$?
   if [ "$status" != 0 ]; then
     rm -rf "$dir"
-    echo "::warning::group-held: the read of $base's history from $remote failed (exit $status): $(tail -n 1 <<<"$out")" >&2
+    echo "::warning::group-held: the read of $base's history from $remote failed (exit $status): $(tail -n 1 <<<"$out" | ci_log_first_line)" >&2
     return 1
   fi
   if ! git -C "$dir/history.git" cat-file -e "$head" 2>/dev/null; then
@@ -189,7 +191,7 @@ if [ "$withhold" = false ]; then
 fi
 
 echo "group-held: $what. ci-ok withholds the verdict: it force-cancels this run, every other job of which has ended, so its check run concludes cancelled, with no verdict."
-if ! gh api --silent --method POST "repos/$GITHUB_REPOSITORY/actions/runs/${GITHUB_RUN_ID:?GITHUB_RUN_ID must name this run}/force-cancel"; then
+if ! ci_log_guard gh api --silent --method POST "repos/$GITHUB_REPOSITORY/actions/runs/${GITHUB_RUN_ID:?GITHUB_RUN_ID must name this run}/force-cancel"; then
   echo "::error::group-held: GitHub refused the force-cancel of run $GITHUB_RUN_ID, so ci-ok fails rather than judge a group the queue no longer holds" >&2
   exit 1
 fi

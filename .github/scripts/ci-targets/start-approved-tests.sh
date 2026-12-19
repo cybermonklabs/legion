@@ -30,6 +30,8 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/../gh-read.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+source "$script_dir/../ci-log-guard.sh"
 
 for input in GH_TOKEN GITHUB_REPOSITORY GITHUB_EVENT_PATH GITHUB_RUN_ID RUNNER_TEMP; do
   [ -n "${!input:-}" ] || {
@@ -50,7 +52,7 @@ post() {
   if [ "$1" = cancel ] && grep -q 'HTTP 409' "$err"; then
     return 0
   fi
-  echo "::error::start-approved-tests.sh: run $2 was not sent $1 ($(head -n 1 "$err")): $3; re-run this job"
+  echo "::error::start-approved-tests.sh: run $2 was not sent $1 ($(ci_log_first_line "$err")): $3; re-run this job"
   exit 1
 }
 

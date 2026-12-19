@@ -357,8 +357,9 @@ runs:
         # Bazel writes its client's environment into its build events.
         unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
         started=$(date +%s%N)
-        bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
-        binary=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-guard.sh"
+        ci_log_guard bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
+        binary=$(ci_log_guard_stderr bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)
         execution_root=$(bazel info --config=ci execution_root)
         mkdir -p "$RUNNER_TEMP/legion-runtime-inputs"
         cp "$execution_root/$binary" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"

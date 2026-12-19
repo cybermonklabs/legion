@@ -33,6 +33,9 @@
 # and defines refuse and wait_for, and the scenario_pids and scenario_fds
 # its teardown kills and closes, which every process and descriptor started here is added to.
 
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)/.github/scripts/ci-log-guard.sh"
+
 # ---- the clients ---------------------------------------------------------------------------------
 declare -A proxy_url proxy_log client_fd client_out client_pid
 next_command_id=0
@@ -57,8 +60,10 @@ start_proxy() {
     bun "${drivers}/listener-proxy.ts" --upstream "$envoy_url" \
     --log "${proxy_log[$label]}" --label "$label") >>"${work}/logs/proxy-${label}.log" 2>&1 &
   scenario_pids+=($!)
-  wait_for 30 proxy_port "$label" ||
-    refuse "the ${label} proxy reported no port it serves on: $(tail -n 5 "${work}/logs/proxy-${label}.log")"
+  wait_for 30 proxy_port "$label" || {
+    ci_log_guard tail -n 5 "${work}/logs/proxy-${label}.log" || :
+    refuse "the ${label} proxy reported no port it serves on (the last lines of its log are above)"
+  }
   proxy_url["$label"]="http://127.0.0.1:$(proxy_port "$label")"
 }
 
@@ -98,8 +103,10 @@ start_omp() {
     <"${work}/${label}.stdin" >"${client_out[$label]}" 2>"${work}/logs/${label}.err" &
   client_pid["$label"]=$!
   scenario_pids+=($!)
-  wait_for 90 client_ready "$label" ||
-    refuse "the ${label} Oh My Pi client did not start: $(tail -n 10 "${work}/logs/${label}.err")"
+  wait_for 90 client_ready "$label" || {
+    ci_log_guard tail -n 10 "${work}/logs/${label}.err" || :
+    refuse "the ${label} Oh My Pi client did not start (the last lines of its log are above)"
+  }
 }
 
 # start_claude LABEL SESSION STATE_DIR HEARTBEAT_MS: one `claude` process and the real channel
@@ -138,8 +145,10 @@ claude_started() {
   up_or_gone() {
     client_ready "$label" || ! kill -0 "${client_pid[$label]}" 2>/dev/null
   }
-  { wait_for "$seconds" up_or_gone && client_ready "$label"; } ||
-    refuse "the ${label} Claude Code channel server did not start: $(tail -n 10 "${work}/logs/${label}.err") $(tail -n 10 "${work}/logs/${label}-channel.err" 2>/dev/null)"
+  { wait_for "$seconds" up_or_gone && client_ready "$label"; } || {
+    ci_log_guard tail -n 10 "${work}/logs/${label}.err" "${work}/logs/${label}-channel.err" || :
+    refuse "the ${label} Claude Code channel server did not start (the last lines of its logs are above)"
+  }
 }
 
 # start_claude_held_off LABEL SESSION STATE_DIR HEARTBEAT_MS HOLDER: start_claude for a second
@@ -184,8 +193,10 @@ send() {
   printf '%s\n' "$(jq -c --arg id "$id" '. + {id: $id}' <<<"$body")" >&"${client_fd[$label]}"
   local answered=()
   answered=(grep -q "\"id\":\"${id}\"" "${client_out[$label]}")
-  wait_for "$client_reply_timeout" "${answered[@]}" ||
-    refuse "the ${label} client did not answer ${body} within ${client_reply_timeout}s: $(tail -n 10 "${work}/logs/${label}.err")"
+  wait_for "$client_reply_timeout" "${answered[@]}" || {
+    ci_log_guard tail -n 10 "${work}/logs/${label}.err" || :
+    refuse "the ${label} client did not answer ${body} within ${client_reply_timeout}s (the last lines of its log are above)"
+  }
   reply="$(grep -F "\"id\":\"${id}\"" "${client_out[$label]}" | tail -n 1)"
   jq -e '.ok == true' <<<"$reply" >/dev/null ||
     refuse "the ${label} client refused ${body}: ${reply}"

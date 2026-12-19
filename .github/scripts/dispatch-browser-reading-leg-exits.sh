@@ -27,6 +27,8 @@
 # CI runs it in dispatch-browser.yaml's merge job, at the step "Reading three, the leg exits with
 # no failed row".
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 blobs="$RUNNER_TEMP/selected-blobs/blob-report"
 rows="$RUNNER_TEMP/selected-blobs/rows"
@@ -113,7 +115,7 @@ while IFS="$(printf '\t')" read -r id conclusion leg name; do
     # call wrote is read instead, and a call that wrote nothing is said so. Its stdin is
     # /dev/null, so it cannot read the list of unhappy jobs this loop reads.
     ( cd "$GITHUB_WORKSPACE/packages/dispatch" &&
-      PLAYWRIGHT_JSON_OUTPUT_NAME="$work/report.json" bunx playwright merge-reports --reporter=json "$work/in" > /dev/null < /dev/null ) || true
+      PLAYWRIGHT_JSON_OUTPUT_NAME="$work/report.json" ci_log_guard_stderr bunx playwright merge-reports --reporter=json "$work/in" > /dev/null < /dev/null ) || true
     if [ ! -f "$work/report.json" ]; then
       text="job $id ($name) ended $conclusion and its blob report could not be read, so what it ran is unknown"
     else

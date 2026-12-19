@@ -53,6 +53,8 @@ mkdir -p "$fx/packages/envoy/scripts" "$fx/packages/contracts" "$fx/packages/dis
   "$fx/packages/envoy-client/scripts" "$dispatch_dir/pmdoc/testdata/corpus" \
   "$dispatch_dir/pmdoc/schema" "$dispatch_dir/text/testdata"
 cp "$here/build-dispatch-build.sh" "$fx/packages/envoy/scripts/build-dispatch-build.sh"
+mkdir -p "$fx/.github/scripts"
+cp "$here/../../../.github/scripts/ci-log-guard.sh" "$fx/.github/scripts/ci-log-guard.sh"
 printf '{}\n' >"$fx/packages/contracts/package.json"
 printf '{}\n' >"$fx/packages/dispatch/package.json"
 printf '# A corpus document\n' >"$dispatch_dir/pmdoc/testdata/corpus/one.md"

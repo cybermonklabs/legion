@@ -28,7 +28,7 @@ trap 'rm -rf "$work"' EXIT
 
 tree=$work/tree
 mkdir -p "$tree/.github/scripts" "$tree/bazel"
-cp "$script_dir/graph-checks.sh" "$tree/.github/scripts/"
+cp "$script_dir/graph-checks.sh" "$script_dir/ci-log-guard.sh" "$tree/.github/scripts/"
 # stand_in <path>: a program at <path> of the scratch checkout that records its run and arguments in
 # $CASE_DIR/ran and the file its --rules names (else "none") in $CASE_DIR/rules, and exits with the
 # status in $CASE_DIR/<its name>, else 0.

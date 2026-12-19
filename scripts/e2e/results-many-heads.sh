@@ -69,6 +69,8 @@ timeout_hook=''
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 
 baseline=${RESULTS_MANY_HEADS_BASELINE:-f6e969538d9747d457ad3cf40e39593b7e7e07c6}
 database_url=${DATABASE_URL:-}
@@ -194,8 +196,8 @@ head_commit=$(git -C "$root" rev-parse HEAD)
 changed=$(git -C "$root" status --porcelain | wc -l)
 head_bin=$work/bin/envoy-dispatch-head
 base_bin=$work/bin/envoy-dispatch-base
-go -C "$root/packages/envoy" build -o "$head_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+ci_log_guard go -C "$root/packages/envoy" build -o "$head_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
+ci_log_guard go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
 note "built the head's envoy-dispatch from $head_commit ($changed paths changed in the working copy)"
 # The baseline is fetched by name into a repository of the run's own, so the checkout's own clone
@@ -203,11 +205,11 @@ note "built the head's envoy-dispatch from $head_commit ($changed paths changed 
 origin=$(git -C "$root" remote get-url origin) || fail "the checkout has no origin to fetch the baseline from"
 git init -q "$work/baseline-git"
 git -C "$work/baseline-git" remote add origin "$origin"
-git -C "$work/baseline-git" fetch -q --depth 1 origin "$baseline" ||
+ci_log_guard git -C "$work/baseline-git" fetch -q --depth 1 origin "$baseline" ||
   fail "could not fetch the baseline $baseline from the checkout's origin"
 git -C "$work/baseline-git" archive "$baseline" packages/envoy | tar -x -C "$work/baseline-src" ||
   fail "could not take packages/envoy out of the baseline $baseline"
-go -C "$work/baseline-src/packages/envoy" build -o "$base_bin" ./cmd/dispatch ||
+ci_log_guard go -C "$work/baseline-src/packages/envoy" build -o "$base_bin" ./cmd/dispatch ||
   fail "the baseline's ./cmd/dispatch did not build"
 head_sha256=$(sha256sum "$head_bin" | cut -c1-64)
 base_sha256=$(sha256sum "$base_bin" | cut -c1-64)
@@ -234,12 +236,12 @@ clients=$(jq -n \
   '{head: {dir: $dir, version: $version, integrity: $integrity, source: "this checkout, packed by scripts/e2e/lib/pack-plugin.sh pi-envoy"}}')
 note "client head: this checkout packed, version $(jq -r .head.version <<<"$clients")"
 for label in "${released[@]}"; do
-  curl -fsS --max-time 60 "$registry/@sjawhar%2fpi-envoy/$label" -o "$work/downloads/$label.json" ||
+  ci_log_guard curl -fsS --max-time 60 "$registry/@sjawhar%2fpi-envoy/$label" -o "$work/downloads/$label.json" ||
     fail "the registry did not answer for @sjawhar/pi-envoy $label"
   version=$(jq -r .version "$work/downloads/$label.json")
   tarball=$(jq -r .dist.tarball "$work/downloads/$label.json")
   integrity=$(jq -r .dist.integrity "$work/downloads/$label.json")
-  curl -fsS --max-time 120 "$tarball" -o "$work/downloads/$label.tgz" ||
+  ci_log_guard curl -fsS --max-time 120 "$tarball" -o "$work/downloads/$label.tgz" ||
     fail "could not download @sjawhar/pi-envoy $version"
   got="sha512-$(openssl dgst -sha512 -binary "$work/downloads/$label.tgz" | base64 -w0)"
   [ "$got" = "$integrity" ] || fail "@sjawhar/pi-envoy $version's tarball is $got, its dist.integrity $integrity"

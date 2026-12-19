@@ -6,6 +6,8 @@
 # container of that image on the kind network, beside an isolated PostgreSQL.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 
 note() { printf '  %s\n' "$*"; }
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -34,7 +36,7 @@ cleanup() {
     docker rm -f "$pg" >/dev/null || status=1
   fi
   # The kind volume and Go module cache contain root-owned or read-only entries.
-  if docker run --rm --network none --user 0:0 -v "$work:$work" "$kind_busybox" \
+  if ci_log_guard_stderr docker run --rm --network none --user 0:0 -v "$work:$work" "$kind_busybox" \
       chown -R "$(id -u):$(id -g)" "$work" &&
       chmod -R u+rwX "$work" && rm -rf "$work"; then
     :
@@ -51,7 +53,7 @@ kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
 kind_sandbox_load_image "$image"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
-docker run -d --init --name "$pg" --network kind -e POSTGRES_PASSWORD=pw \
+ci_log_guard_stderr docker run -d --init --name "$pg" --network kind -e POSTGRES_PASSWORD=pw \
   ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 \
   postgres -c max_connections=400 >/dev/null
 for _ in {1..90}; do
@@ -65,7 +67,7 @@ printf 'POSTGRES-MAX-CONNECTIONS %s\n' "$pg_max"
 host=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg")
 [ -n "$host" ] || { echo 'the isolated PostgreSQL container has no kind-network address' >&2; exit 1; }
 kubectl_bin=$(command -v kubectl)
-docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
+ci_log_guard_stderr docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
   --cpus 4 --memory 8g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
   -v "$kubectl_bin:/usr/local/bin/kubectl:ro" -w "$root" \
   -e HOME="$work" -e TMPDIR="$work/tmp" \

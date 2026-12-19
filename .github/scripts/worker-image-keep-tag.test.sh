@@ -217,6 +217,9 @@ keep() {
   written=$(<"$work/output")
   calls=$(<"$work/calls")
 }
+# unblocked: $out without the lines of the stop-commands blocks that wrap the tools' words (each
+# marker and the blank line before it, ci-log-guard.sh), so a check reads the script's own lines.
+unblocked() { grep -Ev '^(::stop-commands::[0-9a-f]{32}|::[0-9a-f]{32}::|)$' <<<"$out" || true; }
 # Each row checks the exit status, every output key and every tool call, in order.
 result() {
   check "$1" "$(is "$rc|$written|$calls" "$2|$3|$4")"
@@ -275,7 +278,7 @@ result "other version: exit 0, no output keys, verify then labels by digest" \
 keep 27.0.0 "out:$dispatched" "$main_attested" 'out:{"org.opencontainers.image.version":"27.0.0\n::stop-commands::x\r::add-mask::y"}'
 result "version with newline and CR: exit 0, no output keys, verify then labels by digest" \
   0 "" "$(reads "$dispatched" verify)"$'\n'"$(labels_read "$dispatched")"
-check "version text starts no workflow command" "$(is "$(contains "$out" '^::')" false)"
+check "version text starts no workflow command" "$(is "$(contains "$(unblocked)" '^::')" false)"
 check "version text contains no literal CR" "$(is "$(contains "$out" $'\r')" false)"
 
 echo "case 7: failed attestation reads and unclassified verify errors"
@@ -332,7 +335,7 @@ for answer in "not json" '["org.opencontainers.image.version"]'; do
   result "labels '$answer': exit 1, no output keys, verify then labels by digest" \
     1 "" "$(reads "$released" verify)"$'\n'"$(labels_read "$released")"
   check "labels '$answer': error annotation in one line" \
-    "$(is "$(wc -l <<<"$out")|$(contains "$out" '^::error::')" '1|true')"
+    "$(is "$(wc -l <<<"$(unblocked)")|$(contains "$(unblocked)" '^::error::')" '1|true')"
 done
 
 echo "case 11: an empty input"

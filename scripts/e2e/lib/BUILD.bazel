@@ -27,6 +27,9 @@ bun_test(
         exclude = ["**/*.test.ts"],
     ) + [
         "//:reads_scripts_e2e_lib",
+        # The log guard that kind-sandbox.sh, merge-base.sh, nats-server.sh and the other libraries
+        # of CI's reach here source.
+        "//.github/scripts:ci-log-guard.sh",
         # daemon-go-job-run.sh fetches the nats-server row with it, nats-server.sh's
         # fetch_nats_release that same row, and source-scan.ts the shfmt row.
         "//.github/scripts:fetch_ci_tool",
@@ -145,12 +148,13 @@ filegroup(
 )
 
 # The waits the cluster copy's harness sources (//packages/envoy/loadtest:cluster_test), and the
-# nats-server build packages/envoy/loadtest/stack.sh sources.
+# nats-server build packages/envoy/loadtest/stack.sh sources, with the log guard it sources.
 filegroup(
     name = "reads_envoy_loadtest",
     srcs = [
         "nats-server.sh",
         "proof-wait.sh",
+        "//.github/scripts:ci-log-guard.sh",
     ],
     visibility = ["//packages/envoy/loadtest:__pkg__"],
 )

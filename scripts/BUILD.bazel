@@ -16,6 +16,7 @@ harness_test(
     data = [
         "daemon-contract.sh",
         ":stage1_go_srcs",
+        "//.github/scripts:ci-log-guard.sh",
         "//:bun_install_inputs",
         "//:go_work",
         "//packages/contracts:daemon_api_fixtures",

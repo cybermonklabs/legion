@@ -112,7 +112,7 @@ jobs:
       - name: Build the native reader once
         id: build
         timeout-minutes: 4
-        run: GOWORK=off go -C tools build -o "$RUNNER_TEMP/ci-test-results" ./bazelci/cmd/ci-test-results
+        run: . .github/scripts/ci-log-guard.sh && GOWORK=off ci_log_guard go -C tools build -o "$RUNNER_TEMP/ci-test-results" ./bazelci/cmd/ci-test-results
 
       - name: Read the bound proof inputs with this job's token
         id: reader

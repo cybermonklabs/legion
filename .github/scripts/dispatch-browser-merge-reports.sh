@@ -20,6 +20,8 @@
 # CI runs it in dispatch-browser.yaml's merge job, at the step "Merge the legs' blob reports into
 # one report".
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 blobs="$RUNNER_TEMP/selected-blobs/blob-report"
 if [ ! -d "$blobs" ] || [ -z "$(ls -A "$blobs" 2>/dev/null)" ]; then
@@ -31,7 +33,7 @@ export PLAYWRIGHT_HTML_OUTPUT_DIR="$RUNNER_TEMP/report-html"
 export PLAYWRIGHT_HTML_OPEN=never
 export PLAYWRIGHT_JSON_OUTPUT_NAME="$RUNNER_TEMP/report.json"
 status=0
-bunx playwright merge-reports --reporter=html,json,list "$blobs" || status=$?
+ci_log_guard bunx playwright merge-reports --reporter=html,json,list "$blobs" || status=$?
 # `merge-reports` exits 1 on a report holding a failed row as much as on a blob it
 # could not read, so the exit alone does not say which happened. A failed row is the
 # readings' and the verdict step's to report, by leg and by name, so this step fails

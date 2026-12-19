@@ -14,6 +14,8 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cd "$script_dir/../.." || exit 1
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+source "$script_dir/ci-log-guard.sh"
 
 work=$RUNNER_TEMP/untouched
 rm -rf "$work"
@@ -39,7 +41,8 @@ download() {
   mkdir -p "$work/targets"
   gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name ci-targets --dir "$work/targets"
 }
-if ! gh_read download; then
+# To stderr: gh_read puts gh's output inside a stop-commands block only where stdout is stderr.
+if ! gh_read download >&2; then
   note "ci-ok untouched: UNKNOWN: the ci-targets artifact of run $GITHUB_RUN_ID could not be downloaded"
   finish
 fi
@@ -48,7 +51,7 @@ if ! [[ $base =~ ^[0-9a-f]{40}$ ]]; then
   note "ci-ok untouched: UNKNOWN: ci-targets' base.txt holds \"$base\", not a commit id"
   finish
 fi
-if ! git cat-file -e "$base^{commit}" 2> /dev/null && ! git fetch --no-tags --depth=1 origin "$base"; then
+if ! git cat-file -e "$base^{commit}" 2> /dev/null && ! ci_log_guard git fetch --no-tags --depth=1 origin "$base"; then
   note "ci-ok untouched: UNKNOWN: the base $base could not be fetched"
   finish
 fi
@@ -69,6 +72,8 @@ note ""
 note "merge-bot-check untouched over run $GITHUB_RUN_ID, the change from $base to $(git rev-parse HEAD), exited $status:"
 note ""
 note '```'
-note "$(cat "$work/output.txt")"
+# merge-bot-check's lines carry GitHub's and Bazel's text, so the log's copy sits inside a block.
+ci_log_guard cat "$work/output.txt"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then cat "$work/output.txt" >> "$GITHUB_STEP_SUMMARY"; fi
 note '```'
 finish

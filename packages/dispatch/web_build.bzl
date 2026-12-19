@@ -4,8 +4,9 @@ The action fetches that one commit from the public repository into a bare reposi
 and runs packages/envoy/scripts/build-dispatch-build.sh --web-only --repo on it, so its output is
 the directory that script writes, `web/` with `COMMIT` beside it, which
 packages/dispatch/e2e/legacy-web-dist.ts reads through DISPATCH_E2E_LEGACY_WEB_DIST. A commit is a
-digest of its whole tree, so the commit, the script and the pinned Bun are the action's inputs and
-the remote cache keeps the build: a run fetches and builds it only when the cache has none.
+digest of its whole tree, so the commit, the script, the log guard it sources and the pinned Bun are
+the action's inputs and the remote cache keeps the build: a run fetches and builds it only when the
+cache has none.
 The build runs on the pinned Bun, with `node` the same Bun, as bazel/bun/build.sh runs one.
 """
 
@@ -39,7 +40,7 @@ def _dispatch_web_build_impl(ctx):
             ctx.attr.commit,
             output.path,
         ],
-        inputs = [ctx.file._bun, ctx.file._build_script],
+        inputs = [ctx.file._bun, ctx.file._build_script, ctx.file._log_guard],
         outputs = [output],
         env = {"PATH": "/usr/bin:/bin"},
         execution_requirements = {"requires-network": "1"},
@@ -55,6 +56,7 @@ dispatch_web_build = rule(
         "remote": attr.string(mandatory = True, doc = "The public repository the action fetches the commit from."),
         "_build_script": attr.label(default = "//packages/envoy/scripts:build-dispatch-build.sh", allow_single_file = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        "_log_guard": attr.label(default = "//.github/scripts:ci-log-guard.sh", allow_single_file = True),
     },
     doc = "The web app of one commit, `web/` and `COMMIT`, built by build-dispatch-build.sh --web-only.",
 )

@@ -2,6 +2,8 @@
 # Run from the repository root. Pass the time limit in seconds for each attempt.
 # Retry only a timeout or a transient registry error. Each attempt has a 5 s kill grace.
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 if [[ $# -ne 1 || ! $1 =~ ^[1-9][0-9]*$ ]]; then
   printf '::error::Usage: %s <positive integer seconds>\n' "${0##*/}" >&2
@@ -20,8 +22,7 @@ for attempt in 1 2; do
   status=0
   LC_ALL=C timeout --verbose --kill-after=5s "${seconds}s" bun install --frozen-lockfile --ignore-scripts \
     > "$out" 2> "$err" || status=$?
-  cat -- "$out"
-  cat -- "$err" >&2
+  ci_log_guard cat -- "$out" "$err"
   if [ "$status" -eq 0 ]; then
     exit 0
   fi

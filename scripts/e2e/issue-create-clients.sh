@@ -26,6 +26,8 @@ esac
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/print-log.sh
@@ -102,7 +104,7 @@ archive=$work/release/pi-envoy-$released_cli_version.tgz
 if [ -n "$released_cli_tgz" ]; then
   cp -- "$released_cli_tgz" "$archive" || fail 'copy supplied released CLI archive'
 else
-  curl -fsSL --max-time 120 -o "$archive" "https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-$released_cli_version.tgz" || fail 'download pinned released CLI'
+  ci_log_guard curl -fsSL --max-time 120 -o "$archive" "https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-$released_cli_version.tgz" || fail 'download pinned released CLI'
 fi
 integrity=$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)
 [ "$integrity" = 'iDbSXee8QG900/jx+Y40aPp9HnapRW9UbBJ4ueBUjZpjpg11muy//PwT1BmcLP8BjW2R7gMcjWP7cnhaxTa+ng==' ] || fail 'released CLI integrity mismatch; archive not extracted'
@@ -112,12 +114,12 @@ old_cli=$work/release/package/bin/dispatch
 bun -e 'const p=await Bun.file(process.argv[1]).json(); if(p.name!=="@sjawhar/pi-envoy"||p.version!==process.argv[2])process.exit(1)' "$work/release/package/package.json" "$released_cli_version" || fail 'wrong released package name/version'
 stage=dependencies
 if [ ! -d "$root/node_modules" ]; then
-  (cd "$root" && timed dependencies bun install --frozen-lockfile --ignore-scripts) || fail 'install repository dependencies'
+  (cd "$root" && timed dependencies ci_log_guard bun install --frozen-lockfile --ignore-scripts) || fail 'install repository dependencies'
 fi
 if [ -z "$chromium" ]; then
   chromium=$(cd "$root/packages/dispatch" && bun -e 'const { chromium } = await import("@playwright/test"); console.log(chromium.executablePath())') || chromium=''
   if [ -z "$chromium" ] || [ ! -x "$chromium" ]; then
-    (cd "$root/packages/dispatch" && timed chromium-install bunx playwright install chromium) || fail 'install pinned Playwright Chromium'
+    (cd "$root/packages/dispatch" && timed chromium-install ci_log_guard bunx playwright install chromium) || fail 'install pinned Playwright Chromium'
     chromium=$(cd "$root/packages/dispatch" && bun -e 'const { chromium } = await import("@playwright/test"); console.log(chromium.executablePath())') || fail 'resolve Playwright Chromium'
   fi
 fi
@@ -130,15 +132,15 @@ if [ -z "$base_bin" ]; then
   mkdir "$work/base" || fail 'create producer tree'
   (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'archive producer'
   base_bin=$work/bin/dispatch-base
-  timed build-producer go -C "$work/base/packages/envoy" build -buildvcs=false -o "$base_bin" ./cmd/dispatch || fail 'build producer'
+  timed build-producer ci_log_guard go -C "$work/base/packages/envoy" build -buildvcs=false -o "$base_bin" ./cmd/dispatch || fail 'build producer'
 else base_bin=$(absolute_binary "$base_bin") || fail 'resolve producer'; fi
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/dispatch-head
-  timed build-dispatch go -C "$root/packages/envoy" build -buildvcs=false -o "$dispatch_bin" ./cmd/dispatch || fail 'build Dispatch'
+  timed build-dispatch ci_log_guard go -C "$root/packages/envoy" build -buildvcs=false -o "$dispatch_bin" ./cmd/dispatch || fail 'build Dispatch'
 else dispatch_bin=$(absolute_binary "$dispatch_bin") || fail 'resolve Dispatch'; fi
 if [ -z "$broker_bin" ]; then
   broker_bin=$work/bin/broker
-  timed build-broker go -C "$root/packages/envoy" build -buildvcs=false -o "$broker_bin" ./cmd/cipherd || fail 'build broker'
+  timed build-broker ci_log_guard go -C "$root/packages/envoy" build -buildvcs=false -o "$broker_bin" ./cmd/cipherd || fail 'build broker'
 else broker_bin=$(absolute_binary "$broker_bin") || fail 'resolve broker'; fi
 head_commit=$(git -C "$root" rev-parse HEAD) || fail 'read checkout commit'
 if [ -z "$web_dist" ]; then
@@ -147,7 +149,7 @@ if [ -z "$web_dist" ]; then
 fi
 web_dist=$(cd "$web_dist" && pwd -P) || fail 'resolve actual dashboard directory'
 [ -f "$web_dist/index.html" ] || fail 'dashboard has no index.html'
-timed build-driver go -C "$root/packages/envoy" test -c -tags e2e -o "$work/bin/clients.test" ./cmd/dispatch || fail 'compile real-process driver'
+timed build-driver ci_log_guard go -C "$root/packages/envoy" test -c -tags e2e -o "$work/bin/clients.test" ./cmd/dispatch || fail 'compile real-process driver'
 # Public provenance contains only versions, source/binary hashes and tool versions.
 {
   printf 'candidate_checkout_commit=%s\nproducer_requested_commit=%s\n' "$head_commit" "$base_commit"
@@ -198,7 +200,7 @@ stage=control-sources
 mkdir "$work/source" || fail 'create private control source tree'
 # Same private-copy convention as issue-create-receiver.sh. No mutation edits the checkout.
 (set -o pipefail; tar -C "$root" --exclude=.git --exclude=.jj --exclude=node_modules --exclude=.codegraph --exclude=e2e-evidence --exclude=dist -cf - . | tar -x -C "$work/source") || fail 'copy control build inputs'
-(cd "$work/source" && timed control-dependencies bun install --frozen-lockfile --ignore-scripts) || fail 'install private control dependencies'
+(cd "$work/source" && timed control-dependencies ci_log_guard bun install --frozen-lockfile --ignore-scripts) || fail 'install private control dependencies'
 (cd "$work/source" && timed control-gen-api bun packages/contracts/scripts/gen-api.ts) || fail 'generate private control API types'
 for control in signin-scopes old-constraint edit-drops read-beside p0 mint-authority read-only settings-drops; do
   stage="control-$control"
@@ -214,7 +216,7 @@ for control in signin-scopes old-constraint edit-drops read-beside p0 mint-autho
       (cd "$work/source/packages/contracts" && timed "$control-contracts-types" bunx tsc --noEmit) || fail 'mutant contracts did not typecheck'
       (cd "$work/source/packages/cipher-client" && timed "$control-cipher-types" bunx tsc --noEmit) || fail 'mutant cipher-client did not typecheck'
       broker=$work/bin/broker-$control
-      timed "$control-broker" go -C "$work/source/packages/envoy" build -buildvcs=false -o "$broker" ./cmd/cipherd || fail 'mutant broker did not compile'
+      timed "$control-broker" ci_log_guard go -C "$work/source/packages/envoy" build -buildvcs=false -o "$broker" ./cmd/cipherd || fail 'mutant broker did not compile'
       cli_root=$work/source
       ;;
   esac
@@ -228,7 +230,7 @@ for control in signin-scopes old-constraint edit-drops read-beside p0 mint-autho
   esac
   if [ "$control" != settings-drops ]; then
     binary=$work/bin/dispatch-$control
-    timed "$control-dispatch" go -C "$work/source/packages/envoy" build -buildvcs=false -o "$binary" ./cmd/dispatch || fail 'mutant Dispatch did not compile'
+    timed "$control-dispatch" ci_log_guard go -C "$work/source/packages/envoy" build -buildvcs=false -o "$binary" ./cmd/dispatch || fail 'mutant Dispatch did not compile'
   fi
   status=0
   timed "$control-live" run_case "$control" "$binary" "$broker" "$web" "$cli_root" || status=$?

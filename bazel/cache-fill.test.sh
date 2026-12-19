@@ -26,7 +26,7 @@ BROWSER_PART='attr(tags, "\bbrowser\b", $t)'
 make_fixture() {
   local name=$1 jobs=$2
   local root="$work/$name"
-  mkdir -p "$root/.github/workflows" "$root/bazel"
+  mkdir -p "$root/.github/workflows" "$root/.github/scripts" "$root/bazel"
   printf 'name: CI\non: [pull_request]\njobs:\n%s\n' "$jobs" > "$root/.github/workflows/ci.yaml"
   cat > "$root/.github/workflows/ci-job-legs.yaml" <<'YAML'
 name: legs
@@ -38,6 +38,7 @@ jobs:
       - uses: ./.github/actions/setup-bazel
 YAML
   cp "$script_dir/cache-fill.sh" "$root/bazel/cache-fill.sh"
+  cp "$repo_root/.github/scripts/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
   chmod +x "$root/bazel/cache-fill.sh"
   cat > "$root/stub-bazel" <<SH
 #!/usr/bin/env bash

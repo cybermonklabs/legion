@@ -26,11 +26,13 @@
 # 1 with an error annotation when all three fail. Its tests are in fetch-main-history.test.sh,
 # which a test leg of ci.yaml runs.
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 for attempt in 1 2 3; do
   args=(--quiet --no-tags --filter=blob:none)
   [[ -f .git/shallow ]] && args+=(--unshallow)
-  if timeout -k 5 30 git fetch "${args[@]}" origin "$(git rev-parse HEAD)" \
+  if ci_log_guard timeout -k 5 30 git fetch "${args[@]}" origin "$(git rev-parse HEAD)" \
     '+refs/heads/main:refs/remotes/origin/main' \
     '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'; then
     echo "attempt $attempt: $(git rev-list --count HEAD) commits in the history of HEAD, $(git tag --list 'legion-envoy-v*' | wc -l) release tags"

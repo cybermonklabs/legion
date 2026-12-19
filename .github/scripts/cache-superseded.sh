@@ -51,6 +51,8 @@
 set -euo pipefail
 # shellcheck source=.github/scripts/gh-read.sh
 source "$(dirname "$0")/gh-read.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+source "$(dirname "$0")/ci-log-guard.sh"
 
 mode=${1:-}
 family=${2:-}
@@ -72,7 +74,7 @@ delete() {
       exit 1
     fi
     echo "Deleting $1 entry $id, $2"
-    gh_wait_reset gh cache delete "$id"
+    gh_wait_reset gh cache delete "$id" >&2
   done
 }
 
@@ -148,7 +150,7 @@ case "$mode" in
     remote=${GITHUB_SERVER_URL:-https://github.com}/$GH_REPO.git
     # Stale fills can save after a newer release; only the current main identity may prune main.
     own=false
-    if ! head=$(git ls-remote "$remote" refs/heads/main |
+    if ! head=$(ci_log_guard_stderr git ls-remote "$remote" refs/heads/main |
       awk -F '\t' '$2 == "refs/heads/main" { print $1 }'); then
       echo "::warning::main's head could not be read, so no entry is deleted"
       exit 0
@@ -173,7 +175,7 @@ case "$mode" in
     # error, which keeps the entry. Where they cannot be removed, no later entry is ordered.
     fetch() {
       local status=0 key rc
-      git -C "$history" fetch --quiet --no-tags --filter=tree:0 origin "$1" || status=$?
+      ci_log_guard git -C "$history" fetch --quiet --no-tags --filter=tree:0 origin "$1" || status=$?
       for key in promisor partialclonefilter; do
         rc=0
         git -C "$history" config --unset-all "remote.origin.$key" || rc=$?

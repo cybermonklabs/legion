@@ -12,6 +12,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 # targets release-push.sh prints, and the private-name rules it reads.
 _RELEASE_PUSH = [
     "check-private-names.sh",
+    "ci-log-guard.sh",
     "release-build-legion.sh",
     "release-push.sh",
     "//:.github/changelog-packages",
@@ -86,6 +87,7 @@ def release_targets():
         timeout = "long",
         src = "release-push.test.sh",
         data = [
+            "ci-log-guard.sh",
             "ci-tools.sh",
             "gh-read.sh",
             "go-release-notices.sh",
@@ -114,6 +116,7 @@ def release_targets():
         name = "release_push_host_keys_test",
         src = "release-push-host-keys.test.sh",
         data = [
+            "ci-log-guard.sh",
             "release-push.sh",
             "test-lib.sh",
             "//:.github/private-names.toml",
@@ -166,6 +169,7 @@ def release_targets():
         src = "check-legion-release-paths.test.sh",
         data = [
             "check-legion-release-paths.sh",
+            "ci-log-guard.sh",
             "gh-read.sh",
             "release-build-legion.sh",
             "release-bump.sh",
@@ -183,6 +187,7 @@ def release_targets():
         name = "release_build_legion_test",
         src = "release-build-legion.test.sh",
         data = [
+            "ci-log-guard.sh",
             "release-build-legion.sh",
             "release-push.sh",
             "test-lib.sh",

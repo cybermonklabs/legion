@@ -17,6 +17,7 @@ def github_targets():
         src = "gh-read.test.sh",
         data = native.glob(["testdata/gh-read/**"]) + [
             "check-pr-text.sh",
+            "ci-log-guard.sh",
             "gh-read-pages-stand-in.py",
             "gh-read-rate-cases.sh",
             "gh-read-response-cases.sh",
@@ -58,6 +59,7 @@ def github_targets():
         name = "ci_ok_browser_rows_test",
         src = "ci-ok-browser-rows.test.sh",
         data = [
+            "ci-log-guard.sh",
             "ci-ok-browser-rows.sh",
             "gh-read.sh",
             "test-lib.sh",
@@ -70,6 +72,7 @@ def github_targets():
         name = "ci_ok_untouched_test",
         src = "ci-ok-untouched.test.sh",
         data = [
+            "ci-log-guard.sh",
             "ci-ok-untouched.sh",
             "gh-read.sh",
             "test-lib.sh",
@@ -83,6 +86,7 @@ def github_targets():
         name = "quality_report_post_test",
         src = "quality-report-post.test.sh",
         data = [
+            "ci-log-guard.sh",
             "gh-read.sh",
             "post-check-run.sh",
             "quality-report-post.sh",
@@ -96,6 +100,7 @@ def github_targets():
         name = "post_check_run_test",
         src = "post-check-run.test.sh",
         data = [
+            "ci-log-guard.sh",
             "gh-read.sh",
             "post-check-run.sh",
             "test-lib.sh",
@@ -111,6 +116,7 @@ def github_targets():
         name = "find_pr_payload_test",
         src = "find-pr-payload.test.sh",
         data = [
+            "ci-log-guard.sh",
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
             "find-pr-payload.sh",
@@ -138,6 +144,7 @@ def github_targets():
         name = "group_held_test",
         src = "group-held.test.sh",
         data = [
+            "ci-log-guard.sh",
             "group-held.sh",
             "test-lib.sh",
             "//:github_workflows",
@@ -164,6 +171,7 @@ def github_targets():
         name = "cache_superseded_test",
         src = "cache-superseded.test.sh",
         data = [
+            "ci-log-guard.sh",
             "cache-superseded.sh",
             "gh-read.sh",
             "test-lib.sh",

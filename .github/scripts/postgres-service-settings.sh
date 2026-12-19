@@ -277,8 +277,14 @@ else
     if ! GIT_NO_LAZY_FETCH=1 git -C "$here" cat-file -e "$sha^{commit}" 2>/dev/null; then
       url=${GITHUB_SERVER_URL:-https://github.com}/$repository
       from=$scratch
-      if ! (git init -q "$scratch" && git -C "$scratch" remote add origin "$url" &&
-        git -C "$scratch" fetch --quiet --depth=1 --no-tags --filter=blob:none origin "$sha"); then
+      # git's words can quote the server's, so a failed fetch prints them inside a block of their
+      # own (ci-log-guard.sh, beside this file in the checkout; a revision's copy runs only
+      # --command, which returns before here).
+      if ! fetched=$( (git init -q "$scratch" && git -C "$scratch" remote add origin "$url" &&
+        git -C "$scratch" fetch --quiet --depth=1 --no-tags --filter=blob:none origin "$sha") 2>&1); then
+        # shellcheck source=.github/scripts/ci-log-guard.sh
+        . "$here/ci-log-guard.sh"
+        [ -z "$fetched" ] || ci_log_guard printf '%s\n' "$fetched"
         echo "::error::$label: git could not fetch the workflow revision $at from $url into a" \
           "scratch repository of its own"
         exit 1

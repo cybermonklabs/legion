@@ -415,6 +415,7 @@ fixture() {
     "$state/assets/$(dirname "$WHOLE_ASSET")" "$state/assets/$(dirname "$INNER_ASSET")"
   ln -s "$mirror_script" "$root/.github/scripts/mirror-ci-tools.sh"
   ln -s "$helper_script" "$root/.github/scripts/ci-tools.sh"
+  ln -s "$script_dir/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
   : > "$log"
   printf 'registry: %s\n\ntools:\n' "$REGISTRY" > "$root/.github/ci-tools.yaml"
   for which in "$@"; do

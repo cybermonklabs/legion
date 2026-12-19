@@ -187,6 +187,7 @@ def images_targets():
         src = "mirror-ci-images.test.sh",
         data = [
             "check-ci-images.sh",
+            "ci-log-guard.sh",
             "mirror-ci-images.sh",
             "test-lib.sh",
         ] + _CI_IMAGES_PACKAGE_DATA,
@@ -198,6 +199,7 @@ def images_targets():
         name = "ci_tools_test",
         src = "ci-tools.test.sh",
         data = [
+            "ci-log-guard.sh",
             "ci-tools.sh",
             "test-lib.sh",
             "//:.github/ci-tools.yaml",
@@ -211,6 +213,7 @@ def images_targets():
         name = "fetch_ci_tool_test",
         src = "fetch-ci-tool.test.sh",
         data = [
+            "ci-log-guard.sh",
             "ci-tools.sh",
             "fetch-ci-tool.sh",
             "test-lib.sh",
@@ -223,6 +226,7 @@ def images_targets():
         name = "mirror_ci_tools_test",
         src = "mirror-ci-tools.test.sh",
         data = [
+            "ci-log-guard.sh",
             "ci-tools.sh",
             "mirror-ci-tools.sh",
             "test-lib.sh",
@@ -236,6 +240,7 @@ def images_targets():
         src = "check-ci-tools.test.sh",
         data = [
             "check-ci-tools.sh",
+            "ci-log-guard.sh",
             "ci-tools.sh",
             "repo-paths.sh",
             "test-lib.sh",
@@ -249,6 +254,7 @@ def images_targets():
         name = "ci_tools_proof_test",
         src = "ci-tools-proof.test.sh",
         data = [
+            "ci-log-guard.sh",
             "ci-tools.sh",
             "ci-tools-proof.sh",
             "test-lib.sh",
@@ -296,6 +302,7 @@ def images_targets():
         name = "worker_image_keep_tag_test",
         src = "worker-image-keep-tag.test.sh",
         data = [
+            "ci-log-guard.sh",
             "test-lib.sh",
             "worker-image-keep-tag.sh",
         ],
@@ -309,6 +316,7 @@ def images_targets():
         name = "dispatch_worker_image_test",
         src = "dispatch-worker-image.test.sh",
         data = native.glob(["testdata/dispatch-worker-image/**"]) + [
+            "ci-log-guard.sh",
             "dispatch-worker-image.sh",
             "gh-read.sh",
             "test-lib.sh",

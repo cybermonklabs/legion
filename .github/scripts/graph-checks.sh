@@ -28,6 +28,8 @@
 set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. .github/scripts/ci-log-guard.sh
 
 bazel=${BAZEL:-bazel}
 execution=""
@@ -43,7 +45,7 @@ trap 'rm -rf "$scratch"' EXIT
 rules=$scratch/rules.jsonl
 if [ -z "$execution" ]; then
   execution=$scratch/ci-executed.json
-  if ! "$bazel" run //tools/bazelci/cmd/ci-executed -- --workspace "$PWD" > "$execution"; then
+  if ! ci_log_guard_stderr "$bazel" run //tools/bazelci/cmd/ci-executed -- --workspace "$PWD" > "$execution"; then
     echo "::error::bazel run //tools/bazelci/cmd/ci-executed failed, so the graph-input audit has no list of what CI executes" >&2
     exit 1
   fi

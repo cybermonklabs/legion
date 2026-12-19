@@ -24,6 +24,8 @@ fi
 [ "$#" -eq 1 ] || exit 2
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 evidence=${CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-claude-plugin-layout-evidence.XXXXXXXX")}
 mkdir -p "$evidence/images/older" "$evidence/images/head"
 evidence=$(cd "$evidence" && pwd)
@@ -98,7 +100,7 @@ for arm in older head; do
   ref=$image
   [ "$arm" != older ] || ref=$old_image
   dir=$evidence/images/$arm
-  docker pull --quiet "$ref" >/dev/null || fail "pull $ref"
+  ci_log_guard_stderr docker pull --quiet "$ref" >/dev/null || fail "pull $ref"
   docker image inspect --format '{{json .Config.Labels}}' "$ref" >"$dir/labels.json" || fail "read labels of $ref"
   docker run --rm --entrypoint /opt/legion/bin/legion "$ref" version >"$dir/version.txt" || fail "read version of $ref"
   docker run --rm --entrypoint /opt/legion/bin/legion "$ref" version --contracts >"$dir/contracts.txt" || fail "read contracts of $ref"
@@ -113,27 +115,27 @@ for arm in older head; do
 done
 [ "$(cat "$evidence/images/older/contract.txt")" = 330 ] || fail "the pinned older image is not contract 330"
 [[ $(cat "$evidence/images/older/version.txt") == *eb2d7c2cf4601f23c71a7e7f0d0b0f3471874406* ]] || fail "the pinned image does not name its approved older commit"
-docker run --rm --entrypoint /bin/sh "$old_image" -ceu '
+ci_log_guard_stderr docker run --rm --entrypoint /bin/sh "$old_image" -ceu '
   p=/opt/legion/claude-envoy/legion
   test -f "$p/.claude-plugin/plugin.json" && test -r "$p/.claude-plugin/plugin.json"
   test -f "$p/hooks/hooks.json" && test -r "$p/hooks/hooks.json"
   test ! -e "$p/roles" && test ! -L "$p/roles"
 ' || fail "the pinned older image must hold the legacy manifest and hooks and no legion/roles"
-docker run --rm --entrypoint /bin/cat "$old_image" /opt/legion/claude-envoy/legion/.claude-plugin/plugin.json >"$evidence/images/older/legion-plugin.json" || fail "read the legacy manifest"
-docker run --rm --entrypoint /bin/cat "$old_image" /opt/legion/claude-envoy/legion/hooks/hooks.json >"$evidence/images/older/hooks.json" || fail "read the legacy hooks"
+ci_log_guard_stderr docker run --rm --entrypoint /bin/cat "$old_image" /opt/legion/claude-envoy/legion/.claude-plugin/plugin.json >"$evidence/images/older/legion-plugin.json" || fail "read the legacy manifest"
+ci_log_guard_stderr docker run --rm --entrypoint /bin/cat "$old_image" /opt/legion/claude-envoy/legion/hooks/hooks.json >"$evidence/images/older/hooks.json" || fail "read the legacy hooks"
 [[ $(cat "$evidence/images/head/version.txt") == *"$head"* ]] || fail "the resolved head image does not name checkout $head"
 note "saved labels, contracts, pins, layouts and the older image's actual manifest and hooks before boot"
 pass
 
 begin build
 mkdir -p "$work/bin" "$work/tmp"
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/claude-plugin-layout.test" ./internal/daemon || fail "build the static driver"
-CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener || fail "build the static Envoy listener"
-CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets || fail "build the static fixturebuckets"
+CGO_ENABLED=0 ci_log_guard go -C "$root/packages/daemon" test -c -tags e2e -o "$work/claude-plugin-layout.test" ./internal/daemon || fail "build the static driver"
+CGO_ENABLED=0 ci_log_guard go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener || fail "build the static Envoy listener"
+CGO_ENABLED=0 ci_log_guard go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets || fail "build the static fixturebuckets"
 CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" || fail "build nats-server $nats_version"
 # The driver container has no kubectl; it runs the host's for the pod-file reads the plan names.
 cp -- "$(command -v kubectl)" "$work/bin/kubectl"
-docker run --rm -v "$work:$work" --user "$(id -u):$(id -g)" "$kind_busybox" "$work/bin/kubectl" version --client=true >/dev/null ||
+ci_log_guard_stderr docker run --rm -v "$work:$work" --user "$(id -u):$(id -g)" "$kind_busybox" "$work/bin/kubectl" version --client=true >/dev/null ||
   fail "the host kubectl does not run in the static driver container"
 pass
 
@@ -152,7 +154,7 @@ done
 pass
 
 begin store
-docker run -d --name "$pg" --cpus 2 --memory 2g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
+ci_log_guard_stderr docker run -d --name "$pg" --cpus 2 --memory 2g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
 for _ in $(seq 1 60); do
   docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1 && break
   sleep 1
@@ -165,7 +167,7 @@ pg_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}
 pass
 
 begin proof
-docker run --rm --name "$driver" --cpus 4 --memory 6g --network kind --user "$(id -u):$(id -g)" \
+ci_log_guard_stderr docker run --rm --name "$driver" --cpus 4 --memory 6g --network kind --user "$(id -u):$(id -g)" \
   -v "$work:$work" -v "$evidence:$evidence" -w "$work" -e HOME=/tmp -e TMPDIR="$work/tmp" \
   -e LEGION_E2E_CAPTURE_DIR="$evidence" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \

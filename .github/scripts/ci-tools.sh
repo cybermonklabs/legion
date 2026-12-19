@@ -101,11 +101,11 @@
 # nothing in this file prints them.
 #
 # THIS FILE IS SOURCED, NEVER EXECUTED. It defines functions, declares the empty cache those
-# functions keep a read manifest row in, reads nothing and fetches nothing at load, and it is
-# not executable (0644). It carries no `set -euo pipefail`, because that would change the shell of
-# the caller that sourced it; each function is written to be safe on its own, under a caller that
-# has errexit, nounset and pipefail on, as a GitHub `run:` step does, and under one that has none
-# of them.
+# functions keep a read manifest row in, sources ci-log-guard.sh beside it, reads nothing else and
+# fetches nothing at load, and it is not executable (0644). It carries no `set -euo pipefail`,
+# because that would change the shell of the caller that sourced it; each function is written to
+# be safe on its own, under a caller that has errexit, nounset and pipefail on, as a GitHub `run:`
+# step does, and under one that has none of them.
 #
 #   source "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
 #   ci_tools_fetch crane "$RUNNER_TEMP/go-containerregistry_Linux_x86_64.tar.gz"
@@ -258,8 +258,21 @@
 # .github/scripts/ci-tools.test.sh serves all four sources from a local HTTP origin through
 # those five seams, so every case runs this file's own code and no case reaches the network.
 
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
+
 ci_tools__error() {
   printf '::error::ci-tools: %s\n' "$*" >&2
+}
+
+# ci_tools__guarded <command…>: runs the command with its stderr held, and once it ends writes what
+# it held to stderr inside a stop-commands block (ci-log-guard.sh), and nothing where it wrote
+# nothing: curl's and tar's words can carry a server's text. Its stdout goes where the caller sent it.
+ci_tools__guarded() {
+  local held status=0
+  { held=$("$@" 2>&1 1>&3 3>&-) || status=$?; } 3>&1
+  [ -z "$held" ] || ci_log_guard printf '%s\n' "$held"
+  return "$status"
 }
 
 # The two exit codes ci_tools_extract's zip reader answers with, for the two causes it can
@@ -621,7 +634,7 @@ ci_tools__tempfile() {
 ci_tools_curl() {
   local file=$1 max_time=$2 url=$3
   shift 3
-  curl -fsSL --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$max_time" -o "$file" "$@" "$url"
+  ci_tools__guarded curl -fsSL --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$max_time" -o "$file" "$@" "$url"
 }
 
 # ci_tools__curl_held <file> <max_time> <url> [curl argument…]: ci_tools_curl for a request that
@@ -646,7 +659,7 @@ ci_tools_curl() {
 ci_tools__curl_held() {
   local file=$1 max_time=$2 url=$3
   shift 3
-  curl -q -fsS --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$max_time" -o "$file" \
+  ci_tools__guarded curl -q -fsS --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$max_time" -o "$file" \
     -w '%{http_code} %{redirect_url}' "$@" "$url"
 }
 
@@ -913,7 +926,7 @@ ci_tools_registry_head() {
   local token=$1 headers=$2 url=$3 answer status location
   shift 3
   answer=$(printf 'Authorization: Bearer %s' "$token" |
-    curl -q -sS -o /dev/null -D "$headers" -w '%{http_code} %{redirect_url}' -I -H @- "$@" "$url") ||
+    ci_tools__guarded curl -q -sS -o /dev/null -D "$headers" -w '%{http_code} %{redirect_url}' -I -H @- "$@" "$url") ||
     answer=000
   status=${answer%% *}
   case $status in
@@ -924,7 +937,7 @@ ci_tools_registry_head() {
       elif ! ci_tools__store_address "$location"; then
         ci_tools__error "a HEAD of $url answered $status, a redirect to $(ci_tools__redirect_target "$location"), which this run does not follow: it reads a store at an https address alone"
       else
-        status=$(curl -sS --proto "$(ci_tools__store_proto)" -o /dev/null -D "$headers" -w '%{http_code}' \
+        status=$(ci_tools__guarded curl -sS --proto "$(ci_tools__store_proto)" -o /dev/null -D "$headers" -w '%{http_code}' \
           -I -L "$@" "$location") || status=000
       fi
       ;;
@@ -1129,20 +1142,20 @@ except (zipfile.BadZipFile, zlib.error, EOFError):
       # carries its last line, which is the exception itself: a refusal is one annotation
       # line, and a reader who wants the rest reads the lines above it.
       if [ "$status" -eq "$ci_tools__damaged_archive" ]; then
-        [ -z "$reported" ] || printf '%s\n' "$reported" >&2
+        [ -z "$reported" ] || ci_log_guard printf '%s\n' "$reported"
         printf 'the archive at %s did not give up %s, and not because it holds no such member: %s. What that address served is no readable archive of the bytes this row pins, which is a signal about those bytes (python3 exit %s)\n' \
-          "$url" "$member" "${reported##*$'\n'}" "$status"
+          "$url" "$member" "$(ci_log_first_line <<<"${reported##*$'\n'}")" "$status"
         return 1
       fi
       if [ "$status" -ne 0 ]; then
-        [ -z "$reported" ] || printf '%s\n' "$reported" >&2
+        [ -z "$reported" ] || ci_log_guard printf '%s\n' "$reported"
         printf 'the archive at %s did not give up %s: %s. python3 raised that, and this helper cannot tell from it whether the archive or this run is what failed — damage reaches python3 as an OSError, a RuntimeError, a NotImplementedError or a UnicodeDecodeError, and so does a destination that filled up part way through the write — so these bytes are not cleared (python3 exit %s)\n' \
-          "$url" "$member" "${reported##*$'\n'}" "$status"
+          "$url" "$member" "$(ci_log_first_line <<<"${reported##*$'\n'}")" "$status"
         return 1
       fi
       ;;
     *)
-      tar -xzOf "$archive" "$member" > "$destination" || status=$?
+      ci_tools__guarded tar -xzOf "$archive" "$member" > "$destination" || status=$?
       if [ "$status" -ne 0 ]; then
         rm -f -- "$destination"
         # No set of causes is named, because this arm knows none: an absent member, a damaged

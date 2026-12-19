@@ -72,6 +72,8 @@
 
 # shellcheck source-path=SCRIPTDIR source=transcript.sh
 . "$root/scripts/e2e/lib/transcript.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 # lib/run-verdict.sh holds the end mark live_daemon_proof's last statement sets (run_end) and the
 # last line cleanup prints from it (run_verdict).
 # shellcheck source-path=SCRIPTDIR source=run-verdict.sh
@@ -196,7 +198,7 @@ build_daemon_driver() {
   local ldflags=() race=()
   [ -z "${2:-}" ] || ldflags=(-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$2")
   [ "${LEGION_E2E_RACE:-}" != 1 ] || race=(-race)
-  go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${ldflags[@]}" -o "$1" ./internal/daemon
+  ci_log_guard go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${ldflags[@]}" -o "$1" ./internal/daemon
 }
 
 # require_test_pg_dsn TOOL... is the store's part of the prerequisites both runs make,
