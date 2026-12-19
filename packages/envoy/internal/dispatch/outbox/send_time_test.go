@@ -388,11 +388,14 @@ func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 }
 
 // delayedTimedWindow wraps the bus's window and passes the timed answer of each send to a subject
-// in delayed on delay after it came, as an outbox busy reading earlier answers would read it.
+// in delayed on delay late on clock, the clock the outbox stamps a plain answer on (Broker.Now):
+// it moves clock on by delay between the answer's arrival and its hand-over, as an outbox busy
+// reading earlier answers would read it.
 type delayedTimedWindow struct {
 	bus.Sender
 	timed   bus.TimedSender
 	delayed map[string]bool
+	clock   *clocktest.Fake
 	delay   time.Duration
 }
 
@@ -403,7 +406,7 @@ func (w delayedTimedWindow) later(subject string, answer <-chan bus.Answer) <-ch
 	out := make(chan bus.Answer, 1)
 	go func() {
 		got := <-answer
-		time.Sleep(w.delay)
+		w.clock.Advance(w.delay)
 		out <- got
 	}()
 	return out
@@ -426,6 +429,7 @@ func (w delayedTimedWindow) RequestAt(subject string, item contracts.Envelope, o
 type delayedPlainWindow struct {
 	bus.Sender
 	delayed map[string]bool
+	clock   *clocktest.Fake
 	delay   time.Duration
 }
 
@@ -436,7 +440,7 @@ func (w delayedPlainWindow) later(subject string, answer <-chan error) <-chan er
 	out := make(chan error, 1)
 	go func() {
 		err := <-answer
-		time.Sleep(w.delay)
+		w.clock.Advance(w.delay)
 		out <- err
 	}()
 	return out
@@ -450,10 +454,11 @@ func (w delayedPlainWindow) Request(subject string, item contracts.Envelope, opt
 	return w.later(subject, w.Sender.Request(subject, item, opts))
 }
 
-// On a real NATS, a send whose acknowledgement the outbox reads 2 s after it came is observed from
-// its commit to the acknowledgement, under 1 s, not to the read: a topic send and a role forward to
-// its holder alike. With the wrapper's timed sends taken away, the outbox stamps the plain answer
-// as it reads it and the same send is observed at 2 s or more, which shows the time is the bus's.
+// On a real NATS, a send whose acknowledgement the outbox reads 2 s after it came, on the clock it
+// stamps answers on, is observed from its commit to the acknowledgement, under 1 s, not to the
+// read: a topic send and a role forward to its holder alike. With the wrapper's timed sends taken
+// away, the outbox stamps the plain answer as it reads it and the same send is observed at 2 s or
+// more, which shows the time is the bus's.
 func TestADelayedReadOfAnAcknowledgementDoesNotEnterTheSendTime(t *testing.T) {
 	t.Parallel()
 	const delay = 2 * time.Second
@@ -479,14 +484,16 @@ func TestADelayedReadOfAnAcknowledgementDoesNotEnterTheSendTime(t *testing.T) {
 	} {
 		for _, timed := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, timed %v", row.name, timed), func(t *testing.T) {
-				rig := newTimedRig(clock.Real())
+				// The rig's clock stands at the wall clock's moment until a delayed window moves it.
+				fake := clocktest.New(time.Now())
+				rig := newTimedRig(fake)
 				id := time.Now().UnixNano()
 				event := rig.committed(id, rig.broker.Now())
 				window := client.WindowUntil(nil)
 				delayed := map[string]bool{row.subject: true}
-				var sender bus.Sender = delayedPlainWindow{Sender: window, delayed: delayed, delay: delay}
+				var sender bus.Sender = delayedPlainWindow{Sender: window, delayed: delayed, clock: fake, delay: delay}
 				if timed {
-					sender = delayedTimedWindow{Sender: window, timed: window.(bus.TimedSender), delayed: delayed, delay: delay}
+					sender = delayedTimedWindow{Sender: window, timed: window.(bus.TimedSender), delayed: delayed, clock: fake, delay: delay}
 				}
 				testwait.Receive(t, "the send's chain to finish", runChains(rig.deps, sender, []*chain{oneSend(event, row.dest(id))}))
 				count, sum, _ := sendSeries(t, rig.registry, row.destination, "1")
@@ -698,13 +705,14 @@ func TestAnExpiredKeptCopysKeepIsTimedFromItsCommit(t *testing.T) {
 
 // delayedHandover is the bus's window on a role rig's client, which claims role for holder as the
 // outbox keeps a copy for it (claimUnder), so the outbox hands the copy over itself once the keep
-// is answered (handOverKept), and which passes the answer of every send to holder 2 s after it
-// came. timed keeps the window's timed sends; without them the outbox stamps each plain answer as
-// it takes it.
+// is answered (handOverKept), and which passes the answer of every send to holder 2 s late on
+// clock, the broker's. timed keeps the window's timed sends; without them the outbox stamps each
+// plain answer as it takes it.
 type delayedHandover struct {
 	Publisher
 	timed   bool
 	holder  string
+	clock   *clocktest.Fake
 	claim   func()
 	claimed atomic.Bool
 }
@@ -713,9 +721,9 @@ func (p *delayedHandover) WindowUntil(deadline func() time.Time) bus.Sender {
 	window := p.Publisher.WindowUntil(deadline)
 	delayed := map[string]bool{contracts.LegacyAgentSubject(p.holder): true}
 	if p.timed {
-		return handoverTimedWindow{delayedTimedWindow{Sender: window, timed: window.(bus.TimedSender), delayed: delayed, delay: 2 * time.Second}, p}
+		return handoverTimedWindow{delayedTimedWindow{Sender: window, timed: window.(bus.TimedSender), delayed: delayed, clock: p.clock, delay: 2 * time.Second}, p}
 	}
-	return handoverPlainWindow{delayedPlainWindow{Sender: window, delayed: delayed, delay: 2 * time.Second}, p}
+	return handoverPlainWindow{delayedPlainWindow{Sender: window, delayed: delayed, clock: p.clock, delay: 2 * time.Second}, p}
 }
 
 func (p *delayedHandover) claimOnce() {
@@ -745,10 +753,11 @@ func (w handoverPlainWindow) PublishStoredAsync(subject string, item contracts.E
 }
 
 // A kept copy handed over to the holder that claimed its role under the keep, whose forward's
-// acknowledgement the outbox reads 2 s after it came - the keep's answer passed at once, since the
-// handover starts only once the keep is answered - is observed under role_forward from its commit
-// to that acknowledgement, under 1 s. Without the window's timed sends the outbox stamps the plain
-// answer as it reads it, and the same handover is observed at 2 s or more.
+// acknowledgement the outbox reads 2 s after it came on the broker's clock - the keep's answer
+// passed at once, since the handover starts only once the keep is answered - is observed under
+// role_forward from its commit to that acknowledgement, under 1 s. Without the window's timed sends
+// the outbox stamps the plain answer as it reads it, and the same handover is observed at 2 s or
+// more.
 func TestADelayedReadOfAHandoversAcknowledgementDoesNotEnterItsSendTime(t *testing.T) {
 	t.Parallel()
 	for _, timed := range []bool{true, false} {
@@ -760,9 +769,10 @@ func TestADelayedReadOfAHandoversAcknowledgementDoesNotEnterItsSendTime(t *testi
 			recv := rig.receiver(t, holder)
 			kept := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 			registry := metrics.New()
-			rig.broker.TimeDelivery(events.NewLiveDelivery(registry, nil))
+			fake := clocktest.New(time.Now())
+			rig.broker.TimeDelivery(events.NewLiveDelivery(registry, fake))
 			rig.broker.Committed(rig.broker.Now(), kept)
-			publisher := &delayedHandover{Publisher: rig.client, timed: timed, holder: holder, claim: func() {
+			publisher := &delayedHandover{Publisher: rig.client, timed: timed, holder: holder, clock: fake, claim: func() {
 				if err := rig.claimUnder(role, holder, session.SessionEntry{SelfSubscribed: true}); err != nil {
 					t.Errorf("claim role %s under the keep: %v", role, err)
 				}

@@ -1424,17 +1424,19 @@ func TestStatementTimerNamesEveryDistinctStatement(t *testing.T) {
 	}
 }
 
-func sendThreeStatementBatch(ctx context.Context, p *Pool, holdLast time.Duration) error {
+// sendThreeStatementBatch sends three statements in one batch. A non-nil hold runs in the last
+// statement's callback, after its result is read.
+func sendThreeStatementBatch(ctx context.Context, p *Pool, hold func()) error {
 	var b pgx.Batch
 	b.Queue("select 1 as batch_s1")
 	b.Queue("select pg_sleep(0.01) as batch_s2")
 	q3 := b.Queue("select 3 as batch_s3")
-	if holdLast > 0 {
+	if hold != nil {
 		q3.Fn = func(br pgx.BatchResults) error {
 			if _, err := br.Exec(); err != nil {
 				return err
 			}
-			time.Sleep(holdLast)
+			hold()
 			return nil
 		}
 	}
@@ -1452,7 +1454,7 @@ func TestStatementTimerObservesEachStatementOfABatch(t *testing.T) {
 		before := readStatementSeries(t, registry)
 		var batchErr error
 		serveLogged(func(_ http.ResponseWriter, r *http.Request) {
-			batchErr = sendThreeStatementBatch(r.Context(), database.Pool, 0)
+			batchErr = sendThreeStatementBatch(r.Context(), database.Pool, nil)
 		})
 		if batchErr != nil {
 			t.Fatalf("sendThreeStatementBatch: %v", batchErr)
@@ -1470,15 +1472,24 @@ func TestStatementTimerObservesEachStatementOfABatch(t *testing.T) {
 		}
 	})
 
-	t.Run("last callback held 20ms is attributed to last statement", func(t *testing.T) {
+	// The last callback holds for as long as a 20 ms statement takes on another connection of the
+	// pool, outside the request (context.Background), so neither the request's db_ms nor the
+	// batch's series counts it; that statement is named by this test, not by the batch's sender.
+	t.Run("the last callback's hold is attributed to the last statement", func(t *testing.T) {
 		logged := captureRequestLines(t)
 		before := readStatementSeries(t, registry)
-		var batchErr error
+		var batchErr, holdErr error
+		var held time.Duration
+		hold := func() {
+			start := time.Now()
+			_, holdErr = database.Pool.Exec(context.Background(), "select pg_sleep(0.02) as held_on_another_connection")
+			held = time.Since(start)
+		}
 		serveLogged(func(_ http.ResponseWriter, r *http.Request) {
-			batchErr = sendThreeStatementBatch(r.Context(), database.Pool, 20*time.Millisecond)
+			batchErr = sendThreeStatementBatch(r.Context(), database.Pool, hold)
 		})
-		if batchErr != nil {
-			t.Fatalf("sendThreeStatementBatch(20ms): %v", batchErr)
+		if batchErr != nil || holdErr != nil {
+			t.Fatalf("sendThreeStatementBatch with a held last callback: %v; the hold's statement: %v", batchErr, holdErr)
 		}
 		after := readStatementSeries(t, registry)
 		count, sumSec := statementCountDelta(before, after, "store", "sendThreeStatementBatch")
@@ -1490,8 +1501,8 @@ func TestStatementTimerObservesEachStatementOfABatch(t *testing.T) {
 			statement: "sendThreeStatementBatch/" + StatementFingerprint("select 3 as batch_s3"),
 		}
 		lastSumMS := (after[lastKey].sum - before[lastKey].sum) * 1000
-		if lastSumMS < 19 {
-			t.Errorf("last statement observation = %.2f ms, want at least 20 ms (held callback)", lastSumMS)
+		if heldMS := float64(held) / float64(time.Millisecond); lastSumMS < heldMS {
+			t.Errorf("last statement observation = %.2f ms, want at least the %.2f ms its callback was held", lastSumMS, heldMS)
 		}
 		timings := requestTimingsOf(t, logged)
 		dbMS := float64(timings[0])
