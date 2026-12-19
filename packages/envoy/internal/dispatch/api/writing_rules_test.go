@@ -207,8 +207,10 @@ func TestTheWritingRulesRefuseAWriteNoReaderRuleServes(t *testing.T) {
 // for the rules of writes that reach a private project - a new issue in it, or one whose parent,
 // blocker or need is there, a comment on its issue, a patch that blocks on it. Each write itself
 // is refused. The computation makes none of the target write's own checks, so it answers either
-// the write's own refusal, byte for byte (a gate both run), or the rules with no reader and no
-// reader's words: nothing of the private project.
+// the write's own refusal, byte for byte (a gate both run), or rules that hold nothing of the
+// private project: for a write in the private project, no reader and no reader's words; for a
+// write in the caller's own project that names a private issue, the very answer the same write
+// gets without that name.
 func TestTheWritingRulesDiscloseNothingOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{writingRules: WritingRulesConfig{Extra: []reviewer.RuleSet{reviewer.RuleReaderWords}}})
@@ -220,28 +222,43 @@ func TestTheWritingRulesDiscloseNothingOfAPrivateProject(t *testing.T) {
 		for _, target := range []struct {
 			route string
 			body  map[string]any
+			// without is the same write without its name of the private issue, for a write in the
+			// caller's own project; nil for a write in the private project.
+			without map[string]any
 		}{
-			{"POST " + version + "/issues", map[string]any{"project": privateTestProject, "title": "Not permitted"}},
-			{"POST " + version + "/issues", map[string]any{"project": brokerTestProject, "title": "Not permitted", "parent": private}},
-			{"POST " + version + "/issues/" + private + "/comments", map[string]any{"body": "Not permitted"}},
-			{"POST " + version + "/issues", map[string]any{"project": brokerTestProject, "title": "Not permitted", "blocked_by": []string{private}}},
-			{"POST " + version + "/issues", map[string]any{"project": brokerTestProject, "title": "Not permitted", "needs": []string{private}, "blocked_by": []string{own}}},
-			{"PATCH " + version + "/issues/" + own, map[string]any{"title": "Not permitted", "blocked_by": []string{private}}},
-			{"PATCH " + version + "/issues/" + own, map[string]any{"title": "Not permitted", "needs": []string{private}, "blocked_by": []string{own}}},
+			{"POST " + version + "/issues", map[string]any{"project": privateTestProject, "title": "Not permitted"}, nil},
+			{"POST " + version + "/issues", map[string]any{"project": brokerTestProject, "title": "Not permitted", "parent": private},
+				map[string]any{"project": brokerTestProject, "title": "Not permitted"}},
+			{"POST " + version + "/issues/" + private + "/comments", map[string]any{"body": "Not permitted"}, nil},
+			{"POST " + version + "/issues", map[string]any{"project": brokerTestProject, "title": "Not permitted", "blocked_by": []string{private}},
+				map[string]any{"project": brokerTestProject, "title": "Not permitted"}},
+			{"POST " + version + "/issues", map[string]any{"project": brokerTestProject, "title": "Not permitted", "needs": []string{private}, "blocked_by": []string{own}},
+				map[string]any{"project": brokerTestProject, "title": "Not permitted", "blocked_by": []string{own}}},
+			{"PATCH " + version + "/issues/" + own, map[string]any{"title": "Not permitted", "blocked_by": []string{private}},
+				map[string]any{"title": "Not permitted"}},
+			{"PATCH " + version + "/issues/" + own, map[string]any{"title": "Not permitted", "needs": []string{private}, "blocked_by": []string{own}},
+				map[string]any{"title": "Not permitted", "blocked_by": []string{own}}},
 		} {
 			want := rig.send(t, scopedToken, strings.Fields(target.route)[0], strings.Fields(target.route)[1], target.body)
 			if want.Code < http.StatusBadRequest {
 				t.Fatalf("%s: the write itself answered %d %s, want its refusal", target.route, want.Code, want.Body.String())
 			}
 			answer := rig.send(t, scopedToken, http.MethodPost, version+"/writing-rules", map[string]any{"route": target.route, "body": target.body})
-			if answer.Code == http.StatusOK {
+			switch {
+			case answer.Code != http.StatusOK:
+				if answer.Code != want.Code || answer.Body.String() != want.Body.String() {
+					t.Errorf("%s: rules returned %d %s, write returned %d %s", target.route, answer.Code, answer.Body.String(), want.Code, want.Body.String())
+				}
+			case target.without == nil:
 				if rules := decodeBody[writingRulesResponse](t, answer); rules.Reader != "" || rules.Text != writingRulesBase {
 					t.Errorf("%s: the rules name the reader %q, or a text past the base rules: %.200s", target.route, rules.Reader, rules.Text)
 				}
-				continue
-			}
-			if answer.Code != want.Code || answer.Body.String() != want.Body.String() {
-				t.Errorf("%s: rules returned %d %s, write returned %d %s", target.route, answer.Code, answer.Body.String(), want.Code, want.Body.String())
+			default:
+				plain := rig.send(t, scopedToken, http.MethodPost, version+"/writing-rules", map[string]any{"route": target.route, "body": target.without})
+				if answer.Code != plain.Code || answer.Body.String() != plain.Body.String() {
+					t.Errorf("%s: the rules of the write naming the private issue are %d %.200s, and without that name %d %.200s",
+						target.route, answer.Code, answer.Body.String(), plain.Code, plain.Body.String())
+				}
 			}
 		}
 	}
