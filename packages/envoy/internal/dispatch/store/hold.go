@@ -916,11 +916,13 @@ func waitForHeldRows(ctx context.Context, conn *pgxpool.Conn, name string, rows 
 				return ctx.Err()
 			}
 		}
-		tx, err := BeginTry(ctx, conn, name, RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
-		if err == nil {
-			_, err = conn.Exec(ctx, rows.wait, rows.args...)
-			err = EndTry(ctx, tx, true, err)
+		batch := &pgx.Batch{}
+		batch.Queue(RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
+		if name != "" {
+			batch.Queue(sessionLockTryName, name)
 		}
+		batch.Queue(rows.wait, rows.args...)
+		err := conn.SendBatch(ctx, batch).Close()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
