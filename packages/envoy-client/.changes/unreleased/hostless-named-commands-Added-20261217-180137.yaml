@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `dispatch read`, `search`, `artifact`, `doc-edit` and `whoami` now run where no host is found, as
+  `dispatch api` does, so a program a systemd timer starts can use them on a device login
+  (`AGENT_SECRETS_MACHINE_IDENTITY=device-login`) or any other credential the environment names.
+  Each reads Dispatch from the environment alone, acts as the session `DISPATCH_SESSION_ID` names,
+  keeps no session's state, and runs every check of its own, `dispatch artifact`'s refusal of a name
+  its owner holds among them. `dispatch artifact` and `dispatch doc-edit`, which write, need
+  `DISPATCH_SESSION_ID` there and exit 2 naming it without it. With no Dispatch or no credential
+  set, each exits 2 naming those variables, not `DISPATCH_HOST`. `dispatch --help` names the
+  commands that run with no host.
+time: 2026-12-17T18:01:37Z
+custom:
+    Issue: hostless-named-commands

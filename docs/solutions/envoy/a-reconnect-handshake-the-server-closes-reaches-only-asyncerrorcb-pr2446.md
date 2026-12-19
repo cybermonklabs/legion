@@ -33,6 +33,10 @@ Extends docs/solutions/envoy/nats-go-facts-a-test-or-a-shutdown-path-must-design
   the first handshake, and on every later connection reads `CONNECT` and closes. Assert both
   halves, the reconnect `EOF` at WARN and some other async error still at ERROR. A synthetic call
   to the callback cannot show the connection's status.
+- Since nats.go v1.56.0 (nats-io/nats.go#2229) the reconnect loop also hands that failure to
+  `ReconnectErrCB`. `sendConnect` still gives the read's error to `AsyncErrorCB` first, so the
+  classification above is still needed; both reports go through the bus's one reconnect-failure
+  throttle.
 
 ## Evidence
 
