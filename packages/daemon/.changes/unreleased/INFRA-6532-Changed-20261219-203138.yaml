@@ -10,11 +10,17 @@ body: |-
   or reviewer step and no step of the type implementation.` So a plan whose task is `implementer`
   alone, `implementer acceptance:owner` or `implementer planner`, which was taken, is refused, and
   so is a later version that deletes the one task attesting a running task's work, which leaves the
-  version in force as it was. An issue whose plan in force, taken before this release, holds such a
-  task takes a later version only where that version attests the task; a version that changes a
-  running task's steps is refused as before. A project's `default_steps` are held to the same rule
-  at load, so a `legion.yaml` whose `default_steps` attest nothing, such as `[implementer]`, no
-  longer loads; Legion's own default steps, and `[implementer, reviewer]`, pass it.
+  version in force as it was. A plan already in force is not judged again, but each later version
+  of it is: an issue whose plan, taken before this release, holds such a task takes no later
+  version that leaves the task unattested, one that changes only its text among them. Where that
+  task runs and is the task that merges, no version can attest it, since a version may not change
+  a running task's steps or move the merge away from it; its owner stops it with `stop_task` and
+  gives a version that attests it, which starts it again at its first step. A project's
+  `default_steps` are held to the same rule at load, so a `legion.yaml` whose `default_steps`
+  attest nothing, such as `[implementer]`, no longer loads; Legion's own default steps, and
+  `[implementer, reviewer]`, pass it. The sentence that heads the plan guidance in each owner's
+  prompt, which said Legion refuses no plan for a step it lacks, now says it refuses a plan for its
+  own rules alone, among them this one.
 time: 2026-12-19T20:31:38Z
 custom:
   Issue: INFRA-6532
