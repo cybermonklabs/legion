@@ -1445,6 +1445,13 @@ func TestKeptBunRequiresOnEachSideTheFilesItsCommitHolds(t *testing.T) {
 		fails        string
 	}{
 		{"a renamed file listed by its base path, with its moves", renamed, junit("src/b.test.ts", both...), []string{a}, moves, 0, keptMoved, []string{a}, []string{b}, ""},
+		{"a move from a base file require_files does not list", renamed, junit("src/b.test.ts", both...), []string{a},
+			append(slices.Clone(moves), moveInput{From: other + ": x", To: b + ": x"}), 1, []string{
+				`UNSUPPORTED base reader: {"run": null, "unknown": "no record of the run holds an entry of the required file packages/contracts/src/d.test.ts, so whether its tests ran is unknown"}`,
+				keptMoved[0], keptMoved[1],
+				`MOVE-UNUSED "packages/contracts/src/d.test.ts: x" -> "packages/contracts/src/b.test.ts: x": no base row of a required file passes as its from`,
+				"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=1",
+			}, []string{a, other}, []string{b}, ""},
 		{"a renamed file listed by both paths, with its moves", renamed, junit("src/b.test.ts", both...), []string{a, b}, moves, 0, nil, nil, nil,
 			"require_files entry packages/contracts/src/b.test.ts is no file of base_sha"},
 		{"a renamed file listed by its head path, with its moves", renamed, junit("src/b.test.ts", both...), []string{b}, moves, 0, nil, nil, nil,
