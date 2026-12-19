@@ -172,37 +172,34 @@ func TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument(t *testing
 	process.checkSettledAtShutdown(t, database, artifactID)
 }
 
-// inFlightSettleDelay is the settle delay (DISPATCH_TEST_SETTLE_DELAY) of the row below. It is
-// longer than the row's steps from the edit to taking the issue's lock and seeing the title change
-// queued behind it, so the edit's own timer fires behind that lock, and the row waits for the
-// timer's settlement to queue there before it signals: Shutdown then finds that settlement in
-// flight rather than an armed timer it can stop. A timer that fired before the row took the lock
-// would settle the document before the signal, leaving nothing owed at shutdown, and the row fails
-// at its wait for that settlement, at once, on the document owing none while the row holds the
-// lock. The row waits the delay out before it signals, so the delay is as short as that rule lets
-// it be: a build-cluster Job runs the row 20 times and reads, from the row's line "the title
-// change queued behind the issue lock ... after the edit", the largest time from the edit to that
-// point (read at testwait's pace, so up to 10 ms past it), and the delay is at least five times
-// that largest value, 400 ms while it is at most 80 ms. Two Jobs of 20 runs on CI's runner size (4
-// CPU) read at most 6.7 ms and 13.6 ms.
+// inFlightSettleDelay is the settle delay (DISPATCH_TEST_SETTLE_DELAY) of the row below. The row
+// holds the issue's lock from the edit's commit (lockIssueAtTheEditsCommit), so the edit's own
+// timer, armed after that commit, fires behind that lock, and the row waits for the timer's
+// settlement to queue there before it signals: Shutdown then finds that settlement in flight rather
+// than an armed timer it can stop. A timer settlement that committed before the row held the lock
+// would leave nothing owed at shutdown, and the row fails at its wait for that settlement, at once.
+// The delay has to outlast only the gap the row's tries for the lock can leave: an edit whose whole
+// transaction falls between two tries, after which the next try takes the lock testwait's pace (10
+// ms) and a begin and a lock (lockIssue) later. In 20 runs of the row under 16 busy loops on a
+// build-cluster Job of 7 CPUs, lockIssue took at most 169 ms.
 const inFlightSettleDelay = 400 * time.Millisecond
 
 // A request in flight can hold the HTTP drain for its whole share of the budget, here a title change
-// queued behind another writer's lock on the issue for the drain (quickHTTPDrain). The edit's
-// own settlement timer fires inFlightSettleDelay after the edit, and its settlement waits behind
-// the same lock before the signal. The document service starts once the drain's share ends and
-// finds that timer already fired, so it has no timer to stop: it runs its own settlement of the
-// document beside the timer's, joins the timer's, and reports the document settled. The lock is
-// released once Shutdown's settlement is queued behind it too, so Shutdown has read the document
-// owing its settlement before the timer's settlement can commit. Each of the row's waits goes
-// through internal/testwait with no bound of its own: for the title change's backend behind the
-// lock; for the timer's settlement beside it, which fails at once if that settlement committed
-// before the row took the lock; and for Shutdown's, which fails at once if Shutdown's drain budget
-// stopped it short of the lock. The row logs the time from the edit to the title change queued
-// behind the lock, which sizes inFlightSettleDelay.
+// queued behind another writer's lock on the issue for the drain (quickHTTPDrain). The create's own
+// settlement timer is ended first (the quiesce hook), so the edit's is the document's only timer.
+// The row holds the issue's lock from the edit's commit, the edit's timer fires inFlightSettleDelay
+// after that commit, and its settlement waits behind the lock before the signal. The document
+// service starts once the drain's share ends and finds that timer already fired, so it has no timer
+// to stop: it runs its own settlement of the document beside the timer's, joins the timer's, and
+// reports the document settled. The lock is released once Shutdown's settlement is queued behind it
+// too, so Shutdown has read the document owing its settlement before the timer's settlement can
+// commit. Each of the row's waits goes through internal/testwait with no bound of its own: for the
+// issue's lock at the edit's commit; for the title change's backend behind the lock; for the
+// timer's settlement beside it, which fails at once if no settlement is owed; and for Shutdown's,
+// which fails at once if Shutdown's drain budget stopped it short of the lock.
 func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *testing.T) {
-	// Not parallel: the test must take the issue's lock before the edit's timer fires,
-	// inFlightSettleDelay after the edit, and load could stretch the steps between past that.
+	// Not parallel: the edit's timer must fire behind the row's lock, inFlightSettleDelay after the
+	// edit's commit, and load stretches the row's tries for that lock.
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		SettleDelay: inFlightSettleDelay,
@@ -210,10 +207,17 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	})
 	process.waitHealthy(t)
 	key, artifactID := process.createIssue(t)
-	process.editOwingSettlement(t, database, artifactID)
+	// Under load the create's timer can fire while the edit runs, and its settlement, which the
+	// edit supersedes, would then queue behind the row's lock as a second timer settlement.
+	process.call(t, http.MethodPost, "/api/v1/artifacts/_test/quiesce", "", http.StatusOK)
+	before, _, _ := latestVersion(t, database, artifactID)
 	edited := time.Now()
-
-	holder := lockIssue(t, database, key)
+	answered := make(chan error, 1)
+	go func() {
+		_, err := process.tryCall(http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", documentEdit, http.StatusOK)
+		answered <- err
+	}()
+	holder := lockIssueAtTheEditsCommit(t, database, key, artifactID, before, answered)
 	go func() {
 		// Its answer is not this test's.
 		_, _ = process.renameIssue(key, "Renamed")
@@ -223,17 +227,17 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 			t.Logf("Dispatch's output:\n%s", process.Output.String())
 		}
 	})
-	// The edit's settlement queues behind the same lock inFlightSettleDelay after the edit, so a
-	// count of waiters could pass with the title change still on its way: watch the title change's
-	// own backend.
+	// The edit's settlement queues behind the same lock inFlightSettleDelay after the edit's commit,
+	// so a count of waiters could pass with the title change still on its way: watch the title
+	// change's own backend.
 	titlePID := waitForRenameBehind(t, database, holder)
 	t.Logf("the title change queued behind the issue lock %v after the edit", time.Since(edited))
 	// The timer's settlement waits for the issue's owner before its transaction begins, on the
 	// hold's statement, under its own name under the test hooks. No other owner-lock waiter can
 	// stand in for it. The wait has no bound of its own. A settlement takes the issue's
 	// lock before it commits, so none commits while the row holds that lock, and a document that
-	// owes no settlement now was settled before the row took it: the edit's timer fired first, and
-	// no timer settlement will queue. The row fails at once on that, naming it.
+	// owes no settlement now owed none at the edit's commit or was settled before the row's lock
+	// followed that commit: no timer settlement will queue. The row fails at once on that, naming it.
 	timer := testwait.Until(t, "the edit's settlement timer to queue its named settlement behind the issue lock beside the title change (its backend PIDs)", func() ([]uint32, bool) {
 		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerHoldStatement)
 		if err != nil {
@@ -241,9 +245,9 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 		}
 		if len(pids) == 0 && !settlementOwed(t, database, artifactID) {
 			number, _, _ := latestVersion(t, database, artifactID)
-			t.Fatalf("the edit's settlement timer fired and its settlement committed before the row took the issue's lock: "+
-				"the document owes no settlement %v after the edit, its latest version is %d, and no settlement waits on the lock, "+
-				"so the signal would find nothing owed (inFlightSettleDelay %v is shorter than the row's steps from the edit to the lock)",
+			t.Fatalf("the document owes no settlement and none waits behind the issue lock %v after the edit, its latest version is %d, "+
+				"so the signal would find nothing owed: the edit left none owed, or its whole transaction fell between two of the row's "+
+				"tries for the lock and its timer's settlement (inFlightSettleDelay %v) committed before the next",
 				time.Since(edited), number, inFlightSettleDelay)
 		}
 		if len(pids) > 1 {
@@ -1096,6 +1100,51 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 	if err := store.LockOwner(ctx, holder, store.IssueOwner(key)); err != nil {
 		t.Fatalf("lock the issue: %v", err)
 	}
+	return holder
+}
+
+// lockIssueAtTheEditsCommit holds the issue's owner lock (lockIssue) from the commit of the edit in
+// flight, which leaves the document's latest version past before and answers on answered. Each try
+// takes the lock and reads that version. A try granted before the edit took the lock reads it at
+// before and gives the lock back, so the edit takes it next; the try after queues behind the edit,
+// which holds the lock for its whole transaction, and Postgres grants it the lock as the edit
+// commits. So no step of the test's stands between the edit's commit and the row's lock, however
+// late the edit's answer reaches the test. An edit that answers anything but 200 fails the test.
+func lockIssueAtTheEditsCommit(t *testing.T, database *store.Store, key, artifactID string, before int, answered <-chan error) pgx.Tx {
+	t.Helper()
+	var holder pgx.Tx
+	var took time.Duration
+	tries := 0
+	edit := answered
+	testwait.Until(t, fmt.Sprintf("the issue's lock to pass to the row at the edit's commit (the latest version under the row's lock, past %d)", before), func() (int, bool) {
+		select {
+		case err := <-edit:
+			if err != nil {
+				t.Fatalf("the edit: %v", err)
+			}
+			edit = nil
+		default:
+		}
+		tries++
+		asked := time.Now()
+		tx := lockIssue(t, database, key)
+		took = time.Since(asked)
+		number, _, _ := latestVersion(t, database, artifactID)
+		if number > before {
+			holder = tx
+			return number, true
+		}
+		if err := tx.Rollback(context.Background()); err != nil {
+			t.Fatalf("give the issue lock back to the edit: %v", err)
+		}
+		return number, false
+	})
+	if edit != nil {
+		if err := testwait.Receive(t, "the edit's answer", edit); err != nil {
+			t.Fatalf("the edit: %v", err)
+		}
+	}
+	t.Logf("the issue's lock passed to the row at the edit's commit on its try %d, which took %v", tries, took)
 	return holder
 }
 
@@ -2349,11 +2398,13 @@ func (p *dispatchProcess) createIssue(t *testing.T) (key, artifactID string) {
 	return issue.Key, issue.PrimaryArtifactID
 }
 
+// documentEdit is the body of an edit of the document createIssue makes: its one word replaced.
+const documentEdit = `{"ops":[{"op":"replace","find":"before","with":"after"}]}`
+
 // editOwingSettlement edits the document and requires the edit to have left it owing a settlement.
 func (p *dispatchProcess) editOwingSettlement(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
-	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
-		`{"ops":[{"op":"replace","find":"before","with":"after"}]}`, http.StatusOK)
+	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", documentEdit, http.StatusOK)
 	if !settlementOwed(t, database, artifactID) {
 		t.Fatalf("the edit left no pending-settlement row, so the signal would find nothing owed:\n%s", p.Output.String())
 	}
