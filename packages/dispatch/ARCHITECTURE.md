@@ -49,6 +49,7 @@ Each concern goes through one module (paths under `web/src/`):
   A message Dispatch stores, a reply the session sent through it or a message to the session, draws its stored body through one data part under its sender line, so a row keeps its body when a read names its author; a held Send and the mark of a message a Stop withdrew exist only in Dispatch.
   Where the session's row of a stored message lists as many pictures as the stored body embeds, the row draws the session's copy of them and the body's words alone, as the live row does (`stored-message-rows.ts`).
   A copy that lists fewer cannot say which pictures it holds, since a delivery can show a session fewer pictures than the body embeds and its images name no address, so the row then draws every picture the stored body embeds.
+  A copy that names its pictures only by `[image]` lines, as an older plugin writes it, is drawn as it came, those lines included, so its row reads as the viewer's own Send row and an older web draw it, before and after a reload.
   The view draws a picture only of a type that Dispatch draws for its own pictures (`isPictureType`), and any other, an SVG among them, as its type and size, since a session's record names its own picture types and the view draws the bytes from an object URL of Dispatch's origin.
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.

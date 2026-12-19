@@ -2307,20 +2307,16 @@ test("a person's message that is a bracketed word with a picture shows once", as
   });
 
   const thread = await screen.findByTestId("agent-thread");
-  // One row, at the take, drawing the stored message: the person's `[ack]` and the picture their
-  // body embeds, which the stream named `[image]`.
+  // One row, at the take, standing for the stored message and drawing the session's copy as it
+  // came: the person's `[ack]`, then the `[image]` the stream wrote for the picture.
   const [row] = await waitFor(() => {
     const rows = within(thread).getAllByTestId("agent-message-user");
     expect(rows).toHaveLength(1);
-    expect(rows[0]?.querySelector("[data-dispatch-picture]")).not.toBeNull();
+    expect(rows[0]).toHaveAttribute("data-message-id", "dispatch:m1");
     return rows;
   });
-  expect(row).toHaveAttribute("data-message-id", "dispatch:m1");
-  expect(row?.textContent).toContain("[ack]");
-  expect(row?.textContent).not.toContain("[image]");
-  expect(row?.querySelector("[data-dispatch-picture]")?.getAttribute("data-dispatch-picture")).toBe(
-    picture
-  );
+  expect(row?.textContent).toBe("[ack][image]");
+  expect(row?.querySelector("[data-dispatch-picture]")).toBeNull();
 });
 
 /** A person's message that embeds a picture, as the session streams it back: the text the row
@@ -2379,20 +2375,19 @@ test("a person's message embedding a picture shows once, with or without the mar
   });
 
   const thread = await screen.findByTestId("agent-thread");
-  // Two messages, two rows: each at its take, drawing the stored message with its picture in
-  // place of the stream's `[image]`.
+  // Two messages, two rows: each at its take, standing for the stored message and drawing the
+  // session's copy as it came, the picture where the copy holds its markdown and the `[image]` the
+  // stream wrote for it.
   const rows = await waitFor(() => {
     const drawn = within(thread).getAllByTestId("agent-message-user");
-    expect(drawn.map((row) => row.querySelectorAll("[data-dispatch-picture]").length)).toEqual([
-      1, 1,
+    expect(drawn.map((row) => row.getAttribute("data-message-id"))).toEqual([
+      "dispatch:m1",
+      "dispatch:m2",
     ]);
     return drawn;
   });
-  expect(rows.map((row) => row.getAttribute("data-message-id"))).toEqual([
-    "dispatch:m1",
-    "dispatch:m2",
-  ]);
-  expect(within(thread).queryAllByText("[image]")).toHaveLength(0);
+  expect(rows.map((row) => row.querySelectorAll("[data-dispatch-picture]").length)).toEqual([0, 1]);
+  expect(rows.map((row) => within(row).getAllByText("[image]").length)).toEqual([1, 1]);
 });
 
 // The session's own copy of a picture it was sent (the frame's `images`) is what a live row draws,
@@ -2499,6 +2494,130 @@ test.each([
   expect(row?.textContent).toContain("Look at these.");
   expect(row?.textContent).not.toContain("[image]");
   expect(row?.querySelector('[data-testid="agent-image"]')).toBeNull();
+});
+
+// An older plugin lists none of a person's pictures and names each by an `[image]` line, which an
+// older web draws as words after the row's text. The row of a picture Send draws so in the Send's
+// own row, in the stored message's after a reload, and from an earlier page.
+test("an older plugin's row of a picture Send draws its words, picture and [image] line alike live, after a reload and from an earlier page", async () => {
+  const picture =
+    "dispatch://agent/f376a3a9-6e75-461b-806b-22dea4e83ddf/artifact/conversation-picture-png@v1";
+  const words = "Reply CONVERSATION-CLAUDE-PICTURE-SEND-ACK. Do not call tools.";
+  const body = `${words} ![conversation-picture.png](${picture})`;
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const before = userFrame(1, at - 1_000, "Before the picture Send");
+  // As main's Claude Code plugin publishes the Send's row: the body, then the `[image]` its image
+  // block became, and no `images`.
+  const row = pictureTurn(2, at, "sent", body);
+  const after = assistantFrame(3, at + 1_000, "The answer to the picture Send");
+  // The row once it stands for the stored message, which a stored read that names it decides.
+  const drawing = () =>
+    waitFor(() => {
+      const thread = screen.getByTestId("agent-thread");
+      const drawn = thread.querySelector("[data-dispatch-picture]")?.closest("[data-message-id]");
+      expect(
+        drawn?.getAttribute("data-dispatch-turn") ?? drawn?.getAttribute("data-message-id")
+      ).toBe("dispatch:sent");
+      return {
+        pictures: [...(drawn?.querySelectorAll("[data-dispatch-picture]") ?? [])].map((shown) =>
+          shown.getAttribute("data-dispatch-picture")
+        ),
+        text: drawn?.textContent,
+      };
+    });
+
+  const { held, createAgentMessage } = holdSends();
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [before],
+  });
+  const user = userEvent.setup();
+  await type(user, await modeSettled("steer"), body);
+  await user.keyboard("{Enter}");
+  const sendRow = await screen.findByTestId("agent-send-held");
+  await waitFor(() => expect(held).toHaveLength(1));
+  const sent = message("sent", body);
+  await act(async () => held[0]?.resolve(sent));
+  await waitFor(() => expect(sendRow).toHaveAttribute("data-testid", "agent-message-user"));
+  const [key] = sentKeys(createAgentMessage);
+  await view.storeThread([{ message: { ...sent, send_request_key: key }, replies: [] }]);
+  view.frame(row);
+  view.frame(after);
+  await screen.findByText("The answer to the picture Send");
+  const live = await drawing();
+  expect(live.pictures).toEqual([picture]);
+  expect(live.text).toContain(words);
+  expect(live.text).toContain("[image]");
+
+  cleanup();
+  liveSocketFor(view).close();
+  const reloaded = newClient();
+  renderPage(reloaded, SESSION);
+  act(() => sockets.latest().open());
+  answer(sockets.latest(), [before, row, after]);
+  expect(await drawing()).toEqual(live);
+
+  cleanup();
+  liveSocketFor(reloaded).close();
+  spies.push(
+    spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+      frames: [before, row],
+      kind: "history",
+      session_id: SESSION,
+      v: 1,
+    })
+  );
+  renderPage(newClient(), SESSION);
+  act(() => sockets.latest().open());
+  answer(sockets.latest(), []);
+  await replayWithCursor([after], `before:${after.message.id}`);
+  await user.click(await screen.findByRole("button", { name: "Load earlier turns" }));
+  expect(await drawing()).toEqual(live);
+});
+
+// Until a stored read names the Send, its row is the tagged turn, which draws as the read then
+// draws it, so the row does not change when the read comes.
+test("an older plugin's row of a picture Send keeps its drawing when the stored read that names it comes", async () => {
+  const picture = "dispatch://agent/f376a3a9-6e75-461b-806b-22dea4e83ddf/artifact/i3-blue96-png@v1";
+  const body = `What colour is this picture? ![blue](${picture})`;
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const firstRead = Promise.withResolvers<AgentConversationRead[]>();
+  renderLiveView({
+    agentState: {},
+    messages: firstRead.promise,
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [pictureTurn(1, at, "m1", body)],
+  });
+  const thread = await screen.findByTestId("agent-thread");
+  const drawn = () => {
+    const rows = within(thread).getAllByTestId("agent-message-user");
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    return {
+      blocks: [...(row?.querySelectorAll("p") ?? [])].map((block) => block.textContent),
+      pictures: [...(row?.querySelectorAll("[data-dispatch-picture]") ?? [])].map((shown) =>
+        shown.getAttribute("data-dispatch-picture")
+      ),
+      turn: row?.getAttribute("data-message-id"),
+    };
+  };
+  const unread = await waitFor(() => {
+    const shown = drawn();
+    expect(shown.pictures).toEqual([picture]);
+    return shown;
+  });
+  expect(unread.turn).toBe(`u${at}`);
+
+  await act(async () => firstRead.resolve([{ message: message("m1", body), replies: [] }]));
+  const read = await waitFor(() => {
+    const shown = drawn();
+    expect(shown.turn).toBe("dispatch:m1");
+    return shown;
+  });
+  expect({ ...read, turn: unread.turn }).toEqual(unread);
+  expect(read.blocks).toEqual(["What colour is this picture? ", "[image]"]);
 });
 
 // Send is the terminal's Enter: the default wherever the session takes a steer. A session that

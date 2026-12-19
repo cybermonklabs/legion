@@ -1,6 +1,6 @@
 import type { AgentConversationMessage, ShellCommandReport } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
-import { pictureSyntax } from "@legion/contracts/dispatch-text-rules";
+import { PICTURE_PLACEHOLDER, pictureSyntax } from "@legion/contracts/dispatch-text-rules";
 import {
   readShellCommandReport,
   SHELL_COMMAND_REPORT_SEPARATOR,
@@ -57,48 +57,62 @@ function storedPart(data: DispatchMessageData): ContentPart {
   return { data, name: DISPATCH_MESSAGE_PART, type: "data" };
 }
 
+/** Whether `part` is a line that names a picture of a person's message in place of listing it:
+ *  an older plugin's copy lists none and names each so, and an older web draws those lines as
+ *  words (`toThreadMessages` drops them from a copy that lists its pictures). */
+function namesPicture(part: ContentPart): boolean {
+  return part.type === "text" && part.text === PICTURE_PLACEHOLDER;
+}
+
+/** The words of a session's copy of a person's message, without the lines naming its pictures. */
+function copyWords(content: readonly ContentPart[]): string {
+  return content
+    .flatMap((part) => (part.type === "text" && !namesPicture(part) ? [part.text] : []))
+    .join("\n");
+}
+
 /** A row of a stored message outside the viewer's own Send rows: the stored message as Dispatch
  *  holds it (`DispatchMessageData`) under `sender`, then the reports of the `!command` the row
  *  holds. A row whose session's copy lists as many pictures as the stored body embeds draws that
  *  copy, as the live row does, and the stored body beside it draws its words alone. A copy that
- *  lists fewer, as a delivery that shows a session at most 8 pictures within a byte bound and
- *  none too large makes, cannot say which it holds, since its images name no address, so the row
- *  then draws every picture the stored body embeds and not the copy. A deleted message draws its
- *  deleted line alone. */
+ *  lists fewer cannot say which it holds, since its images name no address, so the row then
+ *  draws every picture the stored body embeds and not the copy. A copy that names its pictures
+ *  only by lines of their own is drawn as it came, those lines after its words, as the viewer's
+ *  own Send row and an older web draw it. A deleted message draws its deleted line alone. */
 export function storedContent(
   content: KeyedMessage["content"],
   message: Message,
   sender: DispatchMessageData["sender"]
 ): ContentPart[] {
   const { deleted, edited } = correctionMarks(message);
-  const copy =
-    typeof content === "string"
-      ? undefined
-      : content.find((part) => part.type === "data" && part.name === AGENT_IMAGES_PART);
-  const listed: AgentImagesData | undefined = copy?.type === "data" ? copy.data : undefined;
+  const parts = typeof content === "string" ? [] : content;
   const embedded = message.body.match(pictureSyntax())?.length ?? 0;
+  const named = embedded === 0 ? [] : parts.filter(namesPicture);
+  const copy = parts.find((part) => part.type === "data" && part.name === AGENT_IMAGES_PART);
+  const listed: AgentImagesData | undefined = copy?.type === "data" ? copy.data : undefined;
   const images = listed !== undefined && listed.images.length >= embedded ? copy : undefined;
-  const body =
-    images === undefined ? message.body : message.body.replace(pictureSyntax(), "").trimEnd();
+  let body = message.body;
+  if (named.length > 0) body = copyWords(parts);
+  else if (images !== undefined) body = message.body.replace(pictureSyntax(), "").trimEnd();
   const head = storedPart({ body, deleted, edited, sender });
   if (deleted !== undefined || typeof content === "string") return [head];
   const reports = content.filter((part) => shellReportOf(part) !== undefined);
-  return images === undefined ? [head, ...reports] : [head, ...reports, images];
+  return images === undefined ? [head, ...named, ...reports] : [head, ...reports, images];
 }
 
-/** A turn tagged with a Dispatch message, its words in the stored part with no sender: the part a
- *  read that names the message draws it in, so the row keeps its drawn body when that read comes
- *  or goes. A turn with no words, as a card's event row, stays as it is. */
+/** A turn tagged with a Dispatch message, its words in the stored part with no sender and any
+ *  line naming a picture after it: the parts a read that names the message draws it in, so the
+ *  row keeps its drawing when that read comes or goes. A turn with no words, as a card's event
+ *  row, stays as it is. */
 export function taggedTurn(message: StreamMessage): StreamMessage {
   const { content } = message;
   if (typeof content === "string") return message;
-  const words = content.flatMap((part) => (part.type === "text" ? [part.text] : []));
-  if (words.length === 0) return message;
+  if (!content.some((part) => part.type === "text" && !namesPicture(part))) return message;
   return {
     ...message,
     content: [
-      storedPart({ body: words.join("\n") }),
-      ...content.filter((part) => part.type !== "text"),
+      storedPart({ body: copyWords(content) }),
+      ...content.filter((part) => part.type !== "text" || namesPicture(part)),
     ],
   };
 }
