@@ -37,6 +37,7 @@ export const EnvelopeSchema = z.object({
     "whatsapp",
     "ghostwispr",
     "dispatch",
+    "dispatch-repair",
   ]),
   source_event_id: z.string().min(1),
   source_session: z.string().optional(),
