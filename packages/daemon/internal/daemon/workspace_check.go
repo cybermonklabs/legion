@@ -791,7 +791,7 @@ func podReleaseActWords(act store.PodReleaseAct) string {
 	case store.PodReleaseUpdateRound:
 		return "an update round that replaces the pod"
 	}
-	return "the idle release of the pod"
+	return "the release of a pod no claim owns"
 }
 
 // unreadReason is what the hold record and the log line say of a read that failed (readError).
