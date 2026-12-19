@@ -10301,7 +10301,6 @@ describe("the Legion plugin's inventory", () => {
     skills: [
       "legion-fast-feedback",
       "legion-plan-review",
-      "legion-pr-state",
       "legion-retro",
       "legion-stalled-work",
     ],
