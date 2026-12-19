@@ -109,7 +109,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		if matchingLogLine(logs.String(), "level=WARN", "an earlier release's durable consumer's delete was not answered in time", earlierDeleteGrantSubject) == "" {
 			t.Fatalf("the daemon logged no warn line naming its refused delete of its earlier consumer:\n%s", logs.String())
 		}
-		t.Log("restarted daemon created the three consumers, read their lag, and NAKed then acknowledged every event kind with no permission refused but its earlier consumer's delete, which it logged and started past")
+		t.Log("restarted daemon created the four consumers, read their lag, and NAKed then acknowledged every event kind with no permission refused but its earlier consumer's delete, which it logged and started past")
 	})
 
 	t.Run("without the dispatch consumer-create permission, the daemon and server report it", func(t *testing.T) {
