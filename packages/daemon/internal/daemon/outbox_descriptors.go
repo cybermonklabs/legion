@@ -75,7 +75,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		// No stale check here: the handler fences the fact in its own transaction (workflow's waitDue).
 		effect(r, r.waitDue, none),
 		// record.LaneBoard
-		effect(r, r.status, dispatchWriteRetry),
+		validated(r, r.validateStatus, r.status, dispatchWriteRetry),
 		effect(r, r.message, dispatchWriteRetry),
 		validated(r, r.validateNotice, r.noticeEffect, none),
 		validated(r, r.validateControllerNotice, func(ctx context.Context, row record.OutboxRow, p record.ControllerNotice, _ struct{}) error {

@@ -274,6 +274,7 @@ func TestAStaleRowIsDroppedByItsValidator(t *testing.T) {
 		})
 	}
 	t.Run("lifecycle", func(t *testing.T) { t.Parallel(); staleLifecycleCases(t) })
+	t.Run("status", func(t *testing.T) { t.Parallel(); staleStatusCases(t) })
 }
 
 // unusedDispatch is a Dispatch client no call reaches: each of its methods panics.
