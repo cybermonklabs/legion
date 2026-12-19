@@ -180,8 +180,8 @@ The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --
 type options struct {
 	writerhold.HubFlags
 	action, holdID, reason, from, to, workflow, inboxPrefix string
-	buckets                                                flagerr.StringList
-	replicas                                               int
+	buckets                                                 flagerr.StringList
+	replicas                                                int
 }
 
 // Command runs `envoy-infra buckets` with args, the words after "buckets", on deps, and returns its
