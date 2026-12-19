@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -93,7 +94,11 @@ func newPlanRig(t *testing.T) *planRig {
 			t.Errorf("shut down documents: %v", err)
 		}
 	})
-	deps, err := api.NewDeps(api.DepsInput{Store: database, Identity: caller, Docs: documents, Events: broker, ServerURL: origin, Clock: clock})
+	// The going route answers each request in a run it detaches (startGoingRun), which with no
+	// answerer stores its no-model frame in a graph transaction of its own on the same traced
+	// store, while the request's plan is read: an answerer that stores no frame keeps the run's
+	// writes out of the request's trace.
+	deps, err := api.NewDeps(api.DepsInput{Store: database, Identity: caller, Docs: documents, Events: broker, ServerURL: origin, Clock: clock, Answerer: framelessAnswerer{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +118,13 @@ func newPlanRig(t *testing.T) *planRig {
 	}, "alice", http.StatusCreated))
 	rig.issue = created.Key
 	return rig
+}
+
+// framelessAnswerer answers a going request with no frame, so its run stores nothing.
+type framelessAnswerer struct{}
+
+func (framelessAnswerer) Run(context.Context, going.Request, func(going.Event) error) error {
+	return nil
 }
 
 func (r *planRig) request(t *testing.T, handler http.Handler, run, method, path string, body any, login string, want int) []byte {
