@@ -1659,6 +1659,22 @@ type PullRequestDraft struct {
 
 func (PullRequestDraft) namedIssue() (string, bool) { return "", false }
 
+// PullRequestBaseEdited is GitHub's pull_request action `edited` of a pull request on an issue's
+// branch or one an issue links (decodePullRequest): an edit of its title, body or base, with Base
+// the branch it stands on now (the listener's base_ref), HeadSHA its head, "" where the event names
+// none, and GitHub's updated_at, which fences a late redelivery. The workflow records a base that
+// moved; a change of the base resets nothing of the approval of a task's own pull request
+// (INFRA-3570 spec v117, R13: "A change of the base branch resets nothing").
+type PullRequestBaseEdited struct {
+	Repo      string
+	Number    int
+	HeadSHA   string
+	Base      string
+	UpdatedAt time.Time
+}
+
+func (PullRequestBaseEdited) namedIssue() (string, bool) { return "", false }
+
 // PullRequestMerged records GitHub's terminal merged observation: the merge commit, HeadSHA, the
 // head the pull request merged at, "" when the observation names none, Base, the branch it merged
 // into, and MergedAt, GitHub's merged_at of the pull request, which orders a later merge of the

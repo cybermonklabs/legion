@@ -443,6 +443,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return intake.Result{}, nil
 	case intake.PullRequestDraft:
 		return e.pullRequestDraft(ctx, tx, fact)
+	case intake.PullRequestBaseEdited:
+		return e.baseEdited(ctx, tx, fact)
 	case intake.PullRequestMergeStateUnread:
 		return e.mergeStateUnread(ctx, tx, fact)
 	case intake.MergeQueueReadDone:

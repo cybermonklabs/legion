@@ -626,6 +626,25 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, "synchronize", *pr, moved, move, cause, fact.UpdatedAt)
 }
 
+// baseEdited records the base an edit of a pull request names where it moved (GitHub's
+// pull_request action edited: a title, body or base edit, naming the base it stands on now). A
+// change of the base resets nothing of the approval of a task's own pull request (INFRA-3570 spec
+// v117, R13: "A change of the base branch resets nothing"), so it hands the workflow core nothing:
+// the core reads the base from the record at its next event, and the commit read of a moved head
+// compares on it. An edit of a pull request the record does not hold or holds merged, one that
+// leaves the base where it was, and one older than the newest lifecycle event applied
+// (classify.LateLifecycle, whose base was the newer) record nothing.
+func (e *Engine) baseEdited(ctx context.Context, tx pgx.Tx, fact intake.PullRequestBaseEdited) (intake.Result, error) {
+	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
+	if err != nil || pr == nil || pr.State == record.PullRequestMerged || pr.Base == fact.Base || classify.LateLifecycle(fact.UpdatedAt, pr.HeadUpdatedAt) {
+		return intake.Result{}, err
+	}
+	e.logOnCommit(ctx, "workflow: a pull request's base was edited; the record takes the new base, and the approval stands",
+		"issue", pr.Issue, "pullRequest", pr.Number, "from", pr.Base, "to", fact.Base)
+	pr.Base = fact.Base
+	return intake.Result{}, e.putPullRequest(ctx, tx, *pr)
+}
+
 // newWorkOf says whether the commits a move of a pull request of s's task from the head from to the
 // head to brought are new work for the approval of the task's own pull request (INFRA-3570 spec
 // v117, R13; the owner's answer to D7, and "of course merging main doesn't reset an approval"):

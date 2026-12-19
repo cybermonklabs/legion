@@ -1477,6 +1477,13 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		return PullRequestReviewRequests{Repo: repo, Number: number, HeadSHA: sha}, nil
 	case "converted_to_draft", "ready_for_review":
 		return PullRequestDraft{Repo: repo, Number: number, HeadSHA: sha, Draft: action == "converted_to_draft", UpdatedAt: updatedAt}, nil
+	case "edited":
+		// An edit names the base the pull request stands on now; one with none (an older
+		// listener) says nothing the workflow reads.
+		if base == "" {
+			return nil, nil
+		}
+		return PullRequestBaseEdited{Repo: repo, Number: number, HeadSHA: sha, Base: base, UpdatedAt: updatedAt}, nil
 	default:
 		return nil, nil
 	}

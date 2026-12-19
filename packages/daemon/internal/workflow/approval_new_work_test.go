@@ -185,6 +185,45 @@ func TestADismissalAtTheMergeResetsTheApprovalAndRunsTheReviewerAgain(t *testing
 	}
 }
 
+// An edit of the base of the task's own pull request at its merge is recorded and resets nothing
+// (INFRA-3570 spec v117, R13: "A change of the base branch resets nothing"): the record takes the
+// new base, the approval stays yes with the merger's mark as it was, and the task stays at its merge
+// with no rerun owed. An edit older than the newest lifecycle event changes nothing.
+func TestABaseEditAtTheMergeIsRecordedAndResetsNothing(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	r := approvedAtItsMerge(t, key)
+	before, approval := taskOf(t, r.pool, r.engine, key), *recordedPR(t, r.pool, key).Approval
+	// The newest lifecycle event applied is GitHub's clock of now; the late edit is a minute older.
+	clock := r.engine.Now()
+	if _, err := r.pool.Exec(context.Background(), "update pull_requests set head_updated_at = $1 where number = 42", clock); err != nil {
+		t.Fatalf("record the lifecycle clock of #42: %v", err)
+	}
+	stale := clock.Add(-time.Minute)
+	if result := r.apply("late-edit", intake.PullRequestBaseEdited{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, Base: "older",
+		UpdatedAt: stale}); result.Refusal != nil {
+		t.Fatalf("the late edit was refused: %+v", result.Refusal)
+	}
+	if base := recordedPR(t, r.pool, key).Base; base == "older" {
+		t.Fatalf("the edit older than the newest lifecycle event moved the base to %q", base)
+	}
+	r.at(time.Hour)
+	if result := r.apply("edit", intake.PullRequestBaseEdited{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, Base: "release",
+		UpdatedAt: r.engine.Now()}); result.Refusal != nil {
+		t.Fatalf("the edit was refused: %+v", result.Refusal)
+	}
+	pr := recordedPR(t, r.pool, key)
+	if pr.Base != "release" {
+		t.Fatalf("the pull request after the edit stands on %q, want release", pr.Base)
+	}
+	if pr.Approval == nil || *pr.Approval != approval {
+		t.Fatalf("the approval after the base edit = %+v, want it as it was, %+v", pr.Approval, approval)
+	}
+	if task := taskOf(t, r.pool, r.engine, key); task.Place != before.Place || len(task.Reruns) != 0 {
+		t.Fatalf("task a after the base edit is at %+v with reruns %v, want it at its merge %+v with none", task.Place, task.Reruns, before.Place)
+	}
+}
+
 // A reset of the approval at the merge runs end to end (INFRA-3570 spec v117, R13 and R24; LEGION
 // 2026-12-17 23:31Z, points 1-3; CHECK's runner contract of 2026-12-19 04:15Z): a new commit that is
 // no merge of main sets the approval to no and the merger holds; the reviewer's step runs again in
