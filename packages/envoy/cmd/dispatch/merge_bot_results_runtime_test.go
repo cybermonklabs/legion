@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -12,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -52,9 +51,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 			t.Skipf("control %s plants no fault in this test", control)
 		}
 	}
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		t.Skip(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
-	}
+	testdb.SkipWithoutServer(t)
 	const pulls = 12
 	extra := map[int]map[string]string{}
 	for number := 1; number <= pulls; number++ {
