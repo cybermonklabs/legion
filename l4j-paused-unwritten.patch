@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
-index e78381ce1a..18e41060d1 100644
+index af114a52d7..abd6f31018 100644
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
-@@ -3022,7 +3022,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+@@ -3021,7 +3021,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
  	if err != nil {
  		return err
  	}

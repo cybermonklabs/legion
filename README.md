@@ -10,15 +10,16 @@ rows that the reviewer's second pass added or changed, at the final head
 and no file under `packages/`. So every patch but the exit-wake fix's below names the blobs of both
 commits and applies alone to either with `git apply`.
 
-The exit-wake fix (`fe1940581a8ea37c26fb66652cae1e8101bcee9b`) reads the owner's claim and the
-project's pause once for `deliverNotice`'s hold-back and its wake, and writes nothing for an owner
-that this attempt's wake brings back. It changed the lines of that check, so its rows were made
-with `git diff` at fe194058's code: `l4j-exit-wake-written`, `l4j-exit-unwritten` and
-`l4j-paused-unwritten` are new, and `l4j-suspended-owner` was remade there, since its old patch no
-longer applies. Every other patch applies alone to fe194058 too, and the fix moves no line that a
-row names.
+The exit-wake fix (`fe194058`, and `30eae1b00c368bbd7ea1af61336b86f991e6d10f` for a resume the rule
+refuses) reads the owner's claim and the project's pause once for `deliverNotice`'s hold-back and
+its wake, writes nothing for an owner that this attempt's wake brings back, and writes after the
+wake for one that a due wake left suspended. It changed the lines of that check, so its rows were
+made with `git diff` at 30eae1b0: `l4j-exit-wake-written`, `l4j-exit-unwritten`,
+`l4j-paused-unwritten` and `l4j-refused-unwritten` are new, and `l4j-suspended-owner` was remade
+there, since its old patch no longer applies; it now removes both writes and also runs the new test.
+Every other patch applies alone to 30eae1b0 too, and the fix moves no line that another row names.
 
-Every row but the four of the exit-wake fix was seen red in builds-bet Jobs
+Every row but the five of the exit-wake fix was seen red in builds-bet Jobs
 (`legion/remote-test/legion-remote-test.sh --namespace builds-bet --mem 8Gi --sh 'bash mutants/run.sh …'`)
 on a run branch that is the commit it names plus this directory, `rows.tsv` and `run.sh`:
 `legion/BET-2550.mutant-run-f043` at f0432f1f, and
@@ -44,13 +45,10 @@ file:line the row names is seen, and each failing test's first file:line is one 
   `821cd683f1cf717617c562a229f7c949564c9c71`, on the run branch `legion/BET-2550.mutant-run-8466`
   (84667721 plus this directory), with `bash mutants/run.sh <row id>...`. Every named test passed
   unpatched, and all four rows bit. Those four rows are marked **84667721** below.
-- The exit-wake fix's four rows were seen red in the issue pod on fe194058's code, before its last
-  two doc-comment edits in `wake.go`, which change no line a patch or a row names: each with its
-  patch alone and `go test -count=1 -run '<pattern>' ./internal/daemon`, after every named test
-  passed unpatched; each failing test's first file:line is one its row names. `l4j-suspended-owner`
-  also fails the four subtests of the new test whose owner the attempt does not resume, at
-  `refresh_hold_handoff_endings_test.go:499`, in a test outside its pattern. Those four rows are
-  marked **fe194058, pod** below.
+- The exit-wake fix's five rows were seen red in the issue pod at 30eae1b0, each with its patch
+  alone and `go test -count=1 -run '<pattern>' ./internal/daemon`, after every named test passed
+  unpatched; each failing test's first file:line is one its row names. Those five rows are marked
+  **30eae1b0, pod** below.
 
 The assertion column gives the first failure each failing test prints with the patch applied. A
 table-driven test prints the same line in each failing subtest, which the column names.
@@ -83,11 +81,12 @@ table-driven test prints the same line in each failing subtest, which the column
 | l4i-copies-spent | … spent copies (reholdNotice) | L4i, L4k | [l4i-copies-spent.patch](l4i-copies-spent.patch) | daemon | as l4f-finished-tree | `refresh_hold_handoff_endings_test.go:164` (subtests `L4i_copies_spent…`); L4k `refresh_hold_handoff_inventory_test.go:177` "[reholdNotice at notice_exceptions.go:575:10]" | **f0432f1f** |
 | l4i-message-refused | … a refused message (finishRefused) | L4i, L4k | [l4i-message-refused.patch](l4i-message-refused.patch) | daemon | as l4f-finished-tree | `refresh_hold_handoff_endings_test.go:164` (subtests `L4i_a_message_the_listener_refuses…`); L4k `refresh_hold_handoff_inventory_test.go:186` "finishRefused's branch for a message the listener refused does not call writeUnheardTelling for the owner's notice row" | **f0432f1f** |
 | l4i-rehold-finished-tree | … the finished-tree check at a re-hold (reholdNotice) | L4i, L4k | [l4i-rehold-finished-tree.patch](l4i-rehold-finished-tree.patch) | daemon | as l4f-finished-tree | `refresh_hold_handoff_endings_test.go:164` (subtests `L4i_the_finished-tree_check_at_a_re-hold…`); L4k `refresh_hold_handoff_inventory_test.go:177` "[reholdNotice at notice_exceptions.go:557:11]" | **f0432f1f** |
-| l4j-suspended-owner | … a telling that waits on a suspended owner without the message or the alert (waitsOnSuspendedOwner) | L4j, L4k | [l4j-suspended-owner.patch](l4j-suspended-owner.patch) | daemon | `^(TestAHeldRefreshTellsItsOwnerWhoseClaimIsSuspendedByAMessageAndAnAlertAheadOfTheFence\|TestAHeldRefreshTellsItsOwnerAtEveryUndeliveredEndingOfANotice)$` | `refresh_hold_handoff_endings_test.go:410` "Dispatch message rows [] were queued" (all 4 subtests); L4k `refresh_hold_handoff_inventory_test.go:189` "deliverNotice has no check of an owner whose claim is suspended (waitsOnSuspendedOwner)" | **fe194058, pod** |
+| l4j-suspended-owner | … a telling that waits on a suspended owner without the message or the alert, before or after the wake (waitsOnSuspendedOwner) | L4j, L4k | [l4j-suspended-owner.patch](l4j-suspended-owner.patch) | daemon | `^(TestAHeldRefreshTellsItsOwnerWhoseClaimIsSuspendedByAMessageAndAnAlertAheadOfTheFence\|TestAHeldRefreshTellsItsOwnerAtEveryUndeliveredEndingOfANotice\|TestAHeldRefreshTellsASuspendedRootByAMessageOnlyWhereItsWakeDoesNotResumeIt)$` | `refresh_hold_handoff_endings_test.go:410` "Dispatch message rows [] were queued" (all 4 subtests); `refresh_hold_handoff_endings_test.go:504`, the same words (the five subtests whose owner the attempt does not resume); L4k `refresh_hold_handoff_inventory_test.go:189` "deliverNotice has no check of an owner whose claim is suspended (waitsOnSuspendedOwner)" | **30eae1b0, pod** |
 | l4j-owner-copy-ended | the suspended owner's copy ended once the message and the alert are made | L4j | [l4j-owner-copy-ended.patch](l4j-owner-copy-ended.patch) | daemon | `^TestAHeldRefreshTellsItsOwnerWhoseClaimIsSuspendedByAMessageAndAnAlertAheadOfTheFence$` | `refresh_hold_handoff_endings_test.go:420` "the owner's telling rows [], want both still waiting for the owner" (all 4 subtests) | **84667721** |
-| l4j-exit-wake-written | a telling written and alerted for an owner this attempt's wake brings back (a tree root's architect its own exit suspended, of an issue a wake reaches, while no pause holds its resume) | L4j | [l4j-exit-wake-written.patch](l4j-exit-wake-written.patch) | daemon | `^TestAHeldRefreshTellsASuspendedRootByAMessageOnlyWhereItsWakeDoesNotResumeIt$` | `refresh_hold_handoff_endings_test.go:524` "Dispatch message rows [2] and 1 posts, want none" (subtest its own exit, of an issue a wake reaches) | **fe194058, pod** |
-| l4j-exit-unwritten | the skip applied to every owner its own exit suspended, whatever this attempt's wake reads | L4j | [l4j-exit-unwritten.patch](l4j-exit-unwritten.patch) | daemon | as l4j-exit-wake-written | `refresh_hold_handoff_endings_test.go:499` "Dispatch message rows [] were queued on LEGION-3, want one" (subtests its own exit, its root out of the workflow under the operator's tree, and its own exit, while the project is paused); the controller's and the daemon's rows pass | **fe194058, pod** |
-| l4j-paused-unwritten | the skip reads whether a wake is due and not the pause: no message and no alert while a project's pause holds the owner's resume | L4j | [l4j-paused-unwritten.patch](l4j-paused-unwritten.patch) | daemon | as l4j-exit-wake-written | `refresh_hold_handoff_endings_test.go:499` "Dispatch message rows [] were queued on LEGION-3, want one" (subtest its own exit, while the project is paused); every other subtest passes | **fe194058, pod** |
+| l4j-exit-wake-written | a telling written and alerted for an owner this attempt's wake brings back (a tree root's architect its own exit suspended, of an issue a wake reaches, while no pause holds its resume) | L4j | [l4j-exit-wake-written.patch](l4j-exit-wake-written.patch) | daemon | `^TestAHeldRefreshTellsASuspendedRootByAMessageOnlyWhereItsWakeDoesNotResumeIt$` | `refresh_hold_handoff_endings_test.go:529` "Dispatch message rows [2] and 1 posts, want none" (subtest its own exit, of an issue a wake reaches) | **30eae1b0, pod** |
+| l4j-exit-unwritten | the skip applied to every owner its own exit suspended, whatever this attempt's wake reads | L4j | [l4j-exit-unwritten.patch](l4j-exit-unwritten.patch) | daemon | as l4j-exit-wake-written | `refresh_hold_handoff_endings_test.go:504` "Dispatch message rows [] were queued on LEGION-3, want one" (subtests its own exit, its root out of the workflow under the operator's tree, and its own exit, while the project is paused); the rows of the refused resume, the controller and the daemon pass | **30eae1b0, pod** |
+| l4j-paused-unwritten | the skip reads whether a wake is due and not the pause: no message and no alert while a project's pause holds the owner's resume | L4j | [l4j-paused-unwritten.patch](l4j-paused-unwritten.patch) | daemon | as l4j-exit-wake-written | `refresh_hold_handoff_endings_test.go:504` "Dispatch message rows [] were queued on LEGION-3, want one" (subtest its own exit, while the project is paused); every other subtest passes | **30eae1b0, pod** |
+| l4j-refused-unwritten | a wake that was due and left the owner suspended writes nothing: no message and no alert for an owner whose resume the rule refuses | L4j | [l4j-refused-unwritten.patch](l4j-refused-unwritten.patch) | daemon | as l4j-exit-wake-written | `refresh_hold_handoff_endings_test.go:504` "Dispatch message rows [] were queued on LEGION-3, want one" (subtest its own exit, its recorded session held by another claim); every other subtest passes | **30eae1b0, pod** |
 | no-message | no message (the writer queues the alert alone) | L4f-L4j | [no-message.patch](no-message.patch) | daemon | `^TestAHeldRefreshTellsItsOwnerByAMessageAndAnAlertWhereItsDeliveryEndsUndelivered$` | `refresh_hold_handoff_endings_test.go:164` "Dispatch message rows [] were queued on LEGION-1, want one" (every subtest) | **f0432f1f** |
 | no-alert | no alert (the message alone) | L4f-L4j | [no-alert.patch](no-alert.patch) | daemon | as no-message | `refresh_hold_handoff_endings_test.go:164` "refresh-held-alert rows [] were queued on LEGION-1, want one" (every subtest) | **f0432f1f** |
 | sent-twice | a message or alert sent twice (the once-only mark dropped) | L4f-L4j, L4m2 | [sent-twice.patch](sent-twice.patch) | daemon | `^(TestAHeldRefreshTellsItsOwnerByAMessageAndAnAlertWhereItsDeliveryEndsUndelivered\|TestAHeldRefreshTellsItsOwnerByOneMessageAndOneAlertAcrossARunAgainAndARestart)$` | `refresh_hold_handoff_endings_test.go:164` "Dispatch message rows [2 4] were queued on LEGION-1, want one" (among them L4f and the re-hold finished-tree check); `refresh_hold_handoff_endings_test.go:167` "no once-only mark of the message and the alert of the telling under …" (the subtests that pass :164); `refresh_hold_handoff_alert_test.go:122` "Dispatch message rows [2 4 6] were queued on LEGION-9, want one" (L4m2) | **f0432f1f** |
