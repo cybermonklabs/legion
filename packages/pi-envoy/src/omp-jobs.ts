@@ -1,6 +1,7 @@
-// Oh My Pi's background jobs as a session's journal records them, read by one walker for the
-// session's own entries and for each subagent's session file.
+// Oh My Pi's background jobs as a session's journal records them, read into the lifecycle events
+// of `AgentWork` for the session's own entries and for each subagent's session file alike.
 import type { AgentStreamToolStatus } from "@legion/contracts";
+import { AgentWork } from "@legion/pi-shared/agent-work";
 import { fields, text } from "./omp-tool-kinds";
 
 /** The journal entry Oh My Pi appends when its process ends (`session_exit`). */
@@ -9,9 +10,8 @@ const SESSION_EXIT = "session_exit";
 /** The message Oh My Pi delivers a background job's end in (`ASYNC_RESULT_MESSAGE_TYPE`). */
 const ASYNC_RESULT = "async-result";
 
-/** A background job's state: Oh My Pi's job statuses, and `incomplete` for a job whose session
- *  ended with no record of its end. */
-export type JobState = "running" | "completed" | "failed" | "incomplete";
+/** A background job's state, as Oh My Pi's job statuses give it. */
+export type JobState = "running" | "completed" | "failed";
 
 const JOB_ENDS: Readonly<Record<string, JobState>> = {
   cancelled: "failed",
@@ -43,6 +43,36 @@ export function namedJob(details: unknown): NamedJob | undefined {
   return job === undefined || state === undefined ? undefined : { job, state };
 }
 
+/** When the journal wrote the entry `raw`, by its own stamp. */
+export function entryTime(raw: unknown): number | undefined {
+  const at = Date.parse(String(fields(raw)?.timestamp));
+  return Number.isFinite(at) ? at : undefined;
+}
+
+/** The events of the background job a call's result or live update names (`namedJob`): the call
+ *  `toolCallId` started it, and it ended where the record says so. Whether they moved the job. */
+export function noteNamedJob<T>(
+  work: AgentWork<T>,
+  toolCallId: string,
+  named: NamedJob | undefined
+): boolean {
+  if (named === undefined) return false;
+  const started = work.jobStarted(named.job, toolCallId);
+  const ended = named.state !== "running" && work.ended(named.job, { state: named.state });
+  return started || ended;
+}
+
+/** The status of the call `toolCallId` once it returned: the work it started gives it where it
+ *  started any (`AgentWork.callStatus`), else its own error flag. The session's rows and a child's
+ *  page and card all read a call's status by this rule. */
+export function returnedStatus<T>(
+  work: AgentWork<T>,
+  toolCallId: string,
+  failed: boolean
+): AgentStreamToolStatus {
+  return work.callStatus(toolCallId) ?? (failed ? "failed" : "completed");
+}
+
 /** What one journal entry records of background jobs (`jobRecord`): the end of the session's
  *  process, the jobs an `async-result` message reports, or a call's result. */
 export type JobRecord =
@@ -70,51 +100,6 @@ export function jobRecord(raw: unknown): JobRecord | undefined {
   return { kind: "result", message, named: namedJob(message.details), toolCallId };
 }
 
-/** Each background job's state as a session's records say it; a job's end, once a record gives
- *  it, is final. */
-class JobLedger {
-  readonly #states = new Map<string, JobState>();
-
-  /** Reads one journal entry (`jobRecord`) and notes what it says of the jobs: the end of the
-   *  session's process ends each job still running with it, a `wait` result and an `async-result`
-   *  message report jobs (Oh My Pi's job snapshots), and a call's result names its job. */
-  entry(raw: unknown): JobRecord | undefined {
-    const record = jobRecord(raw);
-    if (record?.kind === "exit") {
-      for (const [job, state] of this.#states) {
-        if (state === "running") this.#states.set(job, "incomplete");
-      }
-    } else if (record?.kind === "jobs") {
-      this.#snapshots(record.jobs);
-    } else if (record?.kind === "result") {
-      if (record.message.toolName === "wait") {
-        this.#snapshots(fields(record.message.details)?.jobs);
-      }
-      if (record.named !== undefined) this.#note(record.named.job, record.named.state);
-    }
-    return record;
-  }
-
-  state(job: string): JobState | undefined {
-    return this.#states.get(job);
-  }
-
-  #note(job: string, state: JobState): void {
-    const held = this.#states.get(job);
-    if (held === undefined || held === "running") this.#states.set(job, state);
-  }
-
-  #snapshots(jobs: unknown): void {
-    if (!Array.isArray(jobs)) return;
-    for (const item of jobs) {
-      const job = fields(item);
-      const id = text(job?.jobId) ?? text(job?.id);
-      const state = jobStateIn(job?.status);
-      if (id !== undefined && state !== undefined) this.#note(id, state);
-    }
-  }
-}
-
 /** One finished call of a session's branch, with its status as that session's records give it. */
 export interface BranchCall {
   readonly toolCallId: string;
@@ -123,32 +108,41 @@ export interface BranchCall {
   readonly status: AgentStreamToolStatus;
 }
 
-/** The finished calls of a session's branch, oldest first, as its entries are added root first: a
- *  call whose result names a background job is in progress until the branch records the job's
- *  end. */
+/** The finished calls of a session's branch, oldest first, as its entries are added root first,
+ *  each with the status the session's own rows give such a call (`returnedStatus`): a call whose
+ *  result names a background job reads that job's state until the branch records its end. */
 export class BranchCalls {
-  readonly #jobs = new JobLedger();
+  /** The background jobs the branch's calls started. */
+  readonly #work = new AgentWork<never>();
   readonly #named = new Map<string, { readonly toolName: string; readonly intent?: string }>();
   readonly #finished: {
     readonly toolCallId: string;
     readonly toolName?: string;
     readonly failed: boolean;
-    readonly job?: string;
   }[] = [];
 
   add(raw: unknown): void {
-    const record = this.#jobs.entry(raw);
+    const record = jobRecord(raw);
+    if (record?.kind === "exit") {
+      this.#work.processGone(entryTime(raw));
+      return;
+    }
+    if (record?.kind === "jobs") {
+      this.#jobsEnded(record.jobs);
+      return;
+    }
     if (record?.kind === "result") {
-      const toolName = text(record.message.toolName);
+      const { message, toolCallId } = record;
+      const toolName = text(message.toolName);
+      if (toolName === "wait") this.#jobsEnded(fields(message.details)?.jobs);
+      noteNamedJob(this.#work, toolCallId, record.named);
       this.#finished.push({
-        failed: record.message.isError === true,
-        toolCallId: record.toolCallId,
+        failed: message.isError === true,
+        toolCallId,
         ...(toolName && { toolName }),
-        ...(record.named && { job: record.named.job }),
       });
       return;
     }
-    if (record !== undefined) return;
     const entry = fields(raw);
     const message = entry?.type === "message" ? fields(entry.message) : undefined;
     if (message?.role !== "assistant" || !Array.isArray(message.content)) return;
@@ -165,16 +159,29 @@ export class BranchCalls {
   /** The newest `count` finished calls, else all of them. */
   calls(count?: number): BranchCall[] {
     const finished = count === undefined ? this.#finished : this.#finished.slice(-count);
-    return finished.map(({ failed, job, toolCallId, toolName }) => {
+    return finished.map(({ failed, toolCallId, toolName }) => {
       const call = this.#named.get(toolCallId);
-      const state = job === undefined ? "completed" : (this.#jobs.state(job) ?? "completed");
       return {
         intent: call?.intent,
-        status: failed ? "failed" : state === "running" ? "in_progress" : state,
+        status: returnedStatus(this.#work, toolCallId, failed),
         toolCallId,
         toolName: toolName ?? call?.toolName ?? "tool",
       };
     });
+  }
+
+  /** The ends of the jobs a `wait` result or an `async-result` message reports (Oh My Pi's job
+   *  snapshots). */
+  #jobsEnded(jobs: unknown): void {
+    if (!Array.isArray(jobs)) return;
+    for (const item of jobs) {
+      const job = fields(item);
+      const id = text(job?.jobId) ?? text(job?.id);
+      const state = jobStateIn(job?.status);
+      if (id !== undefined && state !== undefined && state !== "running") {
+        this.#work.ended(id, { state });
+      }
+    }
   }
 }
 

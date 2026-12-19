@@ -763,6 +763,57 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(statuses()).toEqual(["failed"]);
   });
 
+  test("a background call reads the same status in the session's rows as on a child's page and card, one whose result is an error while its job ran on included", async () => {
+    const background = (jobId: string) => ({ async: { jobId, state: "running", type: "bash" } });
+    const erred = { ...toolResult("k2", "bash", 30, background("bg_2")), isError: true };
+    const records = [
+      journal(assistantCall("k1", "bash", "Sleeping", 10)),
+      journal(toolResult("k1", "bash", 20, background("bg_1"))),
+      journal(assistantCall("k2", "bash", "Sleeping on", 25)),
+      journal(erred),
+      {
+        customType: "async-result",
+        details: {
+          jobs: ["bg_1", "bg_2"].map((jobId) => ({ jobId, status: "completed", type: "bash" })),
+        },
+        id: "e40",
+        timestamp: new Date(40).toISOString(),
+        type: "custom_message",
+      },
+    ].map((entry, index, all) => ({ ...entry, parentId: all[index - 1]?.id ?? null }));
+    const own = session(records);
+    own.tools.restore(records, 0);
+    own.publisher.restore(transcriptMessages(records, records).messages);
+    own.publisher.noteViewer();
+    const rows = results(own.publisher.replay("s1").frames);
+    const inRows = ["k1", "k2"].map((id) => rows.get(id)?.status);
+    expect(inRows).toEqual(["completed", "completed"]);
+
+    const root = scratch();
+    const sessionFile = path.join(root, "session.jsonl");
+    const childFile = path.join(root, "session", "Kid.jsonl");
+    mkdirSync(path.dirname(childFile));
+    writeFileSync(childFile, records.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+    let changes = 0;
+    const { publisher, tools } = session([], sessionFile, () => {
+      changes += 1;
+    });
+    tools.restore([], 0);
+    publisher.noteViewer();
+    tools.updated(
+      TASK,
+      "task",
+      { details: { progress: [{ assignment: "Sleep", id: "Kid", status: "running" }] } },
+      1_000
+    );
+    await until("the child's file read", () => changes >= 1);
+    expect(tools.subagents()[0]?.recentCalls?.map(({ status }) => status)).toEqual(inRows);
+    const cursor = publisher.mintCursor(JSON.stringify(["c", "Kid"]));
+    if (cursor === undefined) throw new Error("no cursor for the child's page");
+    const page = (await publisher.answerHistory("s1", cursor)) as AgentStreamHistoryPage;
+    expect(["k1", "k2"].map((id) => results(page.frames).get(id)?.status)).toEqual(inRows);
+  });
+
   test("past the cap the session forgets an ended child before a running one and counts it, and a task's result counts the children past its view", () => {
     const { tools } = session([], "");
     tools.restore([], 0);

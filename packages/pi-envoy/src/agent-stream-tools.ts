@@ -19,7 +19,15 @@ import type {
   AgentStreamToolResultFields,
 } from "@legion/pi-shared/agent-stream";
 import { AgentWork, type AgentWorkEnd } from "@legion/pi-shared/agent-work";
-import { branchCalls, jobRecord, jobStateIn, type NamedJob, namedJob } from "./omp-jobs";
+import {
+  branchCalls,
+  entryTime,
+  jobRecord,
+  jobStateIn,
+  namedJob,
+  noteNamedJob,
+  returnedStatus,
+} from "./omp-jobs";
 import { childSessionFile, SessionFileCalls, sessionBranch } from "./omp-session-file";
 import {
   callView,
@@ -51,12 +59,6 @@ function isCount(value: unknown): value is number {
 /** The run time a record gives a child: Oh My Pi writes 0 for one that has not run yet. */
 function runTime(value: unknown): number | undefined {
   return isCount(value) && value > 0 ? value : undefined;
-}
-
-/** When the journal wrote the entry `raw`, by its own stamp. */
-function entryTime(raw: unknown): number | undefined {
-  const at = Date.parse(String(fields(raw)?.timestamp));
-  return Number.isFinite(at) ? at : undefined;
 }
 
 /** The key an image's cursor names its message by: a tool result by its call, any other message
@@ -332,7 +334,7 @@ export class OmpAgentStreamTools {
    *  too. */
   updated(toolCallId: string, toolName: string, partialResult: unknown, at: number): boolean {
     const details = fields(partialResult)?.details;
-    if (toolName !== "task") return this.#noteJob(toolCallId, namedJob(details));
+    if (toolName !== "task") return noteNamedJob(this.#work, toolCallId, namedJob(details));
     this.#noteTask(toolCallId, details, this.#calls.get(toolCallId)?.startedAt, at);
     return true;
   }
@@ -347,7 +349,7 @@ export class OmpAgentStreamTools {
       this.#noteTask(toolCallId, details, call.startedAt, at);
       return;
     }
-    this.#noteJob(toolCallId, namedJob(details));
+    noteNamedJob(this.#work, toolCallId, namedJob(details));
     if (toolName === "todo" && !isError) {
       const plan = todoPlan(details);
       if (plan !== undefined) this.#plan = { plan, toolCallId };
@@ -536,7 +538,7 @@ export class OmpAgentStreamTools {
     const intent = text(fields(call.part)?.intent) ?? record?.intent;
     const status: AgentStreamToolStatus | undefined =
       record?.ended !== undefined
-        ? this.#status(call.id, record.ended === "failed")
+        ? returnedStatus(this.#work, call.id, record.ended === "failed")
         : record?.startedAt !== undefined
           ? "in_progress"
           : streaming
@@ -567,7 +569,7 @@ export class OmpAgentStreamTools {
     if (toolCallId !== undefined) {
       status =
         scope === undefined
-          ? this.#status(toolCallId, failed)
+          ? returnedStatus(this.#work, toolCallId, failed)
           : (scope.statuses.get(toolCallId) ?? status);
     }
     return {
@@ -596,23 +598,6 @@ export class OmpAgentStreamTools {
     return images.length === 0 ? undefined : images;
   }
 
-  /** The status a call has once it returned: the work it started gives it where it started any
-   *  (`AgentWork.callStatus`), else its own error flag. */
-  #status(toolCallId: string, failed: boolean): AgentStreamToolStatus {
-    return this.#work.callStatus(toolCallId) ?? (failed ? "failed" : "completed");
-  }
-
-  /** The background job a call's result or update names (`namedJob`): the call started it, and
-   *  it ended where the record says so. Whether the record moved the job. No `task` call comes
-   *  here: the job its result names is its first background child, whose records `#noteTask`
-   *  reads. */
-  #noteJob(toolCallId: string, named: NamedJob | undefined): boolean {
-    if (named === undefined) return false;
-    const started = this.#work.jobStarted(named.job, toolCallId);
-    const ended = named.state !== "running" && this.#work.ended(named.job, { state: named.state });
-    return started || ended;
-  }
-
   /** The events a journal entry records (`jobRecord`): a result's job, a `task` result's
    *  children, the jobs a `wait` result or an `async-result` message reports, and the end of the
    *  session's process. */
@@ -639,12 +624,14 @@ export class OmpAgentStreamTools {
       this.#noteTask(toolCallId, details, startedAt, at);
       return;
     }
-    this.#noteJob(toolCallId, record.named);
+    noteNamedJob(this.#work, toolCallId, record.named);
     if (toolName === "wait") this.#noteJobs(fields(message.details)?.jobs, at);
   }
 
   /** A `task` call's details (`TaskToolDetails`), written at `at`: each child's progress, and
-   *  each one's result once it ended. A child the session forgot takes only its end from them. */
+   *  each one's result once it ended. A child the session forgot takes only its end from them.
+   *  They are all the call's work: the job its result names (`details.async`) is its first
+   *  background child. */
   #noteTask(
     toolCallId: string,
     raw: unknown,

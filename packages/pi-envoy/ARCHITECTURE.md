@@ -34,6 +34,7 @@ claude-envoy is the same design for Claude Code.
 
 - The live view's adapter (`src/agent-stream-tools.ts`) only maps Oh My Pi's records to lifecycle events of work: each child a `task` call starts and its progress and end, each background job a result names and its end, and the end of the session's process (`session_exit`).
   pi-shared alone derives the state of that work from them (`@legion/pi-shared/agent-work`): each child's state and times, both counts of the children left out, and the status of each call that started work, which its own result decides only where it started none.
+  A child's own page and its card read the statuses of its calls from its file by the same events and the same rule (`BranchCalls` in `src/omp-jobs.ts`), so a call reads alike in the session's rows and on a child's page.
   A record that says a child runs dates the run from the child's start, so a copy of a progress row the journal took before the child's end is older news than that end.
 
 ## Build and deploy
