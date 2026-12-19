@@ -16,7 +16,10 @@ module promise {
   pure val WINDOW = 1
   // Each run starts from one profile: its contexts, its starting state and the environment
   // events it may take (README.md, "Profiles").
-  pure val PROFILES = Set("window", "takeover", "move", "restore", "notificationsRestore", "restartRestore", "restartFanoutRestore", "authority", "absence")
+  pure val PROFILES = Set(
+    "window", "takeover", "move", "restore", "restoreDirect", "restoreTopic", "notificationsRestore",
+    "restartRestore", "restartRestoreDirect", "restartRestoreTopic", "restartFanoutRestore", "authority", "absence"
+  )
   pure val NEVER = 1000
   // The restored_through of a mailbox stream identity that no restore created: catch-up's tail
   // answer names none for it.
@@ -137,9 +140,20 @@ module promise {
     else if (c == "O") Set("A")
     else Set()
 
+  // The profile a split profile is of. restoreDirect and restartRestoreDirect publish a direct
+  // message alone, and restoreTopic and restartRestoreTopic a B message alone, each otherwise as
+  // its base profile, so that the base profile's runs split between two manifest rows whose TLC
+  // runs each fit the ci limit (README.md, "Rows").
+  pure def baseOf(p: str): str =
+    if (p == "restoreDirect" or p == "restoreTopic") "restore"
+    else if (p == "restartRestoreDirect" or p == "restartRestoreTopic") "restartRestore"
+    else p
+
   // The records the environment can publish.
   pure def menu(p: str): Set[Src] =
-    if (p == "window") Set(msg("A"))
+    if (p == "restoreDirect" or p == "restartRestoreDirect") Set(msg("D"))
+    else if (p == "restoreTopic" or p == "restartRestoreTopic") Set(msg("B"))
+    else if (p == "window") Set(msg("A"))
     else if (p == "takeover") Set(follow("O", "B"), msg("B"))
     else if (p == "move") Set(msg("A"), msg("B"))
     else if (restoreProfile(p)) Set(msg("D"), msg("B"))
@@ -156,31 +170,34 @@ module promise {
     else if (p == "authority") Map("publish" -> 2, "tick" -> 1, "pass" -> 1)
     else Map("publish" -> 2, "off" -> 1, "tick" -> 1, "expire" -> 1, "retire" -> 1)
 
-  action initProfile(p: str): bool = all {
-    PROFILES.contains(p),
-    env' = { profile: p, now: 0, budget: budgetsOf(p) },
-    stream' = if (restoreProfile(p)) [msg("D"), msg("D")] else [],
-    mailbox' = {
-      sid: 1,
-      restoredThrough: NO_RESTORE,
-      fences: [{ term: 1, at: 0 }],
-      items: if (restoreProfile(p)) [newItem("O", "copy", 1, Set(), 1, 0), newItem("O", "copy", 2, Set(), 1, 0)] else [],
-    },
-    fanout' = if (restoreProfile(p)) {
-      ...START_FANOUT,
-      cp: { seq: 2, applied: Set(), term: 1, rev: 3 }, kvRev: 3, acked: 2, copied: Set(1, 2),
-      procs: START_PROCS.set(1, { ...START_PROCS.get(1), cur: 3 }),
-    } else START_FANOUT,
-    clients' = CONTEXTS.mapBy(c =>
-      if (restoreProfile(p) and c == "O") { ...UP, mseq: 2, rseq: 2, srcSeq: 2 }
-      else if (initialTopics(p, c) != Set()) UP
-      else IDLE),
-    fate' = if (restoreProfile(p)) Map(("s1", 1) -> "delivered", ("s1", 2) -> "delivered") else Map(),
-  }
+  action initProfile(p: str): bool =
+    val b = baseOf(p)
+    all {
+      PROFILES.contains(p),
+      env' = { profile: p, now: 0, budget: budgetsOf(b) },
+      stream' = if (restoreProfile(b)) [msg("D"), msg("D")] else [],
+      mailbox' = {
+        sid: 1,
+        restoredThrough: NO_RESTORE,
+        fences: [{ term: 1, at: 0 }],
+        items: if (restoreProfile(b)) [newItem("O", "copy", 1, Set(), 1, 0), newItem("O", "copy", 2, Set(), 1, 0)] else [],
+      },
+      fanout' = if (restoreProfile(b)) {
+        ...START_FANOUT,
+        cp: { seq: 2, applied: Set(), term: 1, rev: 3 }, kvRev: 3, acked: 2, copied: Set(1, 2),
+        procs: START_PROCS.set(1, { ...START_PROCS.get(1), cur: 3 }),
+      } else START_FANOUT,
+      clients' = CONTEXTS.mapBy(c =>
+        if (restoreProfile(b) and c == "O") { ...UP, mseq: 2, rseq: 2, srcSeq: 2 }
+        else if (initialTopics(b, c) != Set()) UP
+        else IDLE),
+      fate' = if (restoreProfile(b)) Map(("s1", 1) -> "delivered", ("s1", 2) -> "delivered") else Map(),
+    }
 
   // ------------------------------------------------------------------ reads
 
-  def profile: str = env.profile
+  // The base profile of the run: every rule but the menu reads this (baseOf).
+  def profile: str = baseOf(env.profile)
   def now: int = env.now
   def src(i: int): Src = stream[i - 1]
   def items: List[Item] = mailbox.items
@@ -294,20 +311,33 @@ module promise {
       not(fate.keys().contains((sessionOf(c), i))) and
       not(kept.indices().exists(a => sessionOf(kept[a].ctx) == sessionOf(c) and kept[a].src == i)))
 
+  // Whether a restore of ENVOY_NOTIFICATIONS whose context_records_through is through affects
+  // context c: whether c's head key held a value other than a creation record when fan-out read
+  // the head keys as it adopted the restored stream's identity. That read decides the set, so a
+  // replacing registration neither adds nor removes a context. The head holds a value for a
+  // context registered at the start and for one with any context record stored at or below
+  // through, which the restore kept or lost; the bucket keeps every record. The model takes that
+  // read in the restore's own step, so no context registers between the restore and the read.
+  def affectedBy(c: str, through: int): bool =
+    through != NO_RESTORE and (
+      initialTopics(profile, c) != Set() or 1.to(through).exists(i => isContextRecord(src(i)) and src(i).ctx == c))
+
   // The stream_replaced markers fan-out stores after a restore that kept the mailbox messages
-  // kept and lost the source records lost: one in the mailbox of each context that the records in
-  // known register before position before, covering what the restore lost for that context.
-  def replacedMarkers(t: int, known: Set[int], before: int, kept: List[Item], lost: Set[int]): List[Item] =
+  // kept and lost the source records lost, whose context_records_through is through: one in the
+  // mailbox of each context that the records in known register before position before and that
+  // the restore affects, covering what the restore lost for that context.
+  def replacedMarkers(t: int, known: Set[int], before: int, kept: List[Item], lost: Set[int], through: int): List[Item] =
     COPY_ORDER.foldl([], (acc, c) =>
-      if (not(registeredIn(known, c, before))) acc
+      if (not(registeredIn(known, c, before) and affectedBy(c, through))) acc
       else acc.append(newItem(c, "stream_replaced", 0, lostFor(c, kept, lost), t, now)))
 
   // The stream_replaced marker fan-out stores right after the registration marker of the record
-  // at i, when that registration committed before the restore of ENVOY_NOTIFICATIONS and its
-  // context has no marker of the restore yet, because fan-out had not applied it then.
+  // at i, when the restore of ENVOY_NOTIFICATIONS affects its context, judged by whether its head
+  // held a value at the restore rather than by this registration, and its context has no marker
+  // of the restore yet, because fan-out had not applied it then.
   def lateReplacedMarker(t: int, i: int): List[Item] =
     val e = src(i)
-    if (e.kind == "register" and not(e.lost) and e.rev <= fanout.contextRecordsThrough and
+    if (e.kind == "register" and not(e.lost) and affectedBy(e.ctx, fanout.contextRecordsThrough) and
         not(items.indices().exists(a => items[a].ctx == e.ctx and items[a].kind == "stream_replaced")))
       [newItem(e.ctx, "stream_replaced", 0, lostFor(e.ctx, items, everything.filter(x => src(x).lost)), t, now)]
     else []
@@ -665,7 +695,7 @@ module promise {
   // ------------------------------------------------------------------ environment
 
   action publish(e: Src): bool = all {
-    allowed("publish"), menu(profile).contains(e),
+    allowed("publish"), menu(env.profile).contains(e),
     stream' = stream.append({ ...e, at: if (e.topic == "G") now else 0 }),
     env' = spend("publish"), mailbox' = mailbox, fanout' = fanout, clients' = clients, fate' = fate,
   }
@@ -719,7 +749,7 @@ module promise {
   // marker (lateReplacedMarker).
   action restartOwner: bool =
     val t = fanout.owner.term
-    val markers = replacedMarkers(t, fanout.cp.applied, fanout.cp.seq + 1, items, everything.filter(i => src(i).lost))
+    val markers = replacedMarkers(t, fanout.cp.applied, fanout.cp.seq + 1, items, everything.filter(i => src(i).lost), fanout.contextRecordsThrough)
     val out = appendItems(markers)
     val fenced = { ...mailbox, fences: mailbox.fences.append({ term: t, at: items.length() }) }
     all {
@@ -831,7 +861,7 @@ module promise {
     val p = proc(t)
     val kept = items.slice(0, k)
     val fences = mailbox.fences.select(f => f.at <= k)
-    val markers = replacedMarkers(t, p.applied, boundary(p), kept, (j + 1).to(stream.length()))
+    val markers = replacedMarkers(t, p.applied, boundary(p), kept, (j + 1).to(stream.length()), stream.length())
     val cleared = CONTEXTS.mapBy(c => { ...client(c), live: [] })
     val written = markers.foldl((kept, cleared), (acc, w) =>
       (acc._1.append(w), acc._2.set(w.ctx, frame(acc._2.get(w.ctx), acc._1.length() + 1))))
@@ -857,16 +887,26 @@ module promise {
   // client sees a new mailbox_stream_id. Fan-out stores the restore's stream_replaced markers as
   // after a restore of both streams, and rebuilds from the newest source the mailbox stream holds
   // up to the source it had reached.
-  action restoreNotifications(j: int): bool =
+  // With replace, the library registers N again after the restore and before the source lands
+  // N's lost records again, so the source lands N's head alone: the replacing registration, at a
+  // revision of its own above context_records_through. N's head held a value at the restore, so
+  // the restore affects N still. It is allowed where the restore lost N's registration and N has
+  // not started, and N then reads from the replacing registration. The model tells registrations
+  // apart by revision alone, so the replacement keeps N's topics.
+  action restoreNotifications(j: int, replace: bool): bool =
     val t = if (proc(1).role == "active") 1 else 2
     val p = proc(t)
-    val out = appendItems(replacedMarkers(t, p.applied, boundary(p), items, (j + 1).to(stream.length())))
+    val out = appendItems(replacedMarkers(t, p.applied, boundary(p), items, (j + 1).to(stream.length()), stream.length()))
+    val relanded = stream.slice(j, stream.length()).foldl(restoredStream(j), (acc, e) =>
+      if (isContextRecord(e) and not(replace and e.ctx == "N")) acc.append(e) else acc)
+    val g = relanded.length() + 1
     all {
       restoreAllowed("notifications"), p.role == "active", j >= 0, j <= stream.length(),
-      stream' = stream.slice(j, stream.length()).foldl(restoredStream(j), (acc, e) =>
-        if (isContextRecord(e)) acc.append(e) else acc),
+      not(replace) or (registrationOf("N") > j and client("N").st == "idle"),
+      stream' = if (replace) relanded.append({ ...NO_SRC, kind: "register", ctx: "N", topics: topicsOf(everything, "N", stream.length() + 1), rev: g })
+        else relanded,
       mailbox' = { ...mailbox, items: out._1 },
-      clients' = out._2,
+      clients' = if (replace) out._2.set("N", { ...out._2.get("N"), reg: g }) else out._2,
       fanout' = { ...fanout, rebuildAt: rebuildFrom(items), rebuildTo: boundary(p), contextRecordsThrough: stream.length() },
       env' = spend("restore"), fate' = fate,
     }
@@ -902,7 +942,7 @@ module promise {
     readEnabled(c) or liveEnabled(c) or heartbeatEnabled(c) or client(c).st == "waiting" or client(c).st == "off"
 
   action environmentStep: bool = any {
-    nondet e = menu(profile).oneOf()
+    nondet e = menu(env.profile).oneOf()
     publish(e),
     nondet c = CONTEXTS.oneOf()
     any { loseFrame(c), stall(c), goOff(c) },
@@ -912,7 +952,7 @@ module promise {
     nondet k = 0.to(items.length()).oneOf()
     any { nondet j = 0.to(stream.length()).oneOf() restore(k, j), expire(k) },
     nondet s = 0.to(stream.length()).oneOf()
-    any { restoreFanout(s), restoreNotifications(s) },
+    any { restoreFanout(s), restoreNotifications(s, false), restoreNotifications(s, true) },
   }
 
   action fanoutStep: bool = nondet t = Set(1, 2).oneOf() any {
@@ -1028,7 +1068,6 @@ module deliveryPromise {
   // Witnesses that each outcome, and the mechanisms the faults break, are reachable.
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
-  observation storeLossGapSeen = settledWith("store_loss")
   observation contextRetiredGapSeen = settledWith("context_retired")
   observation repositoryWithheldGapSeen = settledWith("repository_withheld")
   // After a takeover, the new owner copied a B message, which reaches O only through the quiet
@@ -1148,7 +1187,7 @@ module deliveryPromise {
   // registration, the newest source the mailbox stream holds, writes rebuild_complete in both.
   run notificationsRestoreTest = initProfile("notificationsRestore")
     .then(registerN).then(copyStep(1)).then(commitStep(1)).then(publish(msg("D")))
-    .then(restoreNotifications(3))
+    .then(restoreNotifications(3, false))
     .expect(mailbox.sid == 1 and fanout.rebuildAt == 3 and fanout.rebuildTo == 4 and
       itemAt(5).ctx == "N" and itemAt(5).kind == "stream_replaced" and itemAt(5).cover == Set(4))
     .then(rebuildStep(1)).then(rebuildStep(1)).then(copyStep(1)).then(commitStep(1))
@@ -1161,7 +1200,7 @@ module deliveryPromise {
   // registration committed before the restore, so fan-out stores N's stream_replaced marker right
   // after its registration marker, and it covers B.
   run notificationsOnlyPathTest = initProfile("notificationsRestore")
-    .then(registerN).then(publish(msg("B"))).then(restoreNotifications(3))
+    .then(registerN).then(publish(msg("B"))).then(restoreNotifications(3, false))
     .then(rebuildStep(1)).then(rebuildStep(1))
     .then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1))
     .then(startN)
@@ -1177,7 +1216,7 @@ module deliveryPromise {
   // stream_replaced marker right after the registration marker of the record at 5, and it covers
   // B. N keeps its first pair (README.md, "What it leaves out"), so it reads its merged view.
   run relandedRegistrationTest = initProfile("notificationsRestore")
-    .then(registerN).then(publish(msg("B"))).then(restoreNotifications(2))
+    .then(registerN).then(publish(msg("B"))).then(restoreNotifications(2, false))
     .expect(src(3).lost and src(4).lost and src(5).kind == "register" and src(5).rev == 3 and not(src(5).lost))
     .then(rebuildStep(1)).then(rebuildStep(1))
     .then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1))
@@ -1186,6 +1225,24 @@ module deliveryPromise {
     .then(startN)
     .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "store_loss" and client("N").reg == 3)
+
+  // The same restore loses N's registration R1 and B, but the library registers N again before
+  // the source lands R1 again, so the source lands the replacing registration alone, at 5 with
+  // revision 5, above context_records_through 4, and fan-out never applies R1. N's head held R1
+  // at the restore, so the restore affects N: fan-out stores N's stream_replaced marker right
+  // after the registration marker of the replacement, and it covers B. Judged by the
+  // replacement's own revision, N would get no marker and B no gap.
+  run replacedRegistrationTest = initProfile("notificationsRestore")
+    .then(registerN).then(publish(msg("B"))).then(restoreNotifications(2, true))
+    .expect(src(3).lost and src(4).lost and src(5).kind == "register" and src(5).rev == 5 and
+      not(src(5).lost) and stream.length() == 5 and affectedBy("N", 4) and fanout.contextRecordsThrough == 4)
+    .then(rebuildStep(1)).then(rebuildStep(1))
+    .then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1))
+    .expect(itemAt(6).ctx == "N" and itemAt(6).kind == "register" and itemAt(6).src == 5 and
+      itemAt(7).ctx == "N" and itemAt(7).kind == "stream_replaced" and itemAt(7).cover == Set(4))
+    .then(startN)
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "store_loss" and client("N").reg == 5)
 
   // A restore of envoy_fanout returns its checkpoint and context state to before N's
   // registration: the rebuild stores O's copy of D2 once more, a repeat, applies N's
@@ -1311,16 +1368,34 @@ module deliveryPromise {
     .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "retention")
 }
 
-// The rows delivery-promise-restore, delivery-promise-notifications-restore,
-// delivery-promise-restart-restore and delivery-promise-restart-fanout-restore: each declares
-// deliveryPromise's properties over one restore profile, with the witnesses that profile reaches.
-// Each takes the bodies from module promise, as deliveryPromise does, and imports no other row's
-// module: `quint compile --target=tlaplus`, which TLC reads, fails to flatten a module that
+// The rows of the restore profiles: each declares deliveryPromise's properties over one profile,
+// with the witnesses that profile reaches. The restore and restartRestore profiles each run in two
+// rows, one for each message they can publish (baseOf), so that each row's TLC run fits the ci
+// limit. Each takes the bodies from module promise, as deliveryPromise does, and imports no other
+// row's module: `quint compile --target=tlaplus`, which TLC reads, fails to flatten a module that
 // imports deliveryPromise under a name.
-module restoreRow {
+module restoreDirectRow {
   import promise.*
 
-  action init = initProfile("restore")
+  action init = initProfile("restoreDirect")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restoreTopicRow {
+  import promise.*
+
+  action init = initProfile("restoreTopic")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
@@ -1353,10 +1428,28 @@ module notificationsRestoreRow {
   observation storeLossGapSeen = settledWith("store_loss")
 }
 
-module restartRestoreRow {
+module restartRestoreDirectRow {
   import promise.*
 
-  action init = initProfile("restartRestore")
+  action init = initProfile("restartRestoreDirect")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restartRestoreTopicRow {
+  import promise.*
+
+  action init = initProfile("restartRestoreTopic")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
