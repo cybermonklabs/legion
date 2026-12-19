@@ -16,6 +16,10 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-takes")
 
+/** How long the clock reads a run's millisecond after the run, in real time: long enough that the
+ *  queue's wait loop runs, and short of the 50 ms it waits at most (`codexTakes`' `queue`). */
+const RUN_MILLISECOND_HELD_MS = 10
+
 /** A completed UserMessage of `text`, with the client id `clientId` where it has one. */
 function userLine(id: string, text: string, clientId?: string): string {
   return `${JSON.stringify({
@@ -101,15 +105,16 @@ test("a queue's return is no take: each run's own row takes its message, among i
   const codex = await storingCodex(directory)
   const takes = codexTakes(directory, refuseWarnings)
   const runs: { readonly argument: string; readonly clientId: string }[] = []
-  // The first clock read after the first run reads the millisecond that run made its id in, as on
-  // a host where a run exits within it: the second run's record must still start later.
+  // After the first run, the clock reads the millisecond that run made its id in for a few real
+  // milliseconds, as on a host where a run exits within it: the second run's record must still
+  // start later, so the queue waits out that millisecond.
   const realNow = Date.now
-  let runMillisecondRead = false
+  let heldFrom: number | undefined
   Date.now = () => {
-    const made = runMillisecondRead ? undefined : codex.made()
+    const made = codex.made()
     if (made === undefined) return realNow()
-    runMillisecondRead = true
-    return made
+    heldFrom ??= performance.now()
+    return performance.now() - heldFrom < RUN_MILLISECOND_HELD_MS ? made : realNow()
   }
   try {
     for (const messageId of ["first", "second"]) {
@@ -124,7 +129,7 @@ test("a queue's return is no take: each run's own row takes its message, among i
   } finally {
     Date.now = realNow
   }
-  expect(runMillisecondRead).toBe(true)
+  expect(heldFrom).toBeDefined()
   const [first, second] = runs
   if (first === undefined || second === undefined) throw new Error("a queue run kept nothing")
   expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
@@ -152,6 +157,30 @@ test("a queue's return is no take: each run's own row takes its message, among i
   } finally {
     follower.stop()
   }
+})
+
+test("a queue settles though the wall clock stops after its run: no later write waits on it", async () => {
+  const directory = scratch()
+  const journal = join(directory, "rollout.jsonl")
+  await writeFile(journal, "")
+  const codex = await storingCodex(directory)
+  const takes = codexTakes(directory, refuseWarnings)
+  const realNow = Date.now
+  const stopped = realNow()
+  Date.now = () => stopped
+  try {
+    for (const messageId of ["first", "second"]) {
+      await takes.queue(
+        codex.command,
+        "thread",
+        { content: "identical body", take: { sessionId: "recipient", messageId } },
+        journal,
+      )
+    }
+  } finally {
+    Date.now = realNow
+  }
+  expect((await codex.run()).argument).toBe("identical body")
 })
 
 test("a fitted long queue's row takes the message of the recipient it was sent for, across /new, and the whole words take nothing", async () => {

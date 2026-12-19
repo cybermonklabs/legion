@@ -57,7 +57,11 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
   }
 }
 
-/** Resolves once `Date.now()` reads later than `at`. */
+/** The longest a queue waits for the wall clock to leave its run's millisecond: a clock that stops
+ *  or steps back must not hold the write, and every later one behind it (`./codex-delivery`). */
+const CLOCK_PAST_MAX_MS = 50
+
 async function clockPast(at: number): Promise<void> {
-  while (Date.now() <= at) await delay(1)
+  const deadline = performance.now() + CLOCK_PAST_MAX_MS
+  while (Date.now() <= at && performance.now() < deadline) await delay(1)
 }
