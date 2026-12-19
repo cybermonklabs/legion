@@ -268,9 +268,7 @@ type twoTreeHarness struct {
 	store                          *store.Store
 	viaSupport                     bool
 	issue                          string
-	// tmuxPath is the tmux the harness itself runs, as hosttool.Path names it, and tmuxDir holds
-	// only a link to it for the daemon's PATH (tmuxOnlyDir).
-	tmuxPath, tmuxDir string
+	tmuxPath, tmuxDir              string
 }
 
 func newTwoTreeHarness(t *testing.T, cfg config.Config, home, profile, proxy, ca string) *twoTreeHarness {
@@ -286,10 +284,8 @@ func newTwoTreeHarness(t *testing.T, cfg config.Config, home, profile, proxy, ca
 	return h
 }
 
-// tmuxOnlyDir is a directory of the test's own whose one entry is tmux, a link to program (the
-// host's tmux, hosttool.Path's), for the PATH of what a test starts under a HOME of its own, and
-// of a daemon right after its launcher directory: a mise shim of tmux exits under any HOME but the
-// caller's, and an older daemon build reads no LEGION_TMUX_PATH and looks tmux up on PATH.
+// Older daemon builds ignore LEGION_TMUX_PATH, so their PATH must bypass mise shims under the
+// test's HOME while keeping the daemon's launcher directory first.
 func tmuxOnlyDir(t *testing.T, program string) string {
 	t.Helper()
 	dir := t.TempDir()

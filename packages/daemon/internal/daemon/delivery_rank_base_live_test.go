@@ -243,11 +243,6 @@ github_apps:
 	return stop
 }
 
-// archivedDaemonEnv is the environment an archived `legion` runs in under home: the configured
-// state's launcher directory first on PATH, then tmuxDir (tmuxOnlyDir), the binary's directory and
-// the existing tool path, the OMP stand-in's wrapper, the held listen socket as fd 3, a tmux server
-// of home's own, every HTTPS request through the loopback GitHub's CONNECT proxy, and the proxy's
-// certificate authority trusted.
 func archivedDaemonEnv(home, stateDir, tmuxDir, legion, wrapper, proxy, ca string) []string {
 	path := strings.Join([]string{workerbin.LauncherDir(stateDir), tmuxDir, filepath.Dir(legion), os.Getenv("PATH")}, string(os.PathListSeparator))
 	return append(fixtureenv.Isolated(home), "PATH="+path, "LEGION_GH_PATH="+os.Getenv("LEGION_GH_PATH"), "LEGION_OMP_PATH="+wrapper,

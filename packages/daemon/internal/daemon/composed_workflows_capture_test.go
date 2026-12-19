@@ -278,7 +278,7 @@ func composedDump(t *testing.T, name, dsn string) {
 	if err != nil {
 		t.Fatalf("capture %s: normalize the test database connection: %v", name, err)
 	}
-	// This file cannot import hosttool: it also compiles inside the producer archive at 4803fa09,
+	// This file cannot import hosttool: it also compiles inside the pinned producer's archive,
 	// which has no packages/envoy/hosttool.
 	resolved, err := exec.Command("python3", "-I", "-c", "import sys; print(sys.executable)").Output()
 	python := strings.TrimSpace(string(resolved))

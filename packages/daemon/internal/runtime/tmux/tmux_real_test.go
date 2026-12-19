@@ -183,8 +183,7 @@ func randomHex(t *testing.T, n int) string {
 // idempotent (tmux reports an already-exited or never-created server without creating one), so
 // running it unconditionally once this process dies is safe whether or not a server ever existed.
 // newRig's Cleanup kills the watchdog outright once its own kill-server returns, so the watchdog
-// never outlives both the test and the server it guards. It runs the rig's tmux (requireTmux) by
-// its path, tmuxPath.
+// never outlives both the test and the server it guards.
 func armOrphanWatchdog(t *testing.T, tmuxPath, session string, env []string) *exec.Cmd {
 	t.Helper()
 	script := fmt.Sprintf(
