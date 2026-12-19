@@ -60,6 +60,13 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
+	reader := tests
+	if *neither {
+		reader = func(fset *token.FileSet, path string) ([]string, []string, error) {
+			refusals, err := negations(fset, path)
+			return nil, refusals, err
+		}
+	}
 	fset := token.NewFileSet()
 	out := bufio.NewWriter(os.Stdout)
 	in := bufio.NewScanner(os.Stdin)
@@ -67,13 +74,7 @@ func main() {
 	read := 0
 	for in.Scan() {
 		path := in.Text()
-		var names, refusals []string
-		var err error
-		if *neither {
-			refusals, err = negations(fset, path)
-		} else {
-			names, refusals, err = tests(fset, path)
-		}
+		names, refusals, err := reader(fset, path)
 		if err != nil {
 			fail(err)
 		}

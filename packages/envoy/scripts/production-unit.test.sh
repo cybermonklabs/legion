@@ -3,7 +3,7 @@
 # - a same-named twin pair runs the untagged twin's test too, and a `!(testhooks)` file is found;
 # - the run list holds a test with an unnamed *testing.T parameter, one under an aliased testing
 #   import and one whose signature is split over lines, and no method or Test<lower-case>
-#   function; its control: the script with the sed read it had before testfuncs passes having
+#   function; its control: a copy of the script that reads the run list with sed passes having
 #   run the plain test alone;
 # - a function named as a test with another signature fails the read, naming it;
 # - a fuzz target alone in an untagged-only file, and an example beside a test, fail the read,
@@ -110,9 +110,9 @@ out=$(unit "$shapes")
 check "it runs TestAliased, TestNormal, TestSplit and TestUnnamed, not TestMethod or Testable, and passes" \
   "$(holds "4 test(s) passed untagged: TestAliased TestNormal TestSplit TestUnnamed")" "$(exits 0)"
 
-echo "control: production-unit.sh with the sed read it had before testfuncs drops those three tests"
+echo "control: a copy of production-unit.sh that reads the run list with sed drops those three tests"
 mkdir "$work/sed-read"
-# The read before testfuncs: each line `func TestX(<name> *testing.T)...` of each file.
+# The sed read: each line `func TestX(<name> *testing.T)...` of each file.
 cat >"$work/sed-read/read.sh" <<'EOF'
 declared=$(for file in "${files[@]}"; do sed -nE "s|^func (Test[A-Za-z0-9_]*)\([A-Za-z0-9_]+ \*testing\.T\).*|${file%/*} \1|p" "$file"; done)
 EOF

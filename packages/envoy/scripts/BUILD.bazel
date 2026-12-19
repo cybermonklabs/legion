@@ -352,7 +352,7 @@ harness_test(
 
 # Job test-arm64: production-unit.sh (//packages/envoy:production_unit) over fixture modules, with
 # the declared go and jq: the twin, `!(testhooks)` and test-shape reads of its run list (testfuncs),
-# with a control that runs the sed read it had before, the refusals of a fuzz target and of an
+# with a control copy that reads the run list with sed, the refusals of a fuzz target and of an
 # example, which Fuzzy and Examples do not trip, the refusal of a test file both builds leave out
 # under a constraint that negates testhooks, in a package both builds list, in one only the
 # untagged build lists and in one under smoke alone that neither lists, beside natslive and

@@ -175,6 +175,9 @@ the test files only the untagged build compiles (`scripts/testfuncs` reads them 
 as `go test` does), and each production-path test its target names (`<package directory>:<test>`,
 a test both builds compile), untagged, and fails unless each reports its own pass and `go test`
 exits 0.
+It also fails on a fuzz target or an example in such a file, which `go test -run` would run beside
+the tests, and on a test file of the module that neither build compiles whose `//go:build` line
+negates `testhooks` (such as `natslive && !testhooks`), whose tests no run compiles.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
