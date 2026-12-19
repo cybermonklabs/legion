@@ -42,7 +42,7 @@
 // a few hundred bytes of log; Postgres forces a checkpoint before and after the copy.
 //
 // The harness changes no setting of the server: fsync, full_page_writes and max_wal_size belong
-// to the whole server DatabaseURLEnv names, which can hold other databases (the one
+// to the whole server testdb.Server answers, which can hold other databases (the one
 // packages/envoy/scripts/dev-postgres.sh runs holds the local Dispatch's), and a change to them
 // outlives the run. It sets one setting of each database it makes, which goes with the database:
 // JIT is off (testdb.WithoutJIT), as on production's database. Open's template also turns
@@ -77,9 +77,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -88,18 +88,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testservicetiming"
 )
-
-// DatabaseURLEnv names the Postgres server the tests run against. Its database path is ignored:
-// the admin connection uses the postgres database, and every test gets a database of its own.
-const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
-
-// DatabaseURLFromEnv, where it is set, names another variable that names the server in place of
-// DatabaseURLEnv, for a test binary whose tests need a server of their own: the Bazel target
-// //packages/envoy/internal/dispatch/api:api_pg_stat_test sets it to DISPATCH_PG_STAT_DATABASE_URL,
-// the URL its service gives of a Postgres of its own that preloads pg_stat_statements. Where the
-// variable it names is unset or empty, the server is DatabaseURLEnv's, so a run that sets only
-// DatabaseURLEnv still chooses the server.
-const DatabaseURLFromEnv = "DISPATCH_TEST_DATABASE_URL_FROM"
 
 var shared struct {
 	// main is set by Run before the package's tests run; Open refuses to run without it, since
@@ -395,14 +383,14 @@ const searchItemsStatistics = `alter table search_items set (autovacuum_enabled 
 // here changes that template's name.
 var templateSteps = []string{embeddingsStatistics, searchItemsStatistics}
 
-// ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
-// unset, and opens the admin pool, once: here, in the first test that asks, with that test's
+// ready makes sure the package's TestMain runs Run, skips t when no server is set (testdb.Server),
+// and opens the admin pool, once: here, in the first test that asks, with that test's
 // connect end, unless RunEager or RunEagerBuilt opened it before the tests to make the templates
 // its TestMain names. It makes no template: Run resolves Open's in TestMain, on a connection of its
 // own (templateConn) and not on the admin pool, RunEager and RunEagerBuilt make the templates their
 // TestMain names, and the first test that asks makes any other (OpenFrom, OpenFilled, OpenBuilt). The
-// server's URL is kept as DISPATCH_TEST_DATABASE_URL names it, with no bound of this package's
-// (shared.server), so no connect inherits the bound of whoever opened the pool. Each connect
+// server's URL is kept as its variable names it (testdb.ServerVariable), with no bound of this
+// package's (shared.server), so no connect inherits the bound of whoever opened the pool. Each connect
 // string this package hands out instead takes, when it is made, the seconds left until the test
 // binary's deadline less testwait's margin (testdb.WithConnectDeadline), not pgx's default (two
 // minutes in a pool, no bound through pgx.Connect): a clone's store, Empty's URL, and the URL each
@@ -412,7 +400,7 @@ var templateSteps = []string{embeddingsStatistics, searchItemsStatistics}
 // (openAdmin). A pool opened from such a string measures its bound from when the string was made:
 // a connection it makes s seconds later can end s seconds past the binary's deadline less the
 // margin, which a migrate, made and run at once, and a test's own store keep within the margin
-// unless the test runs on for longer than it. The admin URL is read (serverFromEnv) before the
+// unless the test runs on for longer than it. The admin URL is read (testdb.Server) before the
 // Once, so a URL that cannot be read fails each test that asks, and never leaves the Once done with
 // no admin pool for a later test to call.
 func ready(t testing.TB) {
@@ -420,44 +408,12 @@ func ready(t testing.TB) {
 	if !shared.main {
 		t.Fatal("storetest.Open needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }, or storetest.Run around another harness's Main")
 	}
-	raw, set, err := serverFromEnv()
-	if !set {
-		t.Skip(serverVariable() + " must be set to run Postgres-backed Dispatch tests")
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	raw := testdb.SkipWithoutServer(t)
 	end, bounded := testdb.ConnectEnd(t)
 	shared.once.Do(func() { shared.err = openAdmin(raw, end, bounded) })
 	if shared.err != nil {
 		t.Fatalf("open the admin pool: %v", shared.err)
 	}
-}
-
-// serverVariable is the variable that names the server: the one DISPATCH_TEST_DATABASE_URL_FROM
-// names where that one is set and not empty, and DISPATCH_TEST_DATABASE_URL otherwise.
-func serverVariable() string {
-	if from := os.Getenv(DatabaseURLFromEnv); from != "" && os.Getenv(from) != "" {
-		return from
-	}
-	return DatabaseURLEnv
-}
-
-// serverFromEnv reads the server's variable (serverVariable) for ready, eagerServer and
-// findOrMakeOpen: raw is its value, set is whether it names one, and err, where it does not parse,
-// is a fixed text that carries nothing of the URL. url.Parse's error quotes the URL, and even the
-// error it wraps can (an invalid port's quotes what follows the authority's last colon, which for a
-// password holding an unescaped '#', '/' or '?' is the password's first part).
-func serverFromEnv() (raw string, set bool, err error) {
-	variable := serverVariable()
-	raw = os.Getenv(variable)
-	if raw == "" {
-		return "", false, nil
-	}
-	if _, err = url.Parse(raw); err != nil {
-		return "", true, errors.New(variable + " does not parse")
-	}
-	return raw, true, nil
 }
 
 // clone returns a store on a new database cloned from template, dropped after t ends, and logs
@@ -502,8 +458,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 // Open's, take it (clone, makeTemplate).
 func createFrom(from string, again func() (string, error), create func(from string) error) (string, error) {
 	err := create(from)
-	var pgError *pgconn.PgError
-	if again == nil || !errors.As(err, &pgError) || pgError.Code != "3D000" {
+	if again == nil || !store.ReadSQLState(err).Is(pgerrcode.InvalidCatalogName) {
 		return from, err
 	}
 	resolved, againErr := again()
@@ -1309,12 +1264,12 @@ func runPackage(run func() int, from []From, filled []Filled, built []Built) int
 }
 
 // eagerServer is the server Run resolves Open's template on, and RunEager, RunEagerFrom and
-// RunEagerBuilt make their templates on: the one serverVariable's variable names. It answers
+// RunEagerBuilt make their templates on: the one testdb.Server answers. It answers
 // false where they make none: the variable is unset or cannot be parsed, for which ready skips or
 // fails each test that asks, or the command line names -test.list, under which m.Run lists the
 // tests and runs none. It parses the command line when nothing has yet, as m.Run would.
 func eagerServer() (string, bool) {
-	raw, set, err := serverFromEnv()
+	raw, set, err := testdb.Server()
 	if !set || err != nil {
 		return "", false
 	}
@@ -1512,8 +1467,7 @@ func dropThenForce(name, what string) string {
 		if err = teardownExec(name, "drop database "+name); err == nil {
 			return ""
 		}
-		var pgError *pgconn.PgError
-		if !errors.As(err, &pgError) || pgError.Code != "55006" || time.Now().After(deadline) {
+		if !store.ReadSQLState(err).Is(pgerrcode.ObjectInUse) || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(dropPause)
@@ -1552,7 +1506,7 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 	server, err := url.Parse(raw)
 	if err != nil {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
-		return fmt.Errorf("%s does not parse", DatabaseURLEnv)
+		return fmt.Errorf("%s does not parse", testdb.ServerVariable())
 	}
 	shared.server = *server
 	ctx := context.Background()
