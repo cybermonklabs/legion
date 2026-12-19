@@ -369,12 +369,6 @@ compare_against_head() {
   fi
 }
 
-# raise_result COMMAND...: COMMAND's exit status, printed, as a check's result.
-raise_result() {
-  "$@"
-  echo $?
-}
-
 # raise_updates FILE: the count of updates of ENVOY_CI_EVENTS the API watch file FILE holds.
 raise_updates() { awk -F'\t' '$2 == "$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS"' "$1" | wc -l; }
 
@@ -396,10 +390,9 @@ raise_violations() { cat "$OUT/$1"-nats-*.log 2> /dev/null | grep -cF "Publish V
 # it raises the limit to the head's row with one update that changes max_bytes alone, so the
 # 3-minute window stays; the base's listener started again sends no update and logs the
 # difference; and the head's envoy-infra topology check names nothing of the stream but that
-# window. The control runs the head's listener on a hub whose callout grants the base's natsgrant
-# (build_all's hub-base): its start ends at the refused read of dispatch-ci and sends no update.
+# window. Then its control (raise_control).
 part_raise() {
-  local base_mb head_mb n1 n2 n3 rc ne refused
+  local base_mb head_mb updates_before_head updates_after_head updates_after_base rc
   base_mb=$(jq '.surface.raise.base_max_bytes' "$SETFILE")
   head_mb=$(jq '.surface.raise.head_max_bytes' "$SETFILE")
   log "==== raise: ENVOY_CI_EVENTS made by the base's listener at $base_mb B, then the head's listener started on it (row $head_mb B)"
@@ -422,17 +415,16 @@ part_raise() {
     rc=$?
     cut -c1-300 "$OUT/$SET-r-check0.txt"
     c raise-check-sees-the-held-limit "$(raise_answered "$OUT/$SET-r-check0.txt" "$rc" && grep -qF "stream ENVOY_CI_EVENTS: max_bytes is $base_mb, declared $head_mb" "$OUT/$SET-r-check0.txt"; echo $?)" "the control: the head's envoy-infra topology check answered and names the held limit before the raise (exit $rc)"
-    # The window's edit is an update the watch saw too: the head's start is judged on what it adds.
-    n1=$(raise_updates "$OUT/$SET-r-apiwatch.tsv")
+    updates_before_head=$(raise_updates "$OUT/$SET-r-apiwatch.tsv")
     if ! start_listener "$BIN/listener-head" "${SET}r2" ENVOY_CI_LANE=on; then
       c raise-head-raises-to-its-row 1 "the head's listener did not open its webhooks on the held stream"
     else
       sleep 2
-      n2=$(raise_updates "$OUT/$SET-r-apiwatch.tsv")
+      updates_after_head=$(raise_updates "$OUT/$SET-r-apiwatch.tsv")
       "$BIN/hub" limit -dir "$H/cfg" > "$OUT/$SET-r-after.json"
       grep 'github ci lane' "$DATA/${SET}r2-listener.log" | cut -c1-400
       c raise-head-raises-to-its-row "$(raise_limit_is "$OUT/$SET-r-after.json" "$head_mb"; echo $?)" "ENVOY_CI_EVENTS at $(jq .max_bytes "$OUT/$SET-r-after.json") B with a duplicate window of $(jq .config.duplicate_window "$OUT/$SET-r-after.json") ns after the head's start, want $head_mb and the 3 minutes set"
-      c raise-one-update "$(raise_result [ "$((n2 - n1))" = 1 ])" "$((n2 - n1)) updates of ENVOY_CI_EVENTS on the API watch during the head's start (the window's edit before it: $n1), want 1"
+      c raise-one-update "$([ "$((updates_after_head - updates_before_head))" = 1 ]; echo $?)" "$((updates_after_head - updates_before_head)) updates of ENVOY_CI_EVENTS on the API watch during the head's start (the window's edit before it: $updates_before_head), want 1"
       if [ -s "$OUT/$SET-r-before.json" ] && [ -s "$OUT/$SET-r-after.json" ]; then
         diff <(jq -S '.config | del(.max_bytes)' "$OUT/$SET-r-before.json") <(jq -S '.config | del(.max_bytes)' "$OUT/$SET-r-after.json") | head -20
         c raise-changes-max-bytes-alone "$(cmp -s <(jq -S '.config | del(.max_bytes)' "$OUT/$SET-r-before.json") <(jq -S '.config | del(.max_bytes)' "$OUT/$SET-r-after.json"); echo $?)" "the hub's configuration before and after the raise, max_bytes left out; the 3-minute window would differ had the raise sent the row's"
@@ -447,11 +439,11 @@ part_raise() {
         c raise-older-row-sends-no-update 1 "the base's listener did not open its webhooks on the raised stream"
       else
         sleep 2
-        n3=$(raise_updates "$OUT/$SET-r-apiwatch.tsv")
+        updates_after_base=$(raise_updates "$OUT/$SET-r-apiwatch.tsv")
         "$BIN/hub" limit -dir "$H/cfg" > "$OUT/$SET-r-older.json"
         grep 'github ci lane' "$DATA/${SET}r3-listener.log" | cut -c1-400
-        if [ "$n2" -gt "$n1" ]; then
-          c raise-older-row-sends-no-update "$(raise_result [ "$n3" = "$n2" ])" "$((n3 - n2)) updates of ENVOY_CI_EVENTS during the base's start, want 0"
+        if [ "$updates_after_head" -gt "$updates_before_head" ]; then
+          c raise-older-row-sends-no-update "$([ "$updates_after_base" = "$updates_after_head" ]; echo $?)" "$((updates_after_base - updates_after_head)) updates of ENVOY_CI_EVENTS during the base's start, want 0"
         else
           c raise-older-row-sends-no-update UNKNOWN "the API watch saw no update at the head's start, so it cannot see one now"
         fi
@@ -468,7 +460,14 @@ part_raise() {
   kill "$WATCH" 2> /dev/null
   wait "$WATCH" 2> /dev/null
   stop_hub
+  raise_control "$base_mb"
+}
 
+# raise_control BASE_MB: part_raise's control. The head's listener on a hub whose callout grants
+# the base's natsgrant (build_all's hub-base) ends its start at the refused read of dispatch-ci,
+# sends no update, and leaves ENVOY_CI_EVENTS at BASE_MB, the base's listener's limit.
+raise_control() {
+  local base_mb=$1 ne nv refused
   log "==== raise control: the head's listener under the base's grant (hub-base's callout)"
   if ! HUB_CALLOUT=$BIN/hub-base start_hub "${SET}e"; then
     c raise-control-setup 1 "the hub of the raise control did not start"
@@ -487,7 +486,7 @@ part_raise() {
     else
       refused=$(grep '"level":"ERROR"' "$DATA/${SET}e2-listener.log" | grep -F 'ENVOY_CI_LANE=on: the CI events stream cannot be read or made: read consumer dispatch-ci on stream ENVOY_CI_EVENTS' | cut -c1-600)
       echo "$refused"
-      c raise-control-start-ends-naming-dispatch-ci "$(raise_result [ -n "$refused" ])" "the start ended at ERROR naming the refused read of dispatch-ci"
+      c raise-control-start-ends-naming-dispatch-ci "$([ -n "$refused" ]; echo $?)" "the start ended at ERROR naming the refused read of dispatch-ci"
     fi
     "$BIN/hub" limit -dir "$H/cfg" > "$OUT/$SET-e-after.json"
     ne=$(raise_updates "$OUT/$SET-e-apiwatch.tsv")
@@ -495,7 +494,8 @@ part_raise() {
     # see an update the grant refused: the servers' logs can, and their refused read of dispatch-ci
     # is the control that they log what they refuse.
     if [ "$(raise_violations "${SET}e" '$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.dispatch-ci')" -gt 0 ]; then
-      c raise-control-sends-no-update "$(raise_result [ "$ne-$(raise_violations "${SET}e" '$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS')" = 0-0 ])" "$ne updates on the API watch and $(raise_violations "${SET}e" '$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS') refused by the servers, want 0 and 0"
+      nv=$(raise_violations "${SET}e" '$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS')
+      c raise-control-sends-no-update "$([ "$ne" = 0 ] && [ "$nv" = 0 ]; echo $?)" "$ne updates on the API watch and $nv refused by the servers, want 0 and 0"
     else
       c raise-control-sends-no-update UNKNOWN "the servers' logs hold no refused read of dispatch-ci, so they cannot show a refused update either"
     fi

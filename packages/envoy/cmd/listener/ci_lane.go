@@ -16,8 +16,8 @@ import (
 
 const webhookCILaneMetric = "envoy_webhook_ci_lane_total"
 
-// ciLaneStartPause is the pause between two attempts of ensureCIEventsStream: an error answer
-// comes back at once, and a stream's election takes seconds.
+// ciLaneStartPause is the pause between two attempts of untilAnswered: an error answer comes back
+// at once, and a stream's election takes seconds.
 const ciLaneStartPause = time.Second
 
 // ensureCIEventsStream makes, through conn, the CI events stream and each consumer its topology
@@ -48,26 +48,45 @@ func ensureCIStream(ctx context.Context, conn reconcile.Requester, row topology.
 	ctx, cancel := context.WithTimeout(ctx, guard)
 	defer cancel()
 	stream := slog.String("stream", row.Name())
-	for attempt := 1; ; attempt++ {
-		changes, differences, err := reconcile.CreateOnly(ctx, conn, row)
+	var differences []reconcile.Difference
+	attempt, err := untilAnswered(ctx, func() error {
+		var changes []reconcile.Change
+		var err error
+		changes, differences, err = reconcile.CreateOnly(ctx, conn, row)
 		for _, change := range changes {
 			logger.Info("github ci lane: "+change.String()+" as its topology row declares it", stream)
 		}
-		if err == nil || ciLaneStartRefused(err) {
-			// A refused start serves no stream, so it logs none of the hub's differences as used.
-			if err == nil {
-				differences = raiseCIByteLimit(ctx, conn, row, differences, logger)
-				for _, difference := range differences {
-					logger.Warn("github ci lane: "+difference.String()+"; the listener uses it as the hub holds it", stream)
-				}
-			}
-			return err
-		}
+		return err
+	}, func(attempt int, err error) {
 		logger.Warn("github ci lane: the read or create of the stream failed; it is tried again until the start's hang guard",
 			stream, slog.Int("attempt", attempt), slog.Duration("hang_guard", guard), slog.String("error", err.Error()))
+	})
+	switch {
+	case err == nil:
+	case ciLaneStartRefused(err):
+		return err
+	default:
+		return fmt.Errorf("%w (attempt %d, the start's hang guard of %s passed)", err, attempt, guard)
+	}
+	for _, difference := range raiseCIByteLimit(ctx, conn, row, differences, logger) {
+		logger.Warn("github ci lane: "+difference.String()+"; the listener uses it as the hub holds it", stream)
+	}
+	return nil
+}
+
+// untilAnswered calls try until it returns nil or a refusal (ciLaneStartRefused), or until ctx
+// ends, and returns the last attempt and its error. After each other failure it calls retrying with
+// the attempt and the failure, then pauses for ciLaneStartPause or until ctx ends.
+func untilAnswered(ctx context.Context, try func() error, retrying func(attempt int, err error)) (int, error) {
+	for attempt := 1; ; attempt++ {
+		err := try()
+		if err == nil || ciLaneStartRefused(err) {
+			return attempt, err
+		}
+		retrying(attempt, err)
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("%w (attempt %d, the start's hang guard of %s passed)", err, attempt, guard)
+			return attempt, err
 		case <-time.After(ciLaneStartPause):
 		}
 	}
@@ -92,32 +111,32 @@ func raiseCIByteLimit(ctx context.Context, conn reconcile.Requester, row topolog
 	held := differences[at]
 	others := slices.Concat(differences[:at], differences[at+1:])
 	stream := slog.String("stream", row.Name())
-	for attempt := 1; ; attempt++ {
-		change, raised, err := reconcile.RaiseByteLimit(ctx, conn, row)
-		if err == nil {
-			if !raised {
-				if change.From != "" && change.From == change.To {
-					logger.Info(fmt.Sprintf("github ci lane: max_bytes of stream %s is its topology row's %s", row.Name(), change.To), stream)
-					return others
-				}
-				return differences
-			}
-			logger.Info(fmt.Sprintf("github ci lane: raised %s of stream %s from %s to %s as its topology row declares it", change.Field, change.Stream, change.From, change.To), stream)
-			return others
-		}
-		if !ciLaneStartRefused(err) && ctx.Err() == nil {
+	var change reconcile.Change
+	var raise reconcile.ByteLimitRaise
+	_, err := untilAnswered(ctx, func() error {
+		var err error
+		change, raise, err = reconcile.RaiseByteLimit(ctx, conn, row)
+		return err
+	}, func(attempt int, err error) {
+		if ctx.Err() == nil {
 			logger.Warn("github ci lane: the raise of the stream's byte limit failed; it is tried again until the start's hang guard",
 				stream, slog.Int("attempt", attempt), slog.String("error", err.Error()))
-			select {
-			case <-ctx.Done():
-			case <-time.After(ciLaneStartPause):
-				continue
-			}
 		}
+	})
+	if err != nil {
 		logger.Warn(fmt.Sprintf("github ci lane: max_bytes of stream %s stays %s, not its topology row's %s: the raise failed: %s; the lane runs at the held limit",
 			row.Name(), held.Deployed, held.Declared, err), stream, slog.String("error", err.Error()))
 		return others
 	}
+	switch raise {
+	case reconcile.ByteLimitRaised:
+		logger.Info(fmt.Sprintf("github ci lane: raised max_bytes of stream %s from %s to %s as its topology row declares it", row.Name(), change.From, change.To), stream)
+	case reconcile.ByteLimitAtRow:
+		logger.Info(fmt.Sprintf("github ci lane: max_bytes of stream %s is its topology row's %s", row.Name(), change.To), stream)
+	default:
+		return differences
+	}
+	return others
 }
 
 // ciLaneStartRefused reports whether err, a failure of ensureCIEventsStream's CreateOnly or

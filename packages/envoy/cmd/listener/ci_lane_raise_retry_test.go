@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,32 +19,6 @@ import (
 // ciStreamUpdateSubject is the update the listener's start sends to raise ENVOY_CI_EVENTS's byte
 // limit.
 const ciStreamUpdateSubject = "$JS.API.STREAM.UPDATE." + ciLaneStreamName
-
-// failingUpdates answers the first `failures` updates of ENVOY_CI_EVENTS, or every one when
-// failures is below 0, with answer, and passes every other request, and every later update, to the
-// hub; with applied, it passes each failed update to the hub first, as an update whose answer was
-// lost. updates counts every update.
-type failingUpdates struct {
-	reconcile.Requester
-	failures int32
-	answer   func() (*natsgo.Msg, error)
-	applied  bool
-	updates  atomic.Int32
-}
-
-func (f *failingUpdates) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
-	if subject == ciStreamUpdateSubject {
-		if n := f.updates.Add(1); f.failures < 0 || n <= f.failures {
-			if f.applied {
-				if _, err := f.Requester.RequestWithContext(ctx, subject, data); err != nil {
-					return nil, err
-				}
-			}
-			return f.answer()
-		}
-	}
-	return f.Requester.RequestWithContext(ctx, subject, data)
-}
 
 // The raise of a held ENVOY_CI_EVENTS is tried again only while the hub cannot answer, and never
 // ends the start. The stream is held at #10262's byte limit. After two "temporarily unavailable"
@@ -99,13 +72,13 @@ func TestTheCILaneStartTriesARaiseAgainOnlyWhileTheHubCannotAnswer(t *testing.T)
 				}
 				testnats.AwaitConsumerCopies(t, hub.js, ciLaneStreamName, config.Durable, 3)
 			}
-			requests := &failingUpdates{Requester: hub.conn, failures: row.failures, answer: row.answer, applied: row.applied}
+			requests := &failingCalls{Requester: hub.conn, subject: ciStreamUpdateSubject, failures: row.failures, answer: row.answer, applied: row.applied}
 			var output bytes.Buffer
 			started := time.Now()
 			if err := ensureCIEventsStream(context.Background(), requests, row.guard, logging.NewWithWriter("test", &output)); err != nil {
 				t.Fatalf("the start = %v after %s, want it to go on whatever the raise met", err, time.Since(started))
 			}
-			if n := requests.updates.Load(); n < row.minUpdates || n > row.maxUpdates {
+			if n := requests.calls.Load(); n < row.minUpdates || n > row.maxUpdates {
 				t.Errorf("the start sent %d updates of %s, want %d to %d", n, ciLaneStreamName, row.minUpdates, row.maxUpdates)
 			}
 			info, err := hub.js.StreamInfo(ciLaneStreamName, testnats.MaxWait(t))

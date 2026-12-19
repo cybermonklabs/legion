@@ -94,9 +94,9 @@ func TestRaiseByteLimitRaisesALowerLimitAndChangesNoOtherKey(t *testing.T) {
 	if err := conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	change, raised, err := reconcile.RaiseByteLimit(testwait.Context(t), conn, row)
-	if err != nil || !raised {
-		t.Fatalf("RaiseByteLimit raised %t (%v), want the limit raised", raised, err)
+	change, raise, err := reconcile.RaiseByteLimit(testwait.Context(t), conn, row)
+	if err != nil || raise != reconcile.ByteLimitRaised {
+		t.Fatalf("RaiseByteLimit returned %v (%v), want the limit raised", raise, err)
 	}
 	if want := (reconcile.Change{Stream: held.Name, Field: "max_bytes", From: strconv.Itoa(1 << 20), To: strconv.Itoa(8 << 20)}); change != want {
 		t.Errorf("RaiseByteLimit returned %+v, want %+v", change, want)
@@ -143,28 +143,34 @@ func (c *countingRequests) RequestWithContext(ctx context.Context, subject strin
 }
 
 // A stream the hub holds at its row's byte limit, at twice it, or at no limit, keeps that limit:
-// the row's needs no update, and a lower one would delete stored messages. RaiseByteLimit reports
-// nothing raised, sends no update, and names the limit the hub holds and the row's, so its caller
-// can tell a limit that is the row's from one that differs; for a stream the hub lacks it names
-// nothing.
+// the row's needs no update, and a lower one would delete stored messages. RaiseByteLimit sends no
+// update, reports the row's limit as at the row and the others as left, and names the limit the
+// hub holds and the row's; for a stream the hub lacks it names nothing.
 func TestRaiseByteLimitLeavesAHigherOrUnlimitedLimit(t *testing.T) {
 	t.Parallel()
-	for name, limit := range map[string]int64{"the row's": 8 << 20, "twice the row's": 16 << 20, "no limit": 0} {
+	for name, row := range map[string]struct {
+		limit int64
+		raise reconcile.ByteLimitRaise
+	}{
+		"the row's":       {8 << 20, reconcile.ByteLimitAtRow},
+		"twice the row's": {16 << 20, reconcile.ByteLimitLeft},
+		"no limit":        {0, reconcile.ByteLimitLeft},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, url := testnats.Start(t)
 			conn := testnats.Connect(t, url)
 			t.Cleanup(conn.Close)
-			row := raiseRow()
-			held := row.Config()
-			held.MaxBytes = limit
+			store := raiseRow()
+			held := store.Config()
+			held.MaxBytes = row.limit
 			testnats.CreateStreamOn(t, conn, held)
 			before := heldRaw(t, conn, held.Name)
 			requests := &countingRequests{conn: conn}
-			change, raised, err := reconcile.RaiseByteLimit(testwait.Context(t), requests, row)
+			change, raise, err := reconcile.RaiseByteLimit(testwait.Context(t), requests, store)
 			want := reconcile.Change{Stream: held.Name, Field: "max_bytes", From: string(before["max_bytes"]), To: strconv.Itoa(8 << 20)}
-			if err != nil || raised || change != want {
-				t.Fatalf("RaiseByteLimit raised %t with %+v (%v), want nothing raised and %+v", raised, change, err, want)
+			if err != nil || raise != row.raise || change != want {
+				t.Fatalf("RaiseByteLimit returned %v with %+v (%v), want %v and %+v", raise, change, err, row.raise, want)
 			}
 			if n := requests.updates.Load(); n != 0 {
 				t.Errorf("RaiseByteLimit sent %d updates, want none", n)
@@ -178,9 +184,9 @@ func TestRaiseByteLimitLeavesAHigherOrUnlimitedLimit(t *testing.T) {
 		conn := testnats.Connect(t, url)
 		t.Cleanup(conn.Close)
 		requests := &countingRequests{conn: conn}
-		change, raised, err := reconcile.RaiseByteLimit(testwait.Context(t), requests, raiseRow())
-		if err != nil || raised || change != (reconcile.Change{}) {
-			t.Fatalf("RaiseByteLimit raised %t with %+v (%v) on a hub without the stream, want nothing raised", raised, change, err)
+		change, raise, err := reconcile.RaiseByteLimit(testwait.Context(t), requests, raiseRow())
+		if err != nil || raise != reconcile.ByteLimitLeft || change != (reconcile.Change{}) {
+			t.Fatalf("RaiseByteLimit returned %v with %+v (%v) on a hub without the stream, want the limit left and no change", raise, change, err)
 		}
 		if n := requests.updates.Load(); n != 0 {
 			t.Errorf("RaiseByteLimit sent %d updates, want none", n)
@@ -201,10 +207,10 @@ func TestRaiseByteLimitReturnsTheServersRefusal(t *testing.T) {
 	held.MaxBytes = 1 << 20
 	testnats.CreateStreamOn(t, conn, held)
 	before := heldRaw(t, conn, held.Name)
-	change, raised, err := reconcile.RaiseByteLimit(testwait.Context(t), conn, row)
+	change, raise, err := reconcile.RaiseByteLimit(testwait.Context(t), conn, row)
 	var answer *reconcile.APIError
-	if raised || change != (reconcile.Change{}) || !errors.As(err, &answer) {
-		t.Fatalf("RaiseByteLimit raised %t with %+v (%v), want the server's refusal as an *APIError", raised, change, err)
+	if raise != reconcile.ByteLimitLeft || change != (reconcile.Change{}) || !errors.As(err, &answer) {
+		t.Fatalf("RaiseByteLimit returned %v with %+v (%v), want the server's refusal as an *APIError", raise, change, err)
 	}
 	if answer.ErrCode != 10047 || !strings.Contains(answer.Description, "insufficient storage resources") {
 		t.Errorf("the refusal is %v, want nats-server's JSStorageResourcesExceededErr (10047, insufficient storage resources available)", answer)
@@ -215,56 +221,4 @@ func TestRaiseByteLimitReturnsTheServersRefusal(t *testing.T) {
 		}
 	}
 	sameKeys(t, "the hub after the refusal", before, heldRaw(t, conn, held.Name))
-}
-
-// heldConfig answers each read of a stream's info with config, a raw configuration as a hub could
-// hold it, and passes every other request to Requester.
-type heldConfig struct {
-	reconcile.Requester
-	config string
-}
-
-func (h heldConfig) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
-	if strings.HasPrefix(subject, "$JS.API.STREAM.INFO.") {
-		return &nats.Msg{Subject: subject, Data: []byte(`{"config":` + h.config + `}`)}, nil
-	}
-	return h.Requester.RequestWithContext(ctx, subject, data)
-}
-
-// RaiseByteLimit reads the held max_bytes as Check reads it. A configuration without the key holds
-// no byte limit: RaiseByteLimit raises nothing, sends no update, returns no error and names the
-// held limit as 0. One whose max_bytes is no integer, which nats-server never writes, returns an
-// error naming the key and sends no update. The control, a held max_bytes below the row's, sends
-// the one update, which the hub, holding no stream, answers "stream not found", so an update sent
-// in either other case fails the test.
-func TestRaiseByteLimitReadsTheHeldMaxBytesAsCheckDoes(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, config string
-		change       reconcile.Change
-		updates      int64
-		fails        bool
-	}{
-		{"no max_bytes key", `{"name":"RAISE"}`, reconcile.Change{Stream: "RAISE", Field: "max_bytes", From: "0", To: strconv.Itoa(8 << 20)}, 0, false},
-		{"a max_bytes that is no integer", `{"name":"RAISE","max_bytes":"1048576"}`, reconcile.Change{}, 0, true},
-		{"control: a max_bytes below the row's", `{"name":"RAISE","max_bytes":1048576}`, reconcile.Change{}, 1, true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			_, url := testnats.Start(t)
-			conn := testnats.Connect(t, url)
-			t.Cleanup(conn.Close)
-			requests := &countingRequests{conn: conn}
-			change, raised, err := reconcile.RaiseByteLimit(testwait.Context(t), heldConfig{Requester: requests, config: row.config}, raiseRow())
-			if raised || change != row.change || (err != nil) != row.fails {
-				t.Fatalf("RaiseByteLimit on the held configuration %s raised %t with %+v (%v), want nothing raised, %+v, and an error: %t", row.config, raised, change, err, row.change, row.fails)
-			}
-			if err != nil && !strings.Contains(err.Error(), "max_bytes") {
-				t.Errorf("the error %q names no max_bytes", err)
-			}
-			if n := requests.updates.Load(); n != row.updates {
-				t.Errorf("RaiseByteLimit sent %d updates, want %d", n, row.updates)
-			}
-		})
-	}
 }

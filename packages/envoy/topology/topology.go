@@ -55,7 +55,7 @@ const (
 	// DispatchCIDurable is Dispatch's durable pull consumer of CIEventsStream, over the six kinds
 	// its CI record reads (dispatchCISubjects), which the webhook listener creates when it is
 	// absent and never changes, so a held durable keeps the filters it was made with until
-	// `envoy-infra topology apply` updates it. Dispatch binds to it and never creates it.
+	// `envoy-infra topology apply` updates it.
 	DispatchCIDurable = "dispatch-ci"
 )
 
@@ -65,10 +65,6 @@ const ciRevisionsSubjects = cievidence.RevisionsSubjects
 // measureSubjects is the one subject of MeasureStream.
 const measureSubjects = "envoy-measure.>"
 
-// dispatchCISubjects are DispatchCIDurable's six filter subjects, one for each kind on the CI lane
-// that Dispatch's CI record reads, of every repository: check runs, check suites, statuses,
-// workflow runs, workflow jobs and the repairs Dispatch publishes
-// (dispatch://INFRA-3663/artifact/plan-ci-from-events-md, D19). Each call returns a fresh slice.
 func dispatchCISubjects() []string {
 	return []string{
 		"notifications.ci.*.*.check_run",
@@ -252,16 +248,13 @@ func ciRevisionsLimit() *ByteLimit {
 // it; larger messages or a higher rate make the limit drop the oldest sooner. Each load's size and
 // rate are the readings of topology/testdata/ci-events-readings.json named <kind>.size and
 // <kind>.rate, and each rate is the reading <kind>.busiestHourDeliveries ÷ 3,600. The kinds are
-// the five GitHub delivers, then the seven Dispatch and the listener's ci-route route will write
-// (dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decisions C1 and C2b). GitHub's App is
-// not subscribed to workflow_job, so its busiest hour is modelled from GitHub's job records; the
-// busiest hours of workflow_run, check_run, check_suite and status are read from the webhook
-// listener's log of every delivery; the seven written kinds are models until each one's pull
-// request measures it. workflow_job's size is GitHub's documented completed example and
-// workflow_run's a completed pull request run of the deployment, as the webhook route stores each;
-// check_run's, check_suite's and status's are models from GitHub's documented examples until the
-// pull requests that put them on the lane measure them, and raise the limit (internal/topology's
-// RaiseByteLimit, at the webhook listener's start) only past 10% more.
+// the five GitHub delivers, then the seven Dispatch and the listener's ci-route route will write.
+// GitHub's App is not subscribed to workflow_job, so its busiest hour is modelled from GitHub's job
+// records; the busiest hours of workflow_run, check_run, check_suite and status are read from the
+// webhook listener's log of every delivery; the seven written kinds are models. workflow_job's size
+// is GitHub's documented completed example and workflow_run's a completed pull request run of the
+// deployment, as the webhook route stores each; check_run's, check_suite's and status's are models
+// from GitHub's documented examples.
 func ciEventsLimit() *ByteLimit {
 	return &ByteLimit{
 		Loads: []Load{
