@@ -1,4 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The test that runs git on a pseudo-terminal of its own (packrefs_programs_linux_test.go's
+# onTerminal): the hermetic sandbox's /dev holds no /dev/ptmx and no devpts, and linux-sandbox
+# mounts none of its own there, so workspace_pseudo_terminal_test runs it outside the sandbox and
+# workspace_test skips it.
+# keep
+PSEUDO_TERMINAL_TESTS = ["TestPackRefsCommandRunsNoProgramOfTheClone"]
 
 go_library(
     name = "workspace",
@@ -31,6 +38,7 @@ go_library(
         "start_at_branch.go",
         "steps.go",
         "taskcopylock.go",
+        "verified_history.go",
         "work.go",
     ],
     embedsrcs = ["stale-git-lock-note.txt"],
@@ -59,6 +67,7 @@ go_library(
 
 go_test(
     name = "workspace_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 178.4 s
     srcs = [
         "bookmark_test.go",
         "cache_packs_test.go",
@@ -98,18 +107,26 @@ go_test(
         "stream_test.go",
         "task_copy_test.go",
         "task_suffix_test.go",
+        "taskdir_fixture_test.go",
         "testhelpers_test.go",
+        "verified_history_test.go",
         "work_test.go",
         "workspace_test.go",
     ],
+    # Every test but the pseudo-terminal's (PSEUDO_TERMINAL_TESTS).
+    args = [
+        "-test.skip",
+        anchored(PSEUDO_TERMINAL_TESTS),
+    ],  # keep
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:daemon_api_fixtures",  # keep
         "//packages/daemon:docker/git",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
     ],
     deadline = 900,  # keep
     embed = [":workspace"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock",
@@ -125,6 +142,7 @@ go_test(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testfifo",
+        "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
@@ -133,6 +151,23 @@ go_test(
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@org_golang_x_sys//unix",
+    ],
+)
+
+# The pseudo-terminal's test (PSEUDO_TERMINAL_TESTS), outside the sandbox: it opens /dev/ptmx,
+# which the hermetic sandbox does not hold. No result of it is reused (no-sandbox makes it
+# external).
+# keep
+go_test_part(
+    name = "workspace_pseudo_terminal_test",
+    of = "workspace_test",
+    args = [
+        "-test.run",
+        anchored(PSEUDO_TERMINAL_TESTS),
+    ],
+    tags = [
+        "no-sandbox",
+        "x86_64",
     ],
 )
 

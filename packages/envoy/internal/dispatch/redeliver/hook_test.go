@@ -15,8 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // otherHook is a second App's webhook beside the harness's own: its own delivery log at GitHub,
@@ -24,7 +25,7 @@ import (
 // held and recorded under that App's own scope.
 type otherHook struct {
 	name    string
-	webhook *githubapptest.Webhook
+	webhook *githubtest.Webhook
 	client  *githubapp.Client
 }
 
@@ -34,11 +35,8 @@ const otherAppID = 9
 func (h *harness) otherHook(name string) *otherHook {
 	h.t.Helper()
 	const clientID = "Iv1.redeliver-other"
-	key, err := appKey()
-	if err != nil {
-		h.t.Fatalf("generate App key: %v", err)
-	}
-	webhook := githubapptest.NewWebhook(h.t, key.public, clientID, nil)
+	key, _ := githubtest.Key(h.t)
+	webhook := githubtest.NewWebhook(h.t, &key.PublicKey, clientID, nil)
 	webhook.SetClock(h.clock.Now)
 	webhook.StartIDsAt(9_000_000_000_000_000_000)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, webhook.URL(),
@@ -79,7 +77,7 @@ func (h *harness) record(hook, guid string) map[string]any {
 }
 
 // foreign returns the requests of requests that name no attempt of log.
-func foreign(requests []int64, log []githubapptest.Delivery) []int64 {
+func foreign(requests []int64, log []githubtest.Delivery) []int64 {
 	own := map[int64]bool{}
 	for _, attempt := range log {
 		own[attempt.ID] = true
@@ -115,7 +113,7 @@ func TestTwoHooksOverOneBucketNeverTouchEachOthersDeliveries(t *testing.T) {
 	other := h.otherHook("other-app")
 	ownFailed := h.fail("guid-shared", http.StatusServiceUnavailable, time.Minute)
 	h.webhook.Refuse(ownFailed.ID, http.StatusUnprocessableEntity)
-	otherFailed := other.webhook.Record(githubapptest.Attempt{GUID: "guid-shared", Event: "check_run", Payload: []byte(`{}`)},
+	otherFailed := other.webhook.Record(githubtest.Attempt{GUID: "guid-shared", Event: "check_run", Payload: []byte(`{}`)},
 		"completed", 7, http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
 	other.webhook.Refuse(otherFailed.ID, http.StatusUnprocessableEntity)
 	other.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}})
@@ -142,7 +140,7 @@ func TestTwoHooksOverOneBucketNeverTouchEachOthersDeliveries(t *testing.T) {
 		if turn == 0 {
 			// The limits are judged by the database's clock, which the test's clock does not move.
 			other.webhook.Limit(http.MethodPost, 0, nil)
-			githubapptest.PassLimits(t, h.database)
+			ratelimittest.PassLimits(t, h.database)
 		}
 		h.clock.Advance(redeliver.Interval)
 	}
@@ -193,7 +191,7 @@ func TestANamedHooksSweepNamesItsHookOnItsLines(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	other := h.otherHook("other-app")
-	gone := other.webhook.Record(githubapptest.Attempt{GUID: "guid-gone", Event: "check_run", Payload: []byte(`{}`)},
+	gone := other.webhook.Record(githubtest.Attempt{GUID: "guid-gone", Event: "check_run", Payload: []byte(`{}`)},
 		"completed", 7, http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
 	other.webhook.Refuse(gone.ID, http.StatusNotFound)
 	sweeper := h.sweeper()
@@ -218,7 +216,7 @@ func TestADeliveryGivenUpAtGitHubsKeepIsLoggedWithItsHookSenderIDAndTime(t *test
 	t.Parallel()
 	h := newHarness(t)
 	other := h.otherHook("other-app")
-	failed := other.webhook.Record(githubapptest.Attempt{GUID: "guid-kept-too-long", Event: "check_run", Payload: []byte(`{}`)},
+	failed := other.webhook.Record(githubtest.Attempt{GUID: "guid-kept-too-long", Event: "check_run", Payload: []byte(`{}`)},
 		"completed", 7, http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
 	other.webhook.Refuse(failed.ID, http.StatusUnprocessableEntity)
 	other.sweep(h, redeliver.Options{})
@@ -240,7 +238,7 @@ func TestOneAppsRateLimitHoldsOnlyItsOwnSweep(t *testing.T) {
 	h := newHarness(t)
 	other := h.otherHook("other-app")
 	h.fail("guid-own", http.StatusServiceUnavailable, time.Minute)
-	other.webhook.Record(githubapptest.Attempt{GUID: "guid-other", Event: "check_run", Payload: []byte(`{}`)},
+	other.webhook.Record(githubtest.Attempt{GUID: "guid-other", Event: "check_run", Payload: []byte(`{}`)},
 		"completed", 7, http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
 	other.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
 	if report := other.sweep(h, redeliver.Options{}); report.RateLimitedUntil.IsZero() {
@@ -275,7 +273,7 @@ func TestASweepUnderItsAppsOwnScopeHonoursThePrimaryAppsLimit(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	other := h.otherHook("other-app")
-	other.webhook.Record(githubapptest.Attempt{GUID: "guid-other", Event: "check_run", Payload: []byte(`{}`)},
+	other.webhook.Record(githubtest.Attempt{GUID: "guid-other", Event: "check_run", Payload: []byte(`{}`)},
 		"completed", 7, http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
 	if err := h.limits.Record(t.Context(), githubapp.AppScope, 10*time.Minute); err != nil {
 		t.Fatalf("record the primary App's limit: %v", err)

@@ -18,7 +18,7 @@ import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
  * session archive laid out as the archive job copies one (scripts/sessions/archive.ts). The
  * archive job deletes a session group from the store once it is 14 days old and copied, so a case
  * older than that is in the archive alone, and its read must not change when the store's rows go.
- * The pi-legion job has no PostgreSQL server, so psql is a stand-in: it answers the session query
+ * psql is a stand-in, so the suite needs no PostgreSQL server: it answers the session query
  * as psql 17 answered it on a PostgreSQL 16 server with the read's own flags, a row as its text
  * and a newline and no row as nothing, and logs each call it takes. Every name here is made up,
  * since this repository is public.

@@ -26,8 +26,8 @@ The script registers in `.github/e2e-scripts.json` under `hosted`, so `.github/w
 gh workflow run e2e.yaml --ref <branch> -f script=issue-create-clients
 ```
 
-The nightly run and an explicit `e2e` label selection also run it.
-It never runs automatically on push or pull-request synchronization and is not a required check.
+The nightly run also runs it.
+It never runs on push or on a pull request and is not a required check.
 
 The script builds the pre-migration producer, the candidate Dispatch server, the candidate broker, the dashboard bundle and one Go driver binary.
 It reuses that compiled driver and producer for the baseline and all eight independent controls.
@@ -78,8 +78,9 @@ That real DPoP-bound broker credential creates once through `/api/v1/issues` and
 The person removes the grant through each token-edit API, verifies stored scopes are empty and requires both issue APIs to return 403 `ISSUE_CREATE_SCOPE_REQUIRED` with unchanged state.
 The person restores `issue-create` through each token-edit API, verifies stored scopes and requires both issue APIs to create once.
 
-6. In the real Settings editor on `/settings`, the person starts with an `issue-create`-only token, keeps `Create issues` selected, ticks `Act as you` (`person`) and then unticks `Act as you`.
-The driver captures both real PATCH responses, verifies stored scopes after each autosave (`["person", "issue-create"]` then `["issue-create"]`) and creates through both issue APIs afterward.
+6. In the real Settings editor on `/settings`, the person opens Edit for an `issue-create`-only token, keeps `Create issues` selected, ticks `Act as you` (`person`) and presses Save.
+The person reopens the dialog to observe the saved scopes, unticks `Act as you`, presses Save and reopens the dialog again.
+The driver captures both real PATCH responses, verifies stored scopes after each Save (`["person", "issue-create"]` then `["issue-create"]`) and creates through both issue APIs afterward.
 
 7. Through both token APIs, requesting `["read", "issue-create"]` must return 400 `TOKEN_SCOPES_INPUT` and leave both `agent_tokens` and `agent_read_tokens` collections and counts unchanged.
 
@@ -93,6 +94,7 @@ Child creation under an ordinary parent succeeds on both issue APIs, child creat
 
 Each patch under `scripts/e2e/testdata/issue-create-clients-*.patch` mutates one production rule in a private source copy and is reversed after its run.
 Each control must compile (and typecheck for TypeScript mutants), retain real browser authentication and the unrelated public project read, and fail its named live assertions.
+A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).
 
 | Patch | Mutation | Required failed live assertions |
 | --- | --- | --- |
@@ -111,7 +113,7 @@ Each control must compile (and typecheck for TypeScript mutants), retain real br
 Private scratch stays outside the evidence directory at mode 0700 with secret files at mode 0600 and is removed on exit.
 Chromium's short temporary directory also stays outside evidence and is removed by the same exit cleanup on success, failure or interruption.
 No browser trace, HAR, video, storage dump or raw subprocess diagnostic is exported.
-Screenshots capture only the consent section or the token row's scope cell and mask `#machine-code`, `code`/`pre` elements and any `dsp_` prefix cell.
+Screenshots capture only the consent section or the Edit dialog's Scopes group and mask `#machine-code`, `code`/`pre` elements and any `dsp_` prefix cell.
 Both the TypeScript driver and the Go proxy capture every known and newly minted token, prefix, cookie, OAuth code/state and key into private `secrets.json`, including unexpected mints under a mutant control.
 Failure diagnostics are screened in full against known credentials and token/key shapes before any text is removed or truncated; a match withholds the whole message.
 Otherwise, diagnostics omit Chromium's `<launching>` command lines and URL queries before the existing 800-character display bound.

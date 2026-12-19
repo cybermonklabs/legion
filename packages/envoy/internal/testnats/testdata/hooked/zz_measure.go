@@ -56,6 +56,9 @@ type MeasureEvent struct {
 	Kind   string
 	// Recovering is set at stream.apply and meta.apply while the server replays its log at start.
 	Recovering bool
+	// Group is a Raft group's name: at meta.apply the group the assignment gives the consumer, and
+	// at vote.request the group whose copy on Server is about to judge a vote request.
+	Group string
 	// Window is the duplicate window the duplicate-window points read: at dedupe.reset the one
 	// being replaced, which a purge running there measures the remembered ids against, and at
 	// dedupe.purged the one the purge did measure them against. NewWindow is the window the
@@ -139,6 +142,27 @@ func (s *Server) MeasureObserveConsumer(account, stream, consumer string) bool {
 	return true
 }
 
+// MeasureStepDownMeta has s, while it leads the JetStream meta group, hand the group to the member
+// whose node name is preferred (Server.NodeName), as $JS.API.META.LEADER.STEPDOWN with a preferred
+// server does (jsLeaderStepDownRequest), without the system account's connection that request
+// needs. It answers the step down's error: errNotLeader when s does not lead the group. A preferred
+// member the leader does not hear from is passed over for another (raft StepDown). The group is read
+// under the JetStream lock, as jsLeaderStepDownRequest reads it, since a shutdown clears it under
+// that lock (shutdownJetStream).
+func (s *Server) MeasureStepDownMeta(preferred string) error {
+	js, cc := s.getJetStreamCluster()
+	if js == nil || cc == nil {
+		return errNotLeader
+	}
+	js.mu.RLock()
+	meta := cc.meta
+	js.mu.RUnlock()
+	if meta == nil {
+		return errNotLeader
+	}
+	return meta.StepDown(preferred)
+}
+
 func (o *consumerFileStore) mev(point string, buf []byte, seq uint64, err error) *MeasureEvent {
 	var store string
 	if o.fs != nil {
@@ -205,8 +229,24 @@ func measureMeta(s *Server, ca *consumerAssignment, recovering bool, point strin
 	if MeasureHook.Load() == nil {
 		return
 	}
+	var group string
+	if ca.Group != nil {
+		group = ca.Group.Name
+	}
 	measure(&MeasureEvent{Point: point, Server: s.Name(), Store: s.getOpts().StoreDir, Account: ca.Client.serviceAccount(),
-		Stream: ca.Stream, Name: ca.Name, Recovering: recovering})
+		Stream: ca.Stream, Name: ca.Name, Group: group, Recovering: recovering})
+}
+
+// measureVote reports a vote request that this server's copy of Raft group n is about to judge
+// (processVoteRequest), in the group's own goroutine and before it takes the group's lock: a hold
+// here keeps that copy from granting the vote, and from judging any later request of the group,
+// while every other goroutine of the server goes on. It names the group alone: a test takes the
+// group of a consumer from that consumer's meta.apply.
+func measureVote(n *raft, point string) {
+	if MeasureHook.Load() == nil {
+		return
+	}
+	measure(&MeasureEvent{Point: point, Server: n.s.Name(), Store: n.s.getOpts().StoreDir, Account: n.accName, Group: n.group})
 }
 
 // measureServer reports a point of the server's own life: server.shutdown when its Shutdown

@@ -130,6 +130,12 @@ type Options struct {
 	// 0600 file per key: every pane's shim is started with `--provider-env-dir` on it and exports
 	// each file into OMP's environment alone. "" is none. New reads the key names once.
 	ProviderEnvDir string
+	// SessionDSNFile is the file holding the postgres:// URL of the database every pane's Oh My Pi
+	// keeps its sessions in (runtime.tmux.session_store postgres, config.Tmux.SessionDSNFile), an
+	// absolute path: every pane is told OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE naming
+	// it, and a resume of an Oh My Pi session is held to the session table's row rather than to a
+	// file. "" keeps every session a file.
+	SessionDSNFile string
 	// PaneEnv is the operator's `runtime.tmux.pane_env`: plain variables added to every pane's
 	// environment, after the runtime's own and before the spec's. New refuses a name the runtime
 	// sets itself, the git identity a launch sets, a provider key or its pointer, a credential-shaped
@@ -269,6 +275,7 @@ type Runtime struct {
 	log             *slog.Logger
 	providerEnvDir  string
 	providerKeys    []string
+	sessionDSNFile  string
 	operatorEnv     map[string]string
 	piConfigFiles   []string
 	roleConfigFiles map[claim.Role][]string
@@ -366,6 +373,8 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("tmux runtime: a GitHub bundle source needs the controller's own credential, which answers by default owner (ControllerCredential)")
 	case opts.GitHubBundles != nil && opts.ClaimRole == nil:
 		return nil, errors.New("tmux runtime: a GitHub bundle source needs the daemon's record of each claim's role (ClaimRole)")
+	case opts.SessionDSNFile != "" && !filepath.IsAbs(opts.SessionDSNFile):
+		return nil, fmt.Errorf("tmux runtime: session database URL file %q is not an absolute path", opts.SessionDSNFile)
 	case opts.TakeOver != "" && opts.TakeOver != TakeOverKubernetes:
 		return nil, fmt.Errorf("tmux runtime: take_over %q is not a runtime it takes claims over from (%s)", opts.TakeOver, TakeOverKubernetes)
 	case opts.PaneUser != nil && !opts.PaneUser.Whole():
@@ -455,6 +464,7 @@ func New(opts Options) (*Runtime, error) {
 		log:                     opts.Log,
 		providerEnvDir:          opts.ProviderEnvDir,
 		providerKeys:            providerKeys,
+		sessionDSNFile:          opts.SessionDSNFile,
 		operatorEnv:             opts.PaneEnv,
 		piConfigFiles:           opts.PiConfigFiles,
 		roleConfigFiles:         opts.RoleConfigFiles,
@@ -848,22 +858,25 @@ func (r *Runtime) verifiedConn(ctx context.Context, loc runtime.Locator, pane st
 }
 
 // AdoptWorkingCopy has the agent's shim set the author of the working copy of the task whose branch
-// is branch, "" for the issue's own — the shared `jj metaedit --update-author` run in that working
-// copy — over the claim's connection, bounded by the adoption timeout. The recorded process must
-// still verify: the connection is its.
-func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
+// is branch, "" for the issue's own (`jj --ignore-working-copy metaedit --update-author`, or `jj
+// --ignore-working-copy new` over a described `@`, run in that working copy, after `jj workspace
+// update-stale` where it is stale) over the claim's connection, bounded by the adoption timeout,
+// and answers the shim's account of it beside the error (runtime.Adoption). The recorded process
+// must still verify: the connection is its.
+func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) (runtime.Adoption, error) {
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
-		return err
+		return runtime.Adoption{}, err
 	}
 	conn, err := r.verifiedConn(ctx, loc, pane, inc)
 	if err != nil {
-		return fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
+		return runtime.Adoption{}, fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
 	}
-	if err := conn.AdoptWorkingCopy(ctx, id, branch, r.adoptTimeout); err != nil {
-		return fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
+	adoption, err := conn.AdoptWorkingCopy(ctx, id, branch, r.adoptTimeout)
+	if err != nil {
+		return adoption, fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
 	}
-	return nil
+	return adoption, nil
 }
 
 // StartAtBranch has the agent's shim start the working copy of the pane's own workspace at the

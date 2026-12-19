@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Dispatch's README now tells an operator to run each by-hand rollback, a `.down.sql` file or a
+  rollback a migration's comment prints, with `psql -v ON_ERROR_STOP=1 --single-transaction -f`,
+  so a statement that fails leaves no statement before it committed; a file that drops an index
+  `concurrently` runs without `--single-transaction`, and keeps its version row. The README also
+  says that `20261125125702_after_merge_states.down.sql` runs only after the rollbacks of the
+  three later migrations that build on `deploys`. The migration's up file no longer prints its
+  rollback as separate statements to copy: it points at that down file, and its new `-- replaces:`
+  line keeps every database that applied the earlier text.
+time: 2026-12-18T01:49:35Z
+custom:
+    Issue: INFRA-7885

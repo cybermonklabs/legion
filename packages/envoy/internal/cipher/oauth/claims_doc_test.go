@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// The claim list under "The Dispatch identity the broker can issue" in docs/kubernetes.md is what a
+// The claim list in docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md is what a
 // resource server writes its authorization against: it reads "An issued token carries these claims
 // and no others", and then trusts both halves of that sentence. A claim this package issues and the
 // list omits is a permission nobody downstream knows to check; a claim the list carries and the
@@ -34,12 +34,13 @@ import (
 // What is compared: the names the extract lists, against the keys decide writes into an exchange
 // session's extra claims, which is where this provider's opaque tokens carry them. The code's side
 // is collected by calling decide for each kind of subject token — a pod's, whose entry gives the
-// named project scope, a pod's of a read entry, whose project scope is none, a run's of a
-// result entry, whose project scope is results and which carries its run, a machine access
-// token's, whose scope is the person's, and a machine's Google identity token, whose entry names a
-// service — and for one trade that asks for read with a cut, whose token carries `as_of`, and
-// taking the union, since `machine` is written for one kind of trade and `project` under one
-// scope, and each is deleted for the others, `ci` is written for a result entry's run alone and
+// named project scope, a pod's of a read entry, whose project scope is none and whose entry
+// BROKER_EXCHANGE_INTROSPECTORS binds, a run's of a result entry, whose project scope is results
+// and which carries its run, a machine access token's, whose scope is the person's, and a
+// machine's Google identity token, whose entry names a service — and for one trade that asks for
+// read with a cut, whose token carries `as_of`, and taking the union, since `machine` is written
+// for one kind of trade and `project` under one scope, and each is deleted for the others, `ci`
+// is written for a result entry's run alone, `introspectors` for a bound entry's token alone and
 // `as_of` only for a cut. So a claim a new scope or a new decision adds is a claim this fails until
 // the list names it. The OAuth scope a decision grants is a claim too, though decide grants it on
 // the request rather than writing it into the extras: `scope`, which an introspection answers from
@@ -99,6 +100,8 @@ const (
 	claimsResultsWorkflowRef = "refs/heads/main"
 	claimsResultsCaller      = ".github/workflows/ci.yaml"
 	claimsResultsBranchRef   = "refs/heads/topic"
+	// claimsIntrospector is the listed caller the read entry's tokens are bound to.
+	claimsIntrospector = "system:serviceaccount:example-ns:example-dispatch"
 )
 
 // The claims claims_doc_extract.txt lists are exactly the claims an exchanged token carries. Both
@@ -113,7 +116,7 @@ func TestTheDocumentedClaimsAreTheClaimsAnExchangedTokenCarries(t *testing.T) {
 		t.Fatalf("%s's claim list and the claims the exchange decides on disagree:\n"+
 			"  documented: %s\n"+
 			"  issued:     %s\n"+
-			"that list is docs/kubernetes.md's, which is what a resource server writes its "+
+			"that list is docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md's, which is what a resource server writes its "+
 			"authorization against",
 			claimsExtractFile, strings.Join(documented, ", "), strings.Join(issued, ", "))
 	}
@@ -138,11 +141,11 @@ type claimsSubject struct {
 
 // claimsDecider is a provider whose exchange decides each kind of subject token, and one subject
 // token of each kind it accepts: a pod's, whose entry gives the named project scope, a read
-// account's pod, whose read entry gives the none scope, the run of a result entry's workflow,
-// whose entry gives the results scope and which asks for the proxy placeholder, a machine access
-// token's, whose scope is the person's, the same token traded for read at a cut, a machine's
-// Google identity token, whose entry names a service, and a person's own, with the machine's as
-// the actor.
+// account's pod, whose read entry gives the none scope and is bound to claimsIntrospector, the run
+// of a result entry's workflow, whose entry gives the results scope and which asks for the proxy
+// placeholder, a machine access token's, whose scope is the person's, the same token traded for
+// read at a cut, a machine's Google identity token, whose entry names a service, and a person's
+// own, with the machine's as the actor.
 func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 	t.Helper()
 	// The keys are never read: decide verifies no signature. It checks a token's audience against
@@ -186,7 +189,9 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 	if err != nil {
 		t.Fatalf("identity.NewRegistry: %v", err)
 	}
-	provider := &Provider{exchange: ExchangeConfig{Registry: registry}}
+	provider := &Provider{exchange: ExchangeConfig{Registry: registry, Introspectors: map[identity.Account][]identity.Account{
+		{Kind: kubernetes.Kind, Address: claimsReadAccount}: {{Kind: kubernetes.Kind, Address: claimsIntrospector}},
+	}}}
 	return provider, []claimsSubject{{
 		tokenType: oauthwire.SubjectTokenTypeKubernetes,
 		token: map[string]any{
@@ -348,7 +353,7 @@ func extractedClaims(t *testing.T) []string {
 	// An empty extract is this check failing open: the file is still there, the parse matched
 	// nothing, and every issued claim would then be reported against a list nobody is reading.
 	if len(claims) == 0 {
-		t.Fatalf("%s names no claim at all: the copy of docs/kubernetes.md's list is gone from it, "+
+		t.Fatalf("%s names no claim at all: the copy of docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md's list is gone from it, "+
 			"and nothing is being held to that list", claimsExtractFile)
 	}
 	return claims

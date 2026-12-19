@@ -24,7 +24,7 @@ const under = (prefix: string, members: string) =>
 // object name does not exempt new members of that object.
 const BODY = exclusions(
   [
-    "actor agent assignee default_assignee owner session sessions.[] session_ids.[]",
+    "actor agent assignee default_assignee owner session sessions.[] session_ids.[] step_session",
     "attribution or recipients",
   ],
   [under("actor", ACTOR_MEMBERS), "writer identity and origin"],
@@ -58,7 +58,7 @@ const BODY = exclusions(
     "enum choices for workflow steps, results or plan source",
   ],
   [
-    "cleared_before deployed_at dismiss_through ended_at expected_answer_at expected_edited_at newest_reply read_through snoozed_until started_at",
+    "cleared_before deployed_at dismiss_through ended_at expected_answer_at expected_edited_at expires_at newest_reply read_through snoozed_until started_at",
     "timestamps and cursors",
   ],
   [
@@ -248,6 +248,13 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/delivery-rank"],
+      ["POST", "/api/v2/delivery-rank"],
+    ]),
+    fields: exclusions(["issues.[]", "issue keys of a read-only rank request"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/settings/new-issue/_test"],
       ["POST", "/api/v2/_test/settings/new-issue"],
     ]),
@@ -280,6 +287,13 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/_test/writes/slow"],
     ]),
     fields: exclusions(["method path", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/github/_test/age"],
+      ["POST", "/api/v2/_test/github/age"],
+    ]),
+    fields: exclusions(["github_user_id person repository", "test-only control input"]),
   },
   {
     match: routes([

@@ -84,8 +84,9 @@ func roleEntryAt(key string, index int, what string) error {
 	return fmt.Errorf("%s entry %d is outside the role grammar: %s %s", key, index+1, what, roleGrammarWords)
 }
 
-// builtinTypes are Legion's five types of a step, in the order a refusal lists them.
-var builtinTypes = []plan.Type{plan.TypeDesign, plan.TypePlanning, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
+// builtinTypes are Legion's five types of a step, in the order a refusal lists them
+// (plan.BuiltinTypes).
+var builtinTypes = plan.BuiltinTypes()
 
 // legionNames are the names Legion gives roles of its own, which no role of the deployment takes,
 // as and in the order plan.LegionNames lists them, whose doc names each part. readRoles refuses
@@ -289,7 +290,8 @@ func (c Config) withRoles(legion []claim.Role) []claim.Role {
 // `roles` may be read after it, and this check, run once every key it judges is set, refuses a
 // name that is neither one of Legion's roles for that key nor a role of `roles`, listing both. It
 // is the one refusal of such a name. Its keys: `worker_backends`, `role_config_files`,
-// `worker_stall_backstop_hours` and each hook's `roles`. Then it judges each project's
+// `worker_stall_backstop_hours`, `runtime.kubernetes.agent_secrets.github` and each hook's
+// `roles`. Then it judges each project's
 // `default_steps`, which readDefaultSteps only parses, in the order of the projects' keys
 // (checkDefaultSteps).
 func checkDeploymentRoleKeys(cfg Config) error {
@@ -302,6 +304,11 @@ func checkDeploymentRoleKeys(cfg Config) error {
 	}
 	if err := namedRoles(cfg.WorkerStallBackstops, stallBackstopKey, "a Legion role", cfg.OverlayRoles()); err != nil {
 		return err
+	}
+	if k := cfg.Runtime.Kubernetes; k != nil && k.AgentSecrets != nil {
+		if err := namedRoles(k.AgentSecrets.GitHub, agentSecretsKey+".github", "a Legion role", cfg.OverlayRoles()); err != nil {
+			return err
+		}
 	}
 	// readHookRoles refuses the architect, so a hook takes every other role of an issue.
 	hookRoles := slices.DeleteFunc(issueRoles, func(role claim.Role) bool { return role == claim.RoleArchitect })

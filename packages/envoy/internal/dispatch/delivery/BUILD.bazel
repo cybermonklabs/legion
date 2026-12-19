@@ -10,6 +10,8 @@ go_library(
         "branch.go",
         "changes.go",
         "check_rows.go",
+        "ci_merged_heads.go",
+        "ci_record_marks.go",
         "ci_results.go",
         "commit_held.go",
         "commit_pull_reads.go",
@@ -19,10 +21,12 @@ go_library(
         "deployed.go",
         "deploys.go",
         "failures.go",
+        "github_authority.go",
         "github_pages.go",
         "github_prs.go",
         "github_runs.go",
         "groups.go",
+        "head_commit_messages.go",
         "held_durable.go",
         "held_durable_export.go",
         "held_durable_takeover.go",
@@ -44,11 +48,15 @@ go_library(
         "pull_request_heads.go",
         "reconcile.go",
         "reconcile_backfill.go",
+        "reconcile_recovered.go",
         "settings_cache.go",
         "store.go",
+        "stored_attribution.go",
         "takeover_start.go",
         "unowned.go",
         "window_checks.go",
+        "window_code_owners.go",
+        "window_events.go",
         "window_facts.go",
         "window_mergeable.go",
         "window_queue.go",
@@ -61,6 +69,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
@@ -72,6 +81,7 @@ go_library(
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/delivery/citebody",
         "//packages/envoy/internal/dispatch/delivery/distinct",
+        "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
@@ -87,12 +97,16 @@ go_library(
         "//packages/envoy/internal/dispatch/specreport",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/oplimit",
+        "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//errgroup",
     ],
@@ -100,7 +114,7 @@ go_library(
 
 go_test(
     name = "delivery_test",
-    timeout = "eternal",  # keep
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 476.6 s
     srcs = [
         "agents_test.go",
         "apply_rows_since_test.go",
@@ -108,7 +122,10 @@ go_test(
         "attribution_cited_unheld_test.go",
         "attribution_edit_race_test.go",
         "attribution_events_test.go",
+        "attribution_every_move_test.go",
         "attribution_first_source_test.go",
+        "attribution_one_move_test.go",
+        "attribution_pre_migration_test.go",
         "attribution_reason_test.go",
         "attribution_reread_gone_test.go",
         "attribution_review_test.go",
@@ -119,6 +136,8 @@ go_test(
         "callers_loss_recovery_test.go",
         "change_outbox_test.go",
         "changes_test.go",
+        "ci_merged_heads_test.go",
+        "ci_record_marks_test.go",
         "ci_results_test.go",
         "citation_boundary_test.go",
         "citation_corpus_test.go",
@@ -152,15 +171,18 @@ go_test(
         "failures_test.go",
         "first_deploy_lead_time_test.go",
         "github_addresses_test.go",
+        "github_authority_test.go",
         "github_prs_test.go",
         "github_runs_test.go",
         "groups_test.go",
         "held_durable_backoff_test.go",
         "intake_burst_test.go",
+        "intake_checks_test.go",
         "intake_ci_results_test.go",
         "intake_consumer_test.go",
         "intake_delivery_id_test.go",
         "intake_first_connect_test.go",
+        "intake_former_heads_test.go",
         "intake_handback_natural_test.go",
         "intake_handback_release_test.go",
         "intake_handback_settle_test.go",
@@ -183,13 +205,13 @@ go_test(
         "intake_takeover_resume_test.go",
         "intake_takeover_test.go",
         "intake_test.go",
-        "intake_tuning_test.go",
         "intake_unconfigured_test.go",
         "intake_write_deadline_test.go",
         "intakes_test.go",
         "jobs_test.go",
         "keyed_test.go",
         "linear_history_test.go",
+        "main_test.go",
         "measure_rows_test.go",
         "merges_read_only_test.go",
         "merges_test.go",
@@ -198,6 +220,7 @@ go_test(
         "parent_agent_test.go",
         "population_test.go",
         "pull_request_heads_attribution_complete_test.go",
+        "pull_request_heads_edited_test.go",
         "pull_request_heads_test.go",
         "pull_request_state_test.go",
         "push_closed_heads_test.go",
@@ -207,14 +230,18 @@ go_test(
         "reconcile_quiet_test.go",
         "reconcile_test.go",
         "reconcile_volume_test.go",
+        "recovered_by_search_test.go",
         "retry_held_loss_test.go",
+        "run_attempt_jobs_test.go",
         "run_jobs_plan_test.go",
         "session_titles_plan_test.go",
         "settings_cache_test.go",
+        "sha256_commits_test.go",
         "store_issues_test.go",
         "store_jobs_test.go",
         "store_order_test.go",
         "store_runs_test.go",
+        "take_deadline_bound_test.go",
         "takeover_denied_test.go",
         "takeover_start_test.go",
         "tester_continuation_failures_test.go",
@@ -225,6 +252,12 @@ go_test(
         "window_acceptance_test.go",
         "window_approval_check_test.go",
         "window_bot_facts_test.go",
+        "window_branch_rules_test.go",
+        "window_checks_order_test.go",
+        "window_ci_ok_end_test.go",
+        "window_clean_pass_test.go",
+        "window_code_owners_test.go",
+        "window_events_test.go",
         "window_facts_test.go",
         "window_group_evidence_test.go",
         "window_head_repair_test.go",
@@ -240,32 +273,30 @@ go_test(
         "window_queue_clock_test.go",
         "window_queue_membership_test.go",
         "window_queue_reconcile_test.go",
+        "window_reconcile_every_test.go",
         "window_reconcile_test.go",
         "window_refresh_test.go",
+        "window_reread_test.go",
         "window_reviews_test.go",
         "window_rows_test.go",
         "window_snapshot_test.go",
         "window_subjects_test.go",
+        "window_unread_test.go",
+        "window_unread_ways_test.go",
         "xid_window_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        # GitHub's captured compare answers, which the deploy attribution tests serve.
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-ahead.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-behind.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-diverged.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-identical.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep
-        "//packages/envoy/scripts:fixtures/github/push.json",  # keep
+        # TestCapturePullRequestEnvelopeFixtures delivers these captured normalized webhooks.
+        "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
+        "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
+        "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep
+        "//packages/envoy/scripts:fixtures/github/recorded/push.json",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":delivery"],
     race = "on",  # keep
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = [
-        "external",
-        "requires-network",
-    ],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
@@ -275,17 +306,19 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/contractstest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery/citebody",
         "//packages/envoy/internal/dispatch/delivery/distinct",
         "//packages/envoy/internal/dispatch/delivery/measures",
+        "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
-        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
@@ -300,6 +333,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/ordertest",
         "//packages/envoy/internal/pglisten",
@@ -308,9 +342,11 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/oplimit",
+        "//packages/envoy/poolguard",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -319,11 +355,14 @@ go_test(
     ],
 )
 
-# The xid window rows the race build cannot judge, alone on a runner (envoy-go's alone unit), by
-# their prefix, so a row added later lands here.
+# The xid window rows the race build cannot judge, alone (exclusive) in the plain build, by
+# their prefix, so a row added later lands here. They judge gaps
+# (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the Postgres server delivery_test's services start, in
+# the sandbox.
 # keep
 go_test_part(
     name = "delivery_alone_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "delivery_test",
     args = [
         "-test.run",
@@ -331,14 +370,7 @@ go_test_part(
     ],
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused. These
-    # tags replace the ones it would take from delivery_test, so they name external again.
-    tags = [
-        "exclusive",
-        "external",
-        "requires-network",
-    ],
+    tags = ["exclusive"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

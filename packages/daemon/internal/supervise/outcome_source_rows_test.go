@@ -24,6 +24,7 @@ import (
 // struct whose one field holds them — and must report nothing anywhere in the copy, so no row
 // passes on a copy the analysis would report anyway.
 func TestOutcomeSourceFindsEachPlantedShape(t *testing.T) {
+	t.Parallel()
 	fileset := gotoken.NewFileSet()
 	imports := outcomeImporter(t, fileset)
 	bridge := checkOutcomeSource(t, fileset, imports, claudebridgePath, outcomeDirs[claudebridgePath])
@@ -312,7 +313,7 @@ import (
 )
 
 func plantedShape(ctx context.Context, conn runtime.Conn) bool {
-	err := conn.Prompt(ctx, "delivery", "task")
+	_, err := conn.Prompt(ctx, "delivery", "task")
 	return err != nil && strings.HasPrefix(err.Error(), "Agent is")
 }
 `},
@@ -412,7 +413,7 @@ func (c *Conn) plantedShape(ctx context.Context) bool {
 import "context"
 
 func plantedShape(ctx context.Context, c *Conn) bool {
-	err := c.Prompt(ctx, "delivery", "task")
+	_, err := c.Prompt(ctx, "delivery", "task")
 	return err != nil && err.Error() == "Agent is busy"
 }
 `},
@@ -424,7 +425,7 @@ import (
 )
 
 func plantedShape(ctx context.Context, conn Conn) bool {
-	err := conn.Prompt(ctx, "delivery", "task")
+	_, err := conn.Prompt(ctx, "delivery", "task")
 	return err != nil && strings.Contains(err.Error(), "Agent is")
 }
 `},
@@ -527,7 +528,7 @@ import (
 )
 
 func plantedShape(ctx context.Context, conn runtime.Conn, c Claim, refusal StreamLateRefusal) string {
-	err := conn.Prompt(ctx, "delivery", "task")
+	_, err := conn.Prompt(ctx, "delivery", "task")
 	if err == nil || !errors.Is(err, runtime.ErrPromptRefused) || c.LastRefusal() == "" {
 		return ""
 	}

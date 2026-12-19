@@ -46,8 +46,10 @@ import (
 // The real-process harness the memory tests (memory_test.go) drive Dispatch through: a test
 // binary that runs main as a Dispatch server on the shared test database (memoryTestServeEnv), the
 // server's resident memory read from /proc, and requests over HTTP and the document websocket.
-// These tests build only under the `memory` tag, which the dispatch-memory CI job sets. The
-// unit run leaves them out: that run once reached go test's default deadline with them included.
+// These tests build only under the `memory` tag, which
+// //packages/envoy/cmd/dispatch:dispatch_memory_test sets. The package's untagged target,
+// dispatch_test, leaves them out: a run once reached go test's default deadline with them
+// included.
 //
 // Parallel rows that start servers open databases of their own (newMemoryHarness, memorySnapshot).
 // Each server reading is that process's resident peak above its own idle (peakAboveIdle) or

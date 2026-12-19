@@ -25,19 +25,15 @@ go_library(
 
 go_test(
     name = "specresults_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 74.3 s
     srcs = [
         "main_test.go",
         "reads_test.go",
         "specresults_test.go",
     ],
     embed = [":specresults"],
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = [
-        "external",
-        "native-envoy-go",
-        "requires-network",
-    ],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",

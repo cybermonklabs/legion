@@ -46,7 +46,7 @@ The validator refuses unknown fields.
 | `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool installation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. The limit binds only with `--enforce-limit`, which the CI leg passes. Without the flag, the run reports the time against the limit. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
 | `depths.<depth>.cases` | Optional positive integer for the number of fixed test cases. |
-| `depths.<depth>.legs` | Optional array of two or more legs for a Quint model's `ci` or `deep` depth, each with a unique `name` (lowercase words joined by `-`) and a non-empty array of `stages`. CI runs each leg as a job of its own, side by side, with `run <id> --leg <name>`, so the depth's wait is its slowest leg's. Each stage the depth runs must be in exactly one leg, except `typecheck`, which legs may repeat; a leg names only stages the depth runs, so no check drops out of the depth and none runs twice. Of the stages the depth runs, those that decide one property are in one leg: a non-temporal property without a `stage` is decided by `simulate` and `exhaustive` together where the depth runs both, while a temporal one is decided by `exhaustive` alone, and a property with a `stage` or a `go_test` by one stage. A planted fault is checked against its property's results, so it goes with them. The leg that runs `exhaustive` therefore runs every TLC check of the depth, so the 350-minute `deep` budget counts the depth as it does without legs. The depth's `limit` applies to each leg. |
+| `depths.<depth>.legs` | Optional array of two or more legs for a Quint model's `ci` or `deep` depth, each with a unique `name` (lowercase words joined by `-`) and a non-empty array of `stages`. At `ci`, CI runs each leg as a Bazel test target of its own (`tests/models/matrix-leg.sh run`), side by side, with `run <id> --leg <name>`, so the depth's wait is its slowest leg's. Each stage the depth runs must be in exactly one leg, except `typecheck`, which legs may repeat; a leg names only stages the depth runs, so no check drops out of the depth and none runs twice. Of the stages the depth runs, those that decide one property are in one leg: a non-temporal property without a `stage` is decided by `simulate` and `exhaustive` together where the depth runs both, while a temporal one is decided by `exhaustive` alone, and a property with a `stage` or a `go_test` by one stage. A planted fault is checked against its property's results, so it goes with them. The leg that runs `exhaustive` therefore runs every TLC check of the depth, so the 350-minute `deep` budget counts the depth as it does without legs. The depth's `limit` applies to each leg. |
 | `depths.<depth>.simulate` | Quint simulation settings: positive `samples` and `steps`, optional `main` and `module` overrides, and a `seed` string required at `ci` and forbidden at `deep`. The seed is a nonnegative integer string and accepts the same prefixes as `seeds`. |
 | `depths.<depth>.simulate.trace_module` | Optional module in the effective simulation main file for witnesses and non-temporal `violate` searches and their faults. Holds keep the stage's `module`. |
 | `depths.<depth>.faults` | Optional fault module at a Quint depth other than `deep` with `simulate` and no `exhaustive`: `main` relative to `dir`, the `module` in that file, and positive `samples` and `steps` that default to the depth's `simulate` values; the module declares a witness `caught_<fault>` (the fault's name with each `-` as `_`) for each planted fault of a Quint property that the depth checks; `validate` refuses such a fault when `deep` does not check its property, since its patch would then run at no scheduled depth; and "Planted faults" says how `run` uses it. |
@@ -114,6 +114,7 @@ go -C tools run ./models/cmd/models run fixture --depth ci
 go -C tools run ./models/cmd/models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12
 go -C tools run ./models/cmd/models run airlock --depth ci
 go -C tools run ./models/cmd/models build-go
+go -C tools run ./models/cmd/models cpus
 ```
 
 `validate` checks paths, declarations, bounds and whether each fault patch applies to the current files.
@@ -122,6 +123,7 @@ It does not run the model checkers.
 `list` validates the manifest and prints each model and its settings, including the effective bounds for the five TLC run kinds and the entry transpile, and a fault module's effective `samples` and `steps`.
 `list --json` validates the manifest and prints its data without adding defaults.
 `build-go [model...]` builds the ordinary Go test binaries for the named models, or for every model, and starts them without running any tests. A CI leg that restores this cache reuses compiled packages that did not change. If a binary imports a module through an absolute replacement, `run` recompiles its test main because the scratch path changes (see [Scratch trees](#scratch-trees)). The cache fill does not build fuzz binaries. No workflow at this head runs `build-go`.
+`cpus` prints the CPUs the runner may use (see [Run checks](#run-checks)): the workers and the `GOMAXPROCS` that `run` gives each fuzz target. A script that fuzzes by hand passes it on, as `airlock-check.sh k15` does.
 The binary exits `0` on success, `1` for an operational failure and `2` for a usage or manifest error.
 On failure `go run` prints the binary's exit status, then exits `1` itself.
 
@@ -183,7 +185,9 @@ For `postgres: true`, set `LEGION_TEST_PG_DSN` or `DISPATCH_TEST_DATABASE_URL` t
 If neither is set to a nonempty value, the check reports `NORESULT` without running Go.
 It sets `MODELS_DEPTH` to the selected depth and `LEGION_TEST_MODEL_TRACE_CACHE` to one private directory shared by all Go checks and fault trees in the run, and `GOWORK` to the tree's own workspace. A test that reuses generated traces reads the cache variable; no test in this repository reads it yet.
 Ordinary Go tests run side by side, up to `--jobs`, whatever their package: each is a `go test` of its own in a tree of its own, and their rows come in manifest order.
-Fuzz targets run serially and do not receive the entry's optional subtest `parallel` setting.
+Fuzz targets run serially, each with `-parallel` and `GOMAXPROCS` set to the CPUs the runner may use, so the fuzzer starts one worker for each; they never receive the entry's optional subtest `parallel` setting.
+The CPUs the runner may use are the fewest of Go's own count (`GOMAXPROCS`, at most the CPUs the affinity mask allows) and the CPU quota of each cgroup from the process's own up to the root of the cgroup mount, rounded up to whole CPUs: cgroup v2's `cpu.max`, and cgroup v1's `cpu.cfs_quota_us` over `cpu.cfs_period_us`. `go -C tools run ./models/cmd/models cpus` prints the count.
+Go itself reads the quota of the process's own cgroup alone. On a box whose cgroup root grants 8 of 288 CPUs to the cgroups below it, the airlock's two-minute fuzz with no count, in a scope capped at 24 GiB, started 288 workers, each with its own model process: it reached that cap and its fuzz stage used 797 s of CPU, where 8 workers peaked at 2.6 GB and used 348 s.
 `fuzz` reports the size of the target's corpus in Go's build cache.
 The runner saves new failing inputs next to `--report`, or under the system temporary directory without a report.
 `build-go` builds each Go test entry in a scratch tree, as `run` does, with the entry's tags, `-trimpath` and `-count=1`, and starts the test binary with `-run '^$'`, so it runs no test. It starts the binary rather than writing it with `-c`: `go test` compiles the test main of a binary it runs without DWARF, and that of a binary `-c` writes with it, and the compile's action ID hashes that choice (`cmd/go/internal/test/test.go` and `cmd/go/internal/work/exec.go` at go1.27.3), so after a `-c` fill every check would compile its test main again. The binary's `TestMain` runs, so `build-go` fails, naming the entry and the binary's output, where a `TestMain` cannot start with what the fill gives it.
@@ -315,7 +319,7 @@ Otherwise it exits `0`.
 `select --depth ci|deep` prints one JSON array on one line, in manifest order.
 GitHub Actions can use it as a matrix with `fromJSON(...)`.
 Each entry has `id`, `model`, `leg`, `kind` and five Boolean flags.
-A model whose depth has `legs` gives one entry per leg: `id` is `<model>/<leg>`, `leg` is the leg's name, and the flags follow the leg's own stages and the checks they decide; the CI job runs it with `--leg`. Any other model gives one entry whose `id` is the model's and whose `leg` is empty.
+A model whose depth has `legs` gives one entry per leg: `id` is `<model>/<leg>`, `leg` is the leg's name, and the flags follow the leg's own stages and the checks they decide; at `ci`, the leg's Bazel test target runs it with `--leg` (`tests/models/matrix-leg.sh run`). Any other model gives one entry whose `id` is the model's and whose `leg` is empty.
 
 - `java`: the leg runs Quint exhaustive checks, including any selected family.
 - `lean`: the model uses Lean.
@@ -396,6 +400,9 @@ tool_settings=$(go -C tools run ./models/cmd/models tools) && {
 `tools --java` also installs the pinned Java runtime and Apalache, and prints `JAVA_HOME` and `APALACHE_VERSION`.
 The `exhaustive` stage runs TLC only with `MODELS_JAVA=1`, with `$JAVA_HOME/bin` first on `PATH`.
 A family that the stage or property filters exclude does not cause `run` to install Java.
+Where the environment names the tools a Bazel target declares (bazel/tools/defs.bzl's `model_tools`: `QUINT`, `QUINT_HOME`, `JAVA_HOME`, and `QUINT_ROW`, `QUINT_EVALUATOR_ROW` and `APALACHE_ROW`, the row files each was fetched by), `run` reads them and runs no installer.
+It takes each version from its row file, and refuses, naming it, a variable that is unset or a file they lead to that is not there: Quint, the evaluator at `$QUINT_HOME/rust-evaluator-v<version>`, and with Java, `$JAVA_HOME/bin/java` and Apalache's jar at `$QUINT_HOME/apalache-dist-<version>/apalache/lib`.
+The formal-model targets run this way, so they fetch nothing.
 The stage transpiles each entry it checks to TLA+ once, with `quint compile --target=tlaplus --invariant true`, and runs TLC itself on that module for each check: the combined hold run, each property and each rerun.
 One Apalache server serves every transpile of a `run`: the run starts `apalache-mc server --port=0` from the pinned Apalache when the first transpile needs it so the kernel chooses the port, never Apalache's default `8822`, reads the assigned port from the child process's own listening socket in `/proc/<pid>/fd` and `/proc/<pid>/net/tcp` and `tcp6`, gives each transpile that owned port with `--server-endpoint`, and stops the server when the run ends, also on an interrupt or a limit.
 The wait for the server's start counts in the bound of the transpile that waits for it (see [TLC time bounds](#tlc-time-bounds)).
@@ -421,18 +428,28 @@ go -C packages/envoy test -count=1 -v ./modelreplay/fixturelock
 ### Build Jobs
 
 Run the exhaustive stage in CI or in an approved Kubernetes build namespace.
-For models with input families at `deep`, dispatch `ci.yaml` with `formal-models-deep` to run the CI deep leg with `MODELS_JAVA=1`.
+For models with input families at `deep`, the `formal-models` job of `.github/workflows/ci-results.yaml` runs the families with `MODELS_JAVA=1` at the depth `deep`: its daily schedule on main runs each model a check of `.dispatch/spec` names.
 The `job` command refuses those models at `deep`.
 For other exhaustive runs, `job` prints a Job manifest without contacting Kubernetes.
 Use the digest-pinned Debian image shown by `job --help` or in the `NOTRUN` line:
 
 ```sh
-go -C tools run ./models/cmd/models job fixture --depth deep --stage exhaustive \
-  --image 'docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e' \
-  | kubectl -n '<the build namespace>' create -f -
+(
+  manifest=$(mktemp "${TMPDIR:-/tmp}/model-job.XXXXXX") && trap 'rm -f -- "$manifest"' EXIT &&
+  go -C tools run ./models/cmd/models job fixture --depth deep --stage exhaustive \
+    --image 'docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e' \
+    --label 'owner=<owner>' --label 'project=<project>' > "$manifest" &&
+  kubectl -n '<the build namespace>' create -f "$manifest"
+)
 ```
 
-Replace `<the build namespace>` with your build namespace before submitting the Job.
+Replace `<the build namespace>` with your build namespace, `<owner>` with the responsible person's login, and `<project>` with the project key before submitting the Job.
+The owner label is required and has no default.
+An explicit `--label project=KEY` takes precedence over `LEGION_PROJECT`; without that label, `LEGION_PROJECT` supplies the project.
+Both values must match `^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$`: a lowercase letter first, a lowercase letter or digit last, only lowercase letters, digits, `_` and `-` between, and at most 63 characters.
+The command refuses missing or invalid values before printing a manifest, without rewriting them.
+The recipe writes the manifest to a temporary file and starts `kubectl` only after `job` succeeds, because a pipe would start `kubectl` even when `job` refuses.
+Its subshell keeps the exit trap out of your shell, removes the file when it exits, and exits with the status of `job` when `job` refuses and of `kubectl` otherwise.
 The Job installs `python3 python3-yaml git curl ca-certificates patch jq` from signed distribution packages.
 It fetches the specified commit, installs the Go version named in that commit's `tools/go.mod` after checking the archive against Go's published SHA-256, and builds the command.
 It runs `--stage exhaustive --jobs 1` with `MODELS_JAVA=1`.
@@ -444,7 +461,8 @@ It rounds the sum up to a whole second and counts each run by kind without relyi
 The Job does not pass `--enforce-limit`. The runner reports the time against any limit for the selected depth.
 
 Use `--node-selector KEY=VALUE` to select nodes and `--runtime-class NAME` to choose the pod runtime.
-Use `--label KEY=VALUE` to add a label to the pod template. You can repeat `--node-selector` and `--label`.
+Use `--label KEY=VALUE` to add a label to the Job and its pod template.
+You can repeat `--node-selector` and `--label`; the last value for each key wins.
 If your build namespace requires a build class, pass `--node-selector 'cloud.google.com/compute-class=<a build class>'` with the class your namespace admits.
 
 ## Add a model
@@ -456,7 +474,7 @@ If your build namespace requires a build class, pass `--node-selector 'cloud.goo
 5. Inspect the entry with `go -C tools run ./models/cmd/models list`.
 
 The tools module's tests validate the manifest.
-The text-checks job runs these tests, `//tools/...` being among its Bazel targets, when Bazel reaches them from a change: to the tools module's code, to any file under `tests/models/`, or to another file in the `data` of their targets, such as the module files and model inputs `//tools/models/internal/manifest:manifest_test` names.
+A test leg of `.github/workflows/ci.yaml` runs these tests when Bazel reaches them from a change: to the tools module's code, to any file under `tests/models/`, or to another file in the `data` of their targets, such as the module files and model inputs `//tools/models/internal/manifest:manifest_test` names.
 
 Keep only the state that the properties read.
 Keep each Quint `step` disjunction small. Use a few top-level branches with a nondeterministic choice inside each branch.

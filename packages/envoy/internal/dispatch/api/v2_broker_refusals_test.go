@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // v2BrokerCalls is each /api/v2 credential route, "<method> <pattern>", with the calls of the
@@ -54,8 +53,8 @@ var v2BrokerCalls = map[string][]brokerCall{
 // refusal's body carries there beside code and error is one brokerRefusalV2 carries, so /api/v2
 // keeps it; answer_id, which the broker's answer middleware adds to every 4xx refusal
 // (internal/cipher/answer) rather than its route's writer, is outside the reference and
-// brokerRefusalV2 carries it too. Every /api/v2 route that relays to the broker is listed in
-// v2BrokerCalls.
+// brokerRefusalV2 carries it too. It opens no database, so it runs with the module's source scans
+// (MODULE_SOURCE_GUARDS in BUILD.bazel), whose target declares the cipher-refgen.
 func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	t.Parallel()
 	reference := readBrokerReference(t)
@@ -83,19 +82,6 @@ func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	if !kept["answer_id"] {
 		t.Errorf("brokerRefusalV2 carries %q, and no answer_id, which the broker adds to every 4xx refusal", slices.Sorted(maps.Keys(kept)))
 	}
-
-	t.Run("every /api/v2 route that relays to the broker is listed", func(t *testing.T) {
-		var relaying []string
-		for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
-			if slices.Contains(route.Refusals, brokerUnconfiguredRefusal) {
-				relaying = append(relaying, route.Method+" "+route.Pattern)
-			}
-		}
-		slices.Sort(relaying)
-		if listed := slices.Sorted(maps.Keys(v2BrokerCalls)); !slices.Equal(relaying, listed) {
-			t.Fatalf("the /api/v2 routes that relay to the broker are %q, and v2BrokerCalls lists %q", relaying, listed)
-		}
-	})
 
 	t.Run("a code the broker adds, one it renames and one it moves fail it", func(t *testing.T) {
 		route := brokerRevokeGrantCall.Routes[0]
@@ -126,6 +112,20 @@ func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 			t.Fatalf("a DECIDE_ON_BROKER_PAGE carrying page_title beside approve_url: mismatches %q, want page_title alone", mismatches)
 		}
 	})
+}
+
+func TestEveryV2RouteThatRelaysToTheBrokerIsListed(t *testing.T) {
+	t.Parallel()
+	var relaying []string
+	for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
+		if slices.Contains(route.Refusals, brokerUnconfiguredRefusal) {
+			relaying = append(relaying, route.Method+" "+route.Pattern)
+		}
+	}
+	slices.Sort(relaying)
+	if listed := slices.Sorted(maps.Keys(v2BrokerCalls)); !slices.Equal(relaying, listed) {
+		t.Fatalf("the /api/v2 routes that relay to the broker are %q, and v2BrokerCalls lists %q", relaying, listed)
+	}
 }
 
 // brokerCallMismatches names each refusal answered holds for a route of calls that its call does
@@ -229,13 +229,32 @@ func TestTheBrokerReferenceReaderDecodesARefusalAndItsBody(t *testing.T) {
 	}
 }
 
+// cipherRefgenEnv names the runfiles path of the cipher-refgen binary the Bazel target declares:
+// //packages/envoy/cmd/cipher-refgen in its data and its $(rlocationpath) here. Under Bazel the
+// test runs that binary and builds none, so a target that names none fails.
+const cipherRefgenEnv = "CIPHER_REFGEN"
+
 // readBrokerReference reads the refusals and their bodies from the model that generates the
-// broker's HTTP reference. The generator parses the broker's source without running the broker.
+// broker's HTTP reference. The generator parses the broker's source without running the broker,
+// from the repository's files (repositoryRoot): under Bazel the cipher-refgen the target declares
+// (cipherRefgenEnv) over the files its runfiles hold, and under go test the one go run builds from
+// the checkout.
 func readBrokerReference(t *testing.T) brokerReference {
 	t.Helper()
-	module := testcheckout.In(t, filepath.Join("..", "..", ".."))
-	command := exec.Command("go", "run", "./cmd/cipher-refgen", "--refusals", filepath.Join(module, "..", ".."))
-	command.Dir = module
+	root := repositoryRoot(t)
+	var command *exec.Cmd
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
+		binary := os.Getenv(cipherRefgenEnv)
+		if binary == "" {
+			t.Fatalf("under Bazel this test runs the cipher-refgen its target declares, and %s names none: "+
+				"put //packages/envoy/cmd/cipher-refgen in the target's data and its $(rlocationpath) in %s",
+				cipherRefgenEnv, cipherRefgenEnv)
+		}
+		command = exec.Command(filepath.Join(srcdir, filepath.FromSlash(binary)), "--refusals", root)
+	} else {
+		command = exec.Command("go", "run", "./cmd/cipher-refgen", "--refusals", root)
+		command.Dir = filepath.Join(root, "packages", "envoy")
+	}
 	output, err := command.Output()
 	if err != nil {
 		var exit *exec.ExitError

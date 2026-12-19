@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,9 +12,13 @@ import (
 	"sync/atomic"
 	"weak"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const fragmentName = "prosemirror"
@@ -135,6 +140,7 @@ var refusalClasses = []pmdoc.Refusal{
 	pmdoc.TypeRefusal[*ErrInvalidAskBlock]("the write would leave an ask block unreadable"),
 	pmdoc.TypeRefusal[*ErrAskBlockUnrepresentable]("the ask block cannot carry the text unchanged"),
 	pmdoc.TypeRefusal[*ErrInvalidCICheck]("the write leaves a check block whose ci_check breaks a rule"),
+	pmdoc.TypeRefusal[*pageUpdateRefusal]("a page's document update inserts what the Proof schema never admits"),
 	pmdoc.SentinelRefusal(ErrDocSchema),
 	pmdoc.SentinelRefusal(ErrInvalidMarkdown),
 	pmdoc.SentinelRefusal(ErrDocNewerContent),
@@ -152,6 +158,91 @@ func LoggedError(err error) slog.Value {
 // RefusalClass returns the fixed class of a document refusal, or an empty string for other errors.
 func RefusalClass(err error) string {
 	return pmdoc.RefusalClass(err, refusalClasses...)
+}
+
+// roomFailureClasses name the faults other than document refusals that a room's failure or a
+// room's load can carry, each by fixed words chosen before any error is seen, the most particular
+// first: a class is matched by sentinel, never by an error's message, which can quote a document,
+// an update, a credential or a panic's value.
+var roomFailureClasses = [...]struct {
+	class string
+	err   error
+}{
+	{"panic", errLoadPanic},
+	{"panic", pmdoc.ErrPanic},
+	{"room_behind_head", ErrRoomBehindHead},
+	{"room_reloading", errRoomReloading},
+	{"unobserved_commit", errUnobservedCommit},
+	{"service_unavailable", ErrServiceUnavailable},
+	{"document_unloadable", ErrDocumentUnloadable},
+	{"document_too_large", ErrDocumentTooLarge},
+	{"too_many_elements", pmdoc.ErrTooManyElements},
+	{"issue_closed", ErrIssueClosed},
+	{"invalid_update", crdt.ErrInvalidUpdate},
+	{"canceled", context.Canceled},
+	{"deadline_exceeded", context.DeadlineExceeded},
+	{"pool_closed", store.ErrPoolClosed},
+	{"nested_acquire", poolguard.ErrNestedAcquire},
+	{"no_rows", pgx.ErrNoRows},
+	{"tx_closed", pgx.ErrTxClosed},
+	{"tx_commit_rollback", pgx.ErrTxCommitRollback},
+}
+
+// roomFailureClass is the bounded class a log names a room's failure, a failed room load or a
+// refusal of a failed room by (failRoomLocked, logLoadFailure, awaitRoomRecovery): "room_failed"
+// for the refusal a failed room answers its readers and loads with (errRoomFailed), whatever the
+// class of the failure it wraps, which the refused reader did not meet; else a document refusal's
+// fixed class (RefusalClass), else the first of roomFailureClasses err matches, else "postgres" or
+// "postgres_connect" for an error the database or a connection to it answered, else
+// "unclassified". It never reads err's message, so the log holds no text of the document, its
+// updates, a credential or a panic; the error the service passes on keeps its message and its
+// chain.
+func roomFailureClass(err error) string {
+	if errors.Is(err, errRoomFailed) {
+		return "room_failed"
+	}
+	if class := RefusalClass(err); class != "" {
+		return class
+	}
+	for _, known := range roomFailureClasses {
+		if errors.Is(err, known.err) {
+			return known.class
+		}
+	}
+	if store.ReadSQLState(err).PgError() != nil {
+		return "postgres"
+	}
+	if _, connecting := errors.AsType[*pgconn.ConnectError](err); connecting {
+		return "postgres_connect"
+	}
+	return "unclassified"
+}
+
+// roomFailureSQLState is the field a log writes beside the class "postgres" (roomFailureClass):
+// "sqlstate", the SQLSTATE code the database answered err with, five digits or upper-case letters
+// that tell a statement timeout (57014), a lock timeout (55P03) and a serialization failure
+// (40001) apart, and never the answer's message. For any other error, or a code of any other
+// shape, it is the empty attribute, which a handler drops.
+func roomFailureSQLState(err error) slog.Attr {
+	answered := store.ReadSQLState(err).PgError()
+	if answered == nil || roomFailureClass(err) != "postgres" || !sqlStateShaped(answered.Code) {
+		return slog.Attr{}
+	}
+	return slog.String("sqlstate", answered.Code)
+}
+
+// sqlStateShaped reports whether code has the shape of a SQLSTATE code: five digits or upper-case
+// letters.
+func sqlStateShaped(code string) bool {
+	if len(code) != 5 {
+		return false
+	}
+	for _, c := range []byte(code) {
+		if (c < '0' || c > '9') && (c < 'A' || c > 'Z') {
+			return false
+		}
+	}
+	return true
 }
 
 // ErrDocumentTooLarge is the refusal of a write that would leave a document larger than the server
@@ -190,9 +281,12 @@ func parseInput(markdown string) (*pmdoc.Node, error) {
 // rather than front matter, except that a closed front-matter block is front matter where the
 // text lands at the document's start (pmdoc.ParseFragmentHolding). The text may hold an element
 // this build reads but cannot create yet where live holds one already, as an upload of the whole
-// document may, and is refused one live holds none of. A block id the text repeats is refused, as
-// parseInput refuses it. Its tables' short rows are padded on budget, which the write's other
-// markdown shares.
+// document may, and is refused one live holds none of; it may set or change a `minutes` value, such
+// as a `size`, as every write may: before the raise that creates it, in the grammar of the
+// version-16 build that stored the `m` form or as the plain count of minutes (90), its first value
+// in a document included, and after it, only to a count within the bound. A block id the text
+// repeats is refused, as parseInput refuses it. Its tables' short rows are padded on budget, which
+// the write's other markdown shares.
 func parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
 	return uploadedInput(pmdoc.ParseFragmentHolding(markdown, opensDocument, budget, live))
 }
@@ -368,6 +462,12 @@ func treeOfTransaction(txn *crdt.Transaction, fragment *crdt.YXmlFragment) (*pmd
 // (LEGION-479). It returns the tree as the transaction left it; whether the transaction changed the
 // document is the update ygo emits for it, or its absence.
 func rewriteLive(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
+	return rewriteLiveWith(doc, origin, edit, pmdoc.Update)
+}
+
+// rewriteLiveWith is rewriteLive writing the changed tree with write, which is handed the
+// transaction, doc's fragment and the tree edit changed.
+func rewriteLiveWith(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool, write func(*crdt.Transaction, *crdt.YXmlFragment, *pmdoc.Node) error) (*pmdoc.Node, error) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	var live *pmdoc.Node
 	err := doc.TransactE(func(transaction *crdt.Transaction) error {
@@ -378,12 +478,22 @@ func rewriteLive(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) (*
 		if !edit(live) {
 			return nil
 		}
-		return pmdoc.Update(transaction, fragment, live)
+		return write(transaction, fragment, live)
 	}, origin)
 	if err != nil {
 		return nil, err
 	}
 	return live, nil
+}
+
+// writeJudged writes tree into fragment judged against tree itself (pmdoc.UpdateHolding), so it
+// refuses no element and no `minutes` value tree holds. Its caller holds tree to this: each element
+// and `minutes` value in it is one the document the write replaces holds already, or one judged
+// against that document (refuseUncreatable), and since then only block ids and marks changed.
+// Judged against the document as it stands instead, a sized block given a fresh id would read as
+// a block whose size the write sets, and be refused.
+func writeJudged(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, tree *pmdoc.Node) error {
+	return pmdoc.UpdateHolding(transaction, fragment, tree, tree)
 }
 
 func renderTree(tree *pmdoc.Node) (string, error) {

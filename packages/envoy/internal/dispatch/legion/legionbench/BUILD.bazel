@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags farm
+
 go_library(
     name = "legionbench",
     srcs = [
@@ -24,6 +26,7 @@ go_library(
 
 go_test(
     name = "legionbench_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 50.3 s
     srcs = [
         "change_lock_holds_farm_test.go",
         "facts_read_farm_test.go",
@@ -33,13 +36,8 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":legionbench"],
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = [
-        "external",
-        "native-envoy-go",
-        "requires-network",
-    ],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/events",
@@ -51,4 +49,13 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# keep
+exports_files(
+    [
+        "r7.yaml",
+        "r8.yaml",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
 )

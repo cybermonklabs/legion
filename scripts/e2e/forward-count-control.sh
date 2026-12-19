@@ -33,9 +33,14 @@
 # LEGION_TEST_PG_DSN is required and names the PostgreSQL the daemons migrate and run on; the
 # driver also creates Dispatch's database on the same server and drops it on exit. That server
 # must be this machine's: the run refuses a host that is not loopback before it builds anything.
-# The broker is the run's own nats-server. FORWARD_COUNT_CONTROL_EVIDENCE_DIR (default a fresh
-# directory under TMPDIR, kept and printed) holds the transcript, the logs, the DECOY transcripts,
-# the count's `returns.jsonl` and each summary. Nothing reaches github.com or a deployed Dispatch.
+# The broker is the nats-server that lib/live-daemon-proof.sh starts for the run, with JetStream
+# and its monitoring endpoint, and names to the driver in LEGION_TEST_NATS_URL and
+# LEGION_TEST_NATS_MONITOR_URL, where the driver takes NATS from testnats (workflowNATS). The
+# server is LEGION_E2E_NATS_BIN's, or v2.15.4, the version packages/envoy pins, built into a
+# directory of the run's own: testnats refuses one older than nats-server 2.15.3.
+# FORWARD_COUNT_CONTROL_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed)
+# holds the transcript, the logs, the DECOY transcripts, the count's `returns.jsonl` and each
+# summary. Nothing reaches github.com or a deployed Dispatch.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

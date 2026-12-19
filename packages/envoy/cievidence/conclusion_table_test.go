@@ -34,15 +34,15 @@ var passedOver = map[string]string{
 	"internal/cistore/cistore.go reportedStatus if chain s.Conclusion": "the stored form of a workflow run waiting for approval (status waiting, conclusion action_required), " +
 		"which gives the status GitHub reported; it gives no class or group",
 	"internal/cistore/render.go classify switch c.Status":              "a check run's status before it completes; its conclusion is classed by Conclusion.Class above it",
-	"internal/contracts/normalize.go TerminalStatusState switch state": "a commit status's state (success, failure, error), no conclusion",
+	"internal/contracts/ci_observations.go TerminalStatusState expression state": "a commit status's state (success, failure, error), no conclusion",
 	"internal/dispatch/delivery/ci_results.go reportingJob switch *named[0].Conclusion": "the exact word skipped, not its class: a job GitHub skipped ran no step and " +
 		"uploaded no report, where a neutral job, of the same class, ran",
 	"internal/dispatch/delivery/containment.go skippedCaller expression *job.Conclusion": "the exact word skipped, not its class: GitHub lists a call of a reusable " +
 		"workflow it skipped under the caller's name alone, where a neutral job, of the same class, ran under its own",
 	"internal/dispatch/delivery/deliveryseed/deliveryseed.go seeding.checkRun if chain *jobs[i].Conclusion": "the seed generator leaves a job it made skipped as it is when it cancels a run",
 	"internal/dispatch/legion/legionbench/delivery.go checkJobsOf if chain *job.conclusion":                 "the benchmark's generator leaves a job it made skipped as it is when it cancels a run",
-	"internal/dispatch/githubapp/githubapptest/webhook.go Webhook.list if chain status":                     "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
-	"internal/dispatch/githubapp/githubapptest/webhook.go Webhook.list switch status":                       "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
+	"internal/githubtest/webhook.go Webhook.list if chain status":                                           "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
+	"internal/githubtest/webhook.go Webhook.list switch status":                                             "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
 	"internal/dispatch/mergebot/mergebotgithub/reads.go failedExactly expression cievidence.Conclusion(*conclusion)": "the exact word failure, not its class: " +
 		"the merge bot takes a failed-target file as the explanation of a job only where GitHub concluded the job and its groups step failure; " +
 		"another conclusion of the fail class, a word GitHub does not document or a groups step that timed out, is ambiguous evidence, " +
@@ -75,6 +75,7 @@ var classUsers = []string{
 	"internal/dispatch/mergewindow/ready.go checkApproval",
 	"internal/dispatch/delivery/model.go passed",
 	"internal/dispatch/delivery/window_checks.go windowCheckResults",
+	"internal/dispatch/mergebot/landing.go Bot.sweepHeads",
 }
 
 // conclusionConstant names a constant of a conclusion: cievidence's, or one a package converts

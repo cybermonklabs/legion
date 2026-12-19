@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -35,6 +36,59 @@ func assertGroup(t *testing.T, label string, g StatusGroup, want []string) {
 	}
 	if strings.Join(g.Checks, ",") != strings.Join(want, ",") {
 		t.Errorf("%s.checks = %v, want %v", label, g.Checks, want)
+	}
+}
+
+// assertCounted fails unless g counts n checks and names none, as the passed group does.
+func assertCounted(t *testing.T, label string, g StatusGroup, n int) {
+	t.Helper()
+	if g.Count != n || g.Checks == nil || len(g.Checks) != 0 {
+		t.Errorf("%s = %+v, want count %d and an empty list of checks", label, g, n)
+	}
+}
+
+// The passed group of a published settlement carries its count and names no check, while every
+// other group keeps the full sorted list of its names beside its count: a reader names a passing
+// check run from check_runs, by its conclusion word. Read from the payload's bytes, as a reader of
+// the settlement reads it.
+func TestThePassedGroupCarriesItsCountAndNoNames(t *testing.T) {
+	state := State{
+		Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef",
+		Checks: mkChecks(map[string][2]string{
+			"build":     {"completed", "success"},
+			"review":    {"completed", "neutral"},
+			"unit":      {"completed", "success"},
+			"lint":      {"completed", "failure"},
+			"image":     {"in_progress", ""},
+			"e2e":       {"queued", ""},
+			"deploy":    {"completed", "cancelled"},
+			"docs":      {"completed", "skipped"},
+			"bench":     {"completed", "skipped"},
+			"typecheck": {"completed", "timed_out"},
+		}),
+	}
+	env, err := settlementEnvelope(state, SummaryOf(state), 1)
+	if err != nil {
+		t.Fatalf("settlement: %v", err)
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(env.Payload), &payload); err != nil {
+		t.Fatalf("decode the settlement: %v", err)
+	}
+	for group, want := range map[string]string{
+		"passed":    `{"count":2,"checks":[]}`,
+		"failed":    `{"count":2,"checks":["lint","typecheck"]}`,
+		"running":   `{"count":1,"checks":["image"]}`,
+		"queued":    `{"count":1,"checks":["e2e"]}`,
+		"cancelled": `{"count":1,"checks":["deploy"]}`,
+		"skipped":   `{"count":3,"checks":["bench","docs","review"]}`,
+	} {
+		if got := string(payload[group]); got != want {
+			t.Errorf("the settlement's %s group is %s, want %s", group, got, want)
+		}
+	}
+	if !strings.HasPrefix(env.PayloadSummary, "checks settled on example-org/example-repo#42 @ abcdef: 2 passed, 2 failed, 1 cancelled, 3 skipped") {
+		t.Errorf("the settlement's line %q does not count the 2 passed checks", env.PayloadSummary)
 	}
 }
 
@@ -75,7 +129,7 @@ func TestRenderSummaryJSON(t *testing.T) {
 	}
 	assertGroup(t, "failed", sum.Failed, []string{"infra-tests"})
 	assertGroup(t, "running", sum.Running, []string{"build-image", "snapshots"})
-	assertGroup(t, "passed", sum.Passed, []string{"classify"})
+	assertCounted(t, "passed", sum.Passed, 1)
 	assertGroup(t, "queued", sum.Queued, []string{"task-tests"})
 	assertGroup(t, "skipped", sum.Skipped, []string{"docs", "lint", "review"})
 }
@@ -135,6 +189,50 @@ func TestRenderSummaryCarriesEachCheckConclusionWord(t *testing.T) {
 	}
 	if conclusion, ok := got["unconcluded"]["conclusion"]; ok {
 		t.Errorf("the check with no conclusion carries conclusion %s, want no conclusion key: %s", conclusion, raw)
+	}
+}
+
+// Each check_runs entry carries the id of the App that posted its run, as a number, where the
+// record names one; a record that names none, or one that is no App id, writes no app_id key,
+// read from the marshalled bytes. The App is no part of the snapshot, so a record that differs from
+// another by an App alone settles in the same snapshot.
+func TestRenderSummaryCarriesEachRunsApp(t *testing.T) {
+	t.Parallel()
+	checks := map[string]Check{
+		"actions": {CheckRunID: 1, Status: "completed", Conclusion: "success", AppID: "15368"},
+		"none":    {CheckRunID: 2, Status: "completed", Conclusion: "success"},
+		"zero":    {CheckRunID: 3, Status: "completed", Conclusion: "success", AppID: "0"},
+		"padded":  {CheckRunID: 4, Status: "completed", Conclusion: "success", AppID: "015368"},
+		"word":    {CheckRunID: 5, Status: "completed", Conclusion: "success", AppID: "app"},
+	}
+	state := State{Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef", Checks: checks}
+	raw, sum := renderOrFail(t, state)
+	var payload struct {
+		CheckRuns []map[string]json.RawMessage `json:"check_runs"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatalf("decode rendered summary: %v", err)
+	}
+	apps := map[string]string{}
+	for _, entry := range payload.CheckRuns {
+		var name string
+		if err := json.Unmarshal(entry["name"], &name); err != nil {
+			t.Fatalf("decode a check_runs entry's name: %v in %s", err, raw)
+		}
+		if app, ok := entry["app_id"]; ok {
+			apps[name] = string(app)
+		}
+	}
+	if want := map[string]string{"actions": "15368"}; !maps.Equal(apps, want) {
+		t.Fatalf("check_runs carry the app_id keys %v, want %v: %s", apps, want, raw)
+	}
+	without := state
+	without.Checks = maps.Clone(checks)
+	actions := without.Checks["actions"]
+	actions.AppID = ""
+	without.Checks["actions"] = actions
+	if other := SummaryOf(without); other.Snapshot != sum.Snapshot {
+		t.Fatalf("a record that differs by an App alone settles in the snapshot %s, want %s", other.Snapshot, sum.Snapshot)
 	}
 }
 
@@ -208,7 +306,7 @@ func TestRenderSummaryEmptyGroupsArePresent(t *testing.T) {
 		Owner: "o", Repo: "r", Number: "1", SHA: "sha",
 		Checks: mkChecks(map[string][2]string{"a": {"completed", "success"}, "b": {"completed", "success"}}),
 	})
-	assertGroup(t, "passed", sum.Passed, []string{"a", "b"})
+	assertCounted(t, "passed", sum.Passed, 2)
 	for _, empty := range []StatusGroup{sum.Failed, sum.Running, sum.Queued, sum.Skipped} {
 		if empty.Count != 0 || len(empty.Checks) != 0 {
 			t.Errorf("absent group should be count 0 / empty checks, got %+v", empty)
@@ -229,7 +327,7 @@ func TestRenderSummaryIncludesReviewerVerdicts(t *testing.T) {
 			"unit-tests": {"completed", "success"},
 		}),
 	})
-	assertGroup(t, "passed", sum.Passed, []string{"tester", "unit-tests"})
+	assertCounted(t, "passed", sum.Passed, 2)
 	assertGroup(t, "failed", sum.Failed, []string{"architect"})
 }
 

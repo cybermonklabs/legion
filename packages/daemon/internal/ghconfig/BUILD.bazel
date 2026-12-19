@@ -25,8 +25,8 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":ghconfig"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
+    tools = ["gh"],  # keep
     deps = [
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/paneuser",

@@ -4,8 +4,6 @@ go_library(
     name = "runtimeinputs",
     srcs = [
         "browser.go",
-        "machine_linux.go",
-        "machine_other.go",
         "runner.go",
         "services.go",
     ],

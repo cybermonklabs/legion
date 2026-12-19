@@ -44,7 +44,8 @@ package pgmigrate
 // them. If the answers differ under both settings, the marker was a token of its own under
 // both, and nothing may swallow it: that half asks our own reading nothing either, so a reading
 // that hides too much is caught by the same oracle as one that hides too little. The leg skips
-// without DISPATCH_TEST_DATABASE_URL, which CI's envoy-go lane sets.
+// without DISPATCH_TEST_DATABASE_URL, which the Postgres service of
+// //packages/envoy/internal/pgmigrate:pgmigrate_test sets.
 //
 // Two kinds of text the oracle cannot settle, both counted and reported rather than dropped
 // quietly: one whose error sits before the marker, where the parser stopped and nothing the
@@ -69,7 +70,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -780,23 +780,15 @@ func replacedMarker(text string) string {
 	return strings.Replace(text, marker, markerReplacement, 1)
 }
 
-// fixtureServer is the URL of the server DISPATCH_TEST_DATABASE_URL names, at its postgres
-// database, which testdb.DatabaseOn makes a test's own database from, and skips the test with
-// skip when that variable is unset. It does not call testpg.URL, which starts a container when
-// the variable is unset. It makes nothing and connects to nothing, so a test that splits into
-// subtests skips at its start and makes its database in the subtest that uses it
-// (TestRedactionAgainstServerOutcomes).
-func fixtureServer(t *testing.T, skip string) string {
+// fixtureServer is the URL of the test server testdb.SkipWithoutServer answers, at its postgres
+// database, which testdb.DatabaseOn makes a test's own database from, and skips the test when no
+// server is set. It does not call testpg.URL, which starts a container when none is. It makes
+// nothing and connects to nothing, so a test that splits into subtests skips at its start and
+// makes its database in the subtest that uses it (TestRedactionAgainstServerOutcomes).
+func fixtureServer(t *testing.T) string {
 	t.Helper()
-	raw := os.Getenv("DISPATCH_TEST_DATABASE_URL")
-	if raw == "" {
-		t.Skip(skip)
-	}
-	adminURL, err := url.Parse(raw)
-	if err != nil {
-		// url.Parse's own error quotes the URL, which carries a credential.
-		t.Fatal("DISPATCH_TEST_DATABASE_URL is not a URL")
-	}
+	// testdb.SkipWithoutServer refused a URL that does not parse.
+	adminURL, _ := url.Parse(testdb.SkipWithoutServer(t))
 	adminURL.Path = "/postgres"
 	return adminURL.String()
 }
@@ -833,7 +825,7 @@ func TestRedactionAgainstServerOutcomes(t *testing.T) {
 	if testing.Short() {
 		t.Skip("asks a server about thousands of statements")
 	}
-	server := fixtureServer(t, "DISPATCH_TEST_DATABASE_URL must be set")
+	server := fixtureServer(t)
 	settings := [2]string{"on", "off"}
 	sample := serverSample(t)
 	parts := slices.Collect(slices.Chunk(sample, sampleChunk))

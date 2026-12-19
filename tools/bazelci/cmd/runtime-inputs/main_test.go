@@ -103,42 +103,9 @@ func TestEmptyServicesAndOptionOrder(t *testing.T) {
 	}
 }
 
-func TestRunnerCommandAssignments(t *testing.T) {
-	root := t.TempDir()
-	templates := filepath.Join(root, "templates")
-	if err := os.Mkdir(templates, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	write(t, templates+"/description", "Unnamed repository\n", 0o644)
-	t.Setenv("PATH", root)
-	t.Setenv("GIT_TEMPLATE_DIR", templates)
-	host, err := runtimeinputs.CurrentHost()
-	if err != nil {
-		t.Fatal(err)
-	}
-	value, err := runtimeinputs.Runner(host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	identity, err := inputidentity.Identity(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if host.Machine == "x86_64" && identity != "v1:sha256:44f9250caf8f5192e2a0fe3e0afda178887cce734832ad161f933b059f6e2b55" {
-		t.Errorf("bare runner identity %s differs from Python's", identity)
-	}
-	var stdout, stderr bytes.Buffer
-	// runner, like the Python CLI, does not parse JSON options it does not use.
-	code := run([]string{"runner", "--services-json", "invalid", "--images-json", "invalid", "--settings-json", "invalid"}, &stdout, &stderr)
-	want := "LEGION_RUNNER_TOOLS=" + identity + "\n" + emptyServicesOutput
-	if code != 0 || stdout.String() != want || stderr.Len() != 0 {
-		t.Errorf("exit %d, stdout %q, stderr %q; want %q", code, &stdout, &stderr, want)
-	}
-}
-
 func TestCommandUsageErrors(t *testing.T) {
 	for _, args := range [][]string{
-		nil, {"other"}, {"runner", "services"}, {"services", "extra"}, {"services", "--unknown"}, {"services", "--services-json"},
+		nil, {"other"}, {"runner"}, {"runner", "services"}, {"services", "extra"}, {"services", "--unknown"}, {"services", "--services-json"},
 		{"browser"}, {"browser", "nightly"}, {"browser", "references"}, {"browser", "full", "references"}, {"references"}, {"runner", "full"},
 		{"browser", "full", "--images-json", "{}"}, {"--services-json={}", "browser", "full"}, {"browser", "pull-request", "--settings-json", "{}"},
 	} {
@@ -146,6 +113,19 @@ func TestCommandUsageErrors(t *testing.T) {
 		code := run(args, &stdout, &stderr)
 		if code != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
 			t.Errorf("args %q: exit %d, stdout %q, stderr %q", args, code, &stdout, &stderr)
+		}
+	}
+}
+
+// runner is no kind of the command: it is refused as any unknown kind is, with the usage, whatever
+// options come with it.
+func TestRunnerIsAnUnknownKind(t *testing.T) {
+	for _, args := range [][]string{{"runner"}, {"runner", "--services-json", "{}"}} {
+		var stdout, stderr bytes.Buffer
+		code := run(args, &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), `want one kind, services or browser <lane> (full or pull-request); got ["runner"]`) ||
+			!strings.Contains(stderr.String(), usage) {
+			t.Errorf("args %q: exit %d, stdout %q, stderr %q; want the unknown kind refused with the usage", args, code, &stdout, &stderr)
 		}
 	}
 }

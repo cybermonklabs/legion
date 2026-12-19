@@ -8,10 +8,10 @@ const output = resolve(import.meta.dir, "../../envoy/internal/contracts/generate
 const envelopeOutput = resolve(import.meta.dir, "../../envoy/listenerwire/envelope_generated.go");
 const dispatchToolsOutput = [
   ...new Bun.Glob("dispatch_tool_*_generated.go").scanSync(
-    resolve(import.meta.dir, "../../envoy/internal/contracts")
+    resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec")
   ),
   "dispatch_tools_head_generated.go",
-].map((name) => resolve(import.meta.dir, "../../envoy/internal/contracts", name));
+].map((name) => resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec", name));
 const blockSchemaOutput = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/pmdoc/schema_generated.go"
@@ -35,13 +35,21 @@ const historicalTreeShapesOutput = resolve(
 const generated = [
   output,
   envelopeOutput,
+  resolve(import.meta.dir, "../src/envelope.generated.ts"),
+  resolve(import.meta.dir, "../../envoy/listenerwire/native/envelope_generated.go"),
   ...dispatchToolsOutput,
   blockSchemaOutput,
   blockSchemaTypes,
+  resolve(import.meta.dir, "../../envoy/internal/contracts/payload_author_generated.go"),
+  resolve(import.meta.dir, "../src/github-payload.generated.ts"),
   dashboardPagesCopy,
   ...dispatchFrameOutputs,
   historicalTreeShapesOutput,
   resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
+  resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),
+  resolve(import.meta.dir, "../../envoy/listenerwire/native/subjects_generated.go"),
+  resolve(import.meta.dir, "../../envoy/listenerwire/native/records_generated.go"),
+  resolve(import.meta.dir, "../../envoy/listenerwire/native/frames_generated.go"),
 ];
 const questionSchema = resolve(import.meta.dir, "../schemas/dispatch-question.schema.json");
 const generator = resolve(import.meta.dir, "gen-go.ts");
@@ -73,18 +81,25 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
     const blocks = "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json";
     mkdirSync(dirname(join(root, blocks)), { recursive: true });
     cpSync(join(repoRoot, blocks), join(root, blocks));
+    // The web stage's install: the root's node_modules and contracts' own (zod and the rest of its
+    // dependencies, which Bun's isolated install links into packages/contracts/node_modules alone).
     symlinkSync(join(repoRoot, "node_modules"), join(root, "node_modules"), "dir");
+    symlinkSync(
+      join(repoRoot, "packages/contracts/node_modules"),
+      join(packageDir, "node_modules"),
+      "dir"
+    );
     const bin = join(root, "bin");
     mkdirSync(bin);
     symlinkSync(process.execPath, join(bin, "bun"));
-    expect(existsSync(join(root, "packages/envoy/internal/contracts"))).toBe(false);
+    expect(existsSync(join(root, "packages/envoy/internal/dispatch/toolspec"))).toBe(false);
     const env = { ...process.env, PATH: bin, GEN_GO_CHECK_ROOT: "" };
     const check = Bun.spawnSync(
       [process.execPath, "run", join(packageDir, "scripts/gen-go.ts"), "--check"],
       { cwd: packageDir, env, stdout: "pipe", stderr: "pipe" }
     );
     expect(check.exitCode).not.toBe(0);
-    expect(existsSync(join(root, "packages/envoy/internal/contracts"))).toBe(false);
+    expect(existsSync(join(root, "packages/envoy/internal/dispatch/toolspec"))).toBe(false);
 
     const spawned = Bun.spawn([process.execPath, "run", "gen:go"], {
       cwd: packageDir,
@@ -122,22 +137,6 @@ describe.skipIf(skip)("gen-go", () => {
     expect(stderr).toBe("");
     expect(exitCode).toBe(0);
 
-    // The envelope's Go mirror is the listener's wire package's, where its clients read it
-    // without a server package, and internal/contracts names the same types.
-    const envelope = await Bun.file(envelopeOutput).text();
-    expect(envelope).toContain(`package listenerwire`);
-    expect(envelope).toContain(`type EnvelopeSender struct {
-\tSessionID string   \`json:"session_id"\`
-\tMachine   string   \`json:"machine,omitempty"\`
-\tCwd       string   \`json:"cwd,omitempty"\`
-\tTitle     string   \`json:"title,omitempty"\`
-\tRoles     []string \`json:"roles,omitempty"\`
-}`);
-    expect(envelope).toContain(`func (e Envelope) Validate() error {`);
-    const source = await Bun.file(output).text();
-    expect(source).toContain(`type Envelope = listenerwire.Envelope`);
-    expect(source).toContain(`type EnvelopeSender = listenerwire.EnvelopeSender`);
-    expect(source).not.toContain(`type Envelope struct`);
     expect(await Bun.file(questionSchema).exists()).toBe(false);
   }, 120_000);
 

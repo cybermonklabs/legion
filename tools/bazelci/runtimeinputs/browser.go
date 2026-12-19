@@ -1,7 +1,6 @@
 package runtimeinputs
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"path/filepath"
 
@@ -15,8 +14,8 @@ var BrowserLanes = [...]string{"full", "pull-request"}
 // stack of a browser leg starts.
 const PostgreSQLServerBinaries = "/usr/lib/postgresql/18/bin"
 
-// browserTools are the programs a browser leg runs from PATH beside the runner's tools, which
-// LEGION_RUNNER_TOOLS already holds.
+// browserTools are the programs a browser leg must find on PATH, each keyed by its bytes and those
+// of its libraries (executableInputs); a missing one is an error.
 var browserTools = [...]string{
 	"node", "openssl", "weed", "wget", "timeout", "setsid", "env",
 	"tee", "mkfifo", "awk", "tail", "cat", "tr", "cut", "basename",
@@ -54,13 +53,7 @@ func BrowserService(b Browser) (images, settings map[string]any, err error) {
 	if !known {
 		return nil, nil, fmt.Errorf("unknown browser lane %q: want full or pull-request", b.Lane)
 	}
-	r := &runner{
-		host:      Host{Path: b.Path},
-		digests:   map[fileKey]fileDigest{},
-		libraries: map[string]map[string]string{},
-		hash:      sha256.New(),
-		buf:       make([]byte, 64<<10),
-	}
+	r := newRunner(b.Path)
 	at := func(name string) string { return filepath.Join(b.Root, name) }
 	requiredTree := func(path, name string) (any, error) {
 		files, err := r.tree(path)
@@ -111,7 +104,7 @@ func BrowserService(b Browser) (images, settings map[string]any, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	images = map[string]any{"dispatch-browser": b.Image}
+	images = map[string]any{"dispatch-browser": canonicalReference(b.Image)}
 	settings = map[string]any{"dispatch-browser": map[string]any{
 		"artifacts":         artifactsID,
 		"tools":             tools,

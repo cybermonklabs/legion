@@ -6,7 +6,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -16,9 +15,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
+	"github.com/sjawhar/envoy/internal/contracts/fixturetest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -69,15 +71,33 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 			"target_url": "https://example.invalid/build/1", "repository": githubRepository(),
 			"sender": map[string]any{"login": "octocat", "type": "User"},
 		}},
-		{name: "sub_issues added", event: "sub_issues", body: githubFixture(t, "sub-issues-added")},
 		{name: "workflow_run completed", event: "workflow_run", body: githubFixture(t, "workflow-run-completed")},
 		{name: "workflow_run completed on the default branch, published again under its event", event: "workflow_run", body: githubFixture(t, "workflow-run-default-branch-schedule")},
+		{name: "repository privatized", event: "repository", body: map[string]any{
+			"action":     "privatized",
+			"repository": map[string]any{"id": 186853002, "name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}},
+			"sender":     map[string]any{"id": 1, "login": "octocat", "type": "User"},
+		}},
+		{name: "installation_repositories removed", event: "installation_repositories", body: map[string]any{
+			"action":               "removed",
+			"repositories_removed": []any{map[string]any{"id": 1296269, "full_name": "example-org/example-repo"}},
+			"sender":               map[string]any{"id": 1, "login": "octocat", "type": "User"},
+		}},
+		{name: "installation deleted", event: "installation", body: map[string]any{
+			"action":       "deleted",
+			"repositories": []any{map[string]any{"id": 1296269, "full_name": "example-org/example-repo"}},
+			"sender":       map[string]any{"id": 1, "login": "octocat", "type": "User"},
+		}},
+		{name: "github_app_authorization revoked", event: "github_app_authorization", body: map[string]any{
+			"action": "revoked",
+			"sender": map[string]any{"id": 1, "login": "octocat", "type": "User"},
+		}},
 	}
 	var published []string
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			client := githubStream(t)
-			handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			first := withInstallation(t, row.body, 1001)
 			second := withInstallation(t, row.body, 2002)
 			if bytes.Equal(first, second) {
@@ -107,7 +127,7 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 
 	t.Run("one body under two GUIDs", func(t *testing.T) {
 		client := githubStream(t)
-		handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		body := withInstallation(t, githubFixture(t, "push"), 1001)
 		postDelivery(t, handler, "push", sharedDelivery, body, appDelivery("5341240"))
 		postDelivery(t, handler, "push", "9a0c5d8e-cc78-11e3-8c2f-1c5a2b7d3e41", body, appDelivery("5341240"))
@@ -136,10 +156,7 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 // githubFixture is the body of a GitHub delivery in packages/envoy/scripts/fixtures/github.
 func githubFixture(t *testing.T, name string) map[string]any {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", name+".json"))
-	if err != nil {
-		t.Fatalf("read the fixture %s: %v", name, err)
-	}
+	raw := fixturetest.Github(t, filepath.Join("..", "..", "scripts", "fixtures", "github"), name)
 	var body map[string]any
 	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatalf("decode the fixture %s: %v", name, err)
@@ -189,10 +206,7 @@ func withInstallation(t *testing.T, body map[string]any, id int) []byte {
 // githubTopics is the topics the listener publishes body on, in its publish order.
 func githubTopics(t *testing.T, event string, body []byte) []string {
 	t.Helper()
-	var decoded map[string]any
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatalf("decode the delivery: %v", err)
-	}
+	decoded := contractstest.Github(t, event, body)
 	return envelopeTopics(contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 		Event: event, Delivery: "topics", Body: decoded, EventID: "topics", TraceID: "topics",
 	}, "@legion"))

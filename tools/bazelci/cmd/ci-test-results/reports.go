@@ -579,7 +579,7 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 
 // verifyMeasurement reads the bound measurement commit itself: a measurement report stands on the
 // base side only for a commit whose sole parent is the exact merge base, base_sha, and whose every
-// changed file is an `external` selection tag or the go-test-events-upload overlay.
+// changed file is a BUILD file that only adds the `external` tag to test rules.
 func verifyMeasurement(ctx context.Context, m *proofManifest, src *sourceRepo) error {
 	b := m.Binding
 	if b.OriginalBaseSHA != m.BaseSHA {
@@ -597,7 +597,7 @@ func verifyMeasurement(ctx context.Context, m *proofManifest, src *sourceRepo) e
 		return err
 	}
 	if other := otherPaths(changes); len(other) > 0 {
-		return fmt.Errorf("measurement commit %s changes more than an external tag or the upload overlay: %s", b.MeasurementCommit, strings.Join(other, "; "))
+		return fmt.Errorf("measurement commit %s changes more than an external tag: %s", b.MeasurementCommit, strings.Join(other, "; "))
 	}
 	return nil
 }

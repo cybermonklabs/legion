@@ -1,0 +1,431 @@
+"""The machinery of a ci.yaml run: its routes, the targets job's selection, the legs and their
+evidence, the graph checks, the change base and fetches, and the Go and Bun records a leg keeps.
+
+Each is a target of //.github/scripts: its BUILD.bazel calls ci_run_targets()."""
+
+load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+def ci_run_targets():
+    """Declares the targets."""
+    # Job test-arm64: the steps of a test job's leg (ci-leg.sh): the validated empty part and each
+    # refusal of the targets job's selection by name, the change base in the checkout (a checkout
+    # that is shallow, or whose history does not hold base.txt's commit as an ancestor of HEAD,
+    # refused by name, and real-git cases in a checkout the history step made), what prepare
+    # readies from the part (the Go modules, the listener and held-port image
+    # builds, gh_read_test's Runner.Worker case and the contract-order stamp), the frozen
+    # runtime.bazelrc, the ordinary run, the daily pair run from nothing and the leg verdict. Stand-in
+    # Bazel, Docker, Git and Go, and stand-in gh-read.test.sh and dispatch-e2e-prepare.sh, answer
+    # every command of theirs but `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE makes the
+    # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape. The
+    # ordinary step's own `run:` text, read from ci.yaml with the declared yq, is signalled as the
+    # runner signals it at the step's timeout-minutes.
+    tool_harness_test(
+        name = "ci_leg_test",
+        timeout = "moderate",
+        src = "ci-leg.test.sh",
+        data = [
+            "ci-leg.sh",
+            "fetch-main-history.sh",
+            "leg-evidence.sh",
+            "leg-failed-targets.sh",
+            "proc_sampler.py",
+            "test-lib.sh",
+            "//tools:bazelci_testdata_leg",
+            "//tools/bazelci/cmd/bazel-cache",
+            "//:.github/workflows/ci.yaml",
+        ],
+        env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
+        tools = ["yq"],
+    )
+
+    # Job test-arm64: the evidence a leg keeps beside a run's BEP (leg-evidence.sh), over the
+    # captured cold and flaky shapes. leg-evidence.sh converts each Go test log with the declared
+    # go's `go tool test2json`.
+    tool_harness_test(
+        name = "leg_evidence_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        src = "leg-evidence.test.sh",
+        data = [
+            "leg-evidence.sh",
+            "test-lib.sh",
+            "//tools:bazelci_testdata_leg",
+        ],
+        tools = ["go"],
+    )
+
+    harness_test(
+        name = "daily_report_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        src = "daily-report.test.sh",
+        data = [
+            "daily-report.sh",
+            "test-lib.sh",
+            "//tools:bazelci_testdata_leg",
+            "//tools/bazelci/cmd/bazel-cache",
+        ],
+        env = {"DAILY_REPORT_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
+    )
+    # Job test-arm64: the CI run reading (ci_run_reading.py) as a command, over a stand-in gh and a
+    # stand-in Bazel: a run's jobs, runner-minutes, queue entry and Bazel test targets read from its
+    # logs; two runs of one tree, and the refusal to call two trees' overlap reruns; UNKNOWN, never
+    # 0, for a log GitHub holds no more, refuses, cuts or counts otherwise; and the external-test
+    # query's block. The reading runs the pinned copy of ci-reading.py version 23 that ci-test-results
+    # embeds, checked against its sha256.
+    harness_test(
+        name = "ci_run_reading_test",
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 49.4 s
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            "ci_run_reading_test",
+        ],
+        data = [
+            "ci_run_reading.py",
+            "ci_run_reading_test.py",
+            "//tools/bazelci/cmd/ci-test-results:pinned/ci-reading-v23.py",
+        ],
+    )
+
+    # The reader of a run's leg inventory that coverage-list --from-bep reads: the started jobs'
+    # legs on each route, what each leg owes, a manifest from before `started`, and each refusal,
+    # over manifests written as the targets job writes them.
+    harness_test(
+        name = "leg_selection_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        src = "leg_selection.test.sh",
+        data = ["leg_selection.py"],
+    )
+
+    # Job test-arm64: the process sampler a leg's ordinary run keeps beside its BEP
+    # (proc_sampler.py): a test's child that drops TEST_TARGET counts to the test, a process of no
+    # test to its name, and SIGTERM ends the file on a whole line.
+    harness_test(
+        name = "proc_sampler_test",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            "proc_sampler_test",
+        ],
+        data = [
+            "proc_sampler.py",
+            "proc_sampler_test.py",
+        ],
+    )
+
+    # Job test-arm64: the Postgres service settings and their read-back.
+    harness_test(
+        name = "postgres_service_settings_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        src = "postgres-service-settings.test.sh",
+        data = [
+            "fetch-main-history.sh",
+            "postgres-service-settings.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the e2e proof selector. Cases read this repository's proof list and the proofs
+    # under scripts/e2e.
+    harness_test(
+        name = "select_e2e_proofs_test",
+        timeout = "moderate",
+        src = "select-e2e-proofs.test.sh",
+        data = [
+            "select-e2e-proofs.sh",
+            "test-lib.sh",
+            "//:.github/e2e-scripts.json",
+            "//scripts:e2e_proofs",
+        ],
+    )
+
+    # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the vet command that
+    # //bazel/go:defs.bzl's go_code_rules_vet runs for each set, with the declared go.
+    tool_harness_test(
+        name = "go_build_tags_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        src = "go-build-tags.test.sh",
+        data = [
+            "go-vet-tool.sh",
+            "go_build_tags.py",
+            "test-lib.sh",
+            "//bazel/go:defs.bzl",
+        ],
+        tools = ["go"],
+    )
+
+    # Job test-arm64: go_name_lists.py over wrapped Go targets, with a stand-in Bazel that answers
+    # its one query from a fixture graph: each wrapper read as its inner under its own label, rules
+    # 1 to 5 through wrappers (the plugin-pack part among them, and parts of other builds and run
+    # shapes for rule 5), a wrapper whose args name its inner in no $(rootpath), a test name only a
+    # block comment and a raw string write, a test after a string's escaped backslash and a rune's
+    # escaped quote, and a failed query. go_build_tags.py lists the fixture's test files with the
+    # declared go.
+    tool_harness_test(
+        name = "go_name_lists_test",
+        timeout = "moderate",
+        src = "go-name-lists.test.sh",
+        data = [
+            "go_build_tags.py",
+            "go_name_lists.py",
+            "test-lib.sh",
+            "//bazel:bazel_patterns.py",
+        ],
+        tools = ["go"],
+    )
+
+    # Job test-arm64: the edited-migrations check's choice of base (fixture git remotes; no
+    # GitHub), in checkouts the history step (fetch-main-history.sh) made whole, and its refusal of
+    # a shallow one.
+    harness_test(
+        name = "edited_migrations_base_test",
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 42.8 s
+        src = "edited-migrations-base.test.sh",
+        data = [
+            "edited-migrations-base.sh",
+            "fetch-main-history.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: with-legion-base.sh over a scratch git repository: a base sets the variable
+    # the command reads; the no-base fact runs the command with no variable set; the fact beside a
+    # base, a CI_COMPARISON_KIND of another value, and no base at all each refuse.
+    harness_test(
+        name = "with_legion_base_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        src = "with-legion-base.test.sh",
+        data = [
+            "test-lib.sh",
+            "with-legion-base.sh",
+        ],
+    )
+
+    # Job test-arm64: the one fetch of history every CI job that reads history makes, HEAD's and
+    # main's history and the release tags without their files (a fixture git remote; pkill and
+    # pgrep stand-ins).
+    harness_test(
+        name = "fetch_main_history_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        src = "fetch-main-history.test.sh",
+        data = [
+            "fetch-main-history.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the wrapper and the reader of the bun test reports. It runs the declared Bun
+    # over test files of its own.
+    tool_harness_test(
+        name = "bun_test_reports_test",
+        timeout = "moderate",
+        src = "bun_test_reports.test.sh",
+        data = [
+            "bun_test_record.py",
+            "bun_test_reports.py",
+            "bun_test_run.py",
+            "test-lib.sh",
+            "//:.bun-version",
+        ],
+        tools = ["bun"],
+    )
+
+    # Job test-arm64: the machine watch. It starts the watch in a user, mount and PID namespace of
+    # its own (unshare, setpriv) and mounts tmpfs there, which the sandbox's own namespaces refuse;
+    # the job lets unprivileged user namespaces first (sudo sysctl). Under GITHUB_ACTIONS a refused
+    # namespace fails the harness rather than skipping it: no-sandbox. It reads only its data, from
+    # harness.sh's copy, the kernel's own readings and host programs whose bytes CI keys
+    # (LEGION_PLATFORM), and no network, so its result is cached (cacheable).
+    harness_test(
+        name = "disk_watch_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        src = "disk_watch.test.sh",
+        data = [
+            "disk_watch.py",
+            "test-lib.sh",
+        ],
+        cacheable = True,
+        tags = [
+            "no-sandbox",
+            "requires-userns",
+        ],
+    )
+
+    # Job test-arm64: the build cache prune of the cache fills. It builds a scratch module with the
+    # declared go, under a GOCACHE and GOMODCACHE of its own. Its real-go cases hold the marking of
+    # the Go go.work selects, the one the jobs install from the daemon's and Envoy's go.mod.
+    tool_harness_test(
+        name = "go_cache_working_set_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        src = "go-cache-working-set.test.sh",
+        data = [
+            "go-cache-working-set.sh",
+            "test-lib.sh",
+            "//packages/daemon:go.mod",
+            "//packages/envoy:go.mod",
+        ],
+        tools = ["go"],
+    )
+
+    # Job test-arm64: the refusing programs a host leg writes first on a cacheable test's PATH
+    # (undeclared-tool-stubs.sh), one for each name of undeclared-tools.txt, each naming the TOOLS
+    # entry of bazel/tools/defs.bzl to declare.
+    harness_test(
+        name = "undeclared_tool_stubs_test",
+        src = "undeclared-tool-stubs.test.sh",
+        data = [
+            "test-lib.sh",
+            "undeclared-tool-stubs.sh",
+            "undeclared-tools.txt",
+            "//bazel/tools:defs.bzl",
+        ],
+        env = {"DEFS": "$(rootpath //bazel/tools:defs.bzl)"},
+    )
+
+    # Job test-arm64: the platform identity setup-bazel exports into every test's key
+    # (platform-identity.sh), over the runner's own Debian package database, whose programs that
+    # identity keys. It runs the script about thirteen times, each over the runner's packages and
+    # gcc's search directories: 135.6 s for about seven runs (run 50343972360), so the long timeout.
+    harness_test(
+        name = "platform_identity_test",
+        src = "platform-identity.test.sh",
+        data = [
+            "platform-identity.sh",
+            "test-lib.sh",
+        ],
+        timeout = "long",
+    )
+    # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
+    # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git
+    # remote). Its verdict-name case reads the merge bot's verdict names (ready.go),
+    # merge-bot-check's staging verdict and the merge bot runtime stand-in's job list.
+    harness_test(
+        name = "workflow_expressions_test",
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 44.7 s
+        src = "workflow-expressions.test.sh",
+        data = [
+            "edited-migrations-base.sh",
+            "fetch-main-history.sh",
+            "workflow_expression_unit_cases.py",
+            "workflow_expressions.py",
+            "//:.github/workflows/ci.yaml",
+            "//packages/envoy/cmd/dispatch:testdata/merge-bot-runtime/jobs.json",
+            "//packages/envoy/cmd/merge-bot-check:staging.go",
+            "//packages/envoy/internal/dispatch/mergebot:ready.go",
+        ],
+    )
+
+    # ci.yaml's routes: ci-route.sh's one case per route and per refusal, each run through the
+    # script and through each job condition of ci.yaml with the shared evaluator, the broken copies
+    # that must disagree, ci-ok's verdict over fixtures of its needs, the jobs each route starts
+    # with each test job at its most legs (targets.py's JOBS), the steps an empty leg runs, every
+    # step and composite-action step a merge group runs that the merge bot's staging push runs too,
+    # each step that push runs, the runner's own included, placed as setup (mergebot's
+    # stagingSetupSteps) or as work, and the gate's outputs, from gate.sh over the stand-in GitHub,
+    # through ci.yaml's wiring.
+    harness_test(
+        name = "ci_route_test",
+        timeout = "moderate",
+        src = "ci-route.test.sh",
+        data = [
+            "ci-ok-judge.sh",
+            "ci-route.sh",
+            "ci-targets/cancel-runs.sh",
+            "ci-targets/fake-gh.py",
+            "ci-targets/gate.py",
+            "ci-targets/gate.sh",
+            "ci-targets/packing.py",
+            "ci-targets/pr-state.sh",
+            "ci-targets/targets.py",
+            "gh-read.sh",
+            "workflow_expressions.py",
+            "//.github/actions:tree",
+            "//:github_workflows",
+            "//packages/envoy/internal/dispatch/mergebot:staging_recovery.go",
+        ],
+    )
+
+    # The targets job's selection: each route's population, the classes, the slow,
+    # merge-group-placement, merge-group-excluded and graph-audit exclusions, the
+    # release population, the bootstrap's dealt partition and the times table's packed one, each
+    # leg's flags and time limit, the manifest and the browser rows it writes, and bazel-diff's
+    # invocation with the base's tests it writes, over a fixture graph a fake `bazel query` answers
+    # and a fake bazel-diff over a scratch git repository.
+    harness_test(
+        name = "ci_targets_test",
+        timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 190.8 s
+        src = "ci-targets/targets.test.sh",
+        data = [
+            "ci-targets/impacted.sh",
+            "ci-targets/packing.py",
+            "ci-targets/targets.py",
+            "//:.bazelrc",
+            "//.github/actions/setup-bazel:home_rc",
+            "//bazel:rc",
+        ],
+    )
+
+    # Job test-arm64: timeout_raises.py, the targets job's check that a test whose timeout rose says
+    # why on the line that sets it: unchanged and lowered timeouts, a raise with its reason on the
+    # line or above it and without one, a new test, a manual one, the line found through a rule's
+    # instantiation stack past the macros under bazel/, and an answer with no base or no test.
+    harness_test(
+        name = "timeout_raises_test",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts/ci-targets",
+            "timeout_raises_test",
+        ],
+        data = [
+            "ci-targets/timeout_raises.py",
+            "ci-targets/timeout_raises_test.py",
+        ],
+    )
+
+    # The pull request's gate (gate.py): each row of its decision table and of the approval's, each
+    # with a planted fault its row catches; and gate.sh, pr-state.sh, cancel-runs.sh and
+    # start-approved-tests.sh over a stand-in gh that counts their calls, two heads in either order
+    # and label runs crossed with a change of head among them.
+    harness_test(
+        name = "ci_gate_test",
+        timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
+        src = "ci-targets/gate.test.sh",
+        data = [
+            "ci-targets/cancel-runs.sh",
+            "ci-targets/fake-gh.py",
+            "ci-targets/gate.py",
+            "ci-targets/gate.sh",
+            "ci-targets/pr-state.sh",
+            "ci-targets/start-approved-tests.sh",
+            "gh-read.sh",
+        ],
+    )
+
+    # Job test-arm64: graph-checks.sh, the one command of the graph checks, over stand-ins of the
+    # programs it runs: their order, each ceiling, a failed and a stopped check, the ExecutedByCI
+    # file it hands the graph-input checker, given or asked of Bazel, and the one rule-graph file
+    # (--rules) it hands every check, a new one for each run.
+    harness_test(
+        name = "graph_checks_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        src = "graph-checks.test.sh",
+        data = [
+            "graph-checks.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: graph_inputs.py over a scratch checkout and a stand-in Bazel.
+    harness_test(
+        name = "graph_inputs_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        src = "graph-inputs.test.sh",
+        data = [
+            "ci-targets/packing.py",
+            "ci-targets/targets.py",
+            "graph_inputs.py",
+            "test-lib.sh",
+            "//bazel:bazel_patterns.py",
+            "//bazel:tree_aggregates.py",
+        ],
+    )

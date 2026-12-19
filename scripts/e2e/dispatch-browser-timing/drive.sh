@@ -42,7 +42,7 @@ if [ -z "$site" ] || [ -z "$out" ] || [ -z "$fixed" ] || [ -z "$base" ]; then
   refuse "--site, --out, --fixed and --base are required"
 fi
 specs=${specs:-$fixed}
-for tool in git jq kubectl curl tar sha256sum node; do
+for tool in git jq kubectl curl tar sha256sum node python3; do
   command -v "$tool" > /dev/null || refuse "$tool is not on PATH"
 done
 [ -n "${KUBECONFIG:-}" ] || refuse "KUBECONFIG must name the kubeconfig of the cluster the Jobs run in"
@@ -58,6 +58,23 @@ jq -e '
   ((.build_job // {}) | type == "object") and ((.browser_job // {}) | type == "object")
 ' "$site" > /dev/null ||
   refuse "$site needs namespace, bucket, input_prefix and output_prefix of letters, digits, '.', '_', '-' and '/' ending in /, name_prefix, and objects build_job and browser_job if given (scripts/e2e/docs/dispatch-browser-timing.md)"
+label_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
+declare -A job_labels=()
+for key in build_job browser_job; do
+  job_labels[$key]=$(jq -c --arg key "$key" --arg fallback "${LEGION_PROJECT:-}" '
+    .[$key].metadata.labels
+    | {owner, project: (if has("project") then .project else $fallback end)}
+  ' "$site") || refuse "$site: $key.metadata.labels must provide owner and project (or LEGION_PROJECT if project is absent)"
+  for label in owner project; do
+    input="$key.metadata.labels.$label"
+    if [ "$label" = project ]; then input="$input (or LEGION_PROJECT if absent)"; fi
+    jq -e --arg label "$label" '
+      .[$label]
+      | if type == "string" then test("^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?\\z") else false end
+    ' <<< "${job_labels[$key]}" > /dev/null ||
+      refuse "$site: $input=$(jq -c --arg label "$label" '.[$label]' <<< "${job_labels[$key]}") is required and must follow the rule of a label value: $label_rule"
+  done
+done
 if [ -e "$out" ] && [ -n "$(ls -A "$out")" ]; then refuse "$out is not empty"; fi
 namespace=$(jq -r .namespace "$site")
 name_prefix=$(jq -r .name_prefix "$site")
@@ -82,6 +99,11 @@ for path in packages/dispatch/e2e/selection-in-view-cost.e2e.ts packages/dispatc
 done
 image=$(git -C "$repo" show "$specs:.github/workflows/dispatch-browser.yaml" |
   awk '/^  alone:$/ {on = 1; next} on && /^  [a-z][a-z0-9-]*:$/ {exit} on && $1 == "image:" {print $2; exit}')
+# A commit from #9777 on writes ghcr.io:443, so the runner pulls it with no login
+# (.github/scripts/check-ci-images.sh rule 4); the Jobs name the same image by its host alone,
+# through the one normalization every reader of the package's name shares.
+image=$(PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from ci_images import canonical_reference; print(canonical_reference(sys.argv[2]))' \
+  "$here/../../../.github/scripts" "$image")
 [[ "$image" =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]] ||
   refuse "$specs's dispatch-browser.yaml names no image for its alone job"
 declare -A commits=([fixed]="$fixed" [base]="$base")
@@ -97,11 +119,14 @@ manifest() {
   local template=$1 key=$2 name=$3 tools=$4 prefix=$5
   shift 5
   jq --slurpfile site "$site" --arg key "$key" --arg ns "$namespace" --arg name "$name" \
+    --argjson labels "${job_labels[$key]}" \
     --arg image "$image" --arg script "$(cat "$here/gcs.sh" "$here/common.sh" "$@")" \
     --arg bucket "$BUCKET" --arg tools "$tools" --arg out "$prefix" '
     . * ($site[0][$key] // {})
     | .metadata.namespace = $ns | .metadata.generateName = $name
+    | .metadata.labels += $labels
     | .spec.template.spec.containers[0].image = $image
+    | .spec.template.metadata.labels += $labels
     | .spec.template.spec.containers[0].args = [$script]
     | .spec.template.spec.containers[0].env += [
       {name: "BUCKET", value: $bucket}, {name: "TOOLS", value: $tools},

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -242,7 +243,7 @@ func serveLiveLeakCheck(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lease, err := outboxTokens{}.ReadToken(context.Background(), appauth.Implement, setting.Repository.Owner())
+	lease, err := outboxTokens{}.ReadToken(context.Background(), appauth.Implement, setting.Repository.Owner(), []string{"legion"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,12 +355,23 @@ func burstableLiveSpec(project, issue string, token claim.Token, bootToken, prom
 
 // liveRootSpec is the root architect's launch of issue on repo, whose default branch is
 // defaultBranch, with prompt as its role prompt: burstableLiveSpec on another public repository.
+// It carries the answer the architect's machine gives its launch of whether it commits in its
+// phase (builtinCommits).
 func liveRootSpec(project, issue string, token claim.Token, bootToken, prompt string, repo ghrepo.Repository, defaultBranch string) runtime.SpawnSpec {
 	return runtime.SpawnSpec{
 		Claim: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleArchitect, Generation: 1, BootToken: bootToken,
 		Secrets: map[string]string{"ENVOY_TOKEN": "placeholder-envoy-token"},
 		Prompt:  runtime.PromptParts{RolePromptPaths: []string{prompt}}, Repository: repo, DefaultBranch: defaultBranch,
+		PhaseCommits: builtinCommits(claim.RoleArchitect),
 	}
+}
+
+// builtinCommits is the answer of whether role commits in its phase that a claim's machine writes
+// into the spec of its launch (supervise.Machine.spawnSpec) where neither the deployment nor the
+// issue's plan defines a role of its own: that of Legion's built-in roles
+// (stepplan.Deployment.CommitsInPhase).
+func builtinCommits(role claim.Role) runtime.PhaseCommits {
+	return runtime.PhaseCommits{Known: true, Commits: stepplan.Deployment{Roles: stepplan.BuiltinRoles()}.CommitsInPhase(role, nil)}
 }
 
 // kindProofOptions builds a one-repository kind proof's Sandbox runtime as the proof's driver does
@@ -447,8 +459,20 @@ func (firstLaunchStore) IssuesClaims(context.Context, string, []string) ([]super
 func (firstLaunchStore) ReadClaim(context.Context, claim.Token) (supervise.Claim, bool, error) {
 	return supervise.Claim{}, false, nil
 }
+func (firstLaunchStore) LongClaimIssues(context.Context, string, int) ([]string, error) {
+	return nil, nil
+}
 func (firstLaunchStore) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {
 	return nil, nil
+}
+func (firstLaunchStore) GatewayClass(context.Context, string, string) (runtime.GatewayClass, error) {
+	return runtime.GatewayClass{}, nil
+}
+func (firstLaunchStore) GatewayClasses(context.Context, string) (map[string]runtime.GatewayClass, error) {
+	return nil, nil
+}
+func (firstLaunchStore) RaiseGatewayClass(context.Context, string, string, int64, bool) (runtime.GatewayClass, error) {
+	return runtime.GatewayClass{}, nil
 }
 
 // publicCloneTokens is the provisioning token for a public repository, which GitHub never asks

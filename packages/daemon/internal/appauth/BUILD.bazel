@@ -4,11 +4,13 @@ go_library(
     name = "appauth",
     srcs = [
         "appauth.go",
+        "bundlelayout.go",
         "credential.go",
         "exchange.go",
         "identity.go",
         "installation.go",
         "jwt.go",
+        "leftout.go",
         "permissions.go",
         "tokencommand.go",
     ],
@@ -30,16 +32,19 @@ go_library(
 
 go_test(
     name = "appauth_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "appauth_test.go",
         "bundle_directory_test.go",
         "bundle_reach_test.go",
+        "bundle_stale_repository_test.go",
         "credential_test.go",
         "deployment_doc_test.go",
         "installation_test.go",
         "lease_settles_test.go",
         "list_installations_test.go",
         "plan_role_app_test.go",
+        "tokencommand_role_test.go",
         "tokencommand_test.go",
     ],
     data = [
@@ -47,7 +52,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":appauth"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",

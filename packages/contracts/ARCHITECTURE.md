@@ -9,20 +9,23 @@ It has no release of its own and depends at run time on `zod` and `uuid` alone.
 
 The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants).
 
-- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
-  `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`.
+- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
+  `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the envelope's raw-field reading that `StatedSender` uses, go into `listenerwire/native`, and `LegionProjectToken` into `listenerwire`.
 
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into `schemas/dispatch-openapi*/`, from which `scripts/gen-api.ts` renders the TypeScript on install and before each typecheck.
 
 - The daemon's wire shapes are written in Go (`packages/daemon/internal/api`); `src/legion-api.ts` mirrors them by hand, held to them by fixtures the Go tests write (`fixtures/daemon-api/`).
 
+- The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
+
 The Go that `gen-go.ts` writes, `src/block-schema.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
 The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so two branches that each add a route never edit one generated file; neither is `dist/`.
 
 ## Invariants
 
-- A limit that both the server and a client enforce is one exported constant here, emitted into Go as `contracts.<Name>`; never write the number twice.
+- A limit that both the server and a client enforce is one exported constant here, emitted into Go as `contracts.<Name>`, or as `native.<Name>` for a word or bound of native delivery; never write the number twice.
+  `listenerwire/native` imports the standard library alone, so it gets its own generated copy of a bound it shares with `contracts`, such as `SubjectMaxBytes`.
 
 - A delivery mode goes into `DELIVERY_CAPABILITIES` before any server, adapter or UI accepts it.
   The shared schemas derive from it; the `dispatch_send_to_agent` spec, the listener's `isDeliveryMode`, the Dispatch server's `validDelivery` and the delivery checks of the server's tables spell the set by hand, so a new mode changes each of them too.

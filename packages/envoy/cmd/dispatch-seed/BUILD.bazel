@@ -61,6 +61,7 @@ go_binary(
 
 go_test(
     name = "dispatch-seed_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 230.8 s
     srcs = [
         "ask_nodes_test.go",
         "decision_step_tick_test.go",
@@ -83,13 +84,8 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":dispatch-seed_lib"],
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = [
-        "external",
-        "native-envoy-go",
-        "requires-network",
-    ],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dispatch/access",

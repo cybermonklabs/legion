@@ -6,11 +6,11 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { committed, json, type Tree } from "./committed-tree";
 
-// The `names` group of the structure census, run as CI's lint job runs it
-// (`bun run census:structure --group names` in `packages/dispatch`), over a small repository each
-// row commits: the group lists the tracked files through `git ls-files` and reads the old package
-// name through `git grep`, so each row writes the few files its claim needs and reads the lines
-// the census printed.
+// The `names` group of the structure census, run as `bun run census:structure --group names` runs
+// it in `packages/dispatch` (CI runs the group in //packages/dispatch:census_structure, beside the
+// guidance and scripts groups), over a small repository each row commits: the group lists the
+// tracked files through `git ls-files` and reads the old package name through `git grep`, so each
+// row writes the few files its claim needs and reads the lines the census printed.
 
 const script = fileURLToPath(new URL("../../web/scripts/census/census.ts", import.meta.url));
 const scratch = temporaryDirectories("census-names");

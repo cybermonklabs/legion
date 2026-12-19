@@ -12,10 +12,10 @@ alias(
     }),
 )
 
+# The timed admission cases take more than five minutes in a slow run, so the test takes long.
 go_test(
     name = "realhub_test",
-    # The timed admission cases need more than the medium timeout's five minutes in a slow run.
-    timeout = "long",  # keep
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 163.6 s
     srcs = [
         "commands_test.go",
         "fixture_test.go",
@@ -32,13 +32,9 @@ go_test(
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep
     deadline = 600,  # keep
-    # Three servers and calloutd need loopback ports outside the sandbox. Admission timing is
-    # measured alone on the envoy-go-alone runner, with no other test target running beside it.
-    tags = [
-        "exclusive",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # Three servers and calloutd listen on the sandbox's own loopback (testport.LoopbackPorts).
+    # Admission timing is measured alone (exclusive), with no other test target running beside it.
+    tags = ["exclusive"],  # keep
     # The test runs Linux release binaries of nats-server, so Bazel skips it on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [

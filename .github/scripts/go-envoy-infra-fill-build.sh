@@ -1,15 +1,9 @@
 #!/usr/bin/env bash
-# ci-caches.yaml's envoy-infra fill, step "Build what envoy-infra-build and envoy-infra-go build",
-# run from packages/envoy/infra. The darwin vet runs cmd/vet through go-vet-tool.sh, as
-# //packages/envoy/infra:go_vet_darwin does (bazel/go/defs.bzl, go_vet_darwin).
+# ci-caches.yaml's envoy-infra fill, step "Build what the host-go readers of the infra module
+# build", run from packages/envoy/infra on ubuntu-24.04: release-envoy-infra.yaml's vet with the
+# live-test tags and the test binaries of its go test, whose Pulumi SDK compiles
+# host_pulumilive_test's host-go build of an SDK consumer reuses.
 set -e
 
-tool=$(go env GOTOOLDIR)/vet
-flags=$(python3 ../../../.github/scripts/go_build_tags.py . darwin arm64)
 go vet -tags pulumilive,natslive ./...
-while IFS= read -r flag; do
-  GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../../.github/scripts/go-vet-tool.sh "$flag" ./...
-done <<< "$flags"
-if [ "$RUNNER_ARCH" = X64 ]; then
-  go test -c -o /dev/null ./...
-fi
+go test -c -o /dev/null ./...

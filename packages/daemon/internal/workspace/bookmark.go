@@ -75,7 +75,7 @@ var (
 //   - No row at all is an issue whose branch GitHub does not have, such as a merged branch GitHub
 //     deleted. The workspace starts at the repository's default branch (workspace.DefaultBranch),
 //     resolved to one commit first (baseCommit), with the bookmark created on it. A task's working
-//     copy names no default branch (ProvisionTask), and with no row is refused by name.
+//     copy names no default branch (ProvisionLockedTask), and with no row is refused by name.
 func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string)) error {
 	cloneDir := workspace.Clone
 	workspaceName := filepath.Base(workspace.Dir)
@@ -130,8 +130,8 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 		}
 	}
 	fromBase := revision == ""
-	// A task's working copy (ProvisionTask, Workspace.TaskCopy) has no default branch: it starts
-	// at the task's branch, which GitHub has from the task's start, and nowhere else.
+	// A task's working copy (ProvisionLockedTask, Workspace.TaskCopy) has no default branch: it
+	// starts at the task's branch, which GitHub has from the task's start, and nowhere else.
 	if fromBase && workspace.TaskCopy {
 		return fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin; workspace %s was not created. A task's working copy starts at the task's branch, which the daemon makes on GitHub when the task starts",
 			workspace.Bookmark, cloneDir, workspace.Dir)
@@ -242,9 +242,9 @@ func undescribedMove(ctx context.Context, run Runner, workspace Workspace, local
 
 // conflictRefusal refuses a conflicted local bookmark by name, with its sides and two ways out:
 // keep an added commit, or start from the default branch, after deleting the branch on GitHub
-// when origin has it. A task's working copy, which names no default branch (ProvisionTask), is
-// given the first alone: it has no default branch to start at, and its branch holds the task's
-// commits.
+// when origin has it. A task's working copy, which names no default branch
+// (ProvisionLockedTask), is given the first alone: it has no default branch to start at, and its
+// branch holds the task's commits.
 func conflictRefusal(workspace Workspace, local, origin bookmarkRow) error {
 	keep, commit := "its added commit", byCommitID(local.added[0])
 	if len(local.added) > 1 {
@@ -478,6 +478,22 @@ const removingSuffix = ".removing"
 // removingPath is where Remove and resetUnfinishedWorkspace rename workspace.Dir to so its delete
 // can run with the store lock let go (Remove, Provision).
 func removingPath(dir string) string { return dir + removingSuffix }
+
+// RemoveIssue removes every task working copy before the issue's own, including copies of
+// earlier generations and interrupted removals. Discovery runs as the same owner as Remove:
+// under a pane user the daemon may not read the directory holding those copies.
+func RemoveIssue(ctx context.Context, run Runner, issue Workspace, store sync.Locker) error {
+	copies, err := TaskCopies(issue)
+	if err != nil {
+		return err
+	}
+	for _, task := range copies {
+		if err := Remove(ctx, run, task, store); err != nil {
+			return fmt.Errorf("remove the working copy %s of a task of %s: %w", task.Dir, issue.Bookmark, err)
+		}
+	}
+	return Remove(ctx, run, issue, store)
+}
 
 // Remove ports workspace.ts's removeIssueWorkspace, with one addition: the workspace directory is
 // renamed aside (removingSuffix) before the slower recursive delete that actually frees the

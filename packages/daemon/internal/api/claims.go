@@ -12,12 +12,14 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -36,12 +38,10 @@ type Supervisor interface {
 	// reporting true. A claim the daemon already supervises is returned as it is, with false:
 	// what may happen to it is its machine's to decide, and its role prompt is not replaced.
 	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error)
-	// EveryClaimOfProject is every claim the daemon supervises, as its store holds them, read in
-	// one statement: the operator's list asked with no parameter, and nothing else of the routes.
-	EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error)
-	// ClaimsPage is one page of the daemon's claims, at most limit of them whose token sorts
-	// after after in byte order, and whether more follow: the operator's keyset page.
-	ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
+	// ShownClaims is the live claims and retired claims of open or lingering trees.
+	ShownClaims(ctx context.Context) ([]supervise.Claim, error)
+	// ShownClaimsPage is a keyset page of the same claims.
+	ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
 	// ClaimOfProject is the daemon's claim of token, and false where the daemon's project holds
 	// none: the operator's request for one token.
 	ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
@@ -127,8 +127,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	// The decision is the machine's and runs to its end, or to the daemon's stop: a caller that hangs
 	// up mid-request does not get to leave a registration half-recorded.
 	ctx, decided := s.decision(r, launch.Claim)
-	defer decided()
-	err = m.Handle(ctx, supervise.RequestRegister{
+	ended, err := s.registration(ctx, w, r, decided, m, supervise.RequestRegister{
 		Claim:          launch.Claim,
 		Generation:     launch.Generation,
 		Session:        req.SessionID,
@@ -136,6 +135,10 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		CapabilityHash: capabilityHash(secret),
 		PluginContract: req.PluginContract,
 	})
+	if !ended {
+		return
+	}
+	defer decided()
 	if err != nil {
 		s.claimFailure(w, r, "register", launch.Claim, err)
 		return
@@ -153,6 +156,76 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		PromptAgents: s.promptAgentsList(),
 		Replaces:     replacedSession(c, req.SessionID),
 	})
+}
+
+// registration posts ev, a registration, to m. Where the decision ends first, it answers what the
+// decision answered and ended is true: the caller writes that answer, and decided, the route's mark
+// of the decision (decision), is still the caller's to call. Where the decision settles its answer
+// before it ends — a stale registration's refusal, settled before its relaunch stops the process
+// the agent runs in (supervise's staleRegistration, Machine.HandleAnswering) — this writes that
+// answer itself and tells the decision it is out, ended is false, and the route has nothing more to
+// write: the decision runs on beside the route, on a store mark of its own, and this calls decided
+// once it ends and logs that end (logRegistrationEnded), so the claim stays a route's decision
+// (RouteDecisions) for as long as it runs.
+func (s *server) registration(ctx context.Context, w http.ResponseWriter, r *http.Request, decided func(), m *supervise.Machine,
+	ev supervise.RequestRegister) (ended bool, err error) {
+	answered, written, done := m.HandleAnswering(pg.Worker(ctx, pg.ClassAPI), ev)
+	var answer error
+	select {
+	case err := <-done:
+		return true, err
+	case answer = <-answered:
+	}
+	// The decision stops the agent's process once told the answer is out, so the answer leaves whole
+	// first: written with its length stated and flushed, rather than as a chunked body whose last
+	// chunk goes out only when the route returns, after that stop has begun.
+	held := &heldAnswer{header: w.Header()}
+	s.claimFailure(held, r, "register", ev.Claim, answer)
+	w.Header().Set("Content-Length", strconv.Itoa(held.body.Len()))
+	w.WriteHeader(held.status)
+	_, _ = w.Write(held.body.Bytes())
+	_ = http.NewResponseController(w).Flush()
+	written()
+	go func() {
+		end := <-done
+		decided()
+		s.logRegistrationEnded(ev.Claim, answer, end)
+	}()
+	return false, nil
+}
+
+// heldAnswer is a writer that keeps the one answer written to it, its status and body, so that
+// registration can state the answer's length before any of it goes out. Its header is the route's
+// own, so what the answer's writer sets there is set on the route's answer.
+type heldAnswer struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (h *heldAnswer) Header() http.Header { return h.header }
+
+func (h *heldAnswer) WriteHeader(status int) {
+	if h.status == 0 {
+		h.status = status
+	}
+}
+
+func (h *heldAnswer) Write(b []byte) (int, error) {
+	h.WriteHeader(http.StatusOK)
+	return h.body.Write(b)
+}
+
+// logRegistrationEnded writes the end of a registration's decision whose route answered before it
+// ended (registration): the route answered what the decision settled early, and this line is where
+// the rest of that decision is read. An end that answers the same, or nothing, is logged at Info,
+// and any other as a failure (logFailure).
+func (s *server) logRegistrationEnded(token claim.Token, answered, end error) {
+	if end == nil || errors.Is(end, answered) {
+		s.log.Info("api: a registration answered before its decision ended; the decision has ended", "claim", token, "answered", answered)
+		return
+	}
+	s.logFailure("api: a registration answered before its decision ended ended in an error", "claim", token, "answered", answered, "error", end)
 }
 
 // refusedDeploymentRole answers the registration of c, the claim of launch, from a plugin of
@@ -347,8 +420,9 @@ func (s *server) exit(w http.ResponseWriter, r *http.Request) {
 // derives the claim's run of refused turns from the reports it holds, which fails no claim. A turn
 // that ran no prompt of the daemon's is judged from its report, as a prompt's turn is from its
 // result (supervise's turnOutcome): a refusal whose status cannot clear fails the claim at once,
-// and so does one the producer classed as OpenAI's cyber-policy refusal (`code`), whatever its
-// status. The answer is {refusedRun, failed}: the run now and whether this report failed the claim.
+// unless the producer classed it as OpenAI's cyber-policy refusal (`code`), which fails nothing,
+// whatever its status (supervise's classifyProviderError). The answer is {refusedRun, failed}: the
+// run now and whether this report failed the claim.
 //
 // The caller is the claim's, proved one of two ways. An Oh My Pi session's pi-legion holds the
 // registration's secret and names the claim with it, as the ready and the exit do. The Claude

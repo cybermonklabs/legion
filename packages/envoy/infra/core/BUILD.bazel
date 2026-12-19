@@ -1,4 +1,9 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
+
+# gazelle:build_tags natslive
+
+# gazelle:build_tags natslive
 
 go_library(
     name = "core",
@@ -25,14 +30,17 @@ go_library(
 
 go_test(
     name = "core_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "allowed_hosts_agreement_test.go",
         "bucket_raise_test.go",
+        "ci_lane_grants_test.go",
         "consumer_names_test.go",
         "dispatch_permissions_live_test.go",
         "dotted_machine_id_test.go",
         "grant_fixture_test.go",
         "hub_host_live_test.go",
+        "intake_permissions_test.go",
         "lanes_test.go",
         "listener_env_test.go",
         "machine_id_test.go",
@@ -56,28 +64,25 @@ go_test(
         "seedinputs_test.go",
         "task_bucket_grants_test.go",
     ],
+    # Its plain build runs NATS servers in the process and its start scripts under the runner's sh,
+    # and reads only the files declared here, so it runs in the sandbox and Bazel can reuse its
+    # result. The natslive files, which start Dispatch and the listener, are core_natslive_test's.
     data = glob(["testdata/**"]) + [
         ":core",  # keep
-        "//packages/envoy:dispatch_listener_go_srcs",  # keep
         "//packages/envoy/internal/testnats:all_files",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":core"],
     race = "on",  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/githubtest",
@@ -90,6 +95,7 @@ go_test(
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
+        "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -100,16 +106,47 @@ go_test(
     ],
 )
 
-# The tests of core_test's //go:build natslive files, in its build with that tag.
+# The tests of core_test's //go:build natslive files, in its build with that tag. They start the
+# NATS images of testnats.Images and a Postgres of their own (testpg) from //bazel/images, and the
+# Dispatch and listener Bazel built (cmdtest's ENVOY_TEST_BINARIES), not host go builds.
 # keep
 go_tagged_test(
     name = "core_natslive_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "core_test",
-    deadline = 1500,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
-    tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    data = glob(["testdata/**"]) + [
+        ":core",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats:all_files",
     ],
+    deadline = 1500,
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+                }],
+                "command": "envoy-dispatch",
+            },
+            {
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                }],
+                "command": "envoy-listener",
+            },
+        ]),
+        "LEGION_TEST_PG_IMAGE": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"],
+        "LEGION_TEST_TESTNATS_HUB_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+        "LEGION_TEST_TESTNATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4"],
+    },
+    images = [
+        "//bazel/images:ci_nats_2_15_4",
+        "//bazel/images:ci_nats_2_15_4_alpine",
+        "//bazel/images:ci_pgvector_textsearch",
+    ],
+    tag = "natslive",
+    tags = ["requires-docker"],
 )

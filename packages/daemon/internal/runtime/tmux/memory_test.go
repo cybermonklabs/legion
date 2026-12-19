@@ -70,6 +70,7 @@ func newWindow(t *testing.T, f *fakeServerRuntime, spec runtime.SpawnSpec) ([]st
 // order the operator wrote them. Its system prompt ends with the memory instructions, after the
 // deployment's own.
 func TestAMemoryGroupPaneNamesTheMemoryOverlaysLast(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	instructions := filepath.Join(t.TempDir(), "memory-instructions.md")
 	if err := os.WriteFile(instructions, []byte("# Memory instructions (omp)\n\nRead the tree's memory.\n"), 0o600); err != nil {
@@ -97,6 +98,7 @@ func TestAMemoryGroupPaneNamesTheMemoryOverlaysLast(t *testing.T) {
 // block reaches only the panes of the trees the draw gave it, so moving a project onto memory
 // changes no other pane. Memory before the block and after it are the same pane.
 func TestNoMemoryBeforeOrAfterTheBlockBuildsTheSamePane(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	// One spec for both launches, so the two differ by the runtime's memory overlays alone.
 	spec := memoryRuntime(t, stateDir, nil).spec(t, claim.RoleTester)
@@ -123,6 +125,7 @@ func TestNoMemoryBeforeOrAfterTheBlockBuildsTheSamePane(t *testing.T) {
 // memory group is a tree's, and the controller runs in none. Its spec carries no memory, and the
 // shared validator refuses one that does.
 func TestTheControllersPaneNamesNoMemoryOverlay(t *testing.T) {
+	t.Parallel()
 	f := memoryRuntime(t, t.TempDir(), memoryOverlays)
 	_, pairs := newWindow(t, f, controllerSpec(t, "omp"))
 	want := "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml"
@@ -141,6 +144,7 @@ func TestTheControllersPaneNamesNoMemoryOverlay(t *testing.T) {
 // New refuses a memory overlay PI_CONFIG_FILES cannot name, as it refuses the operator's and a
 // role's.
 func TestNewRefusesAMemoryOverlayPIConfigFilesCannotName(t *testing.T) {
+	t.Parallel()
 	for _, file := range []string{"memory.yml", "/etc/a:b.yml"} {
 		opts := paneEnvOptions(t, nil, nil)
 		opts.ExperimentVariants = memoryVariants([]string{file})
@@ -154,6 +158,7 @@ func TestNewRefusesAMemoryOverlayPIConfigFilesCannotName(t *testing.T) {
 // A launch whose memory instructions file is not there is refused before anything touches tmux, as
 // a missing role prompt or deployment instructions file is.
 func TestAMissingMemoryInstructionsRefusesTheLaunch(t *testing.T) {
+	t.Parallel()
 	f := memoryRuntime(t, t.TempDir(), memoryOverlays)
 	spec := f.spec(t, claim.RoleTester)
 	absent := filepath.Join(t.TempDir(), "absent.md")
@@ -171,6 +176,7 @@ func TestAMissingMemoryInstructionsRefusesTheLaunch(t *testing.T) {
 // its PI_CONFIG_FILES, so the rigs under packages/pi-legion/scripts run Oh My Pi under the pane's
 // own environment.
 func TestPaneVariablesCarryTheMemoryOverlays(t *testing.T) {
+	t.Parallel()
 	in := PaneInputs{
 		StateDir: t.TempDir(), PiConfigFiles: []string{"/etc/legion-operator/overlay.yml"},
 		RoleConfigFiles: []string{"/etc/legion-operator/tester.yml"}, Variants: memoryDraw(),

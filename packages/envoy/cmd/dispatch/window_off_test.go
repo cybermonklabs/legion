@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -15,12 +14,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -40,9 +40,7 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	// The skip stays here, before the subtests, although storetest.Open skips too: a skip of the
 	// subtests alone would still print this test's PASS line with no database, and that line is
 	// what the issue's check c-off reads.
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		t.Skip(storetest.DatabaseURLEnv + " must be set to run this process test")
-	}
+	testdb.SkipWithoutServer(t)
 	t.Parallel()
 	t.Run("repository_named", func(t *testing.T) {
 		t.Parallel()
@@ -123,16 +121,12 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 	}); err != nil {
 		t.Fatalf("record a passing build for the pull request head: %v", err)
 	}
-	publisher, err := bus.Connect([]string{natsURL})
-	if err != nil {
-		t.Fatalf("connect the webhook publisher: %v", err)
-	}
-	t.Cleanup(publisher.Close)
+	publisher := connectEventPublisher(t, natsURL)
 
 	handled := make(chan struct{})
 	github := &windowOffGitHub{t: t, handled: handled}
 	base := githubtest.Server(t, githubtest.Spec{Handle: github.serve})
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	env := map[string]string{
 		"DISPATCH_APP_CLIENT_ID":                    "Iv1.window-off",
 		"DISPATCH_APP_PEM_B64":                      pemText,
@@ -184,7 +178,7 @@ func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client) uint64 {
 	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 		Event: "pull_request", Delivery: "window-off-pr", EventID: "window-off-event", TraceID: "window-off-trace",
-		Body: map[string]any{
+		Body: contractstest.Github(t, "pull_request", map[string]any{
 			"action": "opened", "number": float64(7), "repository": repo,
 			"pull_request": map[string]any{
 				"number": float64(7),
@@ -193,7 +187,7 @@ func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client) uint64 {
 				"head": map[string]any{"sha": windowOffHead, "ref": "feature", "repo": repo},
 				"base": map[string]any{"ref": "main"},
 			},
-		},
+		}),
 	}, "@legion")
 	if len(items) != 1 || items[0].Topic != "notifications.github.acme.window.pr.7" {
 		t.Fatalf("want one pull request envelope for acme/window#7, got %+v", items)

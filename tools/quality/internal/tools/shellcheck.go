@@ -17,17 +17,18 @@ import (
 
 // ShellCheckImage is the copy of the actionlint image that .github/ci-images.yaml pins, which
 // holds ShellCheck 0.11.0 for linux/amd64 and linux/arm64. The report runs it when docker is on
-// PATH, so CI runs the one ShellCheck that the lint job's error gate runs.
+// PATH, so CI runs the one ShellCheck that the error gate, //.github/scripts:shellcheck_changed,
+// runs.
 const ShellCheckImage = "ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
 
 // shellcheckVersion is the version ShellCheckImage holds, which `shellcheck --version` must print.
 const shellcheckVersion = "0.11.0"
 
 // The limits of ShellCheck's container. ShellCheck runs on one core. One process holds the
-// memory of every file it read, so the container runs one process for each file, as the lint
-// job's error gate does; the largest shell files here still take gigabytes each, so the cap
-// holds the largest file and stops one that would take the runner's memory, as a FAILED row that
-// says why.
+// memory of every file it read, so the container runs one process for each file, as the error
+// gate (.github/scripts/shellcheck-changed.sh) does; the largest shell files here still take
+// gigabytes each, so the cap holds the largest file and stops one that would take the runner's
+// memory, as a FAILED row that says why.
 const (
 	shellcheckCPUs   = "1"
 	shellcheckMemory = "8g"
@@ -75,7 +76,7 @@ func (shellcheckTool) Run(ctx context.Context, _ run.Env, side run.Side, _ run.P
 // digest). Its findings carry no anchor. A version off the pin, a file whose process exited other
 // than 0 or 1 (137 named as the memory cap), and an output that does not parse or holds no
 // comments list, are each a *run.Unreadable; a failure of one file's process names that file. The
-// replay of the lint job's error gate runs it.
+// replay of the error gate runs it.
 func ShellCheck(ctx context.Context, root string, files []string, severity string) ([]diag.Finding, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {

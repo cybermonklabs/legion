@@ -48,6 +48,29 @@ func newStreamMessageReads(owner *Client, conn *nats.Conn, kv nats.KeyValue) (na
 	return streamMessageReads{KeyValue: kv, js: js}, nil
 }
 
+// ReadingFromLeader is kv with every read of a key sent to the bucket's stream leader, as a handle
+// of a client that asked for stream message reads reads (WithStreamMessageReads): its Get and
+// GetRevision (streamMessageReads), and so CreateWithin's read of a key's delete marker
+// (readsFromLeader, createFromLeader). It is for one bucket whose create over a marker a copy
+// behind the leader would answer wrongly, without moving the rest of its client's reads to the
+// leader: a copy that has not applied a delete made moments before answers the value deleted, so a
+// create over that delete's marker would be refused as a write over a live key. The rest of kv's
+// calls are kv's own. A handle that already reads from the leader is answered as it is.
+func (kv KeyValue) ReadingFromLeader() (KeyValue, error) {
+	if kv.readsFromLeader() {
+		return kv, nil
+	}
+	if kv.streams == nil {
+		return KeyValue{}, fmt.Errorf("KV bucket %s has no connection to read its stream's leader on", kv.Bucket())
+	}
+	legacy, err := newStreamMessageReads(kv.owner, kv.streams.Conn(), kv.legacy)
+	if err != nil {
+		return KeyValue{}, err
+	}
+	kv.legacy = legacy
+	return kv, nil
+}
+
 // Get reads key's newest value with a stream message get.
 func (kv streamMessageReads) Get(key string) (nats.KeyValueEntry, error) {
 	entry, _, err := kv.read(key, 0)

@@ -57,17 +57,17 @@ func clock(t time.Time) string {
 // unapplied says whether processed_events holds no eventID under source "github"
 // (intake.Applied), read with no transaction and no fact lock: a fact an earlier read, another
 // boot or a webhook applied already costs that one read and no wait behind the GitHub consumer's
-// facts. A failed read is logged and says false, leaving the fact to a later read, as a failed
-// apply would.
-func (w *workflowRuntime) unapplied(ctx context.Context, eventID string) bool {
+// facts. A failed read is logged and answered, leaving the fact to a later read, as a failed apply
+// would.
+func (w *workflowRuntime) unapplied(ctx context.Context, eventID string) (bool, error) {
 	applied, err := intake.Applied(ctx, w.pool, "github", []string{eventID})
 	if err != nil {
 		if ctx.Err() == nil {
 			w.log.Warn("read whether a fact read from GitHub is applied; a later read applies it", "event", eventID, "error", err)
 		}
-		return false
+		return false, err
 	}
-	return !applied[eventID]
+	return !applied[eventID], nil
 }
 
 // githubPullRequest is one pull request as GitHub answers GET /pulls/{number} and lists it in
@@ -296,14 +296,13 @@ func githubTrouble(err error) bool {
 const etagBytes = 16 << 20
 
 // implementClient is the client for repository's REST API on the implement App's installation
-// token for that repository's owner account: the App every read of an issue's own repository is
-// made as, the per-issue reads' and the outbox rows' alike. The token names no repository, so one
-// mint serves every repository of the owner the App is installed on. The mint failure is returned
-// bare, so each caller says in its own words what it was minting the token for. Its Scope
-// (implementScope) names that App, its write permissions and the owner, which the conditional
-// reads key what they keep by (githubrest.Client.Scope).
+// token naming that repository alone: the App every read of an issue's own repository is made as,
+// the per-issue reads' and the outbox rows' alike. The mint failure is returned bare, so each
+// caller says in its own words what it was minting the token for. Its Scope (implementScope)
+// names that App, its write permissions and the owner, which the conditional reads key what they
+// keep by (githubrest.Client.Scope), each beside the repository's own path.
 func implementClient(ctx context.Context, tokens appauth.Tokens, githubAPI string, repository ghrepo.Repository) (githubrest.Client, error) {
-	lease, err := tokens.Token(ctx, appauth.Implement, repository.Owner())
+	lease, err := tokens.Token(ctx, appauth.Implement, repository.Owner(), []string{repository.Name()})
 	if err != nil {
 		return githubrest.Client{}, err
 	}

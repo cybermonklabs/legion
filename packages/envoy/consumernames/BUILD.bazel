@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags odatrace
+
 go_library(
     name = "consumernames",
     srcs = [
@@ -23,6 +25,7 @@ go_library(
 
 go_test(
     name = "consumernames_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 35.0 s
     srcs = [
         "family_keys_test.go",
         "family_test.go",
@@ -50,7 +53,6 @@ go_test(
         "store_write_check_test.go",
     ],
     embed = [":consumernames"],
-    tags = ["native-envoy-go"],
     # forced-order.sh's runs of this package compile its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep

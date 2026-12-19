@@ -14,5 +14,4 @@ go_test(
         "token_test.go",
     ],
     embed = [":config"],
-    tags = ["native-envoy-go"],
 )

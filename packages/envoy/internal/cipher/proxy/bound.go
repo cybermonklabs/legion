@@ -10,12 +10,15 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/fold"
@@ -35,8 +39,11 @@ import (
 // mintAgainBefore is how close to its expiry a minted value may come before the proxy reads the
 // grant again, which mints it again. Five minutes, so that no call starts on a token about to
 // end: a request the proxy carries may run for minutes - a long poll, a large upload - and a
-// token that lapses in the middle of one fails the call rather than being retried.
-const mintAgainBefore = 5 * time.Minute
+// token that lapses in the middle of one fails the call rather than being retried. It is the
+// broker's own margin for a GitHub scope's token (requests.MintAgainBefore): the broker serves a
+// scope's token only while more is left of it, so the read that reaches this margin is served a
+// new one rather than the token it is there to replace.
+const mintAgainBefore = requests.MintAgainBefore
 
 // proxyOnlyHeaders are the headers that belong to this connection and not to the service: removed
 // from the forwarded request and from the leftover scan alike. A header taken off one list alone
@@ -87,10 +94,13 @@ type grantValues struct {
 // a console or an infra-applier made, a raised tier, a disabled version - to the values a pod
 // already holds: a name's reread drops the names served from the value it read where it moved
 // that value (DropName), and nothing else did. It holds each profile's digest too
-// (policy.NewSet), so a broker serving an edited profile answers another version, and a token
-// minted under the profile as it was is not spent again. The values are read again, which runs
-// the release checks again, and a grant those checks now refuse ends there: one whose profile is
-// not the one its request was decided under among them.
+// (policy.NewSet), so a broker serving an edited profile answers another version. The values are
+// read again, which runs the release checks again, and a grant those checks now refuse ends there:
+// one whose profile is not the one its request was decided under among them. A grant those checks
+// pass may be served a GitHub token it was served before: the broker serves every release of one
+// scope its one token (requests' scope tokens), and a scope is the stored value itself, the
+// account, the repositories and the permissions, which a change that leaves all four as they were
+// does not move.
 //
 // keep is Options.KeepValues: it holds the answer across all three, the reread, the moved
 // version and the margin alike, which is the negative control of the checks they belong to and
@@ -348,9 +358,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// this grant is 407 in the broker's words, which a command reads from its proxy, and
 		// a read that did not happen is 503 and says nothing of why. The line is logged
 		// against the grant the connection was opened for, which is the only grant this
-		// request has a name for.
+		// request has a name for, with why that grant is no longer live (endedOf).
 		status, code, why := s.grantRefusal(reads, "connection", err)
-		s.refuse(w, r, info.callFor(pair{}), status, code, why)
+		refused := info.callFor(pair{})
+		refused.ended = endedOf(err)
+		s.refuse(w, r, refused, status, code, why)
 		return
 	}
 	// Until handledFor answers, a refusal's line names the connection's own grant, as this
@@ -544,6 +556,21 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAppTokenRefused, reason)
 			return
 		}
+	}
+	if revokePath := fold.ASCII(request.Path); holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue != githubname.ValueApp &&
+		(revokePath == "/installation/token" || strings.HasPrefix(revokePath, "/installation/token/")) {
+		// A value-token profile's token is its scope's, which the broker serves every grant of
+		// that scope (requests' scope tokens), and a github-installations token is the stored
+		// value every release of it hands out: a revoke a grant sent through here would end the
+		// token other grants spend. GitHub's API serves nothing but the revoke at this path, and
+		// its authentication matches the path in any letter case, so every method and case of it
+		// is refused, on every host the kind binds (on github.com the path would name a
+		// repository installation/token, which no command needs). The path is matched as it is,
+		// not through the allow checks' PathUnder, whose false for a method override or another
+		// ambiguous form would carry the revoke: GitHub revokes on a DELETE that carries an
+		// override header or a _method query word all the same.
+		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeTokenRevokeRefused, "a GitHub installation token the broker serves is never revoked through the proxy: other grants may spend the same token, and one the command no longer needs lapses within its hour")
+		return
 	}
 	if secret.Limited && way != proxyrules.WaySwap {
 		// A Limited name is spent only on a Slack post, which is a header swap. A binding of
@@ -820,18 +847,94 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// its status, unless the service could not be reached (badGateway) or the watcher ended the
 	// call before it answered (refuse).
 	answerOf(w).carry()
+	// logCarried writes the call's one line once the service's answer has been carried. A copy of
+	// that answer that fails part way - the command went away, the service broke off its answer,
+	// or the watcher ended the call - makes ReverseProxy abort this handler with
+	// http.ErrAbortHandler. The service has answered such a call, and a reader that counts the
+	// calls a service answered (a GitHub GET it charged) reads this line, so the line is written
+	// as the handler aborts, marked aborted, as the broker's edge request line marks a handler
+	// that panicked.
+	logCarried := func(aborted bool) {
+		fields := s.callFields(id, info.callFor(chosen), r, served.status, "")
+		if result.upstreamStatus != 0 {
+			fields = append(fields, "upstream_status", result.upstreamStatus)
+		}
+		if result.cache != "" {
+			fields = append(fields, "cache", result.cache)
+		}
+		if aborted {
+			fields = append(fields, "aborted", true)
+		}
+		s.log.Info(callMessage, fields...)
+	}
+	returned := false
+	defer func() {
+		if !returned {
+			logCarried(true)
+		}
+	}()
 	proxy.ServeHTTP(served, out)
+	returned = true
 	if refusedByCut {
 		return
 	}
-	fields := s.callFields(id, info.callFor(chosen), r, served.status, "")
-	if result.upstreamStatus != 0 {
-		fields = append(fields, "upstream_status", result.upstreamStatus)
+	logCarried(false)
+	if result.upstreamStatus == http.StatusUnauthorized && holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue == githubname.ValueToken {
+		if refuser, ok := s.grants.(scopeTokenRefuser); ok {
+			// In the background: the handler's return is what ends the answer's stream, and
+			// the confirm, a call to GitHub, must not hold the command's 401 open.
+			go s.scopeTokenRefused(context.WithoutCancel(r.Context()), refuser, value)
+		}
 	}
-	if result.cache != "" {
-		fields = append(fields, "cache", result.cache)
+}
+
+// scopeTokenDroppedMessage is logged, at INFO, when GitHub refused a call that carried a scope's
+// token, confirmed the token ended, and the broker dropped it (requests.Machine.ScopeTokenRefused),
+// followed by names=, the names whose values this pod dropped with it.
+const scopeTokenDroppedMessage = "airlock: GitHub ended a scope's token, which the broker dropped"
+
+// scopeTokenRefuser is a GrantSource that serves each GitHub scope one token, and drops it once
+// GitHub confirms it ended (requests.Machine).
+type scopeTokenRefuser interface {
+	ScopeTokenRefused(ctx context.Context, token string) []string
+}
+
+// scopeTokenCheckPanickedMessage is logged, at ERROR, when the broker's check of a scope's token
+// GitHub refused panicked, followed by error= and stack=. Nothing was dropped, and the next
+// refusal of the token checks it again.
+const scopeTokenCheckPanickedMessage = "airlock: the check of a scope's token GitHub refused panicked"
+
+// panicText is what a log line says of the panic p from the check of a scope's token, which holds
+// the token: a runtime error's message, which names types and indexes and no data, or else the
+// panic value's type alone (the rule of requests' panicText, which the give-back's recover uses).
+func panicText(p any) string {
+	if err, ok := p.(runtime.Error); ok {
+		return err.Error()
 	}
-	s.log.Info(callMessage, fields...)
+	return fmt.Sprintf("a panic of type %T", p)
+}
+
+// scopeTokenRefused reports GitHub's 401 to a call that carried token to the broker, under the
+// bound of a grant's read (grantReads), and drops the values of every name the broker dropped the
+// token of, so the next call of each grant of that scope reads its grant again and is served a
+// token minted anew.
+func (s *Server) scopeTokenRefused(ctx context.Context, refuser scopeTokenRefuser, token string) {
+	// It runs on a goroutine of its own, where a panic would end the broker: net/http recovers
+	// one only on a handler's own goroutine.
+	defer func() {
+		if p := recover(); p != nil {
+			s.log.Error(scopeTokenCheckPanickedMessage, "error", panicText(p), "stack", string(debug.Stack()))
+		}
+	}()
+	check, cancel := s.grantReads(ctx)
+	defer cancel()
+	names := refuser.ScopeTokenRefused(check, token)
+	for _, name := range names {
+		s.DropName(name)
+	}
+	if len(names) > 0 {
+		s.log.Info(scopeTokenDroppedMessage, "names", names)
+	}
 }
 
 // webhookDeliveryAllowed checks the webhook operations selected in place of the default App scope.
@@ -978,8 +1081,9 @@ const joinMessage = "airlock proxy: a joined connection its grant no longer carr
 // carrying logs: a streamed answer, a long poll, a gRPC call whose answers stream. It says why the
 // call was ended, as joinMessage does for a joined connection. A call cut before its service
 // answered is refused after it (serveBound's ErrorHandler), and its refusal record is its call's
-// one line; one cut while its answer streams logs this line alone, since ReverseProxy aborts the
-// handler that was copying it.
+// one line; one cut while its answer streams logs this line beside its call line, which serveBound
+// writes marked aborted as ReverseProxy aborts the handler that was copying it, so this one is no
+// second call line either.
 const cutMessage = "airlock proxy: a carried call its grant no longer carries"
 
 // cutCall is why the grant behind a carried call stopped carrying it: the status, the code and
@@ -1178,8 +1282,9 @@ func (s *Server) carryRead(ctx context.Context, read string, err error) *cutCall
 }
 
 // callMessage is the message of the one line a call to a bound host logs that the airlock carried
-// or failed. A call it refused logs the refusal's line in its place (refuse), so every such call
-// still logs exactly one.
+// or failed, a call whose answer's copy was cut part way among them (marked aborted). A call it
+// refused logs the refusal's line in its place (refuse), so every such call still logs exactly
+// one.
 const callMessage = "airlock proxy: a call to a bound host"
 
 // call is what is known of a call when the proxy answers it, for the answer's line: the grant
@@ -1199,6 +1304,10 @@ type call struct {
 	// grant could be read for it (presentedPlaceholder), which the refusal of that read names,
 	// and "" for every other call and for a password that is no placeholder.
 	presented string
+	// ended is what the broker's row says of the grant a refused read found not live
+	// (requests.EndedGrant, endedOf), which the refusal of that read names, and nil for every
+	// other call and for a password no row holds.
+	ended *requests.EndedGrant
 }
 
 // callFor is what a request on this connection knows of its call, once chosen is.
@@ -1255,36 +1364,54 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status i
 // socket), never a header, so a refusal names who sent it even where it comes before the proxy
 // password proved a grant, as PROXY_CREDENTIAL_INVALID and GRANT_NOT_LIVE do: the address of the
 // command, or of whatever between it and the broker rewrote the connection's source.
+//
+// A refusal of a grant that is not live, where the broker still holds the row of the password's
+// placeholder (c.ended), names what that row says: the grant as placeholder_grant and its
+// session and runtime where no grant was proved, the caller naming them where one was, and in
+// both cases why the grant is not live (not_live), when that end came (ended_at) and who revoked
+// the grant (revoked_by), where someone did. The command that keeps sending a placeholder of an
+// ended grant often reaches the broker through a front door, whose address is then the client's,
+// so the grant's session is what names that command. None of it is the caller's text: each is
+// the broker's own record of the grant.
 func (s *Server) refusalFields(id string, c call, r *http.Request, status int, code, reason string) []any {
 	line := answer.RefusalLine{ID: id, Status: status, Code: code, Method: r.Method,
 		CallerClass: answer.CallerAirlock, Caller: callerOf(c.grant), Correlation: answer.CorrelationID(r)}
 	if c.chosen.name != "" {
 		line.Secrets.Note(c.chosen.name)
 	}
-	trailing := make([]any, 0, 14)
+	trailing := make([]any, 0, 20)
+	// The session and the runtime the grant's enrollment names (a pod's uid for a pod's
+	// enrollment), as the tunnel's line names them (dialFields), each where the grant names one:
+	// a minted capability's grant belongs to no enrollment, and names no runtime.
+	session, runtime, placeholderGrant := c.grant.SessionID, c.grant.RuntimeID, c.placeholderGrant
 	if c.grant.GrantID != "" {
 		trailing = append(trailing, "issue", c.grant.Issue)
 		if c.grant.CheckRunID != "" {
 			trailing = append(trailing, "ci_check_run_id", c.grant.CheckRunID)
 		}
-		// The session and the runtime the grant's enrollment names (a pod's uid for a pod's
-		// enrollment), as the tunnel's line names them (dialFields), each where the grant names
-		// one: a minted capability's grant belongs to no enrollment, and names no runtime.
-		if c.grant.SessionID != "" {
-			trailing = append(trailing, "session", c.grant.SessionID)
-		}
-		if c.grant.RuntimeID != "" {
-			trailing = append(trailing, "runtime", c.grant.RuntimeID)
-		}
+	} else if c.ended != nil {
+		session, runtime, placeholderGrant = c.ended.SessionID, c.ended.RuntimeID, c.ended.GrantID
+	}
+	if session != "" {
+		trailing = append(trailing, "session", session)
+	}
+	if runtime != "" {
+		trailing = append(trailing, "runtime", runtime)
 	}
 	if slot := c.chosen.namedSlot(); slot != "" {
 		trailing = append(trailing, "slot", slot)
 	}
-	if c.placeholderGrant != "" {
-		trailing = append(trailing, "placeholder_grant", c.placeholderGrant)
+	if placeholderGrant != "" {
+		trailing = append(trailing, "placeholder_grant", placeholderGrant)
 	}
 	if c.presented != "" {
 		trailing = append(trailing, "placeholder_sha256_prefix", c.presented)
+	}
+	if c.ended != nil {
+		trailing = append(trailing, "not_live", c.ended.Why, "ended_at", c.ended.At)
+		if c.ended.RevokedBy != "" {
+			trailing = append(trailing, "revoked_by", c.ended.RevokedBy)
+		}
 	}
 	return line.Fields([]any{
 		"host", c.host,

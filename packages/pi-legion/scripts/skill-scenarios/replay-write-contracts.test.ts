@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import path from "node:path";
 import {
   MARKDOWN_DOCUMENT_MAX_BYTES,
   MARKDOWN_DOCUMENT_TOO_LARGE,
@@ -10,8 +9,7 @@ import {
 } from "@legion/test-fixtures/temporary-directories";
 import { requestApproval } from "./approval-request";
 import { blockSchemaRead } from "./block-schema";
-import { buildDispatchBlocks, DispatchBlocks, ENVOY_MODULE } from "./dispatch-blocks";
-import { DOCUMENT_TEXT_GLUE, selectParserBuild } from "./dispatch-blocks-glue";
+import { DispatchBlocks } from "./dispatch-blocks";
 import {
   capturedAnswer,
   dispatchIssue,
@@ -21,6 +19,7 @@ import {
   servedParser,
   storedText,
   storedTextFor,
+  undeclaredDocumentTextParser,
 } from "./dispatch-fixtures";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { parsedText } from "./replay-document-reads";
@@ -1246,25 +1245,14 @@ test("an inline or multipart Markdown upload hands its parser each leading U+FEF
   }
 });
 
-// Both document-text forms answer the real handler's refusal, not an unanswered write. Building
-// the undeclared form against this checkout exercises its handler call independently of the
-// declared form; the same inputs must leave the document unchanged through either path.
+// Both document-text forms answer the real handler's refusal, not an unanswered write. The build
+// with the undeclared form (undeclaredDocumentTextParser) exercises this checkout's handler call
+// independently of the declared form; the same inputs must leave the document unchanged through
+// either path.
 test(
   "both document-text forms answer Dispatch's refusal, store nothing, and then accept a valid upload",
   ...rowWithLimit(async () => {
-    const selection = selectParserBuild(ENVOY_MODULE, parser.commit);
-    const throughHandler = buildDispatchBlocks(
-      ENVOY_MODULE,
-      parser.commit,
-      path.join(fresh(), "dispatch-blocks"),
-      {
-        ...selection,
-        forms: {
-          ...selection.forms,
-          documentTextGlue: DOCUMENT_TEXT_GLUE.forms.undeclared.source,
-        },
-      }
-    );
+    const throughHandler = undeclaredDocumentTextParser(fresh());
     const long = {
       name: artifact.name,
       content: "a".repeat(MARKDOWN_DOCUMENT_MAX_BYTES + 1),

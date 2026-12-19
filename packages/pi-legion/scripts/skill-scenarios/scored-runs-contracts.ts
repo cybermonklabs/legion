@@ -38,8 +38,9 @@ export const jsonObject = z.record(z.string(), z.unknown());
  * route that exits 0); `branch` is the git directory a branch read resolves at call time;
  * `method` is an upper-case HTTP method (`GET`): the route answers only a `gh api` call that sends
  * it, a GET route only a GET whose query (its fields and its endpoint's `?` pairs) and headers ask
- * GitHub for no other answer than the route's, and every other call it matches is no route
- * (gh-standin.ts's header). */
+ * GitHub for no other answer than the route's, and every other call it matches is no route;
+ * `writes` makes the route answer only a call that writes to GitHub, and every read it matches is
+ * no route (gh-standin.ts's header). */
 export const GhRoute = z.looseObject({
   match: z.string(),
   stdout: z.unknown().optional(),
@@ -55,6 +56,7 @@ export const GhRoute = z.looseObject({
     .regex(/^[A-Z]+$/)
     .optional(),
   pull: z.number().optional(),
+  writes: z.literal(true).optional(),
 });
 
 // The files of a run's directory.
@@ -643,6 +645,18 @@ export const LaunchAnswer = z.strictObject({
   ),
 });
 export type LaunchAnswer = z.infer<typeof LaunchAnswer>;
+
+/** A typed block attribute's value as a Dispatch read of a document's blocks answers it, held as
+ * text: the JSON string of every kind but `minutes`, and the decimal text of the JSON number of
+ * whole minutes Dispatch answers for a `minutes` attribute, a task's size, as the plan document
+ * writes it and the label's Dispatch client holds it (`attributeValue`). */
+export const blockAttributeText = z.union([
+  z.string(),
+  z
+    .number()
+    .int()
+    .transform((minutes) => String(minutes)),
+]);
 
 /** The request of `label-texts.sh plan-check`: a plan version as the run's Dispatch holds it. */
 export const PlanRequest = z.strictObject({

@@ -4,7 +4,6 @@ package gcp_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -44,63 +43,42 @@ import (
 )
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
-// natslive tag. They need no container runtime: each installs the tools it runs with go install,
-// at the versions chart 2.15.1 runs by default, into its own temporary directory, and a tool that
-// does not install fails the test. The chart is the vendored archive, so no test reaches the chart
-// repository.
+// natslive tag. They need no container runtime: each runs the programs of bazel/tools/defs.bzl's
+// clustered_hub tool, which //packages/envoy/infra/gcp:gcp_natslive_test declares and whose
+// variables name each one's runfile (liveTool), and a variable that names no executable fails the
+// test. The chart is the vendored archive, so no test reaches the chart repository.
 //
 // The tools are the helm pulumi-kubernetes v4.35.0's provider renders charts with (its
-// provider/go.mod), and the nats-server, config reloader and exporter chart 2.15.1 runs by default
-// (values.yaml: container.image.tag 2.15.1-alpine, reloader.image.tag 0.24.0,
-// promExporter.image.tag 0.20.2). So these tests run nats-server 2.15.1, the chart's default and
-// the release packages/envoy/go.mod links; a deployment's natsImage may pin a later 2.15 release in
-// its place, and the clustered hub's 2.15.3 (testnats.HubImage) is run by the core natslive tests
-// of the rendered authorization, not by these.
+// provider/go.mod), the config reloader and exporter chart 2.15.1 runs by default (values.yaml:
+// reloader.image.tag 0.24.0, promExporter.image.tag 0.20.2), and nats-server 2.15.4: the release
+// the clustered hub's natsImage pins in place of the chart's default (container.image.tag
+// 2.15.1-alpine) and packages/envoy/go.mod links. Each release is pinned where the tool's input
+// is: helm 3.20.2, nats-server 2.15.4 and the exporter 0.20.2 by their rows of
+// .github/ci-tools.yaml, and the reloader 0.24.0, which publishes no binary, by the go.mod it is
+// built from (bazel/tools/nats-server-config-reloader). The core natslive tests run the rendered
+// authorization on the hub's own image (testnats.HubImage) as well.
 const (
-	helmTool       = "helm.sh/helm/v3/cmd/helm@v3.20.2"
-	natsServerTool = "github.com/nats-io/nats-server/v2@v2.15.1"
-	reloaderTool   = "github.com/nats-io/nack/cmd/nats-server-config-reloader@v0.24.0"
-	exporterTool   = "github.com/nats-io/prometheus-nats-exporter@v0.20.2"
+	helmVariable       = "CLUSTERED_HUB_HELM"
+	natsServerVariable = "CLUSTERED_HUB_NATS_SERVER"
+	reloaderVariable   = "CLUSTERED_HUB_RELOADER"
+	exporterVariable   = "CLUSTERED_HUB_EXPORTER"
 
 	// clusteredHubChartSHA256 is the SHA-256 the chart index
 	// (https://nats-io.github.io/k8s/helm/charts/index.yaml) publishes for nats 2.15.1.
 	clusteredHubChartSHA256 = "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"
 )
 
-// installTool installs module, a main package at a pinned version, with go install into dir, and
-// returns the path of its binary, named binary, or why it did not install. ctx bounds the install:
-// untilTheTestDeadline, since an install on an empty build cache takes minutes.
-func installTool(ctx context.Context, dir, module, binary string) (string, error) {
-	cmd := exec.CommandContext(ctx, "go", "install", module)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOBIN="+dir, "GOWORK=off")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("go install %s: %v\n%s", module, err, out)
-	}
-	path := filepath.Join(dir, binary)
-	if _, err := os.Stat(path); err != nil {
-		return "", fmt.Errorf("go install %s wrote no %s: %w", module, binary, err)
-	}
-	return path, nil
-}
-
-// liveTool is a main package at a pinned version and the name of the binary it installs.
-type liveTool struct{ module, binary string }
-
-// installTools installs each of tools with installTool into dir, all at once, and returns their
-// binaries' paths in tools' order, failing the test with each tool that did not install.
-func installTools(t *testing.T, dir string, tools ...liveTool) []string {
+// liveTool is the program the clustered_hub tool's variable names, failing the test where the
+// variable is unset or names no executable file: these tests run only as gcp_natslive_test, and
+// build or download no program of their own.
+func liveTool(t *testing.T, variable string) string {
 	t.Helper()
-	paths := make([]string, len(tools))
-	errs := make([]error, len(tools))
-	var wg sync.WaitGroup
-	ctx := gcp.UntilTheTestDeadline(t)
-	for i, tool := range tools {
-		wg.Go(func() { paths[i], errs[i] = installTool(ctx, dir, tool.module, tool.binary) })
-	}
-	wg.Wait()
-	require.NoError(t, errors.Join(errs...))
-	return paths
+	path := os.Getenv(variable)
+	require.NotEmpty(t, path, "%s names no program; run these tests as //packages/envoy/infra/gcp:gcp_natslive_test, whose clustered_hub tool sets it", variable)
+	info, err := os.Stat(path)
+	require.NoError(t, err, "%s names %s", variable, path)
+	require.True(t, info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0, "%s names %s, which is no executable file", variable, path)
+	return path
 }
 
 // liveHubKeys are the keys of the users the live hub serves: the operator's and the host's seeds,
@@ -201,13 +179,13 @@ func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredN
 	}
 	data := r.one(t, "ConfigMap", release+"-config")["data"].(map[string]any)
 	r.natsConf, r.authConf = data["nats.conf"].(string), data[clusteredHubAuthConfKey].(string)
-	t.Logf("%s rendered release %s in namespace %s from %s (sha256 %s) with the values of the hub's chart registration: %d manifests",
-		helmTool, release, namespace, archive, clusteredHubChartSHA256, len(r.manifests))
+	t.Logf("helm %s rendered release %s in namespace %s from %s (sha256 %s) with the values of the hub's chart registration: %d manifests",
+		liveTool(t, helmVariable), release, namespace, archive, clusteredHubChartSHA256, len(r.manifests))
 	return r
 }
 
 // helmTemplate is helm template's manifests of the chart archive under release name release in
-// namespace, from values, with helm at helmTool's version installed into a directory of its own.
+// namespace, from values, with the clustered_hub tool's helm (helmVariable).
 func helmTemplate(t *testing.T, archive, release, namespace string, values any) []map[string]any {
 	t.Helper()
 	dir := t.TempDir()
@@ -215,8 +193,7 @@ func helmTemplate(t *testing.T, archive, release, namespace string, values any) 
 	require.NoError(t, err)
 	valuesFile := filepath.Join(dir, "values.json")
 	require.NoError(t, os.WriteFile(valuesFile, encoded, 0o600))
-	helm, err := installTool(gcp.UntilTheTestDeadline(t), dir, helmTool, "helm")
-	require.NoError(t, err)
+	helm := liveTool(t, helmVariable)
 	home := filepath.Join(dir, "helm-home")
 	cmd := exec.CommandContext(gcp.ScriptContext(t), helm, "template", release, archive, "-n", namespace, "-f", valuesFile)
 	cmd.Env = append(os.Environ(), "HELM_CACHE_HOME="+home, "HELM_CONFIG_HOME="+home, "HELM_DATA_HOME="+home)
@@ -1074,7 +1051,7 @@ func awaitLastSeqs(t *testing.T, ports []int, stream string, want int, value flo
 func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
 	t.Parallel()
 	r := renderClusteredHub(t)
-	natsServer := installTools(t, t.TempDir(), liveTool{natsServerTool, "nats-server"})[0]
+	natsServer := liveTool(t, natsServerVariable)
 	host := testport.LoopbackIP().String()
 	var attempts [][]*hubServer
 	servers := startHubServers(t, "the hub's three servers", host, 3, func(ports []int) []*hubServer {
@@ -1120,7 +1097,7 @@ func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
 }
 
 // The configuration the chart renders for the hub runs as a cluster on three local nats-server
-// v2.15.1 processes, each on the rendered nats.conf and auth.conf: they form one cluster with a
+// v2.15.4 processes, each on the rendered nats.conf and auth.conf: they form one cluster with a
 // JetStream meta leader and serve the hub's users; a stream at three copies keeps every
 // acknowledged message exactly once across a SIGKILL of its leader and recovers the killed copy;
 // the exporter, run as the chart runs it, reports a copy's last sequence per server; and the
@@ -1130,12 +1107,7 @@ func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
 func TestClusteredNatsHubCluster(t *testing.T) {
 	t.Parallel()
 	r := renderClusteredHub(t)
-	bin := t.TempDir()
-	tools := installTools(t, bin,
-		liveTool{natsServerTool, "nats-server"},
-		liveTool{reloaderTool, "nats-server-config-reloader"},
-		liveTool{exporterTool, "prometheus-nats-exporter"})
-	natsServer, reloader, exporter := tools[0], tools[1], tools[2]
+	natsServer, reloader, exporter := liveTool(t, natsServerVariable), liveTool(t, reloaderVariable), liveTool(t, exporterVariable)
 
 	host := testport.LoopbackIP().String()
 	servers := startHubServers(t, "the hub's three servers", host, 3, func(ports []int) []*hubServer {

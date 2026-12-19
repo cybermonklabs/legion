@@ -219,8 +219,8 @@ type StepExperiment struct {
 // Nothing moves back to the merge, the last phase, so a ReturnedTo of 0 is a return to the retro.
 // Only a retro takes a Rating. Any run takes an Experiment. Answers pointing to an empty list
 // states a run whose agent made no call, which a nil Answers does not: it states nothing. A commit
-// is 40 lowercase hexadecimal digits, and only a run of kind step takes a FixCheck, which has the
-// form of a block id.
+// is a whole commit id (commitid.Valid), and only a run of kind step takes a FixCheck, which has
+// the form of a block id.
 type StepWrite struct {
 	ID, Issue                                                                                 string
 	Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report *string
@@ -241,8 +241,10 @@ type StepRead struct {
 }
 
 // PlanTask is one task of a plan: its id, a slug unique in the plan, and its steps in order, each
-// a role or `role:key` (`acceptance:owner`). It has the fields of model.PlanTask and of the plan
-// write's body, which the route converts between, so a field added to one alone fails the build.
+// word a role or `role:key` (`acceptance:owner`), or such steps joined by StepJoin, which run
+// together (`tester+reviewer`), and which every reader reads as its steps (JoinedSteps). It has
+// the fields of model.PlanTask and of the plan write's body, which the route converts between, so
+// a field added to one alone fails the build.
 type PlanTask struct {
 	ID    string   `json:"id"`
 	Steps []string `json:"steps"`

@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library")
 
+# gazelle:build_tags odatrace
+
 go_library(
     name = "forcedorder",
     srcs = ["forcedorder.go"],
@@ -7,6 +9,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
     ],

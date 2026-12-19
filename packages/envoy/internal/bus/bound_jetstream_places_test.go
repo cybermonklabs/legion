@@ -277,7 +277,7 @@ func jetStreamPlaceArrivals(t *testing.T, subject string) <-chan struct{} {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := observer.Flush(); err != nil {
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	return arrived

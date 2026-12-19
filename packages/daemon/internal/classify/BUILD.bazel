@@ -14,11 +14,13 @@ go_library(
     deps = [
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
+        "//packages/envoy/commitid",
     ],
 )
 
 go_test(
     name = "classify_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 195.7 s
     srcs = [
         "conflict_needs_merge_test.go",
         "decisions_export_test.go",
@@ -50,10 +52,7 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":classify"],
-    env_inherit = [
-        "LEGION_E2E_PG_DSN",
-        "LEGION_RUN_FUZZ_ITERS",
-    ],  # keep
+    env_inherit = ["LEGION_RUN_FUZZ_ITERS"],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",

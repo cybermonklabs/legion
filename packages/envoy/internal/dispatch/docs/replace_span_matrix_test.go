@@ -860,7 +860,12 @@ func TestAReplaceOverEachPlaceOfEachSpanKindAnswersAsR2Says(t *testing.T) {
 		"R2d": {pmdoc.CutsLinkWrittenAsItsText},
 	}
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	for _, row := range replaceSpanRows() {
+	// One service and database for every row: each row, and the find its refusal names, writes a
+	// document of its own on an issue of its own, so no two share a document, a room or an issue's
+	// lock, and each reads back only its own. A service of each row's own cloned a database for
+	// each, 846 of the package's 2,133 clones in run 49384048764.
+	service, _ := newTestService(t)
+	for index, row := range replaceSpanRows() {
 		t.Run(fmt.Sprintf("%s, %s, %s, with %s", row.span, row.place, row.markup, row.mark), func(t *testing.T) {
 			t.Parallel()
 			markdown := replaceSpanDocuments[row.span]
@@ -868,7 +873,7 @@ func TestAReplaceOverEachPlaceOfEachSpanKindAnswersAsR2Says(t *testing.T) {
 			if row.refuses == "" && row.want != row.main && row.why == "" {
 				t.Fatalf("%s: want %q is not main's answer %q, and the row says no why", what, row.want, row.main)
 			}
-			service, artifactID := newTestService(t)
+			artifactID := createIssueDocument(t, service.store, 2*index+2, "# First")
 			seedServiceText(t, service, artifactID, markdown)
 			before, _ := latestVersionOf(t, service.store, artifactID)
 			_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: row.find, With: row.with}}, actor, nil)
@@ -890,7 +895,7 @@ func TestAReplaceOverEachPlaceOfEachSpanKindAnswersAsR2Says(t *testing.T) {
 				return
 			}
 			t.Run(crossed.Own.Quote, func(t *testing.T) {
-				service, artifactID := newTestService(t)
+				artifactID := createIssueDocument(t, service.store, 2*index+3, "# First")
 				seedServiceText(t, service, artifactID, markdown)
 				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: crossed.Own.Quote, With: row.with, Occurrence: crossed.Own.Occurrence}}, actor, nil); err != nil {
 					t.Fatalf("replace %q, which the refusal of %s names, with %q: %v, want it taken", crossed.Own.Quote, what, row.with, err)

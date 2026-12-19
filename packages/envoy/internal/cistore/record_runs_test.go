@@ -60,6 +60,17 @@ func recordRunsStored(t *testing.T, s *Store) (State, uint64) {
 	return st, entry.Revision()
 }
 
+// recordRunsPut is when the bucket last put recordRunsHead's record, read as recordRunsStored reads
+// it: the Created a carriage of the record answers where it carries the head (Carriage.Created).
+func recordRunsPut(t *testing.T, s *Store) time.Time {
+	t.Helper()
+	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA))
+	if err != nil {
+		t.Fatalf("read the record: %v", err)
+	}
+	return entry.Created()
+}
+
 // A head's runs are one write, and every rule a run meets written alone holds inside it: a queued
 // run never replaces the same run finished (observationMayReplace), an older run never replaces a
 // newer one of its name (checkRunIDIsOlder), and a run the record lacks is recorded. The write
@@ -349,8 +360,8 @@ func TestANewerRunThatConcludesClearsTheConcludedRun(t *testing.T) {
 			if err := json.Unmarshal(payload, &settlement); err != nil {
 				t.Fatalf("decode the settlement: %v", err)
 			}
-			if raw, ok := settlement["concluded_runs"]; ok || !slices.Equal(sum.Passed.Checks, []string{"go-tests"}) {
-				t.Fatalf("the settlement names passed %v and concluded_runs %s; want go-tests passed and no concluded_runs", sum.Passed.Checks, raw)
+			if raw, ok := settlement["concluded_runs"]; ok || sum.Passed.Count != 1 || len(sum.Passed.Checks) != 0 {
+				t.Fatalf("the settlement counts %d passed checks named %v and concluded_runs %s; want go-tests counted passed, unnamed as the passed group names no check, and no concluded_runs", sum.Passed.Count, sum.Passed.Checks, raw)
 			}
 		})
 	}

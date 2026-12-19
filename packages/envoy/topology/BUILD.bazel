@@ -14,13 +14,18 @@ go_library(
 
 go_test(
     name = "topology_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["topology_test.go"],
     data = glob(["testdata/**"]),
-    tags = ["native-envoy-go"],
     deps = [
         ":topology",
         "//packages/envoy/internal/bus",
         "//packages/envoy/legiontasks",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+)
+
+exports_files(
+    ["testdata/ci-events-readings.json"],
+    visibility = ["//packages/envoy/internal/webhook:__pkg__"],
 )

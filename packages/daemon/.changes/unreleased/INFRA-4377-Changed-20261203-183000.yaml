@@ -13,13 +13,13 @@ body: |-
     checking role's step, a second agent's among them, and the issue's close at the merge keeps that
     claim open for the looks.
     A step whose role an earlier agent of the issue holds now runs as a second agent of that role,
-    `<role>-2`: its start runs on the claim of that agent (`record.PlanStep.RunsAsAgent`,
-    `record.PlaceClaim`, `claim.AgentToken`) and in a session of its own from the moment its entry is
-    raised, and its phases row names that claim from the entry on, so every read of the step's
-    worker reaches it (`record.StepWorkerAt`) and a completion from another claim of the role is
-    refused as the step's worker's (`intake.StepWorkerFence`), where the release before refused the
-    version that named it. The step's design news is kept under the name of the claim the step runs
-    on (`record.PlaceAgents`, `record.RunningStep.RunsAsAgent`).
+    `<role>-2`: its start uses that agent's claim (`record.StepRunClaim`).
+    It opens a session of its own when the entry is raised.
+    The run stores that claim in `step_starts.claim`, and readers of a started step use that run.
+    `intake.StepWorkerFence` refuses a completion from another claim of the role.
+    The release before refused a plan version that needed this second agent.
+    The step's design news is kept under the claim's agent name
+    (`record.PlaceAgents`, `record.RunningStep.RunsAsAgent`).
     The launch of a claim whose role the deployment no longer defines is refused, naming that role,
     where the pod it would keep lacks the role's slot and the role names no App, so the pod can
     never be built with its slot: a keyed agent's process never starts holding another role's App

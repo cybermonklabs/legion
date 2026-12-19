@@ -10,9 +10,14 @@
 #       once the S3 port answers, before any write
 #   one-collection.sh check <collection> <server log> [<master> [<filer>]]
 #       after writes
+#   one-collection.sh check-log <collection> <server log> [<master> [<filer>]]
+#       after writes, when a stop signal that also reached the store ended the run: check's read of
+#       the log alone, which asks the store nothing
 #
-# It drives the `weed server` whose master and filer are at the addresses given, by default this
-# machine's default ports (master 127.0.0.1:9333, filer 127.0.0.1:8888), which the containers use.
+# It drives the `weed server` whose master and filer are at the addresses given. Without positional
+# addresses, SEAWEED_MASTER_PORT and SEAWEED_FILER_PORT select their loopback HTTP ports and the
+# corresponding SEAWEED_*_GRPC_PORT variables select gRPC ports; unset variables retain the defaults
+# master 127.0.0.1:9333 and filer 127.0.0.1:8888. Positional addresses take precedence.
 # An address is weed's own form, <host>:<port> or <host>:<port>.<gRPC port>: a `weed shell` reaches
 # an unnamed gRPC port at its HTTP port plus 10000, which can pass 65535 for an assigned port.
 # It runs `weed shell`, the first `weed` on PATH (tests3 puts its runfiles' first), and `wget`,
@@ -44,15 +49,19 @@
 set -eu
 
 usage() {
-  echo "::error::usage: one-collection.sh prepare|check <collection> <server log> [<master> [<filer>]]; it was given: $*" >&2
+  echo "::error::usage: one-collection.sh prepare|check|check-log <collection> <server log> [<master> [<filer>]]; it was given: $*" >&2
   exit 1
 }
 [ $# -ge 3 ] && [ $# -le 5 ] || usage "$@"
 step=$1
 collection=$2
 log=$3
-master=${4:-127.0.0.1:9333}
-filer=${5:-127.0.0.1:8888}
+master_default=127.0.0.1:${SEAWEED_MASTER_PORT:-9333}
+filer_default=127.0.0.1:${SEAWEED_FILER_PORT:-8888}
+[ -z "${SEAWEED_MASTER_GRPC_PORT:-}" ] || master_default=$master_default.$SEAWEED_MASTER_GRPC_PORT
+[ -z "${SEAWEED_FILER_GRPC_PORT:-}" ] || filer_default=$filer_default.$SEAWEED_FILER_GRPC_PORT
+master=${4:-$master_default}
+filer=${5:-$filer_default}
 # The master's HTTP address, which wget asks: the address without a .<gRPC port> after its port.
 case $master in
   *:*.*) master_http=${master%.*} ;;
@@ -225,11 +234,23 @@ alone_before_writes() {
 # being made; the grow of step 2 logs `volumeGrowHandler received` instead. A log that is missing
 # or empty is a failure, not a pass: nothing could be read from it. The log is read before the
 # store is asked anything, so a growth is named even when the store has stopped since.
-check() {
+#
+# check-log is that read of the log alone, for a run that a stop signal ended and that reached the
+# store as well. A signal to the process group that holds the store, as Bazel's timeout sends to a
+# test's, stops the store too: SeaweedFS 3.97's master then drops its volume server at once
+# ("remove volume server ..., online volume server: map[]") while the volume server waits 10 s
+# before it exits, so a master asked then lists no volume server, and check would name a stopped
+# store for what was the run's own stop. A growth written before the signal is in the log all the
+# same.
+check_log() {
   [ -s "$log" ] || fail "the server's log $log is missing or empty, so no growth can be read from it"
   if grep 'volume grow &' "$log" > "$work/growths.txt"; then
     fail "a write grew the store's storage: the master grew a collection for a write that found no writable volume" "$work/growths.txt"
   fi
+}
+
+check() {
+  check_log
   registered 0
   list
   alone "collection:\"$collection\"" ||
@@ -248,5 +269,6 @@ prepare() {
 case $step in
   prepare) prepare ;;
   check) check ;;
+  check-log) check_log ;;
   *) usage "$@" ;;
 esac

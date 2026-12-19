@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -309,7 +310,10 @@ func (r *layoutCaptureRun) boot(name, image string) {
 				opts.RoleApps = roleApps
 				opts.GitHubBundles = appauth.GitHubBundles(layoutBundleTokens{}, func(repo ghrepo.Repository) bool {
 					return strings.EqualFold(repo.String(), burstableLiveRepository.String())
-				}, ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
+				}, ghrepo.Renames{}, nil, nil, opts.RoleApps, nil,
+
+					opts.Log)
+
 			})
 			return rt, err
 		},
@@ -329,7 +333,16 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 		Title: "Claude plugin layout capture", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		HandedOver: true, Rank: "U"}
 	if err := seedTransact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, member); err != nil {
+		// Every issue stands at implementing, the step its implementer works: a ready worker is given
+		// its task only on an open step of its role (workflow's readyStepOf), and an issue at admitted,
+		// where WriteIssue records a new issue, has none. An issue the operator resumes (A, C) is seeded
+		// there with no plan; a configured one (B, D) is written, given its plan and seeded there once
+		// the plan's task runs at step 1, before the engine starts its implementer.
+		if !configured {
+			if _, err := seedIssueAt(ctx, tx, records, member, phase.Implementing); err != nil {
+				return err
+			}
+		} else if err := recordtest.WriteIssue(ctx, tx, records, member); err != nil {
 			return err
 		}
 		if err := (&liveProof{records: records}).admit(ctx, tx, issue); err != nil || !configured {
@@ -354,8 +367,12 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 			record.NameAgents(nil, nil, nil, rows)); err != nil {
 			return err
 		}
+		seeded, err := seedIssueAt(ctx, tx, records, member, phase.Implementing)
+		if err != nil {
+			return err
+		}
 		engine := workflow.New(records, engineConfig(r.cfg, "", nil), r.log)
-		return startRoles(ctx, tx, records, engine, member, []claim.Role{claim.RoleImplementer})
+		return startRoles(ctx, tx, records, engine, seeded, []claim.Role{claim.RoleImplementer})
 	}); err != nil {
 		r.t.Fatalf("record issue %s: %v", issue, err)
 	}
@@ -470,7 +487,7 @@ func (r *layoutCaptureRun) keepCheckerStep(dir string, held api.OperatorClaim) {
 		steps[1].Role != "checker" || steps[1].Type != planmodel.TypeTesting {
 		r.t.Fatalf("the checker is not running step 2 of implementer checker: phase %s, task %+v, steps %+v", issue.Phase, task, steps)
 	}
-	token, err := record.PlaceClaim(r.ptoken, issue.Key, held.Role, steps[1], true)
+	token, err := record.StepRunClaim(r.project, issue.Key, held.Role, steps[1], true)
 	if err != nil || token != held.Token {
 		r.t.Fatalf("the configured checker step runs on %s, not %s: %v", token, held.Token, err)
 	}

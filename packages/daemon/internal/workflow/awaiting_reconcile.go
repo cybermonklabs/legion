@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -128,7 +128,7 @@ func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project strin
 				"declared_seq", root.DeclaredSeq)
 			changed = true
 		default:
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				e.log.Debug("workflow: a root that handed work to a person starts no wait on that person", "issue", root.Key, "why", decision.Why)
 			})
 		}
@@ -590,7 +590,9 @@ func answerOfAct(ask record.RootAsk, seq int64, otherwise record.Answer) record.
 func (e *Engine) enterAwaiting(ctx context.Context, tx pgx.Tx, root record.Issue, waiting record.Awaiting, reason string) error {
 	// The root's task keeps its place (moveTask): the wait comes before its first step, so the task
 	// has not started, and awaiting_person, like admitted, is a phase of the architect before it.
-	root.Phase, root.Awaiting = phase.AwaitingPerson, &waiting
+	// The wait is the root's own state (record.Issue.Awaiting), which the one function reads over
+	// that admitted (derivedStanding), so the write gives no phase.
+	root.Awaiting = &waiting
 	if err := e.WriteIssue(ctx, tx, root); err != nil {
 		return err
 	}

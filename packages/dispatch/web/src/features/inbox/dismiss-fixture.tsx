@@ -10,9 +10,22 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { inboxQuery, inboxThreadsQuery, myRepliesCountQuery, whoAmIQuery } from "../../api/queries";
-import type { InboxRow, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import {
+  inboxQuery,
+  inboxThreadsQuery,
+  myAnswersQuery,
+  myRepliesCountQuery,
+  whoAmIQuery,
+} from "../../api/queries";
+import type {
+  InboxRow,
+  IssueDetails,
+  MyAnswersResponse,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "../../api/types";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { answersPage } from "./done-fixture";
 import { Inbox } from "./Inbox";
 
 /** The read mark every thread read of these files answers with. */
@@ -23,17 +36,22 @@ export function threadsRead(rows: readonly MyReplyRow[]): MyRepliesResponse {
   return { as_of: AS_OF, limit: 0, offset: 0, rows: [...rows], total: rows.length };
 }
 
-/** `client`, signed in as alice and holding everything the Inbox reads, with `asks` open and
- *  `rows` in the Inbox's own thread read; every read the Inbox makes again is answered from the
- *  same rows, by a spy the test puts back from `restores`. */
+/** `client`, signed in as alice and holding everything the Inbox reads, with `asks` open,
+ *  `rows` in its thread read and `answers` in Done. Every read is answered from those rows by
+ *  a spy the test puts back from `restores`. */
 export function seedInbox(
   client: QueryClient,
   rows: readonly MyReplyRow[],
   asks: readonly InboxRow[],
-  restores: { mockRestore: () => void }[]
+  restores: { mockRestore: () => void }[],
+  answers: MyAnswersResponse = answersPage([])
 ): QueryClient {
   restores.push(spyOn(api, "getCredentialPending").mockResolvedValue({ pending: [] }));
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(threadsRead(rows)));
+  restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(answers));
+  restores.push(
+    spyOn(api, "listMyAgreements").mockResolvedValue({ limit: 200, offset: 0, rows: [], total: 0 })
+  );
   restores.push(spyOn(api, "getMyAgentState").mockResolvedValue({}));
   // The reading column reads the issue behind the thread row it is on, with that issue's
   // comments and subscribers: answered here, since no test of these files asserts them.
@@ -46,6 +64,7 @@ export function seedInbox(
   client.setQueryData(inboxQuery().queryKey, [...asks]);
   client.setQueryData(inboxThreadsQuery().queryKey, threadsRead(rows));
   client.setQueryData(myRepliesCountQuery().queryKey, rows.length);
+  client.setQueryData(myAnswersQuery().queryKey, { pageParams: [0], pages: [answers] });
   return client;
 }
 

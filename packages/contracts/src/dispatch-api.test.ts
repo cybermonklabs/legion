@@ -5,6 +5,7 @@ import recordedAnswers from "../fixtures/my-answers-v1-head.json";
 import apiDocument from "../schemas/dispatch-openapi.json";
 import type { BlockTypeSchema } from "./block-schema.generated";
 import {
+  AccessGroupChangedEventPayloadSchema,
   type Actor,
   ActorActSchema,
   ActorSchema,
@@ -24,6 +25,7 @@ import {
   type AskThread,
   answerNotKept,
   BlockInvalidEventPayloadSchema,
+  CHECK_STATES_UNSETTLED,
   type ChangedReference,
   type Comment,
   CommentEventPayloadSchema,
@@ -171,6 +173,23 @@ test("a project.access_changed payload names the project and the change, and no 
   }
 });
 
+test("an access_group.changed payload names the group and the change, and no owner or member", () => {
+  // The Go writer (model.AccessGroupEventPayload) writes exactly these two fields.
+  for (const change of ["created", "updated", "deleted"] as const) {
+    const payload = { name: "crew", change };
+    expect(AccessGroupChangedEventPayloadSchema.parse(payload)).toEqual(payload);
+  }
+  expect(
+    AccessGroupChangedEventPayloadSchema.safeParse({ name: "crew", change: "renamed" }).success
+  ).toBe(false);
+  for (const extra of [{ owner: "olga@example.com" }, { members: ["bob@example.com"] }]) {
+    expect(
+      AccessGroupChangedEventPayloadSchema.safeParse({ name: "crew", change: "updated", ...extra })
+        .success
+    ).toBe(false);
+  }
+});
+
 test("delivery modes are exactly the closed capability list", () => {
   expect([...DELIVERY_CAPABILITIES]).toEqual(["aside", "btw", "steer"]);
   for (const mode of DELIVERY_CAPABILITIES) {
@@ -211,6 +230,18 @@ describe("retriesUnderKey", () => {
     expect(retriesUnderKey(409, IDEMPOTENCY_KEY_COMMITTED)).toBe(false);
     expect(retriesUnderKey(409, undefined)).toBe(false);
     expect(retriesUnderKey(422, IDEMPOTENCY_KEY_REUSED)).toBe(false);
+  });
+
+  // A test handoff's wait that ran out is Dispatch's verdict, stored under the key: asked again
+  // under that key it is replayed, so neither client asks again into a later settle.
+  test("does not retry 503 CHECK_STATES_UNSETTLED", () => {
+    expect(retriesUnderKey(503, CHECK_STATES_UNSETTLED)).toBe(false);
+    for (const code of [undefined, "UNAVAILABLE", "DATABASE_UNAVAILABLE", "BROKER_UNAVAILABLE"]) {
+      expect(retriesUnderKey(503, code)).toBe(true);
+    }
+    for (const status of [500, 502, 504]) {
+      expect(retriesUnderKey(status, CHECK_STATES_UNSETTLED)).toBe(true);
+    }
   });
 });
 
@@ -534,6 +565,58 @@ test("an issue event parses with a write id and without the member", () => {
     WrittenIssueEventPayloadSchema.safeParse({ ...issue, write_id: "write-1" }).success,
     "WrittenIssueEventPayloadSchema, a write_id that is no UUID"
   ).toBe(false);
+});
+
+test("an issue event keeps a board move cause and rejects malformed causes", () => {
+  const issue = {
+    key: "ACME-4",
+    project: "ACME",
+    number: 4,
+    title: "Keep this card in place",
+    status: "todo",
+    priority: null,
+    rank: "V",
+    labels: [],
+    parent: null,
+    blocked_by: [],
+    assignee: null,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    external_links: [],
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    created_by: null,
+    created_at: "2026-12-01T00:00:00Z",
+    updated_at: "2026-12-17T00:00:00Z",
+    closed_at: null,
+    primary_artifact_id: "artifact-4",
+    last_seq: 10,
+    changed: ["rank"],
+  };
+  const cause = { kind: "rank", issue: "BETA-2" };
+  const payload = { ...issue, cause };
+  expect<unknown>(WrittenIssueEventPayloadSchema.parse(payload)).toEqual(payload);
+  expect<unknown>(WrittenIssueEventPayloadSchema.parse(issue)).toEqual(issue);
+  const read = {
+    title: issue.title,
+    status: issue.status,
+    priority: issue.priority,
+    rank: issue.rank,
+    changed: issue.changed,
+  };
+  expect(IssueEventPayloadSchema.parse({ ...read, cause })).toEqual(read);
+  for (const malformed of [
+    null,
+    { kind: "other", issue: "BETA-2" },
+    { kind: "rank" },
+    { kind: "rank", issue: 2 },
+    { kind: "rank", issue: "BETA-2", other: "HIDDEN-1" },
+  ]) {
+    expect(WrittenIssueEventPayloadSchema.safeParse({ ...issue, cause: malformed }).success).toBe(
+      false
+    );
+  }
 });
 
 test("keeps the thread logins on comment, message and ask event payloads", () => {

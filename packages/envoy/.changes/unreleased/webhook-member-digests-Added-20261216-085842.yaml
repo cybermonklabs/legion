@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The listener's `github delivery identity` line gains `member_digests`: each top-level member of
+  the signed body but `installation`, with a short digest of its value. Of two Apps' copies of one
+  event whose payload digests differ, it shows which top-level member differs.
+time: 2026-12-16T08:58:42Z
+custom:
+  Issue: INFRA-4192

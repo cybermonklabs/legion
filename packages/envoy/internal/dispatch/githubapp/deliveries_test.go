@@ -14,15 +14,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const deliveriesClientID = "Iv1.deliveries"
 
-func newDeliveriesClient(t *testing.T) (*githubapp.Client, *githubapptest.Webhook) {
+func newDeliveriesClient(t *testing.T) (*githubapp.Client, *githubtest.Webhook) {
 	t.Helper()
-	key, pemText := githubapptest.Key(t)
-	webhook := githubapptest.NewWebhook(t, &key.PublicKey, deliveriesClientID, nil)
+	key, pemText := githubtest.Key(t)
+	webhook := githubtest.NewWebhook(t, &key.PublicKey, deliveriesClientID, nil)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: deliveriesClientID, PEM: pemText}, webhook.URL())
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -40,7 +40,7 @@ func TestDeliveryPageReadsOnePageNewestFirstAndTheLinkOfTheNext(t *testing.T) {
 		if i%2 == 1 {
 			code = http.StatusServiceUnavailable
 		}
-		webhook.Record(githubapptest.Attempt{GUID: fmt.Sprintf("guid-%04d", i), Event: "check_run"}, "created", 42, code, base.Add(time.Duration(i)*time.Second))
+		webhook.Record(githubtest.Attempt{GUID: fmt.Sprintf("guid-%04d", i), Event: "check_run"}, "created", 42, code, base.Add(time.Duration(i)*time.Second))
 	}
 
 	var ids []int64
@@ -81,10 +81,11 @@ func TestDeliveryPageReadsOnePageNewestFirstAndTheLinkOfTheNext(t *testing.T) {
 	}
 }
 
-// A page link is fetched with the App's JWT, and a caller may have kept it since a page named
-// it, so the client follows only a link to the deliveries listing at its own API origin: any other
-// is refused, naming the link, before a request is sent. GitHub's refusal of a link it does read
-// is a *githubapp.StatusError, which a caller tells from a failure of the network by its status.
+// A page link is read with the App's JWT, and a caller may have kept it since a page named it, so
+// the client takes only a link to the deliveries listing at its own API origin that names a
+// cursor: any other is refused, naming the link, before a request is sent. A link with no cursor
+// would read the first page again. GitHub's refusal of a link it does read is a
+// *githubapp.StatusError, which a caller tells from a failure of the network by its status.
 func TestDeliveryPageFollowsOnlyALinkToTheListingAtItsOwnOrigin(t *testing.T) {
 	client, webhook := newDeliveriesClient(t)
 	for _, link := range []string{
@@ -92,6 +93,7 @@ func TestDeliveryPageFollowsOnlyALinkToTheListingAtItsOwnOrigin(t *testing.T) {
 		webhook.URL() + "/repos/acme/web/hooks/7/deliveries?per_page=100&cursor=v1_1",
 		webhook.URL() + "/app/hook/deliveries/5/attempts",
 		"::not a link",
+		webhook.URL() + "/app/hook/deliveries?per_page=100",
 	} {
 		if _, err := client.DeliveryPage(context.Background(), link); !errors.Is(err, githubapp.ErrPageLink) {
 			t.Errorf("delivery page %q: got %v, want ErrPageLink", link, err)
@@ -113,8 +115,8 @@ func TestDeliveryPageFollowsOnlyALinkToTheListingAtItsOwnOrigin(t *testing.T) {
 func TestRedeliverRequestsTheAttemptAndReportsARefusal(t *testing.T) {
 	client, webhook := newDeliveriesClient(t)
 	now := time.Now()
-	accepted := webhook.Record(githubapptest.Attempt{GUID: "guid-accepted", Event: "pull_request_review"}, "submitted", 7, http.StatusServiceUnavailable, now)
-	refused := webhook.Record(githubapptest.Attempt{GUID: "guid-refused", Event: "pull_request_review"}, "submitted", 7, http.StatusServiceUnavailable, now)
+	accepted := webhook.Record(githubtest.Attempt{GUID: "guid-accepted", Event: "pull_request_review"}, "submitted", 7, http.StatusServiceUnavailable, now)
+	refused := webhook.Record(githubtest.Attempt{GUID: "guid-refused", Event: "pull_request_review"}, "submitted", 7, http.StatusServiceUnavailable, now)
 	webhook.Refuse(refused.ID, http.StatusUnprocessableEntity)
 
 	if err := client.Redeliver(context.Background(), accepted.ID); err != nil {

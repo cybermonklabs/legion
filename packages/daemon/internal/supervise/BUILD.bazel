@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:export_data.bzl", "go_export_data")
 
 # The two pins of the supervision table (supervise_table_pins_test).
 # keep
@@ -31,6 +32,7 @@ go_library(
         "relaunch.go",
         "repoint.go",
         "reviewhead.go",
+        "role_entries.go",
         "secrets.go",
         "sessionhold.go",
         "sessionrun.go",
@@ -54,6 +56,7 @@ go_library(
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
@@ -68,9 +71,12 @@ go_library(
 
 go_test(
     name = "supervise_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "abandonedsession_test.go",
         "adopt_branch_test.go",
+        "adopt_phase_owner_test.go",
+        "adoption_copy_test.go",
         "adoption_refusal_test.go",
         "adoption_retry_test.go",
         "agedsession_test.go",
@@ -79,11 +85,13 @@ go_test(
         "boundwrite_test.go",
         "budgets_test.go",
         "busyturn_test.go",
+        "claim_pod_replacement_hold_test.go",
         "claimwrite_cut_test.go",
         "claudebridge_consumer_test.go",
         "compact_test.go",
         "completion_interleaving_test.go",
         "controller_hold_test.go",
+        "credit_paths_test.go",
         "cyberpolicy_test.go",
         "deadprocess_test.go",
         "death_cause_test.go",
@@ -100,9 +108,11 @@ go_test(
         "handoff_admission_test.go",
         "handshake_test.go",
         "harness_test.go",
+        "identity_joined_review_test.go",
         "identity_test.go",
         "interrupted_test.go",
         "issue_close_test.go",
+        "issuehold_test.go",
         "judged_death_test.go",
         "kept_decision_test.go",
         "kept_pod_refusal_test.go",
@@ -141,6 +151,7 @@ go_test(
         "plugin_refresh_gate_test.go",
         "plugin_refresh_hold_test.go",
         "plugin_refresh_wake_test.go",
+        "plugin_stale_hold_log_test.go",
         "plugin_test.go",
         "pod_end_reading_test.go",
         "pod_end_test.go",
@@ -160,8 +171,10 @@ go_test(
         "recorded_holds_test.go",
         "refresh_bound_test.go",
         "refresh_turn_credit_test.go",
+        "refused_adoption_resend_test.go",
         "refusedend_test.go",
         "refusedpod_test.go",
+        "registered_test.go",
         "registration_test.go",
         "relaunch_record_table_test.go",
         "relaunch_test.go",
@@ -178,6 +191,7 @@ go_test(
         "retire_stopped_task_test.go",
         "retirementalreadymade_test.go",
         "review_head_test.go",
+        "role_entries_test.go",
         "root_supersede_test.go",
         "root_task_hold_test.go",
         "root_task_news_test.go",
@@ -200,12 +214,16 @@ go_test(
         "sessionloss_test.go",
         "sessionmissing_test.go",
         "sessionrun_test.go",
+        "shim_record_news_test.go",
         "sign_off_queue_test.go",
         "spawn_agent_test.go",
         "stale_contract_test.go",
+        "staleadoption_confirmation_test.go",
+        "staleadoption_test.go",
         "stallbackstop_test.go",
         "standing_test.go",
         "start_at_branch_test.go",
+        "start_at_left_edits_test.go",
         "start_work_test.go",
         "step_suspension_mark_test.go",
         "suspendturn_test.go",
@@ -232,19 +250,25 @@ go_test(
         anchored(TABLE_PINS),
     ],  # keep
     data = [
+        # The compiled types the outcome-source, process-end and sealed-set walks type-check this
+        # package, stream and claudebridge against (testtypes.CompiledDependencies).
+        ":supervise_export_data",  # keep
         "//packages/daemon/internal/claudebridge:all_files",  # keep
         "//packages/daemon/internal/runtime:all_files",  # keep
         "//packages/daemon/internal/stream:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":supervise"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    env = {
+        "LEGION_TEST_GO_EXPORT_DATA": "$(rlocationpath :supervise_export_data)",
+    },  # keep
+    # Its tests use a Postgres server of the target's own (services) and run no go command: the
+    # walks read the source of this package, stream and claudebridge in the tree of its declared
+    # files (source_tree) and the compiled types supervise_export_data holds. So it runs in the
+    # sandbox under block-network, reaches no server a job runs, and its passes are cached.
+    services = ["postgres"],  # keep
+    tags = ["x86_64"],  # keep
+    tools = ["source_tree"],  # keep
     deps = [
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
@@ -254,6 +278,7 @@ go_test(
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
@@ -278,21 +303,20 @@ go_test(
 # keep
 go_test_part(
     name = "supervise_table_pins_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "supervise_test",
     args = [
         "-test.run",
         anchored(TABLE_PINS),
     ],
     deadline = 900,
-    # Its two tests read the table alone, not LEGION_E2E_PG_DSN, the variable supervise_test
-    # inherits (no Go file of the repository reads it), so its cache key does not change when that
-    # variable does.
-    env_inherit = [],
+    # Its two tests read the package's own source against the compiled types supervise_test's
+    # data and env give it (supervise_export_data), and start no server: not supervise_test's
+    # Postgres, which its cache key would then hold.
+    services = [],
     # Its own tags, not supervise_test's: no x86_64, so it runs in test-arm64.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = [],
+    tools = ["source_tree"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -307,5 +331,19 @@ filegroup(
     ),
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
+    ],
+)
+
+# The compiled types of this package, stream and claudebridge and of everything they import, which
+# the outcome-source, process-end and sealed-set walks type-check this package's, stream's and
+# claudebridge's source against (testtypes.CompiledDependencies).
+# keep
+go_export_data(
+    name = "supervise_export_data",
+    testonly = True,
+    deps = [
+        ":supervise",
+        "//packages/daemon/internal/claudebridge",
+        "//packages/daemon/internal/stream",
     ],
 )

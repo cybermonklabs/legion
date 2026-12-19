@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
@@ -17,6 +18,7 @@ import {
   attestPlan,
   FEATURE_PLANS,
   keptLabelFeatures,
+  labelFeaturesCommand,
   labelTree,
   readLabelFeatures,
   subOwnerPlan,
@@ -39,8 +41,8 @@ const HOST_TOOLS = { git: realGit, go: hostTool("go"), jq: hostTool("jq"), bash:
 /** A directory of a link to each of HOST_TOOLS, first on each child's PATH. */
 const hostBin = hostToolsBin("label-features-tools", HOST_TOOLS);
 // The reasons plan.Supported gives these probes, word for word (packages/daemon/internal/plan
-// validate.go): quoted() writes a short key as the bare word, and Supported names every reason that
-// applies, so the two-task probe, whose tasks are both sinks, gets three.
+// validate.go and validate_steps.go): quoted() writes a short key as the bare word, and Supported
+// names every reason that applies, so the two-task probe, whose tasks are both sinks, gets three.
 const YET = " This release of Legion does not carry it out yet.";
 type PlanReason = { task: string; reason: string };
 const TASK_COUNT: PlanReason = {
@@ -1001,5 +1003,29 @@ test("attestation keeps split required when either several tasks or needs cannot
     expect(
       ownerCasesCells(scoredFeatureRun(label, label)).find((cell) => cell.cell === "set:split")
     ).toMatchObject({ verdict: "UNKNOWN", count: 24 });
+  }
+});
+
+// Catches: a read that runs `go run` where the run names Bazel's build of label-features.go, one
+// that runs a build where the run names none, or a named build that does not exist taken as unset.
+test("label-features.go runs as the build SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM names, by go run where it names none, and a named build that does not exist is refused", () => {
+  const restore = captureEnvironment(["SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM"]);
+  try {
+    delete process.env.SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM;
+    expect(labelFeaturesCommand()).toEqual([
+      "go",
+      "run",
+      path.join(import.meta.dir, "label-features.go"),
+    ]);
+    const built = path.join(fresh("label-features-build"), "label_features");
+    writeFileSync(built, "");
+    process.env.SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM = built;
+    expect(labelFeaturesCommand()).toEqual([built]);
+    process.env.SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM = `${built}-missing`;
+    expect(() => labelFeaturesCommand()).toThrow(
+      `SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM names ${JSON.stringify(`${built}-missing`)}, which does not exist`
+    );
+  } finally {
+    restore();
   }
 });

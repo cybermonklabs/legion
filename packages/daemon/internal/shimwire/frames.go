@@ -934,13 +934,18 @@ type PromptResult struct {
 // could not get through, where Retryable says it may still succeed later — and for one it failed
 // outright before any turn.
 //
-// Code is Oh My Pi's class of the failure, when it gives one, and it declares three values there:
-// `cost_cap`, the session reached `session.maxCost` and Oh My Pi sent no request; `session_busy`,
-// the agent was busy: the prompt was refused, or it waited at least 30 s and another run still
-// held the agent; and `cyber_policy`, OpenAI refused the session's content for cybersecurity risk,
-// or Oh My Pi held the request after such a refusal. A `cyber_policy` failure always has Retryable
-// false, and the status it carries is whatever a gateway relayed the refusal under, a 503 among
-// them (`promptError` in packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts there).
+// Code is Oh My Pi's class of the failure, when it gives one, and it declares six values there
+// (`code` in packages/coding-agent/src/modes/rpc/rpc-types.ts): `cost_cap`, the session reached
+// `session.maxCost` and Oh My Pi sent no request; `session_busy`, the agent was busy: the prompt
+// was refused, or it waited at least 30 s and another run still held the agent; `cyber_policy`,
+// OpenAI refused the session's content for cybersecurity risk; `model_cooldown`, every model the
+// turn can use is cooling past `retry.maxDelayMs`, so Oh My Pi sent nothing (retryable, after
+// `retryAtMs`); `context_overflow`, the model the turn chose cannot hold its context, so Oh My Pi
+// sent nothing; and `no_route`, no model the turn can use may serve it and none is cooling, so it
+// sent nothing.
+// A `cyber_policy` failure always has Retryable false, and the status it carries is whatever a
+// gateway relayed the refusal under, a 503 among them (`promptError` in
+// packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts there).
 //
 // Message is the reason a failed prompt is recorded with (PromptResult.Reason), for a person to
 // read, and internal/stream carries Retryable, HTTPStatus, Provider, Model and Code onto its own
@@ -1020,11 +1025,18 @@ type AdoptWorkingCopy struct {
 	Branch    string `json:"branch,omitempty"`
 }
 
-// AdoptWorkingCopyResult answers AdoptWorkingCopy (worker-shim.ts:332-341).
+// AdoptWorkingCopyResult answers AdoptWorkingCopy (worker-shim.ts:332-341). EditsCommits names
+// each commit in which bringing a stale working copy up to date (`jj workspace update-stale`) left
+// the edits that no jj command had recorded, which are no longer on disk, on an answer that
+// succeeds and on one that refuses alike: an update that succeeded before a later command failed
+// still left them there. The field is optional both ways: a daemon of an earlier release decodes
+// the frame with a plain json.Unmarshal (decodeInto) and ignores it, and a shim of an earlier
+// release writes none, which reads as no such commit.
 type AdoptWorkingCopyResult struct {
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	ID           string   `json:"id"`
+	OK           bool     `json:"ok"`
+	Error        string   `json:"error,omitempty"`
+	EditsCommits []string `json:"editsCommits,omitempty"`
 }
 
 // WorkspaceWork asks the shim whether the workspace it runs in holds work that no branch or tag
@@ -1439,6 +1451,32 @@ func (f AdoptWorkingCopy) Validate() error {
 	if f.Branch != "" {
 		if _, _, ok := claim.BranchTask(f.Branch); !ok {
 			return fmt.Errorf("%w: adopt-working-copy branch %q is no branch of an issue or of a task of one", ErrMalformedFrame, f.Branch)
+		}
+	}
+	return nil
+}
+
+// Validate refuses an adoption's answer the daemon could not act on: one answering no request, a
+// refusal with no reason, one naming more than MaxWorkspaceWorkCommits edits commits, and one
+// naming an edits commit that is not a commit id (commitIDShape). The edits commits come from the
+// jj of the pod, which the pod's agent controls, and the daemon writes them into the claim's record
+// and into the prompt it sends the role, so it reads no other shape from them and no longer list. A
+// refusal's commits are read as a success's are, and are checked the same way. The limit is the
+// workspace read's for the same kind of list: one `jj workspace update-stale` adds at most one
+// commit and an adoption runs at most three rounds, so only a jj holding many divergent copies of
+// the working-copy change names more, and those commits stay in jj and in the shim's log line.
+func (f AdoptWorkingCopyResult) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: adopt-working-copy-result carries no id", ErrMalformedFrame)
+	case !f.OK && f.Error == "":
+		return fmt.Errorf("%w: adopt-working-copy-result refuses without a reason", ErrMalformedFrame)
+	case len(f.EditsCommits) > MaxWorkspaceWorkCommits:
+		return fmt.Errorf("%w: adopt-working-copy-result names %d edits commits, limit %d", ErrMalformedFrame, len(f.EditsCommits), MaxWorkspaceWorkCommits)
+	}
+	for i, commit := range f.EditsCommits {
+		if !commitIDShape.MatchString(commit) {
+			return fmt.Errorf("%w: adopt-working-copy-result editsCommits %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
 		}
 	}
 	return nil

@@ -1,18 +1,23 @@
-"""The pinned PostgreSQL clients, unpacked without installation or maintainer scripts."""
+"""The pinned packages of a lock file, unpacked without installation or maintainer scripts: the
+Ubuntu packages of packages.lock.json (the PostgreSQL clients, tmux, tar and patch) and Debian's
+qemu-user of bazel/qemu/packages.lock.json."""
 
 _TRIPLET = {"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
 _ARCH = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}
 
-_RUNNER = """#!/bin/sh
+# bash, for `exec -a`: a program names itself in its messages by its argv[0] (GNU tar writes
+# "tar: ..."), and the path this runner would otherwise pass puts its whole runfiles path there,
+# which a test that reads those messages does not recognise.
+_RUNNER = """#!/usr/bin/env bash
 wrapper=$(readlink -f -- "$0") || exit
 here=$(CDPATH= cd -- "$(dirname -- "$wrapper")/.." && pwd) || exit
 LD_LIBRARY_PATH="$here/root/usr/lib/{triplet}"
 export LD_LIBRARY_PATH
-exec "$here/root/{path}" "$@"
+exec -a "$(basename -- "$0")" "$here/root/{path}" "$@"
 """
 
 def _host_runtime(rctx, machine):
-    """The exact system-library closure of the declared clients, as a keyed file."""
+    """The exact system-library closure of the declared programs, as a keyed file."""
     libraries = {}
     root = str(rctx.path("root"))
     for program in rctx.attr.executables.values():
@@ -43,17 +48,17 @@ def _host_runtime(rctx, machine):
             rctx.watch(path)
             rctx.watch(real)
             libraries[str(real)] = True
-    # A changed loader mapping must resolve the clients again, but unrelated
+    # A changed loader mapping must resolve the programs again, but unrelated
     # library changes do not change the resulting test input.
     cache = rctx.path("/etc/ld.so.cache")
     if cache.exists:
         rctx.watch(cache)
     paths = sorted(libraries.keys())
     if not paths:
-        fail("deb_package: the PostgreSQL clients resolved no system runtime")
+        fail("deb_package: the executables of %s resolved no system runtime" % rctx.attr.package)
     result = rctx.execute(["sha256sum"] + paths)
     if result.return_code != 0:
-        fail("deb_package: cannot hash the resolved client runtime: " + result.stderr)
+        fail("deb_package: cannot hash the resolved runtime of %s: %s" % (rctx.attr.package, result.stderr))
     hashes = {}
     for line in result.stdout.splitlines():
         digest, _, path = line.partition("  ")
@@ -93,5 +98,5 @@ deb_package = repository_rule(
         "lock": attr.label(default = "//bazel/deb:packages.lock.json", allow_single_file = True),
         "package": attr.string(mandatory = True),
     },
-    doc = "Locked PostgreSQL client packages and all their files as runfiles.",
+    doc = "A locked package of packages.lock.json and all its files as runfiles, each program a runner that loads the package's own libraries first.",
 )

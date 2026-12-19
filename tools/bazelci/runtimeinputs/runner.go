@@ -1,9 +1,9 @@
-// Package runtimeinputs projects the inputs that a CI job's results depend on outside the
-// repository into the values whose identities (inputidentity.Identity) key those results: the
-// runner's tools, with the bytes of each program and of each library the loader resolves for it,
-// Git's helpers and templates and GCC's named helpers and support files; and the images and
-// settings of the job's services. No connection coordinate is an input: no container id,
-// hostname, port, network or address reaches a value.
+// Package runtimeinputs projects the inputs that a CI job's tests depend on outside the repository
+// into the values whose identities (inputidentity.Identity) key those tests: the images and
+// settings of the job's services (Services), and of the service a Dispatch browser shard starts
+// itself (BrowserService), whose files it hashes, each program with the bytes of each library the
+// loader resolves for it. No connection coordinate is an input: no container id, hostname, port,
+// network or address reaches a value.
 package runtimeinputs
 
 import (
@@ -12,7 +12,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"io/fs"
 	"os"
@@ -20,29 +19,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 )
-
-// runnerTools are the programs whose bytes the runner's value holds, by the name each is run by.
-var runnerTools = [...]string{
-	"ar", "as", "bash", "cc", "chmod", "cp", "curl", "dirname", "docker",
-	"find", "flock", "gcc", "git", "gofmt", "grep", "jq", "ld", "ln", "mkdir", "mktemp", "mv",
-	"pgrep", "pkg-config", "python3", "readlink", "rm", "sed", "seq", "sh",
-	"sha256sum", "sort", "strace", "tar", "uname", "unzip", "xargs",
-}
-
-// compilerFiles are the files GCC names for each option: its helper programs, then its support
-// objects and libraries.
-var compilerFiles = [...]struct {
-	option string
-	names  []string
-}{
-	{"-print-prog-name=", []string{"cc1", "collect2", "lto-wrapper", "lto1"}},
-	{"-print-file-name=", []string{
-		"crtbegin.o", "crtbeginS.o", "crtend.o", "crtendS.o",
-		"libgcc.a", "libgcc_s.so.1", "liblto_plugin.so", "specs",
-	}},
-}
 
 // libraryPath finds the path the loader resolved on one line of ldd's output, whether the line
 // names the library first ("libc.so.6 => /lib/libc.so.6 (0x…)") or is the path itself
@@ -52,99 +31,40 @@ var libraryPath = regexp.MustCompile(`(?:=>[\t-\r\x1c-\x1f\x85\pZ]+)?(/[^\t-\r\x
 
 var elfMagic = [4]byte{0x7f, 'E', 'L', 'F'}
 
-// Host is what the runner's value reads from the process that computes it.
-type Host struct {
-	// Path is the list of directories searched for each program, as PATH.
-	Path string
-	// GitTemplateDir is the directory of Git's init templates.
-	GitTemplateDir string
-	// Machine is the kernel's machine name, as uname -m prints it.
-	Machine string
-}
+// runnerSlots is how many files a runner reads, and ldd runs it starts, at once. On a fresh CI
+// runner the first read of each file waits on the disk rather than the CPU, so reading many at
+// once takes about the time of reading a few.
+const runnerSlots = 32
 
-// CurrentHost reads Host from this process: PATH, or /bin:/usr/bin when it is unset;
-// GIT_TEMPLATE_DIR, or /usr/share/git-core/templates when it is unset; and the machine name
-// from uname.
-func CurrentHost() (Host, error) {
-	path, ok := os.LookupEnv("PATH")
-	if !ok {
-		path = "/bin:/usr/bin"
-	}
-	templates, ok := os.LookupEnv("GIT_TEMPLATE_DIR")
-	if !ok {
-		templates = "/usr/share/git-core/templates"
-	}
-	name, err := machine()
-	if err != nil {
-		return Host{}, err
-	}
-	return Host{Path: path, GitTemplateDir: templates, Machine: name}, nil
-}
-
-// Runner returns the runner's value, whose identity is LEGION_RUNNER_TOOLS. A tool, a Git
-// directory or a GCC file that is not there is null. A tool's bytes and its libraries come from
-// its real path, every symlink resolved; a library ldd cannot resolve is an error.
-func Runner(host Host) (map[string]any, error) {
+// newRunner returns a runner for one computation, its caches empty, that resolves a program's
+// libraries with the ldd first on path, a list of directories as PATH.
+func newRunner(path string) *runner {
 	r := &runner{
-		host:      host,
-		digests:   map[fileKey]fileDigest{},
-		libraries: map[string]map[string]string{},
-		hash:      sha256.New(),
-		buf:       make([]byte, 64<<10),
+		path:      path,
+		slots:     make(chan struct{}, runnerSlots),
+		digests:   map[fileKey]*once[fileDigest]{},
+		libraries: map[string]*once[map[string]string]{},
 	}
-	tools := make(map[string]any, len(runnerTools))
-	for _, name := range runnerTools {
-		found := lookPath(name, host.Path)
-		if found == "" {
-			tools[name] = nil
-			continue
-		}
-		inputs, err := r.executableInputs(found)
-		if err != nil {
-			return nil, err
-		}
-		tools[name] = inputs
+	r.buffers.New = func() any {
+		buf := make([]byte, 64<<10)
+		return &buf
 	}
-	var helpers any
-	if git := lookPath("git", host.Path); git != "" {
-		dir, err := output(git, "--exec-path")
-		if err != nil {
-			return nil, err
-		}
-		if helpers, err = r.tree(dir); err != nil {
-			return nil, err
-		}
-	}
-	templates, err := r.tree(host.GitTemplateDir)
-	if err != nil {
-		return nil, err
-	}
-	compiler, err := r.compiler(lookPath("gcc", host.Path))
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"schema":        1,
-		"machine":       host.Machine,
-		"tools":         tools,
-		"git_helpers":   helpers,
-		"git_templates": templates,
-		"compiler":      compiler,
-	}, nil
+	return r
 }
 
 // runner holds one computation's caches: no file is read twice, nor a program's libraries
-// resolved twice.
+// resolved twice, though its goroutines ask for them at once.
 type runner struct {
-	host Host
+	path string
+	// slots holds one token for each file read or ldd run in progress.
+	slots   chan struct{}
+	buffers sync.Pool
+	mu      sync.Mutex
 	// digests are by the file's device, inode, size and modification time, so the hard links
-	// of one file (Git's helpers are mostly links to git) are read once.
-	digests map[fileKey]fileDigest
+	// of one file are read once.
+	digests map[fileKey]*once[fileDigest]
 	// libraries are by the program's real path.
-	libraries map[string]map[string]string
-	hash      hash.Hash
-	buf       []byte
-	sum       [sha256.Size]byte
+	libraries map[string]*once[map[string]string]
 }
 
 type fileKey struct {
@@ -157,8 +77,51 @@ type fileDigest struct {
 	elf bool
 }
 
+// once is a value the first goroutine to ask for it computes while the others wait.
+type once[T any] struct {
+	done  chan struct{}
+	value T
+	err   error
+}
+
+// memo returns the value m holds for key, computing it with compute when no goroutine has asked
+// for it yet, and waiting for that goroutine when one has. mu guards m.
+func memo[K comparable, T any](mu *sync.Mutex, m map[K]*once[T], key K, compute func() (T, error)) (T, error) {
+	mu.Lock()
+	o, asked := m[key]
+	if !asked {
+		o = &once[T]{done: make(chan struct{})}
+		m[key] = o
+	}
+	mu.Unlock()
+	if !asked {
+		o.value, o.err = compute()
+		close(o.done)
+	}
+	<-o.done
+	return o.value, o.err
+}
+
+// each runs f for every index below n at once, and returns the error of the lowest index that
+// failed, as running them in order would.
+func each(n int, f func(i int) error) error {
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() { errs[i] = f(i) })
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // executableInputs returns a program's bytes and the bytes of each library the loader resolves
-// for it, by the library's real path.
+// for it, by the library's real path. The bytes come from the program's real path, every symlink
+// resolved.
 func (r *runner) executableInputs(path string) (map[string]any, error) {
 	real, err := resolve(path)
 	if err != nil {
@@ -176,19 +139,22 @@ func (r *runner) executableInputs(path string) (map[string]any, error) {
 }
 
 // resolvedLibraries returns the libraries ldd resolves for an ELF program, by their real paths:
-// the loader's actual files, not a package version. A program that is not ELF has none.
+// the loader's actual files, not a package version. A program that is not ELF has none, and a
+// library ldd cannot resolve is an error.
 func (r *runner) resolvedLibraries(program string, elf bool) (map[string]string, error) {
-	if libraries, ok := r.libraries[program]; ok {
-		return libraries, nil
-	}
-	libraries := map[string]string{}
-	if elf {
-		ldd := lookPath("ldd", r.host.Path)
+	return memo(&r.mu, r.libraries, program, func() (map[string]string, error) {
+		libraries := map[string]string{}
+		if !elf {
+			return libraries, nil
+		}
+		ldd := lookPath("ldd", r.path)
 		if ldd == "" {
 			return nil, fmt.Errorf("%s: no ldd on PATH to resolve its runtime libraries", program)
 		}
 		// ldd exits nonzero for a program that is not dynamic, and prints no library for it.
+		r.slots <- struct{}{}
 		out, err := exec.Command(ldd, program).Output()
+		<-r.slots
 		var exit *exec.ExitError
 		if err != nil && !errors.As(err, &exit) {
 			return nil, fmt.Errorf("%s %s: %w", ldd, program, err)
@@ -211,43 +177,8 @@ func (r *runner) resolvedLibraries(program string, elf bool) (map[string]string,
 			}
 			libraries[real] = digest.sum
 		}
-	}
-	r.libraries[program] = libraries
-	return libraries, nil
-}
-
-// compiler returns GCC's named helper programs and support files. GCC prints each one's path, or
-// its bare name when it has none; a bare name is searched for on PATH and otherwise taken from
-// the working directory. A file that is not a regular file there is null.
-func (r *runner) compiler(gcc string) (any, error) {
-	if gcc == "" {
-		return nil, nil
-	}
-	inputs := map[string]any{}
-	for _, files := range compilerFiles {
-		for _, name := range files.names {
-			found, err := output(gcc, files.option+name)
-			if err != nil {
-				return nil, err
-			}
-			path := found
-			if !filepath.IsAbs(path) {
-				if onPath := lookPath(found, r.host.Path); onPath != "" {
-					path = onPath
-				}
-			}
-			if !isRegular(path) {
-				inputs[name] = nil
-				continue
-			}
-			file, err := r.executableInputs(path)
-			if err != nil {
-				return nil, err
-			}
-			inputs[name] = file
-		}
-	}
-	return inputs, nil
+		return libraries, nil
+	})
 }
 
 // tree returns the digest of each regular file under root, by its slash-separated name relative
@@ -261,17 +192,34 @@ func (r *runner) tree(root string) (any, error) {
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		return nil, nil
 	}
-	files := map[string]string{}
-	if err := r.walk(root, "", files); err != nil {
+	var found []treeFile
+	walk(root, "", &found)
+	sums := make([]string, len(found))
+	if err := each(len(found), func(i int) error {
+		digest, err := r.digest(found[i].path, found[i].info)
+		sums[i] = digest.sum
+		return err
+	}); err != nil {
 		return nil, err
+	}
+	files := make(map[string]string, len(found))
+	for i, file := range found {
+		files[file.name] = sums[i]
 	}
 	return files, nil
 }
 
-func (r *runner) walk(dir, prefix string, files map[string]string) error {
+// treeFile is a regular file walk found: its path, its name relative to the tree's root, and its
+// os.Stat.
+type treeFile struct {
+	path, name string
+	info       fs.FileInfo
+}
+
+func walk(dir, prefix string, found *[]treeFile) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil
+		return
 	}
 	for _, entry := range entries {
 		path, name := dir+"/"+entry.Name(), prefix+entry.Name()
@@ -279,9 +227,7 @@ func (r *runner) walk(dir, prefix string, files map[string]string) error {
 		var err error
 		switch kind := entry.Type(); {
 		case kind.IsDir():
-			if err := r.walk(path, name+"/", files); err != nil {
-				return err
-			}
+			walk(path, name+"/", found)
 			continue
 		case kind.IsRegular():
 			info, err = entry.Info()
@@ -293,13 +239,8 @@ func (r *runner) walk(dir, prefix string, files map[string]string) error {
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		digest, err := r.digest(path, info)
-		if err != nil {
-			return err
-		}
-		files[name] = digest.sum
+		*found = append(*found, treeFile{path: path, name: name, info: info})
 	}
-	return nil
 }
 
 // digest returns the SHA-256 of a file's bytes, and whether it is ELF. info is the file's
@@ -313,21 +254,27 @@ func (r *runner) digest(path string, info fs.FileInfo) (fileDigest, error) {
 	}
 	stat := info.Sys().(*syscall.Stat_t)
 	key := fileKey{dev: uint64(stat.Dev), ino: stat.Ino, size: info.Size(), mtime: info.ModTime().UnixNano()}
-	if digest, ok := r.digests[key]; ok {
-		return digest, nil
-	}
+	return memo(&r.mu, r.digests, key, func() (fileDigest, error) { return r.read(path) })
+}
+
+// read hashes a file's bytes, holding one of the runner's slots while it reads.
+func (r *runner) read(path string) (fileDigest, error) {
+	r.slots <- struct{}{}
+	defer func() { <-r.slots }()
 	file, err := os.Open(path)
 	if err != nil {
 		return fileDigest{}, err
 	}
 	defer file.Close()
-	r.hash.Reset()
+	buf := r.buffers.Get().(*[]byte)
+	defer r.buffers.Put(buf)
+	hash := sha256.New()
 	var head [4]byte
 	n := 0
 	for {
-		k, err := file.Read(r.buf)
-		n += copy(head[n:], r.buf[:k])
-		r.hash.Write(r.buf[:k])
+		k, err := file.Read(*buf)
+		n += copy(head[n:], (*buf)[:k])
+		hash.Write((*buf)[:k])
 		if err == io.EOF {
 			break
 		}
@@ -335,9 +282,8 @@ func (r *runner) digest(path string, info fs.FileInfo) (fileDigest, error) {
 			return fileDigest{}, err
 		}
 	}
-	digest := fileDigest{sum: hex.EncodeToString(r.hash.Sum(r.sum[:0])), elf: n == len(head) && head == elfMagic}
-	r.digests[key] = digest
-	return digest, nil
+	var sum [sha256.Size]byte
+	return fileDigest{sum: hex.EncodeToString(hash.Sum(sum[:0])), elf: n == len(head) && head == elfMagic}, nil
 }
 
 // lookPath finds a program as Python's shutil.which does: a name with a slash is checked as it
@@ -369,11 +315,6 @@ func isExecutable(path string) bool {
 	const xOK = 1 // access(2)'s X_OK
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir() && syscall.Access(path, xOK) == nil
-}
-
-func isRegular(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular()
 }
 
 // resolve returns a path's real, absolute form, as Python's Path.resolve(strict=True) does: every

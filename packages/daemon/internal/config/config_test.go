@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -258,6 +259,7 @@ func defaultsFor(port int) Config {
 		WorkerBackground:     4 * time.Hour,
 		ReviewRoundCap:       3,
 		ControllerLaunch:     ControllerLaunchOperator,
+		ConsumerNames:        consumernames.ModeFixed,
 		// The controller replacement bounds a file that names neither key runs on
 		// (dispatch://INFRA-2045 R2 and R3).
 		ControllerTurnBound:     90 * time.Minute,
@@ -1420,13 +1422,6 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			want: "github_apps.implement.private_key_secret must be a single secretsd key name (no whitespace)",
 		},
 		{
-			// The test deployment's setting says one App runs both roles, so a file that names two
-			// is refused by the loader, before the boot reads either App's login.
-			name: "github_apps one_app_for_both_roles names two Apps",
-			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"2\", private_key: key}, one_app_for_both_roles: true}\n",
-			want: "github_apps.one_app_for_both_roles is true, but github_apps.review names App 2 and github_apps.implement App 1: the setting runs one App in both roles",
-		},
-		{
 			name: "github_apps one_app_for_both_roles is not a boolean",
 			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"1\", private_key: key}, one_app_for_both_roles: \"true\"}\n",
 			want: "github_apps.one_app_for_both_roles must be true or false",
@@ -1459,12 +1454,41 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 	}
 }
 
-// `github_apps.one_app_for_both_roles` is a test deployment's setting, read through Load so the
-// resolved Apps carry it (ResolveGitHubApps): true where both roles name one App, its id compared
-// trimmed as the loader reads an id, and off where the file leaves it out or sets it false, the two
-// Apps then read as they always were.
+// Under `github_apps.one_app_for_both_roles` the review role is the implement App, whole, so a
+// review block that differs from implement is refused: by another app_id, naming both Apps, or by
+// another credential or other installations, naming the credential. Each refusal names the three
+// keys the reader must reconcile.
+func TestOneAppForBothRolesRefusesAReviewThatIsNotTheImplementApp(t *testing.T) {
+	keys := []string{"github_apps.one_app_for_both_roles", "github_apps.review", "github_apps.implement"}
+	for _, tc := range []struct {
+		name, review string
+		reason       []string
+	}{
+		{name: "another App", review: `{app_id: "2", private_key: key}`, reason: []string{"App 2", "App 1"}},
+		{name: "another credential", review: `{app_id: "1", private_key_command: "printf key"}`, reason: []string{"credential"}},
+		{name: "other installations", review: `{app_id: "1", private_key: key, installations: {acme: "7"}}`, reason: []string{"installations"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := minimalFile + `github_apps: {implement: {app_id: "1", private_key: key}, review: ` + tc.review + ", one_app_for_both_roles: true}\n"
+			_, err := Load(writeConfigFile(t, body), noEnv)
+			if err == nil {
+				t.Fatal("Load succeeded, want the review block refused")
+			}
+			for _, want := range append(slices.Clone(keys), tc.reason...) {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Load error = %q, which does not name %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// `github_apps.one_app_for_both_roles`, a project's switch to one App, is read through Load so the
+// resolved Apps carry it (ResolveGitHubApps): true where the review role names the implement App,
+// its id compared trimmed as the loader reads an id, and off where the file leaves it out or sets
+// it false, the two Apps then read as they always were.
 func TestGitHubAppsOneAppForBothRolesIsReadWhereBothRolesNameOneApp(t *testing.T) {
-	reviewApp := "  review:\n    app_id: \"2\"\n"
+	reviewApp := "  review:\n    app_id: \"2\"\n    private_key: review-test-key\n"
 	if !strings.Contains(minimalFile, reviewApp) {
 		t.Fatalf("minimalFile names no review App %q to replace", reviewApp)
 	}
@@ -1472,7 +1496,7 @@ func TestGitHubAppsOneAppForBothRolesIsReadWhereBothRolesNameOneApp(t *testing.T
 		return strings.Replace(body, "github_apps:\n", "github_apps:\n  one_app_for_both_roles: "+value+"\n", 1)
 	}
 	oneApp := func(id string) string {
-		return strings.Replace(minimalFile, reviewApp, "  review:\n    app_id: \""+id+"\"\n", 1)
+		return strings.Replace(minimalFile, reviewApp, "  review:\n    app_id: \""+id+"\"\n    private_key: implement-test-key\n", 1)
 	}
 	for name, tc := range map[string]struct {
 		body string
@@ -1480,6 +1504,7 @@ func TestGitHubAppsOneAppForBothRolesIsReadWhereBothRolesNameOneApp(t *testing.T
 	}{
 		"true, both roles naming App 1":                  {setting(oneApp("1"), "true"), true},
 		"true, the review App's id written with a space": {setting(oneApp(" 1 "), "true"), true},
+		"true, the review role left out":                 {setting(strings.Replace(minimalFile, reviewApp, "", 1), "true"), true},
 		"absent, two Apps":                               {minimalFile, false},
 		"false, two Apps":                                {setting(minimalFile, "false"), false},
 	} {
@@ -1488,10 +1513,50 @@ func TestGitHubAppsOneAppForBothRolesIsReadWhereBothRolesNameOneApp(t *testing.T
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
-			if cfg.GitHubApps.OneAppForBothRoles != tc.want {
-				t.Errorf("OneAppForBothRoles = %t, want %t", cfg.GitHubApps.OneAppForBothRoles, tc.want)
+			apps := cfg.GitHubApps
+			if apps.OneAppForBothRoles != tc.want {
+				t.Errorf("OneAppForBothRoles = %t, want %t", apps.OneAppForBothRoles, tc.want)
+			}
+			if want := map[bool]string{true: "1", false: "2"}[tc.want]; apps.Review.AppID != want {
+				t.Errorf("the review role's App = %q, want App %s", apps.Review.AppID, want)
 			}
 		})
+	}
+}
+
+// Under `github_apps.one_app_for_both_roles` a file may leave the review role out, and the review
+// role then works as the implement App: Load gives it that App's id and its resolved key, running
+// the App's private_key_command once for both roles, and `legion config check`'s loader takes the
+// same file. Without the setting the file is refused (TestLoadRefusesEveryStage3Key, "github_apps
+// review is absent").
+func TestOneAppForBothRolesTakesAFileThatLeavesTheReviewRoleOut(t *testing.T) {
+	runs := filepath.Join(t.TempDir(), "runs")
+	reviewApp := "  review:\n    app_id: \"2\"\n    private_key: review-test-key\n"
+	if !strings.Contains(minimalFile, reviewApp) {
+		t.Fatalf("minimalFile names no review App %q to leave out", reviewApp)
+	}
+	body := strings.Replace(minimalFile, reviewApp, "", 1)
+	body = strings.Replace(body, "github_apps:\n", "github_apps:\n  one_app_for_both_roles: true\n", 1)
+	body = strings.Replace(body, "private_key: implement-test-key", fmt.Sprintf("private_key_command: %q", "echo run >> "+runs+"; printf one-app-key"), 1)
+	path := writeConfigFile(t, body)
+	cfg, err := Load(path, noEnv)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	apps := cfg.GitHubApps
+	if !apps.OneAppForBothRoles || apps.Review.AppID != "1" || apps.Review.PrivateKey != "one-app-key" || apps.Implement.PrivateKey != "one-app-key" {
+		t.Errorf("github_apps = one App %t, implement App %q with key %q, review App %q with key %q; want one App, both roles App 1 with its key",
+			apps.OneAppForBothRoles, apps.Implement.AppID, apps.Implement.PrivateKey, apps.Review.AppID, apps.Review.PrivateKey)
+	}
+	ran, err := os.ReadFile(runs)
+	if err != nil {
+		t.Fatalf("read the key command's runs: %v", err)
+	}
+	if got := strings.Count(string(ran), "run\n"); got != 1 {
+		t.Errorf("the one App's private_key_command ran %d times, want once for both roles", got)
+	}
+	if _, err := LoadForValidation(path, noEnv); err != nil {
+		t.Errorf("LoadForValidation: %v, want the file that leaves the review role out under the setting taken", err)
 	}
 }
 
@@ -2257,8 +2322,8 @@ func TestLoadRefuses(t *testing.T) {
 		},
 		{
 			name: "an unknown member of runtime.tmux",
-			body: minimalFile + "runtime: {tmux: {session_store: pvc}}\n",
-			want: "unknown key runtime.tmux.session_store",
+			body: minimalFile + "runtime: {tmux: {session_stores: pvc}}\n",
+			want: "unknown key runtime.tmux.session_stores",
 		},
 		{
 			name: "runtime.tmux.pane_env a list",
@@ -2678,6 +2743,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "nats_daemon_service_token_file", line: "nats_daemon_service_token_file: /var/run/secrets/legion/nats-token", class: modelled},
 		{key: "nats_urls", line: "nats_urls: [nats://127.0.0.1:4222]", class: modelled},
 		{key: "operator_token_file", line: "operator_token_file: /var/run/legion/OPERATOR_TOKEN", class: modelled},
+		{key: "state_token_file", line: "state_token_file: /var/run/legion/STATE_TOKEN", class: modelled},
 		{key: "worker_wakes_per_minute", line: "worker_wakes_per_minute: 8", class: modelled},
 		{key: "worker_wake_burst", line: "worker_wake_burst: 1", class: modelled},
 		{key: "controller_turn_bound_minutes", line: "controller_turn_bound_minutes: 90", class: modelled},
@@ -2812,11 +2878,11 @@ func TestAWarnedKeyLoadsWithEveryOtherValueIntact(t *testing.T) {
 
 // advertise_host is the host of every pod's `--connect tcp://<host>:<port>`, which the shim reads as
 // a URL (shim.ParseAddress, internal/shim/config.go) and refuses with anything beyond a host and a
-// port, and the daemon adds the port itself (shimAddress, internal/daemon/daemon.go). So the loader
-// refuses, by its exact message, every value that is not an IP address or a DNS name: under
-// runtime: kubernetes, the one runtime that reads advertise_host, so no other refusal can stand in
-// for this one, rather than `legion config check` passing a file no pod boots on. The refusal
-// quotes no value: a URL with a made-up user name and password pasted there is a row.
+// port, and the daemon adds the port itself (shimAddress, internal/daemon/daemon_supervision.go).
+// So the loader refuses, by its exact message, every value that is not an IP address or a DNS name:
+// under runtime: kubernetes, the one runtime that reads advertise_host, so no other refusal can
+// stand in for this one, rather than `legion config check` passing a file no pod boots on. The
+// refusal quotes no value: a URL with a made-up user name and password pasted there is a row.
 func TestAdvertiseHostMustBeABareHost(t *testing.T) {
 	const refused = "advertise_host must be an IP address or a DNS name, with no scheme, port, path or brackets: the daemon adds worker_stream_port itself"
 	for _, tc := range []struct{ name, yaml, want string }{

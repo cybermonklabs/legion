@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -102,7 +101,7 @@ var failedRuns = map[int64][]fixtureJob{
 	52: {{7001, "test-arm64 (2)", "failure", []step{ran("Set up job", "success"), ran("Download this run's selection", "success"), ran("Run this leg's ordinary bazel test", "success"), ran("Keep the ordinary run's evidence", "success"), ran("Judge this leg", "failure")}, true}},
 	53: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure"), ran("Check the Playwright consumers left the shared store as they found it", "failure")}, true}},
 	54: {{7001, "test-arm64 (2)", "failure", []step{ran("Run this leg's ordinary bazel test", "failure")}, true}},
-	55: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok (staging)", "failure", []step{ran("Check every job", "failure")}, false}},
+	55: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok (dispatch)", "failure", []step{ran("Check every job", "failure")}, false}},
 	56: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok", "failure", []step{ran("Check every job", "failure")}, false}},
 }
 
@@ -151,8 +150,8 @@ func newReads(t *testing.T) (mergebotgithub.Reads, *fakeGitHub) {
 	}
 	g := &fakeGitHub{t: t, zipped: zipOf(t, `{"version": 1}`), earlier: zipOf(t, `{"version": 1, "attempt": 1}`), readable: zipOf(t, string(readable))}
 	g.base = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
-	_, pemText := githubapptest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebotgithub", PEM: pemText}, g.base)
+	_, pemText := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebotgithub", PEM: pemText}, g.base, githubapp.WithHTTPClient(githubtest.HTTPClient(t)))
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
 	}
@@ -289,9 +288,9 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 // file by its status: a modified file in Files; an added or a copied one in Files and Added; a
 // removed one in Removed; a renamed one's new path in Files and Added and its old path in Removed;
 // and a list shorter than GitHub's changed_files is Truncated, while a pull request whose head
-// moved is Truncated with no file and no read of its files. A merged pull request reads its head
-// and when it merged. A merge group's runs read each run's attempt, whether it completed, its
-// conclusion and when. A decode that drops a status or a field fails its case.
+// moved is Truncated with no file and no read of its files. A pull request reads its head and
+// base, and a merged one when it merged. A merge group's runs read each run's attempt, whether it
+// completed, its conclusion and when. A decode that drops a status or a field fails its case.
 func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	t.Parallel()
 	reads, g := newReads(t)
@@ -314,11 +313,11 @@ func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	}
 
 	pr, err := reads.PullRequest(ctx, repo, 7)
-	if wantPR := (mergebot.PullRequestState{Head: head, Merged: true, Closed: true, MergedAt: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)}); err != nil || pr != wantPR {
+	if wantPR := (mergebot.PullRequestState{Head: head, Base: "main", Merged: true, Closed: true, MergedAt: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)}); err != nil || pr != wantPR {
 		t.Errorf("#7 reads %+v, %v; want %+v", pr, err, wantPR)
 	}
-	if open, err := reads.PullRequest(ctx, repo, 8); err != nil || open != (mergebot.PullRequestState{Head: other, Closed: false}) {
-		t.Errorf("open #8 reads %+v, %v; want its current head and Closed false", open, err)
+	if open, err := reads.PullRequest(ctx, repo, 8); err != nil || open != (mergebot.PullRequestState{Head: other, Base: "main", Closed: false}) {
+		t.Errorf("open #8 reads %+v, %v; want its current head, its base and Closed false", open, err)
 	}
 
 	runs, err := reads.MergeGroupRuns(ctx, repo, group)
@@ -372,7 +371,7 @@ func TestStagingFailedTargetsDropsTheStagingVerdictAlone(t *testing.T) {
 	for _, tc := range []struct {
 		run   int64
 		count int
-	}{{55, 1}, {56, 2}} {
+	}{{55, 2}, {56, 1}} {
 		reads, _ := newReads(t)
 		result, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: tc.run, Attempt: 1})
 		if err != nil || len(result.Jobs) != tc.count {

@@ -1,17 +1,34 @@
 #!/usr/bin/env bash
-# setup-bazel's remote cache: whether a job uses it and which bucket, the sign-in's outcome, and the
-# bazel-remote process the job owns.
-# decide writes use=true/false to GITHUB_OUTPUT, and with use=true backend=r2 or backend=aws, the
-# bucket the job uses; signed-in writes use=true/false. start takes the verified bazel-remote binary
-# and its version, and starts it reading and writing that bucket straight over HTTPS. drain, which
-# .github/actions/remote-cache-drain runs at the job's end, waits a bounded time for the uploads
-# bazel-remote has queued, and counts the job's remote hits and the bytes it downloaded from the
-# bucket. stop ends the process start owns: it is start's cleanup when a start fails, and the tests
-# call it as a verb; no workflow step runs it.
+# setup-bazel's remote cache: whether a job uses it, and the bazel-remote process the job owns.
+# decide writes use=true/false to GITHUB_OUTPUT. start takes the verified bazel-remote binary and
+# its version (start-bazel-remote.sh fetches it), and starts it reading and writing the R2 bucket
+# straight over HTTPS. drain, which .github/actions/remote-cache-drain runs at the job's end, waits
+# a bounded time for the uploads bazel-remote has queued, and counts the job's remote hits and the
+# bytes it downloaded from the bucket. stop ends the process start owns: it is start's cleanup when
+# a start fails, and the tests call it as a verb; no workflow step runs it.
+#
+# In a job that builds or tests (`restore-cache` is not 'false'), the action reads and writes the
+# remote cache in R2 when the run is not from a fork and its four R2 inputs (`cache-r2-endpoint`,
+# `cache-r2-bucket`, `cache-r2-access-key-id` and `cache-r2-secret-access-key`) are all set; no
+# other bucket stands in for R2. It then starts bazel-remote, which Bazel reads and writes on
+# 127.0.0.1:9092 and which reads and writes the bucket straight over HTTPS, keeping CAS blobs
+# zstd-compressed. Bazel uploads what each action it runs makes; bazel-remote queues it and sends it
+# to the bucket in the background. Bazel keeps up to 64 actions in flight (home-rc.sh), so it can
+# look up many cached results and prefetch inputs for waiting actions at once, outside the local CPU
+# budget. Each blob read has a 120-second deadline, and retryable failures count toward the circuit
+# breaker. Only three jobs with relatively small downloads were measured
+# (.github/ci-notes/ci-caches.md#how-many-actions-bazel-runs-at-once). At the job's end, pass or
+# fail, a post step waits a bounded time for that queue and prints the job's remote cache hits and
+# the bytes it downloaded from the bucket (.github/actions/remote-cache-drain). A fork or a missing
+# input starts no cache and fails nothing: the job runs its requested targets uncached. The R2 key
+# reaches the cache decision, the start step and bazel-remote. A cache lookup that misses or fails
+# runs the action on the runner; an output of a cache hit that a later action needs and cannot
+# download is recovered by action rewinding where configured. An unrecoverable loss fails the
+# command (.github/ci-notes/ci-caches.md#the-remote-cache).
 set -euo pipefail
 
 usage() {
-  echo "::error::usage: remote-cache.sh decide | signed-in | start <bazel-remote> <version> | drain | stop" >&2
+  echo "::error::usage: remote-cache.sh decide | start <bazel-remote> <version> | drain | stop" >&2
   exit 2
 }
 
@@ -30,10 +47,10 @@ require() {
   done
 }
 
-# Every run of this repository that builds or tests uses the cache, with one credential: the S3
-# role's trust admits every event and ref of this repository (deploy/aws/ci-cache/Pulumi.yaml), and
-# the one R2 key reads and writes the R2 bucket, so no list of refs is kept here. A fork's run gets
-# no secret, and runs uncached. All four R2 settings choose R2; else the three S3 settings choose S3.
+# Every run of this repository that builds or tests uses the cache, with one credential: the one R2
+# key reads and writes the R2 bucket, so no list of refs is kept here. A fork's run gets no secret,
+# and runs uncached. The cache needs all four R2 settings, and no other bucket stands in for R2:
+# R2 bills nothing for the bytes a runner downloads (.github/ci-notes/ci-caches.md#the-remote-cache).
 decide() {
   require GITHUB_OUTPUT REPOSITORY
   case "${BUILDS:-}" in
@@ -58,32 +75,13 @@ decide() {
   done
   case "${#empty[@]}" in
     0)
-      printf 'use=true\nbackend=r2\n' >> "$GITHUB_OUTPUT"
+      echo "use=true" >> "$GITHUB_OUTPUT"
       return
       ;;
-    4) ;;
+    4) echo "setup-bazel: no remote cache: the four R2 settings are empty" ;;
     *) echo "::warning::setup-bazel: the R2 cache needs ${empty[*]} as well, so this job does not use it" ;;
   esac
-  for name in LEGION_CACHE_BUCKET LEGION_CACHE_REGION LEGION_CACHE_ROLE; do
-    if [ -z "${!name:-}" ]; then
-      echo "setup-bazel: no remote cache: $name is empty"
-      echo "use=false" >> "$GITHUB_OUTPUT"
-      return
-    fi
-  done
-  printf 'use=true\nbackend=aws\n' >> "$GITHUB_OUTPUT"
-}
-
-# The outcome is the credential action's own, never the decision's. A sign-in that did not
-# succeed fails setup.
-signed_in() {
-  require GITHUB_OUTPUT SIGN_IN_OUTCOME
-  if [ "$SIGN_IN_OUTCOME" = success ]; then
-    echo "use=true" >> "$GITHUB_OUTPUT"
-    return
-  fi
   echo "use=false" >> "$GITHUB_OUTPUT"
-  fail "remote cache sign-in failed"
 }
 
 answers() {
@@ -153,26 +151,11 @@ stop() {
 
 start() {
   local binary=$1 version=$2 grpc http deadline pid status=0 prefix=
-  local endpoint bucket region storage key secret token
   require BAZEL_REMOTE_GRPC_ADDRESS BAZEL_REMOTE_HTTP_ADDRESS BAZEL_REMOTE_WAIT_SECONDS RUNNER_TEMP HOME
-  # The bucket the decision chose. S3 keeps the uncompressed form its entries already have, under
-  # cas/. R2 takes zstd-compressed CAS blobs, under cas.v2/, a fraction of the bytes each one costs
-  # to store and to download; its one key reads and writes, with no session token.
-  case "${LEGION_CACHE_BACKEND:-}" in
-    r2)
-      require LEGION_CACHE_R2_ENDPOINT LEGION_CACHE_R2_BUCKET LEGION_CACHE_R2_ACCESS_KEY_ID \
-        LEGION_CACHE_R2_SECRET_ACCESS_KEY
-      endpoint=$LEGION_CACHE_R2_ENDPOINT bucket=$LEGION_CACHE_R2_BUCKET region=auto storage=zstd
-      key=$LEGION_CACHE_R2_ACCESS_KEY_ID secret=$LEGION_CACHE_R2_SECRET_ACCESS_KEY token=
-      ;;
-    aws)
-      require LEGION_CACHE_BUCKET LEGION_CACHE_REGION AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY \
-        AWS_SESSION_TOKEN
-      endpoint=s3.us-east-1.amazonaws.com bucket=$LEGION_CACHE_BUCKET region=$LEGION_CACHE_REGION
-      storage=uncompressed key=$AWS_ACCESS_KEY_ID secret=$AWS_SECRET_ACCESS_KEY token=$AWS_SESSION_TOKEN
-      ;;
-    *) fail "LEGION_CACHE_BACKEND is '${LEGION_CACHE_BACKEND:-}', not r2 or aws" ;;
-  esac
+  # R2 takes zstd-compressed CAS blobs, under cas.v2/, a fraction of the bytes each one costs to
+  # store and to download; its one key reads and writes, with no session token.
+  require LEGION_CACHE_R2_ENDPOINT LEGION_CACHE_R2_BUCKET LEGION_CACHE_R2_ACCESS_KEY_ID \
+    LEGION_CACHE_R2_SECRET_ACCESS_KEY
   grpc=$BAZEL_REMOTE_GRPC_ADDRESS
   http=$BAZEL_REMOTE_HTTP_ADDRESS
   local log="$RUNNER_TEMP/bazel-remote.log"
@@ -185,23 +168,23 @@ start() {
   if [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [[ "${GITHUB_REF_NAME:-}" == scratch/* ]]; then
     prefix=scratch
   fi
-  # bazel-remote's S3 client sends each request over HTTPS to the host it builds from the endpoint
-  # (minio-go's dual-stack host for an Amazon endpoint; the endpoint's own host, bucket in the path,
-  # for R2), signed for the region (R2's is auto), with no proxy between. It reads the key from its
-  # environment, never from its command line. bazel-remote keeps each blob Bazel writes in its --dir
-  # and queues it for the bucket; 16 uploaders send the queue in the background. Its check of an
-  # action result's outputs stays on (its default; no --disable_grpc_ac_deps_check): it serves a
+  # bazel-remote's S3 client sends each request over HTTPS to the endpoint's own host, with the
+  # bucket in the path, signed for R2's region, auto, with no proxy between. It reads the key from
+  # its environment, never from its command line, and an empty session token, so a token the step
+  # inherits never goes with the R2 key. bazel-remote keeps each blob Bazel writes in its
+  # --dir and queues it for the bucket; 16 uploaders send the queue in the background. Its check of
+  # an action result's outputs stays on (its default; no --disable_grpc_ac_deps_check): it serves a
   # result only when every output blob the result names is in its --dir or the bucket, and answers
   # any other lookup as a miss.
   # Never print its log: its lines name the bucket.
-  BAZEL_REMOTE_S3_ACCESS_KEY_ID="$key" \
-    BAZEL_REMOTE_S3_SECRET_ACCESS_KEY="$secret" \
-    BAZEL_REMOTE_S3_SESSION_TOKEN="$token" \
+  BAZEL_REMOTE_S3_ACCESS_KEY_ID="$LEGION_CACHE_R2_ACCESS_KEY_ID" \
+    BAZEL_REMOTE_S3_SECRET_ACCESS_KEY="$LEGION_CACHE_R2_SECRET_ACCESS_KEY" \
+    BAZEL_REMOTE_S3_SESSION_TOKEN="" \
     nohup "$binary" \
-      --dir="$RUNNER_TEMP/bazel-remote" --max_size=20 --storage_mode="$storage" \
+      --dir="$RUNNER_TEMP/bazel-remote" --max_size=20 --storage_mode=zstd \
       --grpc_address="$grpc" --http_address="$http" --num_uploaders=16 \
-      --s3.auth_method=access_key --s3.region="$region" \
-      --s3.bucket="$bucket" --s3.endpoint="$endpoint" --s3.prefix="$prefix" \
+      --s3.auth_method=access_key --s3.region=auto \
+      --s3.bucket="$LEGION_CACHE_R2_BUCKET" --s3.endpoint="$LEGION_CACHE_R2_ENDPOINT" --s3.prefix="$prefix" \
       </dev/null >"$log" 2>&1 &
   pid=$!
   remember bazel-remote "$pid" || fail "bazel-remote exited before startup"
@@ -224,8 +207,8 @@ start() {
   #   test's testlogs, which the job's steps read from the runner.
   #   Every other output stays in the cache until an action that runs here needs it as an input.
   #   If that download fails, AbstractActionInputPrefetcher reports the input lost, and
-  #   .bazelrc's build:ci --rewind_lost_inputs runs the actions that make it again inside the same
-  #   command; a test leg's ordinary run turns off Bazel's restart of the whole command
+  #   bazel/rc/ci.bazelrc's build:ci --rewind_lost_inputs runs the actions that make it again inside
+  #   the same command; a test leg's ordinary run turns off Bazel's restart of the whole command
   #   (--experimental_remote_cache_eviction_retries=0), which would truncate its BEP file
   #   (.github/scripts/ci-leg.sh ordinary). A loss rewinding cannot recover still fails the job.
   # Each remote call has --remote_timeout as its deadline, and the read of one blob is one call
@@ -236,6 +219,18 @@ start() {
   # failed call counts toward the failure circuit breaker, which bounds what a failing cache costs:
   # once at least 10 remote calls were made in a 60-second window and more than 10 percent of them
   # failed, Bazel rejects every later remote call of the command.
+  # Each Bazel command holds at most 100 calls to the cache at once: one connection
+  # (--remote_max_connections) of 100 calls (--remote_max_concurrency_per_connection, set to Bazel
+  # 8.9.0's default so that an upgrade that changes the default does not move the bound). Bazel's
+  # default of 100 connections lets a command hold 10,000, and its input prefetcher
+  # (AbstractActionInputPrefetcher.prefetchFiles) asks for every input a local action lacks at once.
+  # bazel-remote keeps buffers for each blob read in flight (server.(*grpcServer).Read: a read buffer
+  # of up to 2 MiB, gRPC's send buffer and a zstd decoder), which held most of its heap in the profiles
+  # of the arm64 probe runs; a local load of 2,000 reads in flight of 1.5 MB blobs took it to about
+  # 8 GiB, and 100 reads to 1.1 to 1.2 GiB. On 2026-12-17 it peaked at 7.1 to 10.0 GiB on five arm64
+  # legs that swapped and lost their runner (.github/ci-notes/ci-job-test-arm64.md#memory-what-bazel-reserves-for-the-largest-actions).
+  # A call's --remote_timeout starts once it holds a slot (GrpcCacheClient makes its stubs inside
+  # withChannelFuture), so a call that waits for a slot does not time out on the wait.
   {
     echo "common --remote_cache=grpc://$grpc"
     echo "common --remote_upload_local_results=true"
@@ -249,17 +244,18 @@ start() {
     echo "common --experimental_remote_failure_rate_threshold=10"
     echo "common --experimental_remote_failure_window_interval=60s"
     echo "common --experimental_remote_min_call_count_to_compute_failure_rate=10"
+    echo "common --remote_max_connections=1"
+    echo "common --remote_max_concurrency_per_connection=100"
   } >> "$HOME/.bazelrc"
   trap - EXIT
-  echo "setup-bazel: remote cache bazel-remote $version at grpc://$grpc, read/write, to the $LEGION_CACHE_BACKEND bucket over HTTPS, $storage storage"
+  echo "setup-bazel: remote cache bazel-remote $version at grpc://$grpc, read/write, to the R2 bucket over HTTPS, zstd storage"
 }
 
 # The awk functions drain_counts, drain_hits and drain_downloads share, put before each one's
 # program: hex64(s), whether s is 64 lowercase hex digits, a SHA-256 digest as bazel-remote's log
 # prints it; after(marker), the rest of the line after the first marker in it; and object(key),
-# kind:hash of an object key bazel-remote's S3 client names,
-# [<prefix>/]<ac, cas or cas.v2>/<first two digits of hash>/<hash>, with kind ac or cas: a CAS
-# blob's key starts cas/ in uncompressed storage mode and cas.v2/ in zstd storage mode.
+# kind:hash of an object key bazel-remote's S3 client names in zstd storage mode,
+# [<prefix>/]<ac or cas.v2>/<first two digits of hash>/<hash>, with kind ac or cas.
 # shellcheck disable=SC2016 # $0 is awk's line, which awk expands, not the shell
 readonly log_awk='
   function hex64(s) { return length(s) == 64 && s !~ /[^0-9a-f]/ }
@@ -268,20 +264,21 @@ readonly log_awk='
     n = split(key, part, "/")
     if (n < 3 || !hex64(part[n]) || substr(part[n], 1, 2) != part[n - 1]) return ""
     if (part[n - 2] == "ac") return "ac:" part[n]
-    if (part[n - 2] == "cas" || part[n - 2] == "cas.v2") return "cas:" part[n]
+    if (part[n - 2] == "cas.v2") return "cas:" part[n]
     return ""
   }
 '
 
-# Prints three counts from bazel-remote's log: the uploads it accepted and has not shown finished,
-# less those it dropped; those whose every finished upload failed; and those it dropped because
-# its upload queue was full. An accepted upload is a blob Bazel wrote (a ByteStream write, a CAS put
-# or an action cache put) other than the empty blob in the CAS, which bazel-remote never sends. An S3 UPLOAD
-# line for its key shows it finished, with OK or the error that failed it, and an S3 DOWNLOAD that
-# found it in the bucket shows it there. A drop names no blob, so the drops are taken off as a
-# count: a blob dropped twice is taken off twice, which can end the wait before another blob's
-# upload finishes, and bazel-remote drops only once max_queued_uploads (1,000,000, its default,
-# which start keeps) uploads are queued. It prints no line of the log: they name the bucket.
+# Prints five counts from bazel-remote's log: the uploads it accepted and has not shown finished,
+# less those it dropped; those whose every finished upload failed; those it dropped because its
+# upload queue was full; every upload it accepted; and those of them it shows stored. An accepted
+# upload is a blob Bazel wrote (a ByteStream write, a CAS put or an action cache put) other than
+# the empty blob in the CAS, which bazel-remote never sends. An S3 UPLOAD line for its key shows it
+# finished, with OK or the error that failed it, and an S3 DOWNLOAD that found it in the bucket
+# shows it there. A drop names no blob, so the drops are taken off as a count: a blob dropped twice
+# is taken off twice, which can end the wait before another blob's upload finishes, and
+# bazel-remote drops only once max_queued_uploads (1,000,000, its default, which start keeps)
+# uploads are queued. It prints no line of the log: they name the bucket.
 drain_counts() {
   awk "$log_awk"'
     # The blob a ByteStream resource name names: its one path segment of 64 hex digits.
@@ -325,11 +322,13 @@ drain_counts() {
     index($0, "too many uploads queued") { dropped++ }
     END {
       for (key in accepted) {
+        total++
         if (!(key in complete)) missing++
         else if (!(key in stored)) failed++
+        else kept++
       }
       pending = missing > dropped ? missing - dropped : 0
-      print pending + 0, failed + 0, dropped + 0
+      print pending + 0, failed + 0, dropped + 0, total + 0, kept + 0
     }
   ' "$1"
 }
@@ -375,8 +374,7 @@ drain_hits() {
 # own directory: downloads, its S3 DOWNLOAD lines that end OK, each one GET of the object the line
 # names; bytes, the sizes of those objects summed, since bazel-remote keeps each object it
 # downloaded in its directory byte for byte, under a name that starts with its hash and a hyphen (a
-# CAS blob at cas.v2/<first two digits>/<hash>-<random>.v1 in uncompressed storage mode and
-# cas.v2/<first two digits>/<hash>-<size>-<random> in zstd storage mode, an action cache entry at
+# CAS blob at cas.v2/<first two digits>/<hash>-<size>-<random>, an action cache entry at
 # ac.v2/<first two digits>/<hash>-<random>); and unread, the downloads whose object is no longer in
 # the directory to size. One find lists the directory, since a job can download thousands of
 # objects. The size is the one the directory holds at the drain, so two cases miscount: an action
@@ -410,18 +408,20 @@ drain_downloads() {
 # Waits for the uploads the job's bazel-remote has queued, for at most BAZEL_REMOTE_DRAIN_SECONDS
 # (60 by default): the runner ends bazel-remote with the job, and an upload still queued then is
 # lost. At the bound, or once bazel-remote is gone, it warns with the counts of the uploads it
-# could not show finished, of those that failed (an expired session's or a refused write's) and of
+# could not show finished, of those that failed (a write the bucket refused) and of
 # those bazel-remote dropped, and still succeeds: a lost upload costs a later run a cache miss,
-# never a wrong result. Then it prints the job's remote hits (drain_hits) as one line,
+# never a wrong result. Then it prints the job's uploads as one line,
+# `setup-bazel remote-cache-uploads: accepted=<n> stored=<n> pending=<n> failed=<n> dropped=<n>`,
+# the job's remote hits (drain_hits) as another,
 # `setup-bazel remote-cache-hits: build=<n> test=<n> unread=<n>`, and what it downloaded from the
-# bucket (drain_downloads) as another,
+# bucket (drain_downloads) as a third,
 # `setup-bazel remote-cache-s3-downloads: downloads=<n> bytes=<n> unread=<n>`. A job with no
-# bazel-remote of its own has nothing to wait for, no hits and no downloads.
+# bazel-remote of its own has nothing to wait for, no uploads, no hits and no downloads.
 drain() {
   require RUNNER_TEMP
   local seconds=${BAZEL_REMOTE_DRAIN_SECONDS:-60} log="$RUNNER_TEMP/bazel-remote.log"
-  local pid stamp deadline counts pending=0 failed=0 dropped=0 waited=false alive build test unread
-  local downloads bytes
+  local pid stamp deadline counts pending=0 failed=0 dropped=0 accepted=0 stored=0 waited=false
+  local alive build test unread downloads bytes
   [[ $seconds =~ ^[0-9]+$ ]] ||
     fail "BAZEL_REMOTE_DRAIN_SECONDS is '$seconds', not a whole number of seconds"
   seconds=$((10#$seconds))
@@ -436,7 +436,7 @@ drain() {
     alive=true
     owned "$pid" "$stamp" || alive=false
     counts=$(drain_counts "$log")
-    read -r pending failed dropped <<< "$counts"
+    read -r pending failed dropped accepted stored <<< "$counts"
     [ "$pending" -gt 0 ] || break
     if [ "$alive" = false ]; then
       echo "setup-bazel: bazel-remote no longer runs, so no upload it still had queued can finish"
@@ -451,6 +451,7 @@ drain() {
   elif [ "$waited" = true ]; then
     echo "setup-bazel: remote cache drain: every queued upload is stored"
   fi
+  echo "setup-bazel remote-cache-uploads: accepted=$accepted stored=$stored pending=$pending failed=$failed dropped=$dropped"
   counts=$(drain_hits "$log" "$RUNNER_TEMP/bazel-remote")
   read -r build test unread <<< "$counts"
   echo "setup-bazel remote-cache-hits: build=$build test=$test unread=$unread"
@@ -462,7 +463,6 @@ drain() {
 verb=${1:-}
 case "$verb" in
   decide) [ "$#" -eq 1 ] || usage; decide ;;
-  signed-in) [ "$#" -eq 1 ] || usage; signed_in ;;
   start) [ "$#" -eq 3 ] || usage; start "$2" "$3" ;;
   drain) [ "$#" -eq 1 ] || usage; drain ;;
   stop) [ "$#" -eq 1 ] || usage; stop ;;

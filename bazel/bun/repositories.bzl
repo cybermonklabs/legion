@@ -2,10 +2,12 @@
 
 bun_toolchain: the Bun binary for the host, of the version .bun-version pins, held to the digest
   of its row of .github/ci-tools.yaml, as .github/actions/setup-bun holds the Bun a CI job runs.
-bun_install: the node_modules of the whole workspace, from `bun install --frozen-lockfile
-  --ignore-scripts` over bun.lock, the root package.json, every workspace manifest it lists, each
-  file: tarball a manifest installs, and patches/. After installation, missing bins of resolved
-  dependencies in isolated-store dependency cycles are finalized without changing existing links.
+bun_install: the node_modules of a project, from `bun install --frozen-lockfile --ignore-scripts`
+  over the bun.lock and package.json of the manifest's directory, every workspace manifest it
+  lists, each file: tarball a manifest installs, and that directory's patches/ where it has one:
+  the whole workspace at the root, or a project of its own, such as the worker image's CodeGraph
+  plugin or CLI. After installation, missing bins of resolved dependencies in isolated-store
+  dependency cycles are finalized without changing existing links.
 """
 
 load("//bazel:ci_tools.bzl", "ci_tools_row")
@@ -92,12 +94,13 @@ bun_toolchain = repository_rule(
     doc = "The Bun binary for the host, at .bun-version's release and its .github/ci-tools.yaml digest.",
 )
 
-def _copy(rctx, root, path):
-    """Copies a file of the workspace into the repository, byte for byte, and watches it."""
-    rctx.file(path, rctx.read(root.get_child(path)), executable = False, legacy_utf8 = False)
+def _copy(rctx, base, path):
+    """Copies a file under base into the repository, byte for byte, and watches it."""
+    rctx.file(path, rctx.read(base.get_child(path)), executable = False, legacy_utf8 = False)
 
 def _bun_install_impl(rctx):
-    root = rctx.workspace_root
+    # The manifest's own directory: the workspace's root, or a project of its own below it.
+    base = rctx.path(rctx.attr.package_json).dirname
     manifest = json.decode(rctx.read(rctx.attr.package_json))
     inputs = ["bun.lock", "package.json"]
     workspaces = manifest.get("workspaces", [])
@@ -105,15 +108,18 @@ def _bun_install_impl(rctx):
         path = workspace + "/package.json"
         inputs.append(path)
         for field in ["dependencies", "devDependencies", "optionalDependencies"]:
-            for spec in json.decode(rctx.read(root.get_child(path))).get(field, {}).values():
+            for spec in json.decode(rctx.read(base.get_child(path))).get(field, {}).values():
                 if spec.startswith("file:"):
                     inputs.append(_normalize(workspace + "/" + spec[len("file:"):]))
     for path in inputs:
-        _copy(rctx, root, path)
-    patches = root.get_child("patches")
-    rctx.watch_tree(patches)
-    for patch in patches.readdir():
-        _copy(rctx, root, "patches/" + patch.basename)
+        _copy(rctx, base, path)
+    # A project without patches/ names none in its package.json, which is watched: adding one
+    # changes that file, and the install runs again.
+    patches = base.get_child("patches")
+    if patches.exists:
+        rctx.watch_tree(patches)
+        for patch in patches.readdir():
+            _copy(rctx, base, "patches/" + patch.basename)
 
     # Bun's install cache lives in this repository's own directory and goes with the install:
     # no path outside Bazel holds a byte of it.
@@ -148,11 +154,64 @@ def _bun_install_impl(rctx):
     rctx.delete(cache)
     rctx.delete(home)
 
-    # The runner (bazel/bun/runner.sh) finds node_modules beside this repository's package.json,
+    # The runner (bazel/bun/runner.sh) finds node_modules beside this repository's workspaces.txt,
     # and each workspace's own node_modules under the directories this file lists.
     rctx.file("workspaces.txt", "".join([workspace + "\n" for workspace in workspaces]))
-    rctx.file("BUILD.bazel", """exports_files(["package.json"], visibility = ["//visibility:public"])
-""")
+
+    # :install declares every byte of the install a test reads: each file of the node_modules
+    # trees, and each link in them as a link of the same relative target (bun_install_files), so
+    # the hermetic sandbox, which shows a test its declared inputs alone, holds the install's own
+    # layout. Bun's isolated store links each package's dependencies to their entries in
+    # node_modules/.bun, so a link must stay a link: copied, the store would repeat every
+    # dependency closure under each dependent.
+    members = ["node_modules"] + [
+        workspace + "/node_modules"
+        for workspace in workspaces
+        if rctx.path(workspace + "/node_modules").exists
+    ]
+    # Each entry is three NUL-ended fields (kind, path, link target): a package's author names its
+    # files, and a name may hold a tab or a newline, never a NUL.
+    listing = rctx.execute(
+        ["find"] + members + ["(", "-type", "f", "-o", "-type", "l", ")", "-printf", "%y\\0%p\\0%l\\0"],
+        timeout = 300,
+        quiet = True,
+    )
+    if listing.return_code != 0:
+        fail("bun install: cannot list the install's files and links:\n" + listing.stderr)
+    fields = listing.stdout.split("\0")
+    if len(fields) % 3 != 1 or fields[-1] != "":
+        fail("bun install: the listing of the install's files and links is not whole NUL-ended entries")
+    files, links = [], {}
+    for i in range(0, len(fields) - 1, 3):
+        kind, path, target = fields[i], fields[i + 1], fields[i + 2]
+        if kind == "f":
+            files.append(path)
+        elif target.startswith("/"):
+            fail("bun install: %s links to the absolute path %s, which no sandbox holds" % (path, target))
+        else:
+            links[path] = target
+    files = sorted(files)
+    rctx.file("BUILD.bazel", _INSTALL_BUILD.format(
+        install_bzl = repr(str(Label("//bazel/bun:install.bzl"))),
+        files = "".join(["        %s,\n" % repr(path) for path in files]),
+        links = "".join(["        %s: %s,\n" % (repr(path), repr(target)) for path, target in sorted(links.items())]),
+    ))
+
+_INSTALL_BUILD = """load({install_bzl}, "bun_install_files")
+
+exports_files(["package.json", "workspaces.txt"], visibility = ["//visibility:public"])
+
+bun_install_files(
+    name = "install",
+    srcs = [
+        "package.json",
+        "workspaces.txt",
+{files}    ],
+    links = {{
+{links}    }},
+    visibility = ["//visibility:public"],
+)
+"""
 
 def _normalize(path):
     parts = []
@@ -167,8 +226,8 @@ bun_install = repository_rule(
     implementation = _bun_install_impl,
     attrs = {
         "bun": attr.label(allow_single_file = True, mandatory = True, doc = "The Bun binary: @bun//:bun."),
-        "package_json": attr.label(allow_single_file = True, mandatory = True, doc = "The root manifest: //:package.json."),
+        "package_json": attr.label(allow_single_file = True, mandatory = True, doc = "The project's manifest: //:package.json for the workspace."),
         "_cyclic_bin_finalizer": attr.label(default = "//bazel/bun:finalize-cyclic-bins.mjs", allow_single_file = True),
     },
-    doc = "The frozen, script-free workspace install, with missing cyclic dependency bins finalized.",
+    doc = "A project's frozen, script-free install, with missing cyclic dependency bins finalized.",
 )

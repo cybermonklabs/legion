@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -82,6 +83,11 @@ func (d *claimReleaseDispatch) ReleaseClaim(_ context.Context, key string) error
 		return nil
 	}
 	return d.answer(len(d.released) - 1)
+}
+
+// SetStatusAtKeyed is this stand-in's own SetStatusAt too, for the same reason SetStatusAt is.
+func (d *claimReleaseDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 
 // SetStatusAt is the write the outbox's status row makes in this release (record.StatusWrite's
@@ -187,7 +193,7 @@ func openTreeUnderOperator(t *testing.T, pool *store.Pool) {
 	if err != nil {
 		t.Fatalf("the project token of LEGION: %v", err)
 	}
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := record.NewStore().OpenTreeLifecycle(ctx, tx, token, claimTree, treelifecycle.AuthorityOperator)
 		return err
 	}); err != nil {

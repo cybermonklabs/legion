@@ -44,7 +44,7 @@ func TestTheDesignGateLogsItsRegistrationAndEachOpenOrClose(t *testing.T) {
 	apply := func(id string, fact intake.Fact) []string {
 		t.Helper()
 		logged.Reset()
-		if _, err := intake.ApplyFact(context.Background(), pool, "api", id, fact, engine, admissionStub{}); err != nil {
+		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply %s: %v", id, err)
 		}
 		lines := []string{}

@@ -50,8 +50,14 @@ const tables = [
   "deploys",
   "applied_deliveries",
   // pull_request_heads and check_results are reached by the cascade below (both carry a
-  // foreign key into issues); branch_commits carries none, so it is named here.
+  // foreign key into issues); branch_commits and ci_merged_head_runs carry none, so they are
+  // named here.
   "branch_commits",
+  "ci_merged_head_runs",
+  // The issues whose check states are due to settle (migration 20261206090012_check_states). No
+  // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
+  // does not find it: a mark a row left would settle the next row's issue that takes the same key.
+  "check_states_owed",
   "user_issue_state",
   "user_agent_state",
   // The agents a person pinned (migration 20261106215223), a table of its own that no foreign
@@ -219,23 +225,42 @@ const tables = [
   "delivery_run_warnings",
   "github_rate_limits",
   "github_read_attempts",
+  // Reader-linked GitHub state and the shared snippet cache carry no project foreign keys.
+  "github_connections",
+  "github_pending_links",
+  "github_repository_generations",
+  "github_repository_visibility",
+  "github_reader_proofs",
+  "github_snippet_files",
+  "github_snippet_refs",
+  "github_read_claims",
   "pull_request_attribution_moves",
   "pull_request_link_reads",
   "pull_request_reads_owed",
   "pull_request_reviews",
   "pull_request_window_checks",
   "pull_request_window_facts",
+  "pull_request_window_files",
   "merge_window_merge_groups",
+  "merge_window_code_owners",
+  "merge_window_decision_inputs",
+  "merge_window_decisions",
+  "merge_window_dispatch_changes",
+  "merge_window_events",
   "merge_window_passes",
   "merge_window_post_attempts",
   "merge_window_queues",
   "merge_window_repositories",
+  "merge_window_stack_lending",
   "merge_window_verdicts",
-  // The merge-group cancel's calls and events (migration 20261206044103_merge_group_cancel): no
-  // foreign key reaches them, and a row a scenario left would make the next scenario's merge-group
-  // delivery of the same key a repeat, or a run of the same id one already called.
+  // The merge-group cancel's calls, events and recorded runs (migrations
+  // 20261206044103_merge_group_cancel and 20261216092429_merge_group_cancel_runs): no foreign key
+  // reaches them, and a row a scenario left would make the next scenario's merge-group delivery of
+  // the same key a repeat, a run of the same id one already called, or a run of the same id one
+  // already recorded.
   "merge_group_cancel_calls",
   "merge_group_cancel_events",
+  "merge_group_cancel_runs",
   // Keyed by an event id, which the reset restarts.
   "outbox_role_copy_expiries",
   "outbox_role_undelivered_notes",
@@ -279,6 +304,7 @@ const tablesIfPresent = [
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
+  "merge_bot_person_order_journal",
   "merge_bot_queue_reads",
   "merge_bot_run_causes",
   // Staging state is optional for older schemas; list dependent rows before stagings.
@@ -415,6 +441,8 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
   server_process_keyword_spec_vectors:
     "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
+  server_process_rank_lock_order:
+    "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_build_announcements:
@@ -432,7 +460,6 @@ const kept: Readonly<Record<string, string>> = {
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   embeddings_project_key_backfill: keptFillRecord,
   search_items_fill: keptFillRecord,
-  search_items_bm25_fill: keptFillRecord,
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,
@@ -508,9 +535,10 @@ const kept: Readonly<Record<string, string>> = {
 // plans such a query and, from its sixth run, keeps one generic plan for it until something
 // invalidates that plan, such as an ANALYZE of the table the query reads. A worker's psql is one
 // session for the whole run, so the plan it keeps was made at an earlier reset, when those tables
-// held a few rows and a sequential scan was the cheaper plan. The reset after the largest copy
-// (e2e/issue-page-n-header.e2e.ts, 45,738 blocks) then reads all of document_blocks once for each
-// of the copy's nodes, unless autovacuum has analyzed the table since the copy was written. So the
+// held a few rows and a sequential scan was the cheaper plan. The reset after a large copy (the
+// seeds that write by SQL, `e2e/scale-seed.ts`'s head lists them) then reads all of
+// document_blocks once for each of the copy's nodes, unless autovacuum has analyzed the table
+// since the copy was written. So the
 // block first discards the plans the session keeps (DISCARD PLANS), and each check is planned
 // again for the tables as the reset finds them.
 //
@@ -803,14 +831,18 @@ ${rewrites
  * at generation 0, so their cookies authenticate again and e2e/api.ts keeps those two
  * (`forgetSessions`, which also forgets every other login's and every browser sign-in since the
  * last reset); a context signing in as one of them carries the kept cookie instead of minting
- * (e2e/users.ts).
+ * (e2e/users.ts). That puts a generation back, which no server does, and each server process keeps
+ * the generation it last read for a few seconds (its identity cache), which would refuse the next
+ * row's cookie as older than its own: so once the delete has committed, the quiesce hook runs again,
+ * and its action on each process drops that process's identity cache.
  *
  * The two sides are the timing fixture's parts `reset-sql` and `reset-fakes` (e2e/measure.ts):
  * the fakes are one part, settled together so one failing still lets the others finish.
  */
 export async function resetDatabase(): Promise<void> {
   // In two-process mode a failed row or killed worker can leave one Dispatch process stopped or
-  // serving an override web dist, so restore both before quiescing documents across them.
+  // running on an override web dist, binary or settle delay, so restore both before quiescing
+  // documents across them.
   if (
     harnessProcessCount === 2 &&
     !(process.env.DISPATCH_E2E_REUSE_SERVERS === "1" && controlPort() === undefined)
@@ -818,7 +850,11 @@ export async function resetDatabase(): Promise<void> {
     await restoreProcesses();
   }
   const resets = await Promise.allSettled([
-    measured("reset-sql", () => quiesceDocuments().then(resetDatabaseOnce)),
+    measured("reset-sql", () =>
+      quiesceDocuments()
+        .then(resetDatabaseOnce)
+        .then(() => quiesceDocuments())
+    ),
     measured("reset-fakes", async () => {
       const fakes = await Promise.allSettled([
         resetFakeEnvoy(),

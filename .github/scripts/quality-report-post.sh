@@ -9,7 +9,7 @@
 # the run attempt and the head commit that the workflow_run event names. An artifact that names
 # another run, another attempt or another head is refused, the step fails, and no check run is
 # posted. The same refusal is what would show it if a pull request run's workflow_run head_sha were
-# ever not the pull request's head, which the `pr-title` job writes into provenance.json: every
+# ever not the pull request's head, which the `quality` job writes into provenance.json: every
 # post would then be refused by name rather than land on a commit no ruleset reads.
 #
 # What it posts, as the lint job posted it before the cut: the conclusion the report wrote
@@ -76,7 +76,7 @@ case $conclusion in
   neutral) title='A tool did not read some changed files' ;;
   *)
     conclusion=failure
-    title='A tool could not read its input, a path has no class, or the report did not finish'
+    title='A tool could not run, ran out of time or could not read its input, a path has no class, or the report did not finish'
     ;;
 esac
 

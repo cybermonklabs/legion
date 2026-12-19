@@ -100,8 +100,8 @@ func listenerLostWhileCut(t *testing.T, hold *testnats.ReplyHold, client *bus.Cl
 // connection is back; durableProbe treats the unclassified loss as success while still disconnected
 // so the self-health monitor does not falsely rebuild; listenerDurable and
 // startListenerSubscription's AddConsumer and UpdateConsumer answer the loss so bindListenerDurable
-// logs it and binds on the new connection; and edgeStreamPresent answers the loss while still
-// disconnected and succeeds on a fresh read once reconnected.
+// logs it and binds on the new connection; and an edge listener's streamReader.present answers the
+// loss while still disconnected and succeeds on a fresh read once reconnected.
 func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T) {
 	t.Parallel()
 	noop := func(msg *nats.Msg) { _ = msg.Ack() }
@@ -252,7 +252,7 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		}
 	})
 
-	t.Run("edgeStreamPresent", func(t *testing.T) {
+	t.Run("streamReader.present", func(t *testing.T) {
 		t.Parallel()
 		// Create the stream through a direct owning client, then connect a non-owning edge client
 		// through the hold so no owning-stream ensure interferes with the STREAM.INFO hold.
@@ -269,11 +269,11 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 			t.Fatalf("connect the edge client through the hold: %v", err)
 		}
 		t.Cleanup(client.Close)
-		listenerLostWhileCut(t, hold, client, "edgeStreamPresent", "$JS.API.STREAM.INFO."+bus.Stream, false, func() error {
-			return edgeStreamPresent(client, clock.Real(), edgeStreamRead)
+		listenerLostWhileCut(t, hold, client, "streamReader.present", "$JS.API.STREAM.INFO."+bus.Stream, false, func() error {
+			return edgeReader.present(client, clock.Real(), streamRead)
 		})
-		if err := edgeStreamPresent(client, clock.Real(), edgeStreamRead); err != nil {
-			t.Fatalf("edgeStreamPresent once reconnected = %v, want nil", err)
+		if err := edgeReader.present(client, clock.Real(), streamRead); err != nil {
+			t.Fatalf("streamReader.present once reconnected = %v, want nil", err)
 		}
 	})
 }
@@ -423,6 +423,10 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 // stream acknowledgement (PendingForward.Wait) the drop of its connection lost answers
 // bus.ErrRequestLostWithConnection while the client is still disconnected, and sending the same
 // forward again under the same Nats-Msg-Id once the connection is back recovers the stored copy.
+// The flush row withholds the stream's acknowledgement as well as the flush's PONG, so nothing of
+// the server's answer reaches the client: a forward whose acknowledgement is already in its inbox
+// when its flush is lost answers that acknowledgement instead (bus's
+// TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt).
 func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 	t.Parallel()
 
@@ -435,6 +439,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		forward := startRoleForward(client, clock.Real())
 
 		heldFlush := hold.HoldFlush(subject)
+		hold.Hold(subject)
 		answers := make(chan error, 1)
 		go func() {
 			wait, err := forward(subject, item, msgID, 10*time.Second, bus.Keep{})

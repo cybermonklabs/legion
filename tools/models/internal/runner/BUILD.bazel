@@ -6,6 +6,7 @@ go_library(
         "apalache.go",
         "build.go",
         "clock.go",
+        "cpus.go",
         "family.go",
         "fault.go",
         "fault_module.go",
@@ -38,6 +39,7 @@ go_library(
 
 go_test(
     name = "runner_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 116.8 s
     srcs = [
         "apalache_fake_test.go",
         "apalache_test.go",
@@ -45,6 +47,7 @@ go_test(
         "check_cancel_test.go",
         "check_concurrency_test.go",
         "clock_test.go",
+        "cpus_test.go",
         "depths_test.go",
         "enforce_limit_test.go",
         "entries_test.go",
@@ -87,6 +90,7 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 900,  # keep
     embed = [":runner"],
+    tools = ["go"],  # keep
     deps = [
         "//tools/internal/testcheckout",
         "//tools/models/internal/checker",
@@ -106,6 +110,7 @@ go_test(
 # keep
 go_test_part(
     name = "runner_nested_command_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 92.5 s
     of = "runner_test",
     args = [
         "-test.run",

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -551,13 +552,16 @@ type scratchDispatchOptions struct {
 	// natsURL is the NATS server the server publishes its events on; empty runs it with NATS off.
 	natsURL string
 	// root is the checkout whose packages/envoy the server runs in and whose
-	// packages/dispatch/web/dist it serves; empty is four directories above the working directory,
-	// which is this checkout when go test runs the package in its own directory. root does not
-	// choose the binary: unless binary is set, testbuild.EnvoyBinary supplies it from Bazel
-	// runfiles, the named prebuilt directory, or the checkout testbuild.RootEnv names.
+	// packages/dispatch/web/dist it serves; empty takes testbuild.RootEnv, then falls back to four
+	// directories above the working directory, this checkout when go test runs in its package.
+	// Without binary, testbuild.EnvoyBinary supplies it from Bazel runfiles, the named prebuilt
+	// directory, or the checkout testbuild.RootEnv names.
 	root string
-	// binary is the executable of an archived checkout, or empty to build for this process.
+	// binary is an archived executable; empty takes testbuild.EnvoyBinary's.
 	binary string
+	// database is a database another Dispatch binary migrated, which the server migrates forward
+	// at its first start, as a deployment's roll does; empty gives the server a database of its own.
+	database string
 	// log, when set, receives the server's output as well.
 	log io.Writer
 	// env is settings of the caller's own, each NAME=value, set after every setting the server
@@ -618,13 +622,16 @@ func newScratchDispatch(t *testing.T, root, binary, database, home string) *scra
 
 // startScratchDispatchOn gives the server a scratch database of its own on the test DSN's
 // Postgres, as a URL with no pgxpool key (a child process reads it), and starts its Dispatch
-// binary. A server of this process's build (options.binary empty) gets a file copy of the database
-// that build's first boot migrated (scratchDispatchClone), so it serves without migrating. An
-// archived checkout's binary migrates a schema of another build, so its server gets an empty
-// database (testdb.PlainDatabase) and migrates it at its first start.
+// binary. With no options.binary, it takes a file copy of the database this process's build first
+// migrated (scratchDispatchClone), so it serves without migrating; an archived binary gets an
+// empty database (testdb.PlainDatabase) and migrates it at its first start. With
+// options.database, the server takes that database instead, and owns no database of its own.
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
 	root := options.root
+	if root == "" {
+		root = os.Getenv(testbuild.RootEnv)
+	}
 	if root == "" {
 		root = filepath.Join("..", "..", "..", "..")
 	}
@@ -632,10 +639,15 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if err != nil {
 		t.Fatalf("resolve repository root: %v", err)
 	}
-	binary, database := options.binary, ""
-	if binary == "" {
+	binary, database := options.binary, options.database
+	switch {
+	case database != "":
+		if binary == "" {
+			binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
+		}
+	case binary == "":
 		binary, database = scratchDispatchClone(t, root)
-	} else {
+	default:
 		database = testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
 	d := newScratchDispatch(t, root, binary, database, filepath.Join(t.TempDir(), "home"))

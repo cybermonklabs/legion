@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -25,7 +26,7 @@ import (
 // every state row carries as its issue, so a wake of that key and any state kind, the sweep and the
 // timer start and run it as they do an issue's: its rows run one message at a time (stateEvents),
 // strictly in sequence order (record's outboxInOrder). A lane is woken by the write that commits
-// one of its rows (projectRecords, through store.OnCommit), by the timer it arms for its next row
+// one of its rows (projectRecords, through pg.OnCommit), by the timer it arms for its next row
 // due later, and by the sweep, which every sweepInterval lists the lanes with a row still in the
 // outbox (record.Store.UnfinishedLanes) and wakes each: a row whose run ended without its finish or
 // retry recorded — a lost database connection, a daemon that died mid-row — keeps its lease until
@@ -44,8 +45,10 @@ type outboxLane struct {
 	waiting bool
 }
 
-// outboxHoldRecheck is how soon a row the test's hold put back (outbox.hold) is due again, and
-// errOutboxRowHeld the last error such a row records. Neither is reached in production, where
+// outboxHoldRecheck is how soon a row the test's hold defers (outbox.hold) is due again, and
+// errOutboxRowHeld the last error such a row records, where no GitHub rate limit stands on the
+// row's kind: a limit that stands (deferral) takes precedence, and the row is due at its end with
+// the deferral behind that limit as its last error. Neither is reached in production, where
 // nothing holds a row.
 const outboxHoldRecheck = 100 * time.Millisecond
 
@@ -198,8 +201,9 @@ func (r *outbox) sweepInterval() time.Duration {
 }
 
 // sweep reads the project's pause into the daemon's flag (refreshPause, decision 18 of
-// dispatch://INFRA-3759) and wakes every lane of the project with a row still in the outbox
-// (wakeUnfinished). A pause read that fails is logged and the flag keeps what it held: the next
+// dispatch://INFRA-3759), wakes every lane of the project with a row still in the outbox
+// (wakeUnfinished), and forgets each close read it remembers that is gone from the outbox
+// (forgetGoneReads). A pause read that fails is logged and the flag keeps what it held: the next
 // sweep reads it again, and the outbox's own claim reads the pause from the store at every row
 // regardless (record's outboxPauseFree).
 func (r *outbox) sweep(ctx context.Context) {
@@ -209,6 +213,7 @@ func (r *outbox) sweep(ctx context.Context) {
 		}
 	}
 	r.wakeUnfinished(ctx)
+	r.forgetGoneReads(ctx)
 }
 
 // wakeUnfinished wakes every lane of the project with a row still in the outbox: due, running,
@@ -238,6 +243,13 @@ func (r *outbox) wake(issue string, kind record.OutboxKind) {
 	r.wakeLane(record.LaneKey{Issue: issue, Lane: record.LaneOf(kind)})
 }
 
+// runsLane is whether this outbox runs lane: every lane but where runs says otherwise, which the
+// boot's own runner of the gateway-class lane and the outbox attach builds beside it say, so each
+// runs the lanes the other leaves (workflowRuntime.startGatewayClassLane).
+func (r *outbox) runsLane(lane record.OutboxLane) bool {
+	return r.runs == nil || r.runs(lane)
+}
+
 // wakeLane wakes the lane key names, starting it if it is not running. The wake is sent under the
 // registry lock, where it never blocks (nudge), because a lane decides to exit under the same lock
 // after finding no wake pending: a wake sent after that decision would be a wake to a lane that is
@@ -245,8 +257,12 @@ func (r *outbox) wake(issue string, kind record.OutboxKind) {
 // already deleted and starts a new one. A new lane's wake is sent before its goroutine starts, so
 // it is pending when the lane first looks: a lane that looked first would make a pass no wake asked
 // for and then a second for the wake that came after, re-arming its timer and retrying a row whose
-// claim just failed.
+// claim just failed. A lane this runner leaves to another (runsLane) is not started here: the
+// other runner's own sweep and wakes run it.
 func (r *outbox) wakeLane(key record.LaneKey) {
+	if !r.runsLane(key.Lane) {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.running {
@@ -289,11 +305,11 @@ func (r *outbox) wakeLaneTimer(lane *outboxLane) {
 func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 	defer r.wg.Done()
 	// Lanes run beside each other and beside the sweep, each opening transactions of its own, so
-	// every lane takes a hold mark of its own for the pool (store.ForConcurrentWorker): on the
+	// every lane takes a hold mark of its own for the pool (pg.Worker): on the
 	// registry's one context the first lane to open a transaction would have the pool refuse
 	// every other lane its first connection, while on a mark apiece a lane is refused only the
-	// second connection it asks for while holding one (store.ErrNestedAcquire).
-	ctx = store.ForConcurrentWorker(ctx)
+	// second connection it asks for while holding one (poolguard.ErrNestedAcquire).
+	ctx = pg.Worker(ctx, pg.ClassOutbox)
 	kinds := record.LaneKinds(lane.key.Lane)
 	if lane.key.Lane == record.LaneBoard && r.putProjectController == nil {
 		// A pending publication may survive a return to dispatch_token_file. Keep it queued
@@ -451,13 +467,34 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 // outside every transaction with the lease renewed under it, and the finish or retry fences on the
 // lease token. A row queued again during the run (record's queuedAgainMark) is freed by that
 // finish rather than deleted, and the lane's drain lists it again at once. It reports a claim that
-// failed. A claim that returns nothing — another runner's lease, a row finished since the list, or
-// one an older row of its issue since queued ahead of — is no one's failure and is passed over
-// silently. A claimed row whose kind spends a GitHub budget a limit still stands on (deferral) runs
-// nothing and is retried at that limit's end, so it never meets the limit again. The settle runs
-// even once ctx has ended: the effect ran, so what it came to is recorded on a bounded context of
-// its own (outboxSettleTimeout) rather than left to run again at the next boot.
+// failed, and a test hold's deferral it could not record (below). A claim that returns nothing —
+// another runner's lease, a row finished since the list, or one an older row of its issue since
+// queued ahead of — is no one's failure and is passed over silently. A claimed row whose kind
+// spends a GitHub budget a limit still stands on (deferral) runs nothing and is retried at that
+// limit's end, so it never meets the limit again. The settle runs even once ctx has ended: the
+// effect ran, so what it came to is recorded on a bounded context of its own
+// (outboxSettleTimeout) rather than left to run again at the next boot.
+//
+// The test hold (outbox.hold) runs on the listed row before any claim, outside every transaction,
+// and takes no lease, and its retry clears the listed token, so a held row that no other runner has
+// claimed since the list waits: a read ask made while it is held finds it
+// (record.Store.OutboxWaiting) and reuses it rather than queue a second read (workflow's
+// askCloseRead). The hold's retry fences on the listed token, empty or a lapsed lease's, so a lease
+// another runner took since the list is not cleared.
 func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
+	if r.hold != nil && r.hold(listed) {
+		now := r.now().UTC()
+		nextAt, cause := now.Add(outboxHoldRecheck), errOutboxRowHeld
+		if limit, ok := r.deferral(listed.Kind, now); ok {
+			nextAt = limit.until
+			cause = fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
+		}
+		if err := r.retryAt(ctx, listed, nextAt, cause); err != nil {
+			r.log.Error("outbox row hold not recorded; it waits for a wake or the sweep", "row", listed.ID, "error", err)
+			return err
+		}
+		return nil
+	}
 	now := r.now().UTC()
 	var row record.OutboxRow
 	var claimed bool
@@ -481,16 +518,10 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		}
 		return nil
 	}
-	if r.hold != nil && r.hold(row) {
-		if err := r.retryAt(ctx, row, r.now().UTC().Add(outboxHoldRecheck), errOutboxRowHeld); err != nil {
-			r.log.Error("outbox row hold not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
-		}
-		return nil
-	}
 	// The renewal's ticks run on timer goroutines of their own (renewLease), beside the row's
 	// effect, so they are a second caller of the pool and take a hold mark of their own
-	// (store.ForConcurrentWorker). On the lane's mark a tick that came while the effect was inside
-	// a transaction would be refused its connection (store.ErrNestedAcquire), and three refusals in
+	// (pg.Worker). On the lane's mark a tick that came while the effect was inside
+	// a transaction would be refused its connection (poolguard.ErrNestedAcquire), and three refusals in
 	// a row would lapse the lease while the database answers: the row would then read as free to a
 	// claim and as not running to its issue's lifecycle lane while it still runs here, and only a
 	// catch-up naming kept decisions is kept from a drop of its issue's catch-ups while its claim
@@ -501,7 +532,7 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	// shares none with the next row's ticks, and it is taken here, where the lane holds no
 	// connection: the claim's transaction has committed. A run that ends after the last lease its
 	// renewal committed is logged once at Warn before its settle.
-	renewal := r.renewLease(store.ForConcurrentWorker(ctx), row, now)
+	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
 	err := r.execute(ctx, row)
 	ended := r.now().UTC()
 	if leaseUntil := renewal.stop(); ended.After(leaseUntil) {
@@ -643,6 +674,9 @@ func (r *outbox) renewLease(ctx context.Context, row record.OutboxRow, began tim
 //     or DropCatchUps for a catch-up naming no kept decisions — a catch-up naming kept decisions is
 //     kept while its claim stands), as well as finished by another lane after this lease lapsed, at
 //     Warn, and the line names both;
+//   - a read of an issue's checks found gone may have been folded into another read of its issue
+//     after this lease lapsed (record's FoldCloseReads), or dropped by its issue's leave (workflow's
+//     dropUnreadRows), as well as finished by another lane, at Warn, and the line names all three;
 //   - any other row found gone, the idle release's check included, which never finishes its own
 //     row, was finished by another lane after this lease lapsed, at Warn.
 func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *leaseRenewal, now time.Time) {
@@ -673,6 +707,8 @@ func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *l
 		r.log.Info("outbox row finished while its run goes on: a left pod's close check finishes its own row; the lane's finish then deletes nothing", attrs...)
 	case row.Kind == record.OutboxKindDispatchStatus || row.Kind == record.OutboxKindNotice:
 		r.log.Warn("outbox row gone while its run goes on: a newer write of its issue may have dropped it (DropStatusWrites, DropSetBacksOver for a taken sign-off, DropOutboxRows, or DropCatchUps for a catch-up naming no kept decisions; a catch-up naming kept decisions is kept while its claim stands), or another lane finished it after this lease lapsed; the run's finish or retry fences on the token", attrs...)
+	case row.Kind == record.OutboxKindCloseRead:
+		r.log.Warn("outbox row gone while its run goes on: after this lease lapsed, another read of its issue may have folded it (FoldCloseReads), its issue's leave may have dropped it, or another lane finished it; the run's finish or retry fences on the token", attrs...)
 	default:
 		r.log.Warn("outbox row gone while its run goes on: another lane finished it after this lease lapsed; the run's finish or retry fences on the token", attrs...)
 	}

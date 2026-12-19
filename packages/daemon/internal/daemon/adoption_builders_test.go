@@ -1,9 +1,9 @@
 package daemon
 
-// Every role of an issue works one jj workspace, and a task that adopts it snapshots that workspace
-// and then runs `jj metaedit --update-author` or `jj new` on its `@` under whichever role is
-// working there. So the daemon adopts the working copy only for a task that names a phase, and
-// holds such a task while another claim of the issue is in a turn
+// Every role of an issue works one jj workspace, and a task that adopts it runs `jj
+// --ignore-working-copy metaedit --update-author` or `jj --ignore-working-copy new` on its `@`
+// under whichever role is working there. So the daemon adopts the working copy only for a task
+// that names a phase, and holds such a task while another claim of the issue is in a turn
 // (cybermonklabs/legion#2539). That rule is one predicate, supervise's adopts, and it reads one
 // field: the delivery's Phase. No builder of a task decides whether its task adopts. Each writes an
 // outbox row, and the outbox copies the row's Phase onto the delivery it hands the claim (the
@@ -65,8 +65,8 @@ const (
 // store, the workflow engine and admission as the handlers every fact is applied through, the
 // outbox runner, and a supervisor whose claim store is the daemon's own, so the workflow reads each
 // claim and its pending task from Postgres where a live daemon leaves them. The supervisor is wired
-// as daemon.go wires it but for the background read: the App identity and the turn answer
-// (adoptingWithNoBackgroundRead), the phase check (Deps.PhaseHolds), the root architect's two
+// as daemon_supervision.go wires it but for the background read: the App identity and the turn
+// answer (adoptingWithNoBackgroundRead), the step check (Deps.StepStands), the root architect's two
 // answers (Deps.RootHears, Deps.RootTask), and the ready and failure facts each claim's machine
 // reports (workflowRuntime.terminal).
 type adoptionRig struct {
@@ -103,7 +103,7 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 	answers := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine, admission}, log: quietLogger()}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
-	sup.deps.PhaseHolds = answers.phaseHolds
+	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
 	adoptingWithNoBackgroundRead(sup)
@@ -455,6 +455,9 @@ func aReadmissionAdoptsForThePhaseOwnerAlone(r *adoptionRig) {
 	}
 	r.restoreClaims()
 
+	// The root closed with no merge in its record: a person's confirmation that its work never
+	// merged (D17) is what lets the todo take today's re-admission.
+	confirmOutboxNeverMerged(r.t, r.pool, root.Key)
 	r.apply("todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated",
 		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true})
 	// The owner's start waits for the child's own admission slot (workflow.StartOrOwe), which the

@@ -607,9 +607,16 @@ func scanTable(t *testing.T, pod *guardPod) *memoryguard.Table {
 	return nil
 }
 
+// fakePIDs is added to each pid under 1000 that a test of this package fakes in a guardPod. That
+// puts the pid at 2^22 or above: PID_MAX_LIMIT, which no real pid reaches, so the fake process can
+// never stand where the test process's own pid is (guardPod.add's skip). In Bazel's sandbox the
+// test runs in a PID namespace of its own, and its pid there is a few hundred at most, which pids
+// under 1000 could meet. A pid of 1500 or above is a pid no sandboxed test process takes.
+const fakePIDs = 1 << 22
+
 // The pids of podTree.
 const (
-	treeHeldScript = 50 + iota
+	treeHeldScript = fakePIDs + 50 + iota
 	treeHeldChild
 	treePostmaster
 	treeBackend
@@ -619,7 +626,7 @@ const (
 )
 
 const (
-	treeTesterInit = 100 + iota
+	treeTesterInit = fakePIDs + 100 + iota
 	treeTesterShim
 	treeTesterOmp
 	treeTesterRenewer
@@ -638,7 +645,7 @@ const (
 )
 
 const (
-	treeReviewerInit = 200 + iota
+	treeReviewerInit = fakePIDs + 200 + iota
 	treeReviewerShim
 	treeReviewerBridge
 	treeReviewerClaude
@@ -791,7 +798,7 @@ func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 	exe := launcherExe(t)
 	launcher := os.Getpid()
 	const omp = "/opt/omp/bin/omp"
-	const roleInit, shim, agent, broker, mux, gopls, eval, command, fakeMux = 710, 711, 712, 713, 714, 715, 716, 717, 718
+	const roleInit, shim, agent, broker, mux, gopls, eval, command, fakeMux = fakePIDs + 710, fakePIDs + 711, fakePIDs + 712, fakePIDs + 713, fakePIDs + 714, fakePIDs + 715, fakePIDs + 716, fakePIDs + 717, fakePIDs + 718
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
 	pod.add(
@@ -836,6 +843,11 @@ func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 // whose base name is codegraph.js: a deployment's role names its model, which the agent's command
 // line carries after `--model`, and the loader takes such a model. It stays the role's, and a
 // session process like every direct child of the shim, for the naming of a kill.
+//
+// Each warm-up and every process under it are a set marked with that warm-up's pid. The
+// reviewer's shim can warm its clone and an adopted working copy at once, as two separate sets.
+// Agents, renewers and helpers carry no mark. A `codegraph` command started by the agent is the
+// role's work and carries no mark either.
 func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)
@@ -843,10 +855,13 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	const omp = "/opt/omp/bin/omp"
 	const node = "/opt/codegraph/node"
 	const script = "/opt/codegraph/bin/codegraph"
+	const codegraphJS = "/opt/codegraph/lib/dist/bin/codegraph.js"
 	const (
-		testerInit, testerShim, testerAgent, testerHelper, warmUp, warmUpGit = 730, 731, 732, 733, 734, 735
-		reviewerInit, reviewerShim, reviewerAgent, warmUpShell               = 740, 741, 742, 743
-		checkerInit, checkerShim, checkerAgent                               = 750, 751, 752
+		testerInit, testerShim, testerAgent, testerHelper, warmUp, warmUpGit = fakePIDs + 730, fakePIDs + 731, fakePIDs + 732, fakePIDs + 733, fakePIDs + 734, fakePIDs + 735
+		testerRenewer, warmUpGitChild, agentCodegraph, agentCodegraphNode    = fakePIDs + 736, fakePIDs + 737, fakePIDs + 738, fakePIDs + 739
+		reviewerInit, reviewerShim, reviewerAgent, warmUpShell               = fakePIDs + 740, fakePIDs + 741, fakePIDs + 742, fakePIDs + 743
+		adoptedWarmUp, adoptedWarmUpGit                                      = fakePIDs + 744, fakePIDs + 745
+		checkerInit, checkerShim, checkerAgent                               = fakePIDs + 750, fakePIDs + 751, fakePIDs + 752
 		checkerNamespace                                                     = "pid:[4026532300]"
 	)
 	pod := newGuardPod(t)
@@ -856,12 +871,20 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 		guardProcess{pid: testerShim, ppid: testerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: testerNamespace},
 		guardProcess{pid: testerAgent, ppid: testerShim, exe: omp, args: []string{omp, "--extension", "/opt/omp-plugins/node_modules/@bopstack/pi-codegraph"}, ns: testerNamespace, anon: 3 * guardGiB},
 		guardProcess{pid: testerHelper, ppid: testerAgent, exe: omp, args: []string{omp, "__omp_worker_daemon_broker"}, ns: testerNamespace},
-		guardProcess{pid: warmUp, ppid: testerShim, exe: node, args: []string{node, "--liftoff-only", "--disable-warning=ExperimentalWarning", "/opt/codegraph/lib/dist/bin/codegraph.js", "index"}, ns: testerNamespace, anon: 523 * guardMiB},
+		guardProcess{pid: testerRenewer, ppid: testerShim, exe: "/usr/local/bin/agent-secrets", args: []string{"agent-secrets", "renew"}, ns: testerNamespace},
+		guardProcess{pid: warmUp, ppid: testerShim, exe: node, args: []string{node, "--liftoff-only", "--disable-warning=ExperimentalWarning", codegraphJS, "index"}, ns: testerNamespace, anon: 523 * guardMiB},
 		guardProcess{pid: warmUpGit, ppid: warmUp, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: testerNamespace},
+		guardProcess{pid: warmUpGitChild, ppid: warmUpGit, exe: "/usr/bin/git", args: []string{"git", "submodule--helper"}, ns: testerNamespace},
+		// Two of the agent's own commands: CodeGraph's shell form and its node form.
+		guardProcess{pid: agentCodegraph, ppid: testerAgent, exe: "/usr/bin/dash", args: []string{"/bin/sh", script, "query", "Guard"}, ns: testerNamespace},
+		guardProcess{pid: agentCodegraphNode, ppid: testerAgent, exe: node, args: []string{node, "--liftoff-only", codegraphJS, "query", "Guard"}, ns: testerNamespace, anon: 200 * guardMiB},
 		guardProcess{pid: reviewerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "reviewer"}, ns: reviewerNamespace},
 		guardProcess{pid: reviewerShim, ppid: reviewerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: reviewerNamespace},
 		guardProcess{pid: reviewerAgent, ppid: reviewerShim, exe: omp, args: []string{omp, "--mode", "rpc"}, ns: reviewerNamespace, anon: guardGiB},
 		guardProcess{pid: warmUpShell, ppid: reviewerShim, exe: "/usr/bin/dash", args: []string{"/bin/sh", script, "init", "-i"}, ns: reviewerNamespace},
+		// The warm-up of a working copy the reviewer's shim adopted, beside the first.
+		guardProcess{pid: adoptedWarmUp, ppid: reviewerShim, exe: node, args: []string{node, "--liftoff-only", codegraphJS, "index"}, ns: reviewerNamespace, anon: 300 * guardMiB},
+		guardProcess{pid: adoptedWarmUpGit, ppid: adoptedWarmUp, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: reviewerNamespace},
 		guardProcess{pid: checkerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "checker"}, ns: checkerNamespace},
 		guardProcess{pid: checkerShim, ppid: checkerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: checkerNamespace},
 		guardProcess{pid: checkerAgent, ppid: checkerShim, exe: omp, args: []string{omp, "--extension", "/opt/omp-plugins/envoy", "--extension", "/opt/omp-plugins/legion", "--model", "x/codegraph.js", "--mode", "rpc"}, ns: checkerNamespace, anon: guardGiB},
@@ -875,10 +898,16 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	}{
 		{testerAgent, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "Oh My Pi, whose arguments name the CodeGraph plugin"},
 		{testerHelper, memoryguard.Class{Role: "tester", Protected: true}, "an Oh My Pi helper"},
-		{warmUp, memoryguard.Class{Role: "tester", Session: true}, "the warm-up, node on codegraph.js"},
-		{warmUpGit, memoryguard.Class{Role: "tester"}, "a process the warm-up started"},
+		{testerRenewer, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "the secrets renewer, the shim's child"},
+		{warmUp, memoryguard.Class{Role: "tester", Session: true, WarmUp: warmUp}, "the warm-up, node on codegraph.js"},
+		{warmUpGit, memoryguard.Class{Role: "tester", WarmUp: warmUp}, "a process the warm-up started"},
+		{warmUpGitChild, memoryguard.Class{Role: "tester", WarmUp: warmUp}, "a grandchild of the warm-up"},
+		{agentCodegraph, memoryguard.Class{Role: "tester"}, "the agent's own codegraph command"},
+		{agentCodegraphNode, memoryguard.Class{Role: "tester"}, "the agent's own node command on codegraph.js"},
 		{reviewerAgent, memoryguard.Class{Role: "reviewer", Protected: true, Session: true}, "the reviewer's Oh My Pi"},
-		{warmUpShell, memoryguard.Class{Role: "reviewer", Session: true}, "the warm-up, the codegraph script under its shell"},
+		{warmUpShell, memoryguard.Class{Role: "reviewer", Session: true, WarmUp: warmUpShell}, "the warm-up, the codegraph script under its shell"},
+		{adoptedWarmUp, memoryguard.Class{Role: "reviewer", Session: true, WarmUp: adoptedWarmUp}, "a second warm-up under the reviewer's shim, a set of its own"},
+		{adoptedWarmUpGit, memoryguard.Class{Role: "reviewer", WarmUp: adoptedWarmUp}, "a process the second warm-up started"},
 		{checkerAgent, memoryguard.Class{Role: "checker", Protected: true, Session: true}, "Oh My Pi started on the model x/codegraph.js"},
 	} {
 		if got := classes[tc.pid]; got != tc.want {
@@ -937,9 +966,9 @@ func TestMemoryGuardGivesNoRoleByAPIDNamespaceTheLauncherShares(t *testing.T) {
 	launcher := os.Getpid()
 	const omp = "/opt/omp/bin/omp"
 	const (
-		testerInit, testerShim, testerAgent, testerCommand, testerSandbox = 860, 861, 862, 863, 864
-		reviewerInit, reviewerShim, reviewerAgent, reviewerCommand        = 870, 871, 872, 873
-		execShell, execChild, adopted                                     = 880, 881, 882
+		testerInit, testerShim, testerAgent, testerCommand, testerSandbox = fakePIDs + 860, fakePIDs + 861, fakePIDs + 862, fakePIDs + 863, fakePIDs + 864
+		reviewerInit, reviewerShim, reviewerAgent, reviewerCommand        = fakePIDs + 870, fakePIDs + 871, fakePIDs + 872, fakePIDs + 873
+		execShell, execChild, adopted                                     = fakePIDs + 880, fakePIDs + 881, fakePIDs + 882
 	)
 	pod := newGuardPod(t)
 	// Every process but the sandbox is in the launcher's PID namespace, the one a microVM pod's
@@ -991,7 +1020,7 @@ func TestMemoryGuardSparesTheAgentAndEndsItsCommand(t *testing.T) {
 	// launcher reads to tell whether it is the container's first process.
 	exe := launcherExe(t)
 	launcher := os.Getpid()
-	const roleInit, shim, agent, command, test = 300, 301, 302, 303, 304
+	const roleInit, shim, agent, command, test = fakePIDs + 300, fakePIDs + 301, fakePIDs + 302, fakePIDs + 303, fakePIDs + 304
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 50*guardMiB)
 	pod.add(
@@ -1070,7 +1099,7 @@ func guardLines(log *lockedBuffer, what string) []string {
 func TestMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings(t *testing.T) {
 	// Not parallel: it writes the package variable roleHome (newFleetDialedOf), which parallel
 	// tests read.
-	const early, held = 400, 401
+	const early, held = fakePIDs + 400, fakePIDs + 401
 	pod := newGuardPod(t)
 	pod.add(
 		guardProcess{pid: early, ppid: 1, exe: "/usr/bin/python3.13", args: []string{"python3", "early.py"}, anon: 900 * guardMiB},
@@ -1263,7 +1292,7 @@ func (g *roleConn) noMemoryKill(what string) {
 func TestMemoryGuardReportsAKillOnTheConnectionOfTheProcesssRoleAlone(t *testing.T) {
 	// Not parallel: it writes the package variable roleHome (newFleetDialedOf), which parallel
 	// tests read.
-	const none, testers, reviewers = 700, 701, 702
+	const none, testers, reviewers = fakePIDs + 700, fakePIDs + 701, fakePIDs + 702
 	pod := newGuardPod(t)
 	pod.add(
 		guardProcess{pid: none, ppid: 1, exe: "/usr/bin/python3.13", args: []string{"python3", "outside.py"}, anon: 900 * guardMiB},
@@ -1326,7 +1355,7 @@ func (f *fleet) dropConnection(role string) {
 func TestMemoryGuardHoldsAReportWhileTheConnectionIsDown(t *testing.T) {
 	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
 	// launcher reads to tell whether it is the container's first process.
-	const sent, dropped = 800, 801
+	const sent, dropped = fakePIDs + 800, fakePIDs + 801
 	pod := newGuardPod(t)
 	pod.add(
 		guardProcess{pid: sent, ppid: 1, exe: "/usr/bin/python3.13", args: []string{"python3", "sent.py"}, anon: 900 * guardMiB},
@@ -1364,7 +1393,7 @@ func TestMemoryGuardHoldsAReportWhileTheConnectionIsDown(t *testing.T) {
 func TestMemoryGuardKeepsThirtyTwoWaitingReportsAndDropsTheOldest(t *testing.T) {
 	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
 	// launcher reads to tell whether it is the container's first process.
-	const first = 900
+	const first = fakePIDs + 900
 	kills := maxWaitingMemoryKills + 1
 	roles := map[int]string{}
 	for i := range kills {
@@ -1802,6 +1831,39 @@ func TestControllerPodMemoryGuardSparesItsOwnProcessesByTheirPlaceInTheTree(t *t
 		slices.Sort(spared)
 		if !slices.Equal(spared, launcherAndHeld) {
 			t.Errorf("with %s the classifier spares %v, want the launcher and what its pid guard holds, %v", tc.name, spared, launcherAndHeld)
+		}
+	}
+}
+
+// The controller's shim starts its GitHub forwarder, `legion forwarder` of the shim's own
+// executable, once the role's key exists and before it starts Oh My Pi, so the forwarder is the
+// shim's oldest direct child. The classifier takes it for one of the shim's own, beside Oh My Pi,
+// and still takes Oh My Pi for the agent, with its helpers spared; a younger orphan of another
+// executable that runs with the same word is not the shim's own.
+func TestControllerPodMemoryGuardTakesTheShimsForwarderForItsOwnBesideTheAgent(t *testing.T) {
+	t.Parallel()
+	const forwarder, impostor = 1499, 1517
+	pod := controllerTree(t, nil)
+	pod.add(
+		guardProcess{pid: forwarder, ppid: ctlShim, exe: launcherExe(t), args: []string{"legion", shimwire.ForwarderCommand, "--role", "controller"}},
+		guardProcess{pid: impostor, ppid: ctlShim, exe: "/usr/bin/node", args: []string{"node", shimwire.ForwarderCommand}},
+	)
+	m, _ := controllerManager()
+	classes := newControllerClassifier(m, &pidGuard{}).classify(scanTable(t, pod))
+	for _, tc := range []struct {
+		pid       int
+		protected bool
+		session   bool
+		what      string
+	}{
+		{forwarder, true, true, "the GitHub forwarder, the shim's oldest child"},
+		{ctlOmp, true, true, "Oh My Pi, the shim's child"},
+		{ctlBroker, true, false, "the daemon broker, a helper Oh My Pi started"},
+		{ctlMux, true, false, "the LSP multiplexer, a helper the broker started"},
+		{impostor, false, false, "an orphan of another executable run with the forwarder's word"},
+	} {
+		if got, want := classes[tc.pid], (memoryguard.Class{Role: "controller", Protected: tc.protected, Session: tc.session}); got != want {
+			t.Errorf("%s (pid %d): %+v, want %+v", tc.what, tc.pid, got, want)
 		}
 	}
 }
@@ -2526,12 +2588,13 @@ type guardEnded struct {
 	lessParent  uint64
 }
 
-// guardEndedLines are the guard's ended lines in log, read as guardEndeds, in order.
+// guardEndedLines are the guard's ended lines in log, read as guardEndeds, in order, from their
+// fields before the executable, whose name may hold any text (guardEndedFields).
 func guardEndedLines(log *lockedBuffer) []guardEnded {
 	var out []guardEnded
 	for _, line := range guardLines(log, "ended ") {
 		var e guardEnded
-		for _, field := range strings.Fields(strings.TrimPrefix(line, "launcher: memory guard: ended ")) {
+		for _, field := range guardEndedFields(line) {
 			key, value, _ := strings.Cut(field, "=")
 			switch key {
 			case "pid":
@@ -3200,13 +3263,20 @@ func TestControllerPodMemoryGuardRanksANewProcessThatRunsAProgramOfItsOwnByItsWh
 // read of the processes new to the stay, "" where it wrote no such line.
 func guardNewRead(log *lockedBuffer, pid int) string {
 	for _, line := range guardLines(log, fmt.Sprintf("ended pid=%d ", pid)) {
-		for _, field := range strings.Fields(line) {
+		for _, field := range guardEndedFields(line) {
 			if value, ok := strings.CutPrefix(field, "new_read="); ok {
 				return value
 			}
 		}
 	}
 	return ""
+}
+
+// guardEndedFields are the fields of the guard's ended line before its executable: the name comes
+// last and quoted and may hold any text, a field's among it.
+func guardEndedFields(line string) []string {
+	before, _, _ := strings.Cut(strings.TrimPrefix(line, "launcher: memory guard: ended "), ` executable="`)
+	return strings.Fields(before)
 }
 
 // In the controller's tree, the reading at the mark reads again the executable and arguments of a
@@ -4270,7 +4340,7 @@ func TestAMicroVMLauncherRaisesTheAgentsWorkAndKeepsItsOwnProcessesAtTheStarting
 	launcher := os.Getpid()
 	const omp = "/opt/omp/bin/omp"
 	const start = 200
-	const roleInit, shim, agent, broker, mux, gopls, eval, command, fakeMux = 730, 731, 732, 733, 734, 735, 736, 737, 738
+	const roleInit, shim, agent, broker, mux, gopls, eval, command, fakeMux = fakePIDs + 730, fakePIDs + 731, fakePIDs + 732, fakePIDs + 733, fakePIDs + 734, fakePIDs + 735, fakePIDs + 736, fakePIDs + 737, fakePIDs + 738
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
 	pod.add(
@@ -4339,7 +4409,7 @@ func TestAMicroVMLauncherRaisesTheAgentsWorkAndKeepsItsOwnProcessesAtTheStarting
 func TestAMicroVMLauncherRunsNoGuardAndTellsTheKilledProcesssRoleAlone(t *testing.T) {
 	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
 	// launcher reads to tell whether it is the container's first process.
-	const testers, reviewers, outside = 750, 751, 752
+	const testers, reviewers, outside = fakePIDs + 750, fakePIDs + 751, fakePIDs + 752
 	pod := newGuardPod(t)
 	pod.add(
 		guardProcess{pid: testers, ppid: 1, exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}, resident: 900 * guardMiB},
@@ -4392,9 +4462,9 @@ func TestAMicroVMLauncherRunsNoGuardAndTellsTheKilledProcesssRoleAlone(t *testin
 	f.role("reviewer").noMemoryKill("after the kernel killed the tester's process and one of no role, the reviewer's connection")
 	f.role("tester").noMemoryKill("after its one report, the tester's connection")
 	ended := []string{off,
-		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- executable="python3.13"`,
+		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- warm_up=- first=- executable="python3.13"`,
 			testers, 900*guardMiB, 3500*guardMiB, guardCounter, 64*guardMiB, guardLimit),
-		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=none size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- executable="python3.13"`,
+		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=none size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- warm_up=- first=- executable="python3.13"`,
 			outside, 200*guardMiB, 3500*guardMiB, guardCounter, 64*guardMiB, guardLimit),
 	}
 	if got := guardLines(f.stderr, ""); !slices.Equal(got, ended) {

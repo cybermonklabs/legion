@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -106,7 +108,7 @@ func TestJobPrintsPackagesPlacementAndDeadline(t *testing.T) {
 	}
 	sha := strings.Repeat("a", 40)
 	stubGit(t, "if [ \"$*\" = 'rev-parse HEAD' ]; then echo "+sha+"; else exec \""+git+"\" \"$@\"; fi\n")
-	args := []string{"job", "lock", "--depth", "ci", "--stage", "exhaustive", "--image", buildjob.Image}
+	args := []string{"job", "lock", "--depth", "ci", "--stage", "exhaustive", "--image", buildjob.Image, "--label", "owner=alice", "--label", "project=acme"}
 	var stdout, stderr bytes.Buffer
 	placement := []string{"--node-selector", "pool=first", "--node-selector", "pool=build", "--runtime-class", "gvisor", "--label", "purpose=verify"}
 	if code := execute(root, append(slices.Clone(args), placement...), &stdout, &stderr); code != 0 || stderr.Len() != 0 {
@@ -124,9 +126,15 @@ func TestJobPrintsPackagesPlacementAndDeadline(t *testing.T) {
 	if job["apiVersion"] != "batch/v1" || job["kind"] != "Job" || job["metadata"].(object)["generateName"] != "model-lock-" ||
 		spec["activeDeadlineSeconds"] != 2021.0 || pod["activeDeadlineSeconds"] != 2021.0 || pod["automountServiceAccountToken"] != false ||
 		pod["serviceAccountName"] != nil || pod["nodeSelector"].(object)["pool"] != "build" || pod["runtimeClassName"] != "gvisor" ||
-		template["metadata"].(object)["labels"].(object)["purpose"] != "verify" || container["image"] != buildjob.Image ||
+		container["image"] != buildjob.Image ||
 		!slices.Equal(container["args"].([]any), []any{sha, "lock", "ci"}) || container["env"].([]any)[0].(object)["value"] != "1" {
 		t.Fatal(stdout.String())
+	}
+	wantLabels := object{"app.kubernetes.io/name": "formal-model", "owner": "alice", "project": "acme", "purpose": "verify"}
+	for _, metadata := range []object{job["metadata"].(object), template["metadata"].(object)} {
+		if !maps.Equal(metadata["labels"].(object), wantLabels) {
+			t.Fatal(stdout.String())
+		}
 	}
 	script := container["command"].([]any)[2].(string)
 	if strings.Contains(script, "--enforce-limit") {
@@ -156,6 +164,89 @@ func TestJobPrintsPackagesPlacementAndDeadline(t *testing.T) {
 	}
 }
 
+func TestJobRequiresOwnerAndProjectLabels(t *testing.T) {
+	args := []string{"job", "lock", "--depth", "ci", "--stage", "exhaustive", "--image", buildjob.Image}
+	for _, tc := range []struct {
+		name, projectEnv, input string
+		labels                  []string
+	}{
+		{"missing owner", "acme", "--label owner", nil},
+		{"empty owner", "acme", "--label owner", []string{"owner="}},
+		{"missing project", "", "LEGION_PROJECT (or --label project)", []string{"owner=alice"}},
+		{"empty explicit project", "acme", "--label project", []string{"owner=alice", "project="}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("LEGION_PROJECT", tc.projectEnv)
+			flags := slices.Clone(args)
+			for _, label := range tc.labels {
+				flags = append(flags, "--label", label)
+			}
+			command(t, t.TempDir(), flags, 2, "", "job: "+tc.input+"=\"\" is required and must match ^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$\n")
+		})
+	}
+}
+
+func TestJobRefusesInvalidOwnerAndProjectLabels(t *testing.T) {
+	for _, input := range []string{"owner", "project", "LEGION_PROJECT"} {
+		for _, value := range []string{"Alice.B", "bob-", "alice_", "0alice", "alice/acme", " alice", "alice\n", strings.Repeat("a", 64)} {
+			t.Run(input+"/"+value, func(t *testing.T) {
+				t.Setenv("LEGION_PROJECT", "acme")
+				args := []string{"job", "lock", "--depth", "ci", "--stage", "exhaustive", "--image", buildjob.Image, "--label", "owner=alice"}
+				inputName := "--label " + input
+				if input == "LEGION_PROJECT" {
+					t.Setenv("LEGION_PROJECT", value)
+					inputName = "LEGION_PROJECT (or --label project)"
+				} else {
+					args = append(args, "--label", input+"="+value)
+				}
+				wantErr := fmt.Sprintf("job: %s=%q is required and must match ^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$\n", inputName, value)
+				command(t, t.TempDir(), args, 2, "", wantErr)
+			})
+		}
+	}
+}
+
+func TestJobProjectLabelPrecedence(t *testing.T) {
+	root := ciRepo(t, ciCatalog())
+	for _, tc := range []struct {
+		name, owner, projectEnv, wantProject string
+		projects                             []string
+	}{
+		{"environment fallback", "alice", "other", "other", nil},
+		{"explicit overrides environment", "alice", "other", "acme", []string{"acme"}},
+		{"explicit overrides invalid environment", "alice", "Alice.B", "acme", []string{"acme"}},
+		{"last explicit value wins", "alice", "other", "acme", []string{"first", "acme"}},
+		{"single character", "a", "", "b", []string{"b"}},
+		{"internal separators", "alice_team-1", "", "acme_project-2", []string{"acme_project-2"}},
+		{"maximum length", strings.Repeat("a", 63), "", strings.Repeat("b", 63), []string{strings.Repeat("b", 63)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("LEGION_PROJECT", tc.projectEnv)
+			args := []string{"job", "lock", "--depth", "ci", "--stage", "exhaustive", "--image", buildjob.Image, "--commit", strings.Repeat("a", 40),
+				"--label", "owner=" + tc.owner}
+			for _, project := range tc.projects {
+				args = append(args, "--label", "project="+project)
+			}
+			var stdout, stderr bytes.Buffer
+			if code := execute(root, args, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+				t.Fatalf("exit %d: %s", code, &stderr)
+			}
+			type object = map[string]any
+			var job object
+			if err := json.Unmarshal(stdout.Bytes(), &job); err != nil {
+				t.Fatal(err)
+			}
+			template := job["spec"].(object)["template"].(object)
+			wantLabels := object{"app.kubernetes.io/name": "formal-model", "owner": tc.owner, "project": tc.wantProject}
+			for _, metadata := range []object{job["metadata"].(object), template["metadata"].(object)} {
+				if !maps.Equal(metadata["labels"].(object), wantLabels) {
+					t.Fatal(stdout.String())
+				}
+			}
+		})
+	}
+}
+
 func TestJobRefusesDeepFamiliesWithOrWithoutAnExhaustiveProfile(t *testing.T) {
 	catalog := strings.Replace(ciCatalog(), `"inputs":[]`, `"inputs":[{"family":"approved","path":"shards/approved_{shard}.qnt","shards":16,"depth":"deep","use":"tlc-main","timeout":"75m"}]`, 1)
 	sha := strings.Repeat("a", 40)
@@ -167,8 +258,8 @@ func TestJobRefusesDeepFamiliesWithOrWithoutAnExhaustiveProfile(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := ciRepo(t, tc.catalog)
-			args := []string{"job", "lock", "--stage", "exhaustive", "--image", buildjob.Image, "--commit", sha, "--depth"}
-			command(t, root, append(slices.Clone(args), "deep"), 2, "", "job: families run in the CI deep leg (dispatch ci.yaml with formal-models-deep)\n")
+			args := []string{"job", "lock", "--stage", "exhaustive", "--image", buildjob.Image, "--commit", sha, "--label", "owner=alice", "--label", "project=acme", "--depth"}
+			command(t, root, append(slices.Clone(args), "deep"), 2, "", "job: families run in ci-results.yaml's formal-models job at the depth deep (its daily schedule on main, for each model a check of .dispatch/spec names)\n")
 			var stdout, stderr bytes.Buffer
 			if code := execute(root, append(args, "ci"), &stdout, &stderr); code != 0 || stderr.Len() != 0 || !json.Valid(stdout.Bytes()) {
 				t.Fatalf("ci = (%d, %q, %q)", code, &stdout, &stderr)

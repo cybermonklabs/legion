@@ -18,7 +18,8 @@ package main
 //   - {"op":"unsub","sid":<int>} ends that subscription;
 //   - {"op":"pub","subject":<s>,"data":<base64>} publishes data on s, which must be the receipt
 //     subject of a frame this socket forwarded in the last relaySocketReplyWindow and data one of
-//     the relay's reply words (received, progress, done, nak), else
+//     the relay's reply words (received, progress, done, nak), a refusal's class that parses
+//     (parseRelayRefusedClass) or a refusal summary that parses (parseRelayRefusalSummary), else
 //     {"op":"err","code":"publish_not_granted"};
 //   - the server's {"op":"msg","sid":…,"subject":…,"reply":…,"headers":{…},"data":<base64>} is
 //     one relay frame, its headers always present as nats.Header in JSON (each name as NATS carries
@@ -660,10 +661,11 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 }
 
 // publish takes a pub: a receipt of a frame this socket forwarded, whose body is one of the
-// relay's reply words (relayReplyReceived, Progress, Done, Nak; the relay ignores any other),
-// published on the sockets' connection and flushed before the reader reads on. A pub of another
-// subject or another body is refused publish_not_granted, so a client publishes nothing but
-// receipts, each a word long.
+// relay's reply words (relayReplyReceived, Progress, Done, Nak), a refusal's class that parses
+// (parseRelayRefusedClass) or a refusal summary that parses (parseRelayRefusalSummary), the
+// replies the relay reads and no other, published on the sockets' connection and flushed before
+// the reader reads on. A pub of another subject or another body is refused publish_not_granted, so
+// a client publishes nothing but receipts.
 func (socket *relaySocket) publish(frame relayClientFrame) {
 	if !socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data) {
 		socket.refuse(nil, relayErrPublishNotGranted)
@@ -680,13 +682,18 @@ func (socket *relaySocket) publish(frame relayClientFrame) {
 }
 
 // relayReceiptBody reports whether data is one of the replies the owning relay reads (onReply),
-// read as onReply reads it.
+// read as onReply reads it: a reply word, or a refusal summary or a refusal's class by the same
+// parse.
 func relayReceiptBody(data []byte) bool {
 	switch string(bytes.TrimSpace(data)) {
 	case relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak:
 		return true
 	}
-	return false
+	if _, summary := parseRelayRefusalSummary(data); summary {
+		return true
+	}
+	_, class := parseRelayRefusedClass(data)
+	return class
 }
 
 // forward takes one message of a subscription, on the subscription's own goroutine: a relay frame
@@ -1019,8 +1026,8 @@ func (socket *relaySocket) subscribed() bool {
 //   - the broker answers the token's person held (ciphertoken.Caller.Held): 4403 membership_held,
 //     the class apiAuth refuses such a token's upgrade 401 MEMBERSHIP_HELD under
 //     (refuseHeldBrokerToken), so a socket closes at its next check after the broker answers the
-//     hold (Dispatch's own socket reads no hold yet: its heartbeat asks only whether the token is
-//     live, callerStillResolves);
+//     hold (Dispatch's own socket reads no hold yet: its credential check asks only whether the
+//     token is live, callerStillResolves);
 //   - the broker answers the person not held only until a deadline that has passed
 //     (ciphertoken.Verifier.Lapsed): 1013 deadline_passed, the class apiAuth answers such a
 //     token's upgrade 503 under (refuseLapsedBrokerToken), so the client comes back rather than

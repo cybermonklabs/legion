@@ -19,11 +19,12 @@
 // the negative control's base commit must hold, as 7df0a64c does:
 //
 //   - a Hindsight stand-in (hindsightStandin). One pane's overlay turns Oh My Pi's memory backend
-//     on at it, and a step arms it to hold the recall of the next prompt. At the pin Oh My Pi
-//     acknowledges a prompt at its admission and then waits on that recall before the turn's
-//     agent_start (session/agent-session.ts, #promptWithMessage then #prepareAgentStart), and the
-//     session counts as streaming the whole time, so a held recall is the measured wait between
-//     the acknowledgement and the turn (dispatch://INFRA-3276/artifact/r4-repeat-source-md). The
+//     on at it, and a step arms it to hold the recall of the next prompt carrying that step's
+//     marker. At the pin Oh My Pi acknowledges a prompt at its admission and then waits on that
+//     recall before the turn's agent_start (session/agent-session.ts, #promptWithMessage then
+//     #prepareAgentStart), and the session counts as streaming the whole time, so a held recall is
+//     the measured wait between the acknowledgement and the turn
+//     (dispatch://INFRA-3276/artifact/r4-repeat-source-md). The
 //     stand-in answers every recall 503, held or not: a recall that succeeds is committed to the
 //     session and the next prompt recalls nothing, and one that fails is not, which a run made for
 //     this proof on 18.16.0-sami.20261105-032528, the pin then, read (a recall answered 200 made
@@ -353,11 +354,11 @@ func (r *busyRelaunchLive) seed() {
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		keys := make([]string, 0, len(r.panes))
 		for _, pane := range r.panes {
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: pane.issue, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: pane.issue,
 				Project: r.cfg.Project, Title: pane.title, Phase: pane.at, Generation: 1, Status: "in_progress",
 				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-			}); err != nil {
+			}, pane.at); err != nil {
 				return err
 			}
 			keys = append(keys, pane.issue)
@@ -434,18 +435,19 @@ func (r *busyRelaunchLive) fails(assertion, format string, args ...any) {
 // ---- the steps ----------------------------------------------------------------------------------
 
 // busyLateTurn is R4's measured case: a phase worker's task whose turn waits on a held recall,
-// past the daemon's own wait for it. That wait runs out and takes the task back, the next sweep
-// sends it again into the recall, Oh My Pi answers that send busy, and the turn of the first
-// prompt starts late. At this head that late turn is the task's own: at most one busy answer, the
-// turn confirms the task while it runs and its prompt's result retires it, and nothing is sent
-// after it. The base drops that result at the fence and sends the task again at the turn's end
-// (stale-result).
+// past the daemon's own wait for it. That wait runs out and takes the task back, and the next
+// sweep sends it again under its one delivery id, which the worker shim answers from its record
+// of the first prompt (a release before the stable delivery id sent it under a new id into the
+// recall, and Oh My Pi answered that send busy); the turn of the first prompt starts late. At this
+// head that late turn is the task's own: at most one busy answer, the turn confirms the task while
+// it runs and its prompt's result retires it, and nothing is sent after it. The base drops that
+// result at the fence and sends the task again at the turn's end (stale-result).
 func (r *busyRelaunchLive) busyLateTurn() {
 	pane := r.pane(r.late)
 	r.awaitQuiet(pane.token, 3*time.Minute)
 	marker := "LATE-" + randomSuffix(r.t)
 	task := "Say the word " + marker + " and nothing else."
-	r.hindsight.holdNext(busyRecallHold)
+	r.hindsight.holdNext(marker, busyRecallHold)
 	late := pane.stand.hold(promptCarrying(marker))
 	from := r.daemon.count()
 	sent := time.Now()
@@ -573,7 +575,7 @@ func (r *busyRelaunchLive) newerTask() {
 	r.awaitQuiet(pane.token, 3*time.Minute)
 	suffix := randomSuffix(r.t)
 	marker, newer := "LATER-"+suffix, "NEWER-"+suffix
-	r.hindsight.holdNext(busyRecallHold)
+	r.hindsight.holdNext(marker, busyRecallHold)
 	late := pane.stand.hold(promptCarrying(marker))
 	sent := time.Now()
 	r.deliver(pane.token, "Say the word "+marker+" and nothing else.")
@@ -1470,32 +1472,40 @@ func contentText(content json.RawMessage) (string, bool) {
 // Pi's Hindsight client (hindsight/client.ts at the pin) asks it
 // `POST /v1/default/banks/<bank>/memories/recall` before each prompt's turn, and nothing else at
 // the overlay's settings. Every recall is answered 503, after the hold a step armed for the next
-// one (holdNext) or at once: a failed recall commits nothing to the session, and the overlay turns
-// the pinned build's pause after a failed recall off, so the next prompt recalls again and a later
-// step can hold that one too.
+// recall of the prompt carrying its marker (holdNext) or at once: a failed recall commits nothing to
+// the session, and the overlay turns the pinned build's pause after a failed recall off, so the next
+// prompt recalls again and a later step can hold that one too. The hold is matched by the marker
+// because a proof can name one stand-in in every pane (relaunch_plugin_contract_live_test.go), and
+// another claim's recall can come between the arm and the step's own.
 type hindsightStandin struct {
 	url string
 
 	mu      sync.Mutex
 	hold    time.Duration
+	holdFor string
 	recalls []hindsightRecall
 }
 
 // hindsightRecall is one recall the stand-in was asked: the prompt it was asked for, when it came,
-// how long it was held and when it was answered.
+// how long it was armed to be held, when it was answered, and when its hold ended, by its answer
+// or by the client giving up on it.
 type hindsightRecall struct {
 	query    string
 	at       time.Time
 	held     time.Duration
 	answered time.Time
+	ended    time.Time
 }
 
 func (h hindsightRecall) describe(asked bool) string {
-	if !asked {
+	switch {
+	case !asked:
 		return "no recall carrying the task"
-	}
-	if h.answered.IsZero() {
-		return fmt.Sprintf("a recall armed to be held %s, which the client gave up on before its answer", h.held)
+	case h.answered.IsZero() && h.ended.IsZero():
+		return fmt.Sprintf("a recall armed to be held %s, still held", h.held)
+	case h.answered.IsZero():
+		return fmt.Sprintf("a recall armed to be held %s, which the client gave up on %s after it came, at %s",
+			h.held, h.ended.Sub(h.at).Round(100*time.Millisecond), h.ended.Format(time.RFC3339Nano))
 	}
 	return fmt.Sprintf("a recall armed to be held %s, answered %s after it came, at %s",
 		h.held, h.answered.Sub(h.at).Round(100*time.Millisecond), h.answered.Format(time.RFC3339Nano))
@@ -1524,8 +1534,10 @@ func (h *hindsightStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	_ = json.Unmarshal(body, &asked)
 	h.mu.Lock()
-	held := h.hold
-	h.hold = 0
+	var held time.Duration
+	if h.holdFor != "" && strings.Contains(asked.Query, h.holdFor) {
+		held, h.hold, h.holdFor = h.hold, 0, ""
+	}
 	index := len(h.recalls)
 	h.recalls = append(h.recalls, hindsightRecall{query: asked.Query, at: time.Now(), held: held})
 	h.mu.Unlock()
@@ -1533,22 +1545,26 @@ func (h *hindsightStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		select {
 		case <-time.After(held):
 		case <-req.Context().Done():
+			h.mu.Lock()
+			h.recalls[index].ended = time.Now()
+			h.mu.Unlock()
 			return
 		}
 	}
 	h.mu.Lock()
 	h.recalls[index].answered = time.Now()
+	h.recalls[index].ended = h.recalls[index].answered
 	h.mu.Unlock()
 	w.WriteHeader(http.StatusServiceUnavailable)
 	_, _ = io.WriteString(w, `{"detail":"this stand-in keeps no memories"}`)
 }
 
-// holdNext arms the stand-in to hold the next recall it is asked for, for held, before answering
-// it.
-func (h *hindsightStandin) holdNext(held time.Duration) {
+// holdNext arms the stand-in to hold the next recall asked for a prompt carrying marker, for held,
+// before answering it. A recall for any other prompt is answered at once and leaves the hold armed.
+func (h *hindsightStandin) holdNext(marker string, held time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.hold = held
+	h.hold, h.holdFor = held, marker
 }
 
 // recallCarrying is the recall asked for the prompt carrying marker, and whether there was one.

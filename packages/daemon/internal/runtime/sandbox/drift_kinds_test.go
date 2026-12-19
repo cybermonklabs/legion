@@ -119,6 +119,12 @@ func facetCases() map[string]facetCase {
 		"a gh projection with no pairs file": {edit: func(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) {
 			projectGhItems(t, g, r, loc.Sandbox.Name, ownerRoutedItems(staticDirs...))
 		}, kind: runtime.DriftGhNoPairs},
+		// A pod built before the deployment put the tester's GitHub behind the broker's proxy: its
+		// tester keeps the App tokens its gh volume projects, refreshed in place, so the drift
+		// drains.
+		"a role now behind the proxy": {before: enrolled, now: func(o *Options) {
+			o.AgentSecrets, o.GitHubRoute = proxiedSecrets(), routeOver(servingSmoke)
+		}, kind: runtime.DriftGhProxy},
 		"a contract below the floor": {now: func(o *Options) {
 			o.Contracts = Contracts{Daemon: testContracts.Daemon + 20, Floor: testContracts.Daemon + 10, FirstFloor: api.DaemonAPIFirstFloor}
 		}, kind: runtime.DriftFloor},
@@ -472,7 +478,7 @@ func TestAPodAboveTheDaemonHasNoFloorKind(t *testing.T) {
 // under a floor at the first floor, which a pod with no record counts as made at, it gives neither
 // the floor kind nor the kind of a recorded shape that cannot be read. (Under the shipped floor,
 // which stands above the first floor, such a pod is below the floor:
-// TestTheShippedFloorIsTheReviewersOwnClone.)
+// TestTheShippedFloorIsTheStableDeliveryID.)
 func TestAnOldRecordReadsAsNoRecord(t *testing.T) {
 	t.Parallel()
 	g, r2, loc := recordedAt(t, "", Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFirstFloor, FirstFloor: api.DaemonAPIFirstFloor})
@@ -497,18 +503,37 @@ func TestAPodWithNoRecordCountsAsMadeAtTheFirstFloor(t *testing.T) {
 	}
 }
 
-// Under the constants this change ships, the floor is the number this build gives the entry of
-// the reviewer's own clone, above the first floor and at most DaemonAPIVersion: so a pod with no
-// record, and a pod recorded at the first floor, give the floor kind, and a pod recorded at the
-// floor gives none.
-func TestTheShippedFloorIsTheReviewersOwnClone(t *testing.T) {
+// numberOfEntry is the number this build gives the contract entry named slug.
+func numberOfEntry(t *testing.T, slug string) int {
+	t.Helper()
+	for _, entry := range api.NumberedEntries() {
+		if entry.Slug == slug {
+			return entry.Number
+		}
+	}
+	t.Fatalf("this build registers no contract entry %s", slug)
+	return 0
+}
+
+// Under the constants this change ships, the floor is the number this build gives contract entry
+// 20261215201949 (stable-delivery-id), above the first floor and at most DaemonAPIVersion. A pod
+// an older daemon made runs that daemon's worker shim, which forgets a delivery only at a refusal
+// and keeps no result, so under the task's one delivery id it would answer a provider error's
+// retry, or a send after a turn that ran none, from its record, and only the floor carries such a
+// pod to a new one. A pod with no record, a pod recorded at the first floor, a pod recorded at the
+// state-read-credential entry that held the floor before, and a pod recorded one below the entry,
+// as the daemon before it records its pods, give the floor kind; a pod recorded at the entry gives
+// none.
+func TestTheShippedFloorIsTheStableDeliveryID(t *testing.T) {
 	t.Parallel()
 	const first = 293
-	if floor := api.DaemonAPIFloor(); floor <= first || floor > api.DaemonAPIVersion() || api.DaemonAPIFirstFloor != first {
-		t.Fatalf("the shipped floor is %d, the first floor %d and the daemon %d; want the floor above the first floor %d and at most the daemon",
-			floor, api.DaemonAPIFirstFloor, api.DaemonAPIVersion(), first)
+	entry := numberOfEntry(t, "stable-delivery-id")
+	if floor := api.DaemonAPIFloor(); floor != entry || floor <= first || floor > api.DaemonAPIVersion() || api.DaemonAPIFirstFloor != first {
+		t.Fatalf("the shipped floor is %d, the stable-delivery-id entry %d, the first floor %d and the daemon %d; want the floor at that entry, above the first floor %d and at most the daemon",
+			floor, entry, api.DaemonAPIFirstFloor, api.DaemonAPIVersion(), first)
 	}
-	for contract, below := range map[string]bool{"": true, strconv.Itoa(first): true, strconv.Itoa(api.DaemonAPIFloor()): false} {
+	before := numberOfEntry(t, "state-read-credential")
+	for contract, below := range map[string]bool{"": true, strconv.Itoa(first): true, strconv.Itoa(before): true, strconv.Itoa(entry - 1): true, strconv.Itoa(entry): false} {
 		g, r2, loc := recordedAt(t, contract, shippedContracts)
 		if got := floorReasons(driftReasonsOf(t, g, r2, loc)); (len(got) == 1) != below {
 			t.Errorf("a pod recorded at %q under the shipped contracts gives %+v, want the floor kind: %v", contract, got, below)

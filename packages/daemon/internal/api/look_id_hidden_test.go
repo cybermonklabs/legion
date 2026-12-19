@@ -324,7 +324,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 			search: func(t *testing.T) {
 				for _, target := range []string{"/legion/v1/state", "/legion/v1/state?view=observed", "/legion/v1/state?view=unknown"} {
 					checkReadBoth(t, func(f *lookIDFixture, stage string) *httptest.ResponseRecorder {
-						rec := f.h.request(http.MethodGet, target, nil, nil)
+						rec := f.h.operator(http.MethodGet, target, nil)
 						if rec.Code != http.StatusOK {
 							t.Fatalf("%s (%s) = %d, want 200: %s", target, stage, rec.Code, rec.Body)
 						}
@@ -339,7 +339,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"GET /legion/v1/issues/{key}/record": {
 			search: func(t *testing.T) {
 				checkReadBoth(t, func(f *lookIDFixture, stage string) *httptest.ResponseRecorder {
-					rec := f.h.request(http.MethodGet, "/legion/v1/issues/"+hiddenCheckChild+"/record", nil, nil)
+					rec := f.h.operator(http.MethodGet, "/legion/v1/issues/"+hiddenCheckChild+"/record", nil)
 					if rec.Code != http.StatusOK {
 						t.Fatalf("record (%s) = %d, want 200: %s", stage, rec.Code, rec.Body)
 					}
@@ -353,7 +353,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 					return rec
 				})
 				// Refusal answer for an unknown issue.
-				assertBodyHidesLookID(t, "unknown issue refusal", readOnlySent.h.request(http.MethodGet, "/legion/v1/issues/LEGION-999/record", nil, nil))
+				assertBodyHidesLookID(t, "unknown issue refusal", readOnlySent.h.operator(http.MethodGet, "/legion/v1/issues/LEGION-999/record", nil))
 			},
 		},
 		"GET /healthz": {
@@ -403,6 +403,40 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
 					return f.h.request(http.MethodPost, "/legion/v1/claims/release-records", ReleaseRecordsRequest{
 						ClaimToken: f.token, Secret: "wrong-secret", Since: f.openedAt.Format(time.RFC3339),
+					}, nil)
+				})
+			},
+		},
+		"POST /legion/v1/claims/wait": {
+			search: func(t *testing.T) {
+				// A declaration answers the wait on the claim's stored run with the id of the delivery
+				// whose work it took (WaitView.TakenDelivery), here the look task's, or its refusal:
+				// either is searched, on a fixture of its own, since a declaration writes the run.
+				wakeAt := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+				fresh := newLookIDFixture(t, true)
+				assertBodyHidesLookID(t, "after send", fresh.h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
+					ClaimToken: fresh.token, SessionID: fresh.session, Secret: fresh.secret, WaitingOn: "the look's result", WakeAt: wakeAt,
+				}, nil))
+				// Refusal with wrong secret (before and after send).
+				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
+					return f.h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
+						ClaimToken: f.token, SessionID: f.session, Secret: "wrong-secret", WaitingOn: "the look's result", WakeAt: wakeAt,
+					}, nil)
+				})
+			},
+		},
+		"POST /legion/v1/claims/wait-news": {
+			search: func(t *testing.T) {
+				// The news report applies its fact for the claim's session and answers whether it
+				// ended the wait it names, on a fixture of its own, since an ended wait is written.
+				fresh := newLookIDFixture(t, true)
+				assertBodyHidesLookID(t, "after send", fresh.h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+					ClaimToken: fresh.token, SessionID: fresh.session, Secret: fresh.secret, WaitID: "no-such-wait",
+				}, nil))
+				// Refusal with wrong secret (before and after send).
+				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
+					return f.h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+						ClaimToken: f.token, SessionID: f.session, Secret: "wrong-secret", WaitID: "no-such-wait",
 					}, nil)
 				})
 			},
@@ -741,7 +775,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 	// Guard: the state route serves the fixture's check, open at look 1, so the state rows above
 	// searched a body that holds the check; that body holds no look id either.
 	var stateBody State
-	rec := readOnlySent.h.request(http.MethodGet, "/legion/v1/state", nil, nil)
+	rec := readOnlySent.h.operator(http.MethodGet, "/legion/v1/state", nil)
 	assertBodyHidesLookID(t, "state", rec)
 	if err := json.Unmarshal(rec.Body.Bytes(), &stateBody); err != nil {
 		t.Fatalf("decode state body: %v", err)

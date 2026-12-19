@@ -44,9 +44,10 @@ func wantRefusedRow(t *testing.T, err error, rule string) {
 // refused for good rather than owed and repaired at every decision of the claim.
 //
 // JSON: no field of a locator can fail to encode (runtime.Locator holds strings and numbers), so
-// the claim's row is the abandoned session's record whose time no RFC 3339 year holds, which
-// encoding/json refuses (time.Time.MarshalJSON), and the delivery's row is a resume mark that is
-// no JSON at all (storedResume's json.RawMessage).
+// the claim's rows are the abandoned session's record and the record of the commits an adoption
+// left the edits in, each at a time no RFC 3339 year holds, which encoding/json refuses
+// (time.Time.MarshalJSON), and the delivery's row is a resume mark that is no JSON at all
+// (storedResume's json.RawMessage).
 func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -112,6 +113,12 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 					At: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}
 			}))
 		}, supervise.RuleJSONEncode},
+		{"a claim whose left edits do not encode", func() error {
+			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) {
+				c.LeftEdits = supervise.LeftEdits{Commits: []string{"c45ff7e33d4899a2b99db849241fe128115021b0"},
+					At: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), Delivery: "delivery-1"}
+			}))
+		}, supervise.RuleJSONEncode},
 		{"a delivery whose JSON does not encode", func() error {
 			return st.PutDelivery(ctx, held.Token, delivery(func(d *supervise.Delivery) { d.Resume = []byte("{") }))
 		}, supervise.RuleJSONEncode},
@@ -122,9 +129,11 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 			return st.PutDelivery(ctx, held.Token, delivery(func(d *supervise.Delivery) { d.SendFailures = math.MaxInt32 + 1 }))
 		}, supervise.RuleInt4Fit},
 		{"a pause's stop that arms the backstop of another issue", func() error {
+			// Every field of the backstop is set, so its issue is the one thing wrong with it.
 			return inTx(func(ctx context.Context, tx pgx.Tx) error {
 				_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
-					Backstop: &PodWakeBackstop{Project: "legion", Issue: "LEGION-209", Role: implementer.Role, DueAt: pausedAt.Add(time.Hour)}})
+					Backstop: &PodWakeBackstop{Project: "legion", Issue: "LEGION-209", Claim: implementer.Claim, Role: implementer.Role,
+						ArmedAt: pausedAt.Add(time.Minute), DueAt: pausedAt.Add(time.Hour)}})
 				return err
 			})
 		}, supervise.RulePauseStop},
@@ -138,7 +147,7 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		{"a pause's stop whose backstop names no due time", func() error {
 			return inTx(func(ctx context.Context, tx pgx.Tx) error {
 				_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
-					Backstop: &PodWakeBackstop{Project: "legion", Issue: implementer.Issue, Role: implementer.Role}})
+					Backstop: &PodWakeBackstop{Project: "legion", Issue: implementer.Issue, Claim: implementer.Claim, Role: implementer.Role}})
 				return err
 			})
 		}, supervise.RulePauseStop},
@@ -153,7 +162,7 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		}, supervise.RulePauseStop},
 		{"a pause's owed launch whose wake names no project", func() error {
 			return inTx(func(ctx context.Context, tx pgx.Tx) error {
-				_, err := (&PodRecords{store: st}).TakePodWake(ctx, tx, implementer.Issue, implementer.Role, implementer.Claim, pods.WakePause, pausedAt, pause.ID)
+				_, err := (&PodRecords{store: st}).TakePodWake(ctx, tx, implementer.Issue, implementer.Claim, implementer.Role, pods.WakePause, pausedAt, pause.ID)
 				return err
 			})
 		}, supervise.RulePauseStop},

@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "migrations_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "embed_test.go",
         "next_number_test.go",
@@ -20,7 +21,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":migrations"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
     deps = ["//packages/envoy/migrationid"],
 )

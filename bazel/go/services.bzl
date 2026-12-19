@@ -1,13 +1,28 @@
 """The servers a test target may start before its tests, the variables each gives the test, and
 the files it adds to the test's data for them.
 
-Both test macros that take `services` read this one table: bazel/go/defs.bzl's go_test and
-bazel/sh/defs.bzl's harness_test, which wrap their test in a rules_itest service_test.
+Every test macro that takes `services` reads this one table: bazel/go/defs.bzl's go_test,
+bazel/sh/defs.bzl's harness_test and deadline_test, and bazel/bun/defs.bzl's bun_test, which wrap
+their test in a rules_itest service_test.
 """
 
 # The URL of a server of //bazel/postgres as CI's job services gave it: superuser postgres with
 # password ci, on the port svcinit assigned the service (`$${<label>}`), with no TLS.
 _POSTGRES_URL = "postgres://postgres:ci@127.0.0.1:$${@@%s}/postgres?sslmode=disable"
+
+# The itest_services of //bazel/nats's nats_jetstream_pool group, one server each, which
+# bazel/nats/BUILD.bazel defines from this list: as many as the daemon's test binaries run pool
+# tests at once (-test.parallel=8, packages/daemon/internal/daemon's daemon_test).
+NATS_JETSTREAM_POOL = ["server_jetstream_%d" % i for i in range(1, 9)]
+
+def _nats_urls(servers):
+    """The two variables the daemon's NATS fixture (packages/daemon/internal/testnats) reads for
+    servers of //bazel/nats: their client URLs and their monitoring endpoints' base URLs, each list
+    comma-separated in the same order."""
+    return {
+        "LEGION_TEST_NATS_MONITOR_URLS": ",".join(["http://127.0.0.1:$${@@//bazel/nats:%s.monitor}" % server for server in servers]),
+        "LEGION_TEST_NATS_URLS": ",".join(["nats://127.0.0.1:$${@@//bazel/nats:%s.client}" % server for server in servers]),
+    }
 
 # The services a test may name: each one's itest_service, the variables it gives the test, the
 # names the repository's tests already read for that server (docs/testing.md, "The server
@@ -25,11 +40,52 @@ SERVICES = {
         },
         data = [],
     ),
+    # The postgres service's server for Bun clients (//bazel/postgres:server_bun): the same three
+    # variables, its verifier at 4,096 SCRAM iterations, which Bun's SQL client requires.
+    "postgres_bun": struct(
+        label = "//bazel/postgres:server_bun",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_bun",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_bun",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_bun",
+        },
+        data = [],
+    ),
     "postgres_pg_stat": struct(
         label = "//bazel/postgres:server_pg_stat",
         env = {
             "DISPATCH_PG_STAT_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_pg_stat",
         },
+        data = [],
+    ),
+    # nats-server 2.15.4 with no JetStream and no users, as CI's jobs run their NATS service for the
+    # Bun suites that read LEGION_TEST_NATS_URL (bazel/nats/nats_server.sh): its client URL, and
+    # its monitoring endpoint's base URL, the pair a test that reads one reads beside the other
+    # (JOB_URLS). //bazel/nats:server_test and //bazel/bun:service_test check what a test that names
+    # it sees.
+    "nats": struct(
+        label = "//bazel/nats:server",
+        env = {
+            "LEGION_TEST_NATS_MONITOR_URL": "http://127.0.0.1:$${@@//bazel/nats:server.monitor}",
+            "LEGION_TEST_NATS_URL": "nats://127.0.0.1:$${@@//bazel/nats:server.client}",
+        },
+        data = [],
+    ),
+    # nats-server 2.15.4 with JetStream and no users (bazel/nats/nats_server.sh): the pool of the
+    # daemon's NATS fixture (packages/daemon/internal/testnats), which empties the server these two
+    # variables name for each test and holds it for one test at a time. For a target whose tests
+    # take it one at a time.
+    "nats_jetstream": struct(
+        label = "//bazel/nats:server_jetstream",
+        env = _nats_urls(["server_jetstream"]),
+        data = [],
+    ),
+    # The same pool of eight such servers (NATS_JETSTREAM_POOL), for a target whose tests hold
+    # servers at once: each test still holds one server alone, and eight run together, as
+    # daemon_test and its group parts run them (-test.parallel=8).
+    "nats_jetstream_pool": struct(
+        label = "//bazel/nats:server_jetstream_pool",
+        env = _nats_urls(NATS_JETSTREAM_POOL),
         data = [],
     ),
     # SeaweedFS's S3 gateway, which packages/envoy/internal/tests3's Start uses when TESTS3_ENDPOINT
@@ -65,9 +121,9 @@ def without(tags, dropped):
     return kept
 
 # The URLs of the servers a CI job runs. No configuration passes them to every test: the Go, shell
-# and Bun macros add them to a test's env_inherit, every one for an external test and those of its
-# job_services for a service owner (job_service_urls), so a test whose result may be reused reads
-# no job's server.
+# and Bun macros add them to a test's env_inherit, every one for an external test (EXTERNAL_INHERIT)
+# and those of its job_services for a service owner (job_service_inherit), so a test whose result
+# may be reused reads no job's server.
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
@@ -77,6 +133,12 @@ JOB_URLS = [
     "LEGION_TEST_PG_DSN",
 ]
 
+# What an external test inherits from the job besides the variables it names: the job's server
+# URLs, and the job's PATH, which holds every tool the job's steps installed. A test whose result
+# may be reused takes neither: under --config=ci its PATH is one constant (.bazelrc), so it runs a
+# declared tool's program only as that declared tool (bazel/tools/defs.bzl).
+EXTERNAL_INHERIT = JOB_URLS + ["PATH"]
+
 def with_job_urls(env_inherit, urls):
     """env_inherit, with each of urls it does not name added."""
     return list(env_inherit) + [key for key in urls if key not in env_inherit]
@@ -84,6 +146,11 @@ def with_job_urls(env_inherit, urls):
 def job_service_urls(job_services):
     """The variables the services job_services names give a test, which an owner inherits from the job."""
     return [key for service in job_services for key in SERVICES[service].env]
+
+def job_service_inherit(job_services):
+    """What an owner of job_services inherits from the job: their URLs, and, since such an owner is
+    external, the job's PATH (EXTERNAL_INHERIT)."""
+    return job_service_urls(job_services) + (["PATH"] if job_services else [])
 
 def service_env(target, services, env):
     """The variables services give the test of target, a label for a refusal's text: each URL of
@@ -119,3 +186,36 @@ def service_data(services, data):
                 held.append(str(Label(label)))
                 data = data + [label]
     return data
+
+# The prefix of the tag that names each retained job service an owner's service_test reads
+# (job_services), from which go_test_part gives a part the same job_services.
+JOB_SERVICE_TAG = "job-service="
+
+def service_test_tags(tags, job_services):
+    """The tags of an owner's service_test: test_tags' tags of the target, less the sandbox exits,
+    which the owner runs without.
+
+    A sandbox exit says the target's tests read what no input of its key holds (the checkout, the
+    host's tools), and linux-sandbox mounts the host's files read-only, so the owner's sandbox does
+    not stop such a read: the external test_tags gave the target for it stays. An owner that reads
+    no job's server runs under block-network, so its tests reach nothing but the servers it
+    starts. One that also reads a job's server (job_services) needs requires-network to reach it,
+    and that server's state is an input of no key, so it stays external: cacheable does not lift
+    it. Such an owner also carries a JOB_SERVICE_TAG tag for each."""
+    kept = [tag for tag in without(tags, SANDBOX_EXITS + ["block-network"]) if not tag.startswith(JOB_SERVICE_TAG)]
+    if job_services:
+        return kept + ([] if "external" in kept else ["external"]) + ["requires-network"] + [JOB_SERVICE_TAG + service for service in job_services]
+    return kept + ["block-network"]
+
+def job_services_error(target, services, job_services):
+    """The refusal of an invalid mixed-ownership declaration of target (the macro and its label,
+    as service_env names it), or an empty string: job_services needs services of the target's own,
+    and no service is both."""
+    if not job_services:
+        return ""
+    if not services:
+        return "%s: job_services requires non-empty services" % target
+    for service in job_services:
+        if service in services:
+            return "%s: %s is in both services and job_services" % (target, service)
+    return ""

@@ -45,7 +45,7 @@ It runs in the project `chromium`, which shares its configuration with `chromium
 - A checkout of this repository whose driver directory holds no uncommitted change, since the driver it runs is the one that commit holds.
   Each commit named must be one this checkout holds or can fetch from `origin` by its full id.
 
-- `git`, `jq`, `kubectl`, `curl`, `tar`, `sha256sum` and `node`.
+- `git`, `jq`, `kubectl`, `curl`, `tar`, `sha256sum`, `node` and `python3`, which reads the `alone` job's image through `.github/scripts/ci_images.py`, the one normalization of the package's name.
 
 - `KUBECONFIG` naming the cluster where the Jobs are created.
   Under MultiKueue that is the manager: the driver reads each Job's status there and each pod's output from the bucket, never a pod's log.
@@ -62,7 +62,10 @@ It runs in the project `chromium`, which shares its configuration with `chromium
   "output_prefix": "out/<project>/<run name>/",
   "name_prefix": "<job name prefix>-",
   "build_job": {
-    "metadata": { "labels": { "<label>": "<value>" }, "annotations": {} },
+    "metadata": {
+      "labels": { "owner": "alice", "project": "acme", "<label>": "<value>" },
+      "annotations": {}
+    },
     "spec": {
       "template": {
         "metadata": { "labels": {}, "annotations": { "<size annotation>": "<value>" } },
@@ -70,12 +73,30 @@ It runs in the project `chromium`, which shares its configuration with `chromium
       }
     }
   },
-  "browser_job": { "the same shape": "for the browser Job" }
+  "browser_job": {
+    "metadata": {
+      "labels": { "owner": "alice", "project": "acme", "<label>": "<value>" },
+      "annotations": {}
+    },
+    "spec": {
+      "template": {
+        "metadata": { "labels": {}, "annotations": { "<size annotation>": "<value>" } },
+        "spec": { "nodeSelector": { "<node label>": "<value>" } }
+      }
+    }
+  }
 }
 ```
 
 Each prefix holds only letters, digits, `.`, `_`, `-` and `/`, and ends in `/`, so that it stays one word of the Jobs' input lists, holds no `:`, which separates the fields of every entry, and stays one part of an object's URL.
 `build_job` and `browser_job` are merged into `job-build.json` and `job-browser.json` with `jq`'s `*`: objects merge key by key, and a list in the site file replaces the template's, so the site file sets no container.
+Both `build_job.metadata.labels` and `browser_job.metadata.labels` must give `owner` as a string; `owner` has no environment fallback.
+For each Job, an explicit `metadata.labels.project` wins over `LEGION_PROJECT`; only an absent `project` key uses the environment value.
+An explicitly empty or invalid project is refused rather than replaced by the environment.
+Each owner and resolved project must match `^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$`: a lower-case letter first, a lower-case letter or digit last, only lower-case letters, digits, `_` and `-` between, and at most 63 characters.
+The driver refuses missing or invalid values before uploads or cluster calls.
+For each Job, it writes those resolved labels on the Job's metadata and pod template after merging the site file, replacing any template `owner` or `project` while preserving other labels.
+`LEGION_PROJECT` changes only the project labels, not the bucket, input or output prefixes, namespace, image or other settings.
 
 ## How to run it
 
@@ -87,7 +108,7 @@ KUBECONFIG=<kubeconfig> scripts/e2e/dispatch-browser-timing/drive.sh \
 - `--fixed` and `--base` are the two builds compared.
 
 - `--specs` is the commit whose browser rows, harness and server binaries run every case (default `--fixed`): it must hold `selection-in-view-cost.e2e.ts`, `block-places.e2e.ts` and `big-document.ts`.
-  Both Jobs run in the image that commit's `.github/workflows/dispatch-browser.yaml` gives its `alone` job, one of the CI images of `.github/ci-images.yaml`.
+  Both Jobs run in the image that commit's `.github/workflows/dispatch-browser.yaml` gives its `alone` job, one of the CI images of `.github/ci-images.yaml`, named `ghcr.io/…` with the `:443` the workflow writes taken off.
 
 To measure a merged change, `--fixed` and `--specs` are the commit that holds the merge, and `--base` is the merge's first parent.
 A `--fixed` build that publishes no placement reports reads `no reading` on the two profiled verdicts.

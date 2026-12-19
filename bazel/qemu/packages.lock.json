@@ -1,0 +1,324 @@
+{
+  "comment": "Debian bookworm's qemu-user 7.2 for both CI architectures, the last Debian release whose qemu-user is dynamically linked and so loads TCG plugins (trixie's is static), and the libraries under usr/lib it links, each unpacked without installation from the dated snapshot.debian.org archive, with Debian's own pool as the fallback. Each SHA-256 is the one that snapshot's Packages index gives the file, and each fallback must serve the same bytes. glibc, libgcc_s, libselinux and zlib are the host's, which the repository's host-runtime.json keys. plugin_header is QEMU v7.2.0's qemu-plugin.h, the header the insnwin plugin (insnwin.c) is built against, the same bytes from each source; a remote test's pod is to read both pins from this file too, through the runner change theorem-labs/agent-infra#13936.",
+  "plugin_header": {
+    "urls": [
+      "https://raw.githubusercontent.com/qemu/qemu/v7.2.0/include/qemu/qemu-plugin.h",
+      "https://gitlab.com/qemu-project/qemu/-/raw/v7.2.0/include/qemu/qemu-plugin.h"
+    ],
+    "sha256": "19f277b037d05a8bcb5069f2f81a465d177208e5903048a915c56627d4c3748e"
+  },
+  "packages": {
+    "qemu": {
+      "amd64": [
+        {
+          "name": "qemu-user",
+          "version": "1:7.2+dfsg-7+deb12u18+b3",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/q/qemu/qemu-user_7.2+dfsg-7+deb12u18+b3_amd64.deb",
+            "https://deb.debian.org/debian/pool/main/q/qemu/qemu-user_7.2+dfsg-7+deb12u18+b3_amd64.deb"
+          ],
+          "sha256": "02a7d6a2675a12dd7fdd474924295552470c0c933e0b543975887f493a84219f"
+        },
+        {
+          "name": "libcapstone4",
+          "version": "4.0.2-5",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/c/capstone/libcapstone4_4.0.2-5_amd64.deb",
+            "https://deb.debian.org/debian/pool/main/c/capstone/libcapstone4_4.0.2-5_amd64.deb"
+          ],
+          "sha256": "41277f0388184f6e3b9fc02eda3184afbc999314b25b77ed75e8049428bdfe5e"
+        },
+        {
+          "name": "libglib2.0-0",
+          "version": "2.74.6-2+deb12u9",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/g/glib2.0/libglib2.0-0_2.74.6-2+deb12u9_amd64.deb",
+            "https://deb.debian.org/debian/pool/main/g/glib2.0/libglib2.0-0_2.74.6-2+deb12u9_amd64.deb"
+          ],
+          "sha256": "7ff85197685d89e150e342b29a59aab1beee400050ba7da73de81cd999ffee5a"
+        },
+        {
+          "name": "libgnutls30",
+          "version": "3.7.9-2+deb12u7",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/g/gnutls28/libgnutls30_3.7.9-2+deb12u7_amd64.deb",
+            "https://deb.debian.org/debian/pool/main/g/gnutls28/libgnutls30_3.7.9-2+deb12u7_amd64.deb"
+          ],
+          "sha256": "30abec8c824feb1d2d7e9000a34083cccd19d139625e1b21547e3ac53b922f8e"
+        },
+        {
+          "name": "libnuma1",
+          "version": "2.0.16-1",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/n/numactl/libnuma1_2.0.16-1_amd64.deb",
+            "https://deb.debian.org/debian/pool/main/n/numactl/libnuma1_2.0.16-1_amd64.deb"
+          ],
+          "sha256": "639e1ab6bd66ead40db8a22c332d7199679fa22db261cac34444eb8eb4c17dda"
+        },
+        {
+          "name": "liburing2",
+          "version": "2.3-3",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/libu/liburing/liburing2_2.3-3_amd64.deb",
+            "https://deb.debian.org/debian/pool/main/libu/liburing/liburing2_2.3-3_amd64.deb"
+          ],
+          "sha256": "c23077e3640e6cb4b819c134b3f41d5cf21b3edac099654b1b4142c3069a39a3"
+        },
+        {
+          "name": "libgmp10",
+          "version": "2:6.2.1+dfsg1-1.1",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/g/gmp/libgmp10_6.2.1+dfsg1-1.1_amd64.deb",
+            "https://deb.debian.org/debian/pool/main/g/gmp/libgmp10_6.2.1+dfsg1-1.1_amd64.deb"
+          ],
+          "sha256": "187aedef2ed763f425c1e523753b9719677633c7eede660401739e9c893482bd"
+        },
+        {
+          "name": "libhogweed6",
+          "version": "3.8.1-2",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/n/nettle/libhogweed6_3.8.1-2_amd64.deb",
+            "https://deb.debian.org/debian/pool/main/n/nettle/libhogweed6_3.8.1-2_amd64.deb"
+          ],
+          "sha256": "ed8185c28b2cb519744a5a462dcd720d3b332c9b88a1d0002eac06dc8550cb94"
+        },
+        {
+          "name": "libidn2-0",
+          "version": "2.3.3-1+b1",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/libi/libidn2/libidn2-0_2.3.3-1+b1_amd64.deb",
+            "https://deb.debian.org/debian/pool/main/libi/libidn2/libidn2-0_2.3.3-1+b1_amd64.deb"
+          ],
+          "sha256": "d50716d5824083d667427817d506b45d3f59dc77e1ca52de000f3f62d4918afa"
+        },
+        {
+          "name": "libnettle8",
+          "version": "3.8.1-2",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/n/nettle/libnettle8_3.8.1-2_amd64.deb",
+            "https://deb.debian.org/debian/pool/main/n/nettle/libnettle8_3.8.1-2_amd64.deb"
+          ],
+          "sha256": "45922e6e289ffd92f0f92d2bb9159e84236ff202d552a461bf10e5335b3f0261"
+        },
+        {
+          "name": "libp11-kit0",
+          "version": "0.24.1-2",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/p/p11-kit/libp11-kit0_0.24.1-2_amd64.deb",
+            "https://deb.debian.org/debian/pool/main/p/p11-kit/libp11-kit0_0.24.1-2_amd64.deb"
+          ],
+          "sha256": "251330faddbf013f060fcdb41f4b0c037c8a6e89ba7c09b04bfcc4e3f0807b22"
+        },
+        {
+          "name": "libtasn1-6",
+          "version": "4.19.0-2+deb12u1",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/libt/libtasn1-6/libtasn1-6_4.19.0-2+deb12u1_amd64.deb",
+            "https://deb.debian.org/debian/pool/main/libt/libtasn1-6/libtasn1-6_4.19.0-2+deb12u1_amd64.deb"
+          ],
+          "sha256": "2c27c613b69be248d09432839ea3d3382f6ee27fabaa65987aa2d884cd00afda"
+        },
+        {
+          "name": "libunistring2",
+          "version": "1.0-2",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/libu/libunistring/libunistring2_1.0-2_amd64.deb",
+            "https://deb.debian.org/debian/pool/main/libu/libunistring/libunistring2_1.0-2_amd64.deb"
+          ],
+          "sha256": "d466bbfe011d764d793c1d9d777cad9c7cf65b938e11598f27408171ad95a951"
+        },
+        {
+          "name": "libffi8",
+          "version": "3.4.4-1",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/libf/libffi/libffi8_3.4.4-1_amd64.deb",
+            "https://deb.debian.org/debian/pool/main/libf/libffi/libffi8_3.4.4-1_amd64.deb"
+          ],
+          "sha256": "6d9f6c25c30efccce6d4bceaa48ea86c329a3432abb360a141f76ac223a4c34a"
+        },
+        {
+          "name": "libpcre2-8-0",
+          "version": "10.42-1",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/p/pcre2/libpcre2-8-0_10.42-1_amd64.deb",
+            "https://deb.debian.org/debian/pool/main/p/pcre2/libpcre2-8-0_10.42-1_amd64.deb"
+          ],
+          "sha256": "030db54f4d76cdfe2bf0e8eb5f9efea0233ab3c7aa942d672c7b63b52dbaf935"
+        },
+        {
+          "name": "libmount1",
+          "version": "2.38.1-5+deb12u3",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/u/util-linux/libmount1_2.38.1-5+deb12u3_amd64.deb",
+            "https://deb.debian.org/debian/pool/main/u/util-linux/libmount1_2.38.1-5+deb12u3_amd64.deb"
+          ],
+          "sha256": "f46e2d6b006951825adde9757790b6609d7c66c7700f9b68f3db913eaac323c3"
+        },
+        {
+          "name": "libblkid1",
+          "version": "2.38.1-5+deb12u3",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/u/util-linux/libblkid1_2.38.1-5+deb12u3_amd64.deb",
+            "https://deb.debian.org/debian/pool/main/u/util-linux/libblkid1_2.38.1-5+deb12u3_amd64.deb"
+          ],
+          "sha256": "5a083377f29191cafcdf0f91ec124349b4a7895b531556633a136e43c6d53943"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "qemu-user",
+          "version": "1:7.2+dfsg-7+deb12u18+b3",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/q/qemu/qemu-user_7.2+dfsg-7+deb12u18+b3_arm64.deb",
+            "https://deb.debian.org/debian/pool/main/q/qemu/qemu-user_7.2+dfsg-7+deb12u18+b3_arm64.deb"
+          ],
+          "sha256": "5b431289944318d7b8dc7a050eabd443616bdde6c44cb643c06fc83f8de13a7b"
+        },
+        {
+          "name": "libcapstone4",
+          "version": "4.0.2-5",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/c/capstone/libcapstone4_4.0.2-5_arm64.deb",
+            "https://deb.debian.org/debian/pool/main/c/capstone/libcapstone4_4.0.2-5_arm64.deb"
+          ],
+          "sha256": "80f8a46aeb0ac7f9f7b355729ba571a58aed31b98d0dbcba634f80c7b49d2663"
+        },
+        {
+          "name": "libglib2.0-0",
+          "version": "2.74.6-2+deb12u9",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/g/glib2.0/libglib2.0-0_2.74.6-2+deb12u9_arm64.deb",
+            "https://deb.debian.org/debian/pool/main/g/glib2.0/libglib2.0-0_2.74.6-2+deb12u9_arm64.deb"
+          ],
+          "sha256": "61d92fffada7e27fc0ed9d23e047b45bca3b2e3bfe1a918f4ec16559282859f4"
+        },
+        {
+          "name": "libgnutls30",
+          "version": "3.7.9-2+deb12u7",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/g/gnutls28/libgnutls30_3.7.9-2+deb12u7_arm64.deb",
+            "https://deb.debian.org/debian/pool/main/g/gnutls28/libgnutls30_3.7.9-2+deb12u7_arm64.deb"
+          ],
+          "sha256": "84f7f70084c9179d6670f4a6ebdf32adc36c6e4741a3a118104377e18cfa977f"
+        },
+        {
+          "name": "libnuma1",
+          "version": "2.0.16-1",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/n/numactl/libnuma1_2.0.16-1_arm64.deb",
+            "https://deb.debian.org/debian/pool/main/n/numactl/libnuma1_2.0.16-1_arm64.deb"
+          ],
+          "sha256": "b4ed2547f387eb2e97d13c0b423b034d2a4d052b2131dfe043e45a84915452c5"
+        },
+        {
+          "name": "liburing2",
+          "version": "2.3-3",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/libu/liburing/liburing2_2.3-3_arm64.deb",
+            "https://deb.debian.org/debian/pool/main/libu/liburing/liburing2_2.3-3_arm64.deb"
+          ],
+          "sha256": "840486327052df397d78966e9d65d35404cfe0c1eaa2953842cffba427f8ffdf"
+        },
+        {
+          "name": "libgmp10",
+          "version": "2:6.2.1+dfsg1-1.1",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/g/gmp/libgmp10_6.2.1+dfsg1-1.1_arm64.deb",
+            "https://deb.debian.org/debian/pool/main/g/gmp/libgmp10_6.2.1+dfsg1-1.1_arm64.deb"
+          ],
+          "sha256": "9906387c1dd806518c915bd8616d072c741061d7fa26b222e52763456060b31a"
+        },
+        {
+          "name": "libhogweed6",
+          "version": "3.8.1-2",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/n/nettle/libhogweed6_3.8.1-2_arm64.deb",
+            "https://deb.debian.org/debian/pool/main/n/nettle/libhogweed6_3.8.1-2_arm64.deb"
+          ],
+          "sha256": "e653a1a7e5a44be0f7b6443dc6ac865d2504e49149660fc253655245965e157f"
+        },
+        {
+          "name": "libidn2-0",
+          "version": "2.3.3-1+b1",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/libi/libidn2/libidn2-0_2.3.3-1+b1_arm64.deb",
+            "https://deb.debian.org/debian/pool/main/libi/libidn2/libidn2-0_2.3.3-1+b1_arm64.deb"
+          ],
+          "sha256": "12a3efc056671bf1c1bed4c3444c2559c8d5e0c158a13316fc728f263b83ddc4"
+        },
+        {
+          "name": "libnettle8",
+          "version": "3.8.1-2",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/n/nettle/libnettle8_3.8.1-2_arm64.deb",
+            "https://deb.debian.org/debian/pool/main/n/nettle/libnettle8_3.8.1-2_arm64.deb"
+          ],
+          "sha256": "c945ff210df69cf7b95e935b8fa936e81c1c1f475355e3d5db83510b174f0cd6"
+        },
+        {
+          "name": "libp11-kit0",
+          "version": "0.24.1-2",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/p/p11-kit/libp11-kit0_0.24.1-2_arm64.deb",
+            "https://deb.debian.org/debian/pool/main/p/p11-kit/libp11-kit0_0.24.1-2_arm64.deb"
+          ],
+          "sha256": "d1f1f55023e9fc085b9ebfc9c4113d2d2dab2dc6b81a337f274b75c95ad8dc0a"
+        },
+        {
+          "name": "libtasn1-6",
+          "version": "4.19.0-2+deb12u1",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/libt/libtasn1-6/libtasn1-6_4.19.0-2+deb12u1_arm64.deb",
+            "https://deb.debian.org/debian/pool/main/libt/libtasn1-6/libtasn1-6_4.19.0-2+deb12u1_arm64.deb"
+          ],
+          "sha256": "7e80513007e8a71b5e737d3307dedbb06712f9cfed05ec2fad6fc00de460cc5f"
+        },
+        {
+          "name": "libunistring2",
+          "version": "1.0-2",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/libu/libunistring/libunistring2_1.0-2_arm64.deb",
+            "https://deb.debian.org/debian/pool/main/libu/libunistring/libunistring2_1.0-2_arm64.deb"
+          ],
+          "sha256": "05b0b7700bfe269ff7af61f45e92055d7ef4c532c9584e4e2a352cf0bd4de5b1"
+        },
+        {
+          "name": "libffi8",
+          "version": "3.4.4-1",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/libf/libffi/libffi8_3.4.4-1_arm64.deb",
+            "https://deb.debian.org/debian/pool/main/libf/libffi/libffi8_3.4.4-1_arm64.deb"
+          ],
+          "sha256": "80b5c36177dc0e29d531c7eddbed3cc7355cb490e49f8cfa5959572d161f27b3"
+        },
+        {
+          "name": "libpcre2-8-0",
+          "version": "10.42-1",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/p/pcre2/libpcre2-8-0_10.42-1_arm64.deb",
+            "https://deb.debian.org/debian/pool/main/p/pcre2/libpcre2-8-0_10.42-1_arm64.deb"
+          ],
+          "sha256": "b2448d0a8a3db7fbeac231e7ef93811346c1fb5f96ccf6f631701d8a4eb39206"
+        },
+        {
+          "name": "libmount1",
+          "version": "2.38.1-5+deb12u3",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/u/util-linux/libmount1_2.38.1-5+deb12u3_arm64.deb",
+            "https://deb.debian.org/debian/pool/main/u/util-linux/libmount1_2.38.1-5+deb12u3_arm64.deb"
+          ],
+          "sha256": "b48877c1e60c2589d9e17f72d782cd2ab8a3fdaeda54f05920bcb26c9404b1e8"
+        },
+        {
+          "name": "libblkid1",
+          "version": "2.38.1-5+deb12u3",
+          "urls": [
+            "https://snapshot.debian.org/archive/debian/20261125T000000Z/pool/main/u/util-linux/libblkid1_2.38.1-5+deb12u3_arm64.deb",
+            "https://deb.debian.org/debian/pool/main/u/util-linux/libblkid1_2.38.1-5+deb12u3_arm64.deb"
+          ],
+          "sha256": "6c462ce69d08f1ddaa9a77bbdad4af8e289267095599eb8e92a9ab3ea21cdc41"
+        }
+      ]
+    }
+  }
+}

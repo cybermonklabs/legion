@@ -10,10 +10,11 @@
 # a new container on the pinned image, list and count them again there, and remove the dump, while
 # the old container stays, stopped and renamed, its removal left to the person as the refusal's
 # last line of text; the script itself never stops, renames, removes, starts or creates anything
-# for it. A `dispatch-pg` on the pinned image is reused only where its server, read once it accepts
-# connections, preloads both pg_stat_statements and pg_textsearch and runs with
-# pg_textsearch.compress_segments off. A server missing either library, or with the compression on,
-# is refused with the same commands. The printed listing, dump, dump check, run and restore lines are replayed through bash
+# for it. A `dispatch-pg` on the pinned image is reused only where it has a 1 GiB /dev/shm and its
+# server, read once it accepts connections, preloads both pg_stat_statements and pg_textsearch and
+# runs with pg_textsearch.compress_segments off. One with a smaller /dev/shm, a server missing
+# either library, or one with the compression on, is refused with the same commands. The printed
+# listing, dump, dump check, run and restore lines are replayed through bash
 # to prove they paste as they read.
 # Its `quote`, which prints those commands, is held to fixtures/shell-quote.json, the table
 # packages/dispatch's shellQuote test reads too, so the two copies of the rule cannot drift apart.
@@ -35,9 +36,9 @@ readonly stale_id="sha256:eb4759788a2182f08257135e61a34f2cfc3c2914079f3465d64ee6
 readonly url="DATABASE_URL=postgres://postgres:dispatch@127.0.0.1:55432/dispatch?sslmode=disable"
 
 # The fake docker. FAKE_CONTAINER=absent makes `container inspect` fail; otherwise the container
-# runs image FAKE_IMAGE_ID (created as FAKE_CONFIG_IMAGE) and is running when FAKE_RUNNING=true,
-# and its server accepts connections, preloads FAKE_PRELOAD (its shared_preload_libraries) and runs
-# with pg_textsearch.compress_segments FAKE_COMPRESSION.
+# runs image FAKE_IMAGE_ID (created as FAKE_CONFIG_IMAGE) with a /dev/shm of FAKE_SHM bytes and is
+# running when FAKE_RUNNING=true, and its server accepts connections, preloads FAKE_PRELOAD (its
+# shared_preload_libraries) and runs with pg_textsearch.compress_segments FAKE_COMPRESSION.
 # The pinned image is present when FAKE_PINNED_PRESENT=true.
 cat >"${temporary_dir}/bin/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -48,6 +49,7 @@ case "$1 $2" in
     case "$*" in
       *"{{.Image}}"*) printf '%s\n' "$FAKE_IMAGE_ID" ;;
       *"{{.State.Running}}"*) printf '%s\n' "$FAKE_RUNNING" ;;
+      *"{{.HostConfig.ShmSize}}"*) printf '%s\n' "$FAKE_SHM" ;;
       *"{{json .Config.Cmd}}"*) printf '%s\n' "$FAKE_COMMAND" ;;
       *"{{.Config.Image}}"*) printf '%s\n' "$FAKE_CONFIG_IMAGE" ;;
       "container inspect dispatch-pg") printf '[{}]\n' ;;
@@ -92,7 +94,7 @@ run_case() {
   : >"$calls"
   status=0
   env PATH="${temporary_dir}/bin:${PATH}" FAKE_CALLS="$calls" FAKE_PINNED_ID="$pinned_id" \
-    FAKE_CONTAINER=present FAKE_PINNED_PRESENT=true FAKE_RUNNING=true FAKE_PRELOAD=pg_stat_statements,pg_textsearch FAKE_COMPRESSION=off \
+    FAKE_CONTAINER=present FAKE_PINNED_PRESENT=true FAKE_RUNNING=true FAKE_SHM=1073741824 FAKE_PRELOAD=pg_stat_statements,pg_textsearch FAKE_COMPRESSION=off \
     FAKE_COMMAND='["-c","shared_preload_libraries=pg_stat_statements,pg_textsearch","-c","pg_textsearch.compress_segments=off"]' FAKE_IMAGE_ID="$pinned_id" FAKE_CONFIG_IMAGE="$pinned" \
     "$@" bash "$script" >"$out" 2>"$err" || status=$?
 }
@@ -102,10 +104,10 @@ read_only() {
 }
 
 run_case FAKE_CONTAINER=absent
-if [ "$status" -ne 0 ] || [ "$(cat "$out")" != "$url" ] || ! grep -qxF "run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 $pinned -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off" "$calls"; then
-  fail "no dispatch-pg: created from the pinned image, preloading pg_stat_statements and pg_textsearch, compression off"
+if [ "$status" -ne 0 ] || [ "$(cat "$out")" != "$url" ] || ! grep -qxF "run -d --name dispatch-pg --cpus 2 --memory 2g --shm-size 1g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 $pinned -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off" "$calls"; then
+  fail "no dispatch-pg: created from the pinned image with a 1 GiB /dev/shm, preloading pg_stat_statements and pg_textsearch, compression off"
 else
-  printf 'PASS: no dispatch-pg: created from the pinned image, preloading pg_stat_statements and pg_textsearch, compression off, URL printed\n'
+  printf 'PASS: no dispatch-pg: created from the pinned image with a 1 GiB /dev/shm, preloading pg_stat_statements and pg_textsearch, compression off, URL printed\n'
 fi
 
 run_case
@@ -137,6 +139,20 @@ if [ "$status" -eq 0 ] || grep -q '^start ' "$calls" || ! grep -q 'created witho
 else
   printf 'PASS: a stopped dispatch-pg with only a flag substring is refused without starting\n'
 fi
+
+# A dispatch-pg on the pinned image with docker's default 64 MiB /dev/shm, running or stopped:
+# docker sets /dev/shm only when it creates a container, so it is refused, nothing changed and
+# nothing started, with a sequence whose new container has the 1 GiB.
+for running in true false; do
+  run_case FAKE_SHM=67108864 FAKE_RUNNING="$running"
+  if [ "$status" -ne 1 ] || [ -s "$out" ] || ! read_only \
+    || ! grep -qF "dev-postgres: dispatch-pg runs the pinned $pinned, but its /dev/shm is 67108864 bytes, not 1 GiB" "$err" \
+    || ! grep -qF -- "docker run -d --name dispatch-pg --cpus 2 --memory 2g --shm-size 1g " "$err"; then
+    fail "a dispatch-pg on the pinned image with a 64 MiB /dev/shm (running $running): refused, nothing changed"
+  else
+    printf 'PASS: a dispatch-pg on the pinned image with a 64 MiB /dev/shm (running %s): refused with a run line that has the 1 GiB, nothing changed\n' "$running"
+  fi
+done
 
 # A stopped dispatch-pg on the pinned image with both libraries and an extra one: start it,
 # wait for it, read its shared_preload_libraries, then reuse it.
@@ -173,7 +189,7 @@ readonly sequence=(
   "$trailer_command"
   "docker stop dispatch-pg"
   "docker rename dispatch-pg $backup"
-  "docker run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 $pinned -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off"
+  "docker run -d --name dispatch-pg --cpus 2 --memory 2g --shm-size 1g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 $pinned -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off"
   "$wait_ready"
   "docker exec -i dispatch-pg psql -h 127.0.0.1 -U postgres -q -f - < '$dump'"
   "$list_databases"
@@ -269,7 +285,7 @@ replayed_run="$(replay "$printed_run" </dev/null)"
 replayed_restore="$(replay "$printed_restore" </dev/null)"
 want_list="$(printf '%s\n' exec dispatch-pg psql -U postgres -Atc 'select datname from pg_database where not datistemplate and datallowconn and datconnlimit <> -2 order by 1')"
 want_dump="$(printf '%s\n' exec dispatch-pg pg_dumpall -U postgres --clean --if-exists)"
-want_run="$(printf '%s\n' run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 "$pinned" -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off)"
+want_run="$(printf '%s\n' run -d --name dispatch-pg --cpus 2 --memory 2g --shm-size 1g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 "$pinned" -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off)"
 want_restore="$(printf '%s\n' exec -i dispatch-pg psql -h 127.0.0.1 -U postgres -q -f - "$want_dump")"
 if [ -z "$printed_list" ] || [ -z "$printed_dump" ] || [ -z "$printed_trailer" ] || [ -z "$printed_run" ] \
   || [ -z "$printed_restore" ] || [ "$replayed_list" != "$want_list" ] || [ -n "$replayed_dump" ] \
@@ -401,26 +417,38 @@ fi
 # printed before the dump; otherwise the checks pass a move that lost every row, or fail a good
 # one. Every printed line is replayed as printed on two real PostgreSQL clusters, a fake docker
 # mapping `dispatch-pg` to the old cluster until the rename and to the new one, which holds the
-# database POSTGRES_DB names, from `docker run` on. Skipped, saying so, where no PostgreSQL server
-# binaries are found, except under GitHub Actions, whose ubuntu runners ship them under
-# /usr/lib/postgresql, where their absence fails.
+# database POSTGRES_DB names, from `docker run` on. The clusters run the server the target declares:
+# DEV_POSTGRES_SERVER is the runfiles path of bin/postgres of //bazel/postgres's checksum-pinned
+# PostgreSQL 18 (BUILD.bazel), and initdb, pg_ctl and psql are the files beside it. Under GitHub
+# Actions that declared server is required, so the replay never runs on a server the target's key
+# does not hold. Run by hand with no DEV_POSTGRES_SERVER, it takes initdb from PATH or the newest
+# /usr/lib/postgresql/*/bin, and is skipped, saying so, where there is none.
 pg_bindir=""
-if command -v initdb >/dev/null 2>&1; then
-  pg_bindir="$(dirname "$(command -v initdb)")"
-else
-  while IFS= read -r candidate; do
-    if [ -x "${candidate}/initdb" ]; then
-      pg_bindir="$candidate"
-      break
-    fi
-  done < <(printf '%s\n' /usr/lib/postgresql/*/bin | sort -V -r)
+if [ -n "${DEV_POSTGRES_SERVER:-}" ]; then
+  declared="${TEST_SRCDIR:-}/${DEV_POSTGRES_SERVER}"
+  if [ -n "${TEST_SRCDIR:-}" ] && [ -x "$declared" ] && [ -x "$(dirname "$declared")/initdb" ]; then
+    pg_bindir="$(dirname "$declared")"
+  fi
+elif [ "${GITHUB_ACTIONS:-}" != true ]; then
+  if command -v initdb >/dev/null 2>&1; then
+    pg_bindir="$(dirname "$(command -v initdb)")"
+  else
+    while IFS= read -r candidate; do
+      if [ -x "${candidate}/initdb" ]; then
+        pg_bindir="$candidate"
+        break
+      fi
+    done < <(printf '%s\n' /usr/lib/postgresql/*/bin | sort -V -r)
+  fi
 fi
-if [ -z "$pg_bindir" ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
-  printf 'FAIL: the move replay found no PostgreSQL server binaries (no initdb on PATH or under /usr/lib/postgresql/*/bin), which GitHub Actions ubuntu runners ship\n'
+if [ -z "$pg_bindir" ] && { [ -n "${DEV_POSTGRES_SERVER:-}" ] || [ "${GITHUB_ACTIONS:-}" = true ]; }; then
+  printf 'FAIL: the move replay found no declared PostgreSQL server: DEV_POSTGRES_SERVER is %s, and under TEST_SRCDIR %s it names no postgres with an initdb beside it\n' \
+    "${DEV_POSTGRES_SERVER:-unset}" "${TEST_SRCDIR:-unset}"
   failures=$((failures + 1))
 elif [ -z "$pg_bindir" ]; then
   printf 'SKIP: the move replay on real clusters (no PostgreSQL server binaries: no initdb on PATH or under /usr/lib/postgresql/*/bin)\n'
 else
+  printf 'the move replay runs %s from %s\n' "$("${pg_bindir}/postgres" --version)" "$pg_bindir"
   mkdir -p "${temporary_dir}/bin-pg"
   cat >"${temporary_dir}/bin-pg/docker" <<'EOF'
 #!/usr/bin/env bash

@@ -22,6 +22,7 @@ go_library(
 
 go_test(
     name = "envoy_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "account_token_test.go",
         "call_deadline_test.go",
@@ -33,7 +34,6 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":envoy"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // movedStreamURL and movedDaemonURL stand in for the daemon's own addresses after it moved:
@@ -27,8 +28,8 @@ const (
 )
 
 // secondRuntime builds another Runtime over g's same fake cluster state, with testOptions' shape,
-// g's BootTimeout, and move's changes (the addresses a restarted daemon hands its role processes),
-// on g's own context and store:
+// g's BootTimeout and mark client, and move's changes (the addresses a restarted daemon hands its
+// role processes), on g's own context and store:
 // the fake controller started in newRig, which goes on reconciling whichever Runtime's patches
 // land, is this package's stand-in for the one real Agent Sandbox controller that ever serves a
 // cluster, whatever daemon address last wrote its Sandboxes. This is how a daemon's own move to a
@@ -41,6 +42,7 @@ func secondRuntime(t *testing.T, g *rig, move func(*Options)) (restarted func() 
 	opts.Conns = g.conns
 	opts.Now = func() time.Time { return *g.now.Load() }
 	opts.BootTimeout = g.opts.BootTimeout
+	opts.MarkClient = g.opts.MarkClient
 	if g.store != nil {
 		opts.Store = g.store
 	}
@@ -49,6 +51,7 @@ func secondRuntime(t *testing.T, g *rig, move func(*Options)) (restarted func() 
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.gatewayClassBoot.Store(testGatewayClassBoot)
 	g.startWatched(func() error { return r.start(g.ctx, g.clients) })
 	return func() *Runtime {
 		g.r = r
@@ -187,6 +190,51 @@ func TestAnIssuePodDialingAStaleStreamIsReplacedAndEveryRoleResumesIntoTheNewPod
 	}
 	if obs, err := r2.Probe(g.ctx, newReviewer); err != nil || obs.Kind != runtime.Alive {
 		t.Fatalf("Probe the reviewer in the new pod: %+v, %v; want Alive", obs, err)
+	}
+}
+
+// The relaunch of a role whose launcher dials the stream the daemon moved from stops the process
+// before its start (the supervisor's stopsFirst). That stop is refused at once, naming the moved
+// stream, with nothing sent and the claim kept in the watch: the launcher never reaches this
+// daemon, and one whose connection is gone keeps its child. The relaunch goes on to its Resume,
+// which replaces the pod, and the role's next generation runs in the new one.
+func TestAStopFirstRelaunchOfARoleOnAMovedStreamIsRefusedItsStopAndReplacesThePod(t *testing.T) {
+	t.Parallel()
+	// BootTimeout is the bound the refusal is measured against: the refusal makes no wait, while a
+	// stop waiting for a launcher that never connects takes a boot timeout and the termination grace.
+	g := newRig(t, nil, withMeasuredBootTimeout(testwait.Bounded(t, time.Minute, time.Second)))
+	tester := workerSpec(t)
+	testerLoc := g.spawn(tester)
+	r2 := secondRuntime(t, g, moveStream)()
+	readopt(t, g.ctx, r2, testerLoc)
+	stops := stopsSent(g, workerToken)
+
+	began := time.Now()
+	err := r2.Suspend(g.ctx, testerLoc)
+	took := time.Since(began)
+	if moved := (movedAddress{connectFlag, testOptions().StreamURL, movedStreamURL}).String(); err == nil || !strings.Contains(err.Error(), moved) {
+		t.Fatalf("the relaunch's stop of the tester = %v after %s, want a refusal naming %q", err, took, moved)
+	}
+	if took >= g.opts.BootTimeout {
+		t.Fatalf("the relaunch's stop of the tester took %s, want its refusal before the boot timeout %s", took, g.opts.BootTimeout)
+	}
+	if watched, ok := r2.recorded(workerToken); !ok || watched.Incarnation != testerLoc.Incarnation {
+		t.Fatalf("the refused stop left the watch holding %+v (%t), want the tester's process %s still in it", watched, ok, testerLoc.Incarnation)
+	}
+	if got := stopsSent(g, workerToken); got != stops {
+		t.Fatalf("%d stops sent, want the %d before the relaunch: no launcher reaches this daemon", got, stops)
+	}
+
+	tester.Generation, tester.BootToken, tester.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
+	newTester, err := r2.Resume(g.ctx, &testerLoc, tester)
+	if err != nil {
+		t.Fatalf("Resume the tester after its refused stop: %v", err)
+	}
+	if newTester.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
+		t.Fatalf("Resume kept the pod %s; the pod dialing the moved stream was not replaced", testerLoc.Sandbox.PodUID)
+	}
+	if obs, err := r2.Probe(g.ctx, newTester); err != nil || obs.Kind != runtime.Alive {
+		t.Fatalf("Probe the replaced pod's tester: %+v, %v; want Alive", obs, err)
 	}
 }
 
@@ -637,13 +685,13 @@ func servedOwnerDirs(t *testing.T, repos []ghrepo.Repository) []string {
 	served := servesOneOf(listed)
 	renames := ghrepo.MustRenames(smokeRename)
 	installed := appauth.NewInstalled()
-	credential := appauth.GitHubCredential(sourceOf(&namedLeases{}, installedOnServed{repos: listed}), served, renames, installed, nil, appauth.RoleApps{}, nil)
+	credential := appauth.GitHubCredential(sourceOf(&namedLeases{}, installedOnServed{repos: listed}), served, renames, installed, nil, appauth.RoleApps{}, claimsOfListed(listed), nil)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
 		if _, err := credential(context.Background(), "", role, recordedSmoke); err != nil {
 			t.Fatalf("the %s's bundle: %v", role, err)
 		}
 	}
-	return appauth.GitHubDirs(served, renames, installed, nil, appauth.Roles, recordedSmoke)
+	return appauth.GitHubDirs(served, renames, installed, nil, listed, appauth.Roles, recordedSmoke)
 }
 
 // A pod created before this change, whose gh volume projects one directory for each owner the

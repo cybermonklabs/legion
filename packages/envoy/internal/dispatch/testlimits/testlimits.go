@@ -12,14 +12,14 @@ import (
 // MaxProcessesAtOnce is the most Dispatch server processes one test binary runs at once against
 // one Postgres. The count is the binary's, not one test's: parallel root tests in the binary share
 // its slots. It is not the server's: a lane can run other package binaries on the same server at
-// once (envoy-go's unit step runs cmd/dispatch's untagged tests beside the module's other
-// packages), and their connections take none of these slots. A process counts from its start
-// until it exits, which is what it holds connections for. Every start takes one of this many slots
-// first (dispatchSlots, cmd/dispatch/process_slots_test.go, says how), and a test that asks for
-// more at once is refused by name.
+// once (a CI test leg runs //packages/envoy/cmd/dispatch:dispatch_multiprocess_test beside the
+// other targets that read the job's Postgres), and their connections take none of these slots. A
+// process counts from its start until it exits, which is what it holds connections for. Every
+// start takes one of this many slots first (dispatchSlots, cmd/dispatch/process_slots_test.go,
+// says how), and a test that asks for more at once is refused by name.
 //
 // The server cost is connections: 8 x store.ConnectionsPerTestProcess + SuiteHeadroom + 3
-// reserved = 1031 (FullSizeServerConnections plus the reserve), under the 1038 every CI Postgres
+// reserved = 1055 (FullSizeServerConnections plus the reserve), the 1055 every CI Postgres
 // service allows (.github/scripts/postgres-service-settings.sh).
 //
 // TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget runs this many on purpose,
@@ -50,8 +50,8 @@ const ServerConnections = RequiredConnections + SuiteHeadroom
 // (superuser_reserved_connections) at which a test server gets no budget from PoolBudget:
 // MaxProcessesAtOnce processes of store.ConnectionsPerTestProcess each, the test hooks' listener
 // counted, beside SuiteHeadroom. Every CI Postgres service allows it
-// (.github/scripts/postgres-service-settings.sh), and .github/scripts/pg-connection-ceiling.sh
-// checks it.
+// (.github/scripts/postgres-service-settings.sh), which TestEveryCIPostgresServiceAllowsAFullSizeServer
+// checks.
 const FullSizeServerConnections = MaxProcessesAtOnce*store.ConnectionsPerTestProcess + SuiteHeadroom
 
 // MinServerConnections is the fewest connections a test server must allow beyond its superuser
@@ -77,7 +77,7 @@ func PoolBudget(maxConnections, reserved int) (int, error) {
 		"(testlimits.SuiteHeadroom), and one process needs %d with every pool at its smallest (store.MinBudget). "+
 		"Restart the server with -c max_connections=%d or more (testlimits.MinServerConnections plus the reserve). "+
 		"From %d (testlimits.FullSizeServerConnections plus the reserve), as every CI lane's server allows "+
-		"(.github/scripts/postgres-service-settings.sh, which .github/scripts/pg-connection-ceiling.sh checks), "+
+		"(.github/scripts/postgres-service-settings.sh), "+
 		"PoolBudget gives no budget",
 		maxConnections, reserved, MaxProcessesAtOnce, max(budget, 0), SuiteHeadroom, store.MinBudget(),
 		MinServerConnections()+reserved, FullSizeServerConnections+reserved)

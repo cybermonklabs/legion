@@ -207,7 +207,7 @@ function AgentExchangeReply({
           : {
               answeredBy: answer?.author,
               attempts: deliveryAttempts(reply.deliveries ?? [], rowTarget(agent), reply.target),
-              retry: replyRetry(capabilities, retry),
+              retry: replyRetry({ judged: capabilities }, retry),
               targetName: rowTarget(agent),
             }
       }
@@ -283,9 +283,7 @@ function AgentTargetedMessage({
           </QuotableText>
         </>
       }
-      canAside={capabilitiesForTarget(read.message.target, liveAgents)?.includes("aside") !== false}
-      canBtw={capabilitiesForTarget(read.message.target, liveAgents)?.includes("btw") !== false}
-      canSteer={capabilitiesForTarget(read.message.target, liveAgents)?.includes("steer") !== false}
+      capabilities={{ judged: capabilitiesForTarget(read.message.target, liveAgents) }}
       deleted={postDeletion(read.message)}
       deliveries={deliveryAttempts(
         read.message.deliveries ?? [],
@@ -1832,6 +1830,7 @@ export function AgentsPage(): ReactNode {
               body={draft}
               chosenOpen={chosenOpen}
               delivery={delivery}
+              fieldRef={composition.field}
               mode={{
                 composed: composedBroadcast(
                   { ...composition, delivery },

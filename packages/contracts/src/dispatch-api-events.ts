@@ -13,6 +13,7 @@ import type {
   ThreadFollowerEventPayload,
 } from "./dispatch-api-comments";
 import type {
+  AccessGroupChangedEventPayload,
   ArchitectureSourceUpdatedEventPayload,
   ArchitectureSyncedEventPayload,
   ArchitectureSyncFailedEventPayload,
@@ -40,6 +41,7 @@ import type {
 import type {
   CheckResultEventPayload,
   CheckResultRetractedEventPayload,
+  CheckStateChangedEventPayload,
   ChildEventPayload,
   ChildStatusEventPayload,
   DeployRecordedEventPayload,
@@ -102,6 +104,20 @@ export const DispatchServerStartedPayloadSchema = z.strictObject({
 
 export type DispatchServerStartedPayload = z.output<typeof DispatchServerStartedPayloadSchema>;
 
+/** A verified GitHub event ended repository authority.
+ * Numeric ids match X-Dispatch-Snippet-Repository-ID.
+ * Every repository is affected when every_repository is true.
+ * This ownerless event grants nothing, changes no document and wakes no agent.
+ * Its payload remains readable when a later server adds optional fields. */
+export const GitHubRepositoryInvalidatedPayloadSchema = z.object({
+  repository_ids: z.array(z.string().regex(/^[1-9][0-9]*$/)),
+  every_repository: z.boolean(),
+});
+
+export type GitHubRepositoryInvalidatedPayload = z.output<
+  typeof GitHubRepositoryInvalidatedPayloadSchema
+>;
+
 interface DispatchEventBase {
   readonly id: number;
   readonly issue_key: string | null;
@@ -124,6 +140,10 @@ interface DispatchEventBase {
 export type DispatchEvent =
   | (DispatchEventBase & { readonly type: "project.created"; readonly payload: Project })
   | (DispatchEventBase & { readonly type: "project.updated"; readonly payload: Project })
+  | (DispatchEventBase & {
+      readonly type: "github_repository.invalidated";
+      readonly payload: GitHubRepositoryInvalidatedPayload;
+    })
   /** A retained event: no build writes it now. The type stays for the events an earlier build
    *  stored, which a reader of the event log still reads. */
   | (DispatchEventBase & {
@@ -179,6 +199,12 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "project.access_changed";
       readonly payload: ProjectAccessChangedEventPayload;
+    })
+  /** A group's write: it names no owner, so `issue_key` is null and `project` empty, and it
+   *  never notifies. */
+  | (DispatchEventBase & {
+      readonly type: "access_group.changed";
+      readonly payload: AccessGroupChangedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "project.controller_changed";
@@ -316,6 +342,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "result.retracted";
       readonly payload: CheckResultRetractedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "check.state_changed";
+      readonly payload: CheckStateChangedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "issue.pull_request_attribution_changed";

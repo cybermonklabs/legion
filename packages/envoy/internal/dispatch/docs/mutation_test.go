@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A write outside Join would reach no transaction to weigh it in and no ledger to record it, so
@@ -112,10 +113,10 @@ func TestSeedTextStoresTreeAndReturnsCanonicalMarkdown(t *testing.T) {
 	if err := ledger.Commit(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if canonical != "## Database\n\nUse SQLite\n" {
-		t.Fatalf("canonical = %q", canonical)
+	if canonical.Markdown != "## Database\n\nUse SQLite\n" {
+		t.Fatalf("canonical.Markdown = %q", canonical.Markdown)
 	}
-	if got, err := service.Text(context.Background(), artifactID); err != nil || got != canonical {
+	if got, err := service.Text(context.Background(), artifactID); err != nil || got != canonical.Markdown {
 		t.Fatalf("Text = %q (%v)", got, err)
 	}
 	loaded, err := service.persistence.Load(context.Background(), artifactID)
@@ -407,7 +408,7 @@ func TestALiveWriteIsRefusedWhileItsRoomsRecordReadsItsIssueClosedThoughTheOwner
 	if _, err := joinedApplyOps(service, artifactID, edit, actor, nil); !errors.Is(err, ErrIssueClosed) {
 		t.Fatalf("edit of a document whose room's record reads its issue closed, the issue open again = %v, want ErrIssueClosed", err)
 	}
-	service.issueOpenChanged(store.WithTransactionTracking(context.Background()), "DOC-1")
+	service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), "DOC-1")
 	if _, err := joinedApplyOps(service, artifactID, edit, actor, nil); err != nil {
 		t.Fatalf("edit once the room heard the reopen: %v", err)
 	}

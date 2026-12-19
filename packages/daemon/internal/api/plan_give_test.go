@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -74,32 +76,39 @@ func newPlanWorld(t *testing.T, recorded bool) planWorld {
 }
 
 // planAnswer is register_plan's answer to version of childDoc, as the route answers a give it took
-// or answers as taken: the plan given, with the act task a stands at where it runs (`running`, the
-// contract entry 20261125174555 running-step), running "" for a task a that does not run.
-func planAnswer(version int, running string) string {
-	task := `{"id":"a","steps":["implementer","reviewer"]`
+// or answers as taken: the plan given, the tasks the version added (`added`, the contract entry
+// 20261204223640 several-tasks), added the list's members as JSON ("" for none), its task a, which
+// needs none, and the act task a stands at where it runs (`running`, the contract entry
+// 20261125174555 running-step), running "" for a task a that does not run.
+func planAnswer(version int, added, running string) string {
+	task := `{"id":"a","steps":["implementer","reviewer"],"needs":[]`
 	if running != "" {
 		task += `,"running":[` + running + `]`
 	}
-	return `{"plan":{"version":` + strconv.Itoa(version) + `,"tasks":[` + task + `}]}}`
+	return `{"plan":{"version":` + strconv.Itoa(version) + `,"added":[` + added + `],"tasks":[` + task + `}]}}`
 }
 
 // atImplementer is the act task a stands at once its issue's first step ran: step 1, the
 // implementer.
 const atImplementer = `{"kind":"step","place":1,"role":"implementer"}`
 
+// addsA is the `added` of a version of childDoc that holds task a over a plan that does not: each
+// version of childDoc holds task a alone, so its first take at a generation adds a, and a give of
+// it again as the version in force is answered what that first take recorded.
+const addsA = `"a"`
+
 // taken fails unless giver's give of version of childDoc for LEGION-209 is answered 200 with the
-// plan, its task a not running.
+// plan, its task a not running, and a among the tasks it added (addsA).
 func (w planWorld) taken(t *testing.T, giver liveClaim, version int, why string) {
 	t.Helper()
-	w.takenAnswer(t, giver, version, planAnswer(version, ""), why)
+	w.takenAnswer(t, giver, version, planAnswer(version, addsA, ""), why)
 }
 
 // takenRunning is taken for a give once the issue's first step ran, so the answer names task a
 // running at step 1 (atImplementer).
 func (w planWorld) takenRunning(t *testing.T, giver liveClaim, version int, why string) {
 	t.Helper()
-	w.takenAnswer(t, giver, version, planAnswer(version, atImplementer), why)
+	w.takenAnswer(t, giver, version, planAnswer(version, addsA, atImplementer), why)
 }
 
 // takenAnswer fails unless giver's give of version of childDoc for LEGION-209 is answered 200 with
@@ -124,7 +133,7 @@ func (w planWorld) leaves(t *testing.T, key string) {
 // application gives the engine (Engine.OpenFact, Engine.SettleFact).
 func (w planWorld) firstStep(t *testing.T) {
 	t.Helper()
-	if err := store.Transact(context.Background(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return err
 		}
@@ -227,18 +236,19 @@ func (w planWorld) notTaken(t *testing.T) []string {
 
 // A version that a first step passed over is no duplicate of the give that was passed over, though
 // a give of it again has that give's id: the store no longer holds the version, so the give is
-// judged as any version is and stored, with its task a in place of the default steps' task. Here
-// the sub-architect gives version 1 for LEGION-209, its own issue then stands in a tree of its own,
-// so LEGION-209's first step passes the version over and runs the default steps, and the default
-// task is stopped; then version 1 is given again at the same generation by the root's architect, or
-// by the sub-architect once its issue is in the tree again.
+// judged as any version is. Here the sub-architect gives version 1 for LEGION-209, its own issue
+// then stands in a tree of its own, so LEGION-209's first step passes the version over and runs the
+// default steps, and the default task is stopped; then version 1 is given again at the same
+// generation by the root's architect, or by the sub-architect once its issue is in the tree again.
+// Its task a would replace the default task, whose branch and run are implementation work, so the
+// judgement refuses it and the default task stays.
 //
-// The fault it catches is a give answered as taken for its id alone, which stores nothing (its
+// The fault it catches is a give answered as taken for its id alone, which judges nothing (its
 // control: intake.ApplyFact answering a PlanGiven whose id is marked as a duplicate, under which the
-// default steps stay). The second row's fault is an id that names the giver (its control: the
+// give is answered 200). The second row's fault is an id that names the giver (its control: the
 // route's id naming the giver's claim, with intake.ApplyFact answering a marked id as a duplicate,
-// under which the first row passes and the second stores nothing).
-func TestAPlanVersionPassedOverIsStoredWhenGivenAgain(t *testing.T) {
+// under which the first row passes and the second is answered 200).
+func TestAPlanVersionPassedOverIsJudgedWhenGivenAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		giver func(w planWorld) liveClaim
@@ -263,12 +273,14 @@ func TestAPlanVersionPassedOverIsStoredWhenGivenAgain(t *testing.T) {
 				t.Fatalf("stop the default steps = %d %s, want 200", stopped.Code, stopped.Body)
 			}
 
-			w.takenRunning(t, giver, 1, "the version passed over is judged again and stored")
-			if got, want := w.versionsOf(t, 1), []versionRow{defaultVersion, ownersVersion(1, giver)}; !reflect.DeepEqual(got, want) {
-				t.Errorf("LEGION-209 holds %+v at generation 1, want %+v", got, want)
+			refused := registerPlan(w.h, giver.grant(t), "LEGION-209", childDoc, 1)
+			work := intake.TaskWorkRemoved(plan.DefaultTask, []string{"the branch legion/LEGION-209", "a run of step 1"})
+			assertPlanRefused(t, refused, PlanReason{Task: work.Task, Reason: work.Reason})
+			if got := w.versionsOf(t, 1); !reflect.DeepEqual(got, []versionRow{defaultVersion}) {
+				t.Errorf("LEGION-209 holds %+v at generation 1 after the refusal, want the default steps alone", got)
 			}
-			if got := w.tasksOf(t, 1); !slices.Equal(got, []string{"a"}) {
-				t.Errorf("LEGION-209 holds the tasks %q at generation 1, want [a]: the version's task, and the default steps' task gone", got)
+			if got := w.tasksOf(t, 1); !slices.Equal(got, []string{plan.DefaultTask}) {
+				t.Errorf("LEGION-209 holds the tasks %q at generation 1, want [default]: its work stays", got)
 			}
 		})
 	}
@@ -339,14 +351,14 @@ func TestAGiveOfAVersionBelowThePlanInForceIsRefusedWhateverItsID(t *testing.T) 
 	}{
 		{"carried from generation 0, under an id never marked", func(t *testing.T, w planWorld) {
 			w.taken(t, w.root, 1, "premise: version 1 at generation 0")
-			w.taken(t, w.root, 2, "premise: version 2 at generation 0")
+			w.takenAnswer(t, w.root, 2, planAnswer(2, "", ""), "premise: version 2 at generation 0, which adds no task over version 1")
 			seedMember(t, w.h, "LEGION-209", "LEGION-208")
 			w.firstStep(t)
 		}},
 		{"taken at the issue's generation, under the id of its own take", func(t *testing.T, w planWorld) {
 			seedMember(t, w.h, "LEGION-209", "LEGION-208")
 			w.taken(t, w.root, 1, "premise: version 1 at generation 1")
-			w.taken(t, w.root, 2, "premise: version 2 at generation 1")
+			w.takenAnswer(t, w.root, 2, planAnswer(2, "", ""), "premise: version 2 at generation 1, which adds no task over version 1")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -501,9 +513,10 @@ func TestAGiversGiveAgainAtGenerationZeroWritesNothing(t *testing.T) {
 }
 
 // handedOver writes LEGION-209 as a hand-over writes it (admit's readmit): a root of its own, at
-// generation 2, recorded as having left the tree LEGION-208. With its run, it stands in the phase
-// it ran in, and its plan of generation 1 is carried to generation 2 with each task where it stood
-// (record.Store.CarryPlan, carried); without, it stands at admitted and nothing is carried.
+// generation 2, recorded as having left its old tree. With its run, its plan of generation 1
+// is carried to generation 2 with each task where it stood (record.Store.CarryPlan, carried), and
+// it stands over those rows in the phase it ran in; without, it stands at admitted and nothing is
+// carried (recordtest.SeedAt).
 func (w planWorld) handedOver(t *testing.T, run bool) {
 	t.Helper()
 	at := phase.Admitted
@@ -511,15 +524,15 @@ func (w planWorld) handedOver(t *testing.T, run bool) {
 		at = phase.Implementing
 	}
 	if err := store.Transact(context.Background(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := record.NewStore().PutIssue(ctx, tx, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main",
-			GitHubRepo: "acme/widgets", Tree: "LEGION-209", Project: testProject, Title: "LEGION-209", Phase: at, Generation: 2,
-			Status: "in_progress", HandedOver: true, HandedOverFrom: "LEGION-208"}); err != nil {
-			return err
+		if run {
+			if err := record.NewStore().CarryPlan(ctx, tx, "LEGION-209", 1, 2, true); err != nil {
+				return err
+			}
 		}
-		if !run {
-			return nil
-		}
-		return record.NewStore().CarryPlan(ctx, tx, "LEGION-209", 1, 2, true)
+		_, err := recordtest.SeedAt(ctx, tx, record.NewStore(), record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets", Tree: "LEGION-209", Project: testProject, Title: "LEGION-209", Generation: 2,
+			Status: "in_progress", HandedOver: true, HandedOverFrom: "LEGION-208"}, at)
+		return err
 	}); err != nil {
 		t.Fatalf("hand LEGION-209 over: %v", err)
 	}
@@ -584,9 +597,8 @@ func daemonHandlers(engine *workflow.Engine) []intake.Handler {
 // reached it, no outbox row, no message on the issue and no row changed in place, which every
 // table's rows, read whole before and after (testdb.TableRows), hold. Its id stays marked, so a
 // daemon of the release before, after a way back, reads it as a give already applied. The give is
-// the root's architect's version 1, after LEGION-209's first step ran the default steps and the
-// default task was stopped, so its first delivery stores the version and starts its task again,
-// which writes rows and tells its worker.
+// the root's architect's version 1, which changes only the text of the default task that
+// LEGION-209's first step started, so its first delivery stores the version and the new text.
 //
 // The faults it catches: a second delivery applied as a first one (its control: planGiven writing
 // a give of the version in force as a later version, under which the second delivery's write is
@@ -597,12 +609,9 @@ func daemonHandlers(engine *workflow.Engine) []intake.Handler {
 func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
 	w := newPlanWorld(t, true)
 	w.firstStep(t)
-	if stopped := stopTask(w.h, w.root.grant(t), "LEGION-209", plan.DefaultTask); stopped.Code != http.StatusOK {
-		t.Fatalf("stop the default steps = %d %s, want 200", stopped.Code, stopped.Body)
-	}
 	const id = "plan:LEGION-209:1:" + childDoc + ":1"
 	fact := intake.PlanGiven{Issue: "LEGION-209", Generation: 1, GivenBy: w.root.token, Plan: plan.Plan{ArtifactID: childDoc, Version: 1,
-		Tasks: []plan.Task{{ID: "a", Steps: implementerReviewer, Text: "Do the change."}}}}
+		Tasks: []plan.Task{{ID: plan.DefaultTask, Text: "Do the change."}}}}
 	deliver := func(what string) map[string]string {
 		t.Helper()
 		result, err := intake.ApplyFact(context.Background(), w.h.store.Pool(), "api", id, fact, daemonHandlers(w.engine)...)

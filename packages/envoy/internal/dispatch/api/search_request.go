@@ -18,10 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // searchParameters is one validated search: the words, the filters every leg of it is narrowed
@@ -111,6 +111,11 @@ func (p searchParameters) projectScope() searchProjectScope {
 	return searchOneProject
 }
 
+// namesProjects is whether the search names a project or several, rather than every project.
+func (p searchParameters) namesProjects() bool {
+	return p.project != "" || p.projectScope() == searchSeveralProjects
+}
+
 // projectArgument is what $2 binds: the list of projects a search of several names, and
 // otherwise the one project, empty for every project. A list is cut to the projects the caller may
 // read (viewer.Sees, which names every project a viewer that does not see every project may read),
@@ -174,6 +179,15 @@ func (p searchParameters) filtered() bool {
 // first and 21 s read whole. Both paths answer the same; only the cost differs.
 func (p searchParameters) ranksFirstAtACut() bool {
 	return !p.filtered() && len(p.queryReading().words) > 0 && !p.stopWordsOnly
+}
+
+// wordsAloneAtACut reports whether a search is at a cut and every kind it ranks keeps no meaning
+// arm there: documents, comments or both (searchKinds.hasMeaningArm). Such a search answers by
+// its keyword statement at the cut with no meaning slot, no embedding call and no degraded marker
+// (runSearch), and unless it asked for keywords alone that statement inlines its query
+// (runKeywordSearch).
+func (p searchParameters) wordsAloneAtACut() bool {
+	return p.versions != nil && !p.kinds.hasMeaningArm()
 }
 
 // queryReading is this search's text read as its words (searchReading), which the search route
@@ -396,7 +410,7 @@ func searchStatusRefusal() *apiError {
 // the search route take: one actor id, holding no whitespace, of at most searchAuthorMax
 // characters.
 func searchAuthorTaken(author string) bool {
-	return searchAuthorPattern.MatchString(author) && itemblocks.Units16(author) <= searchAuthorMax
+	return searchAuthorPattern.MatchString(author) && text.Units16(author) <= searchAuthorMax
 }
 
 // searchAuthorRefusal is the refusal of an author filter searchAuthorTaken does not take.

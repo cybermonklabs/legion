@@ -97,6 +97,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		Generation: 3, TreeEpoch: 2,
 		Session: "ses_implementer_500", SessionFile: "/var/lib/legion/sessions/ses_implementer_500.jsonl",
 		ServingGeneration: 2, GivenEntry: 7, ServedEntry: 6,
+		RoleEntries:    supervise.RoleEntries{claim.RoleTester: {Given: 2, Served: 1}},
 		CompletedPhase: supervise.PhaseCompletion{Session: "ses_implementer_500", Generation: 2, Phase: phase.Implementing, Entry: 6},
 		WorkRevision:   9, WorkRevisionOp: "operation",
 		WorkAdvance:      supervise.WorkAdvance{Base: 9, IDs: []string{"pending"}},
@@ -137,7 +138,8 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		ProcessEnded: supervise.EndedProcess{At: at.Add(-6 * time.Minute), Generation: 5, TurnStart: at.Add(-2 * time.Minute),
 			TurnClosedAt: at.Add(-6 * time.Minute), TurnEndBefore: at.Add(-3 * time.Minute)},
 		StartOwedSince: at.Add(-6 * time.Minute), StartOwedGeneration: 5,
-		MessageMarkAt: at.Add(-90 * time.Second), SignOffMarkRow: 811, SignOffMarkAt: at.Add(-80 * time.Second), SignOffMarkEntry: 7,
+		PodReplacement: supervise.PodReplacementHold{Operation: "replacement-internal", Incarnation: runtime.SandboxIncarnation(podUID, 5), PodUID: podUID},
+		MessageMarkAt:  at.Add(-90 * time.Second), SignOffMarkRow: 811, SignOffMarkAt: at.Add(-80 * time.Second), SignOffMarkEntry: 7,
 		AwaitsPod: &runtime.Locator{
 			Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(podUID, 6),
 			Sandbox: &runtime.SandboxLocator{
@@ -171,6 +173,8 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 			Profile: "rebuilt", TurnFinished: true},
 		EndedWork: supervise.EndedWork{At: at.Add(-40 * time.Minute), Cause: "the process died: gone: OOMKilled",
 			Generation: 2, Turn: true, TaskTurn: true, Background: true, Kinds: []string{"subagent"}, Reported: true},
+		LeftEdits: supervise.LeftEdits{Commits: []string{"c45ff7e33d4899a2b99db849241fe128115021b0"}, At: at.Add(-20 * time.Minute),
+			Delivery: "outbox:41"},
 		SessionLost: supervise.SessionLossGone,
 		Step: supervise.StepRecord{
 			At: at.Add(-time.Minute), TurnStartedAt: at.Add(-2 * time.Minute),

@@ -5,14 +5,16 @@
     --list <file> --run <run id>=<dir> [--run <run id>=<dir> ...] --targets <seconds>,<seconds>
 
 --list is the output of the package's race test binary run with `-test.list .`: every top-level
-test the race legs can run. Each --run names one CI run and the directory its
-bazel-bep-envoy-go-race-api-legs-* artifacts were unpacked into; each .../test.log under it is read
-for the time each top-level test took. --targets are the modelled seconds the first two groups take;
+test the race legs can run. Each --run names one CI run and a directory holding that run's test
+logs of api_test, api_group1_test and api_group2_test: from each of its bazel-bep-<job>-<leg>
+artifacts, ordinary/testlogs/packages/envoy/internal/dispatch/api/<target>/
+(.github/scripts/leg-evidence.sh). Each .../test.log under it is read for the time each top-level
+test took. --targets are the modelled seconds the first two groups take;
 the last group holds the rest. PLACED puts the heaviest tests in their groups before the deal.
 
 It rewrites test_groups.bzl beside this file: the header, NO_DATABASE as the file holds it, and
-GROUPS. A test in NO_DATABASE, or in the BUILD file's REPOSITORY_WALKS or MODULE_SOURCE_GUARDS, is
-in no group. It prints each group's modelled time and size.
+GROUPS. A test in NO_DATABASE, or in the BUILD file's DISPATCH_CLI, is in no group. It prints each
+group's modelled time and size.
 """
 import argparse
 import re
@@ -28,14 +30,14 @@ RESULT = re.compile(r"^\s*--- (?:PASS|FAIL|SKIP): (\S+) \(([\d.]+)s\)")
 # Tests a group must hold, each with the comment written above its name there.
 PINNED = {
     "TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce": (2, [
-        "# In group 2: the leg of ci-job-envoy-go-race-api.yaml whose targets hold api_group2_test",
-        "# alone installs the PostgreSQL 18 client this restore test runs.",
+        "# In group 2 (api_group2_test): this restore test runs the PostgreSQL 18 client.",
     ]),
 }
 
 # The heaviest tests, one to three a group, so that no leg holds two of the long chains: the
-# search-at-a-cut oracle, the search oracle and the merge-base priority lists each hold their leg
-# for minutes, and two in one leg end it last.
+# search-at-a-cut oracle and the merge-base priority lists each hold their leg for minutes, and
+# the search oracle, whose five kinds run beside each other for about a minute each, adds four to
+# five minutes of the leg's slots; two in one leg end it last.
 PLACED = {
     "TestASearchAtACutKeepsMainsWindowsAndAnswers": 1,
     "TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill": 1,
@@ -69,8 +71,7 @@ weighs the sum of its outermost parallel subtests' own times. The heaviest tests
 name (PLACED there), so no leg holds two of the long chains; the rest go heaviest first to the
 first two groups while each fits under its group's target, and every other test to the last.
 Each target is the modelled time that ends the three jobs together, at each leg's measured ratio
-of time to modelled time and its job's own time outside the tests. The tests that read the whole
-repository are in no group: they are REPOSITORY_WALKS of the package's BUILD.bazel.
+of time to modelled time and its job's own time outside the tests.
 
 {source}
 """
@@ -126,10 +127,8 @@ def main():
     args = parser.parse_args()
 
     groups_file = HERE / "test_groups.bzl"
-    build = (HERE / "BUILD.bazel").read_text()
     no_database = sorted(set(bzl_names(groups_file.read_text(), "NO_DATABASE", r"\n\]")))
-    apart = set(no_database) | set(bzl_names(build, "REPOSITORY_WALKS", r"\]")) | set(
-        bzl_names(build, "MODULE_SOURCE_GUARDS", r"\]"))
+    apart = set(no_database) | set(bzl_names(build, "DISPATCH_CLI", r"\]"))
     every = listed(args.list)
     if missing := [name for name in no_database if name not in every]:
         raise SystemExit(f"NO_DATABASE names no test of the list: {missing}")

@@ -13,6 +13,7 @@ import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
+import { resetSendTakes } from "../features/agent-view/send-takes";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
@@ -82,7 +83,10 @@ expect.extend(reportableJestDomMatchers());
 // larger or smaller, and the waits below, which read the flag, would then end by a deadline the
 // row does not have. That is why no row or hook under `web/src` sets one, nor calls
 // `setDefaultTimeout`, but the eight rows of `useIssueDrafts.exploration.test.ts`: they share one
-// exploration that takes minutes, and wait on nothing else (that file and the note say why). In
+// exploration that takes minutes, and wait on nothing else (that file and the note say why). The
+// second exception is `IssueHeader.test.tsx`'s grid of the label line, 3,744 states that take
+// longer than the flag: it waits for the header's first draw, so it gives its deadline to its
+// waits with `useRowGuard`, which they then read in place of the flag (that file says why). In
 // `e2e/__tests__` a row's or a hook's own limit is a call of `rowLimit` of
 // `e2e/__tests__/bounded-subprocess.ts`, read from the bounds of the children and the polls it
 // waits for, or a number with its reason on the line directly above it. What lowering a flag
@@ -244,10 +248,12 @@ notifyManager.setScheduler((callback) => callback());
 // same ask id. A refusal of Approve for the form of The Spec is kept in one too
 // (`form-refusals.ts`), which would show on the next test's card of that ask id.
 // What every draft store kept in the tab's storage goes too, the composers' own with it: their
-// stores go with the test's query client, and the next test's sign-in would take it up.
+// stores go with the test's query client, and the next test's sign-in would take it up. So do the
+// Send takes a live view kept for a reload (`send-takes.ts`).
 afterEach(resetReplyDrafts);
 afterEach(resetAnswerDrafts);
 afterEach(resetDraftStorage);
+afterEach(resetSendTakes);
 afterEach(resetFormRefusals);
 
 // A write a test leaves out keeps writing what it keeps, and the next test's signed-in app would

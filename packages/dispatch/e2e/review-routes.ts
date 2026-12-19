@@ -6,14 +6,14 @@
  *  `web/src/route-data.ts`, through `e2e/two-builds-routes.ts`: a page the router adds is reviewed
  *  or excluded with a reason, never silently unreviewed.
  *
- *  This module holds data, locators, the one wait built from them, and the two sources that wait
- *  reads requests in flight from, each saying what answers its page: `listedRequests`, Playwright's
- *  own list, for a real server, and `trackDocumentRequests`, which opens a CDP session on the
- *  test's own page, for routes. The visual review runs in a container that carries no `psql`
- *  binary, so nothing here may reach `./psql`, `./seed` or `./delivery-seed`: its only imports are
- *  `@playwright/test` - its types and `expect`, which `waitForRouteSettled` asserts with - and
- *  `./two-builds-routes`'s route paths, a type, from a module whose one import,
- *  `web/src/route-data.ts`, imports nothing. */
+ *  This module holds data, locators, the waits built from them (`waitForRouteSettled`, and its
+ *  first half, `waitForRouteDrawn`), and the two sources `waitForRouteSettled` reads requests in
+ *  flight from, each saying what answers its page: `listedRequests`, Playwright's own list, for a
+ *  real server, and `trackDocumentRequests`, which opens a CDP session on the test's own page, for
+ *  routes. The visual review runs in a container that carries no `psql` binary, so nothing here
+ *  may reach `./psql`, `./seed` or `./delivery-seed`: its only imports are `@playwright/test` - its
+ *  types and `expect`, which the waits assert with - and `./two-builds-routes`'s route paths, a
+ *  type, from a module whose one import, `web/src/route-data.ts`, imports nothing. */
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
 import type { WalkRoutePath } from "./two-builds-routes";
@@ -38,8 +38,8 @@ export interface ReviewSeed {
   readonly deliveryQuery: string;
   /** The `?at=` value the Pipeline page pins its seven days to. */
   readonly pipelineAt: string;
-  /** The read marks the seed wrote before any row (`markWhatTheShotPagesRead`), which the visual
-   *  rows' guard lets a page write again only exactly as they stand (`e2e/visual-guard.ts`). */
+  /** The read marks the seed wrote before any row (`markWhatTheShotPagesRead`), which the guard on
+   *  a shared corpus lets a page write again only exactly as they stand (`e2e/corpus-guard.ts`). */
   readonly readMarks: SeededReadMarks;
 }
 
@@ -81,7 +81,8 @@ export type ReviewRoute =
       /** Everything whose content has to be on the screen before this page has settled, one
        *  locator per fact: a page draws in parts, and the part that arrives last is not always the
        *  part a heading proves. Each row's comment says what each of its locators proves, and
-       *  `waitForRouteSettled` is what every layer waits on, never one of these alone. */
+       *  `waitForRouteSettled` is what every layer waits on, never one of these alone; the sweep
+       *  of boxes that scroll waits on its first half, `waitForRouteDrawn`, which reads them all. */
       readonly ready: (page: Page) => readonly Locator[];
       readonly layers: readonly ReviewLayer[];
     }
@@ -99,7 +100,7 @@ const bothLayers: readonly ReviewLayer[] = ["scan", "shoot"];
 /** The width from which the shell draws its wide layout - the Inbox's reading pane beside the
  *  list, the document margin as a column rather than a bottom sheet. Two rows below branch on
  *  it, so the number lives here and a change to the breakpoint is one edit. */
-const WIDE_LAYOUT_MIN_PX = 1280;
+export const WIDE_LAYOUT_MIN_PX = 1280;
 
 /** Whether `page`'s viewport is wide enough for that layout, which decides what a row has to
  *  wait for: the phone projects draw neither of the two elements above. */
@@ -182,10 +183,29 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   {
     kind: "reviewed",
     layers: bothLayers,
-    name: "answers",
-    path: () => "/answers",
-    pattern: "/answers",
-    ready: (page) => [page.getByRole("heading", { name: "Answered by you" })],
+    name: "done",
+    path: () => "/?show=done",
+    // Done is the Inbox page's own view (`?show=done`), so it stands for the Inbox's route. The
+    // Done control pressed, or a phone's bar named Done, says the address opened Done and not the
+    // Inbox; the answered ask's act line, which only a row of Done draws, says its answers read
+    // has answered, so the list is drawn rather than the skeleton before it. A row the reader
+    // opened below the wide layout hides the list and its bar under the reading view, whose Back
+    // and answered ask's body stand for them then, as the `inbox` row's Back does. Each locator
+    // keeps the visible match alone: a hidden bar's title or row comes first in the page.
+    pattern: "/",
+    ready: (page) => [
+      page
+        .locator('[data-done-control][aria-pressed="true"]')
+        .or(page.locator("[data-inbox-phone-bar] h1").filter({ hasText: /^Done$/ }))
+        .or(page.getByRole("button", { exact: true, name: "Back to the Inbox list" }))
+        .filter({ visible: true })
+        .first(),
+      page
+        .locator("[data-inbox-row] [data-done-act-line]")
+        .or(page.locator('[data-inbox-pane-body="answered"]'))
+        .filter({ visible: true })
+        .first(),
+    ],
   },
   {
     kind: "reviewed",
@@ -505,13 +525,17 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "settings",
     path: () => "/settings",
     pattern: "/settings",
-    // The mint form's Set P0 box, which Settings draws only once `GET /api/v1/whoami` has
-    // answered that the person holds `p0` (`web/src/features/settings/AgentTokensSection.tsx`).
-    // The page's heading is drawn while that read is still out, so without this a run can shoot
-    // the page before the box and another after it, against the same baseline.
+    // The token list's own settled state, which Settings draws only once `GET
+    // /api/v1/me/agent-tokens` has answered (`web/src/features/settings/AgentTokensSection.tsx`):
+    // the review seed mints no personal token, so that is the empty list's line, drawn in the
+    // table and in the cards alike. The page's heading is drawn while that read is still out, so
+    // without this a run can shoot the page before the list and another after it, against the
+    // same baseline. The ready list does not wait on `GET /api/v1/whoami`: the one thing that
+    // read decides in this section, the Set P0 box, stands in the New token and Edit dialogs,
+    // which no shot opens.
     ready: (page) => [
       page.getByRole("heading", { level: 1, name: "Settings" }),
-      page.getByRole("checkbox", { name: "Set P0 (new token)" }),
+      page.getByText("No agent tokens yet.", { exact: true }),
     ],
   },
   {
@@ -534,7 +558,12 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "pipeline",
     path: (seed) => `/pipeline?at=${seed.pipelineAt}`,
     pattern: "/pipeline",
-    ready: (page) => [page.getByRole("heading", { level: 1, name: "Pipeline" })],
+    // Both tables draw only from seeded rows, and a reading of their widths needs them drawn.
+    ready: (page) => [
+      page.getByRole("heading", { level: 1, name: "Pipeline" }),
+      page.getByRole("table", { name: "PR CI: slowest jobs" }),
+      page.getByRole("table", { name: "PR CI: jobs that failed in the last 24 hours" }),
+    ],
   },
   {
     kind: "reviewed",
@@ -583,6 +612,23 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     reason:
       "It needs a fake-GitHub repository and a synced architecture source, and without one the " +
       "tab does not render at all (e2e/architecture.e2e.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "unsent-edits",
+    pattern: "/unsent-edits",
+    reason:
+      "It lists only the edits this browser saved and could not send, which a review browser " +
+      "starts with none of, so it would show its empty state alone; the rows that fill it " +
+      "review the page (e2e/kept-edits.e2e.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "unsent-edits-document",
+    pattern: "/unsent-edits/:artifactId",
+    reason:
+      "The same page narrowed to one document's saved edits, which a review browser holds none " +
+      "of (e2e/kept-edits.e2e.ts).",
   },
   {
     kind: "excluded",
@@ -635,6 +681,20 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     pattern: "/credentials/*",
     reason:
       "It draws InboxPage, the same component as / (the inbox entry of ROUTES, web/src/route-data.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "answers-redirect",
+    pattern: "/answers",
+    reason:
+      "It sends its reader on to Done (`/?show=done`, ROUTES in web/src/route-data.ts), which the `done` entry reviews.",
+  },
+  {
+    kind: "excluded",
+    name: "replies-redirect",
+    pattern: "/replies",
+    reason:
+      "It sends its reader on to the Inbox's Reply rows (ROUTES in web/src/route-data.ts), InboxPage, which the `inbox` entry reviews.",
   },
   {
     kind: "reviewed",
@@ -763,16 +823,16 @@ export function routeRows(perRow: number): ReviewedRoute[][] {
  *  `e2e/layout-measure.stub.e2e.ts`, which times this wait) waits for neither: not for the ring,
  *  a shadow that moves no box, and not for a window, but until no element carries the mark the
  *  app puts on the number while a read of it is out, with nothing that moves the number in
- *  flight (`waitForInboxCountUnmarked`). */
+ *  flight (`waitForInboxCountUnmarked`). A page a real server answers in a row that sends no
+ *  write the seed does not already hold (`readOnlyRowRequests`: the accessibility rows) waits
+ *  for the ring, and then for the number as a page answered from routes does: no write of its
+ *  row moves the number, so no socket event can follow its reads. */
 export async function waitForRouteSettled(
   page: Page,
   route: Pick<ReviewedRoute, "ready">,
   requests: PageRequests
 ): Promise<void> {
-  for (const locator of route.ready(page)) {
-    await expect(locator).toBeVisible();
-  }
-  await expect(page.locator("[data-markdown-pending]")).toHaveCount(0);
+  await waitForRouteDrawn(page, route);
   switch (requests.answers) {
     case "routes":
       await waitForInboxCountUnmarked(page, requests.inFlight);
@@ -781,11 +841,32 @@ export async function waitForRouteSettled(
       await expect(page.locator('[data-testid="artifact-header"].ring-2')).toHaveCount(0);
       await waitForInboxCountQuiet(page, requests.inFlight);
       return;
+    case "server, read only":
+      await expect(page.locator('[data-testid="artifact-header"].ring-2')).toHaveCount(0);
+      await waitForInboxCountUnmarked(page, requests.inFlight);
+      return;
     default:
       throw new Error(
         `no Inbox wait for the requests of ${JSON.stringify(requests satisfies never)}`
       );
   }
+}
+
+/** Waits until `route`'s page has drawn everything its row names (`ready`) and no element carries
+ *  `data-markdown-pending`: the first half of `waitForRouteSettled`, which waits on this before
+ *  the artifact header's ring and the Inbox number. A reader that reads neither of those two waits
+ *  on this alone: the sweep of `e2e/scroll-box-names.e2e.ts`, which reads each box that scrolls,
+ *  its role and its name. The ring is a shadow and the number is a link's words; neither adds,
+ *  removes or names a box that scrolls, so the number's quiet window would hold the sweep half a
+ *  second a page for nothing it reads. */
+export async function waitForRouteDrawn(
+  page: Page,
+  route: Pick<ReviewedRoute, "ready">
+): Promise<void> {
+  for (const locator of route.ready(page)) {
+    await expect(locator).toBeVisible();
+  }
+  await expect(page.locator("[data-markdown-pending]")).toHaveCount(0);
 }
 
 /** How long the Inbox number of a page a real server answers has to hold one value, with nothing
@@ -839,10 +920,18 @@ export interface RouteAnsweredRequests {
   readonly inFlight: InFlightRequests;
 }
 
+/** The requests of a page a real server answers in a row that writes nothing the seed does not
+ *  already hold (`readOnlyRowRequests`), whose Inbox number is waited for by its mark
+ *  (`waitForInboxCountUnmarked`). */
+interface ReadOnlyRowRequests {
+  readonly answers: "server, read only";
+  readonly inFlight: InFlightRequests;
+}
+
 /** A page's requests in flight, and what answers them: `waitForRouteSettled` chooses the Inbox
  *  wait by `answers`, so a source that does not say what answers its page is refused by the
  *  compiler rather than handed one of the two waits. */
-type PageRequests = RouteAnsweredRequests | ServerAnsweredRequests;
+type PageRequests = ReadOnlyRowRequests | RouteAnsweredRequests | ServerAnsweredRequests;
 
 /** The requests of `page.requests()` - the page's latest hundred, which holds every request
  *  recent enough to still be waiting - that can still answer: the ones the page's current
@@ -865,6 +954,15 @@ export function listedRequests(page: Page): ServerAnsweredRequests {
       return waiting;
     },
   };
+}
+
+/** `listedRequests`, for a row whose page sends no write the seed does not already hold: the
+ *  accessibility rows, which read a corpus seeded once for their block, repeat only the read marks
+ *  that seed wrote (`markWhatTheShotPagesRead`) and fail on any other write
+ *  (e2e/accessibility.e2e.ts). A repeated mark moves no number, so the number such a page draws
+ *  is final once each read it is drawn from has answered and been drawn, with no quiet window. */
+export function readOnlyRowRequests(page: Page): ReadOnlyRowRequests {
+  return { answers: "server, read only", inFlight: listedRequests(page).inFlight };
 }
 
 /** Starts reading `page`'s requests by the document that sent them, for a page whose answers come

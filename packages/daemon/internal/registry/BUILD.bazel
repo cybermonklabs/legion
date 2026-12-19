@@ -13,10 +13,12 @@ go_library(
 
 go_test(
     name = "registry_test",
+    # main's timeout kept: a CI run recorded 870.2 s for it (failed, run 49518205898), and a lowered
+    # limit must hold twice its slowest CI time.
+    timeout = "long",
     srcs = ["registry_test.go"],
     deadline = 900,  # keep
     embed = [":registry"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testwait"],
 )
