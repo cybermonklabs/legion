@@ -117,8 +117,12 @@ async function heldOn(
   const held: { where: string; tree: TreeNode[] }[] = [];
   for (const target of ["a", "b"] as const satisfies readonly DispatchProcess[]) {
     const { live, stored } = await yjsStateOn(target, id);
-    if (stored === null) throw new Error(`Dispatch ${target.toUpperCase()} loads no history of ${id}`);
-    held.push({ tree: readTree(stored).tree, where: `the store, loaded by ${target.toUpperCase()}` });
+    if (stored === null)
+      throw new Error(`Dispatch ${target.toUpperCase()} loads no history of ${id}`);
+    held.push({
+      tree: readTree(stored).tree,
+      where: `the store, loaded by ${target.toUpperCase()}`,
+    });
     if (live !== null) {
       held.push({ tree: readTree(live).tree, where: `${target.toUpperCase()}'s room` });
     }
@@ -231,7 +235,12 @@ test("a reader page adds no list through either build", async ({ browser }, test
     await createProject({ key: PROJECT, name: "Typed block lists" });
     const issue = await createIssue({ project: PROJECT, spec: PAGE_SEED, title: "A reader page" });
     const id = issue.primary_artifact_id;
-    const { context, page } = await openOn(browser, "b", issue.key, "Opening paragraph of the page.");
+    const { context, page } = await openOn(
+      browser,
+      "b",
+      issue.key,
+      "Opening paragraph of the page."
+    );
     try {
       const handle = await mountedEditorHandle(page);
       for (const block of PAGE_BLOCKS) {
@@ -306,23 +315,30 @@ test("a reader page adds no list through either build", async ({ browser }, test
       ];
       for (const target of ["a", "b"] as const) {
         await expect
-          .poll(async () => {
-            const text = await storedText(target, id);
-            return typed.filter((words) => !text.includes(words));
-          }, {
-            message: `every word the page typed and pasted is stored, read on ${target.toUpperCase()}`,
-            timeout: 30_000,
-          })
+          .poll(
+            async () => {
+              const text = await storedText(target, id);
+              return typed.filter((words) => !text.includes(words));
+            },
+            {
+              message: `every word the page typed and pasted is stored, read on ${target.toUpperCase()}`,
+              timeout: 30_000,
+            }
+          )
           .toEqual([]);
       }
       for (const { where, tree } of await heldOn(id)) {
         expect(widenedIn(tree), `${where} holds no widened block`).toEqual([]);
         const made = tree.flatMap((node) =>
-          "name" in node && node.name === "requirement" && textOf(node).includes("A requirement the page made.")
+          "name" in node &&
+          node.name === "requirement" &&
+          textOf(node).includes("A requirement the page made.")
             ? [node]
             : []
         );
-        expect(made, `${where} holds the requirement the page made, paragraph-only`).toHaveLength(1);
+        expect(made, `${where} holds the requirement the page made, paragraph-only`).toHaveLength(
+          1
+        );
       }
       for (const target of ["a", "b"] as const) {
         const read = await processRequest(target, "GET", `/api/v1/artifacts/${id}/text`);
@@ -344,7 +360,8 @@ test("a reader page adds no list through either build", async ({ browser }, test
 function widenedSeed(requirement: string): string {
   const lead = Array.from(
     { length: 40 },
-    (_, index) => `Lead paragraph ${index + 1} of the page, which keeps the block below the first screen.`
+    (_, index) =>
+      `Lead paragraph ${index + 1} of the page, which keeps the block below the first screen.`
   );
   return [...lead, requirement.trim(), "A neighbouring paragraph after the widened block."].join(
     "\n\n"
@@ -414,10 +431,13 @@ test("a seeded widened block survives the reader editor", async ({ browser }) =>
       const want = [...items.slice(0, -1), `${last} typed-in-item`];
       for (const target of ["a", "b"] as const) {
         await expect
-          .poll(async () => {
-            const after = await blockBefore(target);
-            return after === undefined ? undefined : itemTexts(after);
-          }, { timeout: 30_000 })
+          .poll(
+            async () => {
+              const after = await blockBefore(target);
+              return after === undefined ? undefined : itemTexts(after);
+            },
+            { timeout: 30_000 }
+          )
           .toEqual(want);
         const after = await blockBefore(target);
         expect(after && shapeOf(after), "the block keeps its structure").toEqual(shapeOf(before));

@@ -101,7 +101,10 @@ function missingInOrder(text: string, lines: readonly string[]): string | undefi
 /** Requires `text`, what `where` reads, to hold every line of each of `blocks` in order. */
 function expectEveryLine(text: string, blocks: readonly CorpusBlock[], where: string): void {
   for (const block of blocks) {
-    expect(missingInOrder(text, block.lines), `${where}: ${block.id}'s words in order`).toBeUndefined();
+    expect(
+      missingInOrder(text, block.lines),
+      `${where}: ${block.id}'s words in order`
+    ).toBeUndefined();
   }
 }
 
