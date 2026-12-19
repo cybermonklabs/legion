@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  The token exchange admits a machine's own trade (a Google identity token as the subject) whose
+  token names no person under a session name another principal holds, when its DPoP proof is
+  signed with the key of that holder's own live session enrollment of the name. The name stays the
+  holder's: the claim extends the holder's hold and changes no holder, and the token names what the
+  machine's entry gives it. So a person's agent box, whose session key the person's launcher
+  enrolled under the session's name, presents that session's token to the Envoy hub with its
+  machine's identity, and every other process of the machine, which holds the same identity token
+  and not the key, is refused the name. A key enrolled under another name, one whose enrollment
+  ended or lapsed, a token acting for a person, a token of another kind of credential and a name
+  the configuration fixes are refused as before. Ending the enrollment refuses the next such
+  trade; a token already minted lives to its own expiry. Each such trade logs
+  `broker: the token exchange wrote under a session name with the key of its holder's own
+  enrollment of it` at INFO, naming the session, the holder, the trade's principal and the
+  enrollment.
+time: 2026-12-19T02:56:18Z
+custom:
+    Issue: INFRA-7414

@@ -1813,8 +1813,9 @@ Three things take nothing.
 A session name another principal holds is refused, unless that principal is a service account
 paired with the enrolling pod's (below): the enrollment is refused `SESSION_HELD`, naming the
 session and no holder, and writes nothing (`enroll.go`, `bindSessionName`).
-A token exchange under that name is also refused, unless its entry fixes the name or an account
-pair or declared handover admits it (below).
+A token exchange under that name is also refused, unless its entry fixes the name, an account
+pair or declared handover admits it, or it proves the key the holder enrolled under the name
+(below).
 Without such a take, the name stays its principal's for 90 days past the last lease or token under it
 (`packages/envoy/internal/cipher/oauthstore/session_bindings.go`, `ErrSessionHeld` and `SessionRetention`).
 A pod's name is held under its service account alone, though, so a pod another daemon enrolled
@@ -1871,6 +1872,26 @@ The declaration gives no enrollment consent and does not widen the grant adoptio
 A later pod of the same account trades normally after its own registration, and removing the
 declaration after a swap does not return the name.
 A refused handover's mismatched holder is logged for operators alone, not returned in `invalid_grant`.
+
+A machine's own trade (a Google identity token as the subject) whose token names no person writes
+under a name another principal holds when its DPoP proof is signed with the key of the holder's own
+live session enrollment of that name, and the name stays the holder's
+(`oauthstore/session_bindings.go`, `ExchangeClaim.Key`).
+That is how a person's agent box presents its session's token to the Envoy hub: the person's
+launcher enrols the session's key under the session's name, which binds the name to the person, and
+the box trades its machine's Google identity under that name with a DPoP proof of that key.
+Every other process of the machine holds the same identity token and not the key, so it is refused
+the name, as is a key enrolled under another name and one whose enrollment has ended or lapsed.
+No other trade is offered the rule: a token that acts for a person, the holder included, and a token
+of another kind of credential are refused the name as before.
+The token names what the machine's entry gives it, its fleet and no person, so it writes nothing to
+Dispatch that needs a person.
+The rule changes no holder, and takes no name the configuration fixes; fixed names, account pairs,
+declared handovers and lapsed names keep the rules above.
+Ending the enrollment refuses the next such trade; a token already minted lives to its own expiry.
+The broker logs each such trade at INFO once it has committed:
+`broker: the token exchange wrote under a session name with the key of its holder's own enrollment
+of it`, naming the session, the holder, the trade's principal and the enrollment.
 
 A grant that moves still ends, three ways.
 It ends when its own lifetime runs out, whichever box holds it by then.

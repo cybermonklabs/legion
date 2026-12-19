@@ -1520,13 +1520,21 @@ Once a renewal has failed, a call made while the token in hand is live goes on w
 
 The identity the client trades depends on the sign-ins on the machine (`brokerTokenClient`). With
 no sign-in, the client trades the machine. The machine's identity is the subject, and the session
-name is the caller's own session, else `AGENT_SECRETS_SESSION`. In a pod, where
-`AGENT_SECRETS_MACHINE_IDENTITY` is `kubernetes` and `AGENT_SECRETS_KEY_DIR` names the role's own
-directory, the DPoP key is the role's own agent-secrets key, the `key.pem` that
-`agent-secrets keygen` wrote there, which the broker holds the pod session's trade to; when that
-file cannot be read, the call fails naming the path. Everywhere else the DPoP key is one this
-process makes. Where a person ran `agent-secrets login` on the machine, the client trades that
-person, as the Go client does:
+name is the caller's own session, else `AGENT_SECRETS_SESSION`. Where `AGENT_SECRETS_KEY_DIR`
+names a directory, the DPoP key is the agent-secrets key in it, the `key.pem` there:
+
+- In a pod, where `AGENT_SECRETS_MACHINE_IDENTITY` is `kubernetes`, it is the role's own key, which
+  `agent-secrets keygen` wrote and the broker holds the pod session's trade to. When that file
+  cannot be read, the call fails naming the variable.
+- In an agent box, it is its session's key, which the person's launcher enrolled under the
+  session's name. The broker holds that name for the person, and admits the machine's trade under
+  it only when the trade proves the key of the person's own live enrollment of the name, so the
+  box presents its session's token to the Envoy hub and no other process of the machine does. The
+  token names the machine's fleet and no person. A directory with no `key.pem` proves a key this
+  process makes.
+
+Everywhere else the DPoP key is one this process makes. Where a person ran `agent-secrets login`
+on the machine, the client trades that person, as the Go client does:
 
 - The subject is the person's Google identity token. The client renews it at every trade, from
   the refresh token the sign-in keeps, at the sign-in issuer (`person-identity.ts`).

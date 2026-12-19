@@ -758,6 +758,9 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	// The key the trade's DPoP proof is signed with, read before a holder key takes its place on
+	// the session: it is what the claim holds to a key the name's holder enrolled under it.
+	proved := session.GetDPoPJWKThumbprint()
 	var placeholderAnswer map[string]any
 	var resp oauth2.AccessResponder
 	switch {
@@ -782,7 +785,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	taken, fixed, err := p.claimSession(txCtx, session)
+	taken, fixed, err := p.claimSession(txCtx, session, subjectTokenType, proved)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -880,11 +883,16 @@ func SessionDispatchScopes(extra map[string]any) (*[]string, error) {
 
 // logSessionTaken logs a name claimSession took from another principal, once the claim has
 // committed: an INFO line for a declared handover and a WARN line for a fixed claim or an
-// account pair. exchangeGrant writes it for each of its answers, the access token and the proxy
-// placeholder of a result grant or of the approve capability, since each claims the name the
-// same way.
+// account pair. It logs an INFO line too for a trade that wrote under a name its holder keeps,
+// admitted by the key of the holder's own enrollment of it (oauthstore.ExchangeClaim.Key),
+// naming that enrollment, so the operator reads which key wrote as whose session.
+// exchangeGrant writes it for each of its answers, the access token and the proxy placeholder of
+// a result grant or of the approve capability, since each claims the name the same way.
 func logSessionTaken(session *oauthstore.ExchangeSession, take oauthstore.SessionTake, fixed bool) {
 	switch {
+	case take.Enrollment != "":
+		slog.Info("broker: the token exchange wrote under a session name with the key of its holder's own enrollment of it",
+			"session", session.Extra[ClaimSession], "holder", take.Holder, "principal", session.Principal, "enrollment", take.Enrollment)
 	case take.HandedOver:
 		slog.Info("broker: the token exchange handed a session name over as BROKER_SESSION_HANDOVERS declares",
 			"session", session.Extra[ClaimSession], "from", take.From, "to", session.Principal, "registrar", session.Registrar)
@@ -1601,9 +1609,19 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 // only refusal of a claim. A declared handover refused for another holder logs that holder for
 // the operator alone before returning the same invalid_grant as any held name.
 //
+// A machine's own trade (a Google identity token as the subject) whose token names no person
+// writes under a name another principal holds when its DPoP proof is signed with proved, the key
+// of the holder's own live session enrollment of that name, and the name stays the holder's
+// (oauthstore.ExchangeClaim.Key). So an agent box, whose person's launcher enrolled the session's
+// key under the session's name, presents that session's token to the Envoy hub with its
+// machine's identity, and no other process of that machine does. The token is the machine's: it
+// names the fleet and no person, so it carries no person's authority anywhere, Dispatch included.
+// No other trade is offered the rule: a token acting for a person, or of another kind of
+// credential, keeps the namespace its own principal gives it.
+//
 // A name another principal holds and the claimant may not take is invalid_grant, because the
 // subject token is sound and it is the broker's state that refuses.
-func (p *Provider) claimSession(ctx context.Context, session *oauthstore.ExchangeSession) (take oauthstore.SessionTake, fixed bool, err error) {
+func (p *Provider) claimSession(ctx context.Context, session *oauthstore.ExchangeSession, subjectTokenType, proved string) (take oauthstore.SessionTake, fixed bool, err error) {
 	name, _ := session.Extra[ClaimSession].(string)
 	expires := session.GetExpiresAt(oauth2.AccessToken)
 	if name == "" || session.Principal == "" || expires.IsZero() {
@@ -1611,7 +1629,13 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 			name != "", session.Principal != "", !expires.IsZero())
 	}
 	fixed = p.reservations[name] == session.Principal
-	take, err = p.store.BindExchangeSession(ctx, name, session.Principal, session.Registrar, fixed, expires)
+	claim := oauthstore.ExchangeClaim{
+		Session: name, Principal: session.Principal, Fixed: fixed, Expires: expires, Registrar: session.Registrar,
+	}
+	if subjectTokenType == oauthwire.SubjectTokenTypeGoogle && personOf(session) == "" {
+		claim.Key = proved
+	}
+	take, err = p.store.BindExchangeSession(ctx, claim)
 	if err != nil {
 		var refused *oauthstore.HandoverRefusedError
 		if errors.As(err, &refused) {
@@ -2082,8 +2106,9 @@ func expiryOf(token map[string]any) (time.Time, bool) {
 // carry a name their configuration or their person decides, and nothing of theirs is registered.
 //
 // It is the second, independent rule beside the claim on the session name: the claim refuses
-// another principal the name, an account pair or a declared handover excepted
-// (oauthstore.Store.SetSessionPairs, SetSessionHandovers), and this refuses another pod of the
+// another principal the name, an account pair, a declared handover or a key the holder enrolled
+// under the name excepted (oauthstore.Store.SetSessionPairs, SetSessionHandovers,
+// oauthstore.ExchangeClaim.Key), and this refuses another pod of the
 // same principal, which the claim cannot tell apart because the name belongs to the account.
 // A pod of a paired account or of a handover's target is held to it too. On admission it records
 // the proved registrar on session, which a declared handover must match. It runs here rather
