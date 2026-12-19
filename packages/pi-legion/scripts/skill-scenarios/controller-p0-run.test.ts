@@ -101,14 +101,17 @@ const givenPrebuilt = Boolean(process.env.TEST_SRCDIR) || Object.values(prebuilt
 let prebuiltTree = givenPrebuilt ? treeKey() : undefined;
 
 /**
- * How many times its slowest reading each build below may take. Each reading is a cold build (an
- * empty Go build cache), after the builds before it in this order, inside a whole `bun run
- * test:main` in a gVisor build-cluster pod with 8 CPUs and 8 GiB. Pods that run this suite have
- * run its rows up to 4.5 times slower than that pod (the median over rows that build nothing), and
- * a process run's bound is at least twice its slowest reading on a machine that runs the suite
- * (docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md).
+ * How many times its slowest reading each build below may take. A reading is a cold build (an
+ * empty Go build cache), after the builds before it in this order, in a gVisor build-cluster Job;
+ * a build's slowest reading is the slowest over every such Job measured, on four kinds of node.
+ * The room holds a build 7 times as slow as its slowest reading on a kind of node whose builds
+ * take 1.6 times as long as another's (the most that one kind's median reading of a build exceeded
+ * another kind's): 7 times 1.6, rounded up. That is more than 9, twice the 4.5 times slower that
+ * pods ran this suite's rows than those Jobs, which
+ * docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md asks of a
+ * process run's bound.
  */
-const COLD_BUILD_ROOM = 9;
+const COLD_BUILD_ROOM = 12;
 
 /** One of the rig's Go programs, built in CWD by the command line ARGV gives for the directory the
  *  programs go in, and the path PROGRAM gives for it there. */
@@ -141,13 +144,13 @@ const rigBuilds: readonly RigBuild[] = [
   envoyBuild(
     "SKILL_SCENARIOS_PREBUILT_CONNECTIONS",
     "./internal/dispatch/store/cmd/connections",
-    38_400
+    47_200
   ),
-  envoyBuild("SKILL_SCENARIOS_PREBUILT_LISTENER", "./cmd/listener", 12_700),
+  envoyBuild("SKILL_SCENARIOS_PREBUILT_LISTENER", "./cmd/listener", 16_100),
   envoyBuild(
     "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS",
     "./internal/testnats/cmd/fixturebuckets",
-    14_100
+    18_300
   ),
   // label-texts.sh's compile, run as the build's own process so that its bound's kill ends the
   // compile. label-texts.sh takes the directory's workflow.test, daemon.test and api.test.
@@ -155,7 +158,7 @@ const rigBuilds: readonly RigBuild[] = [
     name: "SKILL_SCENARIOS_PREBUILT_TEXTS",
     wait: {
       part: "building SKILL_SCENARIOS_PREBUILT_TEXTS before the rows (go test -c -tags e2e in packages/daemon)",
-      boundMs: COLD_BUILD_ROOM * 173_200,
+      boundMs: COLD_BUILD_ROOM * 235_700,
     },
     cwd: path.join(root, "packages/daemon"),
     argv: (programs) => [
@@ -173,11 +176,12 @@ const rigBuilds: readonly RigBuild[] = [
     program: (programs) => programs,
   },
   envoyBuild("SKILL_SCENARIOS_PREBUILT_DISPATCH", "./cmd/dispatch", 68_400),
-  // No reading of its own: it takes fixturebuckets', a command of the same small package tree.
+  // It takes fixturebuckets' reading, not its own (0.7 s at most): it builds after fixturebuckets
+  // and reuses its packages, so its own reading is no cold build.
   envoyBuild(
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST",
     "./internal/testnats/cmd/loopbackhost",
-    14_100
+    18_300
   ),
 ];
 const rigBuildsLimit = rowLimit(...rigBuilds.map(({ wait }) => wait));
