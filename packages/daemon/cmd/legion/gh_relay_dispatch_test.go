@@ -300,29 +300,52 @@ func TestADispatchLookCutShortLeavesItsAttemptOpen(t *testing.T) {
 // a request that names no version, whatever the agent's body asked, and gh gets the run GitHub
 // returned, its workflow_run_id, run_url and html_url, with no read of the workflow's runs. A
 // relay that sent the body as the agent wrote it would hand gh GitHub's 204, and leave the agent
-// to find its run in a list that lags.
+// to find its run in a list that lags. A role armed with the airlock sends the relay's own reads
+// of the workflow through it, as it sends gh's dispatch (ghKeyedRead); where the airlock refuses
+// such a read on its own, before any of it left, the read goes direct with the directory's token,
+// and so does the rest of the call.
 func TestADispatchGitHubAnswersIsAnsweredWithTheRunGitHubReturned(t *testing.T) {
 	t.Parallel()
+	const workflow = "/repos/acme/widgets/actions/workflows/4242"
 	for name, tc := range map[string]struct {
 		body    string
 		headers http.Header
 		version string
+		// route is the call's route where the role is armed with the airlock, "" for a role that
+		// is not.
+		route string
 	}{
 		"gh's body asks for nothing":       {body: `{"ref":"main","inputs":{"script":"child-adoption"}}`, version: ghRunDetailsVersion},
 		"the request names no API version": {body: `{"ref":"main","inputs":{"script":"child-adoption"}}`, headers: http.Header{"X-Github-Api-Version": nil}},
 		"the agent's body asks for no run": {body: `{"ref":"main","inputs":{"script":"child-adoption"},"return_run_details":false}`, version: ghRunDetailsVersion},
+		"the role is armed with the airlock": {body: `{"ref":"main","inputs":{"script":"child-adoption"}}`, version: ghRunDetailsVersion,
+			route: ghRouteAirlockWord},
+		"the airlock refuses the relay's read of the workflow": {body: `{"ref":"main","inputs":{"script":"child-adoption"}}`, version: ghRunDetailsVersion,
+			route: ghRouteDirectFallbackWord},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			env, proxy := ghRelayRig(t)
-			ghRelayWorkflowAt(proxy, true)
+			// github is the proxy that answers as GitHub: the airlock's where every request goes
+			// through it, else the direct path's.
+			github, airlock := proxy, (*captureProxy)(nil)
+			if tc.route != "" {
+				airlock = ghAirlockArmed(t, env)
+			}
+			switch tc.route {
+			case ghRouteAirlockWord:
+				github = airlock
+			case ghRouteDirectFallbackWord:
+				airlock.relayReplies("api.github.com", "GET", workflow, ghAirlockOwnAnswer(http.StatusServiceUnavailable, "GRANT_UNREADABLE", "false"))
+			}
+			ghRelayWorkflowAt(github, true)
 			ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: ghRelayDispatchPath, Body: tc.body, Headers: tc.headers})
 			const run = `{"workflow_run_id":916,"run_url":"https://api.github.com/repos/acme/widgets/actions/runs/916","html_url":"https://github.com/acme/widgets/actions/runs/916"}`
-			proxy.relayReplies("api.github.com", "POST", ghRelayDispatchPath, ghRelayReply{Status: 200, Details: true, Body: run})
+			github.relayReplies("api.github.com", "POST", ghRelayDispatchPath, ghRelayReply{Status: 200, Details: true, Body: run})
 
 			dispatched := ghRelayRun(t, env, "api", "--method", "POST", ghRelayDispatchPath[1:])
 
-			seen := proxy.relayTake()
+			seen := github.relayTake()
 			posts := ghRelayPosts(seen, "POST", ghRelayDispatchPath)
 			if lists := ghRelayPosts(seen, "GET", "/repos/acme/widgets/actions/workflows/4242/runs"); len(posts) != 1 || len(lists) != 0 {
 				t.Fatalf("the dispatch sent %d dispatches and listed the workflow's runs %d times, want one dispatch and no list", len(posts), len(lists))
@@ -338,6 +361,37 @@ func TestADispatchGitHubAnswersIsAnsweredWithTheRunGitHubReturned(t *testing.T) 
 			}
 			if attempt := ghRelayJournalAttempt(t, env); !attempt.Answered {
 				t.Fatalf("the attempt = %+v, want it answered: GitHub returned its run", attempt)
+			}
+			if tc.route == "" {
+				return
+			}
+			reads := ghRelayPosts(seen, "GET", workflow)
+			want := "token ghs_acme_write"
+			if tc.route == ghRouteAirlockWord {
+				want = "token " + ghAirlockGrantPlaceholder
+				if direct := proxy.relayTake(); len(direct) != 0 {
+					t.Errorf("the direct path received %d requests, want none: every request carried the directory's token to GitHub", len(direct))
+				}
+			} else if refused := ghRelayPosts(airlock.relayTake(), "GET", workflow); len(refused) != 1 || refused[0].auth != "token "+ghAirlockGrantPlaceholder {
+				t.Errorf("the airlock received the relay's read of the workflow as %+v, want it once with the grant's placeholder", refused)
+			}
+			if len(reads) != 1 {
+				t.Fatalf("GitHub received the relay's read of the workflow %d times, want once", len(reads))
+			}
+			for _, request := range seen {
+				if request.auth != want {
+					t.Errorf("GitHub received %s %s with %q, want %q", request.method, request.uri, request.auth, want)
+				}
+			}
+			lines := dispatched.lines(t)
+			fallBacks := 0
+			for _, line := range lines {
+				fallBacks += max(0, number(line, "fallback_requests"))
+			}
+			final := lines[len(lines)-1]
+			wantFallBacks := map[string]int{ghRouteAirlockWord: 0, ghRouteDirectFallbackWord: 1}[tc.route]
+			if final["route"] != tc.route || final["marked"] != true || final["armed"] != true || fallBacks != wantFallBacks {
+				t.Errorf("the call's last line = %v with %d fallback requests in all, want route %s, marked and armed, and %d", final, fallBacks, tc.route, wantFallBacks)
 			}
 		})
 	}
@@ -518,46 +572,68 @@ func TestARetriedDispatchLooksAgainBeforeItAnswers(t *testing.T) {
 // with 422, and GitHub made no run of it. The relay reads the workflow's file at the ref again,
 // finds the key no longer taken, keeps that read, sends the agent's own body once without the key,
 // and answers gh with GitHub's answer to that send. A relay that passed the 422 on would refuse
-// the agent's dispatch for a key the agent never asked for.
+// the agent's dispatch for a key the agent never asked for. A role armed with the airlock sends
+// that send through it too, with the grant's placeholder, as it sends every request of the call.
 func TestAKeyedDispatchGitHubRefusesIsSentAgainWithoutTheKey(t *testing.T) {
 	t.Parallel()
-	env, proxy := ghRelayRig(t)
-	ghRelayWorkflowAt(proxy, true, false)
-	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: ghRelayDispatchPath, Body: `{"ref":"main","inputs":{"script":"child-adoption"},"return_run_details":true}`})
-	proxy.relayReplies("api.github.com", "POST", ghRelayDispatchPath,
-		ghRelayReply{Status: 422, Body: `{"message":"Unexpected inputs provided: [\"request_id\"]"}`},
-		ghRelayReply{Status: 200, Body: `{"workflow_run_id":903}`})
+	for _, armed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("armed=%t", armed), func(t *testing.T) {
+			t.Parallel()
+			env, proxy := ghRelayRig(t)
+			// github is the proxy that answers as GitHub: the airlock's where the role is armed.
+			github := proxy
+			if armed {
+				github = ghAirlockArmed(t, env)
+			}
+			ghRelayWorkflowAt(github, true, false)
+			ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: ghRelayDispatchPath, Body: `{"ref":"main","inputs":{"script":"child-adoption"},"return_run_details":true}`})
+			github.relayReplies("api.github.com", "POST", ghRelayDispatchPath,
+				ghRelayReply{Status: 422, Body: `{"message":"Unexpected inputs provided: [\"request_id\"]"}`},
+				ghRelayReply{Status: 200, Body: `{"workflow_run_id":903}`})
 
-	run := ghRelayRun(t, env, "api", "--method", "POST", ghRelayDispatchPath[1:])
-	refused := ghRelayJournalAttempt(t, env)
-	first := proxy.relayTake()
-	// The relay keeps its read of the workflow made after the refusal, so the dispatch after it
-	// reads the workflow's file no more.
-	next := ghRelayRun(t, env, "api", "--method", "POST", ghRelayDispatchPath[1:])
+			run := ghRelayRun(t, env, "api", "--method", "POST", ghRelayDispatchPath[1:])
+			refused := ghRelayJournalAttempt(t, env)
+			first := github.relayTake()
+			// The relay keeps its read of the workflow made after the refusal, so the dispatch after
+			// it reads the workflow's file no more.
+			next := ghRelayRun(t, env, "api", "--method", "POST", ghRelayDispatchPath[1:])
 
-	posts := ghRelayPosts(first, "POST", ghRelayDispatchPath)
-	if len(posts) != 2 {
-		t.Fatalf("the dispatch was sent %d times, want twice: the keyed one GitHub refused and the agent's own", len(posts))
-	}
-	if inputs := ghRelayDispatchInputs(t, posts[1]); len(inputs) != 1 || inputs["script"] != "child-adoption" {
-		t.Fatalf("the second dispatch's inputs = %v, want the agent's own input alone", inputs)
-	}
-	if reads := len(ghRelayPosts(first, "GET", "/repos/acme/widgets/contents/.github/workflows/e2e.yaml")); reads != 2 {
-		t.Fatalf("the dispatch read the workflow's file %d times, want twice: before the keyed send and after its refusal", reads)
-	}
-	if run.code != 0 || !strings.Contains(run.stdout, `"workflow_run_id":903`) {
-		t.Fatalf("the dispatch = exit %d, stdout %q, stderr %q; want exit 0 and GitHub's answer to the unkeyed send", run.code, run.stdout, run.stderr)
-	}
-	if !refused.Answered {
-		t.Fatalf("the refused attempt = %+v, want it answered: GitHub made no run of a dispatch it refused", refused)
-	}
-	seen := proxy.relayTake()
-	reads := len(ghRelayPosts(seen, "GET", "/repos/acme/widgets/contents/.github/workflows/e2e.yaml"))
-	lists := len(ghRelayPosts(seen, "GET", "/repos/acme/widgets/actions/workflows/4242/runs"))
-	nextPosts := ghRelayPosts(seen, "POST", ghRelayDispatchPath)
-	if reads != 0 || lists != 0 || next.code != 0 || len(nextPosts) != 1 || ghRelayDispatchInputs(t, nextPosts[0])["request_id"] != "" {
-		t.Fatalf("the dispatch after the refusal read the workflow's file %d times, listed %d times, sent %d dispatches and exited %d; want no read, no list, one unkeyed dispatch and exit 0",
-			reads, lists, len(nextPosts), next.code)
+			posts := ghRelayPosts(first, "POST", ghRelayDispatchPath)
+			if len(posts) != 2 {
+				t.Fatalf("the dispatch was sent %d times, want twice: the keyed one GitHub refused and the agent's own", len(posts))
+			}
+			if inputs := ghRelayDispatchInputs(t, posts[1]); len(inputs) != 1 || inputs["script"] != "child-adoption" {
+				t.Fatalf("the second dispatch's inputs = %v, want the agent's own input alone", inputs)
+			}
+			if reads := len(ghRelayPosts(first, "GET", "/repos/acme/widgets/contents/.github/workflows/e2e.yaml")); reads != 2 {
+				t.Fatalf("the dispatch read the workflow's file %d times, want twice: before the keyed send and after its refusal", reads)
+			}
+			if run.code != 0 || !strings.Contains(run.stdout, `"workflow_run_id":903`) {
+				t.Fatalf("the dispatch = exit %d, stdout %q, stderr %q; want exit 0 and GitHub's answer to the unkeyed send", run.code, run.stdout, run.stderr)
+			}
+			if !refused.Answered {
+				t.Fatalf("the refused attempt = %+v, want it answered: GitHub made no run of a dispatch it refused", refused)
+			}
+			seen := github.relayTake()
+			reads := len(ghRelayPosts(seen, "GET", "/repos/acme/widgets/contents/.github/workflows/e2e.yaml"))
+			lists := len(ghRelayPosts(seen, "GET", "/repos/acme/widgets/actions/workflows/4242/runs"))
+			nextPosts := ghRelayPosts(seen, "POST", ghRelayDispatchPath)
+			if reads != 0 || lists != 0 || next.code != 0 || len(nextPosts) != 1 || ghRelayDispatchInputs(t, nextPosts[0])["request_id"] != "" {
+				t.Fatalf("the dispatch after the refusal read the workflow's file %d times, listed %d times, sent %d dispatches and exited %d; want no read, no list, one unkeyed dispatch and exit 0",
+					reads, lists, len(nextPosts), next.code)
+			}
+			if !armed {
+				return
+			}
+			for _, request := range append(first, seen...) {
+				if request.auth != "token "+ghAirlockGrantPlaceholder {
+					t.Errorf("the airlock received %s %s with %q, want the grant's placeholder", request.method, request.uri, request.auth)
+				}
+			}
+			if direct := proxy.relayTake(); len(direct) != 0 {
+				t.Errorf("the direct path received %d requests, want none: the send again went through the airlock too", len(direct))
+			}
+		})
 	}
 }
 

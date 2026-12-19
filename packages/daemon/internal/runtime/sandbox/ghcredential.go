@@ -517,6 +517,10 @@ func readLaunched(record string) (uint64, claim.Role, bool) {
 // it differs, so a daemon restarted under another list reaches every kept pod that projects it;
 // a pod that projects none reads none until its next pod, and no drift replaces it for that.
 //
+// Every directory it writes carries the airlock marker where the switch maps the lease's App
+// (withAirlock), and none where it does not, so the tick after a daemon restarted with the switch
+// removed rewrites each marked hosts.yml without it: the key absent is the rollback.
+//
 // bundles is the tick's memo for a refresh and r.newGitHubBundles() for a launch. Slots of one
 // App and repository share a bundle within that memo. The controller's bundle is fetched by
 // owner outside the memo.
@@ -558,6 +562,9 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			return slotCredential{}, role, err
 		}
 		served := servedLayout(pod, slot, repo, bundle)
+		for dir, lease := range served {
+			served[dir] = r.withAirlock(launcher, lease)
+		}
 		written, ok := served[owner]
 		if !ok && (launcher != claim.RoleController || write.launched != nil || len(served) == 0) {
 			return slotCredential{}, role, fmt.Errorf("the credential holds no directory for the Secret's default owner %s", owner)
@@ -628,10 +635,12 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 	}
 }
 
-// writeLaunchCredential prepares the credential for a kept pod's start. The caller releases
-// the fence after the start is answered, including on errors. Only a launcher that advertised
-// the wait gets a digest, bounded by the time left before the termination grace.
-func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l launch, credentialWait bool, deadline time.Time) (*shimwire.LauncherGitHubCredential, func(), error) {
+// writeLaunchCredential prepares the credential for a kept pod's start, and records on l the App
+// its role's credential is minted as, which tells mainEnvironment whether the start is told the
+// airlock's mirror. The caller releases the fence after the start is answered, including on
+// errors. Only a launcher that advertised the wait gets a digest, bounded by the time left before
+// the termination grace.
+func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l *launch, credentialWait bool, deadline time.Time) (*shimwire.LauncherGitHubCredential, func(), error) {
 	spec, slot := l.spec, l.slot()
 	release, err := r.markSlotLaunch(ctx, slotKey{sandbox: pod.Name, slot: slot})
 	if err != nil {
@@ -649,6 +658,7 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 	if err != nil {
 		return nil, release, fmt.Errorf("write its slot's github credential: %w", err)
 	}
+	l.gitHubApp = appauth.AppRole(wrote.app)
 	if wrote.owner == "" || !credentialWait {
 		return nil, release, nil
 	}
@@ -742,4 +752,44 @@ func servedLayout(pod *corev1.Pod, slot claim.Agent, repo ghrepo.Repository, bun
 		}
 	}
 	return served
+}
+
+// airlockProfile is the broker profile the github_airlock switch (AgentSecrets.GitHubAirlock) maps
+// a slot of launcher whose lease is app's to, and "" where it maps none: the switch off, no profile
+// for that App, or the controller, whose bundle holds reading leases and which the switch has no
+// member for.
+func (r *Runtime) airlockProfile(launcher claim.Role, app appauth.AppRole) string {
+	if r.agentSecrets == nil || r.agentSecrets.GitHubAirlock == nil || launcher == claim.RoleController {
+		return ""
+	}
+	switch app {
+	case appauth.Implement:
+		return r.agentSecrets.GitHubAirlock.Implement
+	case appauth.Review:
+		return r.agentSecrets.GitHubAirlock.Review
+	}
+	return ""
+}
+
+// withAirlock is lease as a slot of launcher's Secret holds it: marked for the broker grant its
+// role's `legion gh` sends GitHub calls through (ghconfig.RenderAirlock) where the switch maps the
+// lease's App (airlockProfile), and as it is elsewhere. The marker's targets are the lease's own
+// reach (Rendered.Owner, Rendered.Repositories), the owner whose installation minted it, which a
+// configured rename's alias directory does not name, and that owner's repositories it names; or
+// the owner alone under the switch's owner form. Every write of a slot's gh files goes through it,
+// a new pod's first (writeLauncherSecrets) and every refresh's (writeSlotCredential), so a role is
+// never launched armed over files that do not yet name its grant.
+func (r *Runtime) withAirlock(launcher claim.Role, lease ghconfig.Rendered) ghconfig.Rendered {
+	profile := r.airlockProfile(launcher, appauth.AppRole(lease.App))
+	if profile == "" {
+		return lease
+	}
+	targets := []string{lease.Owner}
+	if !r.agentSecrets.GitHubAirlock.Owner {
+		targets = make([]string, 0, len(lease.Repositories))
+		for _, name := range lease.Repositories {
+			targets = append(targets, lease.Owner+"/"+name)
+		}
+	}
+	return ghconfig.RenderAirlock(lease, ghconfig.Airlock{Profile: profile, Targets: targets})
 }

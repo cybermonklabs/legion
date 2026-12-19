@@ -534,14 +534,35 @@ var imageDigestRef = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
 // Legion worker token; the API server issues none under 600. ExchangeAudience is the audience of a
 // second projected token every enrolled pod carries, or under Config.ControllerOnlyExchange only
 // the daemon-launched controller's pod, the identity the broker's exchange trades for a broker
-// token (`BROKER_EXCHANGE_K8S_AUDIENCE`); empty, no pod carries one.
+// token (`BROKER_EXCHANGE_K8S_AUDIENCE`); empty, no pod carries one. GitHubAirlock is the switch
+// that sends roles' `legion gh` calls through a broker grant of their own; nil, every role's
+// calls go straight to GitHub.
 type AgentSecretsConfig struct {
 	URL                string
 	TokenFile          string
 	Audience           string
 	TokenExpirySeconds int
 	ExchangeAudience   string
+	GitHubAirlock      *GitHubAirlockConfig
 }
+
+// GitHubAirlockConfig is `runtime.kubernetes.agent_secrets.github_airlock`: the broker profile
+// the implement App's roles (Implement) and the review App's roles (Review) each ask a grant of
+// per owner of their gh bundle, "" for an App whose roles keep calling GitHub directly, and
+// Targets, the reach of each grant: AirlockTargetsRepositories, the task's repositories of that
+// owner, which is what each role's own lease reaches, or AirlockTargetsOwner, the owner whole.
+// Review is set only under github_apps.one_app_for_both_roles (checkGitHubAirlockApps).
+type GitHubAirlockConfig struct {
+	Implement string
+	Review    string
+	Targets   string
+}
+
+// The two forms of GitHubAirlockConfig.Targets.
+const (
+	AirlockTargetsRepositories = "repositories"
+	AirlockTargetsOwner        = "owner"
+)
 
 // DefaultAgentSecretsAudience is the audience an agent_secrets block that names none settles on,
 // Cipher's; the key table prints it as the block's default.
@@ -549,6 +570,7 @@ const DefaultAgentSecretsAudience = "cipher"
 
 const (
 	agentSecretsKey           = kubernetesKey + ".agent_secrets"
+	gitHubAirlockKey          = agentSecretsKey + ".github_airlock"
 	defaultTokenExpirySeconds = 3600
 	minTokenExpirySeconds     = 600
 	maxTokenExpirySeconds     = 3600
@@ -625,6 +647,64 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 		return nil, fmt.Errorf("%s.exchange_audience must differ from %s.audience (both %s)", agentSecretsKey, agentSecretsKey, exchange)
 	}
 	block.ExchangeAudience = exchange
+	if block.GitHubAirlock, err = readGitHubAirlock(fields["github_airlock"]); err != nil {
+		return nil, err
+	}
+	return block, nil
+}
+
+// airlockProfile is a broker profile name, the rule ghconfig.AirlockOf holds a hosts.yml marker to
+// as well: the keeper hands it to agent-secrets as its first argument, where a leading "-" would
+// be an option, and agent-secrets puts it in its child's environment as a variable's name.
+var airlockProfile = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+
+// airlockProfileRule is airlockProfile as a refusal says it.
+const airlockProfileRule = "a broker profile name: an upper-case letter, then upper-case letters, digits and _, since the keeper hands it to agent-secrets as its first argument and a shell takes it as a variable's name"
+
+// readGitHubAirlock reads `runtime.kubernetes.agent_secrets.github_airlock`: nil when absent, each
+// profile a profile name (airlockProfile), targets one of its two words, and at least one
+// profile, since a block that names none switches nothing. A refused profile is named as
+// written only where it has a key's shape (wordNamed): one of the grammar's own capitals can be a
+// token pasted where the profile goes.
+func readGitHubAirlock(value *yaml.Node) (*GitHubAirlockConfig, error) {
+	if value == nil {
+		return nil, nil
+	}
+	if value.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s must be a mapping", gitHubAirlockKey)
+	}
+	fields, err := describedMembers(value, gitHubAirlockKey, gitHubAirlockKey)
+	if err != nil {
+		return nil, err
+	}
+	block := &GitHubAirlockConfig{Targets: AirlockTargetsRepositories}
+	for _, member := range []struct {
+		name string
+		into *string
+	}{{"implement", &block.Implement}, {"review", &block.Review}} {
+		key := gitHubAirlockKey + "." + member.name
+		if *member.into, err = optionalString(fields[member.name], key); err != nil {
+			return nil, err
+		}
+		if *member.into != "" && !airlockProfile.MatchString(*member.into) {
+			return nil, fmt.Errorf("%s must be %s", wordNamed(key, *member.into), airlockProfileRule)
+		}
+	}
+	if block.Implement == "" && block.Review == "" {
+		return nil, fmt.Errorf("%s names no profile: name implement, review or both, or leave the block out", gitHubAirlockKey)
+	}
+	key := gitHubAirlockKey + ".targets"
+	targets, err := optionalString(fields["targets"], key)
+	switch {
+	case err != nil:
+		return nil, err
+	case targets == "" || targets == AirlockTargetsRepositories || targets == AirlockTargetsOwner:
+		block.Targets = cmp.Or(targets, block.Targets)
+	case !keyShape(targets):
+		return nil, shapelessWord(lineOf(key, fields["targets"]), AirlockTargetsRepositories+" or "+AirlockTargetsOwner)
+	default:
+		return nil, fmt.Errorf("%s must be %s or %s (got %q)", key, AirlockTargetsRepositories, AirlockTargetsOwner, targets)
+	}
 	return block, nil
 }
 

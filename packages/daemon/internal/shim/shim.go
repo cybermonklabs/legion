@@ -278,10 +278,10 @@ type shim struct {
 	order sync.Mutex
 
 	// children is the guard every child the shim starts and waits for itself starts through: Oh
-	// My Pi (spawnOnce), the secrets keygen and renewer (identity, startRenewer), every command the
-	// daemon asked for (openWorkspace), the git and jj that make a task's working copy
-	// (adoptionDir) and the warm-up's codegraph (warmCodegraph). Under Config.ReapOrphans its
-	// reaper passes each of them over until its own wait has read its exit.
+	// My Pi (spawnOnce), the secrets keygen, renewer and gh-airlock keeper (identity,
+	// startRenewer), every command the daemon asked for (openWorkspace), the git and jj that make a
+	// task's working copy (adoptionDir) and the warm-up's codegraph (warmCodegraph). Under
+	// Config.ReapOrphans its reaper passes each of them over until its own wait has read its exit.
 	children *subreaper.Guard
 
 	// loop ends with the shim: every dial, connection, and backoff is bound to it.
@@ -341,10 +341,10 @@ type shim struct {
 	terminating bool
 	childExited chan struct{}
 	thumbprint  string // agent-secrets keygen's thumbprint, generated once per shim
-	renewing    bool   // the agent-secrets renewer goroutine has been started
+	renewing    bool   // startRenewer has started the renewer goroutine, and the keeper's where the role names the mirror
 
-	// renewers is the agent-secrets renewer goroutine (cipher.go's startRenewer), reaped by
-	// Run's deferred Wait before it returns.
+	// renewers is the agent-secrets renewer's goroutine and the gh-airlock keeper's
+	// (agentsecrets.go's startRenewer), reaped by Run's deferred Wait before it returns.
 	renewers sync.WaitGroup
 
 	// warmed guards the warm-up of LEGION_WORKSPACE: started on the child's first line and never

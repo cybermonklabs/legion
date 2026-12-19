@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/ghairlock"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -21,6 +22,9 @@ import (
 // the `agent-secrets` binary. Nil on a tmux pane.
 type AgentSecrets struct {
 	KeyDir, TokenFile, Binary string
+	// Legion is the legion binary whose `gh-airlock keep` the shim starts beside the renewer;
+	// empty is this process's own executable, the legion `legion worker-shim` runs as.
+	Legion string
 }
 
 // enrollmentFile is what `agent-secrets` reads beside key.pem (Plan A Task 14: `<key dir>/enrollment`).
@@ -40,7 +44,7 @@ const permanentRenewExitCode = 76
 
 // lastLineWriter forwards a child stream while retaining its final nonblank line for the shim's
 // terminal log. exec.Cmd waits for its copy goroutine before Wait returns, so Last is complete
-// when startRenewer classifies the child's exit.
+// when restarting classifies the child's exit.
 type lastLineWriter struct {
 	partial string
 	last    string
@@ -195,7 +199,14 @@ func writeEnrollment(dir, id string) error {
 // enrollment was made for; a terminal broker refusal exits 76 and stops the renewer. The shim and
 // agent-secrets ship in one worker image, so the renewer always knows the flag. It reads
 // AGENT_SECRETS_URL and AGENT_SECRETS_KEY_DIR from the shim's own environment, where the runtime
-// set them. One renewer per shim: a second enrollment frame starts no second one.
+// set them.
+//
+// Where that environment also names the gh airlock's mirror (ghairlock.DirVar), it starts `legion
+// gh-airlock keep --agent-secrets-bin <agent-secrets>` beside the renewer, the keeper of the broker
+// grants the role's `legion gh` calls go through, restarted after renewRestartDelay whenever it
+// exits. A release needs the enrollment, which this frame has just written. One renewer and one
+// keeper per shim: a second enrollment frame starts neither again, and the keeper reads each
+// rewrite of the enrollment file itself.
 func (s *shim) startRenewer(enrollmentID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -204,30 +215,57 @@ func (s *shim) startRenewer(enrollmentID string) {
 	}
 	s.renewing = true
 	a := s.cfg.AgentSecrets
+	s.restarting("renewer", func() *exec.Cmd {
+		return exec.CommandContext(s.loop, a.Binary, shimwire.AgentSecretsRenew, "--pod-token-file", a.TokenFile)
+	}, func(err error, last string) bool {
+		if !procgroup.Ended(err).ExitedWith(permanentRenewExitCode) {
+			return false
+		}
+		s.log.Printf("[worker-shim] agent-secrets: renewer permanently refused for enrollment %s (exit %d): %q; not restarting", enrollmentID, permanentRenewExitCode, last)
+		return true
+	})
+	if shimwire.EnvValue(s.cfg.Env, ghairlock.DirVar) == "" {
+		return
+	}
+	legion := a.Legion
+	if legion == "" {
+		self, err := os.Executable()
+		if err != nil {
+			s.log.Printf("[worker-shim] agent-secrets: gh-airlock keeper not started: resolve this legion binary: %v", err)
+			return
+		}
+		legion = self
+	}
+	s.restarting("gh-airlock keeper", func() *exec.Cmd {
+		return exec.CommandContext(s.loop, legion, "gh-airlock", "keep", "--agent-secrets-bin", a.Binary)
+	}, func(error, string) bool { return false })
+}
+
+// restarting runs the child command makes as a child of the shim, under the shim's environment and
+// with both its streams on the shim's stderr, and starts it again renewRestartDelay after it exits
+// until the shim ends or final, given the exit and the last line the child wrote to stderr, says
+// that exit is the last. Run's deferred wait on renewers reaps it.
+func (s *shim) restarting(name string, command func() *exec.Cmd, final func(err error, last string) bool) {
 	s.renewers.Add(1)
 	go func() {
 		defer s.renewers.Done()
 		for s.loop.Err() == nil {
-			cmd := exec.CommandContext(s.loop, a.Binary, shimwire.AgentSecretsRenew, "--pod-token-file", a.TokenFile)
+			cmd := command()
 			tail := &lastLineWriter{}
 			cmd.Env = s.cfg.Env
 			cmd.Stdout = os.Stderr
 			cmd.Stderr = io.MultiWriter(os.Stderr, tail)
 			pid, err := s.children.Start(cmd)
 			if err != nil {
-				s.log.Printf("[worker-shim] agent-secrets: renewer could not start: %v; retrying in %s", err, renewRestartDelay)
+				s.log.Printf("[worker-shim] agent-secrets: %s could not start: %v; retrying in %s", name, err, renewRestartDelay)
 			} else {
-				s.log.Printf("[worker-shim] agent-secrets: renewer started (pid %d)", pid)
+				s.log.Printf("[worker-shim] agent-secrets: %s started (pid %d)", name, pid)
 				err := cmd.Wait()
 				s.children.Done(pid)
-				if s.loop.Err() != nil {
+				if s.loop.Err() != nil || final(err, tail.Last()) {
 					return
 				}
-				if procgroup.Ended(err).ExitedWith(permanentRenewExitCode) {
-					s.log.Printf("[worker-shim] agent-secrets: renewer permanently refused for enrollment %s (exit %d): %q; not restarting", enrollmentID, permanentRenewExitCode, tail.Last())
-					return
-				}
-				s.log.Printf("[worker-shim] agent-secrets: renewer exited (%v); restarting in %s", err, renewRestartDelay)
+				s.log.Printf("[worker-shim] agent-secrets: %s exited (%v); restarting in %s", name, err, renewRestartDelay)
 			}
 			select {
 			case <-s.clock.After(renewRestartDelay):

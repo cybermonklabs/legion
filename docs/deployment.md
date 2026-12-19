@@ -378,6 +378,30 @@ Wrapper-context cancellation does not cancel outstanding requests or their TLS-r
 Closing gh's connection or explicitly closing the relay still cancels both; gh's own exit status remains authoritative, including a signal trap's custom status.
 The temporary directory is removed when the call ends, including after a handled signal.
 
+A role whose launch carries `LEGION_GH_AIRLOCK_DIR` is armed: its shim runs `legion gh-airlock keep`, which holds a grant of the secrets broker, and writes it to that directory (the mirror), for each owner whose `hosts.yml` carries the `legion_airlock` marker.
+gh itself runs as it does without the variable: with the routed directory's own `hosts.yml` and its real token for every command, so `gh auth token` and `gh auth status --show-token` print the real token, and the git gh starts, its extensions and every tool that reads that token take it as before.
+No process `legion gh` starts is told the mirror.
+The relay alone sends a request through the broker's airlock, and only a request to `github.com`, `api.github.com` or `uploads.github.com` on port 443 whose one `Authorization` carries the routed directory's own token.
+It sends a copy with the owner's grant placeholder in the token's place, through a transport of its own whose proxy is the grant's `proxy_url` and whose trust store is the child's plus the grant's `proxy-ca.pem`.
+A request with another credential, such as a caller's `GH_TOKEN` or an `agent-secrets` placeholder, and a request to any other host, such as the target of a redirect GitHub answers a log or an archive with, go as before.
+The relay's own requests, a keyed write's reads and the unkeyed send again of a refused dispatch (below), go the same way.
+
+The call decides each routed owner's way to GitHub once, at its first request that carries the directory's token to one of those hosts, so a `--paginate` call decides once:
+
+- not armed, or the directory carries no marker: `direct`, at once, with no read of the mirror;
+
+- armed, marked, and a live release of the owner in the mirror: `airlock`;
+
+- armed, marked, no live release, and an attempt of the keeper's recorded: `direct-fallback`, at once, until a later attempt succeeds; a grant the airlock refused with a 407, which the relay marks stale for the keeper, counts as no live release;
+
+- armed, marked, and no attempt recorded yet: the relay reads the mirror every 250 ms until the keeper records its first attempt, for at most 10 seconds, then decides as above, or `direct-fallback` where the wait ran out.
+
+Only a call that sends such a request waits: `gh auth token`, which sends none, never does.
+A failure of the broker costs the call nothing: the relay sends the original request direct, with the real token, where the airlock proxy cannot be reached within 10 seconds or refuses the tunnel, where the proxy answers on its own (`Cipher-Proxy-Code`) with `Cipher-Proxy-Forwarded: false`, whatever the status, and, for a GET or a HEAD, where it answers `Cipher-Proxy-Forwarded: unknown` or the connection fails after the request was sent.
+A write the proxy says may have reached GitHub is not sent again: gh gets no answer, as for a lost answer, so a keyed comment or dispatch is looked for by its marker on its next run (below), and any other write fails.
+A body larger than 1 MiB, which streams without replay, goes direct after such a failure only where the airlock read none of it.
+Once the airlock has failed one of an owner's requests, the call sends that owner's later requests direct at once.
+
 Eligible REST GET answers from `api.github.com` are kept under `os.UserCacheDir()/legion-gh`, with mode 0700.
 In a pod this is `/legion/scratch/cache/legion-gh`, on the issue volume and shared by its sessions.
 In tmux it is under the pane's own cache directory (`$XDG_CACHE_HOME`, else `$HOME/.cache`), even where there is no issue volume: the operator's, a `pane_env` value, or under a pane user that user's home's.
@@ -396,6 +420,8 @@ Otherwise a repeated read sends the stored ETag, or Last-Modified when no ETag e
 On a 304, gh receives the stored 200, headers and body rather than the 304.
 An answered non-304 replaces the entry when eligible, or removes it; an unanswered request leaves it unchanged.
 Entries expire 60 minutes after storage, regardless of later use.
+A request through the airlock reads and writes none of the cache: it carries no validator of the relay's own, a validator gh sent passes on, and its answer is not stored.
+The airlock proxy keeps a conditional cache of its own for each scope token, which every pod on that broker shares, and sends a request that carries its caller's validator to GitHub past that cache; an ETag kept here was minted under whichever token answered before, and GitHub answers it under another with a charged 200.
 A complete cached answer is at most 8 MiB, including its body, serialized headers and trailers, and metadata framing; only its fixed 37-byte authenticated envelope is outside that bound.
 The body stays compressed where GitHub sends compressed bytes, and metadata has a separate 1 MiB limit within the answer bound.
 Stored entries together are limited to 256 MiB, with least-recently-used entries removed first when a store exceeds that limit.
@@ -421,6 +447,7 @@ It keeps the 32,768 most recently read paths, a megabyte, and drops the least re
 The record lasts only as long as the cache directory: in an issue pod the volume's cache trimmer can delete `legion-gh` with the ETag cache's entries ([Configuration](kubernetes/configuration.md)), and each read after that counts as `first` again.
 It is written whole under the cache lock, with its own five-second deadline, and a record that is not a whole list of digests is replaced.
 Its write sets the cache's write marker as a store does, so a `legion gh` killed during that write leaves the marker, and the next store removes the write's temporary file; a marker already there stays for that store.
+A read through the airlock is recorded, and counted `first` or `repeated`, as any other: the record holds no answer, so skipping the cache changes neither count.
 
 `legion gh` refuses no REST call for the number of calls its session has made, and keeps no allowance: Legion sets no limit on an agent's GitHub calls.
 The relay and bundle-authenticated curl reads send every request upstream and count it on the call's `legion_gh_calls` line below.
@@ -490,6 +517,11 @@ Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role
 `session`, `app_slug`, `owner`, `repository`, `guard` and `guard_source` are omitted when empty.
 `guard_rest`, `guard_graphql` and `unwritten` are omitted when zero; `visibility_read` appears only when true, on the line of its own that a separate `legion gh` writes for a guard's visibility read, or for the shared check's visibility read or fork-parent lookup, where no counts file names the call that runs the guard.
 `rest_paths` is omitted when no route has an outcome, and `status` appears only on the final line.
+`route`, `marked` and `armed` appear together, once the relay has decided the call's way to GitHub (above): `route` is `airlock`, `direct` or `direct-fallback`, `marked` says whether the routed directory's `hosts.yml` carries the airlock's marker, and `armed` whether the role's launch named the mirror (`LEGION_GH_AIRLOCK_DIR`).
+A call that sent no request carrying its directory's token to one of GitHub's hosts, such as `gh auth token`, carries none of the three.
+A call that sent a request direct again after the airlock failed it says `direct-fallback`, and a call whose owners went two ways says the later of `direct`, `airlock` and `direct-fallback`, in that order.
+`fallback_requests` counts the requests the relay sent direct again after the airlock failed them, and is omitted when zero; `rest` and the outcome counts count each such request once, by the answer gh received.
+On a call whose `route` is `airlock`, `revalidated` counts only the 304s to validators gh sent itself, since the relay sends none of its own there, and `charged` counts every other answered read, including a 200 the proxy served from its cache after GitHub answered the proxy's own validator with a 304, which GitHub does not charge: the proxy's own call lines count what GitHub charged those calls.
 `counted` is always `true`: the process accounts for requests directly, even when the call sends none.
 It does not indicate whether GitHub charged quota.
 `charged` records those REST outcomes.

@@ -17,9 +17,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/ghairlock"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -94,7 +96,7 @@ var runtimeOwned = func() map[string]bool {
 		"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
 		"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
 		"DISPATCH_URL": true, "GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
-		"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
+		"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true, ghairlock.DirVar: true,
 		"PATH": true, "PI_SHELL_PREFIX": true, "GIT_TERMINAL_PROMPT": true, leakguard.CheckVar: true, leakguard.CheckerVar: true,
 		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
 		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true,
@@ -318,6 +320,9 @@ type launch struct {
 	// GH_CONFIG_DIR.
 	gitHubDirs    map[claim.Role][]string
 	gitHubDefault string
+	// gitHubApp is the App the launching slot's credential is minted as (gitHubBundles for a pod the
+	// launch builds, writeLaunchCredential for a kept one), "" where it holds none.
+	gitHubApp appauth.AppRole
 	// gitHubCredential tells a capable launcher in a kept pod what its gh projection must hold.
 	gitHubCredential *shimwire.LauncherGitHubCredential
 	gh               string
@@ -1437,6 +1442,12 @@ func (r *Runtime) LaunchBound() time.Duration {
 	return r.launchBound
 }
 
+// airlockMirror is where a role's airlock keeper writes the grants its relay reads
+// (ghairlock.DirVar): the role's own memory-backed state volume, beside what `legion gh` already
+// keeps there, and not AgentSecretsKeyDir, whose 1 MiB volume holds the session's key and
+// enrollment, which must never meet a full disk.
+const airlockMirror = StateDir + "/gh-airlock"
+
 // None of these variables repeats another: the runtime refuses a spec naming one of its own, and
 // the daemon an operator's variable naming one of the runtime's or a spec's. PI_SHELL_PREFIX puts
 // the `legion` directory first on PATH alone: a pod's gh is the image's, so no directory of the
@@ -1486,6 +1497,12 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	if l.enrolls(r) {
 		add("AGENT_SECRETS_URL", r.agentSecrets.URL)
 		add("AGENT_SECRETS_KEY_DIR", AgentSecretsKeyDir)
+	}
+	// The keeper that writes the mirror releases each grant under the role's own enrollment, so only
+	// an enrolled launch is told it, and only one whose App the airlock switch maps: a role told the
+	// mirror waits for its keeper's first release before its first GitHub call.
+	if l.enrolls(r) && r.airlockProfile(spec.Role, l.gitHubApp) != "" {
+		add(ghairlock.DirVar, airlockMirror)
 	}
 	if l.trades(r) {
 		add(machineIdentityVariable, kubernetesIdentity)

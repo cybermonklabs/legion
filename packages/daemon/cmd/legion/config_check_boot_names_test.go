@@ -203,16 +203,16 @@ func listedNameRows() []bootNameRow {
 const paneEnvValue = "x"
 
 // providerKeyRefusal is what `legion config check` prints for a `provider_keys` entry of one of
-// the listed names, by the layer that refuses it: the loader for the six gh variables the
-// daemon sets on every pane and pod (config.PaneGitHubNames) and for every name
-// runtime.PaneVariableRefusal refuses, each in the loader's own words, and the one rule of the
-// tmux runtime for the rest, which a pane carries because the runtime sets them.
+// the listed names, by the layer that refuses it: the loader for the seven gh variables the
+// daemon sets itself (config.PaneGitHubNames) and for every name runtime.PaneVariableRefusal
+// refuses, each in the loader's own words, and the one rule of the tmux runtime for the rest,
+// which a pane carries because the runtime sets them.
 func providerKeyRefusal(name string) string {
 	switch why := runtime.PaneVariableRefusal(name, ""); {
 	case slices.Contains(config.PaneGitHubNames, name):
-		return "provider_keys names " + name + ", which the daemon sets on every pane and pod (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR," +
-			" GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them)," +
-			" so a provider key may not use that name\n"
+		return "provider_keys names " + name + ", which the daemon sets itself (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR," +
+			" GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them;" +
+			" LEGION_GH_AIRLOCK_DIR is the mirror of the broker grants an enrolled pod role's `legion gh` calls through), so a provider key may not use that name\n"
 	case why != "":
 		return "provider_keys names " + name + ": " + why + "\n"
 	}

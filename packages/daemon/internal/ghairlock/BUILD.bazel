@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ghairlock",
+    srcs = [
+        "capture.go",
+        "keeper.go",
+        "release.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/ghairlock",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/systemroots",
+        "//packages/envoy/cipheraddr",
+    ],
+)
+
+go_test(
+    name = "ghairlock_test",
+    srcs = [
+        "capture_test.go",
+        "export_test.go",
+        "keeper_test.go",
+        "release_test.go",
+    ],
+    embed = [":ghairlock"],
+    deps = ["//packages/daemon/internal/ghconfig"],
+)

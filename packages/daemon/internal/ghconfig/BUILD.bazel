@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "ghconfig",
     srcs = [
+        "airlock.go",
         "bundle.go",
         "ghconfig.go",
     ],
@@ -20,6 +21,7 @@ go_library(
 go_test(
     name = "ghconfig_test",
     srcs = [
+        "airlock_test.go",
         "bundle_test.go",
         "ghconfig_test.go",
     ],

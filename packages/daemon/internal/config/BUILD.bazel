@@ -34,6 +34,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/ghairlock",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/lookpath",

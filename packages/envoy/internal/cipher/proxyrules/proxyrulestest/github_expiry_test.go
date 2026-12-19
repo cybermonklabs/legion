@@ -14,11 +14,11 @@ import (
 )
 
 // TestGitHubStandRefusesATokenPastItsExpiry: GitHub refuses an installation token past its
-// expires_at as bad credentials, so the stand answers such a token 401 on each of the nine
+// expires_at as bad credentials, so the stand answers such a token 401 on each of the twelve
 // routes that take one: the repository and commits reads, the installation's repositories, the
-// three routes that read what a token holds, a job's log, git and the revoke. A minute before its
-// expiry the same token is served on each of them, and a token the revoke gives back then is
-// answered 204.
+// three routes that read what a token holds, a job's log, git, the App's bot user, the API's root,
+// gh's repository query and the revoke. A minute before its expiry the same token is served on
+// each of them, and a token the revoke gives back then is answered 204.
 func TestGitHubStandRefusesATokenPastItsExpiry(t *testing.T) {
 	f := newGitFixture(t)
 	service := newService(t, ServiceOptions{Plain: true})
@@ -70,6 +70,9 @@ func TestGitHubStandRefusesATokenPastItsExpiry(t *testing.T) {
 		{"a commit status", http.MethodPost, "/repos/acme/widget/statuses/" + GitHubCommitSHA, `{"state":"success","context":"stand-in"}`, false, http.StatusCreated},
 		{"a job's log", http.MethodGet, "/repos/acme/widget/actions/jobs/42/logs", "", false, http.StatusFound},
 		{"git's refs", http.MethodGet, "/acme/widget.git/info/refs?service=git-upload-pack", "", true, http.StatusOK},
+		{"the App's bot user", http.MethodGet, "/users/" + GitHubAppSlug + "[bot]", "", false, http.StatusOK},
+		{"the API's root", http.MethodGet, "/", "", false, http.StatusOK},
+		{"gh's repository query", http.MethodPost, "/graphql", `{"query":"query RepositoryInfo($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id } }","variables":{"owner":"acme","name":"widget"}}`, false, http.StatusOK},
 	}
 	revoke := func(credential string) int {
 		return call(http.MethodDelete, "/installation/token", "", credential, false)

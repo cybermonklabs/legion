@@ -1923,3 +1923,156 @@ func TestACredentialRefreshRewritesThePrepushList(t *testing.T) {
 		}
 	}
 }
+
+// airlockLease is what one directory of a marked slot holds: the owner whose installation minted
+// its lease, and the targets its marker names.
+type airlockLease struct {
+	minted  string
+	targets []string
+}
+
+// airlockServings are the two layouts a marker's targets are read from: an owner per installation,
+// the claim's repositories of two owners and one spelled as its repository's owner never spells
+// it; and a configured rename's alias directory, sjawhar, which holds the lease of the owner the
+// smoke repository moved to, cybermonklabs, the App being installed on that owner alone. Each row
+// gives each directory's lease in the repositories form and in the owner form.
+func airlockServings() []struct {
+	name                string
+	serving             func(*Options)
+	repositories, owner map[string]airlockLease
+} {
+	return []struct {
+		name                string
+		serving             func(*Options)
+		repositories, owner map[string]airlockLease
+	}{
+		{"an owner per installation", servingWith(ghrepo.Renames{}, recordedSmoke, ghrepo.MustParse("sjawhar/Other-Tool"), ghrepo.MustParse("acme/widgets")),
+			map[string]airlockLease{"acme": {"acme", []string{"acme/widgets"}}, "sjawhar": {"sjawhar", []string{"sjawhar/legion-smoke", "sjawhar/other-tool"}}},
+			map[string]airlockLease{"acme": {"acme", []string{"acme"}}, "sjawhar": {"sjawhar", []string{"sjawhar"}}}},
+		{"a configured rename's alias directory", servingRenamed(servingSmoke),
+			map[string]airlockLease{"cybermonklabs": {"cybermonklabs", []string{"cybermonklabs/legion-smoke"}}, "sjawhar": {"cybermonklabs", []string{"cybermonklabs/legion-smoke"}}},
+			map[string]airlockLease{"cybermonklabs": {"cybermonklabs", []string{"cybermonklabs"}}, "sjawhar": {"cybermonklabs", []string{"cybermonklabs"}}}},
+	}
+}
+
+// checkAirlockMarkers holds each slot of pod's Secret to the switch: a slot whose App is the
+// implement App holds, in each directory of want, the lease that owner's installation minted with
+// profile's marker beside it naming want's targets, hosts.yml being Hosts' own file whole and the
+// marker after it; a slot of the review App holds no marker in any directory.
+func checkAirlockMarkers(t *testing.T, g *rig, pod, profile string, want map[string]airlockLease) {
+	t.Helper()
+	for _, role := range podKindFor(claim.RoleImplementer).roles(g.r.issueRoles) {
+		secret := g.secret(roleSecretName(pod, role))
+		if secret == nil {
+			t.Fatalf("no Secret for the %s slot of %s", role, pod)
+		}
+		app := legionApp(role)
+		for dir, lease := range want {
+			hosts := secret.Data[GitHubHostsKey(dir)]
+			token, err := ghconfig.TokenFromHosts(hosts)
+			if wantToken := leaseNamed(app, lease.minted, "write"); err != nil || token != wantToken {
+				t.Errorf("the %s slot's %s hosts.yml holds the token %q (%v), want %q", role, dir, token, err, wantToken)
+			}
+			marker, marked, err := ghconfig.AirlockOf(hosts)
+			switch {
+			case err != nil:
+				t.Errorf("the %s slot's %s marker: %v", role, dir, err)
+			case app != appauth.Implement && marked:
+				t.Errorf("the %s slot, the review App's, carries the marker %+v in %s, want none", role, marker, dir)
+			case app != appauth.Implement:
+			case !marked:
+				t.Errorf("the %s slot's %s hosts.yml carries no marker, want %s's", role, dir, profile)
+			case marker.Profile != profile || !slices.Equal(marker.Targets, lease.targets):
+				t.Errorf("the %s slot's %s marker = %+v, want profile %s and targets %q", role, dir, marker, profile, lease.targets)
+			case !strings.HasPrefix(string(hosts), ghconfig.Hosts(token)):
+				t.Errorf("the %s slot's marked %s hosts.yml =\n%s\nwant Hosts(token) whole before the marker", role, dir, hosts)
+			}
+		}
+	}
+}
+
+// Where the airlock switch maps a role's App, every directory of its gh bundle carries the marker
+// beside its lease from the pod's first Secret write on, before any refresh tick, so a role whose
+// launch is told the mirror never waits on a keeper with no grant to release: the profile the
+// switch names for that App, and as targets the repositories of the claim that directory's lease
+// names, of the owner whose installation minted it, lowercased. A configured rename's alias
+// directory names the owner the repository moved to, whose installation minted its lease. The
+// roles of the App the switch does not map carry no marker, and a refresh tick that finds nothing
+// changed writes no role's Secret.
+func TestTheMarkerNamesTheTasksRepositoriesBesideTheLease(t *testing.T) {
+	t.Parallel()
+	for _, tc := range airlockServings() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withOptions(tc.serving), withOptions(airlockSwitch(&GitHubAirlock{Implement: "GITHUB_WRITE"})))
+			pod := g.spawn(childSpec(t)).Sandbox.Name
+			checkAirlockMarkers(t, g, pod, "GITHUB_WRITE", tc.repositories)
+
+			g.clearActions()
+			refreshTick(g)
+			roleSecret := func(name string) bool {
+				return slices.ContainsFunc(podKindFor(claim.RoleImplementer).roles(g.r.issueRoles), func(role claim.Role) bool { return name == roleSecretName(pod, role) })
+			}
+			if updated := slices.DeleteFunc(secretUpdates(g.writes()), func(name string) bool { return !roleSecret(name) }); len(updated) != 0 {
+				t.Errorf("a tick with nothing changed updated %v, want no role Secret written", updated)
+			}
+			checkAirlockMarkers(t, g, pod, "GITHUB_WRITE", tc.repositories)
+		})
+	}
+}
+
+// Under the switch's owner form each marker names the owner whose installation minted the
+// directory's lease and no repository, and the lease stays beside it, whatever the claim's
+// repositories are.
+func TestTheOwnerFormNamesTheOwnerAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range airlockServings() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withOptions(tc.serving), withOptions(airlockSwitch(&GitHubAirlock{Implement: "GITHUB_WRITE", Owner: true})))
+			pod := g.spawn(childSpec(t)).Sandbox.Name
+			checkAirlockMarkers(t, g, pod, "GITHUB_WRITE", tc.owner)
+		})
+	}
+}
+
+// The switch off is the key absent: the first tick of a daemon restarted without it rewrites each
+// marked hosts.yml to Hosts' own file of the same lease, so the keeper's next tick drops the
+// owner's grant and the relay goes direct. Nothing else of the Secret moves.
+func TestRemovingTheSwitchRemovesTheMarker(t *testing.T) {
+	t.Parallel()
+	serving := servingWith(ghrepo.Renames{}, recordedSmoke, ghrepo.MustParse("acme/widgets"))
+	g := newRig(t, nil, withOptions(serving), withOptions(airlockSwitch(&GitHubAirlock{Implement: "GITHUB_WRITE"})))
+	pod := g.spawn(childSpec(t)).Sandbox.Name
+	name := roleSecretName(pod, claim.RoleImplementer)
+	dirs := []string{"acme", "sjawhar"}
+	for _, dir := range dirs {
+		if _, marked, err := ghconfig.AirlockOf(g.secret(name).Data[GitHubHostsKey(dir)]); err != nil || !marked {
+			t.Fatalf("the implementer's %s hosts.yml before the rollback: marked %t, %v; want the marker, or the rollback proves nothing", dir, marked, err)
+		}
+	}
+	held := maps.Clone(g.secret(name).Data)
+
+	r2 := secondRuntime(t, g, func(o *Options) {
+		serving(o)
+		airlockSwitch(nil)(o)
+	})()
+	r2.refreshGitHubCredentials(g.ctx)
+
+	after := g.secret(name).Data
+	for _, dir := range dirs {
+		hosts := after[GitHubHostsKey(dir)]
+		token, err := ghconfig.TokenFromHosts(hosts)
+		if want := leaseNamed(appauth.Implement, dir, "write"); err != nil || token != want {
+			t.Fatalf("the implementer's %s hosts.yml after the rollback holds %q (%v), want %q", dir, token, err, want)
+		}
+		if string(hosts) != ghconfig.Hosts(token) {
+			t.Errorf("the implementer's %s hosts.yml after the rollback =\n%s\nwant Hosts' own file of its lease:\n%s", dir, hosts, ghconfig.Hosts(token))
+		}
+		delete(after, GitHubHostsKey(dir))
+		delete(held, GitHubHostsKey(dir))
+	}
+	if !maps.EqualFunc(after, held, func(a, b []byte) bool { return string(a) == string(b) }) {
+		t.Errorf("the rollback's tick changed the implementer's Secret beside its hosts.yml: %v, was %v", slices.Sorted(maps.Keys(after)), slices.Sorted(maps.Keys(held)))
+	}
+}
