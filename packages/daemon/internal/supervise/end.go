@@ -219,10 +219,14 @@ type endKind int
 
 const (
 	// daemonEnd is an end the daemon makes on its own: its end of the session and a project
-	// pause's (endNow), an end over a process a report found gone (endOverADeadProcess), a
-	// relaunch the tree's lifecycle refuses (relaunchRefused) and a start whose work the issue
-	// left (startLeft). Its cause is endEnded.
+	// pause's (endNow), a relaunch the tree's lifecycle refuses (relaunchRefused) and a start whose
+	// work the issue left (startLeft). Its cause is endEnded.
 	daemonEnd endKind = iota
+	// deadEnd is an end over a process a report found gone (endOverADeadProcess), which the
+	// daemon's end of the claim and a fresh session both make. Its cause is endEnded, as the
+	// daemon's own end's is, and unlike that end it keeps the task it took back from the dead turn
+	// (endKeepsTask).
+	deadEnd
 	// stopEnd is an asker's stop (stop): the operator's, the controller's or the daemon's
 	// RequestStop. Its cause is the stop's own, endStopped.
 	stopEnd
@@ -251,14 +255,16 @@ func (k endKind) cause() string {
 // holding, for the start that brings the claim back, rather than retiring it after the end
 // (Machine.endRetires). A worker's stop keeps it, so the operator's retry sends it, the task the
 // provider-error ladder kept among them (R3, scripts/e2e/provider-error-retry.sh); a worker's exit
-// keeps it, so the worker started again is sent it again; and every close keeps it, so the start
-// of the tree's re-admission gives the claim that task once. A tree root's stop and exit end the
-// root's phase, and every end the daemon makes on its own ends the claim's: each of those retires
-// it, so the next start is handed the task its start brings, never the finished one
+// keeps it, so the worker started again is sent it again; every close keeps it, so the start of
+// the tree's re-admission gives the claim that task once; and an end over a process a report found
+// gone keeps the task it took back from the dead turn, so the relaunch sends it again marked
+// interrupted (endOverADeadProcess). A tree root's stop and exit end the root's phase, and every
+// other end the daemon makes on its own ends the claim's: each of those retires it, so the next
+// start is handed the task its start brings, never the finished one
 // (TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt).
 func (m *Machine) endKeepsTask(kind endKind) bool {
 	switch kind {
-	case closeEnd:
+	case closeEnd, deadEnd:
 		return true
 	case stopEnd, exitEnd:
 		return !m.claim.treeRoot()
@@ -318,9 +324,10 @@ const (
 // What the dead process ended is recorded as its death once the take-back has landed (recordEnd,
 // endDied, of the same goneDeath): the take-back's own mark is what tells the record that the
 // task was taken from the dead turn (Machine.cutTurnOf), and the end's let-go that follows finds
-// this launch's record standing and records no end in its place. So the task is sent again saying
-// the process died (interruptedTask, relaunchSentence). A take-back that fails records nothing,
-// as it changes nothing else.
+// this launch's record standing and records no end in its place. The end keeps the task (deadEnd,
+// endKeepsTask), and the claim records that it did (Claim.EndKeptTask), so a build from the store
+// keeps it too. So the task is sent again saying the process died (interruptedTask,
+// relaunchSentence). A take-back that fails records nothing, as it changes nothing else.
 //
 // Nothing is charged: where died judged the death it was charged there, or found to have nothing
 // to charge (Claim.DeathCharged), and where the read is the first to find it no judgement ran.
@@ -338,7 +345,7 @@ func (m *Machine) endOverADeadProcess(ctx context.Context) error {
 	m.recordEnd(ctx, endDied(m.goneDeath), m.goneDeath.Cause.Kind, false, false, false)
 	m.awaitRecord(afterRecord{stops: []processStop{{loc: cloneLocator(m.claim.Locator), made: true,
 		session: m.claim.Session, sessionFile: m.claim.SessionFile}}})
-	return m.ended(ctx, daemonEnd, stopSent)
+	return m.ended(ctx, deadEnd, stopSent)
 }
 
 // freshSessionOf is an asker's fresh session of an agent (RequestFreshSession), one decision
