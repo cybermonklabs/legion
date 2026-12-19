@@ -65,7 +65,7 @@ func bindBoundDurable(t *testing.T, client *bus.Client, consumer string, handler
 		if err != nil {
 			return "read the durable: " + err.Error(), false
 		}
-		if durableUnbound(info, client) {
+		if durableUnbound(info, client, consumer) {
 			return fmt.Sprintf("it delivers to %q (push bound %v), not to this client's %q", info.Config.DeliverSubject, info.PushBound, client.SubSubject()), false
 		}
 		return "bound", true

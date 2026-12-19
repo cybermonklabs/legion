@@ -92,8 +92,9 @@ func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 		for name, grant := range map[string]natsgrant.Permissions{
 			"Session": session, "Daemon": natsgrant.Daemon(), "Measure": natsgrant.Measure(), "JSRead": natsgrant.JSRead(), "StepDown": natsgrant.StepDown(),
 			"OSSVFind": natsgrant.OSSVFind(), "OSSVFindConsumers": natsgrant.OSSVFindConsumers(),
-			"Listener": natsgrant.Listener("example-hub"), "Dispatch": natsgrant.Dispatch("example-dispatch"),
-			"Host": natsgrant.Host("example-host-a"), "ListenerHost": natsgrant.ListenerHost("example-hub"),
+			"Listener": natsgrant.Listener("example-hub"), "Dispatch": natsgrant.Dispatch("example-dispatch", natsgrant.DispatchIntake{}),
+			"Dispatch intake": natsgrant.Dispatch("example-dispatch", natsgrant.ParseDispatchConnection("dispatch-intake/delivery-events/new/old")),
+			"Host":            natsgrant.Host("example-host-a"), "ListenerHost": natsgrant.ListenerHost("example-hub"),
 			"Edge": edge,
 		} {
 			direction, open := natsgrant.OpenDirection(grant)

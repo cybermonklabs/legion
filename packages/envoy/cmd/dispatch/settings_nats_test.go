@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -97,6 +98,30 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}), &stdout, &stderr)
 			if code != 1 || !strings.Contains(stdout.String(), want) {
 				t.Errorf("redeliver-webhooks with ENVOY_NATS_REPLICAS=%s on one server: exit %d, stdout %q; want 1 and %q", value, code, stdout.String(), want)
+			}
+		}
+	},
+	"ENVOY_CONSUMER_NAMES": func(t *testing.T) {
+		if boot := resolveWith(t, nil); boot.ConsumerNames != consumernames.ModeFixed {
+			t.Errorf("unset: ConsumerNames = %q, want the default %q", boot.ConsumerNames, consumernames.ModeFixed)
+		}
+		for value, want := range map[string]consumernames.Mode{"fixed": consumernames.ModeFixed, " fresh ": consumernames.ModeFresh} {
+			if boot := resolveWith(t, map[string]string{"ENVOY_CONSUMER_NAMES": value}); boot.ConsumerNames != want {
+				t.Errorf("%q: ConsumerNames = %q, want %q", value, boot.ConsumerNames, want)
+			}
+		}
+		for _, value := range []string{"x", "FRESH", "fixed,fresh"} {
+			refusedWith(t, map[string]string{"ENVOY_CONSUMER_NAMES": value}, fmt.Sprintf("ENVOY_CONSUMER_NAMES=%q", value))
+		}
+	},
+	"ENVOY_STREAMS_OPERATOR_MADE": func(t *testing.T) {
+		for value, want := range map[string]string{"": "", "1": "1", " 0 ": " 0 "} {
+			env := map[string]string{}
+			if value != "" {
+				env["ENVOY_STREAMS_OPERATOR_MADE"] = value
+			}
+			if boot := resolveWith(t, env); boot.StreamsOperatorMade != want {
+				t.Errorf("%q: StreamsOperatorMade = %q, want the value as given, %q", value, boot.StreamsOperatorMade, want)
 			}
 		}
 	},

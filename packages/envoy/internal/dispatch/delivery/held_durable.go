@@ -170,6 +170,11 @@ type bindThrottle struct {
 // process's to deliver from yet, for the reason message names -- unless this intake logged that
 // same message within standbyLogEvery.
 func (t *bindThrottle) reportStandby(logger *slog.Logger, name, message string) {
+	t.reportStandbyAt(logger, slog.LevelInfo, name, message)
+}
+
+// reportStandbyAt is reportStandby at level.
+func (t *bindThrottle) reportStandbyAt(logger *slog.Logger, level slog.Level, name, message string) {
 	t.mu.Lock()
 	if t.standbyReason == message && time.Since(t.standby) < standbyLogEvery {
 		t.mu.Unlock()
@@ -177,7 +182,7 @@ func (t *bindThrottle) reportStandby(logger *slog.Logger, name, message string) 
 	}
 	t.standby, t.standbyReason = time.Now(), message
 	t.mu.Unlock()
-	logger.Info(message, "name", name)
+	logger.Log(context.Background(), level, message, "name", name)
 }
 
 // heldDurable is one intake's delivery from its durable, which it does only while it holds the
@@ -267,6 +272,17 @@ type heldDurable struct {
 	// returns. It is nil outside tests: a test sets it to hold a take-over that has bound the
 	// durable until past Run's ctx's end.
 	boundHook func()
+	// fresh is the durable's fresh-mode naming (nameFreshly, fresh_names.go), nil in the fixed mode.
+	// In the fresh mode nats is the connection of the generation this intake delivers from, nil
+	// before its first take-over, and every consumer call goes on a connection of its generation.
+	fresh *freshNaming
+	// freshHook, when not nil, runs at each point of the fresh take-over a test stops a process at
+	// (stepReserved and the others, fresh_names.go), with the physical name the step is on; an error
+	// it answers is that step's failure. It is nil outside tests.
+	freshHook func(point, name string) error
+	// guard is a fixed intake's read of the cutover marker before each take-over
+	// (guardFixedNames); nil reads none, as in a test that builds the durable itself.
+	guard *fixedGuard
 	// bindEvery, when not zero, is how often run polls in place of durableBindInterval. It is zero
 	// outside tests; worstPhasePoll (intake_takeover_lost_test.go) says why a row sets it.
 	bindEvery time.Duration
@@ -485,11 +501,17 @@ func (d *heldDurable) stopDeliveringWithin(budget time.Duration) {
 // bound to a subject no hold recorded is read first outside the consumer lease, so a holder that
 // waits for a process of the build before holds to let go takes no lease on every poll. It
 // answers what takeHold answers while this intake does not hold the hold, and zero once it does.
+// In the fresh mode no fixed name is read: the take-over reads the record's current under the
+// lease (takeOverFresh), since no process of the build before holds names a fresh generation.
 func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 	if d.hold == nil {
 		if left = d.takeHold(ctx); d.hold == nil {
 			return left
 		}
+	}
+	if d.fresh != nil {
+		duty.Exclusive(ctx, d.tuning.log, d.leases, consumerLease(d.name), time.Time{}, 0, d.takeOverFresh)
+		return 0
 	}
 	info, err := d.lookupDurable(ctx)
 	if err == nil && d.boundElsewhere(info) {
@@ -602,7 +624,8 @@ const durableLost = "dispatch delivery: the NATS consumer this intake had bound 
 // check stops delivering when the durable no longer delivers to this intake's deliver subject:
 // something deleted it, or replaced it with one on another subject. The intake keeps its hold, and
 // its next attempt takes the durable over again, or waits for a process that binds without a
-// hold. A lookup that fails says nothing, and changes nothing.
+// hold. A lookup that fails says nothing, and changes nothing. In the fresh mode it is checkFresh,
+// which reads the record's current and also writes its last floor and deletes retired generations.
 //
 // A durable that still delivers here gives check its ack floor (bus.AckFloor, takeOverStart's
 // floor rule), and the sequence after it is where the durable is created again if it is lost
@@ -616,6 +639,10 @@ const durableLost = "dispatch delivery: the NATS consumer this intake had bound 
 // message unacknowledged at the loss and every one published before the new create, and no
 // reconcile pass writes the head rows those messages carry (intake.go's package comment).
 func (d *heldDurable) check(ctx context.Context) {
+	if d.fresh != nil {
+		d.checkFresh(ctx)
+		return
+	}
 	if d.subject == "" {
 		return
 	}
@@ -665,15 +692,15 @@ func (d *heldDurable) recordLoss(ctx context.Context) {
 // names the durable rather than the consumer: one that reached the server after a standby had taken
 // the durable over, created again under the same name or kept, can move that message's pending
 // entry on the standby's consumer and have it delivered a second time. So the hold keeps renewing
-// on a goroutine of its own (finalizeHandBacks) until that hand-back lands and a flush on its own
-// connection confirms it, or the intake client's connection closes. A socket that carries an
+// on a goroutine of its own (finalizeHandBacks) until that hand-back lands and a flush on the
+// connection that carries it confirms it, or that connection closes. A socket that carries an
 // unconfirmed hand-back is reset as it closes (bus.Client.MarkUnconfirmed), so at Close the
 // hand-back is dropped with it, whether it was still in nats.go's buffer or in the kernel's send
 // queue; only then is the hold released. The renewal ends with the process, together with the
 // connection, so the row cannot lapse while the hand-back can still be sent.
 // A hold lost before a hand-back is confirmed -- its renewals failing, as when the
-// database is out of reach -- cannot be kept, so the intake client's connection is severed instead
-// (severHandBacks), before the row lapses and a standby can take the durable over.
+// database is out of reach -- cannot be kept, so the connection that carries the hand-back is
+// severed instead (severHandBacks), before the row lapses and a standby can take the durable over.
 func (d *heldDurable) stop(ctx context.Context) {
 	d.StopDelivering(ctx)
 	if d.hold == nil {
@@ -707,9 +734,9 @@ func (d *heldDurable) stop(ctx context.Context) {
 const intakeHoldFinalizing = "dispatch delivery: the stop has not confirmed that what it handed back and acknowledged reached NATS, so the intake keeps its hold renewing"
 
 // finalizeHandBacks keeps hold renewing while a hand-back of the stopped delivery is pending, and
-// releases it once that hand-back has landed and a flush on the connection it was written to
-// answers, or once the intake client's connection has closed (handBacksSettled). A connection that
-// carries a hand-back no flush on it has confirmed resets its sockets as it closes
+// releases it once that hand-back has landed and a flush on the connection that carries it
+// (handBackCarrier) answers, or once that connection has closed (handBacksSettled). A connection
+// that carries a hand-back no flush on it has confirmed resets its sockets as it closes
 // (bus.Client.MarkUnconfirmed): at Close, which StartIntakes' stop makes, nats.go's final flush of
 // its outbound buffer and whatever the kernel still holds of the hand-back are discarded rather than
 // sent, and when nats.go gives a socket up as stale and reconnects, a flush on the new socket
@@ -723,6 +750,7 @@ const intakeHoldFinalizing = "dispatch delivery: the stop has not confirmed that
 //
 // A stop whose delivery handed nothing back comes here too when handBacksReached is false.
 func (d *heldDurable) finalizeHandBacks(delivery *intakeDelivery, hold *duty.Hold, lapse bool) {
+	carrier := d.handBackCarrier(delivery)
 	select {
 	case <-delivery.handBacksLanded():
 	case <-hold.Lost():
@@ -731,14 +759,14 @@ func (d *heldDurable) finalizeHandBacks(delivery *intakeDelivery, hold *duty.Hol
 	}
 	retry := clock.NewTicker(d.holdClock, intakeFlushWait, false)
 	defer retry.Stop()
-	for settled := d.handBacksSettled(); !settled; {
+	for settled := d.handBacksSettled(carrier); !settled; {
 		select {
 		case <-hold.Lost():
 			return
 		case <-retry.C():
 			retry.Took()
 		}
-		if settled = d.handBacksSettled(); !settled {
+		if settled = d.handBacksSettled(carrier); !settled {
 			retry.Next()
 		}
 	}
@@ -760,12 +788,17 @@ const intakeHandBacksSevered = "dispatch delivery: the intake's hold is lost wit
 // severHandBacks makes sure that no hand-back of this intake's stopped delivery reaches NATS, for a
 // caller whose hold is lost while one may still reach the server: a publish NATS has not taken
 // (intakeDelivery.handBacksLanded), or one nats.go took whose arrival no flush has confirmed. The
-// delivery is sealed already (intakeDelivery.seal), so no hand-back begins any more. It severs the
-// intake client's connection (bus.Client.Sever): every hand-back is a publish on that connection, or
-// on one the client already closed, which sends nothing, since the client replaces only a closed
-// connection. Sever resets the connection's sockets without waiting for nats.go's lock, which a write
-// to a stalled socket holds until its write deadline, so a publish waiting behind that write never
-// goes out, nor what the kernel had not sent yet; the client then dials a connection afresh.
+// delivery is sealed already (intakeDelivery.seal), so no hand-back begins any more. It severs
+// client's connection (bus.Client.Sever), client being the one the delivery subscribed on
+// (intakeDelivery.nats, lostWith): every hand-back of the delivery is a publish on that connection,
+// or on one the client already closed, which sends nothing, since the client replaces only a closed
+// connection. In the fixed mode that is the intake client; in the fresh mode it is the connection of
+// the generation the delivery was made for (subscribeOn), which is not heldDurable.nats while that
+// generation's take-over is under way, nor after it failed: nats is then the connection of the
+// generation before, or nil before the first take-over (nameFreshly). Sever resets the connection's
+// sockets without waiting for nats.go's lock, which a write to a stalled socket holds until its write
+// deadline, so a publish waiting behind that write never goes out, nor what the kernel had not sent
+// yet; the client then dials a connection afresh.
 //
 // The hold reports itself lost intakeHoldMargin before its row lapses (duty.Hold), and no standby
 // takes the durable over before the row lapses, so a sever made within that margin comes before any
@@ -773,9 +806,9 @@ const intakeHandBacksSevered = "dispatch delivery: the intake's hold is lost wit
 // this process could not renew, or one the database already names another holder in. The messages
 // the hand-backs named stay outstanding, and the next holder's take-over hands them to it once,
 // whether it creates the durable again at its ack floor or keeps it (takeOverStart).
-func (d *heldDurable) severHandBacks() {
+func (d *heldDurable) severHandBacks(client *bus.Client) {
 	d.tuning.log.Warn(intakeHandBacksSevered, "name", d.name)
-	d.nats.Sever()
+	client.Sever()
 }
 
 // watchLoss is a delivery's loss watcher, which subscribe starts for every delivery made under a
@@ -874,17 +907,18 @@ func (d *heldDurable) lostWith(delivery *intakeDelivery, confirming <-chan bool)
 		}
 	case <-wait.C():
 	}
-	d.severHandBacks()
+	d.severHandBacks(delivery.nats)
 }
 
 // confirmHandBacks answers, on the channel it returns, whether every hand-back delivery made has
-// reached the server: once each has landed (handBacksLanded), whether a flush confirms them
-// (handBacksSettled). It runs on a goroutine of its own, which a sever ends.
+// reached the server: once each has landed (handBacksLanded), whether a flush on the connection
+// delivery published them on confirms them (handBacksSettled). It runs on a goroutine of its own,
+// which a sever ends.
 func (d *heldDurable) confirmHandBacks(delivery *intakeDelivery) <-chan bool {
 	confirmed := make(chan bool, 1)
 	go func() {
 		<-delivery.handBacksLanded()
-		confirmed <- d.handBacksSettled()
+		confirmed <- d.handBacksSettled(delivery.nats)
 	}()
 	return confirmed
 }
@@ -927,8 +961,9 @@ func (d *heldDurable) releaseHold(hold *duty.Hold, lapse bool) {
 // earlier delivery stopped under the same hold is unconfirmed, since it confirms every marked
 // hand-back of every delivery (bus.Client.ConfirmMarked).
 func (d *heldDurable) handBacksReached(ctx context.Context, delivery *intakeDelivery, hold *duty.Hold) bool {
+	carrier := d.handBackCarrier(delivery)
 	if delivery == nil || !delivery.handedBack() {
-		return d.flushHandBacks()
+		return d.flushHandBacks(carrier)
 	}
 	landed := delivery.handBacksLanded()
 	select {
@@ -941,28 +976,49 @@ func (d *heldDurable) handBacksReached(ctx context.Context, delivery *intakeDeli
 	default:
 		return false
 	}
-	return d.flushHandBacks()
+	return d.flushHandBacks(carrier)
 }
 
-// flushHandBacks is handBacksSettled within intakeFlushWait on the hold's clock, on a
+// handBackCarrier is the connection a stop's release waits on (handBacksReached, finalizeHandBacks):
+// delivery's own (intakeDelivery.nats), which carries every hand-back it published; or, when there
+// is no delivery or it handed nothing back, the intake's (heldDurable.nats), which carries the
+// hand-backs of the earlier deliveries made on it. In the fixed mode both are the intake client. In
+// the fresh mode the intake's is the connection of the generation its last take-over bound, nil
+// before the first, which carries nothing. The connection of an earlier delivery made on neither --
+// a generation's before that one, or a candidate's that never became the current -- needs no wait:
+// the take-over closed it on the run loop, before this stop -- the generation before's once the next
+// one delivers, a candidate's when its take-over fails (takeOverFresh, dropCandidates) -- and a close
+// resets each socket that carries an unconfirmed hand-back (bus.Client.MarkUnconfirmed). So what
+// such a hand-back had not sent by that close was discarded, and nothing of it is sent after the
+// close returned.
+func (d *heldDurable) handBackCarrier(delivery *intakeDelivery) *bus.Client {
+	if delivery == nil || !delivery.handedBack() {
+		return d.nats
+	}
+	return delivery.nats
+}
+
+// flushHandBacks is handBacksSettled on client within intakeFlushWait on the hold's clock, on a
 // bound of its own as the release that follows it is: both are part of what follows the stop's
 // deadline (intakeStopBudget), and a healthy link answers the flush in a round trip. A flush that
 // has not answered by then is false.
-func (d *heldDurable) flushHandBacks() bool {
+func (d *heldDurable) flushHandBacks(client *bus.Client) bool {
 	// nats.go is shown a deadline it can read: a fake's is its own (clock.WithShownTimeout).
 	flushing, cancel := clock.WithShownTimeout(d.holdClock, context.Background(), intakeFlushWait)
 	defer cancel()
-	settled, _, _ := bus.Bounded(flushing, nil, func() (bool, error) { return d.handBacksSettled(), nil })
+	settled, _, _ := bus.Bounded(flushing, nil, func() (bool, error) { return d.handBacksSettled(client), nil })
 	return settled
 }
 
-// handBacksSettled reports whether no hand-back nats.go had taken can reach the server later
-// (bus.Client.ConfirmMarked): a flush answered within intakeFlushWait (nats.go's own span
-// on the wall clock) on the socket each was written to, or on a newer one after the older was
-// reset, so each has reached the server or was discarded; or the connection has closed, which
-// reset every socket that carried an unconfirmed hand-back.
-func (d *heldDurable) handBacksSettled() bool {
-	return d.nats.ConfirmMarked(intakeFlushWait)
+// handBacksSettled reports whether no hand-back on client's connection that nats.go had taken can
+// reach the server later (bus.Client.ConfirmMarked): a flush answered within intakeFlushWait
+// (nats.go's own span on the wall clock) on the socket each was written to, or on a newer one after
+// the older was reset, so each has reached the server or was discarded; or the connection has
+// closed, which reset every socket that carried an unconfirmed hand-back. client is the connection
+// that carries the hand-backs (handBackCarrier, intakeDelivery.nats); nil, a fresh-mode intake that
+// delivers from no generation, carries none.
+func (d *heldDurable) handBacksSettled(client *bus.Client) bool {
+	return client == nil || client.ConfirmMarked(intakeFlushWait)
 }
 
 // intakeFlushWait bounds each flush that confirms a stop's hand-backs reached the server before its

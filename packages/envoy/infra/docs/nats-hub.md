@@ -244,7 +244,8 @@ through it is not registered at all and receives nothing until its listener's gr
 session consumers. The same two sets end with the session consumers' selection bucket
 `envoy_session_consumers`'s leader read and key writes, and none of its stream's create or update
 (`natsgrant.KVRecordStore`), so a listener keeps each session's current consumer name there in
-the fresh consumer naming mode and never makes the bucket itself
+the fresh consumer naming mode and never makes the bucket itself. `DispatchPermissions` ends with
+that bucket's stream message get and the write of its own listener's record alone
 ([Permission sets](../README.md#permission-sets)). Every set above subscribes to the role lanes in
 the queue group every listener shares, `envoy-roles`, beside the machine's own, since each user
 runs a listener.
@@ -950,6 +951,12 @@ a hub with none keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). The same calls join
 `natsgrant.Topology()`, so a topology `permissions` user that holds a copy of the earlier grant is
 refused the durable's info and create until its copy is taken again.
+
+The release that adds Dispatch's fresh consumer names adds to `DispatchPermissions` the selection
+bucket's stream message get and the write of its own listener's record, which changes the rendered
+user of every hub with a `dispatchMachineId` user: upgrading such a hub to it replaces its VM once,
+with the outage below, and a hub with none keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the selection bucket
 `envoy_session_consumers`'s calls, with no create or update of its stream, to `ListenerPermissions`,
 and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the

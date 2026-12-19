@@ -22,6 +22,9 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	}()
 
 	boot, env, envoyConfig := state.boot, state.env, state.envoyConfig
+	// The consumer names line goes out before anything connects to NATS, so a deploy's mode check
+	// reads the mode and ENVOY_STREAMS_OPERATOR_MADE even from a process whose bus never answers.
+	logConsumerNames(slog.Default(), boot)
 	// NATS clients connect in the background (serverBus), so a bus that is down or
 	// refuses the credential at boot leaves the process serving everything that needs no bus.
 	// Only a configuration error ends boot in the constructor: for example, an unusable seed
@@ -110,6 +113,17 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 // reports a cut bus within seconds of the cut.
 func serverBus() []bus.DialOption {
 	return []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection()}
+}
+
+// streamsOperatorMadeEnvVar names the setting the consumer names line carries the value of.
+const streamsOperatorMadeEnvVar = "ENVOY_STREAMS_OPERATOR_MADE"
+
+// logConsumerNames writes the process's consumer names line on logger: the consumer naming mode
+// (ENVOY_CONSUMER_NAMES) and ENVOY_STREAMS_OPERATOR_MADE exactly as given, "" when unset. The
+// server writes it once, before its first NATS connect, and a deploy's mode check reads the two
+// keys, `mode` and `streams_operator_made`, from it.
+func logConsumerNames(logger *slog.Logger, boot bootConfig) {
+	logger.Info("dispatch: consumer names", "mode", boot.ConsumerNames, "streams_operator_made", boot.StreamsOperatorMade)
 }
 
 // serverClient is the options a NATS client of the server connects with: extra, then serverBus's.

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -53,23 +54,23 @@ type natsHealth struct {
 func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
-	issuers issuers, reads *gitHubReads) http.Handler {
+	issuers issuers, reads *gitHubReads, consumerNames consumernames.Mode) http.Handler {
 	mux := http.NewServeMux()
 	mountDispatchHandlers(mux, handler, registry, database, d, nats, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
-		issuers, reads)
+		issuers, reads, consumerNames)
 	return refuseContentSniffing(routes.ServiceDescLink(mux))
 }
 
 func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
-	issuers issuers, reads *gitHubReads) {
+	issuers issuers, reads *gitHubReads, consumerNames consumernames.Mode) {
 	healthzPath.Handle(mux, healthzHandler(database, d, nats, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
-		issuers, reads))
+		issuers, reads, consumerNames))
 	livezPath.HandleFunc(mux, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	metricsPath.Handle(mux, registry.Handler())
 	routerPath.Handle(mux, handler)
@@ -284,6 +285,9 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // an earlier Dispatch ignores the header and would run a retried write again. It is a fact of the
 // binary, never of the probe, so it is true whatever the database or NATS answer.
 //
+// `consumer_names` is the held durables' consumer naming mode, ENVOY_CONSUMER_NAMES as the
+// process read it at its boot (`fixed` or `fresh`): a fact of the process, never of the probe.
+//
 // `decisions_step_owed` is one number: the sum of what the decisions step's last pass found the
 // restore and the conversion still owe (docs.DecisionStepOwed.Total) - the decisions documents
 // still standing, the answered asks whose block left their spec, and the stored lists of gated
@@ -295,7 +299,7 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 func healthzHandler(database *store.Store, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
-	issuers issuers, reads *gitHubReads) http.HandlerFunc {
+	issuers issuers, reads *gitHubReads, consumerNames consumernames.Mode) http.HandlerFunc {
 	var reportedCommit *string
 	if commit != "" {
 		reportedCommit = &commit
@@ -375,12 +379,13 @@ func healthzHandler(database *store.Store, d clock.Deadline, nats natsHealth, pu
 			SchemaVersion   *int               `json:"schema_version"`
 			OutboxPublisher bool               `json:"outbox_publisher"`
 			IdempotencyKeys bool               `json:"idempotency_keys"`
+			ConsumerNames   consumernames.Mode `json:"consumer_names"`
 			// kept for one release: decisions-step
 			DecisionsStepOwed *int64 `json:"decisions_step_owed,omitempty"`
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
-			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
+			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true, ConsumerNames: consumerNames,
 			// kept for one release: decisions-step
 			DecisionsStepOwed: decisions.OwedTotal(),
 		})

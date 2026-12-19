@@ -79,7 +79,14 @@ func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Cont
 // From the delete on -- or from the lookup, when it finds no durable -- the take-over runs to its
 // end inside this one lease (finishTakeOver, which says what a lease given up with the durable
 // absent leaves behind). A take-over that keeps the durable never leaves it absent.
+//
+// A guarded intake (StartIntakes's fixed intakes) first reads the cutover marker, under the lease,
+// and changes nothing over a store the cutover converted or a marker it could not read
+// (fixedNamesAllowed).
 func (d *heldDurable) takeOver(ctx context.Context) {
+	if !d.fixedNamesAllowed(ctx) {
+		return
+	}
 	wanted := d.config(d.tuning)
 	name := wanted.Durable
 	create := wanted
@@ -253,7 +260,7 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 		return
 	}
 	if pastEnd != 0 {
-		d.tuning.log.Error("dispatch delivery: a NATS consumer's start lay past the stream's end; it was created at created_at instead",
+		d.tuning.log.Error(startMovedBackLine,
 			"name", d.name, "start_seq", pastEnd, "created_at", create.OptStartSeq)
 	}
 	d.recordBound(finish, create, create.OptStartSeq, "start_seq", create.OptStartSeq)
@@ -336,6 +343,12 @@ func (d *heldDurable) recordBound(finish context.Context, config natsgo.Consumer
 	d.recorded, d.subject, d.resumeAt = bound, config.DeliverSubject, resumeAt
 	d.tuning.log.Info("dispatch delivery: NATS consumer bound", append(append([]any{"name", d.name, "subject", config.FilterSubject}, attributes...),
 		"generation", bus.MetadataGeneration(config.Metadata, consumerGenerationKey))...)
+	d.notifyBound()
+}
+
+// notifyBound runs, once a take-over of either mode has bound the durable, the owner's callback
+// (NewHeldDurable's bound) and then a test's (boundHook).
+func (d *heldDurable) notifyBound() {
 	if d.bound != nil {
 		d.bound()
 	}

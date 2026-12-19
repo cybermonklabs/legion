@@ -56,14 +56,15 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run writes the document for natsgrant.Dispatch(machineID) to the path args name, or to stdout
+// run writes the document for natsgrant.Dispatch(machineID, natsgrant.DispatchIntake{}), the grant
+// a hub's static Dispatch user holds, to the path args name, or to stdout
 // when args are empty, and returns the exit status.
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 1 {
 		fmt.Fprintln(stderr, "usage: dispatch-grant [<path>]")
 		return 2
 	}
-	document, err := render(natsgrant.Dispatch(machineID))
+	document, err := render(natsgrant.Dispatch(machineID, natsgrant.DispatchIntake{}))
 	if err == nil {
 		if len(args) == 1 {
 			err = os.WriteFile(args[0], document, 0o644)

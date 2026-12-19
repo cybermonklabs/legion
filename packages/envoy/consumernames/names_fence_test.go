@@ -197,7 +197,7 @@ func TestStep0AdoptsOnlyACandidateAsItsOperationReservedIt(t *testing.T) {
 			}
 			h.store.put(key, Record{Key: key, Start: 9, Op: &Op{Kind: OpCreate, Owner: "p1", Candidate: "session~N", ReservedAt: h.clock.Now()}})
 			names := h.names("p2")
-			names.cfg.Adopt = func(context.Context, string, *jetstream.ConsumerInfo) error { return tc.family }
+			names.cfg.Adopt = func(context.Context, string, Op, *jetstream.ConsumerInfo) error { return tc.family }
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			sel, err := names.Select(ctx, key, h.server.create(key))

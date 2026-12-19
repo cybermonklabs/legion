@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -93,6 +95,36 @@ func (startup *startupState) configureWakes() {
 	// The deploy fan-out's wake: a deploy write that owes deploy.recorded events signals it at
 	// its commit, and each process's worker takes the deploys that owe them (delivery.RunDeployFanOut).
 	deployFanOutWake := listenerHub.Wake(delivery.DeployFanOutChannel)
+	// A fixed process reads its cutover row before each take-over of a durable
+	// (IntakeNaming.Converted) and again each time its database or NATS connection comes back
+	// (delivery.WatchFixedMarker, started once the intakes are), and exits once either reads done: a
+	// store another process converted while this one ran must not keep running the fixed names.
+	// Both tell storeConverted, which never blocks, and one goroutine exits the process.
+	var markerReconnected chan struct{}
+	converted := make(chan error, 1)
+	storeConverted := func(err error) {
+		select {
+		case converted <- err:
+		default:
+		}
+	}
+	if startup.boot.ConsumerNames != consumernames.ModeFresh {
+		markerReconnected = make(chan struct{}, 1)
+		reconnected := func() {
+			select {
+			case markerReconnected <- struct{}{}:
+			default:
+			}
+		}
+		listenerHub.OnConnected(reconnected)
+		if natsClient != nil {
+			natsClient.AddReconnectHook(func(context.Context, *nats.Conn) error {
+				reconnected()
+				return nil
+			})
+		}
+	}
+	startup.markerReconnected, startup.converted, startup.storeConverted = markerReconnected, converted, storeConverted
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
 	// channel of its own with one buffered signal, which one reader takes, so the fill registers

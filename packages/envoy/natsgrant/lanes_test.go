@@ -57,6 +57,11 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		require.NoError(t, err)
 		return grant
 	}
+	// dispatchGrant is Dispatch's grant as a hub's static user holds it: no connection name, so it
+	// asks for no fresh generation (the zero DispatchIntake).
+	dispatchGrant := func(machineID string) natsgrant.Permissions {
+		return natsgrant.Dispatch(machineID, natsgrant.DispatchIntake{})
+	}
 	for _, row := range []struct {
 		name    string
 		grant   func(string) natsgrant.Permissions
@@ -69,17 +74,17 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		{"ListenerHost may publish a role lane", natsgrant.ListenerHost, role, true},
 		{"Host may not publish Dispatch's lane", natsgrant.Host, dispatch, false},
 		{"Host may publish a role lane", natsgrant.Host, role, true},
-		{"Dispatch may publish Dispatch's lane", natsgrant.Dispatch, dispatch, true},
+		{"Dispatch may publish Dispatch's lane", dispatchGrant, dispatch, true},
 		{"the webhook listener's grant may publish GitHub's lane", natsgrant.WebhookListenerHost, github, true},
 		{"the webhook listener's grant may not publish Dispatch's lane", natsgrant.WebhookListenerHost, dispatch, false},
 		{"Listener may not publish GitHub's lane", natsgrant.Listener, github, false},
 		{"ListenerHost may not publish GitHub's lane", natsgrant.ListenerHost, github, false},
-		{"Dispatch may not publish GitHub's lane", natsgrant.Dispatch, github, false},
+		{"Dispatch may not publish GitHub's lane", dispatchGrant, github, false},
 		{"Host may not publish GitHub's lane", natsgrant.Host, github, false},
-		{"Dispatch may not publish the resume lane", natsgrant.Dispatch, resume, false},
-		{"Dispatch may publish the kept lane, which Dispatch publishes", natsgrant.Dispatch, kept, true},
-		{"Dispatch may publish the wake topic, which Dispatch publishes", natsgrant.Dispatch, wake, true},
-		{"Dispatch may publish a session's agent subject, on which Dispatch queues a person's message", natsgrant.Dispatch, agent, true},
+		{"Dispatch may not publish the resume lane", dispatchGrant, resume, false},
+		{"Dispatch may publish the kept lane, which Dispatch publishes", dispatchGrant, kept, true},
+		{"Dispatch may publish the wake topic, which Dispatch publishes", dispatchGrant, wake, true},
+		{"Dispatch may publish a session's agent subject, on which Dispatch queues a person's message", dispatchGrant, agent, true},
 		{"Listener may publish the resume lane", natsgrant.Listener, resume, true},
 		{"Listener may publish the kept lane", natsgrant.Listener, kept, true},
 		{"ListenerHost may publish the resume lane", natsgrant.ListenerHost, resume, true},
@@ -94,7 +99,7 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		{"ListenerHost may not publish the CI lane", natsgrant.ListenerHost, ci, false},
 		{"Host, the user a host's sessions share, may not publish the CI lane", natsgrant.Host, ci, false},
 		{"Edge may not publish the CI lane", edge, ci, false},
-		{"Dispatch may publish the CI lane, which its grant keeps open", natsgrant.Dispatch, ci, true},
+		{"Dispatch may publish the CI lane, which its grant keeps open", dispatchGrant, ci, true},
 		{"WebhookListener may publish the CI lane", natsgrant.WebhookListener, ci, true},
 		{"WebhookListenerHost may publish the CI lane", natsgrant.WebhookListenerHost, ci, true},
 	} {
@@ -130,7 +135,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"Host":                {natsgrant.Host(id), listenerDeny, []string{"notifications.ci.>"}},
 			"WebhookListener":     {natsgrant.WebhookListener(id), []string{"notifications.dispatch.>"}, nil},
 			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), []string{"notifications.dispatch.>"}, nil},
-			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.github.>", "notifications.envoy.resume.>"}, nil},
+			"Dispatch":            {natsgrant.Dispatch(id, natsgrant.DispatchIntake{}), []string{"notifications.github.>", "notifications.envoy.resume.>"}, nil},
 			"Edge":                {edge, listenerDeny, nil},
 		} {
 			require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)
@@ -173,9 +178,9 @@ func TestADenyIsTheCallersToChange(t *testing.T) {
 	host.SubscribeDeny[0] = "edited"
 	require.Equal(t, listenerDeny, natsgrant.Host(id).PublishDeny)
 	require.Equal(t, []string{"notifications.ci.>"}, natsgrant.Host(id).SubscribeDeny)
-	dispatch := natsgrant.Dispatch(id)
+	dispatch := natsgrant.Dispatch(id, natsgrant.DispatchIntake{})
 	dispatch.PublishDeny[0] = "edited"
-	require.Equal(t, []string{"notifications.github.>", "notifications.envoy.resume.>"}, natsgrant.Dispatch(id).PublishDeny)
+	require.Equal(t, []string{"notifications.github.>", "notifications.envoy.resume.>"}, natsgrant.Dispatch(id, natsgrant.DispatchIntake{}).PublishDeny)
 	webhook := natsgrant.WebhookListenerHost(id)
 	webhook.PublishDeny[0] = "edited"
 	require.Equal(t, []string{"notifications.dispatch.>"}, natsgrant.WebhookListenerHost(id).PublishDeny)

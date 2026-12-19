@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -144,6 +145,18 @@ func (state *startupState) prepareServer() {
 		waitCancel()
 		os.Exit(1)
 	}
+	if markerReconnected := state.markerReconnected; markerReconnected != nil {
+		converted := state.converted
+		go delivery.WatchFixedMarker(ctx, database.Pool, markerReconnected, state.storeConverted)
+		go func() {
+			select {
+			case err := <-converted:
+				slog.Error("dispatch: consumer names", "error", err)
+				exitAfterIntakes()
+			case <-ctx.Done():
+			}
+		}()
+	}
 	state.announcer = announcer
 	state.background = background
 	state.routesHandler = routesHandler
@@ -183,7 +196,7 @@ func (state *startupState) serve() {
 	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
-		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads, boot.ConsumerNames)
 	server := newHTTPServer(handler, time.Now)
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends

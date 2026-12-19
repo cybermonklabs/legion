@@ -122,6 +122,7 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/consumernames",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -207,6 +208,7 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_pmezard_go_difflib//difflib",
     ],
 )
@@ -310,10 +312,17 @@ go_test(
         # (merge_bot_runtime_inputs_test.go), and a staging control mutates it
         # (merge_bot_runtime_control_anchors_test.go).
         "//:.github/workflows/ci.yaml",  # keep
+        # durable_family_test.go reads every non-test Go file of internal/dispatch (its tree) and
+        # of this package, and the constants that source names from cievidence, consumernames and
+        # internal/bus.
+        "//packages/envoy/cievidence:go_files",  # keep
         "//packages/envoy/cmd/github-native-cost",  # keep
+        "//packages/envoy/consumernames:go_files",  # keep
         "//packages/envoy/githubrate:all_files",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
+        "//packages/envoy/internal/bus:go_files",  # keep
+        "//packages/envoy/internal/dispatch:tree",  # keep
         # document_gone_test.go's apiFunctions parses every non-test Go file of
         # internal/dispatch/api, whatever its build constraint, and
         # merge_bot_runtime_control_anchors_test.go reads merge_bot_tell.go there.
@@ -347,6 +356,7 @@ go_test(
     # the browser suite's signed-IAP server.
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/consumernames",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",

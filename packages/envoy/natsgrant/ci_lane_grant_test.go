@@ -47,7 +47,7 @@ func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubsc
 		{role: "host", grant: natsgrant.Host("box-c")},
 		{role: "webhook listener", grant: natsgrant.WebhookListener("hook-a"), stored: true},
 		{role: "webhook listener host", grant: natsgrant.WebhookListenerHost("hook-b"), stored: true},
-		{role: "dispatch", grant: natsgrant.Dispatch("example-dispatch"), stored: true},
+		{role: "dispatch", grant: natsgrant.Dispatch("example-dispatch", natsgrant.DispatchIntake{}), stored: true},
 	}
 	var granted []testnats.GrantedUser
 	for _, u := range users {

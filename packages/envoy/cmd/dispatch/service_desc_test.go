@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -43,7 +44,7 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 		return routerFor(t, boot, routes.AppContextOptions{Store: database, ServerURL: devSignInOrigin})
 	}
 	serve := func(inner http.Handler) http.Handler {
-		return dispatchHandler(inner, metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+		return dispatchHandler(inner, metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil, consumernames.ModeFixed)
 	}
 	// The test client sees the redirect itself, not the answer at its Location. The proxy row
 	// uses a recorder because its peer must be in the trusted range, not on loopback.

@@ -594,7 +594,7 @@ func (p *probe) refused(t *testing.T, subject string, value any) {
 // dispatchPulls reports the grant at test time, including deny entries, rather than assuming
 // that a serving Dispatch either has or lacks a binding of the declared durable.
 func dispatchPulls() bool {
-	grant := natsgrant.Dispatch(dispatchHost)
+	grant := natsgrant.Dispatch(dispatchHost, natsgrant.DispatchIntake{})
 	admits := func(pattern string) bool { return bus.SubjectContains(pattern, pullSubject) }
 	return slices.ContainsFunc(grant.Publish, admits) && !slices.ContainsFunc(grant.PublishDeny, admits)
 }

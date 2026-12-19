@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -111,6 +112,10 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar)); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.ConsumerNames, err = consumernames.ParseMode(strings.TrimSpace(env.get(consumernames.ModeEnvVar))); err != nil {
+		return bootConfig{}, err
+	}
+	boot.StreamsOperatorMade = env.get(streamsOperatorMadeEnvVar)
 	if boot.RoleHolderWindows, err = roleHolderWindows(env); err != nil {
 		return bootConfig{}, err
 	}

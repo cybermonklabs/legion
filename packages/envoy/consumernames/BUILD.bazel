@@ -44,6 +44,7 @@ go_test(
         "names_replace_nostart_test.go",
         "names_reserved_budget_test.go",
         "names_skew_test.go",
+        "names_start_within_test.go",
         "names_test.go",
         "record_dropretired_test.go",
         "record_test.go",

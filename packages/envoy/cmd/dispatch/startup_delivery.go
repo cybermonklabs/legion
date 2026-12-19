@@ -49,6 +49,12 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	// Every process announces the recorded deploys on their open issues, in batches after each
 	// deploy's own write commits; the route, the intake and the reconcile write deploys alike.
 	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
+	// Each step of the fresh consumer names' protocol (ENVOY_CONSUMER_NAMES=fresh), by durable,
+	// operation and outcome; registered in every mode, so the series' absence says no step ran.
+	durableNameSteps := state.met.NewCounter(
+		"envoy_dispatch_durable_names_total",
+		"Steps of the fresh consumer names of Dispatch's held durables (ENVOY_CONSUMER_NAMES=fresh), by durable (delivery-events, delivery-jobs, legion-state-events), op (select, create, replace, recover, missing_current, last_floor, cleanup) and outcome (ok, adopted, retired, refused, conflict, limit, error); refused is a call stopped before anything changed: the cutover not run, a missing selection table, sentinel or row, or no safe start",
+	)
 	// waitIntakes waits for the three intakes to stop once ctx is cancelled: the two delivery
 	// intakes and the Legion state intake. StartIntakes and legion.StartIntake each return their
 	// stop as a function a second call of which returns once the first has, so a second call of
@@ -84,8 +90,12 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		}
 		// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
 		// lists, apart from the merge window's list, before it acknowledges the message, for the
-		// merge-group cancel (mergecancel.RecordEvent).
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, boot.MergeGroupCancels)
+		// merge-group cancel (mergecancel.RecordEvent). The delivery intakes and the Legion state
+		// intake name their durables by the one naming: each durable's take-over is guarded in the
+		// fixed mode and takes a fresh generation in the fresh one (delivery.IntakeNaming).
+		intakeNaming := delivery.IntakeNaming{Mode: boot.ConsumerNames, Steps: durableNameSteps, Converted: state.storeConverted}
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, boot.MergeGroupCancels,
+			intakeNaming)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)
@@ -98,7 +108,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// reads one. A connect that fails stops the delivery intakes before the exit, since they
 		// may hold their durables already.
 		readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
-		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, readers)
+		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, readers, intakeNaming)
 		if err != nil {
 			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 			cancel()

@@ -14,13 +14,13 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The document is natsgrant.Dispatch(machineID) at this commit: exactly the keys publish and
-// subscribe, each with exactly the keys allow and deny, and each list holding the grant's own
-// list's entries, sorted. The test decodes the document into maps rather than through grantDocument,
-// so a renamed, missing or extra key fails here.
+// The document is natsgrant.Dispatch(machineID, natsgrant.DispatchIntake{}) at this commit: exactly
+// the keys publish and subscribe, each with exactly the keys allow and deny, and each list holding
+// the grant's own list's entries, sorted. The test decodes the document into maps rather than
+// through grantDocument, so a renamed, missing or extra key fails here.
 func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 	t.Parallel()
-	grant := natsgrant.Dispatch(machineID)
+	grant := natsgrant.Dispatch(machineID, natsgrant.DispatchIntake{})
 	want := map[string]map[string][]string{
 		"publish":   {"allow": grant.Publish, "deny": grant.PublishDeny},
 		"subscribe": {"allow": grant.Subscribe, "deny": grant.SubscribeDeny},
@@ -40,7 +40,7 @@ func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 			require.NoError(t, json.Unmarshal(rawList, &list), "%s.%s", name, key)
 			require.NotNil(t, list, "%s.%s is null, where an empty list is []", name, key)
 			require.ElementsMatch(t, want[name][key], list,
-				"%s.%s does not hold natsgrant.Dispatch(%q)'s list", name, key, machineID)
+				"%s.%s does not hold natsgrant.Dispatch(%q, natsgrant.DispatchIntake{})'s list", name, key, machineID)
 			require.True(t, slices.IsSorted(list), "%s.%s is not sorted", name, key)
 		}
 	}
@@ -79,7 +79,7 @@ func TestTheDocumentsBytes(t *testing.T) {
 // arguments as a usage error.
 func TestRunWritesThePathOrStdout(t *testing.T) {
 	t.Parallel()
-	want, err := render(natsgrant.Dispatch(machineID))
+	want, err := render(natsgrant.Dispatch(machineID, natsgrant.DispatchIntake{}))
 	require.NoError(t, err)
 
 	var stdout, stderr bytes.Buffer

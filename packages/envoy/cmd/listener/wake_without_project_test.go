@@ -347,7 +347,7 @@ func TestTheWakeCopiesPublishUnderTheListenersAndDispatchsGrants(t *testing.T) {
 	t.Parallel()
 	const machine = "test-machine"
 	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    { user: listener, password: listener, permissions: %s },\n    { user: dispatch, password: dispatch, permissions: %s }\n  ]\n}\n",
-		grantPermissions(natsgrant.Listener(machine)), grantPermissions(natsgrant.Dispatch(machine)))
+		grantPermissions(natsgrant.Listener(machine)), grantPermissions(natsgrant.Dispatch(machine, natsgrant.DispatchIntake{})))
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 	for _, user := range []string{"listener", "dispatch"} {
 		t.Run(user, func(t *testing.T) {

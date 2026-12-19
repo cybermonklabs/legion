@@ -63,6 +63,12 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
 	}
+	// The held durables' consumer naming mode, read once at boot (ENVOY_CONSUMER_NAMES): a fixed
+	// process refuses a selection table the cutover converted (delivery.CheckNamingMode).
+	if err := delivery.CheckNamingMode(ctx, database.Pool, boot.ConsumerNames); err != nil {
+		slog.Error("dispatch: consumer names", "error", err)
+		os.Exit(1)
+	}
 	// Every process reads display trees, even when its fill is disabled. Record its build before
 	// it serves or starts retention; otherwise a peer could delete trees it still reads.
 	if err := texttreefill.RecordBuild(ctx, database.Pool, buildCommit); err != nil {

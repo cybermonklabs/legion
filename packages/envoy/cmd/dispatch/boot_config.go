@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -112,6 +113,14 @@ type bootConfig struct {
 	// redelivery bucket (bus.ParseNATSReplicas).
 	NATSReplicas     int
 	TestHooksEnabled bool
+	// ConsumerNames is ENVOY_CONSUMER_NAMES (consumernames.ParseMode), how Dispatch's held durables
+	// (the delivery intakes' two and the Legion state intake's) name their consumers: the fixed
+	// names by default, or a fresh name at each creation behind a selection record
+	// (delivery.IntakeNaming). Read once here; only a restart changes it.
+	ConsumerNames consumernames.Mode
+	// StreamsOperatorMade is ENVOY_STREAMS_OPERATOR_MADE exactly as the process was given it, ""
+	// when unset: the consumer names line carries it (logConsumerNames).
+	StreamsOperatorMade string
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
 	SettleDelay time.Duration

@@ -594,15 +594,17 @@ exports_files(
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
 # envoy's run on the linked server takes the hooks' own tests (hooktest), the session consumers'
 # rows (internal/bus), the naming protocol's rows (consumernames), the listener durable's
-# (cmd/listener), the Legion intake's (internal/dispatch/legion) and the consumer remake's row
-# (internal/topology), under the 10-minute GO_TEST_TIMEOUT the target sets (env): every row of
+# (cmd/listener), the Legion intake's (internal/dispatch/legion), Dispatch's held durables'
+# (internal/dispatch/delivery: their take-over and the predecessor's held write) and the consumer
+# remake's row (internal/topology), under the 10-minute GO_TEST_TIMEOUT the target sets (env): every row of
 # internal/bus and consumernames runs on one copy, an R1 cluster and R3, and internal/bus, the
 # longest of them, took 175 to 197 s in four-CPU build Jobs. The 10-minute package deadline fits
 # the target's 900-second bound when compilation and listing take at most five minutes; on an empty
 # Go cache
 # the forced-order targets' builds ended at 334 s in such a Job, so Bazel can
 # end a hung run before Go prints its timeout dump.
-# The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
+# The v2.10.29 run takes hooktest, consumernames and internal/dispatch/delivery alone: Dispatch's
+# held durables run on 2.10.29, while the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
 # yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing), so the rows
@@ -646,6 +648,7 @@ harness_test(
         "./internal/bus/",
         "./consumernames/",
         "./cmd/listener/",
+        "./internal/dispatch/delivery/",
         "./internal/dispatch/legion/",
         "./internal/topology/",
     ],
@@ -658,6 +661,7 @@ harness_test(
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/bus:all_files",
+        "//packages/envoy/internal/dispatch/delivery:all_files",
         "//packages/envoy/internal/dispatch/legion:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
@@ -688,6 +692,7 @@ harness_test(
         "2.10.29",
         "./internal/testnats/hooktest/",
         "./consumernames/",
+        "./internal/dispatch/delivery/",
     ],
     checkout = True,
     data = [
@@ -695,6 +700,7 @@ harness_test(
         ":forced_order_go_srcs",
         "//:go_work",
         "//packages/envoy/consumernames:all_files",
+        "//packages/envoy/internal/dispatch/delivery:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
@@ -716,6 +722,7 @@ go_srcs(
         "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/consumernames:consumernames_test",
         "//packages/envoy/internal/bus:bus_test",
+        "//packages/envoy/internal/dispatch/delivery:delivery_test",
         "//packages/envoy/internal/testnats/hooktest:hooktest_test",
     ],
 )

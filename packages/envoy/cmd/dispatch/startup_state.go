@@ -96,6 +96,12 @@ type startupState struct {
 	wakes       startupWakes
 	registered  atomic.Pointer[processes.Registration]
 
+	// markerReconnected, converted and storeConverted are the fixed mode's cutover watch
+	// (configureWakes); markerReconnected is nil in the fresh mode.
+	markerReconnected chan struct{}
+	converted         chan error
+	storeConverted    func(error)
+
 	recordGitHubRead    githubreads.Recorder
 	gitHubReadCopy      *githubreads.Copy
 	sweeper             *redeliver.Sweeper

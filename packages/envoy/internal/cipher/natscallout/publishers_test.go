@@ -151,7 +151,7 @@ func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.Opera
 		}
 		return admitted
 	}
-	admit(entry, serviceGrant(entry))
+	admit(entry, serviceGrant(entry, ""))
 	return admitted
 }
 
