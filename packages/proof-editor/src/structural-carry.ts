@@ -99,7 +99,9 @@ const NONE_ABSENT: ReadonlyMap<number, number> = new Map();
  * character and reads no inline node absent from a copy, as at `main`, and carries the rest. A
  * cut of a move in two transactions keeps the reading in its pending record, since its paste's
  * frame parks nothing more, and the paste withholds the same placements. It is asked only where
- * the plan would make such a placement, or keeps a record whose paste may.
+ * the plan would make such a placement, or keeps a record whose paste may. `unmarkedCopy` answers,
+ * where given, whether an earlier message of an answer that came with no marker added an item: the
+ * plan carries nothing for an element whose copy one did (`ReplacedUnits.replaced`).
  */
 export function planCarry(
   transaction: Y.Transaction,
@@ -107,7 +109,8 @@ export function planCarry(
   deletionLog: DeletionLog,
   pendingMoves: PendingMoves,
   unwritten: Iterable<ItemRange> = NOTHING_UNWRITTEN,
-  parksMore?: () => boolean
+  parksMore?: () => boolean,
+  unmarkedCopy?: (id: ItemId) => boolean
 ): CarryPlan | undefined {
   if (transaction.local) return undefined;
   let deletesOwn = false;
@@ -126,7 +129,8 @@ export function planCarry(
     deletionLog,
     pendingMoves,
     unwrittenItems,
-    parksMore
+    parksMore,
+    unmarkedCopy
   ).plan();
 }
 
@@ -200,10 +204,11 @@ class Carry {
     private readonly log: DeletionLog,
     pending: PendingMoves,
     unwritten: ItemRangeSet,
-    private readonly parks: (() => boolean) | undefined
+    private readonly parks: (() => boolean) | undefined,
+    unmarkedCopy: ((id: ItemId) => boolean) | undefined
   ) {
     this.reading = { transaction, unwritten };
-    this.units = new ReplacedUnits(this.reading, own, log, pending);
+    this.units = new ReplacedUnits(this.reading, own, log, pending, unmarkedCopy);
   }
 
   plan(): CarryPlan | undefined {
