@@ -58,21 +58,40 @@ async function nameFromDispatch(artifactId: string): Promise<string | null> {
   }
 }
 
+/** What the panel and the list say where IndexedDB opened and then refused to read the rows: the
+ *  rows they draw are this tab's alone (`readKeptRows`, `listKeptDocuments`). */
+const UNREAD_ALERT =
+  "This browser could not read the unsent edits it saved, so some may not be shown here.";
+
+/** The line the panel and the list draw where the read of the kept rows was refused. */
+function UnreadAlert(): ReactNode {
+  return (
+    <p className={dangerText} role="alert">
+      {UNREAD_ALERT}
+    </p>
+  );
+}
+
 /**
  * The documents whose kept rows the page cannot send, for the signed-in login: each document id
  * the store holds rows of, read by id, and listed where it is gone or deleted, or holds rows
  * stamped below its count of deletes or rows that park. Rows that wait only because their
  * document is read-only are left out: the document's read-only notice alone reaches them.
+ * `unread` says the store refused the read, so the documents are those of this tab's rows alone.
  */
-function useKeptDocuments(): { documents: readonly KeptDocument[]; loaded: boolean } {
+function useKeptDocuments(): {
+  documents: readonly KeptDocument[];
+  loaded: boolean;
+  unread: boolean;
+} {
   const login = useSignedInLogin();
   const query = useQuery({
     enabled: login !== undefined,
-    queryFn: async (): Promise<KeptDocument[]> => {
+    queryFn: async (): Promise<{ documents: KeptDocument[]; unread: boolean }> => {
       const { listKeptDocuments } = await loadKeptStore();
       const held = await listKeptDocuments(login);
       const documents = await Promise.all(
-        held.map(async ({ artifactId, rows }): Promise<KeptDocument | undefined> => {
+        held.documents.map(async ({ artifactId, rows }): Promise<KeptDocument | undefined> => {
           const answer = await readDocumentAnswer(artifactId);
           if (keptGroups(rows, answer, false).length === 0) {
             return undefined;
@@ -85,12 +104,19 @@ function useKeptDocuments(): { documents: readonly KeptDocument[]; loaded: boole
           return { answer, artifactId, name, rows };
         })
       );
-      return documents.filter((document) => document !== undefined);
+      return {
+        documents: documents.filter((document) => document !== undefined),
+        unread: held.unread,
+      };
     },
     queryKey: ["kept-edits", "documents", login],
     staleTime: 0,
   });
-  return { documents: query.data ?? [], loaded: query.isSuccess };
+  return {
+    documents: query.data?.documents ?? [],
+    loaded: query.isSuccess,
+    unread: query.data?.unread === true,
+  };
 }
 
 /** The Inbox's line to the list of documents whose kept rows the page cannot send, shown while
@@ -187,8 +213,9 @@ function KeptEditEntry({ entry }: { readonly entry: KeptEntry }): ReactNode {
  * entry. `answer` is what the host's own read of the document answered, where it has one; the
  * panel reads the document by id itself otherwise. `login` is the signed-in login where the host
  * holds it, as the document's editor does; the panel reads the sign-in otherwise.
- * `waitingReadOnly` adds the rows that wait only because the document is read-only. Nothing
- * where it shows no row.
+ * `waitingReadOnly` adds the rows that wait only because the document is read-only. Where the
+ * store refused to read the rows, it says so above the rows this tab keeps, or alone where there
+ * are none. Nothing where it shows no row and the read was not refused.
  */
 export function KeptEditsPanel({
   answer,
@@ -209,7 +236,9 @@ export function KeptEditsPanel({
     queryKey: ["kept-edits", "rows", artifactId, login],
     staleTime: 0,
   });
-  const shows = (rows.data?.length ?? 0) > 0;
+  const kept = rows.data?.rows;
+  const unread = rows.data?.unread === true;
+  const shows = (kept?.length ?? 0) > 0;
   const transport = useQuery({
     enabled: shows,
     queryFn: loadKeptTransport,
@@ -225,7 +254,7 @@ export function KeptEditsPanel({
     staleTime: 0,
   });
   const documentAnswer = answer ?? read.data;
-  const recorded = rows.data === undefined ? undefined : recordedName(rows.data);
+  const recorded = kept === undefined ? undefined : recordedName(kept);
   // Rows of v36.7.0's form name no document: one that still exists is named as Dispatch names it.
   const dispatchName = useQuery({
     enabled: recorded === undefined && documentAnswer?.kind === "live",
@@ -242,28 +271,26 @@ export function KeptEditsPanel({
     documentAnswer?.kind === "live" ? documentAnswer.deleteCount : undefined;
   const grouped = useMemo(() => {
     const transportModule = transport.data;
-    if (transportModule === undefined || rows.data === undefined || answerKind === undefined) {
+    if (transportModule === undefined || kept === undefined || answerKind === undefined) {
       return [];
     }
     const said: DocumentAnswer =
       answerKind === "live"
         ? { deleteCount: answerDeleteCount, kind: "live" }
         : { kind: answerKind };
-    return keptGroups(rows.data, said, waitingReadOnly).map(({ reason, rows: group }) => ({
+    return keptGroups(kept, said, waitingReadOnly).map(({ reason, rows: group }) => ({
       entries: transportModule.keptEntries(group),
       reason,
     }));
-  }, [transport.data, rows.data, answerKind, answerDeleteCount, waitingReadOnly]);
-  if (transport.data === undefined || rows.data === undefined || documentAnswer === undefined) {
-    return null;
-  }
-  if (grouped.length === 0) {
+  }, [transport.data, kept, answerKind, answerDeleteCount, waitingReadOnly]);
+  if (grouped.length === 0 && !unread) {
     return null;
   }
   const name = recorded ?? dispatchName.data ?? "A removed document";
   return (
     <section aria-label="Unsent edits" className="space-y-4 text-sm" data-testid="kept-edits">
-      <p className={textSecondaryOnSurface}>{name}</p>
+      {unread ? <UnreadAlert /> : null}
+      {grouped.length === 0 ? null : <p className={textSecondaryOnSurface}>{name}</p>}
       {grouped.map(({ reason, entries }) => (
         <div className="space-y-2" key={reason}>
           <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>
@@ -320,28 +347,37 @@ export function KeptEditsNotFound({
   );
 }
 
-/** The list of documents whose kept rows the page cannot send, each a link to its panel. */
+/** The list of documents whose kept rows the page cannot send, each a link to its panel. Where
+ *  the store refused to read the rows, it says so above the documents of this tab's rows, or alone
+ *  where there are none. */
 function KeptDocumentsList(): ReactNode {
-  const { documents, loaded } = useKeptDocuments();
+  const { documents, loaded, unread } = useKeptDocuments();
   if (!loaded) {
     return <p className={textMutedOnCanvas}>Loading unsent edits…</p>;
   }
   if (documents.length === 0) {
-    return <p className={textMutedOnCanvas}>No unsent edits are kept in this browser.</p>;
+    return unread ? (
+      <UnreadAlert />
+    ) : (
+      <p className={textMutedOnCanvas}>No unsent edits are kept in this browser.</p>
+    );
   }
   return (
-    <ul className="space-y-2">
-      {documents.map((document) => (
-        <li key={document.artifactId}>
-          <Link
-            className={`inline-flex min-h-11 items-center underline ${linkText} ${linkHoverText}`}
-            to={keptEditsPath(document.artifactId)}
-          >
-            {document.name ?? "A removed document"}
-          </Link>
-        </li>
-      ))}
-    </ul>
+    <>
+      {unread ? <UnreadAlert /> : null}
+      <ul className="space-y-2">
+        {documents.map((document) => (
+          <li key={document.artifactId}>
+            <Link
+              className={`inline-flex min-h-11 items-center underline ${linkText} ${linkHoverText}`}
+              to={keptEditsPath(document.artifactId)}
+            >
+              {document.name ?? "A removed document"}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 

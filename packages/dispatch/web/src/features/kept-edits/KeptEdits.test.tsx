@@ -1,16 +1,18 @@
 /**
  * The view of the edits this browser keeps and cannot send (`KeptEdits.tsx`): the panel of one
  * document's kept rows under the heading of the state they wait in, each client's run of rows one
- * entry with Copy text and Discard; the Inbox's line, shown while any document's kept rows wait;
- * and the line a document's connection dot shows. Rows are real rows of the pending-edit store,
- * written as a page writes them, over the web app's fake IndexedDB.
+ * entry with Copy text and Discard; the list of their documents; the Inbox's line, shown while any
+ * document's kept rows wait; and the line a document's connection dot shows. Rows are real rows of
+ * the pending-edit store, written as a page writes them, over the web app's fake IndexedDB.
  */
 
 import { afterEach, expect, spyOn, test } from "bun:test";
 import * as pendingStore from "@legion/proof-editor/pending-store";
 import {
   discardPendingEdits,
+  keepInMemory,
   listKeptDocuments,
+  newFormKey,
   openPendingEdits,
   type RowWriter,
 } from "@legion/proof-editor/pending-store";
@@ -19,7 +21,7 @@ import {
   savedOldFormChanges,
   serverWith,
   typeInto,
-  type Y,
+  Y,
 } from "@legion/proof-editor/testing";
 import * as transport from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -28,11 +30,12 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { quietConsoleError } from "../../__tests__/act-warnings";
 import { ApiError, api } from "../../api/client";
 import type { ArtifactText } from "../../api/types";
 import { ConnectionDot } from "../doc/ConnectionDot";
-import { KeptEditsLine, KeptEditsPanel } from "./KeptEdits";
-import { type DocumentAnswer, keptGroups } from "./kept-rows";
+import { KeptEditsLine, KeptEditsPanel, KeptEditsView } from "./KeptEdits";
+import { type DocumentAnswer, keptEditsPath, keptGroups } from "./kept-rows";
 
 let next = 0;
 /** A document id of this row's own: the process keeps one IndexedDB for every row. */
@@ -44,9 +47,9 @@ function documentId(): string {
 const written: string[] = [];
 afterEach(async () => {
   for (const login of ["alice", "bob"]) {
-    const held = await listKeptDocuments(login);
+    const { documents } = await listKeptDocuments(login);
     await discardPendingEdits(
-      held
+      documents
         .filter((document) => written.includes(document.artifactId))
         .flatMap((document) => document.rows.map((row) => row.key))
     );
@@ -80,9 +83,11 @@ async function parkAll(artifactId: string, login: string): Promise<void> {
   const store = await openPendingEdits(artifactId, -1, 0, { document: undefined, login });
   if (store === undefined) throw new Error("fake-indexeddb refused to open");
   try {
-    const held = await listKeptDocuments(login);
+    const { documents } = await listKeptDocuments(login);
     await store.park(
-      held.find((document) => document.artifactId === artifactId)?.rows.map((row) => row.key) ?? []
+      documents
+        .find((document) => document.artifactId === artifactId)
+        ?.rows.map((row) => row.key) ?? []
     );
   } finally {
     store.close();
@@ -180,7 +185,9 @@ test("Discard removes that entry's rows and no other row", async () => {
 
   await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(1));
   expect(within(panel).getByTestId("kept-edit").textContent).toContain("“ second”");
-  const held = (await listKeptDocuments("alice")).find((each) => each.artifactId === artifactId);
+  const held = (await listKeptDocuments("alice")).documents.find(
+    (each) => each.artifactId === artifactId
+  );
   expect(held?.rows).toHaveLength(1);
 });
 
@@ -225,7 +232,7 @@ test("the panel shows a login's own rows and rows with no login, and none of ano
   expect(panel.textContent).toContain("“ an old tab typed”");
   expect(panel.textContent).toContain("“ bob typed”");
   expect(panel.textContent).not.toContain("alice typed");
-  const aliceRows = (await listKeptDocuments("alice")).find(
+  const aliceRows = (await listKeptDocuments("alice")).documents.find(
     (each) => each.artifactId === artifactId
   );
   expect(aliceRows?.rows.filter((row) => row.login === "alice")).toHaveLength(1);
@@ -433,7 +440,9 @@ test("a refused read of the document still shows the signed-in person's own rows
     await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(1));
     expect(panel.textContent).toContain("“ alice typed”");
     expect(panel.textContent).not.toContain("an old tab typed");
-    const held = (await listKeptDocuments("alice")).find((each) => each.artifactId === artifactId);
+    const held = (await listKeptDocuments("alice")).documents.find(
+      (each) => each.artifactId === artifactId
+    );
     expect(held?.rows).toHaveLength(2);
   } finally {
     getArtifactText.mockRestore();
@@ -492,7 +501,9 @@ test("a Discard the browser refuses says so, and the entry stays", async () => {
       "These edits are still here: the browser refused to discard them."
     );
     expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(1);
-    const held = (await listKeptDocuments("alice")).find((each) => each.artifactId === artifactId);
+    const held = (await listKeptDocuments("alice")).documents.find(
+      (each) => each.artifactId === artifactId
+    );
     expect(held?.rows).toHaveLength(1);
   } finally {
     refusing.mockRestore();
@@ -537,5 +548,169 @@ test("a panel of another login draws nothing from the first login's answer while
   } finally {
     getArtifactText.mockRestore();
     getArtifact.mockRestore();
+  }
+});
+
+/** Keeps in this tab's memory, as a refusal keeps an edit whose write failed, one row of
+ *  `writer`'s typing `text` in document `artifactId`. */
+async function keepInTab(artifactId: string, writer: RowWriter, text: string): Promise<void> {
+  written.push(artifactId);
+  const doc = new Y.Doc();
+  typeInto(doc, text);
+  await keepInMemory(
+    artifactId,
+    [
+      {
+        key: newFormKey(artifactId, doc.clientID, 1),
+        mayBeStored: false,
+        update: Y.encodeStateAsUpdate(doc),
+      },
+    ],
+    0,
+    writer
+  );
+}
+
+/** Makes IndexedDB refuse every read from here on, after it opens, as a backing store that fails
+ *  does; answers the spy, whose `mockRestore` lets reads through again. */
+function failingReads() {
+  return spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(() => {
+    throw new DOMException("The backing store failed.", "UnknownError");
+  });
+}
+
+/** `artifactId`'s panel, of a removed document, beside the list of documents, signed in as
+ *  `login`. */
+function renderPanelAndList(login: string, artifactId: string) {
+  return renderSignedIn(
+    login,
+    <>
+      <div data-testid="panel">
+        <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
+      </div>
+      <div data-testid="list">
+        <KeptEditsView artifactId={undefined} waitingReadOnly={false} />
+      </div>
+    </>
+  );
+}
+
+/** The link the list draws to `artifactId`'s panel, or null. */
+function listedLink(artifactId: string): Element | null {
+  return screen.getByTestId("list").querySelector(`a[href="${keptEditsPath(artifactId)}"]`);
+}
+
+const removed = new ApiError(404, { code: "ARTIFACT_TEXT_NOT_FOUND", error: "removed" });
+
+// The panel and the list in each state of their read of the kept rows: still out, rows, no rows,
+// and a read IndexedDB refused once it opened, with and without rows this tab keeps in memory.
+test("while the read of the kept rows is out, the panel draws nothing and the list says it is loading", async () => {
+  const artifactId = documentId();
+  const reading = spyOn(pendingStore, "readKeptRows").mockImplementation(
+    () => new Promise(() => {})
+  );
+  const listing = spyOn(pendingStore, "listKeptDocuments").mockImplementation(
+    () => new Promise(() => {})
+  );
+  try {
+    renderPanelAndList("alice", artifactId);
+    await waitFor(() => {
+      expect(reading).toHaveBeenCalled();
+      expect(listing).toHaveBeenCalled();
+    });
+
+    expect(within(screen.getByTestId("list")).getByText("Loading unsent edits…")).not.toBeNull();
+    expect(within(screen.getByTestId("panel")).queryByTestId("kept-edits")).toBeNull();
+  } finally {
+    reading.mockRestore();
+    listing.mockRestore();
+  }
+});
+
+test("a read of the kept rows draws them in the panel and their document in the list, with no alert", async () => {
+  const artifactId = documentId();
+  await save(artifactId, alice, [" stored"]);
+  const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(removed);
+  try {
+    renderPanelAndList("alice", artifactId);
+
+    const panel = await within(screen.getByTestId("panel")).findByTestId("kept-edits");
+    await waitFor(() =>
+      expect(within(panel).getByTestId("kept-edit").textContent).toContain("“ stored”")
+    );
+    await waitFor(() => expect(listedLink(artifactId)).not.toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
+test("a read of no kept rows draws no panel and lists no document, with no alert", async () => {
+  const artifactId = documentId();
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(0));
+  try {
+    const { queryClient } = renderPanelAndList("carol", artifactId);
+
+    expect(
+      await within(screen.getByTestId("list")).findByText(
+        "No unsent edits are kept in this browser."
+      )
+    ).not.toBeNull();
+    await waitFor(() =>
+      expect(queryClient.getQueryState(["kept-edits", "rows", artifactId, "carol"])?.status).toBe(
+        "success"
+      )
+    );
+    expect(within(screen.getByTestId("panel")).queryByTestId("kept-edits")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
+test("a read IndexedDB refuses still draws this tab's kept rows in the panel and their document in the list, each with an alert", async () => {
+  const artifactId = documentId();
+  await keepInTab(artifactId, alice, " kept in this tab");
+  const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(removed);
+  quietConsoleError();
+  const reads = failingReads();
+  try {
+    renderPanelAndList("alice", artifactId);
+
+    const panel = await within(screen.getByTestId("panel")).findByTestId("kept-edits");
+    await waitFor(() =>
+      expect(within(panel).getByTestId("kept-edit").textContent).toContain("kept in this tab")
+    );
+    expect(within(panel).getByRole("alert").textContent).toContain(
+      "could not read the unsent edits it saved"
+    );
+    await waitFor(() => expect(listedLink(artifactId)).not.toBeNull());
+    expect(within(screen.getByTestId("list")).getByRole("alert").textContent).toContain(
+      "could not read the unsent edits it saved"
+    );
+  } finally {
+    reads.mockRestore();
+    getArtifactText.mockRestore();
+  }
+});
+
+test("a read IndexedDB refuses with no rows kept in this tab draws the alert in the panel and in the list, not loading", async () => {
+  const artifactId = documentId();
+  quietConsoleError();
+  const reads = failingReads();
+  try {
+    renderPanelAndList("carol", artifactId);
+
+    expect(
+      (await within(screen.getByTestId("panel")).findByRole("alert")).textContent
+    ).toContain("could not read the unsent edits it saved");
+    const list = screen.getByTestId("list");
+    expect((await within(list).findByRole("alert")).textContent).toContain(
+      "could not read the unsent edits it saved"
+    );
+    expect(within(list).queryByText("Loading unsent edits…")).toBeNull();
+    expect(within(list).queryByText("No unsent edits are kept in this browser.")).toBeNull();
+  } finally {
+    reads.mockRestore();
   }
 });

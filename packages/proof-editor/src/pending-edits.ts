@@ -893,13 +893,30 @@ function withMemoryRows(
   return [...merged, ...unmatched.values()].filter((row) => visibleTo(row, login));
 }
 
+/** The rows `read` reads from IndexedDB, and whether that read failed once IndexedDB opened, as
+ *  it does on a backing store that fails: then it answers no stored row, so the lists show this
+ *  tab's rows in memory alone and say the stored rows could not be read. A browser that has no
+ *  IndexedDB or refuses to open it holds no stored row, and that is no failed read. */
+function readStored(
+  read: (database: IDBDatabase) => Promise<PendingRow[]>
+): Promise<{ stored: PendingRow[]; unread: boolean }> {
+  return withDatabase({ stored: [], unread: false }, async (database) => {
+    try {
+      return { stored: await read(database), unread: false };
+    } catch (error) {
+      console.error("Could not read the browser's stored document edits", error);
+      return { stored: [], unread: true };
+    }
+  });
+}
+
 /** Every document whose rows show to `login`, each once with those rows, in either form, those
- *  this tab keeps in memory among them, each edit once. */
+ *  this tab keeps in memory among them, each edit once; and `unread`, whether IndexedDB refused
+ *  the read, in which case the documents are those of this tab's rows in memory alone. */
 export async function listKeptDocuments(
   login: string | undefined
-): Promise<{ artifactId: string; rows: KeptRow[] }[]> {
-  const stored = await withDatabase<PendingRow[]>(
-    [],
+): Promise<{ documents: { artifactId: string; rows: KeptRow[] }[]; unread: boolean }> {
+  const { stored, unread } = await readStored(
     async (database) =>
       (await settled(
         database.transaction(STORE, "readonly").objectStore(STORE).getAll()
@@ -916,19 +933,24 @@ export async function listKeptDocuments(
       listed.push(keptRow(row));
     }
   }
-  return [...byDocument].map(([artifactId, kept]) => ({ artifactId, rows: kept }));
+  return {
+    documents: [...byDocument].map(([artifactId, kept]) => ({ artifactId, rows: kept })),
+    unread,
+  };
 }
 
 /** The rows of document `artifactId` that show to `login`, in either form and whatever their
- *  state, in key order, those this tab keeps in memory among them, each edit once. */
+ *  state, in key order, those this tab keeps in memory among them, each edit once; and `unread`,
+ *  whether IndexedDB refused the read, in which case the rows are this tab's rows in memory
+ *  alone. */
 export async function readKeptRows(
   artifactId: string,
   login: string | undefined
-): Promise<KeptRow[]> {
-  const stored = await withDatabase<PendingRow[]>([], (database) =>
+): Promise<{ rows: KeptRow[]; unread: boolean }> {
+  const { stored, unread } = await readStored((database) =>
     readDocumentRows(database, artifactId)
   );
-  return withMemoryRows(stored, memoryDocumentRows(artifactId), login).map(keptRow);
+  return { rows: withMemoryRows(stored, memoryDocumentRows(artifactId), login).map(keptRow), unread };
 }
 
 /** Deletes the row of each edit `keys` names in IndexedDB, in one transaction (`deleteEdits`), and

@@ -1375,10 +1375,10 @@ for (const { when, by } of [
         expect(await rowsOf(artifact)).toHaveLength(2)
       );
       const oldEdit = async () => {
-        const read = (await readKeptRows(artifact, undefined)).filter(
+        const read = (await readKeptRows(artifact, undefined)).rows.filter(
           (row) => row.clientId === old.key[1]
         );
-        const listed = (await listKeptDocuments(undefined))
+        const listed = (await listKeptDocuments(undefined)).documents
           .filter((entry) => entry.artifactId === artifact)
           .flatMap((entry) => entry.rows)
           .filter((row) => row.clientId === old.key[1]);
@@ -1461,9 +1461,9 @@ for (const refused of ["delete", "open"] as const) {
         refusing.mockRestore();
       }
 
-      expect((await readKeptRows(artifact, undefined)).map((row) => [row.key, row.parked])).toEqual(
-        [[key, true]]
-      );
+      expect(
+        (await readKeptRows(artifact, undefined)).rows.map((row) => [row.key, row.parked])
+      ).toEqual([[key, true]]);
       expect(await (await storeFor(artifact, -1)).tally()).toMatchObject({ count: 0, kept: 1 });
       const next = await scripted(artifact, Y.encodeStateAsUpdate(server));
       await admit(next.sync, false);
@@ -1481,7 +1481,7 @@ test("a Discard while IndexedDB refuses to open removes the rows a page whose st
   const server = serverWith("shared", 100);
   const logged = quietConsoleError();
   try {
-    expect(await readKeptRows(artifact, undefined)).toEqual([]);
+    expect((await readKeptRows(artifact, undefined)).rows).toEqual([]);
     const doc = browserDoc(9211, server);
     const sync = startPendingSync({
       artifactId: artifact,
@@ -1498,7 +1498,9 @@ test("a Discard while IndexedDB refuses to open removes the rows a page whose st
     expect(await refuse(sync, [[doc.clientID, refusedAt]])).toEqual(outcome(1, true, 1, 1));
     const key = newFormKey(artifact, doc.clientID, 1);
     const kept = async () =>
-      (await readKeptRows(artifact, undefined)).filter((row) => row.parked).map((row) => row.key);
+      (await readKeptRows(artifact, undefined)).rows
+        .filter((row) => row.parked)
+        .map((row) => row.key);
     expect(await kept()).toEqual([key]);
     sync.destroy();
 
@@ -1536,7 +1538,7 @@ test("a Discard while IndexedDB refuses to open removes a refused edit whose wri
     expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(1, true, 1, 1));
     const key = newFormKey(artifact, client, 1);
     const kept = async () =>
-      (await readKeptRows(artifact, keptWriter.login))
+      (await readKeptRows(artifact, keptWriter.login)).rows
         .filter((row) => row.parked)
         .map((row) => row.key);
     expect(await kept()).toEqual([key]);
@@ -2205,12 +2207,14 @@ test("a refused local edit whose write failed is kept in this tab's memory as a 
 
     const keptKey = newFormKey(artifact, client, 1);
     const recoveryKey = newFormKey(artifact, client, 2);
-    const parked = (await readKeptRows(artifact, keptWriter.login)).filter((row) => row.parked);
+    const parked = (await readKeptRows(artifact, keptWriter.login)).rows.filter(
+      (row) => row.parked
+    );
     expect(parked.map((row) => [row.key, row.login, row.document])).toEqual([
       [keptKey, keptWriter.login, keptWriter.document],
     ]);
     expect(parked.every((row) => carries(row.update, client, refusedAt))).toBe(true);
-    const listed = (await listKeptDocuments(keptWriter.login)).find(
+    const listed = (await listKeptDocuments(keptWriter.login)).documents.find(
       (entry) => entry.artifactId === artifact
     );
     expect(listed?.rows.filter((row) => row.parked).map((row) => row.key)).toEqual([keptKey]);
@@ -2235,7 +2239,7 @@ test("a refused local edit whose write failed is kept in this tab's memory as a 
 
     await eventually("the report of no kept row", () => expect(page.states.at(-1)?.kept).toBe(0));
     expect(await rowsOf(artifact)).toEqual([recoveryKey]);
-    const left = await readKeptRows(artifact, keptWriter.login);
+    const left = (await readKeptRows(artifact, keptWriter.login)).rows;
     expect(left.map((row) => [row.key, row.parked])).toEqual([[recoveryKey, false]]);
     expect(left.some((row) => carries(row.update, client, refusedAt))).toBe(false);
   } finally {
@@ -2276,7 +2280,9 @@ for (const stored of ["no stored row of refused content", "a stored row of refus
       const refusedAt = refusedStored ? firstAt : secondAt;
 
       const answered = await refuse(page.sync, [[client, refusedAt]]);
-      const kept = (await readKeptRows(artifact, keptWriter.login)).filter((row) => row.parked);
+      const kept = (await readKeptRows(artifact, keptWriter.login)).rows.filter(
+        (row) => row.parked
+      );
 
       expect({ answered, kept: kept.map((row) => row.key) }).toEqual({
         answered: refusedStored ? outcome(2, true, 2, 2) : outcome(1, true, 1, 1),
@@ -2361,17 +2367,17 @@ test("a refused edit typed after the store's connection closed is kept in this t
     expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(1, true, 1, 1));
 
     const key = newFormKey(artifact, client, 1);
-    const read = await readKeptRows(artifact, keptWriter.login);
+    const read = (await readKeptRows(artifact, keptWriter.login)).rows;
     expect(read.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
     expect(read.every((row) => carries(row.update, client, refusedAt))).toBe(true);
-    const listed = (await listKeptDocuments(keptWriter.login)).find(
+    const listed = (await listKeptDocuments(keptWriter.login)).documents.find(
       (entry) => entry.artifactId === artifact
     );
     expect(listed?.rows.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
 
     await discardPendingEdits([key]);
 
-    expect(await readKeptRows(artifact, keptWriter.login)).toEqual([]);
+    expect((await readKeptRows(artifact, keptWriter.login)).rows).toEqual([]);
   } finally {
     logged.mockRestore();
   }
@@ -2422,7 +2428,7 @@ for (const park of ["commits", "fails"] as const) {
       ]);
       // B1 is listed and counted as kept whether or not its stored copy parked: no admission of
       // this tab sends it.
-      const read = await readKeptRows(artifact, keptWriter.login);
+      const read = (await readKeptRows(artifact, keptWriter.login)).rows;
       expect(read.map((row) => [row.key, row.parked])).toEqual([
         [b1, true],
         [newFormKey(artifact, client, 2), true],
@@ -2452,7 +2458,7 @@ test("a refused restored row of an earlier page on a store that cannot be read i
 
     expect(await refuse(page.sync, [[9621, 0]])).toEqual(outcome(1, true, 1, 1));
     expect(
-      (await readKeptRows(artifact, keptWriter.login)).map((row) => [row.key, row.parked])
+      (await readKeptRows(artifact, keptWriter.login)).rows.map((row) => [row.key, row.parked])
     ).toEqual([[key, true]]);
 
     const next = await writerPage(artifact, 9623, server);
@@ -2461,7 +2467,7 @@ test("a refused restored row of an earlier page on a store that cannot be read i
     expect(next.sent).toEqual([]);
     expect(shown(next.doc)).not.toContain("refused");
     expect(
-      (await readKeptRows(artifact, keptWriter.login)).map((row) => [row.key, row.parked])
+      (await readKeptRows(artifact, keptWriter.login)).rows.map((row) => [row.key, row.parked])
     ).toEqual([[key, true]]);
   } finally {
     logged.mockRestore();
@@ -2552,7 +2558,7 @@ for (const unrefused of ["its write failed", "its row was deleted with the site'
         ).toBe(true)
       );
       expect(
-        (await readKeptRows(artifact, keptWriter.login))
+        (await readKeptRows(artifact, keptWriter.login)).rows
           .filter((row) => row.parked)
           .map((row) => row.key[1])
       ).toEqual([client]);

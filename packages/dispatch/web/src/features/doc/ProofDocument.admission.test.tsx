@@ -60,13 +60,13 @@ const UNLOADABLE_REFUSAL =
 
 /** How many rows the browser holds of `artifactId`, in either form, whatever their state. */
 async function storedRowCount(artifactId: string): Promise<number> {
-  return (await readKeptRows(artifactId, "alice")).length;
+  return (await readKeptRows(artifactId, "alice")).rows.length;
 }
 
 /** Discards every row of `artifactId`: the process keeps one IndexedDB, where a rerun of this
  *  file would count a row again. */
 async function discardAll(artifactId: string): Promise<void> {
-  await discardPendingEdits((await readKeptRows(artifactId, "alice")).map((row) => row.key));
+  await discardPendingEdits((await readKeptRows(artifactId, "alice")).rows.map((row) => row.key));
 }
 
 /** Saves, as client `client` of an earlier page load at count `deleteCount` of the document's
