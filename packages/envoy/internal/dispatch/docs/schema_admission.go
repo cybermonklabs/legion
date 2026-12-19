@@ -115,6 +115,10 @@ type schemaAdmission struct {
 	// revokeUnless does not read it: cancelling the socket's own context ends the connection,
 	// and socketEnd observes it at each decision.
 	end *socketEnd
+	// joining is whether the socket is past its room's recovery (awaitRoomRecovery), from where
+	// it reserves a room and joins the room's instance: a close of the room waits for a socket
+	// that has joined no instance only from here (closing), since one before it holds no room.
+	joining atomic.Bool
 	// instance is the room instance the socket joined (bindSocketLocked), whose failure closes it;
 	// nil until it joins one.
 	instance atomic.Pointer[roomInstance]
@@ -164,8 +168,8 @@ func (a *schemaAdmissions) remove(admission *schemaAdmission) {
 }
 
 // closing is the end of every socket of room this process serves that joined instance, or, where
-// unjoined says so, joined no instance yet: the sockets a close of instance's room ends
-// (awaitCloseFrames).
+// unjoined says so, is past the room's recovery (joining) and joined no instance yet: the sockets
+// a close of instance's room ends (awaitCloseFrames).
 func (a *schemaAdmissions) closing(room string, instance *roomInstance, unjoined bool) []*socketEnd {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -174,7 +178,7 @@ func (a *schemaAdmissions) closing(room string, instance *roomInstance, unjoined
 		if admission.key.room != room || admission.end == nil {
 			continue
 		}
-		if joined := admission.instance.Load(); joined == instance || (joined == nil && unjoined) {
+		if joined := admission.instance.Load(); joined == instance || (joined == nil && unjoined && admission.joining.Load()) {
 			ends = append(ends, admission.end)
 		}
 	}

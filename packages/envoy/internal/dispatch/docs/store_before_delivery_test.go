@@ -1555,7 +1555,7 @@ func TestTheHoldBlocksOnlyItsOwnSocket(t *testing.T) {
 	}
 	// The stopped socket now reads what reached it: a socket its bound closed ends once that is
 	// read, where one still open waits for messages until the read deadline.
-	if err := stopped.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+	if err := stopped.SetReadDeadline(socketDeadline(t)); err != nil {
 		t.Fatalf("set the stopped socket's read deadline: %v", err)
 	}
 	for {

@@ -352,6 +352,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	// From here the socket reserves a room and joins the room's instance, so a close of the room
+	// waits for it (closing). Before it the socket holds no room and joins none, and a close that
+	// waited for it would wait out its whole bound (closeFrameWait) for a socket that cannot
+	// reach the instance.
+	admission.joining.Store(true)
 	if !s.reserveConnection() {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return

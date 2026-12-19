@@ -391,6 +391,42 @@ func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 	}
 }
 
+// A close of a room waits for a socket that has joined no instance only once that socket is past
+// the room's recovery (joining): until then it holds no room and joins none, so a close that
+// waited for it would wait out its whole bound for a socket that cannot reach the instance, and a
+// failed room's recovery and its pages' reconnections would wait with it.
+func TestACloseWaitsForAnUnjoinedSocketOnlyOnceItIsPastTheRoomsRecovery(t *testing.T) {
+	t.Parallel()
+	instance := &roomInstance{}
+	admissions := &schemaAdmissions{}
+	admitted := func(room string, joining bool, joined *roomInstance) *schemaAdmission {
+		admission := &schemaAdmission{key: schemaAdmissionKey{room: room}, end: newSocketEnd(context.Background(), context.Background())}
+		admission.joining.Store(joining)
+		if joined != nil {
+			admission.instance.Store(joined)
+		}
+		admissions.admit(admission)
+		return admission
+	}
+	beforeRecovery := admitted("doc-1", false, nil)
+	pastRecovery := admitted("doc-1", true, nil)
+	joined := admitted("doc-1", true, instance)
+	admitted("doc-2", true, nil)
+	admitted("doc-1", true, &roomInstance{})
+
+	waited := admissions.closing("doc-1", instance, true)
+
+	if len(waited) != 2 || !slices.Contains(waited, pastRecovery.end) || !slices.Contains(waited, joined.end) {
+		t.Fatalf("a close of doc-1 waits for %d socket(s), want the one past the room's recovery and the one that joined the instance", len(waited))
+	}
+	if slices.Contains(waited, beforeRecovery.end) {
+		t.Error("a close of doc-1 waits for a socket before the room's recovery, which joins no instance of it")
+	}
+	if waited := admissions.closing("doc-1", instance, false); len(waited) != 1 || waited[0] != joined.end {
+		t.Fatalf("a close of an instance the room has replaced waits for %d socket(s), want the one that joined it", len(waited))
+	}
+}
+
 // A closed issue's document is read-only to every page, by the socket and by its token alike.
 func TestSchemaAdmissionOfAClosedIssueIsReadOnly(t *testing.T) {
 	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
