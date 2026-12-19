@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -94,7 +96,21 @@ func TestTheWritingRulesRefusalsMatchTheirContractsAtBothVersions(t *testing.T) 
 				response = dispatchRequest(t, handler, http.MethodPost, path, tc.body, "alice")
 			}
 			requireRefused(t, response, tc.status, tc.code)
-			contract.hold(t, route, response)
+			// A status the operation names is held to that response (the decoder's 400 among them);
+			// a plain refusal at a status it names none of is held to the operation's default
+			// response, which covers exactly those.
+			if openAPIAt(contract.document, "paths", path, "post", "responses", strconv.Itoa(tc.status)) != nil {
+				contract.hold(t, route, response)
+			} else {
+				schema := contract.schemaAt(t, "paths", path, "post", "responses", "default", "content", "application/json", "schema")
+				value, err := jsonschema.UnmarshalJSON(bytes.NewReader(response.Body.Bytes()))
+				if err != nil {
+					t.Fatalf("%s answered %s, which is no JSON: %v", tc.name, response.Body.String(), err)
+				}
+				if err := schema.Validate(value); err != nil {
+					t.Errorf("%s answered %s, which holds to no default response of %s: %v", tc.name, response.Body.String(), path, err)
+				}
+			}
 			if version == apiV2 {
 				codes := openAPIAt(contract.document, "paths", path, "post", "x-refusal-codes")
 				if _, declared := codes[tc.code]; !declared {
