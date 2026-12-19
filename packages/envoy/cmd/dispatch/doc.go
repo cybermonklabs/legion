@@ -535,9 +535,7 @@
 //     (lockStoredPullRequestHeads), and a pull request's facts row, which a settlement holding its
 //     approval check ask holds to its commit (lockWindowFacts). In mergebotstore: a repository's
 //     staging starts (lockStagingStarts) and a staging half's pull requests
-//     (lockStagingPullRequests); its staging, merge and landing row locks (DiscardStaging,
-//     updateMerge, FailLanding, and IntendMerge's with … for update) read their answer, so they stay
-//     under the default. In prioritystore: the priority order's rank allocation.
+//     (lockStagingPullRequests). In prioritystore: the priority order's rank allocation.
 //   - In store: the search items lock of the worker and the fill (lockSearchItems); the lock that
 //     the priority_members and issue_resolved boot fills' batches take (lockPriorityMembers); the
 //     snippet cache's publication (lockSnippetCachePublication); and a pending GitHub link's row,
