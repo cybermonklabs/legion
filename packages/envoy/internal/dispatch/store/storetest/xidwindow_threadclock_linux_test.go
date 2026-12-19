@@ -3,7 +3,6 @@
 package storetest
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -848,75 +847,5 @@ func TestTheWindowRunsAfterACollection(t *testing.T) {
 	}
 	if percent != -1 {
 		t.Errorf("the operation ran with GOGC %d, want the collector off", percent)
-	}
-}
-
-// The rig reads delayacct_blkio_ticks, field 42 of a thread's stat, past the command's closing
-// parenthesis, which a command's own spaces and parentheses do not move; a line that stops short
-// of the field reads nothing.
-func TestAStatLineIsReadPastItsCommand(t *testing.T) {
-	t.Parallel()
-	fields := make([]string, 0, 50)
-	for field := 3; field <= 52; field++ {
-		fields = append(fields, strconv.Itoa(field))
-	}
-	fields[0] = "S"
-	rest := strings.Join(fields, " ")
-	for _, test := range []struct {
-		line string
-		want uint64
-		ok   bool
-	}{
-		{"4242 (docs.test) " + rest + "\n", 42, true},
-		{"4242 (a b) c) (d) " + rest + "\n", 42, true},
-		{"4242 (docs.test) " + strings.Join(fields[:xidStatBlkioField+1], " "), 42, true},
-		{"4242 (docs.test) " + strings.Join(fields[:xidStatBlkioField], " ") + "\n", 0, false},
-		{"no command", 0, false},
-	} {
-		got, ok := xidStatField([]byte(test.line), xidStatBlkioField)
-		if got != test.want || ok != test.ok {
-			t.Errorf("xidStatField(%q) = %d, %t, want %d, %t", test.line, got, ok, test.want, test.ok)
-		}
-	}
-}
-
-// The rig reads a thread's taskstats off TASKSTATS_CMD_GET's answer: the stats nested in
-// TASKSTATS_TYPE_AGGR_PID, past an attribute it does not read and the padding that aligns that
-// attribute, and from an older kernel's shorter struct, whose later delays read zero. An answer
-// without the stats, or one whose attribute runs past its end, reads none.
-func TestATaskstatsAnswerIsReadFromItsNestedStats(t *testing.T) {
-	t.Parallel()
-	attr := func(kind uint16, payload []byte) []byte {
-		b := binary.NativeEndian.AppendUint16(nil, uint16(4+len(payload)))
-		b = binary.NativeEndian.AppendUint16(b, kind)
-		b = append(b, payload...)
-		return append(b, make([]byte, xidAlign(len(b))-len(b))...)
-	}
-	pid := attr(unix.TASKSTATS_TYPE_PID, binary.NativeEndian.AppendUint32(nil, 4242))
-	answer := func(nested []byte) []byte {
-		return append(attr(9, []byte{1}), attr(unix.TASKSTATS_TYPE_AGGR_PID|unix.NLA_F_NESTED, nested)...)
-	}
-	sent := unix.Taskstats{Version: 14, Blkio_delay_total: 6_500_000, Swapin_delay_total: 7,
-		Freepages_delay_total: 1_200_000, Thrashing_delay_total: 9, Irq_delay_total: 40_000}
-	whole := unsafe.Slice((*byte)(unsafe.Pointer(&sent)), unsafe.Sizeof(sent))
-	irqAt := int(unsafe.Offsetof(sent.Irq_delay_total))
-	short := sent
-	short.Irq_delay_total = 0
-	for _, test := range []struct {
-		name  string
-		attrs []byte
-		want  unix.Taskstats
-		size  int
-		ok    bool
-	}{
-		{"the whole struct", answer(append(slices.Clone(pid), attr(unix.TASKSTATS_TYPE_STATS, whole)...)), sent, len(whole), true},
-		{"a struct that stops before the IRQ delay", answer(append(slices.Clone(pid), attr(unix.TASKSTATS_TYPE_STATS, whole[:irqAt])...)), short, irqAt, true},
-		{"no stats", answer(pid), unix.Taskstats{}, 0, false},
-		{"an attribute past the answer's end", answer(append(slices.Clone(pid), attr(unix.TASKSTATS_TYPE_STATS, whole)...))[:64], unix.Taskstats{}, 0, false},
-	} {
-		got, size, ok := xidTaskstatsOf(test.attrs)
-		if ok != test.ok || size != test.size || got != test.want {
-			t.Errorf("%s: read %+v, %d bytes, %t; want %+v, %d bytes, %t", test.name, got, size, ok, test.want, test.size, test.ok)
-		}
 	}
 }

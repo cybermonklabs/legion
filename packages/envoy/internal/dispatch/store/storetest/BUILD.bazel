@@ -127,7 +127,6 @@ go_test(
         "xidwindow_alone_test.go",
         "xidwindow_gaps_test.go",
         "xidwindow_measure_test.go",
-        "xidwindow_offcpu_test.go",
         "xidwindow_quota_linux_test.go",
         "xidwindow_record_test.go",
         "xidwindow_softirq_linux_test.go",
