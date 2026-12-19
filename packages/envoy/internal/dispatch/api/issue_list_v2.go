@@ -1411,6 +1411,15 @@ func issueFilteredTermsV2(f v2IssueFilterSet, pinned, routes bool) (string, func
 // changed issues match cannot make one read examine every change after the cursor.
 const changedAfterExamined = 1000
 
+// changedAfterSinceWait bounds how long a changed_after read waits for the commit-safe horizon to
+// pass every event writer open at its start (sinceHorizon), before it reads at the horizon proven
+// so far and leaves the rest to the next read from its changed_through. The wait is a writer's
+// commit time: with commits at their usual time it is a few milliseconds, but a commit stall in
+// Postgres (the lock a committing NOTIFY holds through its WAL flush) holds every such read for as
+// long as the stall, up to this bound, while the read's own statements take tens of milliseconds.
+// A bound of a second would put such a read past its read limit of 1 s at p99.
+const changedAfterSinceWait = 200 * time.Millisecond
+
 // changedAfterOrderOf is the order of a changed_after read over the row aliased alias, which
 // carries an issue's key and the id of its newest event (last_event_id): that id, then the key, the
 // order the index issue_last_event_last_event_id holds. The read orders so the issues aliased `i`
@@ -2259,13 +2268,14 @@ func writeChangedAfterPageV2(w http.ResponseWriter, r *http.Request, items []iss
 }
 
 // answerChangedAfterIssueListV2 runs a changed_after read from cursor (the cursor's contract,
-// spec v8 to v11). It reads the commit-safe horizon H first (sinceHorizon), so no statement
-// examines an issue above it, and answers a cursor at or above H, a key set left empty, or a
-// project= of no project the reader may see, with no item, changed_through H and changed_complete
-// true. The page statement and, where the page did not fill, the examined count run in one
-// `repeatable read, read only` transaction, so both read one snapshot. A page that filled answers
-// its last item's last_event_id as changed_through, complete only when that is H; any other
-// answers changedAfterCursor. total is null: a count would read each issue changed after the cursor.
+// spec v8 to v11). It reads the commit-safe horizon H first (sinceHorizon, waiting at most
+// changedAfterSinceWait for the event writes open at its start), so no statement examines an
+// issue above it, and answers a cursor at or above H, a key set left empty, or a project= of no
+// project the reader may see, with no item, changed_through H and changed_complete true. The page
+// statement and, where the page did not fill, the examined count run in one `repeatable read,
+// read only` transaction, so both read one snapshot. A page that filled answers its last item's
+// last_event_id as changed_through, complete only when that is H; any other answers
+// changedAfterCursor. total is null: a count would read each issue changed after the cursor.
 // A page that is not complete links its next cursor (writeChangedAfterPageV2), and writes no
 // continuation: a changed_after read keeps its own cursor (dispatch://INFRA-7641/spec R1).
 //
@@ -2276,7 +2286,7 @@ func writeChangedAfterPageV2(w http.ResponseWriter, r *http.Request, items []iss
 // summaries are then read for its keys alone and answered in changedAfterOrderOf's order.
 func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, cursor int64) {
 	ctx := r.Context()
-	horizon, err := s.sinceHorizon(ctx)
+	horizon, err := s.sinceHorizon(ctx, changedAfterSinceWait)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

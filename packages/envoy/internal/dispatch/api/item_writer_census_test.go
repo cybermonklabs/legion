@@ -92,6 +92,10 @@ var itemRowLockNoRow = map[string]map[string]string{
 	},
 	"internal/dispatch/store/cursor_fill.go":                {"batch": itemRowNoOwnerLock},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {"attachMeaningVectorPartitionInTx": itemRowNoOwnerLock},
+	"internal/dispatch/store/storetest/listseed/listseed.go": {
+		"Seed":       itemRowNoOwnerLock,
+		"seedPerson": itemRowNoOwnerLock,
+	},
 }
 
 // TestTheLockTablePlacesEveryWriterTheCensusNames holds the lock table and the census to each

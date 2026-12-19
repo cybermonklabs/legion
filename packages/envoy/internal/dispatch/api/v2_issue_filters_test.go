@@ -3301,14 +3301,16 @@ func changeOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 }
 
 // cutChangedAfterRead sends the changed_after read target to handler, whose server runs on fake,
-// and answers it once the read has waited out referencesSinceWait on fake, as cutSinceRead does for
-// a since read (references_test.go): once the read has armed its wait for the horizon
-// (sinceHorizon), due referencesSinceWait past fake's present, the test moves fake to that
-// deadline, and the read answers at the horizon it then finds (Horizon.Safe). A read that answers
-// before the move did not wait for the horizon, which fails the test.
+// and answers it once the read has waited out changedAfterSinceWait on fake: once the read has
+// armed its wait for the horizon (sinceHorizon), due changedAfterSinceWait past fake's present, the
+// test moves fake to that deadline, and the read answers at the horizon it then finds
+// (Horizon.Safe). A read that answers before the move did not wait for the horizon, and one that
+// arms no wait due then waits longer than its bound (a read under referencesSinceWait arms one due
+// a second past fake's present), so a writer's slow commit would add that much to the read; either
+// fails the test.
 func cutChangedAfterRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, target, what string) v2ChangedAfterTestPage {
 	t.Helper()
-	due := fake.Now().Add(referencesSinceWait)
+	due := fake.Now().Add(changedAfterSinceWait)
 	answered := startRead(t, handler, target)
 	answeredEarly := func() {
 		select {
