@@ -178,16 +178,6 @@ filegroup(
 )
 
 filegroup(
-    name = "reads_pi_envoy",
-    srcs = [
-        # scripts/host-imports.ts, which the pack check and its test run, holds the fork record of
-        # scripts/host-exports.json to this repository's Oh My Pi pin.
-        ".omp-pin",
-    ],
-    visibility = ["//packages/pi-envoy:__pkg__"],
-)
-
-filegroup(
     name = "reads_pi_legion",
     srcs = [
         # scripts/skill-scenarios/rig.test.ts's judge-omp rows (rig.sh's judge_profiles) and its

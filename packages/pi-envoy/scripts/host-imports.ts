@@ -1,34 +1,37 @@
 /**
- * Checks a built pi-envoy bundle's imports from `@oh-my-pi/*` against what each Oh My Pi host in
- * scripts/host-exports.json serves an extension. A host refuses to load the whole extension for:
+ * Checks a built pi-envoy bundle's imports from `@oh-my-pi/*` against what each host in
+ * scripts/host-exports.json serves an extension: upstream Oh My Pi, which no CI binary loads (the
+ * fork the repository pins is held by the `*-omp` suites, which load the extension in the binary
+ * `.omp-pin` names). Upstream refuses to load the whole extension for:
  *
  * - a static import of a name its module lacks ("Export named 'Box' not found in module
  *   'omp-legacy-pi-bundled:@oh-my-pi/pi-tui'");
- * - on upstream Oh My Pi, a dynamic `import()` of an `@oh-my-pi/pi-tui/` subpath it does not serve,
- *   which it resolves while it loads the extension, so the import's own rejection handler never
- *   runs (`refusesUnservedPiTuiSubpath` in the record; any other dynamic import rejects only when
- *   it runs).
+ * - a dynamic `import()` of an `@oh-my-pi/pi-tui/` subpath it does not serve, which it resolves
+ *   while it loads the extension, so the import's own rejection handler never runs (any other
+ *   dynamic import rejects only when it runs).
  *
  * Each such name or subpath fails the check, naming the host. So does a static import of a module a
- * host has no record of, since nothing says that host serves it; a bundle with no static
- * `@oh-my-pi/*` import, since the check then read nothing; and a record that holds fewer than two
- * hosts or none read from the fork `.omp-pin` names.
+ * host has no record of, since nothing says that host serves it; and a bundle with no static
+ * `@oh-my-pi/*` import or a record with no host, since the check then compared nothing.
  *
  *   bun scripts/host-imports.ts <bundle.js>
  */
-import path from "node:path";
 import ts from "typescript";
+import { z } from "zod";
 import recorded from "./host-exports.json" with { type: "json" };
 
 /** One host's record: what each served module exports to an extension. */
-interface HostRecord {
-  readonly host: string;
-  readonly source: string;
-  /** The `.omp-pin` the record was read from, on the record of the fork the repository pins. */
-  readonly ompPin?: string;
-  readonly refusesUnservedPiTuiSubpath?: boolean;
-  readonly modules: Readonly<Record<string, readonly string[]>>;
-}
+const HostRecord = z.object({
+  host: z.string(),
+  source: z.string(),
+  modules: z.record(z.string(), z.array(z.string())),
+});
+type HostRecord = z.infer<typeof HostRecord>;
+
+/** The hosts scripts/host-exports.json records, held to `HostRecord`'s shape. */
+export const recordedHosts: readonly HostRecord[] = z
+  .object({ hosts: z.array(HostRecord) })
+  .parse(recorded).hosts;
 
 /** What a bundle imports from Oh My Pi. */
 interface BundleImports {
@@ -96,11 +99,17 @@ export function bundleImports(code: string): BundleImports {
 }
 
 /** Why `imports` would fail to load on any of `hosts`: one line for each module, name or subpath a
- *  host does not serve, or one line when there is no static import to check. */
+ *  host does not serve, or a line for each of no static import and no host to compare. */
 export function hostImportFailures(imports: BundleImports, hosts: readonly HostRecord[]): string[] {
-  if (imports.bound.size === 0) {
-    return ["the bundle has no static import from @oh-my-pi/*, so there was nothing to check"];
-  }
+  const nothing = [
+    ...(imports.bound.size === 0
+      ? ["the bundle has no static import from @oh-my-pi/*, so there was nothing to check"]
+      : []),
+    ...(hosts.length === 0
+      ? ["scripts/host-exports.json records no host, so there was nothing to check against"]
+      : []),
+  ];
+  if (nothing.length > 0) return nothing;
   const failures: string[] = [];
   for (const record of hosts) {
     const label = hostLabel(record);
@@ -116,38 +125,15 @@ export function hostImportFailures(imports: BundleImports, hosts: readonly HostR
         if (!served.includes(name)) failures.push(`${label}: ${module} does not export ${name}`);
       }
     }
-    if (record.refusesUnservedPiTuiSubpath !== true) continue;
     for (const subpath of imports.piTuiSubpaths) {
       if (record.modules[subpath] === undefined) {
         failures.push(
-          `${label}: refuses to load an extension whose import() names ${subpath}, which it does not serve`
+          `${label}: no record of ${subpath}, and the host refuses to load an extension whose import() names a pi-tui subpath it does not serve; add it to scripts/host-exports-probe.ts and record the host again`
         );
       }
     }
   }
   return failures;
-}
-
-/** Why the record cannot vouch for both hosts: fewer than two hosts, or no host read from the fork
- *  `ompPin` (the content of `.omp-pin`) names. */
-export function recordFailures(hosts: readonly HostRecord[], ompPin: string): string[] {
-  const failures: string[] = [];
-  if (hosts.length < 2) {
-    failures.push(
-      `scripts/host-exports.json records ${hosts.length} host(s), not upstream Oh My Pi and the fork .omp-pin names`
-    );
-  }
-  if (!hosts.some((record) => record.ompPin === ompPin)) {
-    failures.push(
-      `no host in scripts/host-exports.json was read from .omp-pin's ${ompPin}; record that fork with scripts/host-exports-probe.ts and set its ompPin`
-    );
-  }
-  return failures;
-}
-
-/** The repository's `.omp-pin`, trimmed. */
-export async function repositoryOmpPin(): Promise<string> {
-  return (await Bun.file(path.join(import.meta.dir, "../../../.omp-pin")).text()).trim();
 }
 
 if (import.meta.main) {
@@ -157,10 +143,7 @@ if (import.meta.main) {
     process.exit(2);
   }
   const imports = bundleImports(await Bun.file(bundle).text());
-  const failures = [
-    ...recordFailures(recorded.hosts, await repositoryOmpPin()),
-    ...hostImportFailures(imports, recorded.hosts),
-  ];
+  const failures = hostImportFailures(imports, recordedHosts);
   if (failures.length > 0) {
     for (const failure of failures) {
       console.error(`::error::host-imports.ts: ${bundle}: ${failure}`);
@@ -172,6 +155,6 @@ if (import.meta.main) {
   console.log(
     `host-imports.ts: ${bundle} imports ${names} names from ${[...imports.bound.keys()].join(", ")}` +
       (subpaths.length > 0 ? ` and ${subpaths.join(", ")} dynamically` : "") +
-      `, and every host serves them: ${recorded.hosts.map(hostLabel).join("; ")}`
+      `, and every host serves them: ${recordedHosts.map(hostLabel).join("; ")}`
   );
 }

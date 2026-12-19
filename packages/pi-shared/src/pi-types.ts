@@ -739,7 +739,9 @@ export interface CardGlyphs {
  * The slice of the host theme a message renderer needs to paint a bordered card: color and style
  * helpers for exactly the tokens this package renders with, and the rounded box-drawing glyphs,
  * which our fork's theme names `boxRound` and upstream Oh My Pi's `symbols.box`
- * (`packages/tui/src/theme/contract.ts` at v19.8.2, where `symbols` and `box` are required).
+ * (`packages/tui/src/theme/contract.ts` at v19.8.2, where `symbols` and `box` are required). A
+ * renderer returns `undefined` for a theme some other host passes with neither, so that host draws
+ * its own card.
  */
 export type MessageRendererTheme = {
   readonly fg: (

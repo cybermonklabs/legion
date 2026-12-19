@@ -5,8 +5,8 @@
 # whose license cannot be determined) and stages this plugin's skills. The listing shows
 # the tarball ships those and nothing of the Legion plugin's: no legion.js, no agents/, none of
 # its skills. Then scripts/host-imports.ts checks the shipped bundle's imports from @oh-my-pi/*
-# against what each Oh My Pi host in scripts/host-exports.json serves an extension, since a host
-# that lacks one imported name refuses to load the whole extension.
+# against what upstream Oh My Pi serves an extension (scripts/host-exports.json), since upstream
+# refuses to load the whole extension for one import it does not serve.
 #
 # It rewrites package.json, so it runs in a copy of the package (the target's). The tarball goes
 # to <destination>, by default the target's undeclared outputs. The test-x86_64 leg retains it

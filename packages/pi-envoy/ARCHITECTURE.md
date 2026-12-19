@@ -32,8 +32,8 @@ claude-envoy is the same design for Claude Code.
 
 - A Legion controller is told every event delivered to it; a person's Dispatch message is first checked against Dispatch's stored copy.
 
-- The bundle imports from `@oh-my-pi/*` only what every host in `scripts/host-exports.json` serves an extension: our pinned fork and upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
-  So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to the record, and the record's fork entry to `.omp-pin`.
+- The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
+  So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.
 
 ## Build and deploy
 

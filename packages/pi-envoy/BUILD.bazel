@@ -9,10 +9,8 @@ _PACKAGE = glob(
 )
 
 # What the plugin's pack reads beside the package: the prepack script, which bundles envoy.ts and
-# the Dispatch CLI, writes the notices and stages the skills, the sources it bundles, and the Oh My
-# Pi pin, which scripts/host-imports.ts holds the fork's record of the hosts to.
+# the Dispatch CLI, writes the notices and stages the skills, and the sources it bundles.
 _PACK_DATA = _PACKAGE + [
-    "//:reads_pi_envoy",
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
