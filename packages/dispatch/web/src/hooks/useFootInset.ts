@@ -1242,6 +1242,10 @@ function listenWhileNeeded(): void {
   scrollFrame = 0;
   clearTimeout(settleTimer);
   settleTimer = undefined;
+  // Once listening stops no float shows and no scroller holds room, so no box waits to be kept at
+  // its end; the boxes held for that are let go, as one the page removes would stay in memory.
+  scrolledBoxes.clear();
+  askedChecks.clear();
 }
 
 /** Whether `held` and `placed` place the same floats, in the same bands and between the same
