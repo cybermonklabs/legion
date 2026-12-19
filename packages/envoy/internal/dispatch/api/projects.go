@@ -230,9 +230,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	// project they own (access.SetMemberKind).
 	projectDefault, err := access.OwnerAllowed(r.Context(), tx, candidate)
 	if errors.Is(err, access.ErrOwnerNotAllowed) {
-		writeError(w, r, apicode.AssigneeNotAllowed,
-			"the default assignee must be a full member who has signed in to Dispatch, since a project's default assignee becomes its owner")
-		return createdProject{}, false
+		projectDefault, err = model.CanonicalLogin(candidate), nil
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
