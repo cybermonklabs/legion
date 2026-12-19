@@ -51,12 +51,14 @@ import (
 // names the PostgreSQL 18 image with pgvector and pg_textsearch 1.5.1 preloaded
 // (.github/ci-images.yaml's pgvector-textsearch row). The daemon's CI services use the same
 // image, and its extensions are available to the migrations that run in a scratch Dispatch
-// (docs/testing.md, "The server LEGION_TEST_PG_DSN names").
+// (docs/testing.md, "The server LEGION_TEST_PG_DSN names"). The container its docker run line
+// starts has a 1 GiB /dev/shm, as CI's services have it (docs/testing/containers-a-test-starts.md
+// says why).
 const SkipMessage = "LEGION_TEST_PG_DSN is unset. Use an isolated database, never the sessions database that OMP_SESSION_SQL_DSN_FILE names.\n" +
 	"In a Legion pod with legion-testpg on PATH, start the pod's own server and set the variable:\n" +
 	"  export LEGION_TESTPG_DIR=$XDG_DATA_HOME/testpg LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable' && legion-testpg ensure\n" +
 	"Elsewhere, start one and set the variable:\n" +
-	"  docker run -d --name legion-pg --cpus 2 --memory 2g -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c pg_textsearch.compress_segments=off\n" +
+	"  docker run -d --name legion-pg --cpus 2 --memory 2g --shm-size 1g -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c pg_textsearch.compress_segments=off\n" +
 	"  port=$(docker port legion-pg 5432/tcp | head -1 | sed 's/.*://')\n" +
 	"  LEGION_TEST_PG_DSN=postgres://legion:legion@127.0.0.1:$port/legion go test ./..."
 

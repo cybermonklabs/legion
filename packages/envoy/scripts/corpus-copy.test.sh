@@ -25,6 +25,7 @@ case "$1 $2" in
     case "$*" in
       *State.Running*) printf '%s\n' "$FAKE_RUNNING" ;;
       *Config.Cmd*) printf '%s\n' "$FAKE_DOCKER_CMD" ;;
+      *HostConfig.ShmSize*) printf '%s\n' "$FAKE_SHM" ;;
       *) [ "$FAKE_DOCKER_MISSING" = false ] ;;
     esac ;;
   'start dispatch-corpus-pg'|'run -d') exit 42 ;;
@@ -63,6 +64,7 @@ chmod +x "$tmp/bin/"*
 #   FAKE_DOCKER_MISSING   true where no container exists (default false)
 #   FAKE_RUNNING          true where the container runs (default false)
 #   FAKE_DOCKER_CMD       the container's Docker command (default [])
+#   FAKE_SHM              the container's /dev/shm in bytes (default 1073741824)
 #   FAKE_COMPRESSION      the server's answer for the setting, or error or unanswered (default off)
 #   FAKE_DATABASE_EXISTS  1 where the server holds the corpus database (default 1)
 #   FAKE_STARTING         how many tries of `select 1` the server fails first (default 0)
@@ -71,7 +73,7 @@ run_case() {
   shift
   for setting; do
     case "${setting%%=*}" in
-      FAKE_DOCKER_CMD | FAKE_DOCKER_MISSING | FAKE_RUNNING | FAKE_COMPRESSION | FAKE_DATABASE_EXISTS | FAKE_STARTING) ;;
+      FAKE_DOCKER_CMD | FAKE_DOCKER_MISSING | FAKE_RUNNING | FAKE_SHM | FAKE_COMPRESSION | FAKE_DATABASE_EXISTS | FAKE_STARTING) ;;
       *)
         printf 'FAIL: run_case %s: %s names no setting of the stand-ins\n' "$name" "$setting" >&2
         exit 1
@@ -85,7 +87,7 @@ run_case() {
   status=0
   env PATH="$tmp/bin:$PATH" DISPATCH_BACKUP_BUCKET=fixture DISPATCH_CORPUS_DIR="$tmp/$name" \
     FAKE_AWS_LOG="$tmp/$name/aws.log" FAKE_DOCKER_LOG="$tmp/$name/docker.log" FAKE_PSQL_LOG="$tmp/$name/psql.log" \
-    FAKE_DOCKER_CMD='[]' FAKE_DOCKER_MISSING=false FAKE_RUNNING=false \
+    FAKE_DOCKER_CMD='[]' FAKE_DOCKER_MISSING=false FAKE_RUNNING=false FAKE_SHM=1073741824 \
     FAKE_COMPRESSION=off FAKE_DATABASE_EXISTS=1 FAKE_STARTING=0 \
     "$@" bash "$script" >"$tmp/$name/out" 2>"$tmp/$name/err" || status=$?
 }
@@ -168,6 +170,16 @@ if [ "$status" -ne 0 ] || [ -s "$tmp/running-starting/aws.log" ] || [ "$(<"$tmp/
 fi
 printf 'PASS: a running server that is still starting is waited for, then reused\n'
 
+# A container with docker's default 64 MiB /dev/shm: docker sets /dev/shm only when it creates a
+# container, so it is refused before any download, start or run.
+run_case small-shm FAKE_RUNNING=true FAKE_SHM=67108864
+if [ "$status" -ne 1 ] || [ -s "$tmp/small-shm/aws.log" ] || grep -qE '^(start|run) ' "$tmp/small-shm/docker.log" ||
+   ! grep -qxF 'dispatch-corpus-pg has a /dev/shm of 67108864 bytes, not 1 GiB, and docker sets it only when it creates a container; retain its data and create another corpus container with DISPATCH_CORPUS_CONTAINER and DISPATCH_CORPUS_PORT' "$tmp/small-shm/err"; then
+  printf 'FAIL: a container with a 64 MiB /dev/shm must be refused before download, start or run\n' >&2
+  exit 1
+fi
+printf 'PASS: a container with a 64 MiB /dev/shm is refused before download, start or run\n'
+
 # control_must_fail runs this harness against the disposable copy in $tmp/control with one guard
 # removed, and fails unless the run fails with expected, the failure of the guard's own case: a
 # nonzero exit from an unrelated error is not evidence that the assertion caught it.
@@ -211,5 +223,7 @@ if [ -z "${CORPUS_COPY_SCRIPT:-}" ]; then
     'FAIL: a running server with compression on must be refused before reuse or download'
   mutant_must_fail starting-server 'wait_for_server || true' ':' \
     'FAIL: a running server that is still starting must be waited for, then reused'
-  printf 'PASS: removing any of the three guards makes its behavioral assertion fail\n'
+  mutant_must_fail small-shm 'if [ "$shm_size" -lt 1073741824 ]; then' 'if false; then' \
+    'FAIL: a container with a 64 MiB /dev/shm must be refused before download, start or run'
+  printf 'PASS: removing any of the four guards makes its behavioral assertion fail\n'
 fi
