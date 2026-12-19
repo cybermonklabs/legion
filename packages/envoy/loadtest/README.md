@@ -1112,8 +1112,8 @@ project, `artifact_id` (the spec), `spec_name`, `spec_bytes`, `quotes` (the requ
 `anchored_comment_ids`, `plain_comment_ids` and `route`. `loadgen seed-refs` reads the same file
 for the issue keys.
 
-`$LOADTEST_ROOT/seed.meta.json` records `migration` (the highest Dispatch migration applied),
-`migrations` (every Dispatch migration version applied, in order), `build_commit` and `build_dirty` (the Dispatch checkout), `dispatch_commit`,
+`$LOADTEST_ROOT/seed.meta.json` records `migration` (the highest Dispatch migration version recorded, applied or skipped),
+`migrations` (every Dispatch migration version recorded, applied or skipped, in order), `build_commit` and `build_dirty` (the Dispatch checkout), `dispatch_commit`,
 `dispatch_binary_sha256` and `dispatch_build` (the whole of
 `$LOADTEST_ROOT/bin/envoy-dispatch.json`: the Dispatch that made the seed, another commit than
 `build_commit` when `setup` ran with `LOADTEST_DISPATCH_COMMIT`), `created_at`, `seed_seconds`,

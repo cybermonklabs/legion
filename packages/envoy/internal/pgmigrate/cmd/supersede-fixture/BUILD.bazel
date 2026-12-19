@@ -25,6 +25,9 @@ go_test(
     name = "supersede-fixture_test",
     srcs = ["main_test.go"],
     embed = [":supersede-fixture_lib"],
+    # Its database-effects control uses the Postgres server its services start
+    # (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",
