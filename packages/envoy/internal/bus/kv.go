@@ -1901,18 +1901,18 @@ func (got boundedAnswer[T]) raise(log func() *slog.Logger) {
 // sequence space it holds, how many messages are in it, when it was created and how long it keeps
 // a message (its MaxAge, the bucket's TTL; 0 keeps them for good). A KV revision is a stream
 // sequence, so a caller comparing revisions against the bucket's sequence space reads them from
-// here. Leader is the server the answer names as the stream's leader, a standalone server naming
-// itself; it is empty when a member of a replicated stream answered from its own store while the
-// stream had no leader (nats-server answers STREAM.INFO so during an election), and such an
-// answer's sequence space can lack a write the stream acknowledged.
+// here. FromLeader says the stream's leader gave the answer (answeredByLeader); another copy - a
+// member answering while the stream has no leader, or the preferred member of a scale-up while
+// another server leads - answers from its own store, whose sequence space can lack a write the
+// stream acknowledged.
 type StreamState struct {
-	Name     string
-	FirstSeq uint64
-	LastSeq  uint64
-	Msgs     uint64
-	Created  time.Time
-	MaxAge   time.Duration
-	Leader   string
+	Name       string
+	FirstSeq   uint64
+	LastSeq    uint64
+	Msgs       uint64
+	Created    time.Time
+	MaxAge     time.Duration
+	FromLeader bool
 }
 
 // ReadStreamState reads the stream behind kv (one STREAM.INFO) through its jetstream context,
@@ -1937,18 +1937,41 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		return StreamState{}, Reconnecting(err)
 	}
 	info := stream.CachedInfo()
-	state := StreamState{
-		Name:     info.Config.Name,
-		FirstSeq: info.State.FirstSeq,
-		LastSeq:  info.State.LastSeq,
-		Msgs:     info.State.Msgs,
-		Created:  info.Created,
-		MaxAge:   info.Config.MaxAge,
+	return StreamState{
+		Name:       info.Config.Name,
+		FirstSeq:   info.State.FirstSeq,
+		LastSeq:    info.State.LastSeq,
+		Msgs:       info.State.Msgs,
+		Created:    info.Created,
+		MaxAge:     info.Config.MaxAge,
+		FromLeader: answeredByLeader(info.Cluster) == nil,
+	}, nil
+}
+
+// answeredByLeader is nil when the copy of a stream that gave an answer naming cluster - a
+// STREAM.INFO, or a page of its subjects - is the stream's leader, and otherwise says why it may
+// not be. Which copy answers is nats-server's: the leader, but also a member while the stream has
+// no leader, or the preferred member of a stream of one replica scaling up, which answers while
+// another server already leads (v2.15.4, jetstream_api.go:2105-2139). Each answer names the server
+// its copy holds the stream's leader and every other peer of the stream but the server answering
+// (clusterInfo, jetstream_cluster.go:14654-14705), so the answering server is the leader exactly
+// when it names a leader and no peer of that name. A copy that names none - a member with no
+// leader, which lists itself (:14666-14669), or one whose Raft node has not started (:14656-14659)
+// - is not the leader. A member that names the real leader among its peers is not either: the
+// preferred member of a scale-up, or a member that took the group as leaderless
+// (jetstream_api.go:2106), read its state (:2197) and saw a leader elected before it read the
+// cluster (:2200). A server that runs no cluster names itself and no peer
+// (jetstream_cluster.go:14599-14604).
+func answeredByLeader(cluster *jetstream.ClusterInfo) error {
+	if cluster == nil || cluster.Leader == "" {
+		return errors.New("the copy that answered names no leader of the stream")
 	}
-	if info.Cluster != nil {
-		state.Leader = info.Cluster.Leader
+	for _, peer := range cluster.Replicas {
+		if peer != nil && peer.Name == cluster.Leader {
+			return fmt.Errorf("the copy that answered names %s, another peer, the stream's leader", peer.Name)
+		}
 	}
-	return state, nil
+	return nil
 }
 
 // ReadHistory reads every revision of key the bucket holds, oldest first, through a watch of the key

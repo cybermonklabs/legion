@@ -417,10 +417,11 @@ type LastRevisionReads interface {
 // refusal, the error names it (refusedAfter). The bound, errors and ctx are leaderMessage's. A
 // legacy handle that implements LastRevisionReads answers it instead.
 //
-// A kvwatch watcher reads it once its scan has ended, when the stream's leader did not report that
-// the read holds everything (kvwatch's completeRead, caughtUp), for the newest record its consumer
-// must deliver before its read completes (kvwatch's settleFor): the stream's LastSeq may be a key a
-// watcher of some keys does not watch, which its consumer never delivers.
+// A kvwatch watcher reads it once its scan has ended, unless the stream's leader gave the answer to
+// the watcher's stream read and that answer shows the read holds everything (kvwatch's
+// completeRead, caughtUp, StreamState.FromLeader), for the newest record its consumer must deliver
+// before its read completes (kvwatch's settleFor): the stream's LastSeq may be a key a watcher of
+// some keys does not watch, which its consumer never delivers.
 func (kv KeyValue) LastRevisionFromLeader(ctx context.Context, keys string) (uint64, error) {
 	if reads, ok := kv.legacy.(LastRevisionReads); ok {
 		return reads.LastRevisionFromLeader(ctx, keys)

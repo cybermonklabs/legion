@@ -1,7 +1,8 @@
 // A read's completion: once its scan has ended, a read confirms its stream and, unless the stream's
-// leader answered that it holds nothing past what the read applied, reads the newest record of its
-// keys from the stream's leader and waits for its consumer to deliver it; only then does it have the
-// cache sweep and record that the copy follows its bucket. consume, in kvwatch.go, drives it.
+// leader gave that answer and it shows nothing past what the read applied, reads the newest record
+// of its keys from the stream's leader and waits for its consumer to deliver it; only then does it
+// have the cache sweep and record that the copy follows its bucket. consume, in kvwatch.go, drives
+// it.
 
 package kvwatch
 
@@ -35,15 +36,15 @@ func (w *Watcher) tellScanEnded(generation uint64, read Read) {
 // Then the read must hold every record stored before its scan ended: a record stored after the
 // watch made its consumer, and before the scan's nil, is delivered after that nil, so a read that
 // completed at the nil would follow its bucket without it, and serve a list that leaves out a
-// session another listener registered while this one's read began. Where the stream's leader
-// answered that stream read and its last sequence is at or below what the read applied (caughtUp),
-// the read holds them all and completes now. Otherwise it reads the newest record of its keys the
-// bucket holds from the stream's leader (settleFor); when the consumer has not yet delivered that
-// record, completeRead arms the scan's idle wait on idle and returns its sequence, and consume
-// completes the read once its consumer delivers a record at or past it (finishWaitedRead), or reads
-// the bucket again when the consumer delivers nothing for the idle timeout. Otherwise it completes
-// the read now and returns 0. A read of that record that fails, as it does while the stream has no
-// leader, completes nothing and is read again.
+// session another listener registered while this one's read began. Where the stream's leader gave
+// the answer to that stream read and its last sequence is at or below what the read applied
+// (caughtUp), the read holds them all and completes now. Otherwise it reads the newest record of
+// its keys the bucket holds from the stream's leader (settleFor); when the consumer has not yet
+// delivered that record, completeRead arms the scan's idle wait on idle and returns its sequence,
+// and consume completes the read once its consumer delivers a record at or past it
+// (finishWaitedRead), or reads the bucket again when the consumer delivers nothing for the idle
+// timeout. Otherwise it completes the read now and returns 0. A read of that record that fails, as
+// it does while the stream has no leader, completes nothing and is read again.
 func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{}) uint64 {
 	switch check, state := w.streamBeforeCompletion(generation); check {
 	case streamReplaced, streamUnread:
@@ -106,14 +107,17 @@ func (w *Watcher) streamBeforeCompletion(generation uint64) (streamCheck, bus.St
 	return check, state
 }
 
-// caughtUp reports, under mu, whether state, a stream read sent once generation's scan ended,
-// says the read already holds every record stored before that read: the answer names the
-// stream's leader and its last sequence is at or below what the read applied. An answer that names
-// no leader came from a member of a replicated stream answering from its own store while the
-// stream had no leader, whose last sequence can lack a write the stream acknowledged, so it says
-// nothing either way.
+// caughtUp reports, under mu, whether state, the current read's stream read sent once its scan
+// ended, says the read already holds every record stored before that read: the stream's leader gave
+// the answer (bus.StreamState.FromLeader, whose answeredByLeader says which copies answer
+// otherwise) and its last sequence is at or below what the read applied. Any other copy answers
+// from its own store, whose last sequence can lack a write the stream acknowledged, so it says
+// nothing either way. One case is left: a deposed leader cut off in a minority partition still
+// answers STREAM.INFO as the leader, so caughtUp vouches for its answer where settleFor's
+// STREAM.MSG.GET would be refused and fail safe; any read served inside a cut-off minority is
+// stale until the partition heals.
 func (w *Watcher) caughtUp(state bus.StreamState) bool {
-	return state.Leader != "" && state.LastSeq <= w.applied
+	return state.FromLeader && state.LastSeq <= w.applied
 }
 
 // settleFor is the stream sequence a read must have applied a record at or past before it

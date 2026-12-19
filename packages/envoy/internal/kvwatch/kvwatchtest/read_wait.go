@@ -11,8 +11,9 @@ import (
 // deliver the newest record of its keys (kvwatch's completeRead). It counts the scan idle waits
 // the watcher arms (kvwatch.WithScanIdleAfterFunc), each handed to time.AfterFunc as in production:
 // a read arms one as it installs and a second for that wait. It assumes the scan ends within one
-// idle timeout (kvwatch.ScanIdleTimeout): a scan idle for that long re-arms its own wait, which it
-// would count too. The rule lives here once, beside the watcher's other stand-ins, rather than in
+// idle timeout (kvwatch.ScanIdleTimeout): a scan that runs longer than that re-arms its wait when it
+// expires, and the count would take that arm for the read's wait. The rule lives here once, beside
+// the watcher's other stand-ins, rather than in
 // each package whose test asks. The zero ReadWait has counted none and is ready for use.
 type ReadWait struct {
 	idles atomic.Int32
