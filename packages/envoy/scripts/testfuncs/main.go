@@ -62,10 +62,7 @@ func main() {
 	}
 	reader := tests
 	if *neither {
-		reader = func(fset *token.FileSet, path string) ([]string, []string, error) {
-			refusals, err := negations(fset, path)
-			return nil, refusals, err
-		}
+		reader = negations
 	}
 	fset := token.NewFileSet()
 	out := bufio.NewWriter(os.Stdout)
@@ -149,13 +146,13 @@ func tests(fset *token.FileSet, path string) (names, refusals []string, err erro
 }
 
 // negations is a refusal for each //go:build line before the package clause of the file at path
-// whose expression holds testhooks negated.
-func negations(fset *token.FileSet, path string) ([]string, error) {
+// whose expression holds testhooks negated. It names no test; it has the shape of tests so that
+// main reads each file with one or the other.
+func negations(fset *token.FileSet, path string) (names, refusals []string, err error) {
 	file, err := parser.ParseFile(fset, path, nil, parser.PackageClauseOnly|parser.ParseComments)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var refusals []string
 	for _, group := range file.Comments {
 		if group.Pos() >= file.Package {
 			break
@@ -167,7 +164,7 @@ func negations(fset *token.FileSet, path string) ([]string, error) {
 			at := fset.Position(line.Pos())
 			expr, err := constraint.Parse(line.Text)
 			if err != nil {
-				return nil, fmt.Errorf("%s: %w", at, err)
+				return nil, nil, fmt.Errorf("%s: %w", at, err)
 			}
 			if negatesHooks(expr, false) {
 				refusals = append(refusals, fmt.Sprintf("%s: %s negates testhooks, so neither "+
@@ -177,7 +174,7 @@ func negations(fset *token.FileSet, path string) ([]string, error) {
 			}
 		}
 	}
-	return refusals, nil
+	return nil, refusals, nil
 }
 
 // negatesHooks says whether expr holds testhooks under an odd number of negations, negated saying
