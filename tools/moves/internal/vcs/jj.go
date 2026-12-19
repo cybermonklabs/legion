@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -457,13 +458,23 @@ func (j *jjCheckout) Next(o Outcome, m Merge) string {
 	case Staged:
 		return fmt.Sprintf("the merge is @, the working-copy commit: change it as you need, then `jj -R %s new`, set your bookmark to it and push it", root)
 	case Conflicted:
-		paths := m.Paths()
-		var split strings.Builder
-		for _, id := range m.Unsplit {
-			fmt.Fprintf(&split, " && legion-carry -C %s apply %s && jj -R %s describe -m 'legion-carry apply %s' && jj -R %s new", root, id, root, id, root)
+		split, note := unsplitRecovery(m, root, true)
+		var next strings.Builder
+		fmt.Fprintf(&next, "@ is the merge, with jj conflicts in %s; in jj's markers the target is the side labelled %q, and your branch with the moves applied is the side labelled %q or with @'s own description %q (restore destination); jj picks per conflict which side it shows as the +++++++ snapshot and which as the %%%%%%%%%%%%%% diff; `jj -R %s resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's, or edit the markers",
+			refuse.Paths(m.Paths()), targetLabel(m), branchLabel, mergeTitle(m), root)
+		if len(m.Repaired) > 0 {
+			fmt.Fprintf(&next, "; at %s, whose patch conflict the carry repaired, the side labelled %q holds the target with the patch's change at each patched hunk where the target had your branch's line or already held the patch's change", refuse.Paths(m.Repaired), targetLabel(m))
 		}
-		return fmt.Sprintf("@ is the merge, with jj conflicts in %s; in jj's markers the target is the side labelled %q, and your branch with the moves applied is the side labelled %q or with @'s own description %q (restore destination); jj picks per conflict which side it shows as the +++++++ snapshot and which as the %%%%%%%%%%%%%% diff; `jj -R %s resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's, or edit the markers; `jj -R %s resolve --list` lists what is left, then `jj -R %s new%s`%s; nothing pushes until they are resolved. To drop the carry, `jj -R %s abandon --ignore-immutable @` and `jj -R %s new %s`",
-			refuse.Paths(paths), targetLabel(m), branchLabel, mergeTitle(m), root, root, root, split.String(), unsplitNote(m), root, root, gitx.Short(m.Head))
+		if len(m.Companions) > 0 {
+			remove := make([]string, 0, len(m.Companions))
+			for _, c := range m.Companions {
+				remove = append(remove, ShellQuoted(filepath.Join(j.root, c.Path)))
+			}
+			fmt.Fprintf(&next, "; each companion holds the original conflict of a patch (%s): there the side labelled %q is the patch postimage, not the target, so `--tool :theirs` takes the patch postimage, the base is the patch preimage, and your branch's side is your branch's input; %s, then remove only the companions (`rm -- %s`) and describe the merge (`jj -R %s describe -m <message>`)",
+				companionSummary(m.Companions), targetLabel(m), companionReconcile(m.Companions, " in @"), strings.Join(remove, " "), root)
+		}
+		fmt.Fprintf(&next, "; `jj -R %s resolve --list` lists what is left, then `jj -R %s new%s`%s; nothing pushes until they are resolved. To drop the carry, `jj -R %s abandon --ignore-immutable @` and `jj -R %s new %s`", root, root, split, note, root, root, gitx.Short(m.Head))
+		return next.String()
 	case Applied:
 		return fmt.Sprintf("review the moved files in @, then `jj -R %s describe -m <message>` and `jj -R %s new`", root, root)
 	case ByHand:
