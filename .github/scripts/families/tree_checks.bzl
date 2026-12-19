@@ -81,14 +81,18 @@ _WALK_CHECKS = {
     },
     # "Check every tool asset of .github/ci-tools.yaml agrees with its pin": every file under
     # .github/, which rules 3 and 4 sweep and where the manifest, its helper ci-tools.sh and
-    # repo-paths.sh are, and the pins outside it that a row answers to (check-ci-tools.sh, its
-    # data section). The file a no_second_source entry names in pinned_in outside .github/ is
-    # among those pins (packages/daemon/docker/worker.Dockerfile today): the check refuses an entry
-    # whose file it cannot read, so an entry that names another one adds that path here.
+    # repo-paths.sh are; the pins outside it that a row answers to (check-ci-tools.sh, its data
+    # section); and every Dockerfile, since a no_second_source entry's pinned_in outside .github/
+    # names one (packages/daemon/docker/worker.Dockerfile today). The check refuses an entry whose
+    # file it cannot read, so an entry pinned in a file of another kind outside .github/ adds that
+    # path here.
     "check_ci_tools": {
         "data": [],
         "files": {
             "directories": [".github"],
+            "name_prefixes": ["Dockerfile."],
+            "name_suffixes": [".Dockerfile"],
+            "names": ["Dockerfile"],
             "paths": [
                 ".bazelversion",
                 ".bun-version",
