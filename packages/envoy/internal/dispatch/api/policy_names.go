@@ -26,4 +26,68 @@ type (
 	documentOwnerKind = DocumentOwnerKind
 	cliBinding        = CLIBinding
 	dataCheck         = DataCheck
+
+	routeIndexPosition = RouteIndexPosition
+)
+
+// The constants of the policy types keep the names the route files and this package's tests write,
+// for the same reason.
+const (
+	authPublic = AuthPublic
+	authAny    = AuthAny
+	authBearer = AuthBearer
+
+	scopeProject       = ScopeProject
+	scopeSession       = ScopeSession
+	scopeDeployment    = ScopeDeployment
+	scopeProjectInBody = ScopeProjectInBody
+	scopeNoWrite       = ScopeNoWrite
+
+	readWritesNothing = ReadWritesNothing
+	readWritesState   = ReadWritesState
+
+	asOfUnset       = AsOfUnset
+	asOfAnswers     = AsOfAnswers
+	asOfNoHistory   = AsOfNoHistory
+	asOfCaller      = AsOfCaller
+	asOfMemberReads = AsOfMemberReads
+
+	bothVersions = BothVersions
+	onlyV2       = OnlyV2
+
+	kindCollection  = KindCollection
+	kindLog         = KindLog
+	kindItem        = KindItem
+	kindSingleton   = KindSingleton
+	kindState       = KindState
+	kindReport      = KindReport
+	kindComputation = KindComputation
+	kindBytes       = KindBytes
+	kindStream      = KindStream
+
+	defaultListLimit = DefaultListLimit
+	maxListLimit     = MaxListLimit
+	includedPageMax  = IncludedPageMax
+
+	bodyNone       = BodyNone
+	bodyJSON       = BodyJSON
+	bodyUpload     = BodyUpload
+	bodyStateUnion = BodyStateUnion
+	bodyKindUnion  = BodyKindUnion
+
+	partBody  = PartBody
+	partQuery = PartQuery
+
+	projectPathNone     = ProjectPathNone
+	projectPathIssue    = ProjectPathIssue
+	projectPathProject  = ProjectPathProject
+	projectPathArtifact = ProjectPathArtifact
+	projectPathAsk      = ProjectPathAsk
+	projectPathComment  = ProjectPathComment
+	projectPathMessage  = ProjectPathMessage
+	projectPathResult   = ProjectPathResult
+
+	documentOwnerNone    = DocumentOwnerNone
+	documentOwnerIssue   = DocumentOwnerIssue
+	documentOwnerProject = DocumentOwnerProject
 )

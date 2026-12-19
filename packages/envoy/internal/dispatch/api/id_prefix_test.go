@@ -1089,7 +1089,7 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []apiRou
 	for _, route := range table {
 		name := route.Method + " " + route.Pattern
 		// Each /api/v2 route is driven by the route tour, below.
-		if route.Version != apiV1 || route.IDs == nil || !route.IDs.resolves() {
+		if route.Version != apiV1 || route.IDs == nil || !resolves(*route.IDs) {
 			continue
 		}
 		entry := *route.IDs
@@ -1157,7 +1157,7 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []apiRou
 		driven := 0
 		for _, name := range slices.Sorted(maps.Keys(tour.routes)) {
 			route := tour.routes[name]
-			if route.IDs == nil || !route.IDs.resolves() {
+			if route.IDs == nil || !resolves(*route.IDs) {
 				continue
 			}
 			driven++

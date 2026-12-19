@@ -24,14 +24,14 @@ import (
 type Auth string
 
 const (
-	// authPublic needs no credential.
-	authPublic routeAuth = "public"
-	// authAny accepts any authenticated caller: a browser cookie or a bearer token. What such a
+	// AuthPublic needs no credential.
+	AuthPublic Auth = "public"
+	// AuthAny accepts any authenticated caller: a browser cookie or a bearer token. What such a
 	// caller may do there is the route's own scopes' to decide (routeDecl.OAuthScopes), which a
 	// person's credential holds and a credential the deployment configured holds none of.
-	authAny routeAuth = "any"
-	// authBearer accepts a bearer token only.
-	authBearer routeAuth = "bearer"
+	AuthAny Auth = "any"
+	// AuthBearer accepts a bearer token only.
+	AuthBearer Auth = "bearer"
 )
 
 // WriteScope is what a mutating route's write belongs to, which is what lets one check decide a
@@ -41,13 +41,13 @@ const (
 type WriteScope string
 
 const (
-	// scopeProject is a write to an object that belongs to one project: the issue-key rows, the
+	// ScopeProject is a write to an object that belongs to one project: the issue-key rows, the
 	// project-key rows, the artifact-id rows, the ask-id rows, the comment-id rows, and the
 	// message rows that carry an issue. A caller whose credential names one project may write
 	// such an object of any project. The one exception is a private project it does not name
 	// (access.CredentialCovers). A target that resolves to no project or to nothing is refused.
-	scopeProject writeScope = "project"
-	// scopeSession is a write that belongs to the calling session rather than to any project:
+	ScopeProject WriteScope = "project"
+	// ScopeSession is a write that belongs to the calling session rather than to any project:
 	// an agent conversation's own artifact, messages and stream frames, the two routes a
 	// session answers its own delivery on, the caller-private `me` rows, and the hit a caller
 	// opened from its own search. There is no project to compare, and each row is held to its
@@ -73,12 +73,12 @@ const (
 	//     which may span every project and whose record names none, and refuse a search whose
 	//     record names another caller than the one reporting the hit, `403 SEARCH_RECORD_NOT_YOURS`
 	//     (search_opened_hits.go).
-	scopeSession writeScope = "session"
-	// scopeDeployment is a write that belongs to the deployment rather than to any project: a
+	ScopeSession WriteScope = "session"
+	// ScopeDeployment is a write that belongs to the deployment rather than to any project: a
 	// credential that names one project may not create another or change a deployment-wide
 	// setting, so a project-scoped caller is refused these by name.
-	scopeDeployment writeScope = "deployment"
-	// scopeProjectInBody is a write that belongs to one project the request's body names rather
+	ScopeDeployment WriteScope = "deployment"
+	// ScopeProjectInBody is a write that belongs to one project the request's body names rather
 	// than its path: the issue create, whose project comes from the body, and the question of an
 	// answer run. There is no object to resolve before the handler runs. So createIssueFrom, the
 	// create both versions make, and createGoingRequestFrom each read that project's visibility and
@@ -86,14 +86,14 @@ const (
 	// that the credential does not name, and a project that does not exist, with one answer at that
 	// one step: createIssueFrom 404 NOT_FOUND, and createGoingRequestFrom 404 PROJECT_NOT_FOUND.
 	// withinProjectScope passes the row through by this class rather than by a name it compares.
-	scopeProjectInBody writeScope = "project-in-body"
-	// scopeNoWrite is a row that writes nothing and reads no row: its answer is computed from
+	ScopeProjectInBody WriteScope = "project-in-body"
+	// ScopeNoWrite is a row that writes nothing and reads no row: its answer is computed from
 	// its own body alone. There is no object whose project could be resolved and no session the
 	// answer belongs to, so the project check passes it through (withinProjectScope) and this
 	// class is what says the row was decided rather than forgotten. POST
 	// /api/v1/projects/{key}/related writes nothing either and is scopeProject, because it
 	// reads the project its path names; this class is for a row that reads nothing at all.
-	scopeNoWrite writeScope = "no-write"
+	ScopeNoWrite WriteScope = "no-write"
 )
 
 // IDRoute is what the id wildcards of one route's pattern name, which is what the prefix layer
@@ -137,10 +137,10 @@ type IDRoute struct {
 	Reason          string
 }
 
-// resolves reports whether the route looks a prefix up at all, which is what makes Reason
-// required. It does not decide the wrapping: register wraps every route that states an ID,
-// since one that resolves nothing still has its {id} canonicalized there (resolveIDPrefixes).
-func (route idRoute) resolves() bool { return route.Kind != "" || route.Blocks }
+// resolves reports whether route looks a prefix up at all, which is what makes Reason required.
+// It does not decide the wrapping: register wraps every route that states an ID, since one that
+// resolves nothing still has its {id} canonicalized there (resolveIDPrefixes).
+func resolves(route IDRoute) bool { return route.Kind != "" || route.Blocks }
 
 // hasIDWildcard reports whether a pattern carries an id the prefix layer could resolve.
 func hasIDWildcard(pattern string) bool {
@@ -177,9 +177,9 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 			undecided = append(undecided, name+": its IDs column says neither what its id names nor why no prefix is resolved there")
 		case entry == nil:
 			undecided = append(undecided, name+": it states no ID, which says neither what its id names nor why no prefix is resolved there")
-		case entry.resolves() && entry.Reason != "":
+		case resolves(*entry) && entry.Reason != "":
 			undecided = append(undecided, name+": "+source+" names a kind to resolve and a reason not to")
-		case !entry.resolves() && strings.TrimSpace(entry.Reason) == "":
+		case !resolves(*entry) && strings.TrimSpace(entry.Reason) == "":
 			undecided = append(undecided, name+": "+source+" resolves no prefix there and gives no reason")
 		case entry.Kind != "" && entry.NotFound.IsZero() && !entry.NoNotFound:
 			undecided = append(undecided, name+": "+source+" resolves an id there and does not say what 404 the route answers for one it does not hold")
@@ -187,7 +187,7 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 			undecided = append(undecided, name+": "+source+" says the route answers no 404 for an id it does not hold and names one anyway")
 		case entry.Blocks && entry.BlockNotFound.IsZero():
 			undecided = append(undecided, name+": "+source+" resolves a block id there and does not say what 404 the route answers for one the document does not hold")
-		case !entry.resolves() && (!entry.NotFound.IsZero() || !entry.BlockNotFound.IsZero() || entry.NoNotFound):
+		case !resolves(*entry) && (!entry.NotFound.IsZero() || !entry.BlockNotFound.IsZero() || entry.NoNotFound):
 			undecided = append(undecided, name+": "+source+" resolves nothing there and names a not-found answer anyway")
 		}
 	}
@@ -538,7 +538,7 @@ func readClassRefusals(routes []apiRoute) []string {
 			continue
 		}
 		switch {
-		case entry.Writes == readWritesUnset:
+		case entry.Writes == ReadWritesUnset:
 			refused = append(refused, name+": a GET route stating no read class")
 		case entry.Writes != readWritesNothing && entry.Writes != readWritesState:
 			refused = append(refused, name+": its read class is "+strconv.Itoa(int(entry.Writes))+", which is neither readWritesNothing nor readWritesState")
@@ -768,7 +768,7 @@ func (s *server) routes() []apiRoute {
 		routes[index].storesNothing = route.Kind == kindComputation ||
 			(!route.columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
 		if !route.decoded() {
-			routes[index].Description += asOfDescription(route.Read, route.AbsentFields)
+			routes[index].Description += AsOfDescription(route.Read, route.AbsentFields)
 		}
 	}
 	// The approve-only token's admission is compiled here, once, and the routes carry the result

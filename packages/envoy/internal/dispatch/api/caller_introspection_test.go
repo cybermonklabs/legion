@@ -134,7 +134,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 					t.Errorf("%s lists %s, which the route does not answer", name, code)
 				}
 			}
-			for _, callerCode := range callerCodes {
+			for _, callerCode := range CallerCodes() {
 				if _, exists := codes[callerCode.Name()]; exists == public {
 					t.Errorf("%s lists %s: %t, want %t", name, callerCode.Name(), exists, !public)
 				}

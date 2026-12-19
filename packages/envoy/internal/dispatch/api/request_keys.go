@@ -432,7 +432,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := patternWildcards(pattern)
 	keepsAnswer := !mounted.AnswerHoldsSecret
-	bodyLimit, tooLarge := mounted.BodyLimit.Bytes, mounted.BodyLimit.TooLarge
+	bodyLimit, tooLarge := mounted.BodyLimit.Bytes, bodyLimitRefusal(mounted.BodyLimit)
 	run := handler
 	if s.deps.TestHooksEnabled {
 		run = s.slowedByTestHook(handler)
@@ -1324,7 +1324,7 @@ func (s *server) answerFromKeyAlone(
 	w http.ResponseWriter, r *http.Request, mounted apiRoute, wildcards []string, login, key string, route keyedRoute,
 	unanswered func(w http.ResponseWriter, stopped bool, freed json.RawMessage),
 ) {
-	limit, tooLarge := mounted.BodyLimit.Bytes, mounted.BodyLimit.TooLarge
+	limit := mounted.BodyLimit.Bytes
 	digest := sha256.New()
 	writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
 	lift := s.readFor(w)
@@ -1336,7 +1336,7 @@ func (s *server) answerFromKeyAlone(
 		unanswered(w, true, nil)
 		return
 	case size > limit:
-		s.refuseKeyed(w, r, route, tooLarge, nil)
+		s.refuseKeyed(w, r, route, bodyLimitRefusal(mounted.BodyLimit), nil)
 		return
 	}
 	lift()

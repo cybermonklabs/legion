@@ -98,47 +98,57 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 			// fault is the diagnostic fragment, or empty for a valid input.
 			fault string
 		}{
-			{"path", func(r *routeRow) { r.CLI[0].Bind = []cliBind{{cliInput: cliInput{partPath, "key"}, Item: true}} }, `path input "key"`},
-			{"query", func(r *routeRow) { r.CLI[0].Bind = []cliBind{{cliInput: cliInput{partQuery, "q"}, Flag: "--search"}} }, `query input "q"`},
+			{"path", func(r *routeRow) {
+				r.CLI[0].Bind = []CLIBind{{CLIInput: CLIInput{In: PartPath, Name: "key"}, Item: true}}
+			}, `path input "key"`},
+			{"query", func(r *routeRow) {
+				r.CLI[0].Bind = []CLIBind{{CLIInput: CLIInput{In: PartQuery, Name: "q"}, Flag: "--search"}}
+			}, `query input "q"`},
 			{"delivery-query", func(r *routeRow) {
 				r.OfINFRA979, r.Query = true, deliveryWindowQuery{}
-				r.CLI[0].Bind = []cliBind{{cliInput: cliInput{partQuery, "search"}, Flag: "--search"}}
+				r.CLI[0].Bind = []CLIBind{{CLIInput: CLIInput{In: PartQuery, Name: "search"}, Flag: "--search"}}
 			}, `query input "search"`},
-			{"body", func(r *routeRow) { r.CLI[0].Bind = []cliBind{{cliInput: cliInput{partBody, "title"}, Item: true}} }, `body input "title"`},
-			{"fixed-body", func(r *routeRow) { r.CLI[0].Fixed = []cliFixed{{cliInput{partBody, "title"}, "new"}} }, `body input "title"`},
+			{"body", func(r *routeRow) {
+				r.CLI[0].Bind = []CLIBind{{CLIInput: CLIInput{In: PartBody, Name: "title"}, Item: true}}
+			}, `body input "title"`},
+			{"fixed-body", func(r *routeRow) {
+				r.CLI[0].Fixed = []CLIFixed{{CLIInput: CLIInput{In: PartBody, Name: "title"}, Value: "new"}}
+			}, `body input "title"`},
 			{"no-body", func(r *routeRow) {
 				r.Body = requestBody{}
-				r.CLI[0].Bind = []cliBind{{cliInput: cliInput{partBody, "body"}, Item: true}}
+				r.CLI[0].Bind = []CLIBind{{CLIInput: CLIInput{In: PartBody, Name: "body"}, Item: true}}
 			}, `body input "body"`},
 			{"opaque-body", func(r *routeRow) {
-				r.Body = requestBody{Kind: bodyBytes, Opaque: "The request contains file bytes."}
-				r.CLI[0].Bind = []cliBind{{cliInput: cliInput{partBody, "body"}, Item: true}}
+				r.Body = requestBody{Kind: BodyBytes, Opaque: "The request contains file bytes."}
+				r.CLI[0].Bind = []CLIBind{{CLIInput: CLIInput{In: PartBody, Name: "body"}, Item: true}}
 			}, `body input "body"`},
-			{"other-state-arm", func(r *routeRow) { selectCLIArm(r, partBody, "state", "open", "reason") }, `body input "reason"`},
-			{"selected-state-arm", func(r *routeRow) { selectCLIArm(r, partBody, "state", "closed", "reason") }, ""},
+			{"other-state-arm", func(r *routeRow) { selectCLIArm(r, PartBody, "state", "open", "reason") }, `body input "reason"`},
+			{"selected-state-arm", func(r *routeRow) { selectCLIArm(r, PartBody, "state", "closed", "reason") }, ""},
 			{"unknown-state", func(r *routeRow) {
-				selectCLIArm(r, partBody, "state", "missing", "reason")
+				selectCLIArm(r, PartBody, "state", "missing", "reason")
 				r.CLI[0].Bind = nil
 			}, `state "missing"`},
-			{"other-kind-arm", func(r *routeRow) { selectCLIArm(r, partPath, "kind", "open", "reason") }, `body input "reason"`},
-			{"selected-kind-arm", func(r *routeRow) { selectCLIArm(r, partPath, "kind", "closed", "reason") }, ""},
+			{"other-kind-arm", func(r *routeRow) { selectCLIArm(r, PartPath, "kind", "open", "reason") }, `body input "reason"`},
+			{"selected-kind-arm", func(r *routeRow) { selectCLIArm(r, PartPath, "kind", "closed", "reason") }, ""},
 			{"unknown-path-kind", func(r *routeRow) {
-				selectCLIArm(r, partPath, "kind", "missing", "reason")
+				selectCLIArm(r, PartPath, "kind", "missing", "reason")
 				r.CLI[0].Bind = nil
 			}, `kind "missing"`},
-			{"other-body-kind-arm", func(r *routeRow) { selectCLIArm(r, partBody, "kind", "open", "reason") }, `body input "reason"`},
-			{"selected-body-kind-arm", func(r *routeRow) { selectCLIArm(r, partBody, "kind", "closed", "reason") }, ""},
+			{"other-body-kind-arm", func(r *routeRow) { selectCLIArm(r, PartBody, "kind", "open", "reason") }, `body input "reason"`},
+			{"selected-body-kind-arm", func(r *routeRow) { selectCLIArm(r, PartBody, "kind", "closed", "reason") }, ""},
 			{"unknown-body-kind", func(r *routeRow) {
-				selectCLIArm(r, partBody, "kind", "missing", "reason")
+				selectCLIArm(r, PartBody, "kind", "missing", "reason")
 				r.CLI[0].Bind = nil
 			}, `kind "missing"`},
 			{"data-check", func(r *routeRow) {
-				r.DataChecks = []dataCheck{{"author only", cliInput{partPath, "key"}, apicode.NotAuthor.Name()}}
+				r.DataChecks = []dataCheck{{Check: "author only", Input: CLIInput{In: PartPath, Name: "key"}, Code: apicode.NotAuthor.Name()}}
 			}, `path input "key"`},
 			{"empty-check", func(r *routeRow) {
-				r.DataChecks = []dataCheck{{"", cliInput{partPath, "id"}, apicode.NotAuthor.Name()}}
+				r.DataChecks = []dataCheck{{Check: "", Input: CLIInput{In: PartPath, Name: "id"}, Code: apicode.NotAuthor.Name()}}
 			}, "empty check"},
-			{"empty-code", func(r *routeRow) { r.DataChecks = []dataCheck{{"author only", cliInput{partPath, "id"}, ""}} }, "empty code"},
+			{"empty-code", func(r *routeRow) {
+				r.DataChecks = []dataCheck{{Check: "author only", Input: CLIInput{In: PartPath, Name: "id"}, Code: ""}}
+			}, "empty code"},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				row := cliInputRow()
@@ -163,12 +173,12 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 			// sameRow puts both bindings on one operation instead of two.
 			sameRow bool
 			// left and right are the selectors each binding states, if any.
-			left, right *cliVariant
+			left, right *CLIVariant
 		}{
 			{"two-rows", false, nil, nil},
 			{"one-row", true, nil, nil},
-			{"same-flag", false, &cliVariant{TargetFlag: "--issue"}, &cliVariant{TargetFlag: "--issue"}},
-			{"empty-flag", false, &cliVariant{TargetFlag: "--issue"}, &cliVariant{}},
+			{"same-flag", false, &CLIVariant{TargetFlag: "--issue"}, &CLIVariant{TargetFlag: "--issue"}},
+			{"empty-flag", false, &CLIVariant{TargetFlag: "--issue"}, &CLIVariant{}},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				left, right := cliInputRow(), cliInputRow()
@@ -194,12 +204,12 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 	})
 
 	t.Run("bind-target", func(t *testing.T) {
-		for _, bind := range []cliBind{
-			{cliInput: cliInput{partBody, "body"}, Item: true, Flag: "--body"},
-			{cliInput: cliInput{partBody, "body"}},
+		for _, bind := range []CLIBind{
+			{CLIInput: CLIInput{In: PartBody, Name: "body"}, Item: true, Flag: "--body"},
+			{CLIInput: CLIInput{In: PartBody, Name: "body"}},
 		} {
 			row := cliInputRow()
-			row.CLI[0].Bind = []cliBind{bind}
+			row.CLI[0].Bind = []CLIBind{bind}
 			assertCLIFault(t, mountRow(row), "item or flag")
 		}
 	})
@@ -229,7 +239,7 @@ func selectCLIArm(row *routeRow, in requestPart, name, value, member string) {
 	if name == "kind" {
 		kind = bodyKindUnion
 	}
-	if in == partPath {
+	if in == PartPath {
 		row.Pattern += "/{kind}"
 	}
 	row.Body = requestBody{Kind: kind, Arms: map[string]any{
@@ -239,8 +249,8 @@ func selectCLIArm(row *routeRow, in requestPart, name, value, member string) {
 			Reason string `json:"reason"`
 		}{},
 	}}
-	row.CLI[0].Fixed = []cliFixed{{cliInput{in, name}, value}}
-	row.CLI[0].Bind = []cliBind{{cliInput: cliInput{partBody, member}, Flag: "--reason"}}
+	row.CLI[0].Fixed = []CLIFixed{{CLIInput: CLIInput{In: in, Name: name}, Value: value}}
+	row.CLI[0].Bind = []CLIBind{{CLIInput: CLIInput{In: PartBody, Name: member}, Flag: "--reason"}}
 }
 
 // mountedCLIFixtureRows mounts rows that give the emitter each extension shape, including an
@@ -248,17 +258,17 @@ func selectCLIArm(row *routeRow, in requestPart, name, value, member string) {
 // test can annotate in the committed document.
 func mountedCLIFixtureRows() []apiRoute {
 	shape := routeShape{Status: http.StatusNoContent}
-	check := []dataCheck{{"author only", cliInput{partPath, "id"}, apicode.NotAuthor.Name()}}
+	check := []dataCheck{{Check: "author only", Input: CLIInput{In: PartPath, Name: "id"}, Code: apicode.NotAuthor.Name()}}
 	update := cliInputRow()
-	update.CLI[0].Fixed = []cliFixed{{cliInput{partQuery, "limit"}, 3}}
-	update.CLI[0].Bind = []cliBind{
-		{cliInput: cliInput{partPath, "id"}, Flag: "--comment"},
-		{cliInput: cliInput{partQuery, "session"}, Flag: "--session"},
-		{cliInput: cliInput{partBody, "body"}, Item: true},
+	update.CLI[0].Fixed = []CLIFixed{{CLIInput: CLIInput{In: PartQuery, Name: "limit"}, Value: 3}}
+	update.CLI[0].Bind = []CLIBind{
+		{CLIInput: CLIInput{In: PartPath, Name: "id"}, Flag: "--comment"},
+		{CLIInput: CLIInput{In: PartQuery, Name: "session"}, Flag: "--session"},
+		{CLIInput: CLIInput{In: PartBody, Name: "body"}, Item: true},
 	}
 	update.CLI[0].Examples = []string{"comment update new --comment c1", "comment update revised --comment c2", "comment update today --comment c3"}
 	update.CLI[0].Text = []string{"id", "body"}
-	update.CLI[0].Complete = []cliCompletion{{"--comment", "GET /api/v2/issues/{key}/comments"}}
+	update.CLI[0].Complete = []CLICompletion{{Flag: "--comment", Operation: "GET /api/v2/issues/{key}/comments"}}
 	update.DataChecks = check
 
 	var routes []apiRoute
@@ -266,25 +276,25 @@ func mountedCLIFixtureRows() []apiRoute {
 		update,
 		{Method: http.MethodPost, Pattern: "/issues/{key}/artifacts", Versions: onlyV2, Shape: shape,
 			Body: requestBody{Kind: bodyUpload, Type: jsonArtifactUpload{}}, CLI: []cliBinding{{
-				Path: "artifact upload", Bind: []cliBind{{cliInput: cliInput{partBody, "file"}, Flag: "--file"}},
+				Path: "artifact upload", Bind: []CLIBind{{CLIInput: CLIInput{In: PartBody, Name: "file"}, Flag: "--file"}},
 				Examples: []string{"artifact upload --file spec.md", "artifact upload --file log.txt"},
 			}}},
 		{Method: http.MethodGet, Pattern: "/openapi", Versions: onlyV2, Shape: shape, NoCommand: "program-only:document"},
 		{Method: http.MethodGet, Pattern: "/delivery/measures", OfINFRA979: true, Shape: shape, NoCommand: "program-only:delivery"},
 		{Method: http.MethodGet, Pattern: "/delivery/timeline", OfINFRA979: true, Query: deliveryWindowQuery{}, Shape: shape,
-			CLI: []cliBinding{{Path: "delivery list", Bind: []cliBind{
-				{cliInput: cliInput{partQuery, "q"}, Flag: "--search"},
-				{cliInput: cliInput{partQuery, "session"}, Flag: "--session"},
+			CLI: []cliBinding{{Path: "delivery list", Bind: []CLIBind{
+				{CLIInput: CLIInput{In: PartQuery, Name: "q"}, Flag: "--search"},
+				{CLIInput: CLIInput{In: PartQuery, Name: "session"}, Flag: "--session"},
 			}, Examples: []string{"delivery list --search deploy", "delivery list --session s1"}}}},
 		{Method: http.MethodDelete, Pattern: "/comments/{id}", Versions: onlyV2, Shape: shape, DataChecks: check},
 		{Method: http.MethodGet, Pattern: "/issues/{key}/comments", Versions: onlyV2, Shape: shape, CLI: []cliBinding{{
-			Path: "comment list", Bind: []cliBind{{cliInput: cliInput{partPath, "key"}, Flag: "--issue"}},
-			Variant:  &cliVariant{TargetFlag: "--issue", Flags: []string{"--issue", "--artifact-filter"}, Output: "issue comments"},
+			Path: "comment list", Bind: []CLIBind{{CLIInput: CLIInput{In: PartPath, Name: "key"}, Flag: "--issue"}},
+			Variant:  &CLIVariant{TargetFlag: "--issue", Flags: []string{"--issue", "--artifact-filter"}, Output: "issue comments"},
 			Examples: []string{"comment list --issue ACME-1", "comment list --issue ACME-2"},
 		}}},
 		{Method: http.MethodGet, Pattern: "/artifacts/{id}/comments", Versions: onlyV2, Shape: shape, CLI: []cliBinding{{
-			Path: "comment list", Bind: []cliBind{{cliInput: cliInput{partPath, "id"}, Flag: "--artifact"}},
-			Variant:  &cliVariant{TargetFlag: "--artifact", Flags: []string{"--artifact"}, Output: "artifact comments"},
+			Path: "comment list", Bind: []CLIBind{{CLIInput: CLIInput{In: PartPath, Name: "id"}, Flag: "--artifact"}},
+			Variant:  &CLIVariant{TargetFlag: "--artifact", Flags: []string{"--artifact"}, Output: "artifact comments"},
 			Examples: []string{"comment list --artifact a1", "comment list --artifact a2"},
 		}}},
 	} {

@@ -97,7 +97,7 @@ var versionHeaders = [...]string{"Deprecation", "Link", "Sunset"}
 // where no request is in reach, so the mount builds it with the version its route serves
 // (writeVersionedError) and the route's own body bound (apiRoute.BodyLimit).
 func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, route.BodyLimit.TooLarge
+	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, bodyLimitRefusal(route.BodyLimit)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Body == nil || r.Body == http.NoBody {
 			handler(w, r)
