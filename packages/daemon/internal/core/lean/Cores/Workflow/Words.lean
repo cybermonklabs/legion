@@ -38,6 +38,12 @@ def notTheStepsWorkerWords (claim role issue worker : String) : String :=
 def notCurrentPhaseWords (role : String) (p : Phase) (issue : String) : String :=
   s!"the {role} does not run phase {p} of {issue}; this completion changed nothing"
 
+/-- The words of HANDOFF_JOIN_WAITING (rule 9a, LEGION 2026-12-19 18:27:35Z, INFRA-6532): a current report of a task
+that waits for its join is of a run from before the join, since the step has no run until the join ends. -/
+def joinWaitingWords (issue task : String) : String :=
+  let work := if task == "" then issue else s!"task {task} of {issue}"
+  s!"{work} waits for its join, so its step has no run until the join ends: this completion is of a run from before the join, and it reports no step that stands. Nothing was recorded; end this turn without completing"
+
 def unraisedEntryWords (issue role : String) (p : Phase) (current serving : Int64) : String :=
   s!"this completion is of entry {serving} of phase {p} of {issue}, and the {role}'s phases row is on entry {current}: the daemon raises that entry in the transaction that composes the entry's task, so no task it hands out carries an entry above it. Nothing was recorded; end this turn without completing and tell the architect"
 

@@ -5493,6 +5493,16 @@
       "test": "TestLean_HeldCompletion_Cases_merged_other_head_refused"
     },
     {
+      "name": "Workflow.HeldCompletion.Cases.held_valid_cx",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_Cases_held_valid_cx"
+    },
+    {
+      "name": "Workflow.HeldCompletion.Cases.settled_refused_cx",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_Cases_settled_refused_cx"
+    },
+    {
       "name": "Workflow.Faults.NoPullRefused.facts",
       "module": "Cores.Workflow.Faults.NoPullRefused",
       "test": "TestLean_Faults_NoPullRefused_facts"
@@ -6538,6 +6548,16 @@
       "name": "Workflow.Faults.HeadsUnrecorded.rule",
       "module": "Cores.Workflow.Faults.HeadsUnrecorded",
       "test": "TestLean_Faults_HeadsUnrecorded_rule"
+    },
+    {
+      "name": "Workflow.Faults.HeadsUnrecorded.join_waiting_refused_case",
+      "module": "Cores.Workflow.Faults.HeadsUnrecorded",
+      "test": "TestLean_Faults_HeadsUnrecorded_join_waiting_refused_case"
+    },
+    {
+      "name": "Workflow.Faults.HeadsUnrecorded.old_rule_refuted",
+      "module": "Cores.Workflow.Faults.HeadsUnrecorded",
+      "test": "TestLean_Faults_HeadsUnrecorded_old_rule_refuted"
     },
     {
       "name": "Workflow.Faults.HeadsUnrecorded.facts",
@@ -7648,6 +7668,56 @@
       "name": "Workflow.Faults.FirstJoinStalls.never_rejoined",
       "module": "Cores.Workflow.Faults.FirstJoinStalls",
       "test": "TestLean_Faults_FirstJoinStalls_never_rejoined"
+    },
+    {
+      "name": "Workflow.JoinWaitingRules.join_waiting_refused",
+      "module": "Cores.Workflow.JoinWaitingRules",
+      "test": "TestLean_JoinWaitingRules_join_waiting_refused"
+    },
+    {
+      "name": "Workflow.JoinWaitingRules.join_wait_kept",
+      "module": "Cores.Workflow.JoinWaitingRules",
+      "test": "TestLean_JoinWaitingRules_join_wait_kept"
+    },
+    {
+      "name": "Workflow.JoinWaitingRules.join_waiting_refused_step",
+      "module": "Cores.Workflow.JoinWaitingRules",
+      "test": "TestLean_JoinWaitingRules_join_waiting_refused_step"
+    },
+    {
+      "name": "Workflow.JoinWaitingRules.not_current_not_join_waiting",
+      "module": "Cores.Workflow.JoinWaitingRules",
+      "test": "TestLean_JoinWaitingRules_not_current_not_join_waiting"
+    },
+    {
+      "name": "Workflow.Faults.LateReportJoinWait.case_holds",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "test": "TestLean_Faults_LateReportJoinWait_case_holds"
+    },
+    {
+      "name": "Workflow.Faults.LateReportJoinWait.route_today",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "test": "TestLean_Faults_LateReportJoinWait_route_today"
+    },
+    {
+      "name": "Workflow.Faults.LateReportJoinWait.route",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "test": "TestLean_Faults_LateReportJoinWait_route"
+    },
+    {
+      "name": "Workflow.Faults.LateReportJoinWait.route_attests",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "test": "TestLean_Faults_LateReportJoinWait_route_attests"
+    },
+    {
+      "name": "Workflow.Faults.LateReportJoinWait.control_stopped",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "test": "TestLean_Faults_LateReportJoinWait_control_stopped"
+    },
+    {
+      "name": "Workflow.Faults.LateReportJoinWait.head_required_cx",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "test": "TestLean_Faults_LateReportJoinWait_head_required_cx"
     }
   ],
   "faults": [
@@ -10134,6 +10204,16 @@
       "test": "TestLean_Faults_HeldReleaseEarly_refutes",
       "valid": "Workflow.Faults.HeldReleaseEarly.fixed",
       "valid_test": "TestLean_Faults_HeldReleaseEarly_fixed"
+    },
+    {
+      "id": "late-report-join-wait-taken",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "refutes": "Workflow.JoinWaitingRules.join_waiting_refused_step",
+      "witness": "Workflow.Faults.LateReportJoinWait.refutes",
+      "test": "TestLean_Faults_LateReportJoinWait_refutes",
+      "valid": "Workflow.Faults.LateReportJoinWait.control_open",
+      "valid_test": "TestLean_Faults_LateReportJoinWait_control_open"
     }
   ]
 }

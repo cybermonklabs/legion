@@ -731,6 +731,12 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
   let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
+  -- Rule 9a: a current report of a task that waits for its join is of a run from before the join (a rejoin's ended
+  -- run, or a stopped, removed and re-added task's old run), since the step has no run until the join ends; taken,
+  -- it would move the task out of its wait with no joined head. Refused unspent, whatever the step's type and
+  -- whether the plan attests (LEGION 2026-12-19 18:27:35Z, INFRA-6532, on ClassifyLateCompletion's finding).
+  if current && t.wait == WaitJoin then
+    return refuse st 409 "HANDOFF_JOIN_WAITING" (joinWaitingWords s.issue t.id)
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then

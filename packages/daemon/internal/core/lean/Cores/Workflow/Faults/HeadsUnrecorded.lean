@@ -1,4 +1,5 @@
 import Cores.Workflow.Proofs
+import Cores.Workflow.Faults.LateReportJoinWait
 
 /-!
 # HeadsUnrecorded: a step passes at no head, and the copy records "" as the task's passed head
@@ -198,19 +199,37 @@ where
     let st := settleAttestations st
     (st.s, st.effects)
 
-/-- Rule 16b as a property of a report function `rep`: a report that rules 10 to 16 take and whose taking passes its
-task's step where that pass records a head, naming none (`HeadMissing`), is refused `HANDOFF_HEAD_REQUIRED`, unspent. -/
+/-- Rule 16b as a property of a report function `rep`: a report that passes rule 9a and rules 10 to 16, and whose
+taking passes its task's step where that pass records a head, naming none (`HeadMissing`), is refused
+`HANDOFF_HEAD_REQUIRED`, unspent. Rule 9a tests exactly `JoinWaiting`: a current report of a task waiting for its join
+is refused `HANDOFF_JOIN_WAITING` first (`Step.lean:720-725` at da1894cd; `JoinWaitingRules.join_waiting_refused`).
+That refusal leaves the key unspent and changes nothing but the effect allocator (`join_waiting_refused_case`). -/
 def HeadRule (rep : State → Core.Time → Report → State × List Effect) : Prop :=
-  ∀ s t r, Judged s r → (Current s r ∨ Left s r) → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
-    ¬ AttestationRefused s r → ¬ BodyMismatch s r → ¬ RatingMismatch s r → HeadMissing s r →
-    Refused s 400 "HANDOFF_HEAD_REQUIRED" (rep s t r)
+  ∀ s t r, Judged s r → (Current s r ∨ Left s r) → ¬ JoinWaiting s r → s.lingers = false →
+    ¬ ReturnRefused s r → ¬ ForwardFenced s r → ¬ AttestationRefused s r → ¬ BodyMismatch s r →
+    ¬ RatingMismatch s r → HeadMissing s r → Refused s 400 "HANDOFF_HEAD_REQUIRED" (rep s t r)
 
-/-- The copy keeps rule 16b: clause 6 of the statement (`clause6`) for the report rule 16b refuses. -/
+/-- The copy keeps rule 16b for reports rule 9a passes: clause 6 of the statement (`clause6`). -/
 theorem rule : HeadRule Workflow.report := by
-  intro s t r hJ hcl hl hRet hF hAt hB hRat hH
+  intro s t r hJ hcl hjw hl hRet hF hAt hB hRat hH
   have hI : Invalid s r :=
     Or.inr (Or.inr ⟨hJ, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hH)))))))⟩)
-  exact (clause6 (t := t) hI).2.2.2.2.2.2.2.2.2.2.2.1 hJ hcl hl hRet hF hAt hB hRat hH
+  exact (clause6 (t := t) hI).2.2.2.2.2.2.2.2.2.2.2.1 hJ hcl hjw hl hRet hF hAt hB hRat hH
+
+/-- The excluded case is refused 409 `HANDOFF_JOIN_WAITING`, with the key unspent and the state unchanged except for
+the effect allocator (`JoinWaitingRules.join_waiting_refused`). -/
+theorem join_waiting_refused_case {s : State} {t : Core.Time} {r : Report}
+    (hJ : Judged s r) (hW : JoinWaiting s r) :
+    Refused s 409 "HANDOFF_JOIN_WAITING" (Workflow.report s t r) ∧
+      (Workflow.report s t r).1 = { s with lastEffect := s.lastEffect + 1 } ∧
+      (Workflow.report s t r).2 = [JoinWaitingRules.joinWaitingEffect s r] ∧
+      (appliedOf (Workflow.report s t r).1.applied r.key).2 = (appliedOf s.applied r.key).2 :=
+  JoinWaitingRules.join_waiting_refused ⟨hJ, hW⟩
+
+/-- The old `HeadRule` without the rule-9a exclusion is false of the copy. The kernel-checked witness is
+`LateReportJoinWait.head_required_cx`, whose `HeadRequiredBefore9a` is the old statement. -/
+theorem old_rule_refuted : ¬ LateReportJoinWait.HeadRequiredBefore9a Workflow.report :=
+  LateReportJoinWait.head_required_cx.2.2.2
 
 /-! ## The planner's completion of a task that implements nothing -/
 
@@ -277,13 +296,18 @@ theorem controls :
 theorem refutes : ¬ HeadRule report := by
   intro h
   obtain ⟨hJ, hc, hl, hRet, hF, hAt, hB, hRat, hH⟩ := facts
-  have hR := (h (before "") 200 (planReport "") hJ (Or.inl hc) hl hRet hF hAt hB hRat hH).1
+  have hR := (h (before "") 200 (planReport "") hJ (Or.inl hc) (by decide +kernel)
+    hl hRet hF hAt hB hRat hH).1
   have hP : ((report (before "") 200 (planReport "")).1.tasks.getD 1 default).state = TaskPassed := controls.2.2.1
   rw [hR] at hP
   exact absurd hP (by decide +kernel)
 
 /-- info: 'Workflow.Faults.HeadsUnrecorded.rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rule
+/-- info: 'Workflow.Faults.HeadsUnrecorded.join_waiting_refused_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms join_waiting_refused_case
+/-- info: 'Workflow.Faults.HeadsUnrecorded.old_rule_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms old_rule_refuted
 /-- info: 'Workflow.Faults.HeadsUnrecorded.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms facts
 /-- info: 'Workflow.Faults.HeadsUnrecorded.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/

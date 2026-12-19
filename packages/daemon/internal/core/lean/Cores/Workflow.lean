@@ -223,6 +223,8 @@ import Cores.Workflow.Faults.LaterStartsKept
 import Cores.Workflow.Faults.SignOffBeforeJoin
 import Cores.Workflow.FirstJoinRules
 import Cores.Workflow.Faults.FirstJoinStalls
+import Cores.Workflow.JoinWaitingRules
+import Cores.Workflow.Faults.LateReportJoinWait
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

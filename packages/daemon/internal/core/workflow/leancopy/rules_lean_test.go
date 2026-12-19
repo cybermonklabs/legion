@@ -2689,12 +2689,22 @@ func TestLean_Faults_ApprovalBehindWaits_refutes(t *testing.T) {
 
 var faultsHeadsUnrecorded = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HeadsUnrecorded",
 	"Workflow.Faults.HeadsUnrecorded.rule",
+	"Workflow.Faults.HeadsUnrecorded.join_waiting_refused_case",
+	"Workflow.Faults.HeadsUnrecorded.old_rule_refuted",
 	"Workflow.Faults.HeadsUnrecorded.facts",
 	"Workflow.Faults.HeadsUnrecorded.controls",
 	"Workflow.Faults.HeadsUnrecorded.refutes")
 
 func TestLean_Faults_HeadsUnrecorded_rule(t *testing.T) {
 	faultsHeadsUnrecorded.Check(t, "Workflow.Faults.HeadsUnrecorded.rule")
+}
+
+func TestLean_Faults_HeadsUnrecorded_join_waiting_refused_case(t *testing.T) {
+	faultsHeadsUnrecorded.Check(t, "Workflow.Faults.HeadsUnrecorded.join_waiting_refused_case")
+}
+
+func TestLean_Faults_HeadsUnrecorded_old_rule_refuted(t *testing.T) {
+	faultsHeadsUnrecorded.Check(t, "Workflow.Faults.HeadsUnrecorded.old_rule_refuted")
 }
 
 func TestLean_Faults_HeadsUnrecorded_facts(t *testing.T) {
@@ -3578,7 +3588,9 @@ var heldCompletion = leanlink.NewTheorems("../../lean", "Cores.Workflow.HeldComp
 	"Workflow.HeldCompletion.Cases.another_head_held_and_told",
 	"Workflow.HeldCompletion.Cases.closed_refused",
 	"Workflow.HeldCompletion.Cases.merged_own_head_applies",
-	"Workflow.HeldCompletion.Cases.merged_other_head_refused")
+	"Workflow.HeldCompletion.Cases.merged_other_head_refused",
+	"Workflow.HeldCompletion.Cases.held_valid_cx",
+	"Workflow.HeldCompletion.Cases.settled_refused_cx")
 
 func TestLean_HeldCompletion_attestationOf_rule(t *testing.T) {
 	heldCompletion.Check(t, "Workflow.HeldCompletion.attestationOf_rule")
@@ -3622,6 +3634,14 @@ func TestLean_HeldCompletion_Cases_merged_own_head_applies(t *testing.T) {
 
 func TestLean_HeldCompletion_Cases_merged_other_head_refused(t *testing.T) {
 	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.merged_other_head_refused")
+}
+
+func TestLean_HeldCompletion_Cases_held_valid_cx(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.held_valid_cx")
+}
+
+func TestLean_HeldCompletion_Cases_settled_refused_cx(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.settled_refused_cx")
 }
 
 var faultsNoPullRefused = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.NoPullRefused",
@@ -4390,4 +4410,68 @@ func TestLean_Faults_FirstJoinStalls_refutes(t *testing.T) {
 
 func TestLean_Faults_FirstJoinStalls_control(t *testing.T) {
 	faultsFirstJoinStalls.Check(t, "Workflow.Faults.FirstJoinStalls.control")
+}
+
+var joinWaitingRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.JoinWaitingRules",
+	"Workflow.JoinWaitingRules.join_waiting_refused",
+	"Workflow.JoinWaitingRules.join_wait_kept",
+	"Workflow.JoinWaitingRules.join_waiting_refused_step",
+	"Workflow.JoinWaitingRules.not_current_not_join_waiting")
+
+func TestLean_JoinWaitingRules_join_waiting_refused(t *testing.T) {
+	joinWaitingRules.Check(t, "Workflow.JoinWaitingRules.join_waiting_refused")
+}
+
+func TestLean_JoinWaitingRules_join_wait_kept(t *testing.T) {
+	joinWaitingRules.Check(t, "Workflow.JoinWaitingRules.join_wait_kept")
+}
+
+func TestLean_JoinWaitingRules_join_waiting_refused_step(t *testing.T) {
+	joinWaitingRules.Check(t, "Workflow.JoinWaitingRules.join_waiting_refused_step")
+}
+
+func TestLean_JoinWaitingRules_not_current_not_join_waiting(t *testing.T) {
+	joinWaitingRules.Check(t, "Workflow.JoinWaitingRules.not_current_not_join_waiting")
+}
+
+var faultsLateReportJoinWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LateReportJoinWait",
+	"Workflow.Faults.LateReportJoinWait.case_holds",
+	"Workflow.Faults.LateReportJoinWait.route_today",
+	"Workflow.Faults.LateReportJoinWait.route",
+	"Workflow.Faults.LateReportJoinWait.route_attests",
+	"Workflow.Faults.LateReportJoinWait.control_open",
+	"Workflow.Faults.LateReportJoinWait.control_stopped",
+	"Workflow.Faults.LateReportJoinWait.refutes",
+	"Workflow.Faults.LateReportJoinWait.head_required_cx")
+
+func TestLean_Faults_LateReportJoinWait_case_holds(t *testing.T) {
+	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.case_holds")
+}
+
+func TestLean_Faults_LateReportJoinWait_route_today(t *testing.T) {
+	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.route_today")
+}
+
+func TestLean_Faults_LateReportJoinWait_route(t *testing.T) {
+	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.route")
+}
+
+func TestLean_Faults_LateReportJoinWait_route_attests(t *testing.T) {
+	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.route_attests")
+}
+
+func TestLean_Faults_LateReportJoinWait_control_open(t *testing.T) {
+	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.control_open")
+}
+
+func TestLean_Faults_LateReportJoinWait_control_stopped(t *testing.T) {
+	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.control_stopped")
+}
+
+func TestLean_Faults_LateReportJoinWait_head_required_cx(t *testing.T) {
+	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.head_required_cx")
+}
+
+func TestLean_Faults_LateReportJoinWait_refutes(t *testing.T) {
+	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.refutes")
 }

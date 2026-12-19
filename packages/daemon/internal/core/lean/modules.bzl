@@ -530,6 +530,7 @@ MODULES = {
         "Cores.Workflow.Faults.LackingWaits",
         "Cores.Workflow.Faults.LateCloseCleared",
         "Cores.Workflow.Faults.LateMergeCleared",
+        "Cores.Workflow.Faults.LateReportJoinWait",
         "Cores.Workflow.Faults.LateReportTaken",
         "Cores.Workflow.Faults.LateReviewAnyTask",
         "Cores.Workflow.Faults.LaterStartsKept",
@@ -616,6 +617,7 @@ MODULES = {
         "Cores.Workflow.HandOffEndsWait",
         "Cores.Workflow.HeadsWalk",
         "Cores.Workflow.HeldCompletion",
+        "Cores.Workflow.JoinWaitingRules",
         "Cores.Workflow.LackingOnce",
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Link",
@@ -915,6 +917,7 @@ MODULES = {
         "Cores.Workflow.StartRunOnce",
     ],
     "Cores.Workflow.Faults.HeadsUnrecorded": [
+        "Cores.Workflow.Faults.LateReportJoinWait",
         "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.HeldReleaseEarly": [
@@ -941,6 +944,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.LateMergeCleared": [
         "Cores.Workflow.Faults.LateCloseCleared",
+    ],
+    "Cores.Workflow.Faults.LateReportJoinWait": [
+        "Cores.Workflow.JoinWaitingRules",
     ],
     "Cores.Workflow.Faults.LateReportTaken": [
         "Cores.Workflow.AttestRules",
@@ -1274,11 +1280,15 @@ MODULES = {
         "Cores.Workflow.Stepping",
     ],
     "Cores.Workflow.HeldCompletion": [
+        "Cores.Workflow.JoinWaitingRules",
         "Cores.Workflow.Proofs",
         "Cores.Workflow.PullRequestRules",
     ],
     "Cores.Workflow.HeldRelease": [
         "Cores.Workflow.StartAgentRelease",
+    ],
+    "Cores.Workflow.JoinWaitingRules": [
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.LackingOnce": [
         "Cores.Workflow.DoneOnlyWalk",

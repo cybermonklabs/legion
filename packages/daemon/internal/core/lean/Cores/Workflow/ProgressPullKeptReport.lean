@@ -123,8 +123,10 @@ theorem taken_row_safe {s : State} {r : Report} (hT : Taken s r) (hp : s.pullReq
   have hrole : (stepAt (Case.task s r) (Case.task s r).«at»).1.role = Merger :=
     (h1 _ (Heads.stepAt_mem hNl hok) (by unfold phaseAt at hph; exact hph)).1
   have hC := merger_taken_current hT hr hmem hst hph hrole
-  exact hT.2 (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
-    ⟨hC, (standing_of_merging hst hph).1, hr, hp⟩))))))))
+  apply hT.2
+  unfold RefusedLater
+  right; right; right; right; right; right; right; right
+  exact Or.inl ⟨hC, (standing_of_merging hst hph).1, hr, hp⟩
 
 /-! ## A taken report's stepping, with the rows it writes (`PreQ`, `ReachQ`)
 

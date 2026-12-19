@@ -286,6 +286,8 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
   let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
+  if current && t.wait == WaitJoin then
+    return refuse st 409 "HANDOFF_JOIN_WAITING" (joinWaitingWords s.issue t.id)
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then

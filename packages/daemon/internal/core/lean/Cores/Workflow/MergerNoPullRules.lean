@@ -16,9 +16,11 @@ empty (`Step.lean`'s `stuckRound`). A row's state is open, merged or closed (`re
 `record/record_pull_request.go:424-426`), so the empty state is exactly ProgressProof's `MergeAtClosedPull` case
 (neither open, nor merged, nor closed).
 
-- `MergeNoPull`: rule 16a's case. Rules 1 to 16 pass the report (`Judged`, not lingering, no return, fence,
-  attestation, body or rating refusal), and `NoPullMerge` holds: the report is current, the task stands at its merge, the
-  role is the merger, and the state's pull request has no state.
+- `MergeNoPull`: rule 16a's case. Rules 1 to 16 pass the report (`Judged`, rule 9a's join wait, not lingering, no
+  return, fence, attestation, body or rating refusal), and `NoPullMerge` holds: the report is current, the task stands
+  at its merge, the role is the merger, and the state's pull request has no state. Rule 9a (LEGION 2026-12-19
+  18:27:35Z) comes first: a merge task that waits for its join is refused HANDOFF_JOIN_WAITING
+  (`JoinWaitingRules.join_waiting_refused`), so `MergeNoPull` excludes exactly that case.
 - `merger_no_pull_refused`: `report` refuses it 409 MERGE_NO_PULL_REQUEST and changes nothing but the effect allocator
   (`Refused`): the key unspent, and the rows, runs, open runs, owed tasks, tasks and MergerOwed as they were.
 - `ReportOwed`: ProgressProof's next move M3 (`Progress.lean:66` at b66fed97), the run of the task's step at its place
@@ -37,10 +39,10 @@ section Cases
 
 variable (s : State) (r : Report)
 
-/-- Rule 16a's case: rules 1 to 16 pass the report (`Judged`, then rules 11 to 16), and `NoPullMerge`. -/
+/-- Rule 16a's case: rules 1 to 16 pass the report (`Judged`, then rules 9a and 11 to 16), and `NoPullMerge`. -/
 def MergeNoPull : Prop :=
-  Judged s r ∧ s.lingers = false ∧ ¬ ReturnRefused s r ∧ ¬ ForwardFenced s r ∧ ¬ AttestationRefused s r ∧
-    ¬ BodyMismatch s r ∧ ¬ RatingMismatch s r ∧ NoPullMerge s r
+  Judged s r ∧ ¬ JoinWaiting s r ∧ s.lingers = false ∧ ¬ ReturnRefused s r ∧ ¬ ForwardFenced s r ∧
+    ¬ AttestationRefused s r ∧ ¬ BodyMismatch s r ∧ ¬ RatingMismatch s r ∧ NoPullMerge s r
 
 instance : Decidable (MergeNoPull s r) := by unfold MergeNoPull; infer_instance
 
@@ -63,8 +65,8 @@ theorem merger_no_pull_refused {s : State} {t : Core.Time} {r : Report} (h : Mer
       (report s t r).1.rows = s.rows ∧ (report s t r).1.runs = s.runs ∧ (report s t r).1.openRuns = s.openRuns ∧
       (report s t r).1.owed = s.owed ∧ (report s t r).1.tasks = s.tasks ∧
       (report s t r).1.mergerOwed = s.mergerOwed := by
-  obtain ⟨hJ, hl, hRet, hF, hAt, hB, hRat, hN⟩ := h
-  rw [report_noPull hJ hl hRet hF hAt hB hRat hN]
+  obtain ⟨hJ, hjw, hl, hRet, hF, hAt, hB, hRat, hN⟩ := h
+  rw [report_noPull hJ hjw hl hRet hF hAt hB hRat hN]
   exact ⟨refused_refuse s t _ _ _, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- **The merge task keeps its owed merger.** Where a task's report is owed (M3) before rule 16a refuses a report, it

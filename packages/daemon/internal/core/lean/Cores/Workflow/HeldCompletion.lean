@@ -1,5 +1,6 @@
 import Cores.Workflow.Proofs
 import Cores.Workflow.PullRequestRules
+import Cores.Workflow.JoinWaitingRules
 
 /-!
 # A completion is held only while its pull request can still change
@@ -22,7 +23,8 @@ holds. The copy's one source of HANDOFF_NO_PULL_REQUEST is rule 14c (`attestatio
   settled against the report (`AttestRules.Settled`: closed, or merged at another head). `attestationOf_rule` proves it
   of the copy, so a completion with no pull request known yet is never refused for it.
 - `held_valid`: on a plan that does not attest, such a completion is refused by no rule but those that read nothing of
-  a pull request (rules 1 to 14a, 15 and 16, and a failed task named).
+  a pull request (rules 1 to 14a, 15 and 16, and a failed task named) and rule 9a (`JoinWaiting`, LEGION 2026-12-19
+  18:27:35Z), which reads its task's join wait; without that premise it is false (`Cases.held_valid_cx`).
 - `HeldRule` states the hold over a step function: a valid current completion at implementing that no pull request
   applies and whose pull request is not open is taken, records the implementer's row, moves no task and emits no
   refusal. `held_rule` proves it of the copy from `valid_report_advances`.
@@ -33,8 +35,9 @@ holds. The copy's one source of HANDOFF_NO_PULL_REQUEST is rule 14c (`attestatio
   it (open, or merged into any branch), the task moves on as a report's move does. `applies_at_own_head` proves it of
   the copy from `pull_request_event_rule`.
 - `SettledRefusedRule` states the refusal over a step function: a current completion at implementing that rules 1 to
-  14a pass, while its task's pull request is settled against it, is refused 409 HANDOFF_NO_PULL_REQUEST, and the state
-  changes in nothing but the effect allocator. `settled_refused_rule` proves it of the copy.
+  14a pass, rule 9a among them (its task does not wait for its join), while its task's pull request is settled against
+  it, is refused 409 HANDOFF_NO_PULL_REQUEST, and the state changes in nothing but the effect allocator.
+  `settled_refused_rule` proves it of the copy; without rule 9a's premise it is false (`Cases.settled_refused_cx`).
 - `Cases`: the table cases, kernel-checked on the copy's `step`.
 
 `Faults/NoPullRefused.lean` plants the refusal of a completion with no pull request known yet, and
@@ -117,9 +120,12 @@ theorem attestCode_plain {s : State} {r : Report} (hI : Case.stands s r = Implem
   rw [RoundRules.ite_f hO, RoundRules.ite_f hP, RoundRules.ite_t hA, RoundRules.ite_f hF]
 
 /-- On a plan that does not attest, an implementer's completion while its task's pull request is not settled against
-it is refused by no rule that reads a pull request: given rules 1 to 14a, 15 and 16, and no failed task named, it is
-valid. -/
-theorem held_valid {s : State} {r : Report} (hJ : Judged s r) (hC : Current s r) (hl : s.lingers = false)
+it is refused by no rule that reads a pull request: given rules 1 to 14a, 15 and 16, rule 9a (its task does not wait
+for its join), and no failed task named, it is valid. The excluded case is exactly `JoinWaiting`, the guard of
+`Step.lean:720-725` at da1894cd: it yields 409 `HANDOFF_JOIN_WAITING`, key unspent, state unchanged except for the
+effect allocator (`JoinWaitingRules.join_waiting_refused`). `Cases.held_valid_cx` refutes the old statement. -/
+theorem held_valid {s : State} {r : Report} (hJ : Judged s r) (hC : Current s r) (hW : ¬ JoinWaiting s r)
+    (hl : s.lingers = false)
     (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r) (hB : ¬ BodyMismatch s r) (hRt : ¬ RatingMismatch s r)
     (ha : s.attests = false) (hf : r.failedTasks = []) (hI : Case.stands s r = Implementing)
     (hp : ¬ AttestRules.Settled s.pullRequest r) : Valid s r := by
@@ -134,13 +140,14 @@ theorem held_valid {s : State} {r : Report} (hJ : Judged s r) (hC : Current s r)
   · exact h (attestCode_plain hI hp ha hf)
   · exact hB h
   · -- rule 16b (LEGION 2026-12-18 08:34Z, item (8)) records no head on a plan that does not attest
-    rcases h with h | h | h
+    rcases h with h | h | h | h
     · exact hRt h
     · obtain ⟨-, h⟩ := h
       unfold passesHeadless passRecordsHead at h
       simp [ha] at h
     · -- rule 16a (LEGION 2026-12-18 23:26Z) reads a merger's report at the merge
       exact absurd (h.2.1.symm.trans hI) (by decide)
+    · exact hW h
 
 /-- LEGION's rulings of 2026-12-18 09:36Z and 15:40Z over a step function: a valid completion at implementing that no
 pull request applies (`appliesImplementation`), its pull request not open (none known yet), is held as on main. On a
@@ -234,23 +241,25 @@ theorem applies_at_own_head : AppliesAtOwnHead step := by
 /-! ## The refusal on a settled pull request -/
 
 /-- LEGION's rulings of 2026-12-18 09:36Z and 15:40Z over a step function: a current completion at implementing that
-rules 1 to 14a pass, while its task's own pull request is closed without merging, or merged, into any branch, at
-another head than its commit, is refused 409 HANDOFF_NO_PULL_REQUEST: the answer is that one refusal, and the state is
-as it was but for the effect allocator, so the task stays at implementing and nothing is recorded. -/
+rules 1 to 14a pass, rule 9a among them (LEGION 2026-12-19 18:27:35Z: its task does not wait for its join), while its
+task's own pull request is closed without merging, or merged, into any branch, at another head than its commit, is
+refused 409 HANDOFF_NO_PULL_REQUEST, changing only the effect allocator. The excluded case is exactly `JoinWaiting`, the
+guard at `Step.lean:720-725` at da1894cd: it yields 409 `HANDOFF_JOIN_WAITING`, key unspent, state unchanged except
+for the effect allocator (`JoinWaitingRules.join_waiting_refused`). `Cases.settled_refused_cx` refutes the old rule. -/
 def SettledRefusedRule (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time) (r : Report), Judged s r → Current s r → s.lingers = false →
+  ∀ (s : State) (t : Core.Time) (r : Report), Judged s r → Current s r → ¬ JoinWaiting s r → s.lingers = false →
     ¬ ReturnRefused s r → ¬ ForwardFenced s r → Case.stands s r = Implementing →
     AttestRules.Settled s.pullRequest r → Refused s 409 "HANDOFF_NO_PULL_REQUEST" (stepFn s (NewReport t r))
 
 /-- The copy refuses the completion on a settled pull request (clause 12 of `valid_report_advances`). -/
 theorem settled_refused_rule : SettledRefusedRule step := by
-  intro s t r hJ hC hl hR hF hI hp
+  intro s t r hJ hC hW hl hR hF hI hp
   have hcode : AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
       (Case.late s r) = "HANDOFF_NO_PULL_REQUEST" :=
     (attestCode_settled_iff _ _ _ _ _ _ _).mpr ⟨hC, hI, hp⟩
   have hA : AttestRefused s r := by
     unfold AttestRefused
-    exact ⟨hJ, Or.inl hC, hl, hR, hF, by unfold AttestationRefused; rw [hcode]; decide⟩
+    exact ⟨hJ, Or.inl hC, hW, hl, hR, hF, by unfold AttestationRefused; rw [hcode]; decide⟩
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, h12, -⟩ := valid_report_advances.at s t r
   have h := h12 hA
   rwa [hcode] at h
@@ -373,6 +382,60 @@ theorem merged_other_head_refused :
     (mergedPull "h7" true).tasks.map (·.«at») = [2] := by
   decide +kernel
 
+/-! ## The statements before rule 9a, refuted -/
+
+/-- `noPull` with task `a` waiting for its join (rule 9a's case for the implementer's completion). -/
+def joinNoPull : State := { noPull with tasks := noPull.tasks.map fun t => { t with wait := WaitJoin } }
+
+/-- `closedPull` with task `a` waiting for its join. -/
+def joinClosed : State := { closedPull with tasks := closedPull.tasks.map fun t => { t with wait := WaitJoin } }
+
+/-- `held_valid` as it stood before rule 9a: its premises without `¬ JoinWaiting`. -/
+def HeldValidBefore9a : Prop :=
+  ∀ (s : State) (r : Report), Judged s r → Current s r → s.lingers = false → ¬ ReturnRefused s r →
+    ¬ ForwardFenced s r → ¬ BodyMismatch s r → ¬ RatingMismatch s r → s.attests = false → r.failedTasks = [] →
+    Case.stands s r = Implementing → ¬ AttestRules.Settled s.pullRequest r → Valid s r
+
+/-- **`held_valid` before rule 9a is false** (the kernel's counterexample): at `joinNoPull` the implementer's
+completion meets every premise of the old statement, and it is not valid: rule 9a refuses it, 409
+HANDOFF_JOIN_WAITING. -/
+theorem held_valid_cx :
+    JoinWaiting joinNoPull implementer ∧
+      ((step joinNoPull (NewReport 200 implementer)).2.map fun f => (f.kind, f.refuse.status, f.refuse.code)) =
+        [(EffectRefuse, 409, "HANDOFF_JOIN_WAITING")] ∧
+      ¬ HeldValidBefore9a := by
+  have hW : JoinWaiting joinNoPull implementer := by decide +kernel
+  refine ⟨hW, by decide +kernel, fun h => ?_⟩
+  have hV := h joinNoPull implementer (by decide +kernel) hW.1 (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
+  exact hV.1.2 (by unfold RefusedLater; right; right; right; right; right; right; right; right; right; exact hW)
+
+/-- `SettledRefusedRule` as it stood before rule 9a: its premises without `¬ JoinWaiting`. -/
+def SettledRefusedBefore9a (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State) (t : Core.Time) (r : Report), Judged s r → Current s r → s.lingers = false →
+    ¬ ReturnRefused s r → ¬ ForwardFenced s r → Case.stands s r = Implementing →
+    AttestRules.Settled s.pullRequest r → Refused s 409 "HANDOFF_NO_PULL_REQUEST" (stepFn s (NewReport t r))
+
+/-- **`SettledRefusedRule` before rule 9a is false of the copy** (the kernel's counterexample): at `joinClosed` the
+implementer's completion meets every premise of the old rule, and the copy refuses it 409 HANDOFF_JOIN_WAITING, not
+409 HANDOFF_NO_PULL_REQUEST. -/
+theorem settled_refused_cx :
+    JoinWaiting joinClosed implementer ∧
+      ((step joinClosed (NewReport 200 implementer)).2.map fun f => (f.kind, f.refuse.status, f.refuse.code)) =
+        [(EffectRefuse, 409, "HANDOFF_JOIN_WAITING")] ∧
+      ¬ SettledRefusedBefore9a step := by
+  have hW : JoinWaiting joinClosed implementer := by decide +kernel
+  have he : ((step joinClosed (NewReport 200 implementer)).2.map fun f => (f.kind, f.refuse.status, f.refuse.code)) =
+      [(EffectRefuse, 409, "HANDOFF_JOIN_WAITING")] := by decide +kernel
+  refine ⟨hW, he, fun h => ?_⟩
+  obtain ⟨-, f, hf, -, -, -, hc⟩ := h joinClosed 200 implementer (by decide +kernel) hW.1 (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  rw [hf] at he
+  simp only [List.map_cons, List.map_nil, List.cons.injEq, Prod.mk.injEq, and_true] at he
+  rw [hc] at he
+  exact absurd he.2.2 (by decide)
+
 end Cases
 
 /-- info: 'Workflow.HeldCompletion.attestationOf_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -397,5 +460,9 @@ end Cases
 #guard_msgs in #print axioms Cases.merged_own_head_applies
 /-- info: 'Workflow.HeldCompletion.Cases.merged_other_head_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Cases.merged_other_head_refused
+/-- info: 'Workflow.HeldCompletion.Cases.held_valid_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cases.held_valid_cx
+/-- info: 'Workflow.HeldCompletion.Cases.settled_refused_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cases.settled_refused_cx
 
 end Workflow.HeldCompletion
