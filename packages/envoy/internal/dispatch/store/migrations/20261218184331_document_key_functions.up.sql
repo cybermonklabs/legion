@@ -16,14 +16,15 @@
 --   project_key and session_id.
 -- - dispatch_keys_from_artifact() sets project_key, owner and parties of a row a document owns from
 --   that document's project_key and session_id, read through the row's artifact_id, which every
---   document table names so; a row whose document is gone gets no key. It reads the document `for
---   key share`, as a foreign key's check does, so a first insert and a move of the document's issue
---   serialize: the move's cascade writes the document's subject_project, a column of the unique
---   index artifacts_id_subject_project (20261218184403), so it takes the document's FOR UPDATE lock,
---   and an insert after the move reads the new project while a move after an uncommitted insert
---   waits for it, after which artifacts_rekey_children sees the row. It never reads the document's
---   own key columns, so a row written under a document the fill has not reached yet still gets its
---   true key.
+--   document table names so. A row whose document is gone, which only the five tables main gives no
+--   foreign key to artifacts can hold, it keys owner deployment with no parties, read by nobody. It
+--   reads the document `for key share`, as a foreign key's check does, so a first insert and a
+--   move of the document's issue serialize: the move's cascade writes the document's
+--   subject_project, a column of the unique index artifacts_id_subject_project (20261218184403), so
+--   it takes the document's FOR UPDATE lock, and an insert after the move reads the new project
+--   while a move after an uncommitted insert waits for it, after which artifacts_rekey_children
+--   sees the row. It never reads the document's own key columns, so a row written under a document
+--   the fill has not reached yet still gets its true key.
 -- - dispatch_keys_from_artifact_unlocked() does the same without the lock, for
 --   question_document_revisions and question_version_revisions, as
 --   dispatch_keys_from_issue_unlocked (20261217062945) does for its tables: main gives those two
@@ -31,11 +32,11 @@
 --   them during a document's removal before it takes the document's node, where a lock on the
 --   document's row breaks the store's lock order (api's
 --   TestEveryObjectNodeWriterTakesTheStoreLockOrder). A revision written while its document's
---   issue moves by hand can so keep the old key, which the key census counts. A revision whose
---   document is gone it keys owner deployment with no parties: a removal bumps the document's
+--   issue moves by hand can so keep the old key, which the key census counts. It keys a revision
+--   whose document is gone as dispatch_keys_from_artifact does: a removal bumps the document's
 --   revisions after its row is deleted, and the rows stay, by design (20261203165018: a key's
 --   revision is the sum of its rows' weights, and a key deleted and taken again keeps rising from
---   where it stood), read by nobody.
+--   where it stood).
 -- - dispatch_keys_of_block_ref() does what dispatch_keys_from_artifact does, for block_refs, and
 --   sets its target_project_key to the project of the item the reference names
 --   (dispatch_project_of_item(to_kind, to_id)), null for an item that holds no project.
@@ -82,6 +83,12 @@ begin
   select a.project_key, a.session_id into document_project, document_session
   from public.artifacts a where a.id = new.artifact_id
   for key share;
+  if not found then
+    new.project_key := null;
+    new.owner := 'deployment';
+    new.parties := '{}';
+    return new;
+  end if;
   select k.project_key, k.owner, k.parties into new.project_key, new.owner, new.parties
   from public.dispatch_document_owner(document_project, document_session) k;
   return new;

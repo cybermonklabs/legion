@@ -6,7 +6,8 @@
 -- written from this migration on, by this release or the one before, is keyed by its own insert;
 -- store.FillKeys keys the rows stored before it. main gives document_search no foreign key to
 -- artifacts (20261101182447), so a row can outlive its document; the trigger alone holds its key,
--- a row whose document is gone holds none, and the key census counts it. document_search_items_queue,
+-- and a row written for a document already gone, and its fill a row stored so, is keyed owner
+-- deployment with no parties, read by nobody. document_search_items_queue,
 -- which queues a search item on any update, is split by 20261218184359 so the fill's update of the
 -- key columns alone queues none.
 --
