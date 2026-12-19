@@ -154,6 +154,7 @@ NO_DATABASE = [
     "TestEachFieldOfAStatusChangesRecoveryPointIsTaggedWithItsMember",
     "TestEachLetterOfTheLegionLabelFoldsOnlyBetweenItsASCIICases",
     "TestEachPipelineInputChangesTheVersion",
+    "TestEachEntryIsInItsModulesFile",
     "TestEachRouteIsDeclaredInTheFileItsNameNames",
     "TestEachSocketsAgeFallsInItsWindow",
     "TestEmbeddingsKindsBoundReadsEachFormOfABound",

@@ -4,8 +4,9 @@ package api
 // composed routes.
 
 // GoingMutatingRoutesWithNoTool is the writes no dispatch tool performs, by
-// "<method> <pattern>" (goingMutatingRoutesWithNoTool).
-var GoingMutatingRoutesWithNoTool = goingMutatingRoutesWithNoTool
+// "<method> <pattern>" (goingMutatingRoutesWithNoTool), read at each call: the module files add
+// to the list as the package initializes, after a package variable here would have copied it.
+func GoingMutatingRoutesWithNoTool() []string { return goingMutatingRoutesWithNoTool }
 
 // GoingToolsLeftOut is each dispatch tool the catalogue leaves out on purpose (goingToolsLeftOut).
 func GoingToolsLeftOut() []string {

@@ -37,6 +37,12 @@ var rawQueryReaders = map[string]string{
 		"its build in the one query parameter web_build (contracts.LiveSocketWebBuildParam), which retiredBuild reads",
 }
 
+// AddRawQueryReaders adds entries to rawQueryReaders (addToMap). A function is no route, so an
+// entry names no module.
+func AddRawQueryReaders(entries map[string]string) struct{} {
+	return addToMap("rawQueryReaders", rawQueryReaders, entries, servedNowhere)
+}
+
 // v1OnlyWriters are the response writers of package api that only a /api/v1 route's chain wraps an
 // answer in, each with the one function that builds it and the reason no /api/v2 answer goes
 // through it. The graph resolves a call of an http.ResponseWriter method to the method of every
@@ -51,6 +57,12 @@ var v1OnlyWriters = map[string]struct{ builtBy, reason string }{
 		reason: "routeHandler wraps only a /api/v1 route's chain in linkSuccessor, and no /api/v2 answer carries a successor-version Link " +
 			"(TestAV1AnswerLinksTheV2RouteThatAnswersForIt)",
 	},
+}
+
+// AddV1OnlyWriters adds entries to v1OnlyWriters (addToMap). A writer is no route, so an entry
+// names no module.
+func AddV1OnlyWriters(entries map[string]struct{ builtBy, reason string }) struct{} {
+	return addToMap("v1OnlyWriters", v1OnlyWriters, entries, servedNowhere)
 }
 
 // v1OnlyWriterMethod reports whether fn is a method of a writer v1OnlyWriters names, or a function
