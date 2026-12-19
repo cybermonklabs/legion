@@ -770,12 +770,15 @@ func TestAFullMemberReadsAnEdgeOfNoProjectWhileAProjectIsPrivate(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the comment: %v", err)
 	}
+	read := "/api/v1/issues/" + public
+	// The issue's count before the comment's references are indexed: the edges it held already,
+	// which the rows below expect each reader to count as before.
+	before := countIn(t, read, public, dispatchRequest(t, rig.handler, http.MethodGet, read, nil, unlistedPerson))
 	if _, err := refs.RebuildAll(ctx, rig.database.Pool, testOrigins); err != nil {
 		t.Fatalf("index the comment's references: %v", err)
 	}
 	to := "/api/v1/references?to=" + url.QueryEscape("dispatch://"+public)
 	linked := "/api/v1/issues/" + public + "/references"
-	read := "/api/v1/issues/" + public
 	shown := func(reader, path string) bool {
 		answer := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, reader)
 		requireTaken(t, "GET "+path+" as "+reader, answer, http.StatusOK)
@@ -809,9 +812,13 @@ func TestAFullMemberReadsAnEdgeOfNoProjectWhileAProjectIsPrivate(t *testing.T) {
 				t.Errorf("while %s is private, GET %s as %s shows the comment on the conversation's file %t, want %t", privateTestProject, path, row.reader, got, row.reads)
 			}
 		}
-		count := countIn(t, read, public, dispatchRequest(t, rig.handler, http.MethodGet, read, nil, row.reader))
-		if (count > 0) != row.reads {
-			t.Errorf("while %s is private, GET %s as %s counts %d backlinks of %s, want the comment's counted %t", privateTestProject, read, row.reader, count, public, row.reads)
+		want := before
+		if row.reads {
+			want++
+		}
+		if count := countIn(t, read, public, dispatchRequest(t, rig.handler, http.MethodGet, read, nil, row.reader)); count != want {
+			t.Errorf("while %s is private, GET %s as %s counts %d backlinks of %s, want %d (%d before the comment, and the comment's %t)",
+				privateTestProject, read, row.reader, count, public, want, before, row.reads)
 		}
 		fileRead(row.reader, !row.reads)
 	}

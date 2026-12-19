@@ -9,9 +9,8 @@ body: |-
   references read (`GET /api/v1/issues/{key}/references`, `GET /api/v2/issues/{key}/references`)
   leaves out each link, backlink and member of such a project, with its name. The
   `referenced_by_count` of an issue and of an ask that a read answers no longer counts such an edge.
-  While any project is private, a restricted member and a full member alike see no edge from or to
-  a node of no project, such as a file of an agent's conversation, in these lists and counts; a
-  restricted member never does. The count of an ask in an
+  A restricted member also sees no edge from or to a node of no project, such as a file of an
+  agent's conversation, in these lists and counts. The count of an ask in an
   event's payload is the reader's own: the event feeds and the event log count it as the reader's
   read of the ask does, and the live stream, which sends one payload to every subscriber, carries
   no count. The lens read (`GET /api/v1/lenses`, `GET /api/v2/lenses`) of a node of such a project,
