@@ -1000,9 +1000,9 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 // round reads a person's approval (pullRound): the rejoin keeps of the row's report only what this
 // settle's rejoin reads (rejoinedRow), so the report of the round before it passes nothing. The wait of
 // a task whose work is on main is not held for its review (LEGION 2026-12-17 22:52Z, INFRA-3570). A
-// running task that has not started (At 0, its first step not yet entered) is not rejoined: its
-// first start reads its inputs, and a rejoin in its place would count a pass and move a start back
-// that never ran (the copy's FirstStartRejoin, LEGION 2026-12-18 18:11Z).
+// task that has not started (At 0, its first step not yet entered), passed or running, is not
+// rejoined: its first start reads its inputs, and a rejoin in its place would count a pass and move a
+// start back that never ran (the copy's FirstStartRejoin).
 //
 // Obligations (C5): it opens, closes and withdraws only what the moves it makes do. A task sent back
 // (rejoinAttester) has each task still owed for it withdrawn as entry superseded. A task moved on
@@ -1018,8 +1018,8 @@ func (st *stepping) settleAttestations() {
 	for _, t := range settled.Tasks {
 		ti, _ := taskIndex(st.s.Tasks, t.ID)
 		_, ready := joinInputs(settled.Tasks, t)
-		if !implements(t) && ready &&
-			(t.State == TaskPassed || t.State == TaskRunning && t.At != 0 && t.Wait == "" && !t.JoinBlocked) &&
+		if !implements(t) && ready && t.At != 0 &&
+			(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "" && !t.JoinBlocked) &&
 			!joinedCurrent(settled.Tasks, t) {
 			st.rejoinAttester(ti)
 			continue
