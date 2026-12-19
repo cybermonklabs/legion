@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A session whose resume point lies past the end of the notification stream, as after a restore
+  that keeps the stream's id, is told once that messages may be missing. The registration's
+  answer lowers the resume point to the consumer's start, less one, so the next heartbeat does
+  not report the same gap. A gap answered for a resume point on a replaced stream is told only as
+  the stream being recreated, with no second notice that names the 72-hour age.
+time: 2026-12-18T09:00:00Z
+custom:
+  Issue: pr8478

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -52,3 +53,8 @@ func WriteBatchStatementsForTest(batch *WriteBatch) []string {
 // keeps its own Deadline, and a Store Open returns keeps the zero value, production's. The field
 // has no lock, so the caller sets it before s runs anything that reads it.
 func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline = d }
+
+// SetLockingRetryBudgetForTest changes only s's migration retry budget, keeping production's
+// lock_timeout and lock watch. The caller sets it before any concurrent migration runner use,
+// as with SetLockingDeadlineForTest.
+func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }

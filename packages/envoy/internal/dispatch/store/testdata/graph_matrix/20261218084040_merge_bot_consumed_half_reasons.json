@@ -1,0 +1,7 @@
+{
+  "basis": "alter table merge_bot_stagings add column … not null default '{}'::jsonb: one touch, which the first lock takes.",
+  "mode": "transactional",
+  "allowed": ["merge_bot_stagings"],
+  "required": ["merge_bot_stagings"],
+  "first": ["merge_bot_stagings"]
+}

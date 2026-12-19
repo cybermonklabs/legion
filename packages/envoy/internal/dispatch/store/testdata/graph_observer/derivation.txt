@@ -28,7 +28,7 @@ Frozen commit: db3dc1a40c24cf7cae401d611683e515de2ca8ad sha256:d80fabf7c2ed0b06b
 Reviewed commit: 0ef956e1f1e4e56917bdf4b1dcd7092692f7b9b2 sha256:ac3a60ae36fcd6f122e3ffad619b8fd5b63d2b6d8586e32a80f68398d03c66c7
 Only a documentation link in a comment changed, and the accepted -- replaces: ... sha256:... footer was added.
 Executable SQL, touched tables and execution mode are unchanged.
-graphReviewedSourceReplacements validates the original frozen checksum before replacing only SourceSHA256.
+The file's own -- replaces: line names the frozen checksum, so graphmigrationtest.ReceiptAdmits admits it against the unchanged SourceSHA256.
 The mode remains transactional. The allowed, required and first arrays each remain ["dashboard_builds","server_processes"].
 historical.jsonl, sources.txt and all sixteen legacy graph-writer hashes remain unchanged.
 
@@ -38,7 +38,7 @@ Frozen commit: db3dc1a40c24cf7cae401d611683e515de2ca8ad sha256:1757669b83781fc03
 Reviewed commit: 7a913c8d36643612665aa5bfd7969b87892a30bb sha256:77b35b05446f3e6f71affa8299c1b8dc7f3fbf65803b86d1c48f0eb71be4bb4a
 Only comment lines changed, and the accepted -- replaces: ... sha256:... header was added.
 Executable SQL, touched tables and execution mode are unchanged.
-graphReviewedSourceReplacements validates the original frozen checksum before replacing only SourceSHA256.
+The file's own -- replaces: line names the frozen checksum, so graphmigrationtest.ReceiptAdmits admits it against the unchanged SourceSHA256.
 The mode remains transactional. The allowed, required and first arrays each remain ["text_trees"].
 
 Reviewed source-only checksum replacement:
@@ -47,5 +47,10 @@ Frozen commit: db3dc1a40c24cf7cae401d611683e515de2ca8ad sha256:a8befc85b8bc53b66
 Reviewed commit: 11b243522549161f9cff106ea87da9e7a227b34d sha256:052b910f1dff9f71554aa536e9f8096eca5b2992d9267b2cbce70f30b43217ef
 Only comment lines changed, and the accepted -- replaces: ... sha256:... header was added.
 Executable SQL, touched tables and execution mode are unchanged.
-graphReviewedSourceReplacements validates the original frozen checksum before replacing only SourceSHA256.
+The file's own -- replaces: line names the frozen checksum, so graphmigrationtest.ReceiptAdmits admits it against the unchanged SourceSHA256.
 The mode remains transactional. The allowed, required and first arrays each remain ["check_results","delivery_runs","deploys","pull_request_heads"].
+
+Comment-only edits under -- replaces: lines, as main has made to 391 more frozen sources since (#7055's migration headers among them):
+each such file's own -- replaces: line names its frozen checksum, so graphmigrationtest.ReceiptAdmits
+admits it against the unchanged SourceSHA256, and no row of historical.jsonl changes; the pre-merge
+statement rule (pgmigrate.StatementRule) holds each edit to comments and the space between tokens.

@@ -4,7 +4,6 @@ go_library(
     name = "lockstep",
     srcs = [
         "lockstep.go",
-        "sites.go",
         "transaction_plan.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep",
