@@ -231,12 +231,37 @@ def ReadmittedFresh (s s' : State) : Prop :=
 (`corerun/workflowcore/line.go:203-224`, `place` `:78-90`), its agent held by no children (`load.go:96-98`), its id,
 line and needs the plan's: it has not started. The plan's roles, and the rows and runs read along its lines, are the
 plan's; nothing else of the state changes (whether the run attests is its run row's, `record/plan.go:1049-1050`, which
-the run's first start writes, `record/run_retro.go:131-157`). The write owes no start: the gate's opening then starts
+the run's first start writes, `runStarted`). The write owes no start: the gate's opening then starts
 each task whose needs are done (`engine_phase_start.go:441`, `startReady`, `workflow/tasks.go:96-105`), each the
 engine's move (`engineMove`), and none where the tree lingers or the issue left admitted (`:438-440`). -/
 def FirstPlan (s s' : State) : Prop :=
   (∀ t ∈ s.tasks, t.id = "") ∧ (∀ t ∈ s'.tasks, Unstarted t ∧ t.agentHeldByChildren = false) ∧
     s' = { s with tasks := s'.tasks, planRoles := s'.planRoles, rows := s'.rows, runs := s'.runs }
+
+/-- The line of a task that merges, as its run walks the retro beside the merge (`corerun/workflowcore/line.go:38-42`,
+`record/plan.go:731-741`): the steps, then the merge, the retro before the merge taken off. -/
+def RetroBesideLine (l l' : List LineStep) : Prop :=
+  ∃ pre r m, l = pre ++ [r, m] ∧ r.phase = Retro ∧ m.phase = Merging ∧ l' = pre ++ [m]
+
+/-- The first start of a run writes the run's row (`markRunStarted`, `workflow/engine_phase_start.go:228-256`, from the
+move out of admitted, `workflow/engine_transition.go:474-498`; `record.MarkRunStarted`, `record/run_retro.go:131-157`,
+which inserts the row with `retro_beside_merge` true and `task_attestations` at its column's default, true:
+`store/migrations/20261206214137_task_attestations.up.sql:3-5, 53-54`, "new run starts get true"). The loader reads
+whether the plan attests from that row, false where the generation holds none (`record/plan.go:1049-1050`,
+`corerun/workflowcore/load.go:84`), and the line of the task that merges from its `retro_beside_merge`
+(`line.go:38-42`). So the first start makes the plan attest, and each task that merges walks the retro beside the merge
+(`RetroBesideLine`), where the row was written; a row the run holds already is kept as it is
+(`run_retro.go:141-147`), and then the write changes nothing. A generation holds no row before its first start, and
+then each of its tasks waits at no act (`issuePhaseOfTasks`, `workflow/line.go:381-443`): every task has not started.
+The copy takes this write before the move it belongs to (`engineMove`), in the same fact, which the next load reads
+the same. -/
+def RunStarted (s s' : State) : Prop :=
+  (∀ u ∈ s.tasks, Unstarted u) ∧ s'.tasks.length = s.tasks.length ∧
+    (∀ k, k < s.tasks.length →
+      let t := s.tasks.getD k default
+      let t' := s'.tasks.getD k default
+      t' = { t with line := t'.line } ∧ (t'.line = t.line ∨ RetroBesideLine t.line t'.line)) ∧
+    s' = { s with attests := true, tasks := s'.tasks }
 
 /-- The engine's ancestry read: `passedHeadOnMain`, whether the task's last passed head is an ancestor of the head of the
 issue's base branch (LEGION 2026-12-18 00:51Z). At #10082's head 0d2156a2 no Go outside `core/workflow` sets it, so it
@@ -385,6 +410,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   /-- The first step's write of the run's plan (`FirstPlan`): no task has started; no start is owed to the fact, and the
   engine's moves (`engineMove`) start each task whose needs are done. -/
   | firstPlan (s s' : State) : FirstPlan s s' → EngineWrite s s' [] []
+  /-- The run's row its first start writes (`RunStarted`): the plan attests, and each task that merges may walk the
+  retro beside the merge; no task has started, and no start is owed. -/
+  | runStarted (s s' : State) : RunStarted s s' → EngineWrite s s' [] []
   /-- The engine's ancestry read (`AncestryWrite`). -/
   | ancestry (s : State) (tasks : List Task) : AncestryWrite s tasks → EngineWrite s { s with tasks } [] []
   /-- The engine's own move of a task: to finished (the take of a merge into verifying, `workflow/pullrequest.go:1498-1535`
@@ -392,7 +420,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   it runs, its start given in the same fact (the sign-off of an acceptance, `workflow/engine_acceptance.go:285-321`; the
   start of a task its needs made ready, `startReady`, `workflow/tasks.go:96`). Its id and line stay, and the move ends
   its step wait (`record.MoveTask`, `endsStepWait`, `record/plan.go:1655-1689`); it moves a task the plan holds
-  (`record/plan.go:1693-1694`). -/
+  (`record/plan.go:1693-1694`). It keeps whether the plan attests: the run's row a first start writes, the one write
+  of the move out of admitted that changes it, is `runStarted`. -/
   | engineMove (s : State) (i : Nat) (t : Task) : i < s.tasks.length →
       t.id = (s.tasks.getD i default).id → t.line = (s.tasks.getD i default).line →
       (isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true) →

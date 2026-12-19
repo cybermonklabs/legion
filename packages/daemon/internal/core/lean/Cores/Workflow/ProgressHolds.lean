@@ -408,6 +408,9 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
   | firstPlan s' hr =>
     intro t ht
     exact running_unheld (hr.2.1 t ht).1.1
+  | runStarted s' hr =>
+    intro t ht
+    exact running_unheld (Writes.runStarted_unstarted hr t ht).1
   | ancestry tasks ha =>
     refine unheld_pointwise h ha.1 fun k hk => ?_
     have he := congrArg Task.state (ha.2 k hk).1

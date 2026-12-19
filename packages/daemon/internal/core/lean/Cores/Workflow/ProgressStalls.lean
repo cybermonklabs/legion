@@ -799,8 +799,7 @@ theorem readmit_stalls :
     fun _ => idle_other_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
     NextMove.report (by decide +kernel) (by decide +kernel), hre,
-    ⟨carriedTask, by decide +kernel, ⟨rfl, rfl⟩, by decide +kernel,
-      fun h => absurd (h.2.2.2.2.2.2.2.1 ⟨rfl, rfl⟩) (by decide +kernel)⟩⟩
+    ⟨carriedTask, by decide +kernel, ⟨rfl, rfl⟩, by decide +kernel, by decide +kernel⟩⟩
   refine ⟨trivial, [], [], EngineWrite.readmit _ _ hre, by contract_dec (fun _ => 0), by decide +kernel,
     by decide +kernel, ?_⟩
   exact ⟨rfl, by decide +kernel, rfl, by decide +kernel⟩

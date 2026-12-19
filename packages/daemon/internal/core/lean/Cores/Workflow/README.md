@@ -104,8 +104,10 @@ writes (ProgressReport*, ProgressWrites), `Kept` ([ProgressPassHead.lean](Progre
 ([ProgressStalls.lean](ProgressStalls.lean), [ProgressStallsReview.lean](ProgressStallsReview.lean), ProgressCloseCx*,
 Faults/Progress*, Witnesses/Reach*).
 
-The premises are the loader's contract `InvL` (`ContractL`, every part of the proof's `Contract` but `OwesApart`;
-`Occupants` where no hold stands; `Ledger []` where neither a hold nor a PR-9 state stands), `Kept`, and the contract on
+The premises are the loader's contract `InvL` (`ContractL`, every part of the proof's `Contract` but `OwesApart`, its
+part `NoMergeWaits` among them: no held start is a merge's, which every core event keeps (`waitAgent_keeps`) and the
+loader reads from the core's own waits (`Progress.lean` cites the Go); `Occupants` where no hold stands; `Ledger []`
+where neither a hold nor a PR-9 state stands), `Kept`, and the contract on
 acts `FactActsL` (`ActsL`: a write leaves `ContractL`, and `Occupants` where no hold stands; `EventOK`'s report clause
 admits row 3's wait, `RefusedStart`: a start the engine refused for a lost role or model stays owed with no run, the
 controller told once, and counts as M1). Three configurations the Go
@@ -141,7 +143,7 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 | same | `¬ HeadsRecorded` | Review handler (HANDOFF_HEAD_REQUIRED) / same | `Stalls.headsUnrecorded_stalls` |
 | same | `MainGateWaits` | mainGate stall… / mainGate's workflow half | `Stalls.mainGate_stalls` |
 | same | `OwnAttestationStale`, `FailedAtHead` (two branches) | GAP: `SelfCovered` across the review writes / the self-cover invariant | — |
-| ProgressWrites `writeKeeps` (readmit) | `Writes.ReadmitStalls`: a carried running task idle at a step that does not carry what it must (the re-admission ends every wait for an agent) | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_stalls`, `Stalls.readmit_agent_stalls` |
+| ProgressWrites `writeKeeps` (readmit) | `Writes.ReadmitStalls`: a carried running task idle at a step that carries nothing in the new generation (the re-admission ends every wait for an agent; such a task stands at no merge, `NoMergeWaits`) | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_stalls`, `Stalls.readmit_agent_stalls` |
 | ProgressWrites `writeKeeps`, ProgressPassHead `write_passReadHead`, ProgressHolds `write_keeps_unheld` | `EngineWrite.reviewWrite` | Review handler… / the review handler as an engine write | `Stalls.reviewWrite_stalls` |
 | same three | `EngineWrite.unlisted` | GAP: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5) / the complete EngineWrite | — |
 

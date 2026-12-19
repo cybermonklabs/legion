@@ -1094,6 +1094,10 @@ theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : E
     obtain ⟨-, -, he⟩ := hr
     rw [he]
     exact h
+  | runStarted _ hr =>
+    obtain ⟨-, -, -, he⟩ := hr
+    rw [he]
+    exact h
   | ancestry => exact h
   | engineMove => exact h
   | wanted => exact h
