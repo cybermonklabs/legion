@@ -10,6 +10,17 @@
 **/dist
 **/build
 **/coverage
+# The Dispatch API files that the root package.json's postinstall writes (all four) and that
+# `envoy-dispatch openapi` writes (the two OpenAPI documents). .gitignore ignores them, the image
+# target's data leave them out (_GENERATED in packages/contracts/BUILD.bazel), and no build of this
+# image reads them: a CI checkout has none. Docker does not read .gitignore, so without these lines
+# a checkout that ran either generator puts them in this image's build context. The root
+# .dockerignore leaves out the same four files; change this file, the root .dockerignore and
+# _GENERATED together.
+packages/contracts/schemas/dispatch-openapi.json
+packages/contracts/schemas/dispatch-openapi-v2.json
+packages/contracts/src/dispatch-api.generated.ts
+packages/contracts/src/dispatch-api-v2.generated.ts
 *.log
 # An operator's untracked environment files (.env, .env.local and the like, which .gitignore
 # ignores anywhere), at the root and under every directory a COPY takes whole.

@@ -4,7 +4,9 @@
 **/dist
 **/build
 **/coverage
-# Generated from committed OpenAPI entries; image builds generate their own copies.
+# Generated from committed OpenAPI entries; image builds generate their own copies. The Envoy
+# image's own filter (packages/envoy/docker/Dockerfile.dockerignore) and _GENERATED in
+# packages/contracts/BUILD.bazel list the same four files; change the three together.
 packages/contracts/schemas/dispatch-openapi.json
 packages/contracts/schemas/dispatch-openapi-v2.json
 packages/contracts/src/dispatch-api.generated.ts

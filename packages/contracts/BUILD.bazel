@@ -16,7 +16,9 @@ _GO_READS = [
     "//packages/envoy/listenerwire:reads_contracts",
 ]
 
-# These outputs are regenerated from declared sources, not read from the checkout.
+# These outputs are regenerated from declared sources, not read from the checkout. The root
+# .dockerignore and packages/envoy/docker/Dockerfile.dockerignore leave the same four generated
+# files out of the image builds' contexts; change the three lists together.
 _GENERATED = [
     "dist/**",
     "schemas/dispatch-openapi.json",
