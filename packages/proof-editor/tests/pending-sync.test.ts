@@ -7,7 +7,7 @@
  */
 
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { createDecoder, readVarUint } from "lib0/decoding";
 import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
@@ -702,7 +702,7 @@ test("an admission that turns read-only while the rows are read restores and dro
 
   sync.authenticated(false);
   const synced = sync.synced();
-  await reading.promise;
+  await settled("the restore's read of the rows reaching its hold", reading.promise);
   sync.authenticated(true);
   release.resolve();
   await synced;
@@ -735,7 +735,7 @@ test("a row another tab sets aside between this page's read of the rows and thei
 
   sync.authenticated(false);
   const synced = sync.synced();
-  await reading.promise;
+  await settled("the restore's read of the rows reaching its hold", reading.promise);
   await (await storeFor(artifact, 7301)).replace({ add: [], park: [saved.key] });
   release.resolve();
   await synced;
@@ -957,7 +957,7 @@ test("an edit recorded while a SyncStep2 acknowledgement is clearing stays track
     sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
     const clearing = sync.frameReceived(syncStatusFrame(true));
     // The acknowledgement has passed its read of the recorded rows and now waits on the held write.
-    await holdReached;
+    await settled("the first row's write reaching its hold", holdReached);
 
     const second = type(" second");
     releaseFirstWrite();
@@ -1014,7 +1014,7 @@ test("a row whose write the store refuses still asks for the count the dropped r
 
     holdNextCount = true;
     type("first");
-    await reached.promise;
+    await settled("the first row's count reaching its hold", reached.promise);
     refuseNextWrite = true;
     type(" second");
     await eventually("both rows stored", async () =>
