@@ -20,6 +20,14 @@ const (
 	LauncherTokenFile   = "LAUNCHER_TOKEN"
 )
 
+// HeartbeatFile is the file under RoleHomesDir that an issue pod's launcher keeps its liveness
+// heartbeat in (heartbeat), and that `legion launcher alive`, the roles container's liveness
+// probe, reads (HeartbeatAlive): directly under the role homes volume, beside the slots' home
+// directories, where role-init's cover over the roles directory leaves it out of every role's
+// namespace, so only the launcher writes it. Its leading dot keeps it from ever being a slot's
+// name. The pod builder (internal/runtime/sandbox) names it in the probe's command.
+const HeartbeatFile = ".launcher-heartbeat"
+
 // SessionWriterDirName is the directory under the roles directory that the daemon mounts the
 // session writer token in, and SessionWriterTokenFile is the token's file in it. The writer token
 // is the projected ServiceAccount token whose audience is the session database's writer audience

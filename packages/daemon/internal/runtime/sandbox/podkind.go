@@ -488,7 +488,9 @@ func (r *Runtime) provisionData(token, bearer string) map[string][]byte {
 // whose place gets the role's own copy of it (launcher.ConfigHomeDir). The values the kubelet
 // resolves are the same for every role (the downward API's POD_UID), so they are set once. A
 // microVM pod's launcher is told so (microVMLauncher), the metadata endpoint's token mounted at
-// WorkloadIdentityDir, under RolesDir, where no role's namespace shows it.
+// WorkloadIdentityDir, under RolesDir, where no role's namespace shows it. The container carries
+// the launcher's liveness probe (livenessProbe), so the kubelet restarts a container whose
+// launcher can no longer serve its roles.
 func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvVar, providersMounts []corev1.VolumeMount) corev1.Container {
 	shared := []corev1.VolumeMount{
 		{Name: issueVolume, MountPath: TreeRoot},
@@ -510,7 +512,9 @@ func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvV
 	microVMFlags, tokenMounts := microVMLauncher(l, WorkloadIdentityDir)
 	flags = append(flags, microVMFlags...)
 	extra = append(extra, tokenMounts...)
-	return r.rolesDirLauncher(k, l, resolved, providersMounts, shared, flags, extra)
+	c := r.rolesDirLauncher(k, l, resolved, providersMounts, shared, flags, extra)
+	c.LivenessProbe = r.livenessProbe()
+	return c
 }
 
 // rolesDirLauncher is the one container of a pod whose launcher runs the roles-dir form for the

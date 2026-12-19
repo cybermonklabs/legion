@@ -2698,18 +2698,23 @@ type Machine struct {
 	previous *runtime.Locator
 	// stopUnconfirmed is whether the runtime left the process this replacement let go possibly
 	// running: it refused the stop and the machine went on anyway (stopRecorded, stopPrevious, the
-	// rebuild's stop of a process the row does not record), the window after a refused claim write
-	// held a launch's stop back with its write (writeTry), or the daemon's own stop cut the launch
-	// short before the stop was made (launchTries). It is the one thing a caller cannot read off
-	// the claim the replacement leaves — the claim records no process either way — and a stalled
-	// worker's owner is told of it, since a process the runtime would not stop goes on holding what
-	// it runs on (StallBackstopStop.StopUnconfirmed, the daemon's stallBackstopRecord).
-	// replaceProcess clears it before the replacement it reports on, so it names that replacement
-	// and no earlier one; a later stop of that same process that the runtime does make clears it
-	// too, since the question is whether this one process was seen to stop and the latest answer
-	// about it is the answer (stopPrevious); and a start that succeeds clears it as well: the
-	// launch that started was handed the process it replaces (start).
+	// rebuild's stop of a process the row does not record), it let the process go with its pod's
+	// launcher silent (runtime.ErrLauncherUnanswered, unansweredStop), the window after a refused
+	// claim write held a launch's stop back with its write (writeTry), or the daemon's own stop cut
+	// the launch short before the stop was made (launchTries). It is the one thing a caller cannot
+	// read off the claim the replacement leaves — the claim records no process either way — and a
+	// stalled worker's owner is told of it, since a process the runtime would not stop goes on
+	// holding what it runs on (StallBackstopStop.StopUnconfirmed, the daemon's
+	// stallBackstopRecord). replaceProcess clears it before the replacement it reports on, so it
+	// names that replacement and no earlier one; a later stop of that same process that the
+	// runtime does make clears it too, since the question is whether this one process was seen to
+	// stop and the latest answer about it is the answer (stopPrevious); and a start that succeeds
+	// clears it as well: the launch that started was handed the process it replaces (start).
 	stopUnconfirmed bool
+	// unansweredCharged is the container run (runtime.LauncherUnanswered.Incarnation) whose silent
+	// launcher the last charged launch failure of that kind met, "" for none: a later refusal of
+	// the same run charges nothing (chargesUnanswered). It is memory only.
+	unansweredCharged string
 	// relaunch is the relaunch relaunchLater left waiting, tried again when TimerRelaunch fires,
 	// with the kind of the launch it retries, and nil for none (waitingRelaunch). It lives as long
 	// as that timer: relaunchAgain takes it as the timer fires, and letGo disarms the timer and
@@ -5417,6 +5422,16 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if errors.As(err, &tooLarge) {
 			return m.promptRefused(ctx, starting, err)
 		}
+		// A refusal for a silent launcher of a container run this machine already charged a
+		// failure for (runtime.ErrLauncherUnanswered, chargesUnanswered) charges nothing: the
+		// container's liveness probe restarts that run, and the same launch is tried again at the
+		// probe interval, as one whose session hold the store did not answer is.
+		if !m.chargesUnanswered(err) {
+			err = errors.Join(err, m.stopPrevious(starting))
+			m.logFarSideError(ctx, slog.LevelWarn, launcherUnansweredRetryLine, err, "generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
+			m.relaunchAtProbe(l)
+			return errors.Join(err, m.persist(starting))
+		}
 		err = errors.Join(err, m.stopPrevious(starting))
 		spent := m.chargeLaunch(runtime.OutcomeLaunchFailed)
 		m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch failed", err,
@@ -7048,11 +7063,12 @@ func (m *Machine) logFarSideError(ctx context.Context, level slog.Level, msg str
 // runs — before the claim's record of its end, while View says the process is being stopped and
 // the claim still shows the state it is leaving (ClaimView.Stopping). It is the release of the
 // operator's stop, the tree's, the issue's and the operator's close (end), whose refusal is the
-// decision's: it changes nothing, so the stop or the close can be asked again. A worker's exit
-// releases its claim once the retirement is written (retire).
+// decision's: it changes nothing, so the stop or the close can be asked again. A release the
+// runtime answers runtime.ErrLauncherUnanswered has let the process go, and is taken as made
+// (unansweredStop). A worker's exit releases its claim once the retirement is written (retire).
 func (m *Machine) release(ctx context.Context) error {
 	defer m.stoppingProcess()()
-	if err := m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: m.claim.Locator}); err != nil {
+	if err := m.unansweredStop(ctx, "release", m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: m.claim.Locator})); err != nil {
 		return fmt.Errorf("release %s: %w", m.claim.Token, err)
 	}
 	return nil
@@ -7078,9 +7094,10 @@ func (m *Machine) release(ctx context.Context) error {
 // A decision that ends the process acts outside the machine only once its record is written: one
 // whose stop is best effort writes before it stops (suspended, fail, retire), and a suspension of
 // a live process and a stop or a close stop first, a refusal of that stop being the decision's,
-// and write after (suspendNow, end).
+// and write after (suspendNow, end). A suspension the runtime answers runtime.ErrLauncherUnanswered
+// has let the process go, and is taken as made (unansweredStop).
 func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
-	if err := m.deps.Runtime.Suspend(ctx, *m.claim.Locator); err != nil {
+	if err := m.unansweredStop(ctx, "suspend", m.deps.Runtime.Suspend(ctx, *m.claim.Locator)); err != nil {
 		return err
 	}
 	m.awaitRecord(m.letGo(ctx, cause))

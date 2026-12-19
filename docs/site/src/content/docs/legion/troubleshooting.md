@@ -1634,6 +1634,27 @@ The report counts for the process the claim runs now and for no other.
 A worker whose pod was replaced while a background task of its own ran left that report behind, and the work it names died with the pod, so the daemon reads such a worker as one that has reported nothing: it is prompted at the silence bound like any other, and it earns no `worker-background-stalled` notice.
 That is why the daemon clears a worker's report when it launches the worker again, and why a worker on the Claude Code backend is repaired at all: that session reports at the end of a turn alone, and a worker nothing prompts has no turn to end.
 
+## A roles container that stopped writing
+
+Every process of an issue pod's `roles` container, the launcher that is its PID 1 included, can stop writing at once while the container stays `Ready` with no restart.
+One write to the container's log that does not return holds every role's output and the launcher's own lines behind it, and each role's pipe then fills.
+The daemon then reads the pod's launchers as connected, and each of its calls into the pod fails at the end of its whole wait: a stop with `context deadline exceeded`, a launch with `timed out after <boot timeout> waiting for role launcher`, a read of the workspace with `no answer on the worker stream`.
+
+A pod built by this release restarts such a container by itself.
+Its launcher writes a heartbeat every 10 seconds while no write to the log is stuck and no role's command has run past its allowance, and the container's liveness probe, `legion launcher alive`, fails once that heartbeat is a minute old.
+After three failures 30 seconds apart the kubelet restarts the `roles` container alone, so the pod, its volumes and its disk stay, and every role's launcher connects again.
+The probe's last failure shows in the pod's events as `Liveness probe failed: legion launcher alive: the heartbeat at … is … old`, and the container's restart count rises; the launcher's own line `launcher: heartbeat: role <role> has been on one command …` names a role whose command held the heartbeat.
+
+The daemon reads a launcher that holds its connection and answers nothing within its wait as `the pod's launcher stayed connected and did not answer`, naming the pod, the container and its restart count, in place of the wait's own error:
+
+- A stop or a suspension that meets it lets the claim's process go, since the restart ends it, and the claim moves on.
+  The daemon logs `supervise: the claim's process is let go unanswered: …` with that error.
+- A launch that meets it is charged once for each run of the container: the tries it makes while the kubelet restarts that run charge nothing and come again at the probe interval, with `supervise: the launch met the same silent launcher again …` in the log.
+  A container that stops writing again after each restart still runs a claim out of launches.
+
+A pod built before this release has no probe, nothing restarts its container, and the daemon's calls into it keep failing as before.
+Its update round or its release replaces it; to replace it sooner, carry its unpushed work out first, as [Carrying unpushed work out of an issue's pod](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) says, since the pod's disk goes with it, and then delete the pod.
+
 ## An acceptance waits and its architect says nothing
 
 The issue stands in `accepting`, and its architect writes nothing on it.

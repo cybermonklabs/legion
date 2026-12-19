@@ -432,13 +432,39 @@ func (m *manager) signalChild(active *child, sig syscall.Signal) error {
 	return nil
 }
 
+// generationKillWait is how long a stop waits for its generation once the kill is sent
+// (endGeneration). The generation's wait (manager.wait) is what closes done: it reaps role-init,
+// waits at most roleNamespaceDrain for the generation's output, flushes the generation's last line
+// to the container's log, sweeps a microVM role, makes a Claude Code keeper's last save, which the
+// stop's grace has already bounded, and closes the session proxy within sessionDrain, so a killed
+// generation is done in seconds. A wait that outlives thirty seconds is held by what the kill does
+// not reach: a container log that takes no write, which the flush waits on under the role log's
+// lock, or a process the kernel cannot end. The stop then answers rather than hold its role's
+// command loop and the daemon's wait on the stop, and the launcher's liveness heartbeat, which
+// stops beating while the log takes no write (heartbeat), has the kubelet restart the container.
+// A test shortens it.
+var generationKillWait = 30 * time.Second
+
+// outlivedKill is endGeneration's answer for a generation still not done generationKillWait after
+// its kill. The stop that meets it does not remember it (manager.stop): the generation's wait may
+// end later, and the same stop sent again then finds it ended.
+type outlivedKill struct {
+	generation uint64
+	role       string
+}
+
+func (e outlivedKill) Error() string {
+	return fmt.Sprintf("generation %d of role %s did not end within %s of its kill", e.generation, e.role, generationKillWait)
+}
+
 // endGeneration stops active's child: SIGTERM, then a kill once grace is over. The first stop's
 // end of grace is recorded (child.stopBy), which bounds a Claude Code keeper's last save (wait).
 // The kill is first the sweep of the role's user namespace, role-init included (child.sweep),
 // which is what kills a microVM pod's role, whose role-init has no PID namespace to take the
 // role's processes with it, and does nothing where the launcher holds no namespace to sweep; then
 // SIGKILL to the generation (signalChild). A sweep that fails still has the generation killed and
-// waited for, and its failure is the answer.
+// waited for, and its failure is the answer. The wait after the kill is bounded by
+// generationKillWait, past which the answer is outlivedKill, beside the sweep's failure if any.
 func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	m.mu.Lock()
 	if active.stopBy.IsZero() {
@@ -460,6 +486,12 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	if err := m.signalChild(active, syscall.SIGKILL); err != nil {
 		return errors.Join(swept, err)
 	}
-	<-active.done
-	return swept
+	killed := time.NewTimer(generationKillWait)
+	defer killed.Stop()
+	select {
+	case <-active.done:
+		return swept
+	case <-killed.C:
+		return errors.Join(swept, outlivedKill{generation: active.generation, role: m.role})
+	}
 }

@@ -208,14 +208,16 @@ func (m *Machine) stopRecorded(ctx context.Context, s processStop) {
 // makeStop asks the runtime for the stop s, while View says the process is being stopped
 // (ClaimView.Stopping), and sends the clean stop of the process's Envoy session once a suspension's
 // stop has returned (sessionGone): both runtimes answer only when the process has ended. A stop the
-// runtime refused sends nothing, since the process may still run.
+// runtime refused sends nothing, since the process may still run. A stop the runtime answers
+// runtime.ErrLauncherUnanswered has let the process go, which the restart of its container ends,
+// and is taken as made (unansweredStop).
 func (m *Machine) makeStop(ctx context.Context, s processStop) error {
 	defer m.stoppingProcess()()
 	var err error
 	if s.release {
-		err = m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: cloneLocator(s.loc)})
+		err = m.unansweredStop(ctx, "release", m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: cloneLocator(s.loc)}))
 	} else {
-		err = m.deps.Runtime.Suspend(ctx, *s.loc)
+		err = m.unansweredStop(ctx, "suspend", m.deps.Runtime.Suspend(ctx, *s.loc))
 	}
 	if err != nil {
 		return err

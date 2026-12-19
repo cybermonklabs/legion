@@ -92,7 +92,7 @@ implementer, tester, reviewer, merger) and each role of the deployment's `roles`
    its first 64 KiB is written as a line of its own and the rest follows on a new line behind the prefix again.
    A line the launcher writes for no role (a panic, a failed reap) has no prefix, and when the container ends the daemon's detail for a role quotes that role's last 20 lines, its prefix dropped, then the container's last 20 unprefixed lines under `the container's own last
    lines, no role's:` (`roleLog` in `internal/runtime/sandbox/observe.go`), all read from the log's last 2,000 lines and at most 1 MiB.
-   As the container's PID 1 the launcher does three things:
+   As the container's PID 1 the launcher does four things:
 
    - It reaps every orphan its PID namespace adopts (what a `kubectl exec` leaves behind, and in a microVM pod a role's process that outlived its role-init, once the launcher's sweep has killed it), never a role's own generation, whose exit its role reads.
      Nor does it reap a process it runs for a step of its own (the test database's start script, the jj and git of a workspace restore, the leak-check install's run of the check, and each cache trimmer sweep's deleter), which its `pidGuard` holds until that step's own wait has read the exit: a step whose exit the reaper took first would fail with `waitid: no child processes`, or under gVisor at times `wait: no child processes` or `waitid: no such process`, which for the leak-check install refuses the role's launch.
@@ -102,6 +102,15 @@ implementer, tester, reviewer, merger) and each role of the deployment's `roles`
 
    - It sweeps the clone's stale git locks, and packs the loose refs under the clone's `refs/jj/` (items 3 and 4): a pass keeps a lock that a process of the container holds open and may remove one that none holds, and only PID 1 sees every role's processes.
      A launcher started any other way, by hand inside a role among them, sees that role's processes alone, or in a microVM pod is refused each other role's open files by its user namespace, and would remove a lock another role's git or jj holds, so it writes one `launcher: git lock sweep: off reason=the launcher is pid <n>, …` line and sweeps nothing (`serveGitLockSweep`).
+
+   - It keeps the container's liveness heartbeat (`heartbeat` in `internal/launcher/heartbeat.go`).
+     Every 10 s it writes the time to `/var/run/legion/roles/.homes/.launcher-heartbeat`, which role-init's cover over `/var/run/legion/roles` keeps out of every role's namespace, through a temporary file renamed over it.
+     A beat first takes the lock every line of the container's log is written under, so no heartbeat is written while one write to the log does not return: such a write holds every role's output and the launcher's own lines behind it, and every role's pipe then fills.
+     A beat also writes nothing while a role's command loop has been on one command past that command's allowance: a start's credential wait and the stop grace, a stop's grace and the 30 s the launcher waits for a killed generation, and 10 minutes more for each.
+     The container carries the liveness probe `legion launcher alive --heartbeat /var/run/legion/roles/.homes/.launcher-heartbeat --max-age 1m0s`, every 30 s, with a 10 s timeout and 3 failures before the kubelet restarts the container (`livenessProbe` in `internal/runtime/sandbox/liveness.go`).
+     So a launcher that stopped beating is restarted about two and a half minutes after its last beat, with the container alone: the pod, its volumes and its disk stay.
+     An exec that hangs, as one does in a container whose processes no longer run, fails at the timeout.
+     A probe is no part of the pod's shape, so a pod built before it runs without one until it is replaced, and its arrival opens no update round.
 
    A generation whose role-init fails before it starts the shim, setting up the role's namespaces, exits 71 (`launcher.RoleInitSetupFailedExit`, a status role-init uses for nothing else) and is reported with the exit code `-2` (`shimwire.LauncherExitSetupFailed`), which no shim exits with, and the daemon's detail for it quotes the role's last lines, role-init's reason among them;
    a role-init that ends any other way without reporting its shim's status (a panic's
@@ -338,10 +347,13 @@ cache and data homes, and its `TMPDIR` on the pod's `tmp` memory volume.
 
 **One container, one fate.**
 Each role is judged by its own launcher connection's state: one role's process exiting is that role's `gone` alone.
-The `roles` container ending — its PID 1 exiting, `OOMKilled`, an eviction
+The `roles` container ending — its PID 1 exiting, `OOMKilled`, an eviction, a restart its liveness probe makes (item 2)
 — ends every role of the issue: each is `gone`, its detail naming the container's reason and exit code and quoting that role's own last 20 prefixed lines, then the container's last 20 unprefixed lines, which are no role's (`roleLog`, `observe.go`), and the supervisor relaunches each as it relaunches any `gone` role.
 When that reason is `OOMKilled`, each role whose turn the end cut off gets its task again behind a note that its pod ran out of memory and where to run heavy work (`Observation.OutOfMemory`, then `outOfMemoryTask` in `internal/supervise/delivery.go`, kept on the delivery across a daemon restart);
 a role that was in no turn gets nothing, and neither an init container's end nor the controller's pod gives the note.
+
+A launcher that holds its connection to the daemon and answers nothing — a stop, a start, or the first state it owes after its hello — is one the probe restarts: the daemon gives up on it at the end of the same wait as before (the boot timeout and the stop grace), and in a pod whose container carries the probe it answers `runtime.ErrLauncherUnanswered`, naming the pod, the container and its restart count, rather than the wait's deadline (`unanswered`, `internal/runtime/sandbox/liveness.go`).
+A stop or a suspension that meets it lets the process go, as the restart ends it, and logs `supervise: the claim's process is let go unanswered: …`; a launch that meets it is charged once for each run of the container, so the tries made while the kubelet restarts that run charge nothing (`unansweredStop` and `chargesUnanswered`, `internal/supervise/unanswered.go`).
 
 A death the daemon charges for memory, or for the pod's own disk, is told in plain words with its number, before the runtime's own detail (`Observation.Cause`, read where the end is, then `plainCause` in `internal/supervise/plain_cause.go`):
 

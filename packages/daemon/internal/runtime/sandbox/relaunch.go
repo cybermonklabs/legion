@@ -630,7 +630,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// disk shape (replaceSupersededSandbox), the new Sandbox whose volume the pod mounts.
 	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, r.startBound(s))
 	if err != nil {
-		return fail("wait for its role launcher", err)
+		// A launcher that connected and sent no state within the wait stopped, which a pod with
+		// the liveness probe reads as runtime.ErrLauncherUnanswered (unanswered); so does each
+		// later step that meets a silent launcher below.
+		return fail("wait for its role launcher", r.unanswered(loc.Sandbox.Name, loc.Sandbox.PodUID, err))
 	}
 	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.terminationGrace))
 	defer cancel()
@@ -663,7 +666,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if state, connected := r.launchers.state(spec.Claim, string(pod.UID)); connected && state.Child != nil && state.Child.Generation < spec.Generation {
 		stale := state.Child.Generation
 		if err := r.launchers.stop(starting, spec.Claim, string(pod.UID), r.stopFrame(stale)); err != nil {
-			return fail(fmt.Sprintf("stop its earlier generation %d", stale), err)
+			return fail(fmt.Sprintf("stop its earlier generation %d", stale), r.unanswered(loc.Sandbox.Name, loc.Sandbox.PodUID, err))
 		}
 	}
 	// Whether the start carries a Dispatch token is the launch's own decision (prepare's bearer,
@@ -718,6 +721,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return fail("record its pod with its kept volume", err)
 	}
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
+		// A start its launcher left unanswered in a pod with the liveness probe
+		// (runtime.ErrLauncherUnanswered) stops nothing more: the stop of what it may have begun
+		// would wait out the same silent launcher, and the container's restart ends it.
+		if err := r.unanswered(loc.Sandbox.Name, loc.Sandbox.PodUID, err); errors.Is(err, runtime.ErrLauncherUnanswered) {
+			return fail("start through its authenticated launcher", err)
+		}
 		return fail("start through its authenticated launcher", errors.Join(err, r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)))
 	}
 	// A launch that keeps a pod lacking an entry a launch building the pod now would tell its role
@@ -1153,7 +1162,8 @@ func (r *Runtime) awaitingPodRound(l *launch, pod *corev1.Pod, missing string) e
 // launch whose shared public leak check could not be installed never reaches it: serveLeakCheck
 // refuses that launch before its Start is built. Nor does a launch whose pod of a kept volume the
 // store could not record: recordKeptPod refuses it before its Start is sent
-// (runtime.KeptPodUnrecorded).
+// (runtime.KeptPodUnrecorded). Nor does a Start its launcher left unanswered in a pod with the
+// liveness probe (runtime.ErrLauncherUnanswered): the restart of its container ends what it began.
 // Any other error leaves the Start's outcome unknown: the launcher may have received it and begun
 // the generation while its answer was still on its way. The Stop travels after the Start on the
 // same connection, so the launcher handles it once it has handled the Start. It runs with its own
@@ -1351,7 +1361,13 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, st
 		}
 		now := r.clock.Now()
 		if !now.Before(deadline) {
-			return false, fmt.Errorf("timed out after %s waiting for %s%s", deadline.Sub(began), what, r.stillFetching(view.pod))
+			timedOut := fmt.Errorf("timed out after %s waiting for %s%s", deadline.Sub(began), what, r.stillFetching(view.pod))
+			// A launcher that connected and has sent no state since its hello stopped where it
+			// stands (launcherSilent), which the launch reads as one (unanswered).
+			if waited, silent := r.launchers.owes(loc.Claim, loc.Sandbox.PodUID, nil); silent {
+				return false, launcherSilent{token: loc.Claim, waited: waited, err: timedOut}
+			}
+			return false, timedOut
 		}
 		if provisioning(view.pod) {
 			if first.IsZero() {

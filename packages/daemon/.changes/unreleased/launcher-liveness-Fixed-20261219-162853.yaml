@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+    An issue pod's roles container whose processes stop writing is restarted, and the daemon stops
+    waiting on its launcher. The launcher writes a heartbeat every 10 seconds while no write to the
+    container's log is stuck and no role's command has run past its allowance, and the container
+    carries the liveness probe `legion launcher alive`, which fails once the heartbeat is a minute
+    old, so the kubelet restarts the container alone and the pod's volumes and disk stay. A probe
+    is no part of a pod's shape, so the change opens no update round: running pods keep working
+    without it, and every new pod carries it. A launcher that stays connected and answers nothing
+    within the daemon's wait is now `runtime.ErrLauncherUnanswered` in a pod with the probe: a stop
+    or a suspension that meets it lets the process go, and a launch that meets it is charged once
+    per run of the container rather than once per try. The launcher's own stop now waits at most 30
+    seconds for a generation after its kill and answers an error naming that generation, where it
+    waited without bound. Before, such a container stayed Ready with its processes stopped, every
+    daemon call into it failed after its whole wait, a stop changed nothing, and a role's launches
+    ran out while nothing restarted the container.
+time: 2026-12-19T16:28:53Z
+custom:
+    Issue: launcher-liveness

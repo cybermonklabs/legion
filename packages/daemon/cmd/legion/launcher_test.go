@@ -757,3 +757,43 @@ func notADaemon(t *testing.T, answer string) string {
 	}()
 	return "tcp://" + listener.Addr().String()
 }
+
+// `legion launcher alive` is the roles container's liveness probe (internal/runtime/sandbox's
+// livenessProbe): it exits 0 and prints nothing where the heartbeat file holds a moment within
+// --max-age, and exits 1 where the file is missing or stale, saying why on its own stderr, which
+// the kubelet keeps in the probe's event, and nothing on stdout. An exec probe's streams are its
+// own, so nothing it prints reaches the container's log.
+func TestLauncherAliveReadsTheHeartbeatAgainstItsMaxAge(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write := func(name string, at time.Time) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(at.UTC().Format(time.RFC3339Nano)+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for _, tc := range []struct {
+		name, path string
+		code       int
+		why        string
+	}{
+		{"fresh", write("fresh", time.Now().Add(-5*time.Second)), 0, ""},
+		{"stale", write("stale", time.Now().Add(-10*time.Minute)), 1, "old, past its max age of 1m0s"},
+		{"missing", filepath.Join(dir, "missing"), 1, "no heartbeat at " + filepath.Join(dir, "missing")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(context.Background(), []string{"legion", "launcher", "alive", "--heartbeat", tc.path, "--max-age", "1m"}, &stdout, &stderr)
+			if code != tc.code || stdout.Len() != 0 {
+				t.Fatalf("alive over the %s heartbeat: exit %d, stdout %q, stderr %q; want exit %d and nothing on stdout", tc.name, code, stdout.String(), stderr.String(), tc.code)
+			}
+			if tc.why == "" && stderr.Len() != 0 {
+				t.Fatalf("alive over a fresh heartbeat printed %q, want nothing", stderr.String())
+			}
+			if tc.why != "" && !strings.Contains(stderr.String(), tc.why) {
+				t.Fatalf("alive over the %s heartbeat printed %q, want a line naming %q", tc.name, stderr.String(), tc.why)
+			}
+		})
+	}
+}

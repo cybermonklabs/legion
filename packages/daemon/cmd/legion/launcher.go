@@ -93,7 +93,41 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 		}
 		return 0
 	})
-	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr))
+	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr),
+		newAliveCommand(stderr))
+	return cmd
+}
+
+const aliveUsage = "usage: legion launcher alive --heartbeat <file> --max-age <duration> (the roles container's liveness probe, which the kubelet runs: it exits 1 where the launcher's heartbeat file is missing or older than --max-age)"
+
+// newAliveCommand is `legion launcher alive`, the liveness probe the daemon renders on an issue
+// pod's roles container (internal/runtime/sandbox's livenessProbe), which the kubelet runs in the
+// container beside the launcher. It reads the launcher's heartbeat file (launcher.HeartbeatAlive)
+// and exits 0, printing nothing, where the launcher's last beat is within --max-age; it exits 1
+// where the file is missing, unreadable or older, with one line on stderr saying why, which the
+// kubelet keeps in the probe's failure event. An exec probe's streams are its own, so nothing it
+// prints reaches the container's log, whose stuck write is one thing a stale heartbeat means. It
+// reads nothing but the file and writes nothing.
+func newAliveCommand(stderr io.Writer) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:    strings.TrimPrefix(aliveUsage, "usage: legion launcher "),
+		Short:  "the roles container's liveness probe over the launcher's heartbeat (the kubelet runs it, never a person)",
+		Hidden: true,
+		Args:   noArguments,
+	}
+	heartbeat := cmd.Flags().String("heartbeat", "", "the launcher's heartbeat file, which an issue pod's launcher writes every ten seconds while it can serve its roles")
+	maxAge := cmd.Flags().Duration("max-age", 0, "the oldest heartbeat that reads as alive")
+	cmd.RunE = runs(func(context.Context, []string) int {
+		if *heartbeat == "" {
+			fmt.Fprintf(stderr, "legion launcher alive: --heartbeat names no file\n%s\n", aliveUsage)
+			return 2
+		}
+		if err := launcher.HeartbeatAlive(*heartbeat, *maxAge, time.Now()); err != nil {
+			fmt.Fprintf(stderr, "legion launcher alive: %v\n", err)
+			return 1
+		}
+		return 0
+	})
 	return cmd
 }
 

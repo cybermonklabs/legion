@@ -17,6 +17,7 @@ go_library(
         "spawnspec.go",
         "spendattrs.go",
         "systemprompt.go",
+        "unanswered.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/runtime",
     visibility = ["//packages/daemon:__subpackages__"],

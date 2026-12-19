@@ -471,6 +471,67 @@ func (d *launchers) request(ctx context.Context, token claim.Token, podUID strin
 	return d.requestSession(ctx, session, frame, id)
 }
 
+// launcherSilent is a launcher whose connection stayed open and that did not send, by the end of
+// the wait for it, what it owed the daemon (launchers.owes): its first state after its hello, or
+// its answer to a frame it was sent. That is what a roles container whose processes stopped writing
+// looks like from here, and the runtime reads it as runtime.ErrLauncherUnanswered where the pod
+// carries the liveness probe that restarts such a container (Runtime.unanswered). err is the wait's
+// own error.
+type launcherSilent struct {
+	token  claim.Token
+	waited string
+	err    error
+}
+
+func (e launcherSilent) Error() string {
+	return fmt.Sprintf("launcher %s stayed connected and did not send %s: %v", e.token, e.waited, e.err)
+}
+
+func (e launcherSilent) Unwrap() error { return e.err }
+
+// silence is err as launcherSilent where the wait under ctx ran out on its deadline while token's
+// launcher of the pod podUID still held an open connection (owes), and err as it is otherwise: a
+// wait cut short by its caller's cancel, and a launcher whose connection closed or that never
+// connected, say nothing of a launcher that stopped.
+func (d *launchers) silence(ctx context.Context, token claim.Token, podUID string, asked shimwire.Frame, err error) error {
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return err
+	}
+	waited, ok := d.owes(token, podUID, asked)
+	if !ok {
+		return err
+	}
+	return launcherSilent{token: token, waited: waited, err: ctx.Err()}
+}
+
+// owes is what token's launcher of the pod podUID owes the daemon while its connection stays open:
+// its first state, where it has sent none since its hello, or else its answer to asked; false
+// where no open connection of that pod is held, or where the launcher has sent its state and was
+// asked nothing (asked nil).
+func (d *launchers) owes(token claim.Token, podUID string, asked shimwire.Frame) (string, bool) {
+	d.mu.Lock()
+	session := d.sessions[token]
+	d.mu.Unlock()
+	if session == nil || session.podUID != podUID {
+		return "", false
+	}
+	session.mu.Lock()
+	closed := session.closed
+	session.mu.Unlock()
+	if closed {
+		return "", false
+	}
+	select {
+	case <-session.ready:
+		if asked == nil {
+			return "", false
+		}
+		return "its answer to " + asked.FrameType(), true
+	default:
+		return "its first state after its hello", true
+	}
+}
+
 // requestSession sends one frame to session itself. A reconnect after the caller decided what that
 // session receives is a refusal rather than a send to its successor: the successor may hold a
 // different install, so it must make the decision and receive the push from the beginning.
@@ -602,7 +663,9 @@ func (d *launchers) start(ctx context.Context, token claim.Token, session *launc
 	}
 	answer, _, err := d.requestSession(ctx, session, command, command.ID)
 	if err != nil {
-		return err
+		// A launcher that holds its connection and sends no answer within the start's wait is a
+		// launcher that stopped (silence), which the launch reads as one (Runtime.unanswered).
+		return d.silence(ctx, token, session.podUID, command, err)
 	}
 	result, ok := answer.(shimwire.LauncherStartResult)
 	if !ok {
@@ -882,10 +945,14 @@ func (d *launchers) volumeReported(s *launcherSession, report shimwire.LauncherV
 // slices.
 func sliceWaiter(sequence string, index int) string { return sequence + "/" + strconv.Itoa(index) }
 
+// stop is the answer of token's launcher in the pod podUID to command, waited for within ctx. A
+// launcher that holds its connection open and sends nothing it owes within that wait, its first
+// state or its answer to the stop, is a launcher that stopped (silence), which its callers read as
+// one (Runtime.unanswered).
 func (d *launchers) stop(ctx context.Context, token claim.Token, podUID string, command shimwire.LauncherStop) error {
 	answer, session, err := d.request(ctx, token, podUID, command, command.ID)
 	if err != nil {
-		return err
+		return d.silence(ctx, token, podUID, command, err)
 	}
 	result, ok := answer.(shimwire.LauncherStopResult)
 	if !ok {

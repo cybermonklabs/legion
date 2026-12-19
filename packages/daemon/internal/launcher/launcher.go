@@ -174,6 +174,12 @@ func Run(ctx context.Context, cfg Config) error {
 		<-memory
 		return err
 	}
+	// The pod's liveness heartbeat, first of all, so a container the kubelet restarted replaces the
+	// heartbeat its last incarnation left on the role homes volume before anything else of this one
+	// runs (serveHeartbeat). Only a launcher that is the container's first process beats, as only
+	// that one runs the memory guard below, and any other logs a line instead. Its loop is waited on
+	// with the roles below, as the test database's ticker is.
+	beating := serveHeartbeat(ctx, cfg, managers)
 	// The clone's stale git locks, swept for the life of the pod (gitLockSweep). This is a
 	// roles-dir container: an issue pod's, or the project controller's where the session
 	// database names a writer audience. The controller's working directory is no jj workspace
@@ -234,6 +240,7 @@ func Run(ctx context.Context, cfg Config) error {
 	// role's own --stop-grace, and the roles are given it whole.
 	<-trim
 	<-locks
+	<-beating
 	return ctx.Err()
 }
 
@@ -512,12 +519,15 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	// it has decoded but not yet queued is queued before its next read fails on the closed
 	// connection, and once ended is closed it queues nothing more, so the queue then holds every
 	// stop it read. The stops' answers have no connection to go on; each is remembered under its
-	// id, as every stop's is, for the daemon that sends it again.
+	// id wherever manager.stop remembers a stop's, for the daemon that sends it again. Each is a
+	// command the loop is on while it runs, as below.
 	defer func() {
 		_ = conn.Close()
 		<-commands.ended
 		for _, stop := range commands.queuedStops() {
+			m.handling(stop)
 			_ = m.stop(stop)
+			m.handled()
 		}
 	}()
 	for {
@@ -525,6 +535,11 @@ func (m *manager) serve(ctx context.Context, address string) error {
 		if next.err != nil {
 			return fmt.Errorf("read command: %w", next.err)
 		}
+		// The command is marked while it is handled, so the heartbeat stops where one holds this
+		// role's loop past its allowance (heartbeat.beat, commandAllowance). The mark ends before
+		// the answer is written, which waits on the daemon's connection rather than on this
+		// launcher, and a start ends it itself before its own state frame (start).
+		m.handling(next.frame)
 		var answer shimwire.Frame
 		switch command := next.frame.(type) {
 		case shimwire.LauncherStart:
@@ -542,6 +557,7 @@ func (m *manager) serve(ctx context.Context, address string) error {
 		default:
 			return fmt.Errorf("command: got %T", next.frame)
 		}
+		m.handled()
 		if err := writer.WriteFrame(answer); err != nil {
 			return fmt.Errorf("answer %T: %w", answer, err)
 		}
@@ -1010,6 +1026,13 @@ type manager struct {
 	// second connection's acknowledgement does not close it twice.
 	acknowledged chan struct{}
 	applied      bool
+	// busy is the command this role's command loop is handling (serve), since when, and its
+	// allowance (commandAllowance), or the zero mark while it handles none; the launcher's
+	// heartbeat stops beating while a role's mark is past its allowance (heartbeat.beat). busyMu
+	// guards it alone, so the heartbeat never waits on mu, which a start holds across its child's
+	// start.
+	busy   commandMark
+	busyMu sync.Mutex
 }
 
 // applyAck puts one acknowledgement in force: this connection's writer and the trimmer settings
@@ -1308,6 +1331,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	m.mu.Unlock()
 	go keeper.run()
 	go m.wait(process.cmd, active)
+	// The state frame is a write to the daemon's connection, which waits on the daemon rather than
+	// on this launcher, so the start's command mark ends before it (serve, handled).
+	m.handled()
 	_ = m.state()
 	return result
 }
@@ -1615,7 +1641,11 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 	}
 	if err := m.endGeneration(active, time.Duration(command.GraceMs)*time.Millisecond); err != nil {
 		result := shimwire.LauncherStopResult{ID: command.ID, Error: err.Error()}
-		m.remember(command.ID, body, result)
+		// A generation not done after its kill (outlivedKill) may be done by the time the same
+		// stop comes again, so that refusal is answered and not kept under the stop's id.
+		if !errors.As(err, new(outlivedKill)) {
+			m.remember(command.ID, body, result)
+		}
 		return result
 	}
 	result := shimwire.LauncherStopResult{ID: command.ID, OK: true}

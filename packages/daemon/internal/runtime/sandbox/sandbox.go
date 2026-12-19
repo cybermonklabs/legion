@@ -1144,6 +1144,14 @@ func (r *Runtime) ProvisionsWorkspaces() bool { return true }
 // Resume, which replaces the pod (movedInPod, relaunch). Only a stop a launcher can answer is
 // waited on: a connected launcher's, and the reconnect of one of a pod past its init containers
 // that dials this daemon's stream.
+//
+// A launcher that holds its connection open and answers nothing within that wait, neither the stop
+// nor the first state it owes after its hello, is a launcher that stopped, as every process of a
+// roles container that stopped writing stops. In a pod whose roles container carries the liveness
+// probe (livenessProbe) that container's restart ends the process, so Suspend lets the process go,
+// watches it no more, and answers runtime.ErrLauncherUnanswered, naming the container
+// (unanswered); its caller reads that as the stop made. In a pod built without the probe, which
+// nothing restarts, the wait's own error is the answer, and the process stays watched, as before.
 func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
 	if err := r.checkLocator(loc); err != nil {
 		return err
@@ -1180,6 +1188,12 @@ func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
 	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 	defer cancel()
 	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, r.stopFrame(loc.Sandbox.Generation)); err != nil {
+		err = r.unanswered(loc.Sandbox.Name, loc.Sandbox.PodUID, err)
+		if errors.Is(err, runtime.ErrLauncherUnanswered) {
+			r.log.Warn("sandbox runtime: suspend lets the process go unanswered: its launcher stayed connected and did not answer, and its container's liveness probe restarts the container",
+				"claim", loc.Claim, "sandbox", loc.Sandbox.Name, "pod", loc.Sandbox.PodUID, "generation", loc.Sandbox.Generation, "error", err)
+			r.forgetIf(loc)
+		}
 		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
 	}
 	r.forgetIf(loc)
@@ -1258,7 +1272,9 @@ func (r *Runtime) sendSuspended(ctx context.Context, s *sandbox) (*sandbox, erro
 // drops (deleteRoleSecrets, in relaunch). It then runs that Sandbox again, and deletes the Sandbox
 // only to replace it for another disk shape or a volume reset (replaceSupersededSandbox). The
 // project controller's Sandbox is its claim's alone, so releasing that claim deletes it
-// (releaseControllerSandbox).
+// (releaseControllerSandbox). A stop of the process that its launcher left unanswered
+// (runtime.ErrLauncherUnanswered, Suspend) has let the process go, so the claim is forgotten all
+// the same, and the release answers that error, for its caller to read as the stop made.
 func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	if err := k.Validate(); err != nil {
 		return fmt.Errorf("sandbox runtime: release: %w", err)
@@ -1266,13 +1282,19 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	if err := r.guardControllerVolumeReap(ctx, k.Claim); err != nil {
 		return err
 	}
+	var unanswered error
 	if k.Locator != nil {
+		// A stop its launcher left unanswered (runtime.ErrLauncherUnanswered) has let the process
+		// go (Suspend), so the claim is forgotten as after any stop, and the answer says so.
 		if err := r.Suspend(ctx, *k.Locator); err != nil {
-			return err
+			if !errors.Is(err, runtime.ErrLauncherUnanswered) {
+				return err
+			}
+			unanswered = err
 		}
 	}
 	r.forget(k.Claim)
-	return r.releaseControllerSandbox(ctx, k.Claim)
+	return errors.Join(unanswered, r.releaseControllerSandbox(ctx, k.Claim))
 }
 
 // releaseControllerSandbox deletes token's Sandbox when the store holds it as this project's

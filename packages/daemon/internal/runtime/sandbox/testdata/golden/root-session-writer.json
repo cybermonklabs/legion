@@ -77,6 +77,22 @@
               }
             ],
             "image": "ghcr.io/cybermonklabs/legion-worker@sha256:1d10089a0000000000000000000000000000000000000000000000000000beef",
+            "livenessProbe": {
+              "exec": {
+                "command": [
+                  "/opt/legion/bin/legion",
+                  "launcher",
+                  "alive",
+                  "--heartbeat",
+                  "/var/run/legion/roles/.homes/.launcher-heartbeat",
+                  "--max-age",
+                  "1m0s"
+                ]
+              },
+              "failureThreshold": 3,
+              "periodSeconds": 30,
+              "timeoutSeconds": 10
+            },
             "name": "roles",
             "resources": {
               "limits": {
