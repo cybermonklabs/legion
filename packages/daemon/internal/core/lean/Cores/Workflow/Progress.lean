@@ -339,8 +339,11 @@ def NoHolds (s : State) : Prop :=
 
 /-- What a running task that waits for nothing carries between facts, which the next fact's settle cannot recompute:
 its owed start (M1), the open run of its step (M3, or the report taken that M7 and M8 read), its acceptance, its
-merge into another issue's branch (M7), or that it has not started (place 0: M6's wait on its needs, or the engine's
-start of it, M9). -/
+merge into another issue's branch (M7; Go leaves such a task at its merge with nothing owed by design,
+`engine_phase_start.go:151-170`, `doc.go:670-673`), or that it has not started (place 0: M6's wait on its needs, or the
+engine's start of it, M9). A new pull request that takes the own-pull-request place of a task at its merge starts the
+merger on it after the cutover (LEGION 2026-12-18 23:31Z; `infra-6532/merger-no-pull-refused`); until that lands, the
+state is a named finding (`Writes.ReviewRoutes.gitHub_route_breaks`). -/
 def IdleCarried (s : State) (t : Task) : Prop :=
   StartOwed s t ∨ OpenRunAt s t ∨ phaseAt t = Accepting ∨
     (phaseAt t = Merging ∧ s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = true) ∨
