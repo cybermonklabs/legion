@@ -169,6 +169,22 @@ type Deps struct {
 	// Persistence the caller hands, which keeps its builder's), the ygo server's lines
 	// (Server.Logger) and the lease lines of the service's duty loops.
 	Logger *slog.Logger
+	// Dedicated dials a connection of its own that pg_stat_activity names applicationName, for the
+	// room sync's NOTIFY sender (roomSyncSender): cmd/dispatch passes a dial of store.Dedicated on
+	// its process's listener pool, a test storetest.Dedicated. New refuses a Store with no
+	// Dedicated, since a listener pool of the service's own would dial a connection no count of the
+	// process's includes.
+	Dedicated func(ctx context.Context, applicationName string) (*pgx.Conn, error)
+	// Horizon is the event horizon's pool (events.HorizonPurpose) the block-index tick observes the
+	// event log through (blockIndexHorizon): cmd/dispatch passes the one its API server observes
+	// through, and closes it. Nil observes through one New declares beside Store's pool itself,
+	// which ClosePools closes.
+	Horizon *store.PurposePool
+	// Budget is the test process's connection budget the document pools of the store New builds
+	// open under (store.Budget.Of): cmd/dispatch passes the one DISPATCH_TEST_POOL_BUDGET gives it.
+	// The zero Budget, as every deployment and every test leaves it, opens them at production's
+	// sizes. It does not reach a Persistence the caller hands.
+	Budget store.Budget
 	// NoCompactionQueue builds the service with its compaction queue shut as New starts it, as
 	// Shutdown leaves it: no load or commit of the service notes a document there, so the service
 	// schedules no compaction of its own, on its clock or at its Shutdown (SchedulesCompaction). A
@@ -236,9 +252,21 @@ type Service struct {
 	srv         *roomServer
 	store       *store.Store
 	persistence VersionedStore
-	events      *events.Broker
-	identity    identity.Identity
-	origins     text.Origins
+	// pools are the document pools of the store the service loads, appends and compacts through
+	// (its persistence's documentPools), which the service's own room loads, compaction checks and
+	// warm-up of the appends take their connections from too.
+	pools documentPools
+	// dedicated dials the room sync sender's connection (Deps.Dedicated), and horizonPool is the
+	// pool blockIndexHorizon observes through (Deps.Horizon).
+	dedicated   func(ctx context.Context, applicationName string) (*pgx.Conn, error)
+	horizonPool *store.PurposePool
+	// owned is the purpose pools New declared itself, which ClosePools closes: the document pools
+	// of the store it built (Deps.Persistence nil), and the event horizon pool where Deps gave none.
+	// A pool the caller handed it is the caller's to close.
+	owned    []*store.PurposePool
+	events   *events.Broker
+	identity identity.Identity
+	origins  text.Origins
 	// formGate is the form gate of The Spec that each carry of an approval asks (SetFormGate),
 	// nil until api.NewSpecForm sets it: a carry with no gate writes nothing (writeCarriedReview).
 	formGate          atomic.Pointer[FormGate]
@@ -1160,6 +1188,9 @@ var shutdownServiceHook func(*Service)
 // New constructs the ygo server used by Dispatch's document API and websocket
 // endpoint.
 func New(deps Deps) *Service {
+	if deps.Store != nil && deps.Dedicated == nil {
+		panic("docs.New: Deps.Dedicated is required with a Store: it dials the room sync's NOTIFY sender from the process's listener pool (cmd/dispatch passes a dial of store.Dedicated on its own, a test storetest.Dedicated)")
+	}
 	settle := deps.Settle
 	if settle <= 0 {
 		settle = DefaultSettle
@@ -1200,16 +1231,29 @@ func New(deps Deps) *Service {
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
 	processID := uuid.NewString()
 	persist := deps.Persistence
+	var owned []*store.PurposePool
 	if persist == nil {
-		pg := NewPgVersioned(deps.Store)
+		pg := newPgVersioned(deps.Store, deps.Budget)
 		pg.processID = processID
 		pg.closeMargin = cmp.Or(deps.CloseMargin, closeMargin)
 		pg.logger = deps.Logger
 		persist = pg
+		owned = append(owned, pg.pools.compaction, pg.pools.roomAppends, pg.pools.rooms)
+	}
+	// The block-index tick's horizon pool is the caller's where it gives one; a service over a
+	// store that is given none declares its own beside the store's pool.
+	horizonPool := deps.Horizon
+	if deps.Store != nil && horizonPool == nil {
+		horizonPool = store.NewPurposePool(deps.Store.Pool, events.HorizonPurpose)
+		owned = append(owned, horizonPool)
 	}
 	service := &Service{
 		store:             deps.Store,
 		persistence:       persist,
+		pools:             persist.pgVersioned().pools,
+		dedicated:         deps.Dedicated,
+		horizonPool:       horizonPool,
+		owned:             owned,
 		processID:         processID,
 		events:            deps.Events,
 		identity:          deps.Identity,
@@ -1487,11 +1531,35 @@ func (s *Service) RoomFigures() RoomFigures {
 		figures.Preloads++
 		return true
 	})
-	if s.store != nil && s.store.Pool != nil {
-		rooms, roomAppends := s.store.Pool.RoomPoolStats()
-		figures.Pools = RoomPoolFigures{RoomAppends: poolFigures(roomAppends), Rooms: poolFigures(rooms)}
-	}
+	rooms, roomAppends := s.RoomPoolStats()
+	figures.Pools = RoomPoolFigures{RoomAppends: poolFigures(roomAppends), Rooms: poolFigures(rooms)}
 	return figures
+}
+
+// RoomPools is the rooms pool and the room-appends pool of the store the service loads and appends
+// through (RoomsPurpose, RoomAppendsPurpose): a caller that counts the connections in use beside
+// the shared pool's counts these (store.ConnectionUseOf), as cmd/dispatch's shutdown does.
+func (s *Service) RoomPools() (rooms, roomAppends *store.PurposePool) {
+	return s.pools.rooms, s.pools.roomAppends
+}
+
+// RoomPoolStats is the rooms and the room-appends pools' Stat (RoomPools), each nil while its pool
+// has not been opened: reading them opens neither, so a reader of the room figures costs no
+// connection.
+func (s *Service) RoomPoolStats() (rooms, roomAppends *pgxpool.Stat) {
+	return s.pools.rooms.Stat(), s.pools.roomAppends.Stat()
+}
+
+// ClosePools closes the purpose pools New declared itself (Service.owned) - the document pools of
+// the store it built, and the event horizon pool where Deps gave none - each once
+// every connection of it in use has come back. A pool the caller handed it is the caller's to
+// close. Shutdown calls it once its drain is done; a caller that drains with Drain, so that the
+// requests it still serves keep reading documents, calls it once nothing it serves can use them,
+// before the shared pool closes (cmd/dispatch's closePool). Closing twice does nothing more.
+func (s *Service) ClosePools() {
+	for _, pool := range s.owned {
+		pool.Close()
+	}
 }
 
 // poolFigures is stat as PoolFigures; nil, a pool not opened yet, is all zeros.
@@ -1507,12 +1575,12 @@ func poolFigures(stat *pgxpool.Stat) PoolFigures {
 	}
 }
 
-// ShutdownDrainBudget bounds the part of Shutdown that waits on document work - each room's durable
+// ShutdownDrainBudget bounds the part of Drain that waits on document work - each room's durable
 // appends landing, and the settlements owed - inside whatever deadline its caller
 // passes. It is sized 5 s short of the document service's own budget (cmd/dispatch's
-// documentShutdownTimeout), so a burst of writes still landing when Shutdown begins - not only the
+// documentShutdownTimeout), so a burst of writes still landing when Drain begins - not only the
 // ones already queued - has room to finish: the live durableAppends counter waits for every append
-// a room's writer records, whenever Shutdown's scan found the room, not just the ones it already
+// a room's writer records, whenever Drain's scan found the room, not just the ones it already
 // held. A settlement it cuts short, and the close of its room's editors that follows it, get what
 // is left of the caller's deadline, so a caller's deadline has to exceed it. The budget runs on
 // Deps.Clock, the real clock in production. Deps.ShutdownDrainDeadline, which only a test process
@@ -1520,45 +1588,57 @@ func poolFigures(stat *pgxpool.Stat) PoolFigures {
 // whatever Deps.Clock is, as socketWriteTimeout arms the socket deadlines.
 const ShutdownDrainBudget = 9 * time.Second
 
-// Shutdown stops queued settlements and runs one worker per loaded room inside the drain budget:
-// it waits for the room's durable appends to land, reads whether the room's document owes a
-// settlement, settles it if so, and closes the editors connected to the room once that settlement
-// has returned. Shutdown then joins the settlements and evictions already running and flushes
-// ygo's document persistence workers.
-//
-// Each room spends the budget on its own work alone: a room whose append is slow to store, or
-// whose editor keeps sending updates, leaves only its own settlement to the next process, never
-// another room's, and Shutdown returns that room's drain error. A room with an editor connected
-// is settled while it is still loaded and only then closed: ygo's CloseRoom evicts the room as it
-// closes its peers, and a settlement does not load a room during shutdown, so a room closed first
-// would leave its settlement to the next process. An edit made while its room settles is left to
-// that process too. The one load Shutdown makes is for a document whose settlement this process
-// had armed when Shutdown found it: a cold write (publishLiveWrite) arms one with no room
-// resident, and its timer would have loaded the room when it fired, so Shutdown's settlement of
-// that document loads the room in the timer's place (settleRoomWithin's mayLoad).
-//
-// A settlement the budget cuts short is not lost. Its database work is cancelled and its
-// transaction rolls back, and the pending-settlement row the document's updates wrote
-// (markSettlementPending) arms it again on the room's next load (onLoadDocument) or at the next
-// resumption (RunSettlementResumption). For each document that owed a settlement Shutdown logs
-// whether it settled or was left to resume; once the caller's deadline has passed it cannot read
-// that back, and its error names those documents.
-//
-// The compaction queue takes no note and starts no compaction once Shutdown begins, and drops the
-// documents it held, which a later process compacts. A compaction already running finishes within
-// ctx, and is cancelled once ctx ends; either way Shutdown returns only after the queue's worker
-// has, so nothing of it outlives the store's pools, which its caller closes next.
+// Shutdown stops the service: it drains it (Drain), then closes the pools it declared
+// (ClosePools). A drain that ends in an error can leave a worker holding a connection of those
+// pools, and closing a pool waits for every connection of it in use, so the pools then close
+// behind Shutdown's return, once their connections have come back.
 func (s *Service) Shutdown(ctx context.Context) error {
 	if shutdownStartedHook != nil {
 		shutdownStartedHook(s)
 	}
-	// Registered first, so it runs after every other deferred step of the shutdown.
 	defer func() {
 		if shutdownServiceHook != nil {
 			shutdownServiceHook(s)
 		}
 	}()
-	// Last, whichever way Shutdown returns: closing a room may yet have something to send. The
+	if err := s.Drain(ctx); err != nil {
+		go s.ClosePools()
+		return err
+	}
+	s.ClosePools()
+	return nil
+}
+
+// Drain stops queued settlements and runs one worker per loaded room inside the drain budget:
+// it waits for the room's durable appends to land, reads whether the room's document owes a
+// settlement, settles it if so, and closes the editors connected to the room once that settlement
+// has returned. Drain then joins the settlements and evictions already running and flushes
+// ygo's document persistence workers. It leaves the service's pools open (ClosePools).
+//
+// Each room spends the budget on its own work alone: a room whose append is slow to store, or
+// whose editor keeps sending updates, leaves only its own settlement to the next process, never
+// another room's, and Drain returns that room's drain error. A room with an editor connected
+// is settled while it is still loaded and only then closed: ygo's CloseRoom evicts the room as it
+// closes its peers, and a settlement does not load a room during shutdown, so a room closed first
+// would leave its settlement to the next process. An edit made while its room settles is left to
+// that process too. The one load Drain makes is for a document whose settlement this process
+// had armed when Drain found it: a cold write (publishLiveWrite) arms one with no room
+// resident, and its timer would have loaded the room when it fired, so Drain's settlement of
+// that document loads the room in the timer's place (settleRoomWithin's mayLoad).
+//
+// A settlement the budget cuts short is not lost. Its database work is cancelled and its
+// transaction rolls back, and the pending-settlement row the document's updates wrote
+// (markSettlementPending) arms it again on the room's next load (onLoadDocument) or at the next
+// resumption (RunSettlementResumption). For each document that owed a settlement Drain logs
+// whether it settled or was left to resume; once the caller's deadline has passed it cannot read
+// that back, and its error names those documents.
+//
+// The compaction queue takes no note and starts no compaction once Drain begins, and drops the
+// documents it held, which a later process compacts. A compaction already running finishes within
+// ctx, and is cancelled once ctx ends; either way Drain returns only after the queue's worker
+// has, so nothing of it outlives the store's pools, which its caller closes next.
+func (s *Service) Drain(ctx context.Context) error {
+	// Last, whichever way Drain returns: closing a room may yet have something to send. The
 	// awareness relay sends what it still holds - the removals the rooms' closes made, and what
 	// ygo's shutdown drained from the rooms' relay lanes - through the sender, so it closes first.
 	defer func() {
@@ -1567,7 +1647,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	}()
 	s.compactions.shutDown()
 	defer s.compactions.awaitStopped(ctx)
-	// loadedRoom is a room as Shutdown found it: the generation its settlement runs at, whether an
+	// loadedRoom is a room as Drain found it: the generation its settlement runs at, whether an
 	// editor was connected, and whether its settlement was armed.
 	type loadedRoom struct {
 		name       string
@@ -1606,7 +1686,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		// owed is whether each room's document owed a settlement; a room missing from it could
 		// not read that.
 		owed = make(map[string]bool, len(loaded))
-		// drainErr is a durable append the budget did not see through, which Shutdown cannot
+		// drainErr is a durable append the budget did not see through, which Drain cannot
 		// leave to a later load; a settlement it cuts short it can.
 		drainErr error
 		// workers counts the rooms' workers below. Nothing stops it: Shutdown starts every one
@@ -4081,7 +4161,7 @@ func (s *Service) issueOpen(ctx context.Context, q store.Queryer, artifactID str
 // is live, the count could include a delete that committed between the two: the instance would
 // record it, be published after the delete, and take keystrokes while the document was deleted
 // that nothing would refuse once a restore had cleared the mark. q is the pool that owns loads
-// (Pool.Rooms), as the load's other reads are.
+// (RoomsPurpose), as the load's other reads are.
 func readLiveDeletes(ctx context.Context, q store.Queryer, artifactID string) (int64, error) {
 	var deletes int64
 	if err := q.QueryRow(ctx, `

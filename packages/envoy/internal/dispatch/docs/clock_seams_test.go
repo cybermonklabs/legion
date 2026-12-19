@@ -67,7 +67,7 @@ func requireDueAt(t *testing.T, fake *clocktest.Fake, what string, due time.Time
 func TestDepsClockIsTheRealClockUnlessATestHandsOne(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Settle = 0
 	production := newSeamService(t, deps)
 	if production.clock != clock.Real() {
@@ -81,7 +81,7 @@ func TestDepsClockIsTheRealClockUnlessATestHandsOne(t *testing.T) {
 	}
 
 	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 123456789, time.UTC))
-	deps = testServiceDeps(database)
+	deps = testServiceDeps(t, database)
 	deps.Clock = fake
 	faked := newSeamService(t, deps)
 	if faked.clock != clock.Clock(fake) {
@@ -101,7 +101,7 @@ func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Settle, deps.Clock = settle, fake
 	service := newSeamService(t, deps)
 	service.SetFormGate(formKept)
@@ -136,13 +136,13 @@ func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 func TestADeadlineSeamLeftZeroIsMainsBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	production := newSeamService(t, testServiceDeps(database))
+	production := newSeamService(t, testServiceDeps(t, database))
 	if production.srv.PeerWriteTimeout != peerWriteTimeout || production.srv.CloseFrameTimeout != 0 || !production.shutdownDrain.IsZero() {
 		t.Fatalf("a service given no deadline hands ygo a write bound of %v and a close-frame bound of %v and drains under %q, want production's: peerWriteTimeout, %v, for the write and zero for the others",
 			production.srv.PeerWriteTimeout, production.srv.CloseFrameTimeout, production.shutdownDrain, peerWriteTimeout)
 	}
 	none := clock.DeadlineAt(time.Time{}, false)
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.PeerWriteDeadline, deps.CloseFrameDeadline, deps.ShutdownDrainDeadline = none, none, none
 	unbounded := newSeamService(t, deps)
 	if unbounded.srv.PeerWriteTimeout != math.MaxInt64 || unbounded.srv.CloseFrameTimeout != math.MaxInt64 || unbounded.shutdownDrain != none {
@@ -287,7 +287,7 @@ func TestASettlementUnderTheHooksNamesItsTransactionAndRunsItsHookOnceItEnds(t *
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	// An unmoved fake, so no settle timer starts a settlement of its own: the row settles itself.
 	deps.Clock, deps.TestHooks = clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)), true
 	service := newSeamService(t, deps)
@@ -365,7 +365,7 @@ func TestAnExcerptPassOnAFakeClockAnswersItsRetryOnTheWallClock(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	document := owedDocuments(t, database, 1)[0]
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Clock = clocktest.New(time.Date(2020, 1, 1, 9, 0, 0, 0, time.UTC))
 	service := newSeamService(t, deps)
 	deferred := service.excerptMoment()
@@ -397,10 +397,10 @@ func TestShutdownsDrainEndsAtItsDeadlineOnTheWallClockWhateverDepsClockIs(t *tes
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	appends := &heldStore{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
+	appends := &heldStore{VersionedStore: testVersioned(t, database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
 	// Past for the wall clock and a year ahead for the fake: armed on the wall clock the drain ends
 	// at once, armed on the fake it never ends, and the shared wait below names it.
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Persistence = appends
 	deps.Clock = clocktest.New(time.Date(2020, 1, 1, 9, 0, 0, 0, time.UTC))
 	deps.ShutdownDrainDeadline = clock.DeadlineAt(time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC), true)

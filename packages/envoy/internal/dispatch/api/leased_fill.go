@@ -192,7 +192,7 @@ const unleasedFillRetry = 30 * time.Second
 // store wraps a missing progress row in (pass.Gone), so no name, table or sentinel of a fill is
 // written here.
 //
-// Why it takes no lease and reserves no connection of store.LeasePoolSize: a session lease exists
+// Why it takes no lease and reserves no connection of duty.LeasePoolSize: a session lease exists
 // to keep a second process from walking the same range for hours behind the first (as the
 // embeddings and search items fills do, runLeasedFill). Here, each batch of the pass is a short
 // transaction on the shared pool that acquires the advisory transaction lock the projections'

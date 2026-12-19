@@ -39,7 +39,7 @@ func TestApprovalRequestFollowsDocumentVersions(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
+		documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Clock: newFixedStartFake()})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
@@ -169,7 +169,7 @@ func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 		t.Run(flow.name, func(t *testing.T) {
 			var documentService *docs.Service
 			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-				documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
+				documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Clock: newFixedStartFake()})
 				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				return documentService
 			})
@@ -335,7 +335,7 @@ func TestARewordlessHandBackKeepsTheQuestionsRevision(t *testing.T) {
 		t.Run(flow.name, func(t *testing.T) {
 			var documentService *docs.Service
 			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-				documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
+				documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Clock: newFixedStartFake()})
 				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				return documentService
 			})
@@ -529,7 +529,7 @@ func TestHeaderReviewAnswersMovedApprovalAskBeforeTheAgentHandsItBack(t *testing
 		t.Run(review.name, func(t *testing.T) {
 			var documentService *docs.Service
 			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-				documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
+				documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Clock: newFixedStartFake()})
 				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				return documentService
 			})
@@ -618,7 +618,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		doc := &document{clock: newFixedStartFake(), broker: events.NewBroker(), project: "TEST"}
 		doc.handler, doc.database = newInteractionHandler(t, func(database *store.Store) docs.API {
 			doc.documentService = docs.New(docs.Deps{
-				Store: database, Events: doc.broker, Clock: doc.clock,
+				Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: doc.broker, Clock: doc.clock,
 				Identity: headerIdentity(database),
 			})
 			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), doc.documentService) })
@@ -999,7 +999,7 @@ func eventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
-			Listen: database.Pool.Listener,
+			Listen: storetest.Listener(t, database.Pool),
 			// No role is claimed here, so a role route counts as reached with nothing sent and the
 			// role's topic is what the event records (unclaimedRoles). An outbox with no reader at
 			// all leaves every role route pending, which would leave a routed event unpublished.

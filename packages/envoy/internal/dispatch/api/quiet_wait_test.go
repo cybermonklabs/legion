@@ -233,9 +233,9 @@ func quietWaitRoomUpdate(t *testing.T) {
 	appends := &heldAppends{release: release, started: make(chan struct{}), stored: make(chan struct{})}
 	var documentService *docs.Service
 	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		appends.PgVersioned = docs.NewPgVersioned(database)
+		appends.PgVersioned = testVersioned(t, database)
 		documentService = docs.New(docs.Deps{
-			Store: database, Persistence: appends, Identity: headerIdentity(database), Settle: xidFixtureSettlesNothing,
+			Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: appends, Identity: headerIdentity(database), Settle: xidFixtureSettlesNothing,
 		})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService

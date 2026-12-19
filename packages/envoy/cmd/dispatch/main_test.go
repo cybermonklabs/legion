@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -1010,7 +1011,7 @@ func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 func TestDispatchHandlerReportsDisconnectedNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &bus.Client{}, presence: newStreamPresence(streamUnknown)}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), healthPoolOf(t, database), clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &bus.Client{}, presence: newStreamPresence(streamUnknown)}, nil, nil, "", nil, nil, issuers{}, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
@@ -1050,12 +1051,12 @@ func TestHealthzNamesAMissingStream(t *testing.T) {
 				client = &bus.Client{}
 			}
 			for _, db := range []struct {
-				store  *store.Store
+				health *store.PurposePool
 				status int
 				ok     string
-			}{{database, http.StatusOK, "true"}, {nil, http.StatusServiceUnavailable, "false"}} {
+			}{{healthPoolOf(t, database), http.StatusOK, "true"}, {nil, http.StatusServiceUnavailable, "false"}} {
 				response := httptest.NewRecorder()
-				handler := dispatchHandler(http.NewServeMux(), metrics.New(), db.store, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: row.presence}, nil, nil, "", nil, nil, issuers{}, nil)
+				handler := dispatchHandler(http.NewServeMux(), metrics.New(), db.health, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: row.presence}, nil, nil, "", nil, nil, issuers{}, nil)
 				handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 				var body map[string]json.RawMessage
 				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
@@ -1169,7 +1170,7 @@ func TestDispatchHandlerReportsTheFileStore(t *testing.T) {
 	probe := func(store files.Store) (int, map[string]any) {
 		t.Helper()
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, store, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), healthPoolOf(t, database), clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, store, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var health map[string]any
 		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 			t.Fatalf("decode health response: %v", err)
@@ -1200,7 +1201,7 @@ func TestDispatchHandlerReportsEachIssuersDiscovery(t *testing.T) {
 	probe := func(configured issuers) (int, map[string]any) {
 		t.Helper()
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, configured, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), healthPoolOf(t, database), clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, configured, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var health map[string]any
 		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 			t.Fatalf("decode health response: %v", err)
@@ -1240,7 +1241,7 @@ func TestHealthzReportsTheBuildCommitAndTheAppliedSchemaVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const commit = "0123456789abcdef0123456789abcdef01234567"
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), healthPoolOf(t, database), clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, nil, issuers{}, nil)
 	probe := func() map[string]any {
 		t.Helper()
 		response := httptest.NewRecorder()
@@ -1385,11 +1386,16 @@ type gitHubReadsHealth struct {
 	GitHub json.RawMessage `json:"github"`
 }
 
-// probeGitHubReads answers one /healthz from database and reads, returning its status and body.
+// probeGitHubReads answers one /healthz from database's health pool (healthPoolOf) and reads,
+// returning its status and body. A nil database is a process with none, and so no health pool.
 func probeGitHubReads(t *testing.T, database *store.Store, reads *gitHubReads) (int, gitHubReadsHealth) {
 	t.Helper()
+	var pool *store.PurposePool
+	if database != nil {
+		pool = healthPoolOf(t, database)
+	}
 	response := httptest.NewRecorder()
-	dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, reads).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	dispatchHandler(http.NewServeMux(), metrics.New(), pool, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, reads).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var health gitHubReadsHealth
 	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {
 		t.Fatalf("decode health response %s: %v", response.Body.String(), err)
@@ -1461,12 +1467,9 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 			t.Fatalf("connect NATS: %v", err)
 		}
 		t.Cleanup(client.Close)
-		pool, err := database.Pool.Outbox()
-		if err != nil {
-			t.Fatalf("open the outbox's pool: %v", err)
-		}
+		pool := openOutboxPool(t, database)
 		publisher := outbox.New(outbox.Deps{
-			Store: &store.Store{Pool: pool}, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener,
+			Store: &store.Store{Pool: pool}, Publisher: client, Broker: events.NewBroker(), Listen: storetest.Listener(t, database.Pool),
 			StoodBy: stoodBy,
 		})
 		ctx, cancel := context.WithCancel(context.Background())
@@ -1474,7 +1477,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 		go func() { publisher.Run(ctx); close(done) }()
 		stop := func() { cancel(); <-done }
 		t.Cleanup(stop)
-		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown)}, publisher, nil, "", nil, nil, issuers{}, nil), stop: stop}
+		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), healthPoolOf(t, database), clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown)}, publisher, nil, "", nil, nil, issuers{}, nil), stop: stop}
 	}
 	probe := func(p *process) bool {
 		t.Helper()
@@ -1526,18 +1529,19 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 // reads the body whatever the status.
 func TestHealthzReportsThatWritesTakeIdempotencyKeys(t *testing.T) {
 	t.Parallel()
-	closed := storetest.Open(t)
-	testwait.Returns(t, "every connection of the closed database's pool to come back, so the pool closes", closed.Pool.Close)
+	// A closed health pool is the probe of a process whose shutdown closed its pools.
+	closed := healthPoolOf(t, storetest.Open(t))
+	closed.Close()
 	for name, probe := range map[string]struct {
-		database *store.Store
-		status   int
+		health *store.PurposePool
+		status int
 	}{
-		"a database":        {storetest.Open(t), http.StatusOK},
+		"a database":        {healthPoolOf(t, storetest.Open(t)), http.StatusOK},
 		"a closed database": {closed, http.StatusServiceUnavailable},
 		"no database":       {nil, http.StatusServiceUnavailable},
 	} {
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), probe.database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), probe.health, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		if response.Code != probe.status {
 			t.Errorf("healthz with %s: status %d, want %d", name, response.Code, probe.status)
 		}
@@ -1599,7 +1603,7 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 		defer connection.Release()
 	}
 
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), healthPoolOf(t, database), clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 	client := &http.Client{Timeout: 3 * time.Second}
 	started := time.Now()
@@ -1656,7 +1660,7 @@ func TestHealthzAnswersWhilePostgresStopsAnswering(t *testing.T) {
 
 	// The zero clock.Deadline keeps the probe's bound at store.HealthProbeTimeout on the real clock,
 	// as main arms it: that bound is what this row tests.
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), healthPoolOf(t, database), clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 	// The shared pool's own round trip is the control: the link works right up to the outage.
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -1721,7 +1725,7 @@ func TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering(t *testing.T) 
 	bucket := unansweringBucket{filestest.NewMemory()}
 	// The zero clock.Deadline keeps the probe's bound at store.HealthProbeTimeout on the real clock,
 	// as main arms it: that bound is what this row tests.
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.Deadline{}, natsHealth{}, nil, bucket, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), healthPoolOf(t, database), clock.Deadline{}, natsHealth{}, nil, bucket, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 
 	client := &http.Client{Timeout: 3 * time.Second}
@@ -1964,22 +1968,23 @@ var twoBuildCLIDir string
 // test's Dispatch server, or, run by the e2e harness with iapFixtureServeEnv set, is a Dispatch
 // process of the signed-IAP pair (iap_fixture_entry_test.go). It sets the package's default
 // -parallel (dispatchTestParallelism) before parsing the command line, so an explicit -parallel
-// still wins. It starts selected builds, and, before running the tests, makes Open's template and
-// the package's two filled templates, the boot test's (issueSessionsBootTemplate) and
-// restoreTemplate (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under
-// storetest.MainEager, so no test pays for them: made by that test's OpenFilled, restoreTemplate's
-// write and fill of the short specs would be in the test's own time. So making it here moves them
-// out of that test, and saves no work. Every run of the binary that runs the tests pays for it,
-// 0.45 to 0.7 s in the pod, where the write and the fill took about 0.35 s in the test's first
-// leaf: the rest is the template's copy of Open's and storetest's checks of it. That is paid by a
-// run of other tests by name too, such as dispatch_alone_test's run of the rows whose bound is on
-// time, alone (BUILD.bazel). The tests run through mergewindowtest.Run, whose origin each
-// merge-window harness copies. A
-// copy run as the server makes neither template: it runs main and exits before MainEager. Only
-// TestMain makes a server of a copy a test starts: without it, such a copy runs the tests, each of
-// which starts copies that run them again. dispatchCopy refuses to start a copy in such a process
-// (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain and
-// TestACopyStartedAsTheIAPFixtureRunsTheRealEntry fail in such a build by name.
+// still wins, and opens each test's store under the cut decorator, as main opens the pool it
+// serves from (asof.WithCutDecorator). It starts selected builds, and, before running the tests,
+// makes Open's template and the package's two filled templates, the boot test's
+// (issueSessionsBootTemplate) and restoreTemplate (TestKeywordVersionsRestoreWritesEachWholeVectorBack),
+// under storetest.MainEager, so no test pays for them: made by that test's OpenFilled,
+// restoreTemplate's write and fill of the short specs would be in the test's own time. So making
+// it here moves them out of that test, and saves no work. Every run of the binary that runs the
+// tests pays for it, 0.45 to 0.7 s in the pod, where the write and the fill took about 0.35 s in
+// the test's first leaf: the rest is the template's copy of Open's and storetest's checks of it.
+// That is paid by a run of other tests by name too, such as dispatch_alone_test's run of the rows
+// whose bound is on time, alone (BUILD.bazel). The tests run through mergewindowtest.Run, whose
+// origin each merge-window harness copies. A copy run as the server makes neither template: it
+// runs main and exits before MainEager. Only TestMain makes a server of a copy a test starts:
+// without it, such a copy runs the tests, each of which starts copies that run them again.
+// dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
+// TestACopyStartedAsTheServerRunsMain and TestACopyStartedAsTheIAPFixtureRunsTheRealEntry fail in
+// such a build by name.
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {
@@ -1996,6 +2001,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	flag.Parse()
+	storetest.SetDefaultPoolOptions(asof.WithCutDecorator(storetest.DoneHistoryGate()))
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
 		code := mergewindowtest.Run(func() int { return storetest.MainEager(m, issueSessionsBootTemplate, restoreTemplate) })

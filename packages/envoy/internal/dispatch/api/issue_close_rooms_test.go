@@ -35,16 +35,17 @@ import (
 // (testwait.Receive).
 func runDocumentRoomSync(t *testing.T, database *store.Store, documentService *docs.Service) {
 	t.Helper()
-	listening := runDocumentRoomSyncDialing(t, documentService, documentListenerDial(database, documentService))
+	listening := runDocumentRoomSyncDialing(t, documentService, documentListenerDial(t, database, documentService))
 	testwait.Receive(t, "the document service's listener hub to listen", listening)
 }
 
 // documentListenerDial is documentService's listener connection as cmd/dispatch dials it: a
 // dedicated connection of database named for the process, which is what makes the process a
 // member of the room sync.
-func documentListenerDial(database *store.Store, documentService *docs.Service) func(context.Context) (*pgx.Conn, error) {
+func documentListenerDial(t testing.TB, database *store.Store, documentService *docs.Service) func(context.Context) (*pgx.Conn, error) {
+	dial := storetest.Dedicated(t, database.Pool)
 	return func(ctx context.Context) (*pgx.Conn, error) {
-		return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
+		return dial(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
 	}
 }
 
@@ -95,9 +96,10 @@ func TestClosingAnIssueClosesItsRoomsFromItsCommit(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{
-			Store:    database,
-			Identity: headerIdentity(database),
-			Settle:   pastTheRun,
+			Store:     database,
+			Dedicated: storetest.Dedicated(t, database.Pool),
+			Identity:  headerIdentity(database),
+			Settle:    pastTheRun,
 		})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
@@ -170,7 +172,7 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	settles := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Clock: settles})
+		documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Identity: headerIdentity(database), Clock: settles})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		wrapper.API = documentService
 		return wrapper
@@ -183,7 +185,7 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 
 	// The browser's room is on another process, which hears the close from its commit.
 	second := storetest.SecondProcess(t, database)
-	other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: pastTheRun, CloseMargin: margin})
+	other := docs.New(docs.Deps{Store: second, Dedicated: storetest.Dedicated(t, second.Pool), Identity: headerIdentity(second), Settle: pastTheRun, CloseMargin: margin})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), other) })
 	runDocumentRoomSync(t, second, other)
 	peer := connectBrowserPeer(t, other, issue.PrimaryArtifactID)

@@ -37,7 +37,7 @@ const (
 	// close of a connection the listener gives up.
 	DefaultPingTimeout = 5 * time.Second
 	// DefaultDialTimeout bounds each dial, Dial's own statements on the new connection included,
-	// such as the shared hub's naming of its connection (store.Pool.Dedicated). pgx bounds a
+	// such as the shared hub's naming of its connection (store.Dedicated). pgx bounds a
 	// connect alone, at two minutes (pgxpool's ConnectTimeout); a statement on a connection that
 	// went half-open after its connect waits until the operating system gives the socket up. A
 	// minute leaves a slow connect to a loaded database room to finish.
@@ -61,8 +61,9 @@ type Listener struct {
 	// caller forgets to set; the five Dispatch call sites set it all the same, so each reads at
 	// its own site which subsystem it is.
 	Owner string
-	// Dial opens the connection the listener hijacks for itself: a caller passes
-	// store.Pool.Listener, a test a proxy's dial.
+	// Dial opens the connection the listener holds for itself: a Dispatch caller passes a dial
+	// on its process's listener pool (store.Hijack, or store.Dedicated for the shared hub, which
+	// names its connection), a test its own or a proxy's dial.
 	Dial func(ctx context.Context) (*pgx.Conn, error)
 	// Channels are the channels one LISTEN statement names, spliced into it as written: they are
 	// the caller's own package constants, never a value read from the database or a request.

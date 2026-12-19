@@ -1073,7 +1073,7 @@ func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 	if err != nil {
 		t.Fatalf("open the call's one-connection pool: %v", err)
 	}
-	callStore := &store.Store{Pool: store.NewPool(opened)}
+	callStore := &store.Store{Pool: store.NewPool(opened, store.WithSameDecorators(deps.Store.Pool))}
 	// Registered before anything the caller registers over this store - a server's wait, a
 	// document service's shutdown - so that those run first and the pool closes after them. The
 	// close waits for every connection in use to come back, which a writer a failed row left held
@@ -1099,10 +1099,11 @@ func oneConnectionDocs(t *testing.T, deps Deps) (*docs.Service, uint32) {
 	t.Helper()
 	callStore, pid := oneConnectionStore(t, deps)
 	service := docs.New(docs.Deps{
-		Store:    callStore,
-		Events:   deps.Events,
-		Identity: deps.Identity,
-		Origins:  deps.Origins,
+		Store:     callStore,
+		Dedicated: storetest.Dedicated(t, callStore.Pool),
+		Events:    deps.Events,
+		Identity:  deps.Identity,
+		Origins:   deps.Origins,
 	})
 	// Registered after the store's close and so run before it, cleanups running last registered
 	// first, which leaves the service its connection while it shuts down.

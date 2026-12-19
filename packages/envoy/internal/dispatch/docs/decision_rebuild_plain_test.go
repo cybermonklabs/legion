@@ -49,7 +49,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	// The rollback assertions compare stored rows, so no background fold may change them.
 	resume := service.compactions.pause(ctx)
 	defer resume()
-	versioned := NewPgVersioned(service.store)
+	versioned := testVersioned(t, service.store)
 	// The fixture's settlement leaves the spec's room resident in this process, which the rebuild
 	// refuses as an open room (roomOpenHere). The history below is stored beside no room, as no
 	// editor holds a document that has gone this long between writes.

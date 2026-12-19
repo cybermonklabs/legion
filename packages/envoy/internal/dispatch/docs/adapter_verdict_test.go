@@ -175,7 +175,7 @@ func TestTheAdapterReportsEachUpdateAsStoredOrNot(t *testing.T) {
 			// (applyRemoteBatch, onLoadDocument, classifyDrained).
 			c := newVerdictCall(t)
 			update := paragraphUpdate()
-			c.commit(t, NewPgVersioned(c.database), update)
+			c.commit(t, testVersioned(t, c.database), update)
 			slot := c.service.prepareSuppressedPersistence(c.room)
 			c.service.finishSuppressedPersistence(slot, update)
 			c.calls(c.writersUpdate(1, update, true))

@@ -16,11 +16,11 @@ import (
 
 // LinkedStore is a store on database's own database whose statements tracer sees, and whose
 // connections all cross link: those of its pool, and those of each pool opened from its
-// configuration or a copy of it (store.Pool.Leases, store.Pool.Listener, the registry's pool
-// processes.Register opens). Each connection is dialed by database's own dial function, with the
-// context, network and address pgx hands it, so a database reached over TCP or over a unix socket
-// is reached as it is for database. Its pools keep no idle connection of their own, so a pool's
-// count is the connections its callers left there.
+// configuration or a copy of it (each store.PurposePool beside it, the lease and listener pools
+// among them, and the registry's pool processes.Register opens). Each connection is dialed by
+// database's own dial function, with the context, network and address pgx hands it, so a database
+// reached over TCP or over a unix socket is reached as it is for database. Its pools keep no idle
+// connection of their own, so a pool's count is the connections its callers left there.
 func LinkedStore(t testing.TB, database *store.Store, tracer pgx.QueryTracer) (*store.Store, *Link) {
 	t.Helper()
 	link := &Link{}

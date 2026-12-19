@@ -83,7 +83,7 @@ func TestEventCursorCheckReadsTheNewestEventAndTheCursorsRow(t *testing.T) {
 		t.Fatalf("the cursor's row time = %v, want %v", cursorAt, base.Add(time.Minute))
 	}
 
-	if _, err := database.Pool.Exec(ctx, `delete from events where id = $1`, ids[1]); err != nil {
+	if _, err := storetest.DeleteEvents(ctx, database.Pool, `delete from events where id = $1 returning id`, ids[1]); err != nil {
 		t.Fatalf("delete the cursor's row: %v", err)
 	}
 	maxID, cursorAt, err = EventCursorCheck(ctx, database.Pool, ids[1])
@@ -94,7 +94,7 @@ func TestEventCursorCheckReadsTheNewestEventAndTheCursorsRow(t *testing.T) {
 		t.Fatalf("with the cursor's row gone = %d, %v; want %d, nil", maxID, cursorAt, ids[2])
 	}
 
-	if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 		t.Fatalf("reset the event log: %v", err)
 	}
 	reset := seedLiveEvents(t, database, []liveEventSeed{{kind: "issue.created", actor: liveUser, payload: `{}`, at: base.Add(time.Hour)}})
@@ -190,7 +190,7 @@ func TestEventCursorCheckReadsOneLogWhenTheLogIsResetMidCheck(t *testing.T) {
 
 	oldLog := check(database.Pool)
 	resetting := &resetAfterFirstStatement{Queryer: database.Pool, reset: func() {
-		if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade`); err != nil {
+		if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 			t.Fatalf("reset the event log: %v", err)
 		}
 		seedLiveEvents(t, database, []liveEventSeed{{kind: "issue.created", actor: liveUser, payload: `{}`, at: base.Add(time.Hour)}})

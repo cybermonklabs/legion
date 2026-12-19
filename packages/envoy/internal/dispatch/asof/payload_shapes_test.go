@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // testdata/capture.sh writes both: the shape list, one row per event type and top-level key set
@@ -68,7 +69,9 @@ var shapeReaders = map[string]func(*shapeSeed){
 // takes from a key the shape has is the payload's value. A field whose key the shape lacks, or
 // holds as null, is the column's default, or a field that AbsentFields names for the routes that
 // answer the table. It is never another value. The present rows hold other values, so a shadow
-// that reads the row in place of the payload fails.
+// that reads the row in place of the payload fails. Each shape is read through both definitions
+// of a picked entity's shadow, its payload derivation (BindWith with no fill done) and its history
+// reader (every fill done), each in a world of its own.
 //
 // First the inventory: each row of the shape list whose type the shadows name has a reader here
 // and its captured event, and each captured event is such a row.
@@ -106,9 +109,14 @@ func TestEachShadowReadsEveryPayloadShapeProductionHolds(t *testing.T) {
 	w := newWorld(t)
 	defaults := &columnDefaults{w: w, values: map[string]any{}}
 	for _, shape := range shapes {
-		t.Run(shape.name(), func(t *testing.T) {
-			shapeReaders[shape.eventType](seedShape(t, w, defaults, readCapturedEvent(t, shape)))
-		})
+		for _, through := range []struct {
+			definition string
+			histories  store.HistoryDone
+		}{{"its payload derivation", 0}, {"its history reader", store.AllHistoriesDone}} {
+			t.Run(shape.name()+", "+through.definition, func(t *testing.T) {
+				shapeReaders[shape.eventType](seedShape(t, w, defaults, readCapturedEvent(t, shape), through.histories))
+			})
+		}
 	}
 }
 
@@ -116,13 +124,16 @@ func TestEachShadowReadsEveryPayloadShapeProductionHolds(t *testing.T) {
 // underscores, joined by dots ('issue.created', 'project.updated').
 var eventTypeLiteral = regexp.MustCompile(`'([a-z_]+(?:\.[a-z_]+)+)'`)
 
-// eventTypesTheShadowsName are the event types that the shadows' SQL names: the types whose events
-// a shadow reads.
+// eventTypesTheShadowsName are the event types that the shadows' SQL names, by either definition:
+// the types whose events a shadow reads.
 func eventTypesTheShadowsName() map[string]bool {
 	named := map[string]bool{}
-	sql := asof.Shadows(asof.CutAt(time.Now()), asof.ShadowedTables()...)
-	for _, match := range eventTypeLiteral.FindAllStringSubmatch(sql, -1) {
-		named[match[1]] = true
+	cut := asof.CutAt(time.Now())
+	for _, histories := range []store.HistoryDone{0, store.AllHistoriesDone} {
+		sql := asof.ShadowsWith(cut, histories, asof.ShadowedTables()...)
+		for _, match := range eventTypeLiteral.FindAllStringSubmatch(sql, -1) {
+			named[match[1]] = true
+		}
 	}
 	return named
 }
@@ -229,14 +240,16 @@ var (
 
 // shapeSeed is the world of one captured event: a transaction, rolled back when the subtest ends,
 // that holds the project ACME (the redaction's one project), the row of the event's owner, and
-// what the event's reader seeds. The cut is a second after the event.
+// what the event's reader seeds. The cut is a second after the event, and a read binds the shadows
+// with histories, the set of history fills done.
 type shapeSeed struct {
-	t        *testing.T
-	tx       pgx.Tx
-	defaults *columnDefaults
-	event    capturedEvent
-	payload  map[string]any
-	cut      asof.Cut
+	t         *testing.T
+	tx        pgx.Tx
+	defaults  *columnDefaults
+	event     capturedEvent
+	payload   map[string]any
+	cut       asof.Cut
+	histories store.HistoryDone
 	// issue, artifact and project are the event's owner as events holds it: the issue or the
 	// document that the envelope names, else the project for an event in the project's sequence
 	// (seq above 0), else none, as for a direct message.
@@ -244,9 +257,9 @@ type shapeSeed struct {
 	seq                      int
 }
 
-// seedShape opens the captured event's world: the project ACME and the row of the event's owner,
-// with values that are not the payload's.
-func seedShape(t *testing.T, w world, defaults *columnDefaults, event capturedEvent) *shapeSeed {
+// seedShape opens the captured event's world, whose reads bind the shadows with histories: the
+// project ACME and the row of the event's owner, with values that are not the payload's.
+func seedShape(t *testing.T, w world, defaults *columnDefaults, event capturedEvent, histories store.HistoryDone) *shapeSeed {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := w.database.Pool.Begin(ctx)
@@ -254,7 +267,8 @@ func seedShape(t *testing.T, w world, defaults *columnDefaults, event capturedEv
 		t.Fatalf("begin: %v", err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(ctx) })
-	s := &shapeSeed{t: t, tx: tx, defaults: defaults, event: event, payload: event.payload, cut: asof.CutAt(event.CreatedAt.Add(time.Second))}
+	s := &shapeSeed{t: t, tx: tx, defaults: defaults, event: event, payload: event.payload,
+		cut: asof.CutAt(event.CreatedAt.Add(time.Second)), histories: histories}
 	made := event.CreatedAt.Add(-24 * time.Hour)
 	s.exec(`insert into projects (key, name, default_assignee, gated_steps, created_at)
 		values ('ACME', 'ACME', 'present-assignee', '{spec}', $1)`, made)
@@ -321,10 +335,10 @@ func (s *shapeSeed) read(sql string, args ...any) []map[string]any {
 	return s.readAt(s.cut, sql, args...)
 }
 
-// readAt runs sql at cut, bound to the shadows.
+// readAt runs sql at cut, bound to the shadows with the seed's histories (BindWith).
 func (s *shapeSeed) readAt(cut asof.Cut, sql string, args ...any) []map[string]any {
 	s.t.Helper()
-	bound, err := asof.Bind(sql, cut)
+	bound, err := asof.BindWith(sql, cut, s.histories)
 	if err != nil {
 		s.t.Fatalf("bind (%s): %v", sql, err)
 	}

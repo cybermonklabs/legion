@@ -53,16 +53,20 @@ func (w *workTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.Tr
 	w.deletes = append(w.deletes, data.CommandTag.RowsAffected())
 }
 
-// tracedFill is the fill's pool on a database of the test's own, every statement of which moves
-// fake by step (workTracer).
+// tracedFill is the fill's pool (PoolPurpose) beside a traced copy of a database of the test's own,
+// every statement of which moves fake by step (workTracer): the purpose pool copies the copy's
+// configuration, its tracer with it.
 func tracedFill(t *testing.T, database *store.Store, fake *clocktest.Fake, step time.Duration) (*store.Pool, *workTracer) {
 	t.Helper()
 	tracer := &workTracer{fake: fake, step: step}
-	fill, err := storetest.Traced(t, database.Pool, tracer, nil).TextTrees()
+	traced := storetest.Traced(t, database.Pool, tracer, nil)
+	purpose := store.NewPurposePool(traced, PoolPurpose)
+	t.Cleanup(purpose.Close)
+	opened, err := purpose.Open()
 	if err != nil {
 		t.Fatalf("open the display tree fill's pool: %v", err)
 	}
-	return fill, tracer
+	return store.NewPool(opened, store.WithSameDecorators(traced)), tracer
 }
 
 // restRecorder is the rest of a pass on a fake clock: it records each rest it is asked for, with

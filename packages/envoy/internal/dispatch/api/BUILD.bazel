@@ -1048,6 +1048,7 @@ go_test(
         "as_of_cost_test.go",
         "as_of_documents_test.go",
         "as_of_equality_test.go",
+        "as_of_history_fill_test.go",
         "as_of_logs_test.go",
         "as_of_meaning_cost_test.go",
         "as_of_relations_test.go",
@@ -1057,6 +1058,7 @@ go_test(
         "as_of_threads_test.go",
         "as_of_token_test.go",
         "as_of_undated_writes_test.go",
+        "as_of_visibility_test.go",
         "ask_anchor_artifact_test.go",
         "ask_anchor_fixtures_test.go",
         "ask_anchor_spelling_test.go",
@@ -1213,6 +1215,7 @@ go_test(
         "coverage_test.go",
         "covered_repositories_test.go",
         "credential_requests_test.go",
+        "cut_log_count_test.go",
         "dashboard_builds_test.go",
         "database_clock_test.go",
         "decision_block_checks_test.go",
@@ -1342,6 +1345,7 @@ go_test(
         "handoffs_test.go",
         "heavy_document_write_test.go",
         "historical_approval_test.go",
+        "history_rows_test.go",
         "iap_socket_test.go",
         "id_prefix_test.go",
         "inbox_approval_gate_test.go",
@@ -2619,6 +2623,16 @@ filegroup(
 exports_files(
     ["testdata/asof_corpus_derive.test.sql"],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# The captured request lines the count's parser and the counting command test against.
+# keep
+exports_files(
+    ["testdata/cut-request-lines.txt"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/accesslog:__pkg__",
+        "//packages/envoy/internal/dispatch/accesslog/cmd/cutcount:__pkg__",
+    ],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

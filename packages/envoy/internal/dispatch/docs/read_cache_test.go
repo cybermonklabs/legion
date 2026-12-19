@@ -104,7 +104,7 @@ func docMarkdown(doc *crdt.Doc) string {
 func TestAStampChangesWhenAPruneAndAnAppendRepeatAVersionNumber(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	ctx := context.Background()
 	artifactID := createDocument(t, database, "one")
 	if empty := readStamp(t, versioned, artifactID); empty != (DocumentStamp{}) {
@@ -140,7 +140,7 @@ func TestAStampChangesWhenAPruneAndAnAppendRepeatAVersionNumber(t *testing.T) {
 func TestACompactionChangesTheStampAndKeepsTheDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	for _, test := range []struct {
 		name      string
 		agedUpTo  int64
@@ -183,7 +183,7 @@ func TestACompactionChangesTheStampAndKeepsTheDocument(t *testing.T) {
 func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	ctx := context.Background()
 	sameAsLoad := func(t *testing.T, artifactID string) *crdt.Doc {
 		t.Helper()
@@ -277,12 +277,12 @@ func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 	// tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	appendUpdates(t, versioned, artifactID, oversizedHistory(t)...)
 	if _, err := versioned.LoadDocument(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("load an over-cap history: %v, want ErrDocumentUnloadable", err)
 	}
-	service := newSchemaRepairService(database)
+	service := newSchemaRepairService(t, database)
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	letTheColdFoldFinish(t)
 	if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
@@ -367,6 +367,7 @@ func newReadCacheService(t *testing.T, database *store.Store, persistence Versio
 	t.Helper()
 	service := New(Deps{
 		Store:       database,
+		Dedicated:   storetest.Dedicated(t, database.Pool),
 		Persistence: persistence,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
@@ -435,7 +436,7 @@ func cacheEntry(t *testing.T, service *Service, artifactID string) *documentRead
 func TestColdReadAfterAnEditSeesTheEdit(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	persistence := &loadCountingStore{VersionedStore: versioned}
 	artifactID := createDocument(t, database, "before")
 	service := newReadCacheService(t, database, persistence)
@@ -474,7 +475,7 @@ func TestColdReadAfterAnEditSeesTheEdit(t *testing.T) {
 func TestRepeatedColdReadsLoadAnUnchangedDocumentOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	persistence := &loadCountingStore{VersionedStore: NewPgVersioned(database)}
+	persistence := &loadCountingStore{VersionedStore: testVersioned(t, database)}
 	artifactID := createDocument(t, database, "before")
 	service := newReadCacheService(t, database, persistence)
 	seedServiceText(t, service, artifactID, "# Heading\n\nbefore\n")
@@ -498,7 +499,7 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	persistence := &gatedLoadStore{
-		VersionedStore: NewPgVersioned(database),
+		VersionedStore: testVersioned(t, database),
 		entered:        make(chan struct{}, 3),
 		release:        make(chan struct{}),
 	}
@@ -553,7 +554,7 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 func TestPanickingColdLoadFailsTheRoomAndRecovers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	persistence := &panickingLoadStore{VersionedStore: NewPgVersioned(database)}
+	persistence := &panickingLoadStore{VersionedStore: testVersioned(t, database)}
 	artifactID := createDocument(t, database, "before")
 	service := newReadCacheService(t, database, persistence)
 	seedServiceText(t, service, artifactID, "before\n")
@@ -570,7 +571,7 @@ func TestColdLoadTimeoutIsServiceUnavailable(t *testing.T) {
 	// Not parallel: it writes the package variable coldReadTimeout, 20 ms here, which bounds every
 	// cold read in the process.
 	database := storetest.Open(t)
-	persistence := &timeoutLoadStore{VersionedStore: NewPgVersioned(database), started: make(chan struct{}, 1)}
+	persistence := &timeoutLoadStore{VersionedStore: testVersioned(t, database), started: make(chan struct{}, 1)}
 	artifactID := createDocument(t, database, "before")
 	service := newReadCacheService(t, database, persistence)
 	seedServiceText(t, service, artifactID, "before\n")
@@ -596,7 +597,7 @@ func TestColdLoadTimeoutIsServiceUnavailable(t *testing.T) {
 func TestColdReadSeesTheNewContentAfterPruneAndReappend(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	artifactID := createDocument(t, database, "one")
 	writer := newProofHistory(t, 101)
 	one, two, three := writer.write("one\n"), writer.write("two\n"), writer.write("three\n")
@@ -618,7 +619,7 @@ func TestColdReadSeesTheNewContentAfterPruneAndReappend(t *testing.T) {
 func TestColdReadSeesRebuildAndDeleteBetweenReads(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	persistence := &rebuildCaptureStore{VersionedStore: versioned}
 	artifactID := createDocument(t, database, "before\n")
 	service := newReadCacheService(t, database, persistence)
@@ -648,7 +649,7 @@ func TestColdReadSeesRebuildAndDeleteBetweenReads(t *testing.T) {
 func TestColdReadOnOneServiceSeesAnotherServicesWrite(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	artifactID := createDocument(t, database, "before")
 	writer := newReadCacheService(t, database, versioned)
 	reader := newReadCacheService(t, database, versioned)
@@ -668,7 +669,7 @@ func TestColdReadDoesNotLeakCallerMutations(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service := newReadCacheService(t, database, NewPgVersioned(database))
+	service := newReadCacheService(t, database, testVersioned(t, database))
 	seedServiceText(t, service, artifactID, "# Heading\n\nbefore\n")
 	blocks, err := service.Blocks(context.Background(), artifactID)
 	if err != nil || len(blocks) == 0 {
@@ -710,7 +711,7 @@ func cacheHas(service *Service, artifactID string) bool {
 func TestColdReadCacheEvictsTheLeastRecentlyReadDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	persistence := &loadCountingStore{VersionedStore: NewPgVersioned(database)}
+	persistence := &loadCountingStore{VersionedStore: testVersioned(t, database)}
 	service := newReadCacheService(t, database, persistence)
 	artifactIDs := make([]string, 10)
 	for index := range artifactIDs {
@@ -820,7 +821,7 @@ func (s *historyDecodeCountingStore) Load(ctx context.Context, room string) (per
 func TestAnAgentsTextReadOfAColdDocumentReadsItsAsksOnTheCachedRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	persistence := &historyDecodeCountingStore{VersionedStore: NewPgVersioned(database)}
+	persistence := &historyDecodeCountingStore{VersionedStore: testVersioned(t, database)}
 	artifactID := createDocument(t, database, "before")
 	service := newReadCacheService(t, database, persistence)
 	seedServiceText(t, service, artifactID, "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n")
@@ -862,7 +863,8 @@ func TestAnAgentsTextReadOfAColdDocumentReadsItsAsksOnTheCachedRead(t *testing.T
 		t.Fatalf("after the reads of the cached state the history was folded %d times and loaded %d times, want the first read's one fold alone", folds, loads)
 	}
 
-	stamp := readStamp(t, NewPgVersioned(database), artifactID)
+	reader := testVersioned(t, database)
+	stamp := readStamp(t, reader, artifactID)
 	corrupted, err := database.Pool.Exec(context.Background(), `
 		update doc_updates set update = '\xff'::bytea
 		where artifact_id = $1 and version = (select min(version) from doc_updates where artifact_id = $1) and version < $2
@@ -870,10 +872,10 @@ func TestAnAgentsTextReadOfAColdDocumentReadsItsAsksOnTheCachedRead(t *testing.T
 	if err != nil || corrupted.RowsAffected() != 1 {
 		t.Fatalf("corrupt the first stored update below the head: %v (%d rows)", err, corrupted.RowsAffected())
 	}
-	if _, err := NewPgVersioned(database).LoadDocument(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
+	if _, err := reader.LoadDocument(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("load the corrupted history: %v, want ErrDocumentUnloadable", err)
 	}
-	if after := readStamp(t, NewPgVersioned(database), artifactID); after != stamp {
+	if after := readStamp(t, reader, artifactID); after != stamp {
 		t.Fatalf("the stamp moved from %+v to %+v, want the head's row as it was", stamp, after)
 	}
 	read("a read of the cached state over a history that no longer decodes", false)

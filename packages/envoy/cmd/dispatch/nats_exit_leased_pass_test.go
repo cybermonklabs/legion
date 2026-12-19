@@ -36,10 +36,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	makeCIStateBucket(t, url)
 	hold := testnats.StartHandshakeHold(t, url)
 	publisher := connectDispatchPublisher(t, url, hold.URL())
-	leaseCallers, err := database.Pool.Leases()
-	if err != nil {
-		t.Fatalf("open the lease pool: %v", err)
-	}
+	leaseCallers := storetest.LeaseCallers(t, database.Pool)
 	ciReconcileLeases, err := leaseCallers.For("CI reconcile")
 	if err != nil {
 		t.Fatalf("reserve the CI reconcile pass's lease connection: %v", err)
@@ -106,7 +103,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	}
 	defer listener.Close()
 	server := &http.Server{Handler: http.NotFoundHandler()}
-	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	service := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker()})
 	type stopped struct {
 		deadline time.Time
 		err      error
@@ -116,7 +113,8 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	signal()
 	go func() {
 		ids <- goroutinetest.ID()
-		deadline, err := serveUntilStopped(ctx, signal, server, listener, service, database.Pool,
+		pools := processPools{shared: database.Pool, documents: service, leases: leaseCallers, health: healthPoolOf(t, database)}
+		deadline, err := serveUntilStopped(ctx, signal, server, listener, pools,
 			func(time.Time) {}, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
 		returned <- stopped{deadline, err, time.Now()}
 	}()

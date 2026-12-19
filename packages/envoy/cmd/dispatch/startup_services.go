@@ -6,6 +6,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -55,11 +57,17 @@ func (startup *startupState) prepareServices() {
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn)
 
 	broker := events.NewBroker()
+	listen := startup.listen
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
+		Dedicated: func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
+			return store.Dedicated(ctx, database.Pool, listen, applicationName)
+		},
+		Horizon: startup.horizon,
+		Budget:  startup.budget,
 	})
 	// The restoration main runs after this stage (restoreDecidedWordings) schedules settlements,
 	// whose version writes carry approvals, before the API is built: the form of The Spec is built
@@ -183,6 +191,8 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
+		Listen:         startup.listen,
+		Horizon:        startup.horizon,
 	}
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
 	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps

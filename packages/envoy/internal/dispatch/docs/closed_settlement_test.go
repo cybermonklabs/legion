@@ -97,7 +97,7 @@ func newClosedSettlementFixtureTo(t *testing.T, logger *slog.Logger) closedSettl
 		t.Fatalf("seed project CORE: %v", err)
 	}
 	artifactID := uuid.NewString()
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	versioned.logger = logger
 	held := &heldStore{
 		VersionedStore: versioned,
@@ -107,6 +107,7 @@ func newClosedSettlementFixtureTo(t *testing.T, logger *slog.Logger) closedSettl
 	}
 	service := New(Deps{
 		Store:       database,
+		Dedicated:   storetest.Dedicated(t, database.Pool),
 		Persistence: held,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
@@ -230,7 +231,9 @@ func (f closedSettlementFixture) settlementState() string {
 // storedText is the quoted rendering the document's stored updates fold to, or why it could not
 // be read: a diagnostic's reading, which fails no test.
 func (f closedSettlementFixture) storedText() string {
-	loaded, err := NewPgVersioned(f.database).Load(context.Background(), f.artifactID)
+	versioned := NewPgVersioned(f.database)
+	defer versioned.Close()
+	loaded, err := versioned.Load(context.Background(), f.artifactID)
 	if err != nil {
 		return fmt.Sprintf("unread: %v", err)
 	}

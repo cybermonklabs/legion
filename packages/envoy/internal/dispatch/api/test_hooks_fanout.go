@@ -163,7 +163,7 @@ func startTestHookFanout(s *server, lifetime context.Context) *testHookFanout {
 // wait returns once the listener has, after its lifetime ended.
 func (f *testHookFanout) wait() { f.running.Wait() }
 
-// dial opens the listening connection, from the pool's listener pool and so outside the shared
+// dial opens the listening connection, from the server's listener pool and so outside the shared
 // pool, listens, and then takes this process's lock on it. Listening first is what makes the lock
 // mean something to a caller: a lock it reads before it sends a call belongs to a connection that
 // was already listening, so that process hears the call. pglisten.Listener issues the same LISTEN
@@ -174,7 +174,7 @@ func (f *testHookFanout) dial(ctx context.Context) (*pgx.Conn, error) {
 	f.key = 0
 	clear(f.partial)
 	f.mu.Unlock()
-	conn, err := f.server.deps.Store.Pool.Listener(ctx)
+	conn, err := f.server.listen(ctx)
 	if err != nil {
 		return nil, err
 	}

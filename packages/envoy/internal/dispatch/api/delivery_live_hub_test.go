@@ -1929,7 +1929,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	// The event log restarts at id 1, as e2e/reset.ts resets it; then a title the view
 	// names changes, its event (id 1) below the relay's cursor.
 	firstReset := rig.mark()
-	if _, err := rig.database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
+	if _, err := rig.database.Pool.Exec(t.Context(), `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 		t.Fatalf("truncate events: %v", err)
 	}
 	patchHubIssue(t, rig.handler, key, map[string]any{"title": "Ship the widgets"})
@@ -1969,7 +1969,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	// after it waits on nothing more.
 	reset := rig.mark()
 	if _, err := rig.database.Pool.Exec(t.Context(), `
-		truncate events restart identity cascade;
+		truncate events restart identity cascade;`+storetest.ClearEventHistory+`
 		update issues set title = 'Ship every widget' where key = '`+key+`';
 		insert into events (project_key, seq, type, actor, payload, notify, created_at)
 		select 'HUB', n, 'user_state.updated', '{"kind":"user","id":"alice"}', '{}', false, now() - interval '1 hour'
@@ -2381,7 +2381,7 @@ func pidsOf(conns []*pgx.Conn) []int32 {
 // after it, so a wait that reads the LISTEN alone reads nothing once a wait before it, such as one
 // behind a held event horizon, has outlasted that period. The ping still says the LISTEN stands:
 // the listener pings a connection only once its LISTEN has succeeded there, and a recorded
-// connection runs no other statement before it (store.Pool.Listener hands the listener a new
+// connection runs no other statement before it (store.Hijack hands the listener a new
 // connection, hijacked from a pool that keeps none idle, so the pool never pings it). The wait
 // ends on that backend's LISTEN; the wait is the shared one (testwait.Until), at its own pace, and
 // its one bound is the test binary's deadline.
@@ -2738,10 +2738,10 @@ func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
 
 	// Another task: its own broker and documents, on the same database.
 	other := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: rig.database, Events: other, Origins: testOrigins, Settle: 20 * time.Millisecond})
+	documents := docs.New(docs.Deps{Store: rig.database, Dedicated: storetest.Dedicated(t, rig.database.Pool), Events: other, Origins: testOrigins, Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	deps, err := NewDeps(DepsInput{
-		Store: rig.database, Identity: headerIdentity(rig.database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: rig.database, Listen: storetest.ListenerPool(t, rig.database.Pool), Identity: headerIdentity(rig.database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: "https://dispatch.example", Docs: documents, Events: other,
 	})
 	if err != nil {

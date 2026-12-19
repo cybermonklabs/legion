@@ -99,7 +99,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 			t.Fatal(err)
 		}
 	}
-	documents := docs.New(docs.Deps{Store: f.db, Events: f.broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
+	documents := docs.New(docs.Deps{Store: f.db, Dedicated: storetest.Dedicated(t, f.db.Pool), Events: f.broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Error(err)
@@ -114,7 +114,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 		t.Fatal(err)
 	}
 	deps, err := api.NewDeps(api.DepsInput{
-		Store: f.db, Docs: documents, Events: f.broker, Identity: identity.HeaderIdentity{People: people},
+		Store: f.db, Listen: storetest.ListenerPool(t, f.db.Pool), Docs: documents, Events: f.broker, Identity: identity.HeaderIdentity{People: people},
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", EnvoyURL: listener.URL,
 		EnvoyAccountTokenFile:  listenerToken,
 		ListenerTakeoverWindow: time.Millisecond,
@@ -339,14 +339,17 @@ func (p *recipientPublisher) Request(subject string, item contracts.Envelope, _ 
 
 func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRecipients, stable ...bool) {
 	t.Helper()
-	pool, err := f.db.Pool.Outbox()
+	purpose := store.NewPurposePool(f.db.Pool, outbox.PoolPurpose)
+	testcleanup.Add(t, purpose.Close)
+	opened, err := purpose.Open()
 	if err != nil {
 		t.Fatal(err)
 	}
+	pool := store.NewPool(opened, store.WithSameDecorators(f.db.Pool))
 	publisher := &recipientPublisher{subjects: map[string][]string{}, actors: map[string]string{}, changed: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	box := outbox.New(outbox.Deps{Store: &store.Store{Pool: pool}, Broker: f.broker, Publisher: publisher, Listen: f.db.Pool.Listener})
+	box := outbox.New(outbox.Deps{Store: &store.Store{Pool: pool}, Broker: f.broker, Publisher: publisher, Listen: storetest.Listener(t, f.db.Pool)})
 	go func() { defer close(done); box.Run(ctx) }()
 	defer func() { cancel(); <-done }()
 	testwait.Until(t, "write events published", func() (int, bool) {

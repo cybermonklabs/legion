@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -30,7 +31,7 @@ const workflowFeedMark = "NO-ISSUE-0"
 // none.
 func workflowFeed(t *testing.T, c *consumer) (*WorkflowSignals, func()) {
 	t.Helper()
-	hub := &pglisten.Hub{Owner: "legionfacts workflow feed test", Dial: c.database.Pool.Listener}
+	hub := &pglisten.Hub{Owner: "legionfacts workflow feed test", Dial: storetest.Listener(t, c.database.Pool)}
 	feed := ListenForWorkflow(hub)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -186,7 +187,7 @@ func (state *startupState) serve() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
+	handler := dispatchHandler(routesHandler, met, state.health, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
@@ -215,7 +216,7 @@ func (state *startupState) serve() {
 	if embedder != nil {
 		embedderIdentity = embedder.Identity()
 	}
-	registration, err := joinRegistry(ctx, database, processes.Instance{
+	registration, err := joinRegistry(ctx, database, state.health, processes.Instance{
 		Commit:             buildCommit,
 		DashboardBuild:     dashboardBuild.Build,
 		SigningKeys:        signingKey.Fingerprints(),
@@ -278,7 +279,12 @@ func (state *startupState) serve() {
 		waitCancel()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
-	exitDeadline, err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
+	pools := processPools{shared: database.Pool, documents: documentService, features: []*store.PurposePool{state.listen, state.horizon},
+		leases: state.leaseCallers, health: state.health}
+	if state.outboxPurpose != nil {
+		pools.features = append(pools.features, state.outboxPurpose)
+	}
+	exitDeadline, err := serveUntilStopped(ctx, cancel, server, listener, pools, background.ArmExit, waitBackground, waitIntakes,
 		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
 	state.exitDeadline = exitDeadline
 	if err != nil {

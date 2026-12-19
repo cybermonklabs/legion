@@ -7,11 +7,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
 func (startup *startupState) openLeasePool() {
-	database := startup.database
 	// Two or more envoy-dispatch processes serve one Postgres and one NATS, so each background
 	// loop the later startup stages start either runs once overall or is deliberately
 	// per-process. The ones that must run once overall take a named lease on this pool for the
@@ -132,7 +132,7 @@ func (startup *startupState) openLeasePool() {
 	//     log's lock and move each row once), retirePlainRefreshTokens and restoreDecidedWordings
 	//     before this stage, repairIssueAsks after the parent status fix in buildAppContext, and
 	//     the embedding coverage pass (two processes' passes at once leave what one leaves).
-	leaseCallers, err := database.Pool.Leases()
+	leaseCallers, err := store.NewLeaseCallers(startup.leasePool, duty.LeasePoolSize)
 	if err != nil {
 		slog.Error("dispatch: open the lease pool for the maintenance loops", "error", err)
 		os.Exit(1)
@@ -142,7 +142,7 @@ func (startup *startupState) openLeasePool() {
 
 // reserveLeases reserves a lease-pool connection for every caller by name at boot, before any
 // loop starts, whether or not this configuration runs its loop. The inventory is in the
-// store.LeasePoolSize comment (internal/dispatch/store/pool.go). The reserve helper ends the
+// duty.LeasePoolSize comment (internal/dispatch/duty/exclusive.go). The reserve helper ends the
 // process if a name has reserved one already, and store.LeaseCallers.Complete refuses to serve
 // unless the reservations are exactly the pool's size.
 //

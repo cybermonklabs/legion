@@ -7,52 +7,12 @@ import (
 	"github.com/sjawhar/envoy/oplimit"
 )
 
-func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {
-	t.Parallel()
-	rows := storeLimitValues()
-	readCount := func(name string) int {
-		value, ok := rows[name]
-		if !ok {
-			t.Fatalf("missing store limit %q", name)
-		}
-		count, err := strconv.Atoi(value)
-		if err != nil {
-			t.Fatalf("store limit %q = %q, want a count", name, value)
-		}
-		return count
-	}
-
-	sum := 0
-	for _, name := range []string{
-		"sharedPoolSize", "RoomsPoolSize", "roomAppendsPoolSize", "healthPoolSize", "LeasePoolSize",
-		"outboxPoolSize", "compactionPoolSize", "textTreePoolSize", "registryPoolSize", "horizonPoolSize",
-		"listenerConnections", "HNSWFreezeConnections",
-	} {
-		sum += readCount(name)
-	}
-	if total := readCount("ConnectionsPerProcess"); sum != total {
-		t.Errorf("pool rows sum to %d, printed ConnectionsPerProcess is %d", sum, total)
-	}
-}
-
+// The store declares the shared pool's size alone: each purpose pool's size is its user's row
+// (Purpose), and the connections one process opens are cmd/dispatch's row.
 func TestOperatingLimitsMatchesEachOwningConstant(t *testing.T) {
 	t.Parallel()
 	want := map[string]int{
-		"sharedPoolSize":            sharedPoolSize,
-		"RoomsPoolSize":             RoomsPoolSize,
-		"roomAppendsPoolSize":       roomAppendsPoolSize,
-		"healthPoolSize":            healthPoolSize,
-		"LeasePoolSize":             LeasePoolSize,
-		"outboxPoolSize":            outboxPoolSize,
-		"compactionPoolSize":        compactionPoolSize,
-		"textTreePoolSize":          textTreePoolSize,
-		"registryPoolSize":          registryPoolSize,
-		"horizonPoolSize":           horizonPoolSize,
-		"listenerConnections":       listenerConnections,
-		"HNSWFreezeConnections":     HNSWFreezeConnections,
-		"ConnectionsPerProcess":     ConnectionsPerProcess,
-		"2 * ConnectionsPerProcess": 2 * ConnectionsPerProcess,
-		"listenerConnections - 1":   listenerConnections - 1,
+		"SharedPoolSize": SharedPoolSize,
 	}
 	got := storeLimitValues()
 	for name, count := range want {

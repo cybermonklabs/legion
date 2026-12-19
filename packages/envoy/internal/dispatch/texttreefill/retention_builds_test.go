@@ -219,7 +219,7 @@ func TestRetentionKeepsTheVersionOfALiveBuildThatRecordsNoVersion(t *testing.T) 
 	database := afterRollbackToAnUnrecordedBuild(t)
 	seed(t, database, `insert into server_processes (instance, commit) values (gen_random_uuid(), 'rolled-back')`)
 
-	pass(context.Background(), database.Pool, unpaced(), "N2")
+	pass(context.Background(), database.Pool, fillPurpose(t, database), unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("with a process of an unrecorded build in the fleet the retention left %v, want %v", got, want)
 	}
@@ -235,7 +235,7 @@ func TestRetentionKeepsTheVersionOfALiveBuildThatRecordsNoVersion(t *testing.T) 
 func TestRetentionKeepsTheVersionOfAnUnknownBuildAfterItsProcessesStop(t *testing.T) {
 	database := afterTheRolledBackBuildStopped(t)
 
-	pass(context.Background(), database.Pool, unpaced(), "N2")
+	pass(context.Background(), database.Pool, fillPurpose(t, database), unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("with the unknown build before N2 stopped the retention left %v, want %v", got, want)
 	}
@@ -255,13 +255,13 @@ func TestRetentionDropsTheVersionBelowOnceTheBuildBeforeItIsRecorded(t *testing.
 		values (gen_random_uuid(), 'long-gone', now() - interval '30 minutes', now() - make_interval(secs => %f) - interval '1 minute')`,
 		store.OwnerLockLegacyWindow.Seconds()))
 
-	pass(context.Background(), database.Pool, unpaced(), "N2")
+	pass(context.Background(), database.Pool, fillPurpose(t, database), unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("with the build before N2 unknown the retention left %v, want %v", got, want)
 	}
 
 	bootBuild(t, database, "N3", 0)
-	pass(context.Background(), database.Pool, unpaced(), "N3")
+	pass(context.Background(), database.Pool, fillPurpose(t, database), unpaced(), "N3")
 	if got, want := versionCounts(t, database), (map[int]int{9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("with N2 at 9 the build before N3 the retention left %v, want %v", got, want)
 	}
@@ -280,7 +280,7 @@ func TestRetentionKeepsTheVersionOfAnUnknownBuildStillInTheFleetBehindANewerBuil
 	bootBuild(t, database, "N1", time.Hour)
 	bootBuild(t, database, "N2", 0)
 
-	pass(context.Background(), database.Pool, unpaced(), "N2")
+	pass(context.Background(), database.Pool, fillPurpose(t, database), unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("with an unknown build in the fleet behind N1 the retention left %v, want %v", got, want)
 	}
@@ -328,7 +328,7 @@ func TestRetentionKeepsTheVersionOfAnAnnouncedBuildNoProcessOfWhichRuns(t *testi
 			path.served(t, database)
 			bootBuild(t, database, "N2", time.Hour)
 
-			pass(ctx, database.Pool, unpaced(), "N2")
+			pass(ctx, database.Pool, fillPurpose(t, database), unpaced(), "N2")
 			if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
 				t.Errorf("with the announced build before N2 unknown the retention left %v, want %v", got, want)
 			}
@@ -338,7 +338,7 @@ func TestRetentionKeepsTheVersionOfAnAnnouncedBuildNoProcessOfWhichRuns(t *testi
 
 			announce(t, database, "N2", 50*time.Minute)
 			bootBuild(t, database, "N3", 0)
-			pass(ctx, database.Pool, unpaced(), "N3")
+			pass(ctx, database.Pool, fillPurpose(t, database), unpaced(), "N3")
 			if got, want := versionCounts(t, database), (map[int]int{9: 2}); !reflect.DeepEqual(got, want) {
 				t.Errorf("with N2 at 9 the build before N3 the retention left %v, want %v", got, want)
 			}
@@ -425,7 +425,7 @@ func TestRetentionKeepsThePreviousUnknownAnnouncementAfterThisBuildIsAnnounced(t
 	// A stop-path rollback runs rolled-back again; its announcer writes no duplicate row.
 	bootBuild(t, database, "N2", time.Hour)
 
-	pass(ctx, database.Pool, unpaced(), "N2")
+	pass(ctx, database.Pool, fillPurpose(t, database), unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("with the last announcement unknown the retention left %v, want %v", got, want)
 	}
@@ -437,7 +437,7 @@ func TestRetentionKeepsThePreviousUnknownAnnouncementAfterThisBuildIsAnnounced(t
 	}
 
 	announce(t, database, "N2", 30*time.Minute)
-	pass(ctx, database.Pool, unpaced(), "N2")
+	pass(ctx, database.Pool, fillPurpose(t, database), unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("after recorded N2 is announced the retention left %v, want %v", got, want)
 	}
@@ -449,7 +449,7 @@ func TestRetentionKeepsThePreviousUnknownAnnouncementAfterThisBuildIsAnnounced(t
 	}
 
 	bootBuild(t, database, "N3", 0)
-	pass(ctx, database.Pool, unpaced(), "N3")
+	pass(ctx, database.Pool, fillPurpose(t, database), unpaced(), "N3")
 	if got, want := versionCounts(t, database), (map[int]int{9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("with N2 the last other announcement, N3's retention left %v, want %v", got, want)
 	}
@@ -471,7 +471,7 @@ func TestRetentionKeepsTheUnknownBuildAfterAStalledRollIsUndone(t *testing.T) {
 	seed(t, database, `delete from server_processes where commit = 'rolled-back'`)
 	announce(t, database, "N2", 30*time.Minute)
 
-	pass(ctx, database.Pool, unpaced(), "N2")
+	pass(ctx, database.Pool, fillPurpose(t, database), unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("after a stalled roll is undone the retention left %v, want %v", got, want)
 	}

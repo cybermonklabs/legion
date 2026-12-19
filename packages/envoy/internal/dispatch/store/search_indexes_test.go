@@ -330,13 +330,13 @@ const testOwnConnections = "search-index-budget-test"
 // A search index build that waits past its lock watch's first reading, beside a shared pool every
 // other connection of which is held, holds no connection to Postgres outside that pool: the watch
 // waits for a connection of the pool (searchIndexWatchConn) rather than dial one of its own, so a
-// build adds none to ConnectionsPerProcess. The store's pool has three connections and is the one
-// pool the store opens, so three is its budget. The test holds two of them, and a writer's
-// transaction of the test's own holds ROW EXCLUSIVE on search_items, so the first build takes the
-// third and waits for that writer for as long as it lives, as a concurrent build waits for every
-// older writer of its table. The store's clock is a fake, so the watch reads only when the test
-// moves it, and pg_stat_activity, read on a connection of the test's own, lists every backend of
-// the test's database but the test's own:
+// build adds none to testlimits.ConnectionsPerProcess. The store's pool has three connections and
+// is the one pool the store opens, so three is its budget. The test holds two of them, and a
+// writer's transaction of the test's own holds ROW EXCLUSIVE on search_items, so the first build
+// takes the third and waits for that writer for as long as it lives, as a concurrent build waits
+// for every older writer of its table. The store's clock is a fake, so the watch reads only when
+// the test moves it, and pg_stat_activity, read on a connection of the test's own, lists every
+// backend of the test's database but the test's own:
 //   - at the watch's first reading, 12 s into the wait at pgmigrate.IndexBuildLockTimeout, the
 //     watch waits for a connection of the pool, its wait bounded at pgmigrate.LockTimeout on the
 //     fake, and three backends are listed, not four;

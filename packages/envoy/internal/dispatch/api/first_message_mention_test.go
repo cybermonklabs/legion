@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -160,10 +161,11 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	holders := roles.NewBuckets(client, roles.Windows{})
+	listen := storetest.Listener(t, database.Pool)
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener,
+			Store: database, Publisher: client, Broker: events.NewBroker(), Listen: listen,
 			RoleClaims: holders, Sessions: holders, KeptLanes: client,
 		}).Run(ctx)
 	}()

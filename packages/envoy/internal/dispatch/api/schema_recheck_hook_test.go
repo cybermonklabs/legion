@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // schemaRecheckHook is the path of the schema-admission re-check's hook at /api/v1; it answers
@@ -63,7 +64,7 @@ func TestTheSchemaRecheckHookAnswersWhatOnePassOfTheServiceClosed(t *testing.T) 
 	t.Parallel()
 	var scripted *scriptedRecheck
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		service := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, TestHooks: true})
+		service := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: time.Hour, TestHooks: true})
 		shutDownAtEnd(t, service)
 		scripted = &scriptedRecheck{Service: service}
 		return scripted

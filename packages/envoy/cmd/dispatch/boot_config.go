@@ -281,9 +281,9 @@ type bootConfig struct {
 	// it.
 	ReconcileAtStart bool
 	// PoolBudget is how many connections this process may open to Postgres in all, which its pools
-	// scale to (store.WithPoolBudget), zero for production's sizes; only DISPATCH_TEST_POOL_BUDGET,
-	// under the test hooks, sets it, which cmd/dispatch's test harness sets
-	// (startDispatchProcessWith).
+	// scale to (openServerStore, store.NewBudget), zero for production's sizes; only
+	// DISPATCH_TEST_POOL_BUDGET, under the test hooks, sets it, which cmd/dispatch's test harness
+	// sets (startDispatchProcessWith).
 	PoolBudget int
 	// PoolIdle is how long an idle connection in this process's Postgres pools stays open before
 	// pgxpool retires it (store.WithMaxConnIdleTime), zero to keep DATABASE_URL's idle time and

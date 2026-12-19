@@ -349,10 +349,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		return events != nil && events.PushBound && jobs != nil && jobs.PushBound
 	})
 
-	callers, err := database.Pool.Leases()
-	if err != nil {
-		t.Fatalf("open the lease pool: %v", err)
-	}
+	callers := storetest.LeaseCallers(t, database.Pool)
 	leases := func(t *testing.T, name string) duty.Leases {
 		t.Helper()
 		pool, err := callers.For(name)

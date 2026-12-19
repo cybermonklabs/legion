@@ -27,7 +27,7 @@ func (startup *startupState) configureWakes() {
 	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
 	// one connection per process can answer for that, so the woken loops' wakes and the document
 	// rooms' room sync are registered on the one hub. The delivery hub and the event stream relay
-	// still hold listener connections of their own (store.Pool.Listener).
+	// still hold listener connections of their own, from the same listener pool (store.Hijack).
 	//
 	// A wake is registered only for a loop that will read it: with no embedder embedqueue.Run
 	// returns at once, without NATS or the GitHub App no delivery intake starts to route by the
@@ -37,7 +37,7 @@ func (startup *startupState) configureWakes() {
 	listenerHub := &pglisten.Hub{
 		Owner: "dispatch",
 		Dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
+			return store.Dedicated(ctx, database.Pool, startup.listen, docs.ListenerApplicationPrefix+documentService.ProcessID())
 		},
 	}
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}

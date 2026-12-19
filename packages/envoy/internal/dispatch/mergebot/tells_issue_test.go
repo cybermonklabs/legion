@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func issueTellingRig(t *testing.T, key string) *stagingRig {
@@ -27,7 +28,7 @@ func issueTellingRig(t *testing.T, key string) *stagingRig {
 	}
 	database := &store.Store{Pool: r.p}
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	r.b.Teller = api.NewMergeBotTeller(api.Deps{Store: database, Docs: documents, Events: broker})
 	r.group.Members[1].Head = strings.Repeat("b", 40)

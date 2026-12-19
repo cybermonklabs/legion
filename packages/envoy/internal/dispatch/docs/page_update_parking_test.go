@@ -30,7 +30,7 @@ func openGuardedPageRoom(t *testing.T, invalid bool) (*Service, string, *statusF
 	logs, logger := testLogger(slog.LevelWarn)
 	database := storetest.Open(t)
 	room := createDocument(t, database, "Earlier.")
-	appendUpdates(t, NewPgVersioned(database), room, f.base)
+	appendUpdates(t, testVersioned(t, database), room, f.base)
 	service := newTestServiceOnTo(t, database, logger)
 	service.settle = time.Hour
 	server := newTestServer(t, service)
@@ -53,11 +53,11 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 	room := createDocument(t, database, "Earlier.")
 	f := makeGuardedHistory(t, true)
 	lockStore := storetest.SingleConnection(t, database)
-	versioned := NewPgVersioned(lockStore)
+	versioned := testVersioned(t, lockStore)
 	logs, logger := testLogger(slog.LevelWarn)
 	versioned.logger = logger
 	appendUpdates(t, versioned, room, f.base)
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Persistence, deps.Logger, deps.Settle = versioned, logger, time.Hour
 	service := New(deps)
 	service.SetFormGate(formKept)
@@ -164,7 +164,7 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 		t.Fatal(err)
 	}
 	requireGuardedClient(t, crdt.EncodeStateAsUpdateV1(restarted.srv.GetDoc(room), nil), f.client, f.clock, false)
-	checked, err := NewPgVersioned(database).Load(ctx, room)
+	checked, err := testVersioned(t, database).Load(ctx, room)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestAValidParkedPageUpdateIsKeptUntilItsPredecessorArrives(t *testing.T) {
 					t.Fatal("predecessor page refused")
 				}
 			case "catch-up":
-				appendUpdates(t, NewPgVersioned(storetest.SecondProcess(t, s.store)), room, f.predecessor)
+				appendUpdates(t, testVersioned(t, storetest.SecondProcess(t, s.store)), room, f.predecessor)
 				if _, e := s.catchUpRoom(context.Background(), s.store.Pool, room, s.srv.GetDoc(room)); e != nil {
 					t.Fatal(e)
 				}
@@ -221,7 +221,7 @@ func TestAValidParkedPageUpdateIsKeptUntilItsPredecessorArrives(t *testing.T) {
 				if e := s.srv.CloseRoom(room, true); e != nil {
 					t.Fatal(e)
 				}
-				appendUpdates(t, NewPgVersioned(s.store), room, f.predecessor)
+				appendUpdates(t, testVersioned(t, s.store), room, f.predecessor)
 				s = newTestServiceOn(t, storetest.SecondProcess(t, s.store))
 				s.settle = time.Hour
 				if e := s.warmLiveDocument(context.Background(), room); e != nil {

@@ -28,8 +28,9 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// openFill is a migrated database of this test's own and the pool the pass works through, holding
-// no stored text but the ones the test seeds. The migrations seed the lens catalogue
+// openFill is a migrated database of this test's own and the pool the pass works through - Run's, a
+// pool of PoolPurpose beside the database's under its decorators, closed after the test ends -
+// holding no stored text but the ones the test seeds. The migrations seed the lens catalogue
 // (20261123174710 and 20261123174720), whose kinds' words and sources' standards and references
 // are stored texts the pass takes as it takes any other, so openFill deletes those rows: each test
 // counts the texts it seeded.
@@ -37,11 +38,20 @@ func openFill(t *testing.T) (*store.Store, *store.Pool) {
 	t.Helper()
 	database := storetest.Open(t)
 	seed(t, database, `delete from graph_nodes where kind in ('`+kindLensKind+`', '`+kindConstraint+`')`)
-	fill, err := database.Pool.TextTrees()
+	opened, err := fillPurpose(t, database).Open()
 	if err != nil {
 		t.Fatalf("open the display tree fill's pool: %v", err)
 	}
-	return database, fill
+	return database, store.NewPool(opened, store.WithSameDecorators(database.Pool))
+}
+
+// fillPurpose is the display tree fill's pool beside database's, as Run declares it (PoolPurpose),
+// closed after the test ends: the pool a pass the test runs opens its fill through.
+func fillPurpose(t *testing.T, database *store.Store) *store.PurposePool {
+	t.Helper()
+	purpose := store.NewPurposePool(database.Pool, PoolPurpose)
+	t.Cleanup(purpose.Close)
+	return purpose
 }
 
 // seed runs each statement against the database, failing the test on the first that will not run.
@@ -621,13 +631,13 @@ func TestTheRetentionWaitsUntilThisBuildsFillHasFinished(t *testing.T) {
 	stopped := newRestRecorder(fake)
 	stopped.stop = func(rests int) bool { return rests == 0 }
 
-	pass(ctx, database.Pool, stopped.pace(discard), "current")
+	pass(ctx, database.Pool, fillPurpose(t, database), stopped.pace(discard), "current")
 	if counts := versionCounts(t, database); counts[now-2] != 5 || counts[now] != 2 {
 		t.Fatalf("a pass stopped after its first batch left %v, want the 5 rows of version %d kept and the 2 trees of that batch at %d",
 			counts, now-2, now)
 	}
 
-	pass(ctx, database.Pool, newRestRecorder(fake).pace(discard), "current")
+	pass(ctx, database.Pool, fillPurpose(t, database), newRestRecorder(fake).pace(discard), "current")
 	if counts := versionCounts(t, database); len(counts) != 2 || counts[now-1] != 5 || counts[now] != 6 {
 		t.Errorf("the pass that finished the fill left %v, want 5 rows at version %d and 6 at %d and none at %d",
 			counts, now-1, now, now-2)

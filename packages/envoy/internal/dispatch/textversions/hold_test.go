@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -33,11 +34,12 @@ import (
 // standby's clock to each tick, ten times, one for each event, and each try finds the first's hold
 // live and is refused. The first's clock never moves, so its hold is never renewed: its expiry is
 // planted a day ahead once it holds, so the hold stays live on the database's clock however long a
-// loaded machine takes over the ten tries. Then the first dies with its hold held: its pool closes,
-// so no renewal and no release of its reaches the database, and its context ends, and the lapse
-// its TTL would bring is planted (expires_at = now()). The second takes the hold at its first tick
-// after the lapse, on its clock, and writes the next events, and the cursor row's holder, once it
-// names the second, never names the first again.
+// loaded machine takes over the ten tries. Then the first dies with its hold held: its pools close,
+// its store's and the lease pool its hold's statements run on (Config.Leases), so no renewal and
+// no release of its reaches the database, and its context ends, and the lapse its TTL would bring
+// is planted (expires_at = now()). The second takes the hold at its first tick after the lapse, on
+// its clock, and writes the next events, and the cursor row's holder, once it names the second,
+// never names the first again.
 //
 // The 60 s of the name is a fact of the configuration, read from the constants and on no clock: a
 // dead holder's hold lapses holdOptions.TTL after its last renewal, and a standby takes a lapsed
@@ -92,6 +94,7 @@ func TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds(t *testing.T)
 		t.Fatalf("the standby wrote a batch while the first held the hold:\n%s", second.Log())
 	}
 
+	first.leases.Close()
 	first.db.Pool.Close()
 	first.Stop(t)
 	// The dead holder's hold lapses as holdOptions.TTL passing with no renewal leaves it: its
@@ -731,10 +734,12 @@ func (r *renewalsApart) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuery
 // fillProcess is the fill one serving process runs (Run, through textversionstest.StartFill), on a
 // store of the test's own, so two of them take turns on the hold through the database as two
 // processes do. Its serving is the process's, open until the test closes it where startFill did
-// not.
+// not. Its leases is the lease pool the fill takes, renews and releases its hold on
+// (Config.Leases): a pool of its own beside db's, so a test whose process dies closes both.
 type fillProcess struct {
 	*textversionstest.Fill
 	db      *store.Store
+	leases  *pgxpool.Pool
 	serving chan struct{}
 }
 
@@ -764,10 +769,7 @@ func startFillFor(t, owner *testing.T, db *store.Store, released <-chan struct{}
 	if serving {
 		close(process.serving)
 	}
-	callers, err := db.Pool.Leases()
-	if err != nil {
-		t.Fatalf("open the lease pool: %v", err)
-	}
+	callers := storetest.LeaseCallers(owner, db.Pool)
 	leases, err := ReserveLeases(callers)
 	if err != nil {
 		t.Fatalf("reserve the keyword fill's lease-pool connections: %v", err)
@@ -780,6 +782,7 @@ func startFillFor(t, owner *testing.T, db *store.Store, released <-chan struct{}
 		Released: released,
 	}
 	configure(&config)
+	process.leases = config.Leases
 	process.Fill = textversionstest.StartFill(owner, func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error {
 		config.Events, config.Logger = wake, logger
 		return Run(ctx, config)
@@ -795,7 +798,7 @@ func startFillFor(t, owner *testing.T, db *store.Store, released <-chan struct{}
 // release's notification.
 func releasedWake(t *testing.T, db *store.Store) <-chan struct{} {
 	t.Helper()
-	hub := &pglisten.Hub{Owner: "textversions test", Dial: db.Pool.Listener}
+	hub := &pglisten.Hub{Owner: "textversions test", Dial: storetest.Listener(t, db.Pool)}
 	wake := make(chan struct{}, 1)
 	hub.Handle(duty.HoldReleasedChannel, func(payload string) {
 		if payload != fillHoldName {

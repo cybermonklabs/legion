@@ -39,15 +39,18 @@ func (startup *startupState) startOutbox() {
 		"Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
 	if natsClient != nil {
-		outboxPool, err := database.Pool.Outbox()
+		// The outbox's own pool (outbox.PoolPurpose), which serves under the shared pool's
+		// decorators.
+		startup.outboxPurpose = store.NewPurposePool(database.Pool, startup.budget.Of(outbox.PoolPurpose))
+		outboxPool, err := startup.outboxPurpose.Open()
 		if err != nil {
 			slog.Error("dispatch: open the events outbox's pool", "error", err)
 			os.Exit(1)
 		}
-		deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
+		deps := startup.roleHolderDeps(&store.Store{Pool: store.NewPool(outboxPool, store.WithSameDecorators(database.Pool))})
 		deps.Publisher = natsClient
 		deps.Broker = broker
-		deps.Listen = database.Pool.Listener
+		deps.Listen = startup.listenDial
 		deps.KeptLanes = natsClient
 		deps.PostIssueMessage = func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
 			post := postSystemMessage.Load()

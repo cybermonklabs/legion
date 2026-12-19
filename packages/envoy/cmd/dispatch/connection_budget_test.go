@@ -36,7 +36,7 @@ const budgetTakeOverWithin = 15 * time.Second
 // testlimits.MaxProcessesAtOnce Dispatch processes on one database and one NATS server, each with
 // its pools scaled to the budget the smallest server a suite runs on gives it
 // (testlimits.MinServerConnections plus the server's superuser reserve, where testlimits.PoolBudget
-// gives store.MinBudget, every pool at its smallest), boot, serve load at once, hand both delivery
+// gives testlimits.MinBudget, every pool at its smallest), boot, serve load at once, hand both delivery
 // intakes' durables over from a dead holder, and drain the outbox, and none is read holding more
 // than that budget: on every read, every 100 ms from before the first start until the outbox has
 // drained, no process holds more connections to Postgres than its budget.
@@ -52,8 +52,8 @@ const budgetTakeOverWithin = 15 * time.Second
 // Its application_name is not the process's either: Dispatch names some of its pools' connections
 // itself, whatever the connection string sets - dispatch-rooms, dispatch-room-appends,
 // dispatch-compaction and dispatch-health, the same in every process
-// (store.Pool.openSeparateLocked) - and its shared
-// listener and room-sync sender by a process id it mints at boot (store.Pool.Dedicated,
+// (store.PurposePool.Open, each pool's Purpose) - and its shared
+// listener and room-sync sender by a process id it mints at boot (store.Dedicated,
 // docs.ListenerApplicationPrefix). So pg_stat_activity gives the row only the database's count of
 // client backends, its sampler's own left out, which it logs. The processes together stay inside
 // that server's connections less the reserve and the suite's own testlimits.SuiteHeadroom whenever
@@ -76,7 +76,7 @@ const budgetTakeOverWithin = 15 * time.Second
 //     both delivery hold rows locked, so process 1's two takings of them (duty.TryHold) queue and
 //     are let go at one moment, and its two take-overs run at once: each holds its consumer lease's
 //     connection while its SetToken takes another, which is what the lease pool's minimum of four
-//     is argued from for all three intakes (minimumPoolSizes, internal/dispatch/store/pool.go).
+//     is argued from for all three intakes (duty.LeasePoolMinSize).
 //     Both must bind within budgetTakeOverWithin of the release.
 //
 // None of the processes' logs may show the server out of connections (SQLSTATE 53300,

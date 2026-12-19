@@ -101,11 +101,11 @@
 // time (asof), which bounds its page by H and by the newest event at its cut. So each statement
 // here names the log with its schema, public.events, as each deliberate read of the present log
 // at a cut does (asof.AsksWordingUnknownStatement, store.TextVersionsAt): the name shows that the
-// read is of the present. A shadow is a WITH member of the same name that the store puts in
-// front of a statement under a cut (asof.Bind), which a schema-qualified name does not read. The
-// caller of a read at a cut waits for H under no cut (asof.WithoutCut): where H observes through
-// the shared request pool, that pool binds each statement under a cut and refuses the begin of
-// an observation.
+// read is of the present. A shadow is a WITH member of the same name that the cut decorator puts
+// in front of a statement under a cut (asof.Decorate, asof.Bind), which a schema-qualified name
+// does not read. The caller of a read at a cut waits for H under no cut (asof.WithoutCut): where H
+// observes through the shared request pool, that pool's cut decorator binds each statement under a
+// cut, and Bind refuses the begin of an observation.
 package events
 
 import (
@@ -122,6 +122,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -169,6 +170,31 @@ const (
 	// horizonPersistTimeout bounds one such write.
 	horizonPersistTimeout = 2 * time.Second
 )
+
+// HorizonPoolSize bounds the pool the event log's safe horizon (Horizon) works through
+// (HorizonPurpose). The server keeps one Horizon, whose concurrent callers share the one
+// observation in flight, so one connection serves every observation. The other statements the
+// Horizon runs share both connections with it: the stall diagnosis and the write of the proven
+// horizon (event_horizon), which run after an observation has released its waiters, and the reads
+// every GET /auth/whoami and the relay's first start make (a mark, the oldest transaction that can
+// write the event log, the persisted horizon), each one statement.
+const HorizonPoolSize = 2
+
+// HorizonPurpose is the pool the event log's safe horizon (Horizon) takes its observations, its
+// marks and the reads beside them, its stall diagnosis and its persist write through. Every reader
+// that pages the event log by a global id cursor - the event stream relay, the delivery hub, a
+// references read since a cursor - reads only up to what an observation has proven safe. Under load
+// the API's requests queue for the shared pool's connections, and an observation queued behind
+// them holds back every live reader of the event log; on a pool of its own it waits for none of
+// them, and holds no connection a request could use. Like every purpose pool its user does not
+// wrap in a store.Pool, it is outside the nested-acquire guard, because a separate pool cannot
+// close the cycle the guard prevents: none of those statements (each one batch or one row) asks for
+// a second connection while it holds one. cmd/dispatch makes one per process (store.NewPurposePool),
+// which opens at the first observation through it and which the API server's Horizon and the
+// document service's block-index Horizon both observe through, and closes it before the shared
+// pool. A test process's connection budget keeps it at one connection at least, which serves every
+// observation (store.Purpose.MinSize).
+var HorizonPurpose = store.Purpose{Name: "event horizon", Size: HorizonPoolSize, MinSize: 1}
 
 // horizonBackoff is Await's re-observation backoff, read by the wait it last used (Next):
 // horizonBackoffMin doubling to horizonBackoffMax.
@@ -305,7 +331,7 @@ type Horizon struct {
 	warnedAt     time.Time
 	failWarnedAt time.Time
 	// diagnosing is whether a warnStall is in flight. Its pg_stat_activity scan runs on h.db,
-	// which for a server is the horizon pool (horizonPoolSize, store/pool.go): the two
+	// which for a server is the horizon pool (HorizonPoolSize, HorizonPurpose): the two
 	// connections the horizon's own observations use. One diagnosis is bounded by
 	// horizonDiagnosisTimeout and cannot overlap the next at the production warnEvery, but a
 	// test process runs warnEvery an order of magnitude below that bound, and several

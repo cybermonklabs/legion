@@ -27,9 +27,9 @@ import (
 // header for it: a scan that asks isOpChar nothing. An inline byte test over the run's extent, or
 // a strings call that answers the same question, is work this test charges nobody for - measured,
 // a re-scan written as an inline loop READS about 13,110 times the text's length, as the same
-// work written through isOpChar does, and this test COUNTS it at 4.40, the figure the run below
-// reads without it. The hooks are where a scan written the way this file writes them is counted,
-// not a proof that no other scan exists.
+// work written through isOpChar does, and this test COUNTED it at 4.40, the figure the run below
+// read without it when that was measured. The hooks are where a scan written the way this file
+// writes them is counted, not a proof that no other scan exists.
 //
 // The three texts are the three shapes the reading has. "+-" is one run measured once and then
 // answered from; "/*+*/" opens a comment at the start of each run, so each is measured afresh;
@@ -39,8 +39,14 @@ import (
 // every run, and each bound is the measurement with room above it:
 //
 //	+-      655,358 bytes over 65,536  10.00 times its length
-//	/*+*/   314,588 bytes over 65,535   4.80
-//	+/**/   288,354 bytes over 65,535   4.40
+//	/*+*/   262,160 bytes over 65,535   4.00
+//	+/**/   262,140 bytes over 65,535   4.00
+//
+// The two texts with a comment read 4.80 and 4.40 times their length while the driver asked every
+// rule of <xc> at every byte of it. <xc>{op_chars}, which matches one byte, is now asked only
+// where no rule before it has matched (lexCandidate.mayWin), so the bytes {xcinside} and {xcstop}
+// read are no longer asked about through isOpChar as well; the runs measureOpRun reads are the
+// same.
 //
 // A reading that measures a run once per byte of itself examines a multiple of the text's own
 // length instead: with the two readers merged, "/*+*/" reads thousands of times its length; with

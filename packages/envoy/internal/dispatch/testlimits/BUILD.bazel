@@ -5,5 +5,4 @@ go_library(
     srcs = ["testlimits.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/testlimits",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/store"],
 )

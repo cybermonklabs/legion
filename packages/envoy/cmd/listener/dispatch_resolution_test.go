@@ -368,11 +368,12 @@ func queueingDispatchMux(
 	// settlement, and a service nobody ended would still be warming that document after the
 	// database pool had closed.
 	documents := docs.New(docs.Deps{
-		Store:    database,
-		Events:   broker,
-		Identity: caller,
-		Origins:  text.NewOrigins("https://dispatch.example"),
-		Settle:   20 * time.Millisecond,
+		Store:     database,
+		Dedicated: dispatchstoretest.Dedicated(t, database.Pool),
+		Events:    broker,
+		Identity:  caller,
+		Origins:   text.NewOrigins("https://dispatch.example"),
+		Settle:    20 * time.Millisecond,
 	})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
@@ -381,6 +382,7 @@ func queueingDispatchMux(
 	})
 	input := dispatchapi.DepsInput{
 		Store:       database,
+		Listen:      dispatchstoretest.ListenerPool(t, database.Pool),
 		Identity:    caller,
 		AgentTokens: tokens,
 		ServerURL:   "https://dispatch.example",

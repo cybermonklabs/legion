@@ -2522,7 +2522,7 @@ What the two processes share, and what each keeps to itself:
 
 - No leased background loop runs a pass beside another process's pass of the same loop.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
-  The leased timer loops listed in the `store.LeasePoolSize` comment (`internal/dispatch/store/pool.go`) also record each pass in `duty_passes` (migration `0115`), in a row per lease and period, so a process whose tick lands between another's passes
+  The leased timer loops listed in the `duty.LeasePoolSize` comment (`internal/dispatch/duty/exclusive.go`) also record each pass in `duty_passes` (migration `0115`), in a row per lease and period, so a process whose tick lands between another's passes
   — the ordinary case, since processes can tick at different moments and a rolling update starts the second process minutes after the first
   — finds the period already served and logs the same skip: each runs once per period across the processes.
   A row per lease and period is what keeps two builds whose interval for one loop differs from each running on every tick after the other's pass: the processes at one period make one pass per period between them, whatever the processes at another period do.
@@ -2536,7 +2536,7 @@ What the two processes share, and what each keeps to itself:
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
   The search items fill (lease `search-items-fill`, `api.RunSearchItemsFill`, Search below) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
-  The lease pool holds a connection for each caller listed in the `store.LeasePoolSize` comment (`internal/dispatch/store/pool.go`).
+  The lease pool holds a connection for each caller listed in the `duty.LeasePoolSize` comment (`internal/dispatch/duty/exclusive.go`).
   The `reserveLeases` comment (`cmd/dispatch/startup_leases.go`) describes how those callers reserve their connections by name at boot.
   Startup refuses to serve unless `store.LeaseCallers.Complete` finds that the reservations match the lease pool's size.
   The [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) give the pool sizes.
@@ -2768,7 +2768,7 @@ The [deployment component](../../infra/README.md#gcpdispatch) defines the rollou
 Increase database capacity before starting processes whose combined connection demand would exceed it.
 
 Those sizes are every deployment's.
-Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which a real deployment's start refuses, runs smaller ones: it opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
+Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which a real deployment's start refuses, runs smaller ones: it opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.NewBudget`, over the floors each pool's user declares, `store.Purpose.MinSize`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
 
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 the server stamps each connection's accept time and answers the first request it reads at that age or later with `Connection: close`, and a request carrying an `Upgrade` header, a websocket handshake, keeps its connection.
@@ -3611,7 +3611,7 @@ A search at a past time reads the table only at a cut the fill has reached ("A s
   It takes two connections of the lease pool: `search text versions fill`, for its hold statements, batches and reads and the spec vector pass's batches, and `search text versions fill hold renewal`.
 
 **One shared listener per process.**
-Every woken loop waits on the process's one `pglisten.Hub`, the shared LISTEN connection the document rooms' room sync is registered on too (named `dispatch-listener <process id>` in `pg_stat_activity`, logged under the owner `dispatch`), which holds one connection from the store's listener pool and LISTENs on every loop's channel beside the room-sync channels.
+Every woken loop waits on the process's one `pglisten.Hub`, the shared LISTEN connection the document rooms' room sync is registered on too (named `dispatch-listener <process id>` in `pg_stat_activity`, logged under the owner `dispatch`), which holds one connection from the process's listener pool (`listenPurpose`, `store.Dedicated`) and LISTENs on every loop's channel beside the room-sync channels.
 A channel is registered only for a loop that will run:
 `dispatch_embeddings` only with an embedder, `dispatch_delivery_settings` only with NATS and the GitHub App, `dispatch_legion_settings` only with NATS, and `dispatch_github_read_attempts` only with a GitHub App configured.
 No loop waits for the listener: each runs its boot pass whether or not it has connected, and keeps its due-time timers while it has no connection.
@@ -4765,6 +4765,16 @@ A process reads the record at its first such listing, again at most once a secon
 `graphcensus.CensusIssueResolved` compares the table with the listing's walks (`refs.IssueChainTerm` and the terms over it) in one repeatable-read transaction: it prints `census: issue_resolved table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: issue_resolved ok` or `census: issue_resolved REFUSED (N difference(s))`.
 The tests run it; the `census` subcommand does not.
 A rollback to the release before leaves the table, its function, its triggers and the progress row in place: that release neither reads nor fills the table, its writes still fire the triggers, which keep the rows right, and a fill it cut short resumes from its cursor once this release boots again.
+
+Migrations `20261214100001` to `20261214100012` create the twelve typed histories that reads at a cut take (`internal/dispatch/store/README.md`, the typed histories), `20261214100101` to `20261214100112` the trigger on `events` that writes each history's row in the transaction of each event appended from then on, and `20261218191510` to `20261218191521` each history's progress row, `<entity>_history_fill`, with its `migration_xid`, its `end_id`, the newest `id` of `events`, and `done`, true only where `events` holds no row.
+No migration copies an event: the rows of the events stored before each trigger are written by the history fills, which every process runs in the background from boot (`store.RunHistoryFills`), with no lease, as the fills of `priority_members` and `issue_resolved` run, and the boot waits for none of them (`TestTheServerServesWhileAHistoryFillRuns`).
+They run one at a time, in the order of their migrations.
+Each waits for every write transaction older than its `migration_xid`, then walks `events` by `id` up to `end_id` in ranges of at most 10,000 ids, each one short transaction that takes the fill's progress row `for update skip locked`, writes the range's rows under a 30 s statement timeout and moves the cursor.
+A process that finds the row held rests rather than waits, and no range starts before the row's `rest_until`, which each range sets to its end plus its own time.
+A range whose write fails halves, down to one `id`, which the fill logs at ERROR and records in `passed_id` while it stays owed, and the next fill runs.
+Each fill logs `dispatch: the <entity> history fill began`, `… is filling` every 30 s and `… finished`, and, where it has to, `… is waiting for transactions older than the migration` or `… has nothing to do: every event stored before its trigger has its row`.
+Until a process reads an entity's fill done (`store.RunHistoryGate`, at boot and every 30 s), its reads at a cut keep that entity's payload derivation; the process that records a fill done reads the history at once.
+A rollback to the release before leaves the histories, their triggers and the progress rows in place: that release reads no history, its writes still fire the triggers, and a fill it cut short resumes from its cursor once this release boots again.
 
 Migration `20261205120502_merge_window_passes_watched_at` adds `merge_window_passes.watched_at`, `timestamptz not null default now()`: when the merge window's evaluator began reading each repository.
 The first write that inserts a repository's row stores the pass's watched time, whether it is the pending upsert, `recordMintRetry`, or `beginGiveWayMint`.
@@ -8324,12 +8334,13 @@ A token that may read a route may send `as_of` to it, a read-only token with no 
 It runs inside the read-only gate, and outside the row's scopes, the prefix layer, the stored-text check and the keyed layer.
 On a route of kind answers it reads the database's `now()` once, and refuses a cut later than that time.
 It resolves the caller before it puts the cut on the context, because a resolution can write the caller's own bookkeeping.
-The route then runs its present statements under the cut (`asof.WithCut`), and the store binds each statement to the cut (`store.Pool` and `asof.Bind`, `internal/dispatch/store/README.md`).
+The route then runs its present statements under the cut (`asof.WithCut`), and the cut decorator that the server composes over its pool binds each statement to the cut (`asof.WithCutDecorator`, `asof.Decorate` and `asof.Bind`, `internal/dispatch/store/README.md`).
 So a read at a cut applies the filters, the joins, the order and the pages of the read at the present, and the `person` scope holds it in the same way.
-Each statement that the shared pool binds at a cut must be a read: `asof.Bind` refuses any other statement, and the pool refuses at a cut each connection that it hands out and each copy (`RefusedAtCutError`).
-The database holds each of them to reading too: the shared pool runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
+Each statement that the decorator binds at a cut must be a read: `asof.Bind` refuses any other statement, and the decorator refuses at a cut each connection that the pool hands out or dials beside it and each copy (`asof.RefusedAtCutError`).
+The database holds each of them to reading too: the decorator runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
 That costs a statement of `Query`, `QueryRow` or `Exec` two round trips more, and a batch one round trip for each of its statements (`internal/dispatch/store/README.md`).
-The separate pools `Rooms`, `RoomAppends`, `Compaction` and `Horizon` check no cut, and send their SQL as the caller wrote it (`internal/dispatch/store/README.md`).
+The purpose pools of the document loads, the rooms' appends, the compaction, the event horizon and the health probe, and the lease pool, go through no decorator: they check no cut, and send their SQL as the caller wrote it (`store.PurposePool`, `internal/dispatch/store/README.md`).
+The events outbox's pool and the display tree fill's serve under the shared pool's decorators (`store.WithSameDecorators`), and a connection of the listener pool is refused at a cut before it is dialled (`store.Hijack`, `store.Dedicated`).
 A read at a cut reads a table outside the shadows only where that table is a base table that a shadow reads, or where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason: `TestAPastTimeStatementReadsNoShadowedTableDirectly` fails on any other table.
 A source that is not SQL (the live document room, the route roster, the Envoy listener, GitHub, the embedder) is read at a cut only through a branch of the route that reads it.
 Which nodes the reader may see is read as it stands now (`refs.VisibleKind` and `refs.VisibleEnd` over `graph_nodes`, which keeps no history), so an answer at a cut gives no node that the reader may not see today.
@@ -8350,7 +8361,7 @@ Where that newest version stores no markdown, no bytes and no hash, its row name
 The text route, the block routes by slug and `GET /api/v1/issues/{key}/results`, for the issue's Verification document, then refuse the read at that cut as `GET /api/v1/artifacts/{id}/versions/{number}` refuses that version (`bytelessVersionRefusal`): `500 FILE_MISSING`, or `503 FILE_STORE_UNAVAILABLE` where no file store is configured.
 A version that stores the empty markdown reads as the empty document it is.
 At a cut, `GET /api/v1/issues/{key}/results` also reads nothing from GitHub, and writes no pull request head, no branch commit and no event.
-A search at a cut still stores its record (Search, above), on the server's context with the cut taken off (`asof.WithoutCut`), since the shared pool refuses every write at a cut, and the record names the cut as its `as_of` filter.
+A search at a cut still stores its record (Search, above), on the server's context with the cut taken off (`asof.WithoutCut`), since the cut decorator refuses every write at a cut, and the record names the cut as its `as_of` filter.
 On a `/api/v2` row of kind answers, whose query the decoder reads, `asOfGate` reads `as_of` before the decoder, which would refuse an `as_of` sent twice, or a query whose `as_of` pair does not decode, with `400 INVALID_QUERY`; the decoder then reads the `as_of` that is left, a cut the gate has read.
 Under a read-only token that carries a cut, the gate takes each pair that names `as_of` out of the query, so the decoder reads no `as_of` of that request.
 The layer just behind the decoder (`refuseCutElements`) refuses a request at a cut whose decoded query, its defaults applied, names an element of its query that the row refuses at a cut (`readEntry.Refuses`), with `400 AS_OF_NOT_SERVED`, before the handler runs (The `/api/v2` reads at a cut, below).
@@ -8535,7 +8546,8 @@ A close written by a release older than the first one that answers `as_of` recor
 `TestAsOfMeaningCostOnASyntheticCorpus` (`as_of_meaning_cost_test.go`) times a search with meaning on a corpus it makes up at production's counts, 1,647,646 windows of random vectors among them, and skips unless `DISPATCH_ASOF_SYNTHETIC_URL` names an empty database.
 Each opens its database with `jit` off, as Cloud SQL runs: with `jit` on, compiling a search with meaning at a cut took 7.5 s of 8.3 s.
 On a copy of 1,307,926 events in a gVisor pod (to 2026-11-27T09:05Z), the listing of every issue at a cut took, on its first run, 2.9 s at 2026-10-26T12:00Z (1,410 issues), 4.9 s at 2026-11-10T00:00Z (5,465 issues) and 12.7 s at the copy's newest event (14,289 issues), where the present listing of the 14,289 issues took 1.5 s, and 0.8 s as the median of three.
-The listing names `issues` in about 11 places, and each reads the state of every issue through the shadow: its newest state payload, its claim, its `last_seq` and `updated_at` from its other events, and, through two recursive walks up its parents at the cut, its components and its repository, so its time grows with the issues at the cut.
+The listing names `issues` in about 11 places, and each reads the state of every issue through the shadow: its newest whole-issue state, its claim, its `last_seq` and `updated_at` from its other events, and, through two recursive walks up its parents at the cut, its components and its repository, so its time grows with the issues at the cut.
+These times were taken when the shadow read each issue's state from the events' payloads; once a process's gate holds the `issues` history fill done, it reads them from the issue's typed history instead (`issues_history`, `internal/dispatch/store/README.md`), and the times have not been taken again.
 The read of the issue with the most events took 1.3 s to 2.9 s on its first run at a cut, and 0.6 s to 0.8 s as the median of three where it ran three times, where the present read took 0.8 s on its first run and 0.2 s as the median.
 A search at a cut ranks the matches of each kind of post on their rank first, and reads the post and its issue at the cut only for the rows that can enter the kind's first 100 (`searchAsOfBoundedPosts`); a filter of status, author or time, a query of excluded words alone, and a query whose plain words are all stop words read every match.
 On a copy of 1,127,985 events in the pod, with PostgreSQL restarted before each query and the copy in the pod's page cache, a keyword search for the commonest word at the copy's newest event took 6.3 s on its first run and 5.7 s warm, a common word 2.9 s and 2.6 s, and no past-time first run took more than 6.3 s.

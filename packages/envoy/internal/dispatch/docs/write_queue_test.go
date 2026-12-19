@@ -39,7 +39,7 @@ func TestWriteQueueBounds(t *testing.T) {
 			peerWriteTimeout, ygoPeerWriteTimeout)
 	}
 
-	service := newSeamService(t, testServiceDeps(storetest.Open(t)))
+	service := newSeamService(t, testServiceDeps(t, storetest.Open(t)))
 	if service.srv.MaxMessageBytes != maxMessageBytes || service.srv.PeerWriteQueueSize != peerWriteQueueFrames ||
 		service.srv.PeerWriteQueueBytes != peerWriteQueueBytes {
 		t.Errorf("a service hands ygo a message floor of %d bytes and a queue of %d frames and %d bytes, want write_queue.go's %d, %d and %d: the bounds hold only where ygo is given them",

@@ -22,9 +22,11 @@ import (
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
 // storetest.MainEager, which makes the answers fixture's template (answersTemplate) and the message
 // deliveries' template (messageDeliveriesTemplate) before the tests, so the tests that clone them
-// pay for none of their writes.
+// pay for none of their writes, each on a store under the cut decorator, as the server opens the
+// pool it serves from (asof.WithCutDecorator).
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
+	storetest.SetDefaultPoolOptions(asof.WithCutDecorator(storetest.DoneHistoryGate()))
 	os.Exit(storetest.MainEager(m, answersTemplate, messageDeliveriesTemplate))
 }
 

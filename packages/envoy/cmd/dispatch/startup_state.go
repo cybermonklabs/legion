@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -56,7 +57,25 @@ type startupState struct {
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
 
-	database           *store.Store
+	database *store.Store
+	// budget is the test process's connection budget the process's pools open under
+	// (DISPATCH_TEST_POOL_BUDGET); the zero Budget, which every deployment runs, opens them at
+	// production's sizes.
+	budget store.Budget
+	// histories is the set of history fills this process has read done, which the cut decorator
+	// binds each read at a cut by (openServerStore) and store.RunHistoryGate fills in.
+	histories *store.HistoryGate
+	// The purpose pools the process declares beside the shared pool (openDatabase), each opened at
+	// its first use: the health probe's, the listener pool every LISTEN and dedicated connection is
+	// dialled from (listenDial, store.Dedicated), the event horizon's and the lease pool. The
+	// events outbox's is declared where the outbox is built (startOutbox), and shutdown closes them
+	// all (processPools).
+	health             *store.PurposePool
+	listen             *store.PurposePool
+	horizon            *store.PurposePool
+	leasePool          *store.PurposePool
+	outboxPurpose      *store.PurposePool
+	listenDial         func(ctx context.Context) (*pgx.Conn, error)
 	mergeWindow        []string
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time

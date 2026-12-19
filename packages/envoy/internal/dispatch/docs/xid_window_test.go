@@ -51,7 +51,7 @@ func xidServiceOn(t *testing.T, database *store.Store) (*Service, *store.Store, 
 	t.Helper()
 	tracer := storetest.NewXidTracer()
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
-	service := New(xidDeps(traced))
+	service := New(xidDeps(t, traced))
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -62,13 +62,14 @@ func xidServiceOn(t *testing.T, database *store.Store) (*Service, *store.Store, 
 
 // xidDeps is what xidService builds its document service on database from, settling after an
 // hour.
-func xidDeps(database *store.Store) Deps {
+func xidDeps(t testing.TB, database *store.Store) Deps {
 	return Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Identity: headerIdentity(database),
-		Origins:  testOrigins,
-		Settle:   time.Hour,
+		Store:     database,
+		Dedicated: storetest.Dedicated(t, database.Pool),
+		Events:    events.NewBroker(),
+		Identity:  headerIdentity(database),
+		Origins:   testOrigins,
+		Settle:    time.Hour,
 	}
 }
 
@@ -420,7 +421,7 @@ var settlementSeeded struct {
 // (onLoadDocument), as the seeding's own edits armed it.
 func settlementTemplate(t *testing.T) storetest.Filled {
 	return storetest.Filled{Key: settlementTemplateKey, Fill: func(ctx context.Context, database *store.Store) (err error) {
-		service := New(xidDeps(database))
+		service := New(xidDeps(t, database))
 		// Deferred, so a seed helper that fails t (t.Fatal) shuts the service down as well. The
 		// shutdown is waited for through the shared wait, as every wait of the Fill is.
 		defer func() {

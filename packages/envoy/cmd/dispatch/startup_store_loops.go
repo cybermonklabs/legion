@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -28,6 +29,18 @@ func (startup *startupState) startStoreLoops() {
 	blockIndexLeases, refsFormsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsForms, leases.issueAskRepair
 	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
 	meaningVectorsFillLeases := leases.meaningVectorsFill
+	// The history fills this process has read done, read from their progress rows now and every
+	// 30 s until all are done; until an entity's is, its reads at a cut keep its payload
+	// derivation (store.RunHistoryGate, asof.WithCutDecorator).
+	go store.RunHistoryGate(ctx, database, startup.histories)
+	// The typed histories' fills (migrations 20261218191510 to 20261218191521 hold their progress
+	// rows) write the rows of the events stored before each history's trigger, once, in the
+	// background on the shared pool with no lease, as priority_members' fill does: each range is a
+	// short transaction that takes its fill's progress row with skip locked, so processes booting
+	// together take turns rather than wait, work on one fill at a time in the order of the
+	// migrations, and stop once every row reads done. The boot waits for none of it, and a fill this
+	// process records done reaches the gate above at once (store.RunHistoryFills).
+	go store.RunHistoryFills(ctx, database, startup.histories)
 	textTreeFillLeases := leases.textTreeFill
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place
@@ -182,7 +195,7 @@ func (startup *startupState) startStoreLoops() {
 	if boot.TextTreeFillOff {
 		slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
 	} else {
-		go texttreefill.Run(ctx, database.Pool, textTreeFillLeases, buildCommit)
+		go texttreefill.Run(ctx, database.Pool, startup.budget, textTreeFillLeases, buildCommit)
 	}
 	// Freeze HNSW heaps before wraparound autovacuum is due, with no index pass.
 	// The worker owns one counted direct connection, not a shared request connection.

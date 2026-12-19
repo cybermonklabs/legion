@@ -49,10 +49,11 @@ func secondProcess(t *testing.T, database *store.Store) (http.Handler, *eventStr
 	t.Helper()
 	second := storetest.SecondProcess(t, database)
 	broker := events.NewBroker()
-	documentService := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
+	documentService := docs.New(docs.Deps{Store: second, Dedicated: storetest.Dedicated(t, second.Pool), Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
 	shutDownAtEnd(t, documentService)
 	deps, err := NewDeps(DepsInput{
 		Store:       second,
+		Listen:      storetest.ListenerPool(t, second.Pool),
 		Identity:    headerIdentity(second),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",
@@ -438,7 +439,9 @@ func untilOn(t *testing.T, fake *relayClock, what string, holds func() bool) {
 // none while the connection stands open, and one that wants it finds nothing to terminate.
 func recordRelayDials(relay *eventStreamRelay, deps Deps) *listenerDials {
 	dials := &listenerDials{}
-	relay.dial = dials.wrap(deps.Store.Pool.Listener)
+	relay.dial = dials.wrap(func(ctx context.Context) (*pgx.Conn, error) {
+		return store.Hijack(ctx, deps.Store.Pool, deps.Listen)
+	})
 	return dials
 }
 
@@ -772,7 +775,7 @@ func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 		if down.Load() {
 			return nil, errors.New("the listener has no connection")
 		}
-		return database.Pool.Listener(ctx)
+		return store.Hijack(ctx, database.Pool, deps.Listen)
 	})
 	subscription, _, opened := subscribeRelay(t, relay)
 
@@ -867,7 +870,7 @@ func TestEventStreamRelayRecoversWhenTheEventLogIsReset(t *testing.T) {
 	committed := seedEvents(t, database, issue, 1, 0)
 	receiveRelayedThroughOn(t, fake, database, subscription, opened, committed)
 
-	if _, err := database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 		t.Fatalf("reset the event log: %v", err)
 	}
 	// TRUNCATE notifies nobody: it is the refill's own insert that fires migration 0107's trigger
@@ -968,7 +971,7 @@ func TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog(t *testing.T) {
 		t.Fatalf("begin the reset: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
+	if _, err := tx.Exec(t.Context(), `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 		t.Fatalf("reset the event log: %v", err)
 	}
 	if _, err := tx.Exec(t.Context(), `
@@ -1024,7 +1027,7 @@ func TestEventLogResetClearsTheRelaysHorizon(t *testing.T) {
 	head := eventHead(t, database)
 	expectEventsInOrder(t, across, "events", head)
 
-	if _, err := database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 		t.Fatalf("reset the event log: %v", err)
 	}
 	low, high, commitLow := appendOutOfOrder(t, database, events.NewBroker(), issue, other)
@@ -1220,7 +1223,9 @@ func TestTheEventFeedHeadWaitsOnThePollClockAndGivesUpAtItsBound(t *testing.T) {
 	database := storetest.Open(t)
 	holdEventWrite(t, database)
 	polls := clocktest.New(time.Now())
-	served := directServer(Deps{Store: database, PollClock: polls})
+	horizon := store.NewPurposePool(database.Pool, events.HorizonPurpose)
+	testcleanup.Add(t, horizon.Close)
+	served := directServer(Deps{Store: database, PollClock: polls, Horizon: horizon})
 	type answer struct {
 		head int64
 		err  error

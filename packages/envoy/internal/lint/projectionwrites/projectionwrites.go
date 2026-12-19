@@ -128,6 +128,11 @@ var RuntimeTableSites = []RuntimeTableSite{
 	// issue_resolved_fill, none of them projected, for the fills itemwriters.CursorFillTables
 	// declares alone, the list the code-rule analyzer itemwriters holds every CursorFill to.
 	{Function: Function{"internal/dispatch/store/cursor_fill.go", "store.*CursorFill.batch"}, Verb: "update", Table: "f.table"},
+	// A history fill's advance of its cursor and done flag after a range (historyFiller.step) and
+	// its record of a failed range's rest (historyFiller.failed), over its own progress row:
+	// <entity>_history_fill for an entity of store.HistoryEntities, none of them projected.
+	{Function: Function{"internal/dispatch/store/history_fill.go", "store.*historyFiller.step"}, Verb: "update", Table: "table"},
+	{Function: Function{"internal/dispatch/store/history_fill.go", "store.*historyFiller.failed"}, Verb: "update", Table: "historyFillTable(entity)"},
 	// The partition attach moves rows only into the newly created meaning-vector partition,
 	// which is not a node or tuple projection.
 	{Function: Function{"internal/dispatch/store/meaning_vectors_partitions.go", "store.attachMeaningVectorPartitionInTx"}, Verb: "insert into", Table: "child"},

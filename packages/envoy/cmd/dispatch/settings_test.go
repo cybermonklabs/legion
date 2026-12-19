@@ -488,7 +488,8 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 // is testSigningKey and the session store holds every session at generation 0 (currentSessions)
 // unless the case gives its own, as a case of a key rotation or of a sign-out's generation does. A
 // case that gives no document service (built.Docs) gets one over the router's store, event broker,
-// identity and server URL, which is shut down once t ends.
+// identity and server URL, which is shut down once t ends, and a case with a store and no listener
+// pool (built.Listen) gets a test's own (storetest.ListenerPool), as main hands the router its own.
 func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions) (*routes.AppContext, error) {
 	t.Helper()
 	if built.SigningKey.Empty() {
@@ -502,12 +503,19 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 	}
 	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn)
 	options := appContextOptions(boot, built)
+	if options.Store != nil && options.Listen == nil {
+		options.Listen = storetest.ListenerPool(t, options.Store.Pool)
+	}
 	if options.Docs == nil {
 		if options.Events == nil {
 			options.Events = events.NewBroker()
 		}
 		origins := documentDeps(boot, options.ServerURL, docs.Deps{}).Origins
-		documents := docs.New(docs.Deps{Store: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins})
+		deps := docs.Deps{Store: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins}
+		if options.Store != nil {
+			deps.Dedicated = storetest.Dedicated(t, options.Store.Pool)
+		}
+		documents := docs.New(deps)
 		t.Cleanup(func() {
 			if err := documents.Shutdown(context.Background()); err != nil {
 				t.Errorf("shut the document service down: %v", err)

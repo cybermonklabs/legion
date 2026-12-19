@@ -1,6 +1,7 @@
 package processes
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/sjawhar/envoy/oplimit"
@@ -9,6 +10,7 @@ import (
 func TestOperatingLimitsMatchesEachOwningConstant(t *testing.T) {
 	t.Parallel()
 	want := map[string]string{
+		"RegistryPoolSize":               strconv.Itoa(RegistryPoolSize),
 		"HeartbeatInterval":              HeartbeatInterval.String(),
 		"LiveWindow":                     LiveWindow.String(),
 		"LiveWindow + HeartbeatInterval": (LiveWindow + HeartbeatInterval).String(),

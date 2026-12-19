@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -710,39 +711,41 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{}); boot.PoolBudget != 0 {
 			t.Errorf("DISPATCH_TEST_POOL_BUDGET unset: PoolBudget = %d, want 0 (production's pool sizes)", boot.PoolBudget)
 		}
-		least := store.MinBudget()
+		least := minBudget()
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_POOL_BUDGET": " " + strconv.Itoa(least) + " "}); boot.PoolBudget != least {
 			t.Errorf("DISPATCH_TEST_POOL_BUDGET=%d: PoolBudget = %d", least, boot.PoolBudget)
 		}
 		for _, invalid := range []string{"x", "-19", "19.5", "+19", strconv.Itoa(least - 1)} {
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_POOL_BUDGET": invalid},
-				fmt.Sprintf("DISPATCH_TEST_POOL_BUDGET=%q (expected a whole number of connections, at least store.MinBudget's %d)", invalid, least))
+				fmt.Sprintf("DISPATCH_TEST_POOL_BUDGET=%q (expected a whole number of connections, at least minBudget's %d)", invalid, least))
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_POOL_BUDGET": "19"}, "DISPATCH_TEST_HOOKS=1 required")
 		// Its reader: the server opens its database with every pool scaled to the budget, and,
-		// without one, at the sizes store.Open gives, which storetest opened this database at.
-		// Either way, an omitted idle option preserves the URL's nondefault idle settings.
+		// without one, at production's sizes (the zero store.Budget). Either way, an omitted idle
+		// option preserves the URL's nondefault idle settings.
 		database := storetest.Open(t)
 		databaseURL := databaseURLOf(t, database) + "&pool_max_conn_idle_time=7m&pool_health_check_period=13s"
-		scaled, err := store.ScaledPoolSizes(least)
+		scaled, err := store.NewBudget(least, budgetFixed, budgetedPools...)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for value, want := range map[string]store.PoolSizes{strconv.Itoa(least): scaled, "": database.Pool.Sizes()} {
-			opened, err := openServerStore(context.Background(), resolveWith(t, map[string]string{
+		for value, want := range map[string]store.Budget{strconv.Itoa(least): scaled, "": {}} {
+			opened, budget, err := openServerStore(context.Background(), resolveWith(t, map[string]string{
 				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_POOL_BUDGET": value, "DATABASE_URL": databaseURL,
-			}))
+			}), store.NewHistoryGate())
 			if err != nil {
 				t.Fatalf("DISPATCH_TEST_POOL_BUDGET=%q: open the database: %v", value, err)
 			}
-			rooms, err := opened.Pool.Rooms()
-			if err != nil {
-				opened.Pool.Close()
-				t.Fatal(err)
-			}
+			rooms := openBudgetedRooms(t, opened, budget)
 			opened.Pool.Close()
-			if got := opened.Pool.Sizes(); got != want {
-				t.Errorf("DISPATCH_TEST_POOL_BUDGET=%q: the server opened its pools at %+v, want %+v", value, got, want)
+			if got, wantSizes := budgetSizes(budget), budgetSizes(want); !slices.Equal(got, wantSizes) {
+				t.Errorf("DISPATCH_TEST_POOL_BUDGET=%q: the server opens its pools at %v, want %v", value, got, wantSizes)
+			}
+			if got, want := opened.Pool.Config().MaxConns, want.Of(store.SharedPurpose).Size; got != want {
+				t.Errorf("DISPATCH_TEST_POOL_BUDGET=%q: the shared pool holds at most %d connections, want %d", value, got, want)
+			}
+			if got, want := rooms.Config().MaxConns, want.Of(docs.RoomsPurpose).Size; got != want {
+				t.Errorf("DISPATCH_TEST_POOL_BUDGET=%q: the rooms pool holds at most %d connections, want %d", value, got, want)
 			}
 			for name, cfg := range map[string]*pgxpool.Config{"shared": opened.Pool.Config(), "rooms": rooms.Config()} {
 				if cfg.MaxConnIdleTime != 7*time.Minute || cfg.HealthCheckPeriod != 13*time.Second {
@@ -774,41 +777,35 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		databaseURL := databaseURLOf(t, database) + "&pool_max_conn_idle_time=7m&pool_health_check_period=13s"
 		ctx := testwait.Context(t)
 
-		omitted, err := openServerStore(ctx, resolveWith(t, map[string]string{
+		omitted, omittedBudget, err := openServerStore(ctx, resolveWith(t, map[string]string{
 			"DISPATCH_TEST_HOOKS": "1", "DATABASE_URL": databaseURL,
-		}))
+		}), store.NewHistoryGate())
 		if err != nil {
 			t.Fatalf("openServerStore without DISPATCH_TEST_POOL_IDLE: %v", err)
 		}
 		t.Cleanup(omitted.Pool.Close)
-		omittedRooms, err := omitted.Pool.Rooms()
-		if err != nil {
-			t.Fatal(err)
-		}
+		omittedRooms := openBudgetedRooms(t, omitted, omittedBudget)
 		for name, cfg := range map[string]*pgxpool.Config{"shared": omitted.Pool.Config(), "rooms": omittedRooms.Config()} {
 			if cfg.MaxConnIdleTime != 7*time.Minute || cfg.HealthCheckPeriod != 13*time.Second {
 				t.Errorf("DISPATCH_TEST_POOL_IDLE unset on %s pool: MaxConnIdleTime=%v HealthCheckPeriod=%v, want the URL's 7m and 13s",
 					name, cfg.MaxConnIdleTime, cfg.HealthCheckPeriod)
 			}
 		}
-		if got, want := omitted.Pool.Sizes(), database.Pool.Sizes(); got != want {
-			t.Errorf("DISPATCH_TEST_POOL_IDLE unset: Sizes=%+v, want %+v", got, want)
+		if got, want := budgetSizes(omittedBudget), budgetSizes(store.Budget{}); !slices.Equal(got, want) {
+			t.Errorf("DISPATCH_TEST_POOL_IDLE unset: sizes %v, want production's %v", got, want)
 		}
 
-		idleOnly, err := openServerStore(ctx, resolveWith(t, map[string]string{
+		idleOnly, idleOnlyBudget, err := openServerStore(ctx, resolveWith(t, map[string]string{
 			"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_POOL_IDLE": "15s", "DATABASE_URL": databaseURL,
-		}))
+		}), store.NewHistoryGate())
 		if err != nil {
 			t.Fatalf("openServerStore with DISPATCH_TEST_POOL_IDLE=15s: %v", err)
 		}
 		t.Cleanup(idleOnly.Pool.Close)
-		if got, want := idleOnly.Pool.Sizes(), database.Pool.Sizes(); got != want {
-			t.Errorf("DISPATCH_TEST_POOL_IDLE=15s alone: Sizes=%+v, want production %+v", got, want)
+		if got, want := budgetSizes(idleOnlyBudget), budgetSizes(store.Budget{}); !slices.Equal(got, want) || idleOnly.Pool.Config().MaxConns != store.SharedPoolSize {
+			t.Errorf("DISPATCH_TEST_POOL_IDLE=15s alone: sizes %v and a shared pool of %d, want production's %v and %d", got, idleOnly.Pool.Config().MaxConns, want, store.SharedPoolSize)
 		}
-		idleOnlyRooms, err := idleOnly.Pool.Rooms()
-		if err != nil {
-			t.Fatal(err)
-		}
+		idleOnlyRooms := openBudgetedRooms(t, idleOnly, idleOnlyBudget)
 		for name, cfg := range map[string]*pgxpool.Config{"shared": idleOnly.Pool.Config(), "rooms": idleOnlyRooms.Config()} {
 			if cfg.MaxConnIdleTime != idle15s || cfg.HealthCheckPeriod != 3*time.Second {
 				t.Errorf("DISPATCH_TEST_POOL_IDLE=15s on %s pool: MaxConnIdleTime=%v HealthCheckPeriod=%v, want 15s and 3s",
@@ -816,29 +813,26 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 
-		least := store.MinBudget()
-		scaled, err := store.ScaledPoolSizes(least)
+		least := minBudget()
+		scaled, err := store.NewBudget(least, budgetFixed, budgetedPools...)
 		if err != nil {
 			t.Fatal(err)
 		}
 		const shortIdle = 100 * time.Millisecond
-		both, err := openServerStore(ctx, resolveWith(t, map[string]string{
+		both, bothBudget, err := openServerStore(ctx, resolveWith(t, map[string]string{
 			"DISPATCH_TEST_HOOKS":       "1",
 			"DISPATCH_TEST_POOL_BUDGET": strconv.Itoa(least),
 			"DISPATCH_TEST_POOL_IDLE":   shortIdle.String(),
 			"DATABASE_URL":              databaseURL,
-		}))
+		}), store.NewHistoryGate())
 		if err != nil {
 			t.Fatalf("openServerStore with budget and idle: %v", err)
 		}
 		t.Cleanup(both.Pool.Close)
-		if got := both.Pool.Sizes(); got != scaled {
-			t.Fatalf("budget+idle Sizes=%+v, want %+v", got, scaled)
+		if got, want := budgetSizes(bothBudget), budgetSizes(scaled); !slices.Equal(got, want) || both.Pool.Config().MaxConns != scaled.Of(store.SharedPurpose).Size {
+			t.Fatalf("budget+idle sizes %v and a shared pool of %d, want %v and %d", got, both.Pool.Config().MaxConns, want, scaled.Of(store.SharedPurpose).Size)
 		}
-		bothRooms, err := both.Pool.Rooms()
-		if err != nil {
-			t.Fatal(err)
-		}
+		bothRooms := openBudgetedRooms(t, both, bothBudget)
 		for name, cfg := range map[string]*pgxpool.Config{"shared": both.Pool.Config(), "rooms": bothRooms.Config()} {
 			if cfg.MaxConnIdleTime != shortIdle || cfg.HealthCheckPeriod != time.Second {
 				t.Fatalf("budget+idle %s pool: MaxConnIdleTime=%v HealthCheckPeriod=%v, want %v and 1s",
@@ -1010,3 +1004,27 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// whose two process boots run beside the package's other tests.
 	},
 })
+
+// budgetSizes is the size budget gives each pool a serving process scales (budgetedPools), in
+// their order: production's under the zero Budget.
+func budgetSizes(budget store.Budget) []int32 {
+	sizes := make([]int32, len(budgetedPools))
+	for i, pool := range budgetedPools {
+		sizes[i] = budget.Of(pool).Size
+	}
+	return sizes
+}
+
+// openBudgetedRooms opens a document rooms pool beside database's at the size budget gives it, as
+// the server's document service declares its own (docs.RoomsPurpose, docs.Deps.Budget), closed
+// after t ends.
+func openBudgetedRooms(t *testing.T, database *store.Store, budget store.Budget) *pgxpool.Pool {
+	t.Helper()
+	rooms := store.NewPurposePool(database.Pool, budget.Of(docs.RoomsPurpose))
+	t.Cleanup(rooms.Close)
+	opened, err := rooms.Open()
+	if err != nil {
+		t.Fatalf("open the document rooms pool: %v", err)
+	}
+	return opened
+}

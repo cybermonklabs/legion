@@ -33,7 +33,7 @@ func TestPlacementAdviceNamesNoAnchorWhoseRetryPassesTheDecodeCap(t *testing.T) 
 			ctx := context.Background()
 			database := storetest.Open(t)
 			document := createDocument(t, database, "")
-			seeder := New(testServiceDeps(database))
+			seeder := New(testServiceDeps(t, database))
 			seeder.SetFormGate(formKept)
 			seedServiceText(t, seeder, document, ":::requirement{#r1}\nRule.\n:::")
 			if err := seeder.Shutdown(ctx); err != nil {
@@ -43,7 +43,7 @@ func TestPlacementAdviceNamesNoAnchorWhoseRetryPassesTheDecodeCap(t *testing.T) 
 			// so it adds more items than the margin leaves below the cap.
 			const margin = 32
 			if nearCap {
-				versioned := NewPgVersioned(database)
+				versioned := testVersioned(t, database)
 				fill := maxUpdateItems - margin - loadDocument(t, versioned, document).Doc.StructCount()
 				// Each entry of a map no reader reads is one item, so the stored state reaches the
 				// margin below the cap without the walks a tree of that size costs.

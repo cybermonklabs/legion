@@ -17,7 +17,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -285,8 +287,10 @@ func testCrossRankKeyCollation(t *testing.T) {
 
 // deploymentCollationStore is a database of the test's own, made from template0 with production's
 // encoding and collation (UTF8, libc en_US.UTF8), migrated to this tree's schema and with its
-// search indexes built, as a boot builds them, and dropped when the test ends. A server that
-// cannot make it fails the test: a collation test never skips.
+// search indexes built, as a boot builds them, and dropped when the test ends. Its pool carries
+// the cut decorator the package's other stores carry (TestMain's SetDefaultPoolOptions), as the
+// server's own pool does. A server that cannot make it fails the test: a collation test never
+// skips.
 func deploymentCollationStore(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -328,7 +332,7 @@ func deploymentCollationStore(t *testing.T) *store.Store {
 	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
 		t.Fatalf("turn JIT off in %s: %v", name, err)
 	}
-	database, err := store.Open(ctx, testdb.DatabaseURL(*server, name))
+	database, err := store.Open(ctx, testdb.DatabaseURL(*server, name), asof.WithCutDecorator(storetest.DoneHistoryGate()))
 	if err != nil {
 		t.Fatalf("open %s: %v", name, err)
 	}

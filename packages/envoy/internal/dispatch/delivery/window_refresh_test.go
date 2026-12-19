@@ -393,10 +393,7 @@ func TestAFencedNullDirectReadAsksForAnotherRefresh(t *testing.T) {
 // windowReconcileLeaseOf is the reconcile lease's own pool, as the server reserves it.
 func windowReconcileLeaseOf(t *testing.T, r *WindowReconcile) duty.Leases {
 	t.Helper()
-	leases, err := r.pool.Leases()
-	if err != nil {
-		t.Fatal(err)
-	}
+	leases := storetest.LeaseCallers(t, r.pool)
 	lease, err := leases.For(windowReconcileLease)
 	if err != nil {
 		t.Fatal(err)
@@ -465,7 +462,7 @@ func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *win
 func startWokenWindowRun(t *testing.T, r *WindowReconcile) (*windowRunLoop, time.Time, func() (time.Time, bool)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	hub := &pglisten.Hub{Owner: "window-refresh-test", Dial: r.pool.Listener}
+	hub := &pglisten.Hub{Owner: "window-refresh-test", Dial: storetest.Listener(t, r.pool)}
 	wake := hub.Wake(MergeWindowRefreshChannel)
 	hubDone := make(chan struct{})
 	go func() { defer close(hubDone); hub.Run(ctx) }()

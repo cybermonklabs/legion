@@ -231,10 +231,9 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 }
 
 // testHookPoolBudget reads DISPATCH_TEST_POOL_BUDGET, how many connections a test process may open
-// to Postgres in all, which its pools scale to (store.WithPoolBudget); zero when it is unset,
-// which keeps production's sizes. Like every test-only setting it is refused without
-// DISPATCH_TEST_HOOKS=1, and so is a value that is not a whole number of at least
-// store.MinBudget.
+// to Postgres in all, which its pools scale to (openServerStore, store.NewBudget); zero when it is
+// unset, which keeps production's sizes. Like every test-only setting it is refused without
+// DISPATCH_TEST_HOOKS=1, and so is a value that is not a whole number of at least minBudget.
 func testHookPoolBudget(env settingValues, testHooksEnabled bool) (int, error) {
 	const name = "DISPATCH_TEST_POOL_BUDGET"
 	raw := strings.TrimSpace(env.get(name))
@@ -245,8 +244,8 @@ func testHookPoolBudget(env settingValues, testHooksEnabled bool) (int, error) {
 		return 0, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
 	}
 	budget, err := strconv.Atoi(raw)
-	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || budget < store.MinBudget() {
-		return 0, fmt.Errorf("%s=%q (expected a whole number of connections, at least store.MinBudget's %d)", name, raw, store.MinBudget())
+	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || budget < minBudget() {
+		return 0, fmt.Errorf("%s=%q (expected a whole number of connections, at least minBudget's %d)", name, raw, minBudget())
 	}
 	return budget, nil
 }

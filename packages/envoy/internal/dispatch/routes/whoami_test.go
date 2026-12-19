@@ -58,7 +58,7 @@ func standInEventLog(ctx *AppContext, head int64) {
 func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	ctx, err := BuildAppContext(AppContextOptions{
@@ -66,6 +66,7 @@ func storeRouter(t *testing.T, database *store.Store) http.Handler {
 		People:     people,
 		Identity:   identity.HeaderIdentity{People: people},
 		Store:      database,
+		Listen:     storetest.ListenerPool(t, database.Pool),
 		Docs:       documents,
 		Events:     broker,
 		Lifetime:   t.Context(),
@@ -247,8 +248,13 @@ func TestWhoamiRefusesWhenItCannotReadTheEventHead(t *testing.T) {
 		"a router with no store": func(*testing.T) AppContextOptions { return AppContextOptions{} },
 		"a database that stopped answering": func(t *testing.T) AppContextOptions {
 			database := storetest.Open(t)
+			// whoami reads the event head through the event horizon's pool (api.Deps.Horizon), which
+			// main declares beside the shared pool and closes itself: both are closed, so no pool the
+			// read can take a connection from answers.
+			horizon := store.NewPurposePool(database.Pool, events.HorizonPurpose)
+			horizon.Close()
 			testwait.Returns(t, "the database pool to close before whoami reads the event head", database.Pool.Close)
-			return AppContextOptions{Store: database}
+			return AppContextOptions{Store: database, Horizon: horizon}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

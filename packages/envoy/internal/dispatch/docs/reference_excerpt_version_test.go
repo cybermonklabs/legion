@@ -214,7 +214,7 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 
 	// Version 1's stored state, loaded twice before version 2 exists: one load for the
 	// reconciliation's first read, and one this test renders to show that it is version 1's text.
-	persisted := NewPgVersioned(database)
+	persisted := testVersioned(t, database)
 	stale, err := persisted.LoadDocument(ctx, document)
 	if err != nil {
 		t.Fatalf("load version %d of the document: %v", older, err)
@@ -275,7 +275,7 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 	loads := &staleFirstLoad{VersionedStore: persisted, document: document, stale: stale}
 	logs, logger := testLogger(slog.LevelInfo)
 	fake := clocktest.New(time.Date(2026, time.December, 1, 9, 0, 0, 0, time.UTC))
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Persistence, deps.Logger, deps.Clock, deps.Settle = loads, logger, fake, time.Hour
 	reconciler := newSeamService(t, deps)
 	drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, referenceExcerptBatch, reconciler.excerptMoment())
@@ -503,7 +503,7 @@ func retiredDocumentLeavesTheExcerptDrift(t *testing.T, debt retiredExcerptDebt)
 	}
 
 	logs, logger := testLogger(slog.LevelInfo)
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Logger, deps.Clock, deps.Settle = logger, fake, time.Hour
 	reconciler := newSeamService(t, deps)
 	rested := runRestingExcerpts(t, database, reconciler)
@@ -668,7 +668,7 @@ func TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRe
 	}
 
 	logs, logger := testLogger(slog.LevelInfo)
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Logger, deps.Clock, deps.Settle = logger, fake, time.Hour
 	reconciler := newSeamService(t, deps)
 	moment := reconciler.excerptMoment()
@@ -816,7 +816,7 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 	database, writer := blockIndexService(t)
 	document := writeIndexedDocument(t, database, writer, "empty-then-large", "")
 	settle(t, database, document)
-	persisted := NewPgVersioned(database)
+	persisted := testVersioned(t, database)
 	stale, err := persisted.LoadDocument(ctx, document)
 	if err != nil {
 		t.Fatalf("load version %d of the document: %v", older, err)
@@ -865,7 +865,7 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 	loads := &staleFirstLoad{VersionedStore: persisted, document: document, stale: stale}
 	logs, logger := testLogger(slog.LevelInfo)
 	fake := clocktest.New(time.Date(2026, time.December, 1, 9, 0, 0, 0, time.UTC))
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Persistence, deps.Logger, deps.Clock, deps.Settle = loads, logger, fake, time.Hour
 	reconciler := newSeamService(t, deps)
 	drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, referenceExcerptBatch, reconciler.excerptMoment())

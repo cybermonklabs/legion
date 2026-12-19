@@ -94,7 +94,7 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 		t.Fatalf("%d versions left %d items, %d each, want the history within %d items under the cap of %d", versions, count, added, margin, maxUpdateItems)
 	}
 	writer, tree = nil, nil
-	appendUpdates(t, NewPgVersioned(service.store), artifactID, stored)
+	appendUpdates(t, testVersioned(t, service.store), artifactID, stored)
 	stored = nil
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -168,7 +168,7 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 		t.Fatalf("the document reads %d bytes (%v), want the upload's %d", len(text), err, len(written.Markdown))
 	}
 
-	loaded := loadDocument(t, NewPgVersioned(service.store), artifactID)
+	loaded := loadDocument(t, testVersioned(t, service.store), artifactID)
 	if count, ok := updateItems(crdt.EncodeStateAsUpdateV1(loaded.Doc, nil)); !ok || count*16 > maxUpdateItems {
 		t.Fatalf("the rebuilt history holds %d items, want under a 16th of the cap of %d: the upload's own 8,193 paragraphs and the margin", count, maxUpdateItems)
 	}

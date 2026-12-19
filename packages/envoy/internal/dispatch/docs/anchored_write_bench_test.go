@@ -150,7 +150,7 @@ type anchoredWriteFixture struct {
 func newAnchoredWriteFixture(b *testing.B, markdown string, anchors int) *anchoredWriteFixture {
 	b.Helper()
 	database := storetest.Open(b)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(b, database.Pool), Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
 	testcleanup.Add(b, func() {
 		if err := docstest.Shutdown(b, context.Background(), service); err != nil {
 			b.Errorf("shutdown anchored write benchmark service: %v", err)

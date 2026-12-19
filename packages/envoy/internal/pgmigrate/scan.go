@@ -77,7 +77,8 @@ type sqlToken struct {
 	kind       sqlTokenKind
 	start, end int
 	// identifier is a quoted name with its doubled quotes decoded, for the concurrent-index
-	// scanner. Empty for every other token kind.
+	// scanner and for a TokenReader, which answers it (Token.Identifier). Empty for every other
+	// token kind.
 	identifier string
 }
 

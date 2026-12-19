@@ -122,16 +122,16 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Seventeen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
-// share one, the migration runners' four writers of their version tables share another and the
-// broker's hold store's five writers share a third - and each says why. Everything else on the
-// list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough:
-// those that take it in a transaction they open are rows of the lock table, which proves it by
-// holding it (item_row_owner_lock_test.go), and those that write inside a transaction their caller
-// opened rest on the lock that caller took, which no test here or there drives; the gap map
-// (itemRowLockNoRow, item_writer_census_test.go) names each with why, and
-// TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two. That any of
-// them still takes or holds it is read off no entry here.
+// Nineteen entries take no owner lock - nine exceptions, since cmd/dispatch-seed's three loaders
+// share one, the migration runners' four writers of their version tables share another, the
+// broker's hold store's five writers share a third and a history fill's two writers share a
+// fourth - and each says why. Everything else on the list holds the item's owner, which is what
+// makes the advisory lock at refs.LockItemOwner enough: those that take it in a transaction they
+// open are rows of the lock table, which proves it by holding it (item_row_owner_lock_test.go),
+// and those that write inside a transaction their caller opened rest on the lock that caller took,
+// which no test here or there drives; the gap map (itemRowLockNoRow, item_writer_census_test.go)
+// names each with why, and TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in
+// one of the two. That any of them still takes or holds it is read off no entry here.
 //
 // One entry admits a writer on more than its name: store's CursorFill.batch writes the progress
 // row of whichever fill it runs for, so the census admits it for the fills CursorFillTables
@@ -283,6 +283,10 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/cursor_fill.go": {
 		"batch": cursorFillException,
 	},
+	"internal/dispatch/store/history_fill.go": {
+		"failed": historyFillException,
+		"step":   historyFillException,
+	},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
@@ -330,6 +334,20 @@ const cursorFillException = "none, and none to take: its table is a boot fill's 
 	"priority_members' rows and its last batch's delete of the rows whose issue is gone, or the " +
 	"order fill's update of priority_members' rows), which write priority_members or " +
 	"issue_resolved, no item row either"
+
+// historyFillException is why a history fill's range (store's historyFiller.step) and its record
+// of a failed range (historyFiller.failed) are on the census with no lock. Each updates the fill's
+// progress row, whose table the fill names at run time (historyFillTable: <entity>_history_fill
+// for an entity of store.HistoryEntities), the shape the rule cannot read, and no item row. The
+// range's other write is its insert into the entity's typed history from public.events
+// (historyFillWrites), a history row, no item row either, so there is no owner lock to take. The
+// lock it takes is its progress row's (for update), for the length of the range. As every entry
+// of this census does, the entry admits whatever the two functions write (censusEntry keys it by
+// function): an item-row write added to either is reported by no rule here, and of the item
+// tables only comments, a projected one, is reported, by the code-rule analyzer projectionwrites.
+const historyFillException = "none, and none to take: its table is a history fill's progress row " +
+	"(<entity>_history_fill), no item row, and the range's other write is its insert into the " +
+	"entity's typed history from public.events (historyFillWrites), no item row either"
 
 // CursorFillTables are the progress tables of the boot fills this release declares on store's
 // CursorFill: priority_members_fill (store.PriorityMembersFill), priority_members_fields_fill

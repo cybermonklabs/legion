@@ -244,8 +244,8 @@ const decisionStepLock int64 = 0x4444454349534E53
 const decisionRestoreLock int64 = 0x44524553544F5245
 
 // stepConn is the connection the step holds its session locks on, one of the shared pool's, so it
-// is one store.ConnectionsPerProcess already counts, and held names the lock it may hold there
-// now: decisionStepLock, decisionRestoreLock, or 0 for none.
+// is one testlimits.ConnectionsPerProcess already counts, and held names the lock it may hold
+// there now: decisionStepLock, decisionRestoreLock, or 0 for none.
 // kept for one release: decisions-step
 type stepConn struct {
 	conn *pgxpool.Conn

@@ -261,7 +261,7 @@ func TestTheListenerReconnectsAfterItsBackendIsKilled(t *testing.T) {
 	t.Parallel()
 	database := emptyStore(t)
 	probe := newListenerProbe()
-	runListener(t, probe, probe.listener(database.Pool.Listener))
+	runListener(t, probe, probe.listener(storetest.Listener(t, database.Pool)))
 	probe.waitConnected(t, "first connection")
 	killed := probe.lastConn(t).PgConn().PID()
 
@@ -406,7 +406,7 @@ func TestTheListenerKeepsAHealthyIdleConnection(t *testing.T) {
 	t.Parallel()
 	database := emptyStore(t)
 	probe := newListenerProbe()
-	runListener(t, probe, probe.listener(database.Pool.Listener))
+	runListener(t, probe, probe.listener(storetest.Listener(t, database.Pool)))
 	probe.waitConnected(t, "first connection")
 	pid := probe.lastConn(t).PgConn().PID()
 
@@ -511,7 +511,7 @@ func TestTheListenerReplacesAHalfOpenConnection(t *testing.T) {
 
 // A dial that never answers - a connection that went half-open after its connect and before the
 // first statement its Dial runs on it, such as the shared hub's naming of its connection
-// (store.Pool.Dedicated) - is given up once it outlasts DefaultDialTimeout: its context ends there,
+// (store.Dedicated) - is given up once it outlasts DefaultDialTimeout: its context ends there,
 // the listener backs off and dials again, and the LISTEN on the new connection runs OnConnected.
 // Without the bound the dial waits on its connection until the operating system gives the socket
 // up, and a caller that catches up in OnConnected, such as the check states settler, gets no
@@ -526,6 +526,7 @@ func TestTheListenerGivesUpADialThatOutlastsItsBound(t *testing.T) {
 	probe := newListenerProbe()
 	hung := make(chan struct{})
 	first := true // Only the listener's goroutine dials.
+	dial := storetest.Listener(t, database.Pool)
 	listener := probe.listener(func(ctx context.Context) (*pgx.Conn, error) {
 		if first {
 			first = false
@@ -533,7 +534,7 @@ func TestTheListenerGivesUpADialThatOutlastsItsBound(t *testing.T) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
-		return database.Pool.Listener(ctx)
+		return dial(ctx)
 	})
 	runListener(t, probe, listener)
 	testwait.Receive(t, "the first dial", hung)
@@ -559,7 +560,7 @@ func TestTheListenerPassesEachPayloadUnchanged(t *testing.T) {
 	t.Parallel()
 	database := emptyStore(t)
 	probe := newListenerProbe()
-	runListener(t, probe, probe.listener(database.Pool.Listener))
+	runListener(t, probe, probe.listener(storetest.Listener(t, database.Pool)))
 	probe.waitConnected(t, "first connection")
 
 	freshness := `{"last_event_at" : "2026-10-12T15:04:05.123456+00:00", "last_reconcile_at" : null, "last_error" : "GitHub answered 502: \"bad gateway\" (réessayer)"}`
@@ -596,7 +597,7 @@ func TestAListenerOnOneChannelWithoutAnOnConnectedHearsThatChannelAlone(t *testi
 	database := emptyStore(t)
 	probe := newListenerProbe()
 	listener := &Listener{
-		Dial:     probe.dialing(database.Pool.Listener),
+		Dial:     probe.dialing(storetest.Listener(t, database.Pool)),
 		Channels: []string{"dispatch_doc_changed"},
 		OnNotify: probe.notify,
 		Clock:    probe.clock,
@@ -647,7 +648,7 @@ func TestTheListenerHearsTheTriggersItListensFor(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	probe := newListenerProbe()
-	runListener(t, probe, probe.listener(database.Pool.Listener))
+	runListener(t, probe, probe.listener(storetest.Listener(t, database.Pool)))
 	probe.waitConnected(t, "first connection")
 	ctx := context.Background()
 
@@ -691,7 +692,7 @@ func TestTheListenerReturnsWithItsConnectionClosedWhenItsContextEnds(t *testing.
 	t.Parallel()
 	database := emptyStore(t)
 	probe := newListenerProbe()
-	cancel, done := runListener(t, probe, probe.listener(database.Pool.Listener))
+	cancel, done := runListener(t, probe, probe.listener(storetest.Listener(t, database.Pool)))
 	probe.waitConnected(t, "first connection")
 	conn := probe.lastConn(t)
 	pid := conn.PgConn().PID()
@@ -711,7 +712,7 @@ func TestTheListenerReturnsWhileBackingOffWhenItsContextEnds(t *testing.T) {
 	t.Parallel()
 	database := emptyStore(t)
 	probe := newListenerProbe()
-	listener := probe.listener(database.Pool.Listener)
+	listener := probe.listener(storetest.Listener(t, database.Pool))
 	backingOff := make(chan int, 4)
 	listener.Backoff = func(attempt int) time.Duration {
 		backingOff <- attempt
@@ -776,7 +777,7 @@ func TestAListenerWithNoOnNotifyDropsItsNotificationsAndDoesNotPanic(t *testing.
 	t.Parallel()
 	database := emptyStore(t)
 	probe := newListenerProbe()
-	listener := probe.listener(database.Pool.Listener)
+	listener := probe.listener(storetest.Listener(t, database.Pool))
 	listener.OnNotify = nil
 	runListener(t, probe, listener)
 	probe.waitConnected(t, "first connection")

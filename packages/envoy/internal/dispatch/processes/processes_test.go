@@ -217,12 +217,12 @@ func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
 	}
 }
 
-func TestRegisterUsesTheStoreRegistryPoolSize(t *testing.T) {
+func TestRegisterUsesTheRegistryPoolSize(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	registration := mustRegister(t, database, "c1", "K0")
 
-	if got, want := registration.pool.Config().MaxConns, store.RegistryPoolSize(); got != want {
+	if got, want := registration.pool.Config().MaxConns, int32(RegistryPoolSize); got != want {
 		t.Errorf("registry pool MaxConns = %d, want %d", got, want)
 	}
 }

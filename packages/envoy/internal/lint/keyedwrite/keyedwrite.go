@@ -107,6 +107,10 @@ type Exception struct {
 // pool is the reason of each statement method of the shared pool in Stops.
 const pool = "the pool itself: its statement methods are what the rule looks for at their call sites"
 
+// decorated is the reason of each statement method of the cut decorator over the shared pool's
+// connection, and of its transaction at a cut, in Stops.
+const decorated = "the cut decorator under the pool: the rule reads each statement at the pool's call site, and its transaction at a cut is read-only"
+
 // Stops are the functions the rule does not follow, each with the reason what it runs is no write
 // of the request's.
 var Stops = []Exception{
@@ -124,9 +128,26 @@ var Stops = []Exception{
 	// pool (versionAtTheCut), only where the context carries a cut: by the text read
 	// (documentText), which the answers of PATCH /api/v2/artifacts/{id} and of the /api/v2
 	// uploads share through artifactRowsV2, by the block route and by the checks' read. At a cut
-	// the store sends the batch in a read-only transaction of its own (store.Pool.SendBatch),
-	// which refuses every write.
+	// the cut decorator over the store's pool sends the batch in a read-only transaction of its own
+	// (asof.Decorate's SendBatch, through store.Conn's BeginRead), which refuses every write.
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
+	// The cut decorator the shared pool's connection is wrapped in (asof.Decorate): only
+	// store.Pool's statement methods, stops below, call its own, so the rule reads each statement
+	// at the pool's call site. Its transaction at a cut (asof.cutTx) is read-only, and a cut is in
+	// no keyed write's context.
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.Exec"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.Query"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.QueryRow"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.SendBatch"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.CopyFrom"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.Begin"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.BeginTx"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.BeginRead"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.Exec"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.Query"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.QueryRow"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.SendBatch"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.Begin"}, Reason: decorated},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},
@@ -134,7 +155,6 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.CopyFrom"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.BeginTx"}, Reason: pool},
-	{Function: Function{"internal/dispatch/store/pool.go", "Pool.begin"}, Reason: pool},
 }
 
 // Allowed are the bare writes a keyed route may make, each with the reason the request's key

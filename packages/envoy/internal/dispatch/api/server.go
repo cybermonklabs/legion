@@ -267,6 +267,16 @@ type Deps struct {
 	// stall warning sees it inside its own patience.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
+	// Listen is the listener pool the delivery hub's, the event stream relay's and the test hooks'
+	// LISTEN connections are dialled from (store.Hijack), and Horizon the event horizon's pool
+	// (events.HorizonPurpose) the server's one events.Horizon observes through (server.horizon):
+	// cmd/dispatch passes the process's, which it closes, and hands the document service the same
+	// two (docs.Deps). Register refuses a Store with no Listen, since a listener pool of the
+	// server's own would dial connections no count of the process's includes; a server given a
+	// Store and no Horizon declares its own beside the Store's pool, and closes it once lifetime
+	// ends.
+	Listen  *store.PurposePool
+	Horizon *store.PurposePool
 	// LiveSocketAge is how long a GET /ws/live socket lives before it closes with 4001 (max age),
 	// drawn as it opens. Nil draws it uniformly from [contracts.LiveSocketMinAge,
 	// contracts.LiveSocketMaxAge), so the sockets a deploy opened together do not all end
@@ -561,6 +571,9 @@ type DepsInput struct {
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
+	// Listen and Horizon are the process's listener pool and event horizon pool; see Deps.Listen.
+	Listen  *store.PurposePool
+	Horizon *store.PurposePool
 	// ListenerRosterUncached is for end-to-end test processes only; see
 	// Deps.ListenerRosterUncached.
 	ListenerRosterUncached bool
@@ -706,6 +719,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		DefineBound:              input.DefineBound,
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
+		Listen:                   input.Listen,
+		Horizon:                  input.Horizon,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
 		OutboxPublishes:          input.OutboxPublishes,
 		CIRecords:                input.CIRecords,
@@ -1142,10 +1157,21 @@ func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogr
 // a handler, the relay's first subscriber or the hub's, or on a goroutine of its own, as the event
 // log's boot mark does (takeBootMark), for a server that has a Store. The test hooks' listener is
 // one of those: it needs Deps.TestHooksEnabled and a Store and dials on a goroutine of its own,
-// since a process has to be listening before another process calls a hook.
+// since a process has to be listening before another process calls a hook. It refuses a Store
+// given no listener pool (Deps.Listen), and the event horizon pool it declares for a Store given
+// none (Deps.Horizon) opens nothing until used.
 func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
+	}
+	if deps.Store != nil {
+		if deps.Listen == nil {
+			panic("api.Register: Deps.Listen is required with a Store: it is the process's listener pool, which the delivery hub's, the event stream relay's and the test hooks' LISTEN connections are dialled from (cmd/dispatch passes its own, a test storetest.ListenerPool)")
+		}
+		if deps.Horizon == nil {
+			deps.Horizon = store.NewPurposePool(deps.Store.Pool, events.HorizonPurpose)
+			context.AfterFunc(lifetime, deps.Horizon.Close)
+		}
 	}
 	memory := memorybudget.Limit()
 	s := &server{
@@ -2449,7 +2475,7 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 //     than once, and a cut later than the database's now() are answered 400 INVALID_AS_OF, and
 //     next does not run. Any other cut goes on the context (asof.WithCut), and next runs under it
 //     (serveAtCut): the store binds every statement that next sends under that context to the
-//     cut, and refuses every write (store.Pool, asof.Bind), and every answer next writes names the
+//     cut, and refuses every write (asof.Decorate, asof.Bind), and every answer next writes names the
 //     cut and the members it leaves out (pastAnswer). So the layer first resolves the caller, with
 //     no cut on the context, where nothing has resolved it yet: a resolution can write the
 //     caller's own bookkeeping (the people row a sign-in records, a membership's confirmation),

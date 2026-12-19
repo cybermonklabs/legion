@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -174,10 +175,7 @@ func newCheckStatesRigWith(t *testing.T, verification string, options checkState
 		t.Fatalf("create project %s: status=%d body=%s", ciJobProject, response.Code, response.Body.String())
 	}
 	setDefaultRepository(t, handler, ciJobProject, ciJobRepository)
-	callers, err := database.Pool.Leases()
-	if err != nil {
-		t.Fatalf("open the lease pool: %v", err)
-	}
+	callers := storetest.LeaseCallers(t, database.Pool)
 	r := &checkStatesRig{handler: handler, database: database, served: served, github: trap, ci: ci, callers: callers}
 	r.issue = r.fileIssue(t, "A change in several pull requests")
 	if verification != "" {
