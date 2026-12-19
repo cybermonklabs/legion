@@ -273,17 +273,24 @@ theorem return_rule : ReturnRule returnWork := by
     (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
   rw [hTdef] at heq
   let P := returnPlace T rt
+  have heq' : returnWork st ti rt c reason ended worked =
+      tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
+        { worked with result := ResultFailed, returnedTo := P } := heq
+  have hLt : (leftFrom st T P).s.tasks = st.s.tasks := leftFrom_tasks st T P
+  generalize hLdef : leftFrom st T P = L at heq' hLt
+  have hLs : ∀ id, count (isStart id) L = count (isStart id) st := fun id => by
+    rw [← hLdef]; exact count_leftFrom _ (moot_not_start id) st T P
   let T2 : Task := { T with wait := "", «at» := P, pass := T.pass + 1 }
   let w : StepRecord := { worked with result := ResultFailed, returnedTo := P }
-  let E := enter { st with s.tasks := putTask st.s.tasks ti T2 } T2 true c reason ended
+  let E := enter { L with s.tasks := putTask L.s.tasks ti T2 } T2 true c reason ended
   let endE : Effect := { (default : Effect) with kind := EffectEndStep, step := w }
-  have hout : returnWork st ti rt c reason ended worked = (emit E endE).2 := heq
+  have hout : returnWork st ti rt c reason ended worked = (emit E endE).2 := heq'
   rw [hout]
   have hwd : Working T P := working_dest T rt P hsteps hN hw hwrt hspec
   have hs : stepAt T2 T2.«at» = stepAt T P := rfl
-  have hkk : (taskIndex st.s.tasks T2.id).1 = ti := hfirst
-  obtain ⟨hfr, hkey, hst⟩ := enterAt_spec st ti T2 c reason ended hkk hti
-    (by rw [hTdef]) (by rw [hs]; exact hwd.1) (by rw [hs]; exact hwd.2.1) (by rw [hs]; exact hwd.2.2)
+  have hkk : (taskIndex L.s.tasks T2.id).1 = ti := by rw [hLt]; exact hfirst
+  obtain ⟨hfr, hkey, hst⟩ := enterAt_spec L ti T2 c reason ended hkk (by rw [hLt]; exact hti)
+    (by rw [hLt, hTdef]) (by rw [hs]; exact hwd.1) (by rw [hs]; exact hwd.2.1) (by rw [hs]; exact hwd.2.2)
   have hk : key ((emit E endE).2.s.tasks.getD ti default) = key T2 := by rw [emit_tasks]; exact hkey
   simp only [key, Prod.mk.injEq] at hk
   have hat : ((emit E endE).2.s.tasks.getD ti default).«at» = P := hk.2.1
@@ -291,14 +298,14 @@ theorem return_rule : ReturnRule returnWork := by
     simp [isStart, endE, EffectEndStep, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
   refine ⟨hat ▸ hspec, hk.2.2.1, ?_, fun j hj => ?_, ?_, ?_⟩
   · show count (isStart T.id) st < count (isStart T.id) (emit E endE).2
-    rw [count_emit, hendStart]
+    rw [count_emit, hendStart, ← hLs]
     exact hst
-  · rw [emit_tasks]
+  · rw [emit_tasks, ← hLt]
     exact (hfr.2.1 j hj).trans (putTask_getD_ne hj)
   · exact ⟨{ endE with id := E.s.lastEffect + 1 }, by simp [emit], rfl, rfl, hat.symm⟩
   · intro hn
     have hn' : (ended.kind != "") = true := by simpa using hn
-    have htold := told_enter ended { st with s.tasks := putTask st.s.tasks ti T2 } T2 true c reason hn'
+    have htold := told_enter ended { L with s.tasks := putTask L.s.tasks ti T2 } T2 true c reason hn'
     obtain ⟨e, he, hp⟩ := List.countP_pos_iff.mp (Nat.lt_of_le_of_lt (Nat.zero_le _) htold)
     refine ⟨e, mem_emit_of_mem _ he, ?_⟩
     simp only [isTold, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at hp

@@ -1,4 +1,4 @@
-import Cores.Workflow.Step
+import Cores.Workflow.SupersedingRules
 
 /-!
 # Where a report stands, read from doc.go
@@ -395,44 +395,6 @@ theorem stoodAt_rule (t : Task) : stoodAt t = stoodPhase t := by
   rw [stepAt_rule, standing_rule]
   cases stepOf t t.«at» <;> simp
 
-/-- doc.go:413, runsAt(p, role): some running task stands at `p` with `role` on its place. -/
-def RunsAt (tasks : List Task) (p : Phase) (role : String) : Prop :=
-  ∃ u ∈ tasks, u.state = TaskRunning ∧ (stepOf u u.«at»).any (fun step => step.phase == p && step.role == role) = true
-
-instance (tasks : List Task) (p : Phase) (role : String) : Decidable (RunsAt tasks p role) := by
-  unfold RunsAt; infer_instance
-
-theorem find?_isSome_any {α : Type} (c : α → Bool) : ∀ l : List α, (l.find? c).isSome = l.any c
-  | [] => rfl
-  | a :: l => by
-    rw [List.find?_cons, List.any_cons]
-    cases c a
-    · exact find?_isSome_any c l
-    · rfl
-
-theorem runsCond (o : Option LineStep) (st : TaskState) (p : Phase) (role : String) :
-    (o.isSome && st == TaskRunning && (o.getD default).phase == p && (o.getD default).role == role) =
-      (st == TaskRunning && o.any fun step => step.phase == p && step.role == role) := by
-  cases o <;> simp [Bool.and_assoc]
-
-theorem runsAt_rule (tasks : List Task) (p : Phase) (role : String) :
-    runsAt tasks p role = decide (RunsAt tasks p role) := by
-  unfold runsAt
-  rw [forIn_congr _ _ (g := fun u _ =>
-      if (u.state == TaskRunning && (stepOf u u.«at»).any fun step => step.phase == p && step.role == role) = true
-      then pure (ForInStep.done (some true, ())) else pure (ForInStep.yield (none, ()))) ?_,
-    forIn_find _ (fun _ => true)]
-  · have h : decide (RunsAt tasks p role) =
-        tasks.any fun u => u.state == TaskRunning && (stepOf u u.«at»).any fun step => step.phase == p && step.role == role := by
-      unfold RunsAt
-      rw [Bool.eq_iff_iff]
-      simp [List.any_eq_true]
-    rw [h, ← find?_isSome_any]
-    cases tasks.find? _ <;> rfl
-  · intro u b
-    simp only [stepAt_rule]
-    rw [runsCond]
-
 /-- doc.go:414-415, rolePlace(T, role): T's place where `role` works it, else the first place of T whose role is
 `role`, else 0. -/
 def rolePlaceOf (t : Task) (role : String) : Int64 :=
@@ -526,6 +488,88 @@ theorem entryRun_rule (runs : List Run) (task : String) (place : Int64) (role : 
   unfold entryRun
   exact forIn_pair (q := fun v : Run => v.task == task && v.place == place && v.role == role)
     (gt := fun a b : Run => decide (a.entry > b.entry)) runs none
+
+/-- doc.go:438, a running task runs its step at its place, of `role` (LEGION's decision of 2026-12-19, #10082 design
+row 3, option (iii)): it does not wait for its agent (a held start raises no run while its agent is busy), and `Owed`
+holds no start of it at that place and role above the Entry of its run of the highest Entry there, 0 where it has none
+(a refused start, whose run the record does not hold). A task with no run there and nothing owed there runs its step. -/
+def RunsItsStep (s : State) (u : Task) (role : String) : Prop :=
+  u.wait ≠ WaitAgent ∧ ∀ o ∈ s.owed, o.task = u.id → o.place = u.«at» → o.role = role →
+    o.entry ≤ ((runThere s.runs u.id u.«at» role).getD default).entry
+
+instance (s : State) (u : Task) (role : String) : Decidable (RunsItsStep s u role) := by
+  unfold RunsItsStep; infer_instance
+
+/-- doc.go:438, runsAt(p, role): some running task stands at `p` with `role` on its place and runs that step. -/
+def RunsAt (s : State) (p : Phase) (role : String) : Prop :=
+  ∃ u ∈ s.tasks, u.state = TaskRunning ∧
+    (stepOf u u.«at»).any (fun step => step.phase == p && step.role == role) = true ∧ RunsItsStep s u role
+
+instance (s : State) (p : Phase) (role : String) : Decidable (RunsAt s p role) := by
+  unfold RunsAt; infer_instance
+
+/-- doc.go:413 before the decision: some running task stands at `p` with `role` on its place. -/
+def RunsAtBefore (tasks : List Task) (p : Phase) (role : String) : Prop :=
+  ∃ u ∈ tasks, u.state = TaskRunning ∧ (stepOf u u.«at»).any (fun step => step.phase == p && step.role == role) = true
+
+/-- The restatement takes nothing from a task that runs its step: `runsAt(p, role)` holds where it held before and a
+task that made it hold runs its step, and it holds only where it held before. The answer differs from the one before
+only where every running task at `p` of `role` waits for its agent or has its owed start above its run. -/
+theorem runsAt_before (s : State) (p : Phase) (role : String) :
+    (RunsAt s p role → RunsAtBefore s.tasks p role) ∧
+      (∀ u ∈ s.tasks, u.state = TaskRunning →
+        (stepOf u u.«at»).any (fun step => step.phase == p && step.role == role) = true → RunsItsStep s u role →
+        RunsAt s p role) :=
+  ⟨fun ⟨u, hu, h1, h2, _⟩ => ⟨u, hu, h1, h2⟩, fun u hu h1 h2 h3 => ⟨u, hu, h1, h2, h3⟩⟩
+
+theorem find?_isSome_any {α : Type} (c : α → Bool) : ∀ l : List α, (l.find? c).isSome = l.any c
+  | [] => rfl
+  | a :: l => by
+    rw [List.find?_cons, List.any_cons]
+    cases c a
+    · exact find?_isSome_any c l
+    · rfl
+
+/-- The copy's `runsStep` is `RunsItsStep` of the step's role. -/
+theorem runsStep_rule (s : State) (u : Task) (step : LineStep) :
+    runsStep s u step = decide (RunsItsStep s u step.role) := by
+  rw [Bool.eq_iff_iff, runsStep_iff, decide_eq_true_iff, entryRun_rule]
+  rfl
+
+theorem runsCond (s : State) (u : Task) (o : Option LineStep) (p : Phase) (role : String) :
+    (o.isSome && u.state == TaskRunning && (o.getD default).phase == p && (o.getD default).role == role &&
+        runsStep s u (o.getD default)) =
+      (u.state == TaskRunning && (o.any fun step => step.phase == p && step.role == role) &&
+        decide (RunsItsStep s u role)) := by
+  cases o with
+  | none => simp
+  | some step =>
+    rw [runsStep_rule]
+    by_cases hr : step.role = role
+    · subst hr; simp [Bool.and_assoc]
+    · have hb : (step.role == role) = false := beq_eq_false_iff_ne.mpr hr
+      simp only [Option.isSome_some, Option.getD_some, Option.any_some, hb, Bool.and_false, Bool.false_and,
+        Bool.true_and]
+
+theorem runsAt_rule (s : State) (p : Phase) (role : String) :
+    runsAt s p role = decide (RunsAt s p role) := by
+  unfold runsAt
+  rw [forIn_congr _ _ (g := fun u _ =>
+      if (u.state == TaskRunning && ((stepOf u u.«at»).any fun step => step.phase == p && step.role == role) &&
+        decide (RunsItsStep s u role)) = true
+      then pure (ForInStep.done (some true, ())) else pure (ForInStep.yield (none, ()))) ?_,
+    forIn_find _ (fun _ => true)]
+  · have h : decide (RunsAt s p role) =
+        s.tasks.any fun u => u.state == TaskRunning &&
+          ((stepOf u u.«at»).any fun step => step.phase == p && step.role == role) && decide (RunsItsStep s u role) := by
+      unfold RunsAt
+      rw [Bool.eq_iff_iff]
+      simp [List.any_eq_true, and_assoc]
+    rw [h, ← find?_isSome_any]
+    cases s.tasks.find? _ <;> rfl
+  · intro u b
+    simp only [stepAt_rule]
+    rw [runsCond]
 
 /-- doc.go:418-419: `u` is a later run than `v`: a higher Entry, else an equal Entry of a later task, else of the same
 task at a later place. -/
@@ -752,17 +796,29 @@ theorem reportedPhase_rule (s : State) (r : Report) (stands : Phase) :
 
 /-- doc.go:461-462, current: reported is phase(T), and at step, runsAt(step, r.Role). -/
 def IsCurrent (s : State) (t : Task) (r : Report) : Prop :=
-  reportedOf s r (phaseOf t) = phaseOf t ∧ (phaseOf t = StepPhase → RunsAt s.tasks StepPhase r.role)
+  reportedOf s r (phaseOf t) = phaseOf t ∧ (phaseOf t = StepPhase → RunsAt s StepPhase r.role)
 
 instance (s : State) (t : Task) (r : Report) : Decidable (IsCurrent s t r) := by unfold IsCurrent; infer_instance
 
 /-- `report`'s `current` (Step.lean, `report`) is doc.go's. -/
 theorem current_rule (s : State) (t : Task) (r : Report) :
-    (reportedPhase s r (standing t) == standing t && (standing t != StepPhase || runsAt s.tasks StepPhase r.role)) =
+    (reportedPhase s r (standing t) == standing t && (standing t != StepPhase || runsAt s StepPhase r.role)) =
       decide (IsCurrent s t r) := by
   rw [Bool.eq_iff_iff, decide_eq_true_iff, reportedPhase_rule, standing_rule, runsAt_rule]
   unfold IsCurrent
   by_cases h : phaseOf t = StepPhase <;> simp [h]
+
+/-- A report is current at a step only where a running task at a step of its role runs that step (LEGION's decision of
+2026-12-19, #10082 design row 3, option (iii)): no task whose owed start has no run, refused or held for its agent,
+makes the report's role current. `runsAt_before` keeps every answer a task that runs its step gave. -/
+theorem current_needs_run (s : State) (t : Task) (r : Report)
+    (hc : (reportedPhase s r (standing t) == standing t && (standing t != StepPhase || runsAt s StepPhase r.role)) =
+      true) (hs : standing t = StepPhase) :
+    ∃ u ∈ s.tasks, u.state = TaskRunning ∧
+      (stepOf u u.«at»).any (fun step => step.phase == StepPhase && step.role == r.role) = true ∧
+      RunsItsStep s u r.role := by
+  rw [current_rule, decide_eq_true_iff] at hc
+  exact hc.2 (by rw [← standing_rule]; exact hs)
 
 /-! ## The scope of a report (doc.go:402-407) -/
 
@@ -1299,7 +1355,7 @@ example : IsStepPlace Demo.x 3 ∧ ¬ IsStepPlace Demo.x 4 := by decide +kernel
 example : phaseOf Demo.x = Testing ∧ phaseOf Demo.y = Held ∧ phaseOf { Demo.x with «at» := 0 } = Admitted := by
   decide +kernel
 example : stoodPhase Demo.y = Retro ∧ stoodPhase Demo.x = Testing := by decide +kernel
-example : RunsAt Demo.s.tasks Testing Tester ∧ ¬ RunsAt Demo.s.tasks Retro Implementer := by decide +kernel
+example : RunsAt Demo.s Testing Tester ∧ ¬ RunsAt Demo.s Retro Implementer := by decide +kernel
 example : rolePlaceOf Demo.x Implementer = 2 ∧ rolePlaceOf Demo.x Tester = 3 ∧ rolePlaceOf Demo.x Merger = 0 := by
   decide +kernel
 example : rolePlaceOf Demo.y Implementer = 2 ∧ stepPlaceOf Demo.y Implementer = 0 ∧
@@ -1395,10 +1451,16 @@ example : LateReview LateCase.state LateCase.T { LateCase.row with task := "a" }
 #guard_msgs in #print axioms stoodAt_rule
 /-- info: 'Workflow.CaseRules.find?_isSome_any' does not depend on any axioms -/
 #guard_msgs in #print axioms find?_isSome_any
-/-- info: 'Workflow.CaseRules.runsCond' depends on axioms: [propext] -/
+/-- info: 'Workflow.CaseRules.runsStep_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms runsStep_rule
+/-- info: 'Workflow.CaseRules.runsCond' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms runsCond
 /-- info: 'Workflow.CaseRules.runsAt_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms runsAt_rule
+/-- info: 'Workflow.CaseRules.runsAt_before' depends on axioms: [propext] -/
+#guard_msgs in #print axioms runsAt_before
+/-- info: 'Workflow.CaseRules.current_needs_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms current_needs_run
 /-- info: 'Workflow.CaseRules.forIn_placed' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms forIn_placed
 /-- info: 'Workflow.CaseRules.rolePlace_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/

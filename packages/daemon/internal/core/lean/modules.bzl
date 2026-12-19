@@ -544,6 +544,7 @@ MODULES = {
         "Cores.Workflow.Faults.OpenOnResend",
         "Cores.Workflow.Faults.OpenTwice",
         "Cores.Workflow.Faults.OweAgain",
+        "Cores.Workflow.Faults.OweLeavesPlace",
         "Cores.Workflow.Faults.PassedHoldEnd",
         "Cores.Workflow.Faults.PullRequestIgnored",
         "Cores.Workflow.Faults.QueueReversed",
@@ -627,6 +628,7 @@ MODULES = {
         "Cores.Workflow.StartRunFrame",
         "Cores.Workflow.StartRunOnce",
         "Cores.Workflow.Step",
+        "Cores.Workflow.SupersedingRules",
         "Cores.Workflow.Types",
         "Cores.Workflow.UnmergedHeads",
         "Cores.Workflow.UnreadRules",
@@ -666,6 +668,7 @@ MODULES = {
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.C5Frames",
         "Cores.Workflow.C5Reach",
+        "Cores.Workflow.EntryZeroRuns",
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.Rows.InputsOf",
     ],
@@ -698,7 +701,7 @@ MODULES = {
         "Cores.Workflow.C5Settle",
     ],
     "Cores.Workflow.CaseRules": [
-        "Cores.Workflow.Step",
+        "Cores.Workflow.SupersedingRules",
     ],
     "Cores.Workflow.Codec": [
         "Cores.Codec",
@@ -945,6 +948,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.OweAgain": [
         "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.OweLeavesPlace": [
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.PassedHoldEnd": [
         "Cores.Workflow.HeldCompletion",
@@ -1319,6 +1325,9 @@ MODULES = {
     "Cores.Workflow.Stepping": [
         "Cores.Workflow.Words",
     ],
+    "Cores.Workflow.SupersedingRules": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.Techread": [
         "Cores.Workflow.Review",
     ],
@@ -1525,6 +1534,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.MergedSentBack",
             "Cores.Workflow.Faults.OnMainStaleJoinSkips",
             "Cores.Workflow.Faults.OnMainWaitingPasses",
+            "Cores.Workflow.Faults.OweLeavesPlace",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
@@ -1544,6 +1554,7 @@ ENTRIES = {
             "Cores.Workflow.StartOneDecider",
             "Cores.Workflow.StartRunFrame",
             "Cores.Workflow.StartRunOnce",
+            "Cores.Workflow.SupersedingRules",
             "Cores.Workflow.Witnesses.DoneUnattested",
             "Cores.Workflow.Witnesses.WorkStandsGap",
         ],

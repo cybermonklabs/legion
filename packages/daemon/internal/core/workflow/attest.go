@@ -890,9 +890,13 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 // returnInput sends the task at index ii back to place, its last implementation step: running, its
 // Pass raised, entered moved back with carried, and the start its entry owes or holds carrying why.
 // returnAttested returns each revocable failed input so, and the settle's last pass (returnLacking)
-// each task whose own head's read lacks an input.
+// each task whose own head's read lacks an input. An input that leaves its place for it leaves no
+// start owed there: each is mooted, no longer wanted.
 func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Handoff) {
 	input := st.s.Tasks[ii]
+	if place != input.At {
+		st.mootOwed(func(o Owed) bool { return o.Task == input.ID && o.Place == input.At }, core.NoLongerWanted)
+	}
 	input.At, input.State, input.Wait, input.Pass = place, TaskRunning, "", input.Pass+1
 	st.s.Tasks = putTask(st.s.Tasks, ii, input)
 	owed := len(st.effects)

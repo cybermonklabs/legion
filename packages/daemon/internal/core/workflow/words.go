@@ -46,6 +46,11 @@ func staleEntryWords(issue, role string, p Phase, current, serving int64, clause
 		issue, role, p, serving, current-serving, current, clause) + StaleEntryInstruction
 }
 
+func runSupersededWords(issue, role string, p Phase, current, superseding int64) string {
+	return fmt.Sprintf("%s owes the %s's step of phase %s a start at entry %d, above the entry %d of the run this completion is read against: that run is superseded, and the start that supersedes it has not run, so this completion reports no step that stands. Nothing was recorded; end this turn without completing and tell the architect",
+		issue, role, p, superseding, current)
+}
+
 // behindClause is "" where a report behind its role's entry is taken, and otherwise what refuses it:
 // only a phase that ends with a handoff record names the work it is of, and only a verdict on the
 // head the record holds, of an entry no move back raised, answers for the entry that stands.

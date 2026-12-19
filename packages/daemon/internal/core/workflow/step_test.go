@@ -750,13 +750,15 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name: "a stale entry of a task that waits for its agent is refused and owes nothing: the wait's release owes a fresh entry",
-			control: "rule 8c re-owes the run's entry whatever the task waits for, so it owes the entry to a claim while " +
-				"the task's wait for its agent stands, and the wait's release owes the task again (the copy's Faults/StaleEntryReowes)",
+			name: "a report above the run of a task that waits for its agent is refused as of no current phase and owes nothing",
+			// A task that waits for its agent runs no step, so rule 8a refuses the report before rules 8b and 8c judge its
+			// entry; the wait's guard on rule 8c is the attestation-wait case's below.
+			control: "runsAt counts a task that waits for its agent, so rule 8a passes the report and rule 8c refuses it " +
+				"HANDOFF_STALE_ENTRY",
 			start: with(staleTester(), func(s *State) { s.Tasks[0].Wait = WaitAgent }),
 			steps: []step{
 				{NewReport(200, stale), refused(with(staleTester(), func(s *State) { s.Tasks[0].Wait = WaitAgent }), 1),
-					[]Effect{refuse(1, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
+					[]Effect{refuse(1, 409, "HANDOFF_NOT_CURRENT_PHASE", "the tester does not run phase testing of LEG-7; this completion changed nothing")}},
 			},
 		},
 		{

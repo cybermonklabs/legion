@@ -36,7 +36,9 @@ func TestRoundTable(t *testing.T) {
 	// (ii-c): c's own pull request moved to c2 after the reviewer approved c1.
 	otherHead := msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), nil)
 	otherHead.PullRequest.Head = "c2"
-	// A task still owed: c's reviewer is owed again on a later entry.
+	// A task still owed: c's reviewer is owed again on a later entry, whose run the record does not hold. The
+	// report of the run of entry 1 is superseded by that owed start and refused HANDOFF_RUN_SUPERSEDED before any
+	// round is judged; settleRound's own guard on a still-owed task is TestRoundCopyControls' owedCase.
 	owed := msIntegration(PullRequestOpen, ReviewDecision{}, nil)
 	owed.PullRequest = PullRequest{}
 	owed.Owed = []Owed{{Effect: 9, Claim: "v", Task: "c", Place: 1, Role: Reviewer, Entry: 2}}
@@ -91,7 +93,7 @@ func TestRoundTable(t *testing.T) {
 			}},
 		{name: "control_task_owed_again", start: owed,
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
-				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read"},
+				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "effect refuse 409 HANDOFF_RUN_SUPERSEDED"},
 			check: func(t *testing.T, _ State, effects []Effect) { msNoRound(t, effects) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -100,7 +100,7 @@ theorem refutes : ¬ ValidReportAdvances loops := by
       { (failBase doneCase 200 failsA).s.tasks.getD (Case.index doneCase failsA) default with wait := WaitAttestation })
       "a").1 = 0 := by
     decide +kernel
-  have hkept := entry_keeps hE (by rw [hF, hk]; dsimp only; decide +kernel)
+  have hkept := entry_keeps hE (by rw [LeavesFor_tasks, hF, hk]; dsimp only; decide +kernel)
   rw [hk] at hkept
   have hpt : pre.s.tasks = s1.tasks := by rw [hpre, hnil.1, hs']
   have hN : (pre.s.tasks.map (·.id)).Nodup := by rw [hids]; decide +kernel

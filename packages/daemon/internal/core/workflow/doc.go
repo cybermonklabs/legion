@@ -435,7 +435,11 @@
 // waits for attestation, awaiting_children while the wait holds it, held while held (for its
 // children or another cause), verifying, or done. stoodAt(T) is the phase of its place while held
 // for its children, and phase(T) otherwise, so no role works where a task held for another cause
-// stands. runsAt(p, role) says some running task stands at p with role on its place.
+// stands. runsAt(p, role) says some running task stands at p with role on its place and runs that
+// step: it does not wait for its agent (a held start raises no run while its agent is busy), and no
+// start of it there is owed above the run of the highest entry Runs holds there (a refused start,
+// whose run the record does not hold; a task with no run and nothing owed still runs its step). So
+// a task whose owed start has no run makes no role current.
 // rolePlace(T, role) is T's place where role works it, else the first place
 // of T whose role is role, else 0. stepOfRole(T, role) is the first step place of T whose role is
 // role, else 0. row is role's row at rolePlace(T, role), the zero row where none is kept, and entry
@@ -471,6 +475,9 @@
 //     it), or none at place 0. A worker that is not r.Claim, both named: refuse 409
 //     HANDOFF_NOT_THE_STEPS_WORKER; unspent. An issue with no plan rows keeps one row of no step for
 //     each role, so the engine holds none of its claims to a worker.
+//     7a. Owed holds a start of T at rolePlace(T, role) and r.Role whose Entry is above entry's:
+//     entry's run is superseded by a start whose run the record does not hold (its role or model
+//     gone, the start refused): refuse 409 HANDOFF_RUN_SUPERSEDED, naming both entries; unspent.
 //  8. r.Entry and entry's Entry are both above 0 and differ, at = phase(T):
 //     a. not runsAt(at, r.Role): refuse 409 HANDOFF_NOT_CURRENT_PHASE; unspent.
 //     b. r.Entry is above entry's: refuse 409 HANDOFF_STALE_ENTRY (an entry no task carried);
@@ -597,7 +604,9 @@
 //     Last, whatever r moved, the attestations settle (below).
 //
 // To move on: on an attesting plan the pass is first recorded (below), and a pass the merge's gate
-// holds moves and tells nothing. Past the last place T is done, or passed where Attests and
+// holds moves and tells nothing. T leaves its place: every task still owed to T at that place is
+// mooted as no longer wanted, so no obligation outlives its task's standing. Past the last place T
+// is done, or passed where Attests and
 // T's line holds no merge, since only the merge's gate attests the task that merges; otherwise T
 // stands at the next place, which is entered. Either way, notice (phase-finished) tells Owner that
 // T's step it left finished: its role, the phase T stood in, and row's Summary and Verdict.
@@ -631,8 +640,10 @@
 // the inputs instead (below). Otherwise to place
 // ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
 // stands before it, to T's place itself: the step runs again. A failed fix, or a failed first step,
-// with no step of the type implementation before it so runs again. T stands at the place, Pass
-// rises by one, the place is entered moved back with the move's reason, and notice
+// with no step of the type implementation before it so runs again. A return to another place than
+// T's own moots every task still owed to T at T's place as no longer wanted, as a move on does; a
+// return to T's own place leaves nothing, and its entry moots as any entry does. T stands at the
+// place, Pass rises by one, the place is entered moved back with the move's reason, and notice
 // (phase-finished) tells Owner as a move on does. So every fail has a place to return to, and no
 // task stops. The core counts no review round: the record's counts are the engine's (Main's
 // decision of 2026-12-16).
@@ -644,8 +655,10 @@
 // implementing place, running, its Pass raised, and that place entered moved back, with no
 // phase-finished notice and its owe_task carrying why it failed: a failed attestation is revoked on
 // the implementation task it attested (the owner's rule, INFRA-3570), and a done input is done
-// again only once its attestation is complete again. An input on main by its own pull request stays
-// where it is; a failure that names only such inputs is refused before it is taken (14c). A failure
+// again only once its attestation is complete again. An input that leaves its place for it first
+// moots every task still owed to it there as no longer wanted. An input on main by its own pull
+// request stays where it is; a failure that names only such inputs is refused before it is taken
+// (14c). A failure
 // that failed no input
 // returns the inputs not at all and waits for nothing: it goes back as any failed step does (To
 // return), which enters the place ReturnTo names or runs T's own step again, since no step of a

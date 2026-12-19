@@ -108,9 +108,15 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if t.ID != "" && worker != "" && r.Claim != "" && r.Claim != worker {
 		return st.refuse(409, "HANDOFF_NOT_THE_STEPS_WORKER", notTheStepsWorkerWords(r.Claim, r.Role, s.Issue, worker))
 	}
+	// A report read against a run whose entry is below a start the core owes the task at that place
+	// and role is of a superseded run: the record holds no run of the owed start, whose start was
+	// refused for a role or model the deployment lost. It is refused, unspent.
+	if superseding := supersedingEntry(s.Owed, t.ID, place, r.Role, entry.Entry); superseding > entry.Entry {
+		return st.refuse(409, "HANDOFF_RUN_SUPERSEDED", runSupersededWords(s.Issue, r.Role, stands, entry.Entry, superseding))
+	}
 	if r.Entry != 0 && entry.Entry != 0 && r.Entry != entry.Entry {
 		switch {
-		case !runsAt(s.Tasks, stands, r.Role):
+		case !runsAt(s, stands, r.Role):
 			return st.refuse(409, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
 		case r.Entry > entry.Entry:
 			return st.refuse(409, "HANDOFF_STALE_ENTRY", unraisedEntryWords(s.Issue, r.Role, stands, entry.Entry, r.Entry))
@@ -131,7 +137,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	}
 	reported := reportedPhase(s, r, stands)
-	current := reported == stands && (stands != StepPhase || runsAt(s.Tasks, StepPhase, r.Role))
+	current := reported == stands && (stands != StepPhase || runsAt(s, StepPhase, r.Role))
 	if !current && !leftItsPhase(s, t, row, entry, r) {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
 	}
@@ -277,7 +283,9 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 // worked says: passed, unless the caller named another Result. On an attesting plan a pass the
 // merge's gate holds moves and tells nothing,
 // and ends its run where the task was not already waiting for attestation (passAttested, the
-// engine's waitAttestation).
+// engine's waitAttestation). A task that moves on, or finishes, leaves its place: each start still
+// owed to it there is mooted, no longer wanted, before the move writes it, so no obligation
+// outlives its task's standing.
 func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
 	if worked.Result == "" {
 		worked.Result = ResultPassed
@@ -290,6 +298,7 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 		return
 	}
 	t := st.s.Tasks[ti]
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
 	if t.At+1 > int64(len(t.Line)) {
 		t.State = doneState(st.s, t)
 		st.forgetRunningAgent(t.ID)
@@ -311,7 +320,10 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // the record's counts are the engine's (Main's decision of 2026-12-16, INFRA-3570).
 //
 // returnPlace always names a place, t.At or one before it, since a fail is a report of a step its
-// task stands at; returnWork keeps target != 0 as a precondition it does not reach.
+// task stands at; returnWork keeps target != 0 as a precondition it does not reach. A return to
+// another place than the task's leaves its place: each start still owed to it there is mooted, no
+// longer wanted; a return to its own place, the step run again, leaves nothing, and its entry
+// withdraws the start owed there as any entry does.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, ended Notice, worked StepRecord) {
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
 	if st.returnAttested(ti, carried) {
@@ -325,6 +337,9 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	target := returnPlace(t, returnTo)
 	if target == 0 {
 		return
+	}
+	if target != t.At {
+		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
 	}
 	// A return leaves its step's wait behind, as passAttested does for a move on; otherwise the
 	// settle pass would see WaitAttestation still set and move the returned task on a second time,
@@ -613,9 +628,20 @@ func stoodAt(t Task) Phase {
 	return standing(t)
 }
 
-func runsAt(tasks []Task, p Phase, role string) bool {
-	for _, t := range tasks {
-		if step, ok := stepAt(t, t.At); ok && t.State == TaskRunning && step.Phase == p && step.Role == role {
+// runsStep says t, running at step at its place, runs that step: it does not wait for its agent (a
+// held start, which raises no run while the agent is busy), and no start of it there is owed above
+// the run the record holds there (supersedingEntry: a refused start, whose run the record does not
+// hold). So a task whose owed start has no run makes no role current, and a task that runs no run
+// and is owed nothing (a carried task) still runs its step.
+func runsStep(s State, t Task, step LineStep) bool {
+	run, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
+	return t.Wait != WaitAgent && supersedingEntry(s.Owed, t.ID, t.At, step.Role, run.Entry) == run.Entry
+}
+
+// runsAt says some running task stands at p with role on its place and runs that step (runsStep).
+func runsAt(s State, p Phase, role string) bool {
+	for _, t := range s.Tasks {
+		if step, ok := stepAt(t, t.At); ok && t.State == TaskRunning && step.Phase == p && step.Role == role && runsStep(s, t, step) {
 			return true
 		}
 	}
@@ -820,6 +846,21 @@ func owes(owed []Owed, claim string, run Run) bool {
 		}
 	}
 	return false
+}
+
+// supersedingEntry is the highest entry above entry that owed holds for task at place and role,
+// else entry. A start the core owes there above the run the record holds is one whose run the
+// record does not hold (the core puts the run of each entry it owes beside the owe, enterReady, and
+// the engine opens it with the owe): its start was refused, its role or model gone, and that start
+// supersedes the run of entry.
+func supersedingEntry(owed []Owed, task string, place int64, role string, entry int64) int64 {
+	high := entry
+	for _, o := range owed {
+		if o.Task == task && o.Place == place && o.Role == role && o.Entry > high {
+			high = o.Entry
+		}
+	}
+	return high
 }
 
 // scopeTask is the task r is read on (the engine's completionScope): an issue with no plan rows is

@@ -282,7 +282,9 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
   return enterReady st t step claim movedBack carried reason ended false default
 
 /-- Go's `moveOn`: the run of the step it left ends as `worked` says, passed unless the caller named
-another result. -/
+another result. A task that moves on, or finishes past its last place, leaves its place: each start still owed to it
+there is mooted, no longer wanted, before the move writes it (LEGION's decision of 2026-12-19 04:37:14Z, #10082
+design row 3: no obligation outlives its task's standing). -/
 def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
@@ -293,6 +295,7 @@ def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (work
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
+  st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
   if t.«at» + 1 > Int64.ofNat t.line.length then
     t := { t with state := doneState st.s t }
     st := forgetRunningAgent st t.id
@@ -319,12 +322,14 @@ def oweFailedFrom (effects : List Effect) («from» : Nat) (id : String) (why : 
   | some at_ => return effects.set at_ { effects.getD at_ default with owe.failed := why }
 
 /-- Go's `returnInput`: the input `id` goes back to `place`, its last implementing place, running, its
-Pass raised, and that place entered moved back, its owed start carrying `why`. -/
+Pass raised, and that place entered moved back, its owed start carrying `why`. An input that leaves its place for
+it leaves no start owed there: each is mooted, no longer wanted (`leftFrom`, LEGION 2026-12-19 04:37:14Z). -/
 def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
     Stepping := Id.run do
   let mut st := st
   let (ii, _) := taskIndex st.s.tasks id
   let mut input := st.s.tasks.getD ii default
+  st := leftFrom st input place
   input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
   st := { st with s.tasks := putTask st.s.tasks ii input }
   let owed := st.effects.length
@@ -390,6 +395,9 @@ def returnPlace (t : Task) (returnTo : Int64) : Int64 :=
     let target := returnTarget t
     if target != 0 then target else t.«at»
 
+/-- Go's `returnWork`. A return to another place than the task's leaves its place: each start still owed to it there
+is mooted, no longer wanted, before the return writes it (`leftFrom`, LEGION 2026-12-19 04:37:14Z); a return to its
+own place, the step run again, leaves nothing, and its entry withdraws the start owed there as any entry does. -/
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
@@ -403,6 +411,7 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
   let target := returnPlace t returnTo
   if target == 0 then
     return st
+  st := leftFrom st t target
   t := { t with wait := "" }
   let worked := { worked with result := ResultFailed, returnedTo := target }
   t := { t with «at» := target, pass := t.pass + 1 }
@@ -605,6 +614,24 @@ def runsFreeAt (tasks : List Task) (id : String) (place : Int64) : Bool :=
   (taskIndex tasks id).2 && (tasks.getD (taskIndex tasks id).1 default).state == TaskRunning &&
     (tasks.getD (taskIndex tasks id).1 default).wait == "" && (tasks.getD (taskIndex tasks id).1 default).«at» == place
 
+/-- Go's `runsStep`: the task `t`, running at `step` at its place, runs that step: it does not wait for its agent (a
+held start, which raises no run while the agent is busy), and no start of it there is owed above the run the record
+holds there (`supersedingEntry`: a refused start, whose run the record does not hold). LEGION's decision of
+2026-12-19 (#10082 design row 3, option (iii)): a task whose owed start has no run makes no role current, as main,
+which stops such a task, never counts it. A task that runs no run and is owed nothing (a carried task) still runs its
+step. -/
+def runsStep (s : State) (t : Task) (step : LineStep) : Bool :=
+  let entry := (entryRun s.runs t.id t.«at» step.role).1.entry
+  t.wait != WaitAgent && supersedingEntry s.owed t.id t.«at» step.role entry == entry
+
+/-- Go's `runsAt` (doc.go): some running task stands at `p` with `role` on its place and runs that step (`runsStep`). -/
+def runsAt (s : State) (p : Phase) (role : String) : Bool := Id.run do
+  for t in s.tasks do
+    let (step, ok) := stepAt t t.«at»
+    if ok && t.state == TaskRunning && step.phase == p && step.role == role && runsStep s t step then
+      return true
+  return false
+
 /-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
 both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
 
@@ -650,8 +677,14 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     worker := claimOf s t place
   if t.id != "" && worker != "" && r.claim != "" && r.claim != worker then
     return refuse st 409 "HANDOFF_NOT_THE_STEPS_WORKER" (notTheStepsWorkerWords r.claim r.role s.issue worker)
+  -- LEGION 2026-12-19 04:37:14Z (#10082 design row 3): a report read against a run whose entry is below a start the
+  -- core owes the task at that place and role is of a superseded run (the owed start's run the record does not hold,
+  -- its role or model gone): refused, unspent, as main, whose stop ends that run, never takes it.
+  let superseding := supersedingEntry s.owed t.id place r.role entry.entry
+  if superseding > entry.entry then
+    return refuse st 409 "HANDOFF_RUN_SUPERSEDED" (runSupersededWords s.issue r.role stands entry.entry superseding)
   if r.entry != 0 && entry.entry != 0 && r.entry != entry.entry then
-    if !runsAt s.tasks stands r.role then
+    if !runsAt s stands r.role then
       return refuse st 409 "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
     else if r.entry > entry.entry then
       return refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands entry.entry r.entry)
@@ -669,7 +702,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
+  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then

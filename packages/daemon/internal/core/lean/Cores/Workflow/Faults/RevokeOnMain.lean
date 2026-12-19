@@ -79,12 +79,14 @@ theorem refutes : ¬ ValidReportAdvances skipsNothing := by
   have h0 := entry_others hE (j := 0) (by decide +kernel)
   have hpt : pre.s.tasks = s1.tasks := by rw [hpre, hnil.1, hs1]
   have hN : (pre.s.tasks.map (·.id)).Nodup := by rw [hids]; decide +kernel
-  have himpA : implements (pre.s.tasks.getD 0 default) = true := by rw [hpt, h0]; dsimp only; decide +kernel
-  have hwA : (pre.s.tasks.getD 0 default).wait ≠ WaitAttestation := by rw [hpt, h0]; dsimp only; decide +kernel
+  have himpA : implements (pre.s.tasks.getD 0 default) = true := by
+    rw [hpt, h0, LeavesFor_tasks]; dsimp only; decide +kernel
+  have hwA : (pre.s.tasks.getD 0 default).wait ≠ WaitAttestation := by
+    rw [hpt, h0, LeavesFor_tasks]; dsimp only; decide +kernel
   have hkeep := settle_keeps_pass pre hN 0 himpA hwA
   have hout : (skipOut.1.tasks.getD 0 default).pass = ((settleAttestations pre).s.tasks.getD 0 default).pass :=
     congrArg (fun o : State × List Effect => (o.1.tasks.getD 0 default).pass) hS
-  rw [hkeep, hpt, h0, hpass1] at hout
+  rw [hkeep, hpt, h0, LeavesFor_tasks, hpass1] at hout
   dsimp only at hout
   exact absurd hout (by decide +kernel)
 

@@ -637,21 +637,28 @@ theorem rowsOf_moveOn (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : 
     have hN1 : (st1.s.tasks.map (·.id)).Nodup := by rw [hF.1.2.2.1]; exact hN
     have hid1 : (st1.s.tasks.getD j default).id = (st.s.tasks.getD j default).id := getD_id hF.1.2.2.1 j
     generalize hT : st1.s.tasks.getD j default = T at hid1
+    have hMt := (same_mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted).1
+    have hMr := rows_mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
+    generalize mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2 at hMt hMr ⊢
+    have hR2 : st2.s.rows = st.s.rows := hMr.trans hR
+    have hl2 : j < st2.s.tasks.length := by rw [hMt]; exact hl1
+    have hN2 : (st2.s.tasks.map (·.id)).Nodup := by rw [hMt]; exact hN1
+    have hT2 : st2.s.tasks.getD j default = T := by rw [hMt, hT]
     split
     · refine RowsOf.of_eq ?_
       simp only [emit, rows_tellEnded, rows_forget]
-      exact hR
-    · have hti : (taskIndex st1.s.tasks ({ T with «at» := T.«at» + 1 } : Task).id).1 = j := by
-        show (taskIndex st1.s.tasks T.id).1 = j
-        rw [← hT, taskIndex_nodup hN1 hl1]
-      obtain ⟨-, -, -, hE⟩ := enters (B := st1) (i := j) (T' := { T with «at» := T.«at» + 1 })
-        (by rw [hT]) hti hl1 false c "" n
-      refine (RowsOf.of_eq hR).trans ?_
-      show RowsOf id st1 (emit (enter { st1 with s.tasks := st1.s.tasks.set j { T with «at» := T.«at» + 1 } }
+      exact hR2
+    · have hti : (taskIndex st2.s.tasks ({ T with «at» := T.«at» + 1 } : Task).id).1 = j := by
+        show (taskIndex st2.s.tasks T.id).1 = j
+        rw [← hT2, taskIndex_nodup hN2 hl2]
+      obtain ⟨-, -, -, hE⟩ := enters (B := st2) (i := j) (T' := { T with «at» := T.«at» + 1 })
+        (by rw [hT2]) hti hl2 false c "" n
+      refine (RowsOf.of_eq hR2).trans ?_
+      show RowsOf id st2 (emit (enter { st2 with s.tasks := st2.s.tasks.set j { T with «at» := T.«at» + 1 } }
         { T with «at» := T.«at» + 1 } false c "" n) _).2
       refine (fun p r => ?_)
-      show rowOf (enter { st1 with s.tasks := st1.s.tasks.set j { T with «at» := T.«at» + 1 } }
-        { T with «at» := T.«at» + 1 } false c "" n).s.rows id p r = rowOf st1.s.rows id p r
+      show rowOf (enter { st2 with s.tasks := st2.s.tasks.set j { T with «at» := T.«at» + 1 } }
+        { T with «at» := T.«at» + 1 } false c "" n).s.rows id p r = rowOf st2.s.rows id p r
       rcases entry_rows hE with h | ⟨row, hrow, h⟩
       · rw [h]
       · rw [h, rowOf_putRow_ne (by rw [hrow]; show T.id ≠ id; rw [hid1]; exact hid)]
@@ -724,9 +731,9 @@ theorem moveOn_ends (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
       exact ⟨l, hl, _, hf, rfl, rfl⟩
     generalize st1.s.tasks.getD j default = T
     split
-    · exact fin _ (hG.trans ((grows_forgetRunningAgent _ _).trans ((grows_with_tasks _ _).trans
-        (grows_tellEnded _ _))))
-    · exact fin _ (hG.trans ((grows_with_tasks _ _).trans (grows_enter _ _ _ _ _ _)))
+    · exact fin _ (hG.trans ((grows_mootOwed _ _ _).trans ((grows_forgetRunningAgent _ _).trans
+        ((grows_with_tasks _ _).trans (grows_tellEnded _ _)))))
+    · exact fin _ (hG.trans ((grows_mootOwed _ _ _).trans ((grows_with_tasks _ _).trans (grows_enter _ _ _ _ _ _))))
   · dsimp only
     simp only [↓reduceIte, Bool.not_true, Bool.false_eq_true]
     left
@@ -800,20 +807,23 @@ theorem passAttested_waiting (x : Stepping) (j : Nat) (hj : j < x.s.tasks.length
 
 /-- doc.go lines 551-561, a move on from the stepping `B` of the task at index `i`, its wait left, carrying `c`, telling
 `ended`, its run `w` ended as `workedEnd` says (passed unless `w` names a result), on the plan of the settle's input
-state `s`. Past the last place the task is done, or passed where `s` attests and its line holds no merge (doc.go
-558-559, `doneState`); it leaves the running agents (`leftAgents`, doc.go:114-118); `ended` is told and the run's end
-emitted, numbered one after another from `B`'s last effect id (doc.go:16-18); nothing else changes (`EntryOutput`).
-Else it stands at the next place, which is entered (`Entry`). -/
+state `s`. The task first leaves its place (`Leaves`: each start still owed to it there mooted, no longer wanted;
+LEGION's decision of 2026-12-19 04:37:14Z, #10082 design row 3). Past the last place the task is done, or passed where
+`s` attests and its line holds no merge (doc.go 558-559, `doneState`); it leaves the running agents (`leftAgents`,
+doc.go:114-118); `ended` is told and the run's end emitted, numbered one after another from the last effect id the
+leaving leaves (doc.go:16-18); nothing else changes (`EntryOutput`). Else it stands at the next place, which is entered
+(`Entry`) from the stepping the leaving leaves. -/
 def MovesFrom (s : State) (B : Stepping) (i : Nat) (c : Handoff) (ended : Notice) (w : StepRecord) (s' : State)
     (effs : List Effect) : Prop :=
   let T := B.s.tasks.getD i default
+  let L := Leaves B T.id T.«at»
   let tail := [endStepOf (workedEnd w)]
   (T.«at» + 1 > Int64.ofNat T.line.length →
-    EntryOutput { B.s with tasks := B.s.tasks.set i { T with state := doneState s T } }
-      (afterTold ended B.s.lastEffect) (leftAgents B.s T.id) (B.effects ++ toldAt ended (B.s.lastEffect + 1)) tail
+    EntryOutput { L.s with tasks := B.s.tasks.set i { T with state := doneState s T } }
+      (afterTold ended L.s.lastEffect) (leftAgents L.s T.id) (L.effects ++ toldAt ended (L.s.lastEffect + 1)) tail
       s' effs) ∧
   (¬ T.«at» + 1 > Int64.ofNat T.line.length →
-    Entry B i { T with «at» := T.«at» + 1 } false c "" ended tail s' effs)
+    Entry L i { T with «at» := T.«at» + 1 } false c "" ended tail s' effs)
 
 theorem movesFrom_congr {s : State} {B : Stepping} {k : Nat} {c : Handoff} {e : Notice} {w : StepRecord}
     {s1 s2 : State} {e1 e2 : List Effect} (h : MovesFrom s B k c e w s1 e1) (hs : s1 = s2) (he : e1 = e2) :
@@ -848,10 +858,13 @@ theorem moveOn_moves (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
         «at» := (B.s.tasks.getD j default).«at» + 1 } : Task).id).1 = j := by
       show (taskIndex B.s.tasks (B.s.tasks.getD j default).id).1 = j
       rw [taskIndex_nodup hNB hlB]
-    obtain ⟨-, -, -, he⟩ := enters (B := B) (i := j)
-      (T' := { B.s.tasks.getD j default with «at» := (B.s.tasks.getD j default).«at» + 1 }) rfl hti hlB false c "" n
+    obtain ⟨-, -, -, he⟩ := enters (B := Leaves B (B.s.tasks.getD j default).id (B.s.tasks.getD j default).«at»)
+      (i := j) (T' := { B.s.tasks.getD j default with «at» := (B.s.tasks.getD j default).«at» + 1 }) rfl hti hlB
+      false c "" n
+    simp only [Leaves_tasks] at he
     refine ⟨fun h => absurd h hd, fun _ => ?_⟩
-    generalize enter { B with s.tasks := B.s.tasks.set j { B.s.tasks.getD j default with
+    generalize enter { Leaves B (B.s.tasks.getD j default).id (B.s.tasks.getD j default).«at» with
+      s.tasks := B.s.tasks.set j { B.s.tasks.getD j default with
       «at» := (B.s.tasks.getD j default).«at» + 1 } } { B.s.tasks.getD j default with
       «at» := (B.s.tasks.getD j default).«at» + 1 } false c "" n = E at he ⊢
     have hx := enters_extend [endStepOf (workedEnd w)] he
@@ -1277,6 +1290,7 @@ theorem moveOn_at_through {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w
   dsimp only
   split
   · simp only [emit_eq, tellEnded_spec, forgetRunningAgent_left]
+    rfl
   · simp only [emit_eq]
     exact enter_at _ _ _ _ _ _
 
@@ -1399,8 +1413,8 @@ theorem moveOn_attests (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w :
   cases held
   · simp only [Bool.false_eq_true, ↓reduceIte]
     split
-    · simp only [emit, tellEnded_attests, forgetRunningAgent_attests]; exact hP
-    · simp only [emit, enter_attests]; exact hP
+    · simp only [emit, tellEnded_attests, forgetRunningAgent_attests]; rw [mootOwed_eq]; exact hP
+    · simp only [emit, enter_attests]; rw [mootOwed_eq]; exact hP
   · simp only [↓reduceIte]
     split
     · simp only [emit]; exact hP
@@ -1809,6 +1823,7 @@ theorem movesFrom_other {s : State} {B : Stepping} {k : Nat} {c : Handoff} {e : 
     exact getD_set_other hj
   · obtain ⟨X, hX⟩ := entry_tasks (h.2 hl)
     rw [hX, getD_set_other hj]
+    rfl
 
 /-- A move on of a task waiting for its attestation leaves every other task, or, where the merge's gate is read,
 leaves it as the gate's rounds on the stepping at the move leave it. -/
