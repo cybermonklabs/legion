@@ -13,12 +13,32 @@
 # structural_witness_storage_curl, structural_witness_storage_name and structural_witness_step.
 
 # structural_witness_cache_bounded <command...>: the command, stopped once it has run
-# CACHE_COMMAND_SECONDS (TERM, then KILL 10 s later), with its status, which is 124 or 137 where it
-# was stopped; it logs the stop. timeout runs the command in a process group of its own, so the
-# stop reaches what the command started too, as the zstd that tar runs.
+# CACHE_COMMAND_SECONDS, with its status, which is 124 or 137 where it was stopped; it logs the
+# stop. timeout --foreground stays in the caller's process group, which the step's stop signals,
+# and runs a shell there that starts the command in a group of its own. Any TERM that shell gets,
+# from timeout at the bound or from the step's stop, it passes to the command's group, with a KILL
+# 5 s later where the group still runs, so either ends what the command started too, as the zstd
+# that tar runs. A plain timeout leads a group of its own, which the step's stop never reaches.
 structural_witness_cache_bounded() {
   local rc=0
-  timeout -k 10 "$CACHE_COMMAND_SECONDS" "$@" || rc=$?
+  # <&0 keeps the caller's stdin, which the command may read as a pipe, for the background job:
+  # bash gives a background job /dev/null where job control is off.
+  # shellcheck disable=SC2016 # the inner shell's own variables
+  timeout --foreground -k 10 "$CACHE_COMMAND_SECONDS" bash -c '
+    end() {
+      [ -n "$!" ] || exit 143
+      kill -TERM -- "-$!" 2> /dev/null
+      for _ in 1 2 3 4 5; do
+        kill -0 -- "-$!" 2> /dev/null || exit 143
+        sleep 1
+      done
+      kill -KILL -- "-$!" 2> /dev/null
+      exit 143
+    }
+    trap end TERM
+    set -m
+    "$@" <&0 &
+    wait "$!"' bounded "$@" || rc=$?
   case "$rc" in
     124) echo "$1 did not end within $CACHE_COMMAND_SECONDS s, so it was stopped" >&2 ;;
     137) echo "$1 was killed" >&2 ;;
@@ -94,7 +114,8 @@ structural_witness_cache_pin_of() { # structural_witness_cache_pin_of <name>: th
 # CACHE_MAX_OBJECT bytes is rejected, and so, before anything of it is unpacked, is one that holds
 # no member or over <max members> members, as `tar -tv` lists those the tar arguments select, or
 # whose members hold over CACHE_MAX_UNPACKED bytes, either by the sizes tar lists or by the bytes
-# tar writes when it extracts them to a pipe that counts them (`tar -xO`, stopped past the bound).
+# tar writes when it extracts them to `wc -c` (`tar -xO`), which counts them all: an object whose
+# members write past the bound is rejected once the count ends, or once CACHE_COMMAND_SECONDS does.
 # The listed sizes alone do not bound what tar writes: a sparse member of the old PAX forms lists
 # the size its header claims and writes whatever its map holds, holes as zeros, which a filesystem
 # such as gVisor's stores as written. Every size is compared so that one that is no number, or
@@ -149,11 +170,11 @@ structural_witness_cache_restore() {
           reason="it holds $members members, over $max_members"
         elif ! [ "${unpacked:-x}" -le "$CACHE_MAX_UNPACKED" ] 2> /dev/null; then
           reason="it unpacks to over $CACHE_MAX_UNPACKED bytes"
+        # No `head -c` stops the count past the bound: the image's head (uutils) at times never
+        # ends on this pipe, even with an object under the bound, which would then be rejected.
         elif ! written=$(
           set -o pipefail
-          structural_witness_cache_bounded tar --zstd -xOf "$archive" "$@" |
-            structural_witness_cache_bounded head -c "$((CACHE_MAX_UNPACKED + 1))" |
-            structural_witness_cache_bounded wc -c
+          structural_witness_cache_bounded tar --zstd -xOf "$archive" "$@" | structural_witness_cache_bounded wc -c
         ) || ! [ "$written" -le "$CACHE_MAX_UNPACKED" ] 2> /dev/null; then
           reason="its members write over $CACHE_MAX_UNPACKED bytes, or counting what they write failed or did not end within $CACHE_COMMAND_SECONDS s"
         elif ! { echo "counted the $written bytes its members write, in $((SECONDS - step)) s" &&

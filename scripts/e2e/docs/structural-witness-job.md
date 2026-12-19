@@ -64,7 +64,7 @@
     Where none was restored, the step of the same name with `-save` writes it after that fetch, only if it is still absent (`ifGenerationMatch=0`), so that Jobs that race write it once.
     The installers still run after a restore, and fetch only what it lacks.
     An object over 2 GiB, one that holds no member, one whose members hold over 6 GiB in all, or one of more members than its kind's bound is rejected before it is unpacked; the largest objects today hold 415 MB, and 1.6 GB unpacked.
-    The size is held to 6 GiB twice: as the sum of the sizes `tar --zstd -tv` lists, and as the bytes `tar -xO` writes when it extracts the same members to a pipe that counts them and stops past the bound.
+    The size is held to 6 GiB twice: as the sum of the sizes `tar --zstd -tv` lists, and as the bytes `tar -xO` writes when it extracts the same members to `wc -c`, which counts them all.
     The listed sizes alone do not bound what tar writes: a sparse member of the old PAX forms lists the size its header claims and writes whatever its map holds, holes as zeros, which gVisor's filesystem stores as written.
     A size that is no number, or past bash's integers, rejects the object.
     tar reads through each member's data to reach the next header, so a member whose header claims a large size makes the listing last as long as decompressing that size, whatever the object's own size; the 300-second bound on each command below is what ends it ([`lib/structural-witness-cache.md`](lib/structural-witness-cache.md)).

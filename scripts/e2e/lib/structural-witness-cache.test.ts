@@ -60,6 +60,9 @@ interface Run {
   seconds: number;
 }
 
+/** How long one run may take: a command left running past its bound ends a run here. */
+const runMs = 60_000;
+
 /** The library's functions as `body` calls them, in a shell of the Job's options over `work`. */
 function run(work: string, body: string, env: Record<string, string> = {}): Run {
   const started = performance.now();
@@ -73,6 +76,7 @@ function run(work: string, body: string, env: Record<string, string> = {}): Run 
     },
     stdout: "pipe",
     stderr: "pipe",
+    timeout: runMs,
   });
   const recordFile = join(work, "out", "cache-objects");
   return {
@@ -374,6 +378,80 @@ test("a PAX 0.1 sparse member whose map puts its data past a hole is refused by 
   expect(result.out).not.toContain("unpacked legion-");
 });
 
+/**
+ * A bun cache object for a bun.lock of its own, of one PAX 0.1 sparse member that lists one byte
+ * and writes more past a hole, and the bytes the host's tar writes for it (`tar -xO | wc -c`).
+ * Also a `head` first on PATH that adds its pid to <work>/head.pid and never ends, as the image's
+ * head (uutils) at times does not on the count's pipe: the count must not need it.
+ */
+function sparseBunObject(work: string): {
+  lock: string;
+  name: string;
+  writes: number;
+  path: string;
+} {
+  const tar = join(work, "sparse-bun.tar");
+  oldSparseTar(tar, [
+    { name: "bun-cache/pkg-sparse@1/blob", claimed: "1", offset: 64 * 1024, data: 512 },
+  ]);
+  const writes = Number(sh(work, ["bash", "-c", `tar -xOf ${tar} | wc -c`]));
+  const lock = join(work, "lock");
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(join(lock, "bun.lock"), "lock of the sparse object\n");
+  const name = `bun-cache-${sh(work, ["sha256sum", join(lock, "bun.lock")]).slice(0, 16)}.tar.zst`;
+  stage(work, name, "", tar);
+  const stub = join(work, "stub");
+  mkdirSync(stub);
+  writeFileSync(
+    join(stub, "head"),
+    `#!/usr/bin/env bash\necho $$ >> ${join(work, "head.pid")}\nexec -a stalled-head sleep 600\n`
+  );
+  chmodSync(join(stub, "head"), 0o755);
+  return { lock, name, writes, path: `${stub}:${process.env.PATH ?? ""}` };
+}
+
+test("an object whose members write one byte past the bound is refused by the count", () => {
+  const work = scratch("count-over");
+  const { lock, name, writes, path } = sparseBunObject(work);
+  const result = run(work, `structural_witness_cache_bun "$CACHE/b.absent" ${lock}`, {
+    PATH: path,
+    SWJ_CACHE_READ_UNPINNED: "1",
+    CACHE_MAX_UNPACKED: String(writes - 1),
+    CACHE_COMMAND_SECONDS: "10",
+  });
+  expect(result.code).toBe(0);
+  expect(result.out).toContain("read the sha256 of");
+  expect(result.out).not.toContain("so it was stopped");
+  expect(result.records).toEqual([
+    expect.stringMatching(
+      new RegExp(
+        `^rejected prefix/${name} 1 [0-9a-f]{64} its members write over ${writes - 1} bytes`
+      )
+    ),
+  ]);
+  expect(readdirSync(join(work, "bun-cache"))).toEqual([]);
+  expect(existsSync(join(work, "head.pid"))).toBe(false);
+});
+
+test("the same object with the bound at what its members write is counted, every byte, and restored", () => {
+  const work = scratch("count-at");
+  const { lock, name, writes, path } = sparseBunObject(work);
+  const result = run(work, `structural_witness_cache_bun "$CACHE/b.absent" ${lock}`, {
+    PATH: path,
+    SWJ_CACHE_READ_UNPINNED: "1",
+    CACHE_MAX_UNPACKED: String(writes),
+    CACHE_COMMAND_SECONDS: "10",
+  });
+  expect(result.code).toBe(0);
+  expect(result.out).toContain(`counted the ${writes} bytes its members write`);
+  expect(result.out).not.toContain("so it was stopped");
+  expect(result.records).toEqual([
+    expect.stringMatching(new RegExp(`^unpinned prefix/${name} 1 [0-9a-f]{64}$`)),
+  ]);
+  expect(readdirSync(join(work, "bun-cache"))).toEqual(["pkg-sparse@1"]);
+  expect(existsSync(join(work, "head.pid"))).toBe(false);
+});
+
 test("two members whose listed sizes add up past bash's integers are refused, not let through", () => {
   const work = scratch("overflow");
   const commit = "c".repeat(40);
@@ -481,18 +559,41 @@ test("an object of more members than its kind's bound is refused before any is u
   ]);
 });
 
-test("a compressor that never ends is stopped at the command bound, and the object refused", () => {
-  const work = scratch("stuck");
-  const { lock, name } = bunObject(work, 2);
+/** A directory holding a `zstd` that adds its pid to <work>/zstd.pid as its first act, then stalls
+ *  as `name`: tar runs it as a process of its own, which the command bound and a step's stop must
+ *  end with tar. */
+function stallingZstd(work: string, name: string): string {
   const stub = join(work, "stub");
   mkdirSync(stub);
-  writeFileSync(join(stub, "zstd"), "#!/bin/sh\nexec sleep 600\n");
+  writeFileSync(
+    join(stub, "zstd"),
+    `#!/usr/bin/env bash\necho $$ >> ${join(work, "zstd.pid")}\nexec -a ${name} sleep 600\n`
+  );
   chmodSync(join(stub, "zstd"), 0o755);
+  return stub;
+}
+
+/** Whether a process of a pid in `file` is still there as `name`; each such one is killed. */
+function leftRunning(file: string, name: string): boolean {
+  const pids = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : [];
+  const alive = pids.map(Number).filter((pid) => {
+    const cmdline = `/proc/${pid}/cmdline`;
+    return existsSync(cmdline) && readFileSync(cmdline, "utf8").split("\0")[0] === name;
+  });
+  for (const pid of alive) process.kill(pid, "SIGKILL");
+  return alive.length > 0;
+}
+
+test("a compressor that never ends is stopped at the command bound with tar, and the object refused", () => {
+  const work = scratch("stuck");
+  const { lock, name } = bunObject(work, 2);
+  const zstd = "stalled-zstd-bound";
   const result = run(work, `structural_witness_cache_bun "$CACHE/b.absent" ${lock}`, {
-    PATH: `${stub}:${process.env.PATH ?? ""}`,
+    PATH: `${stallingZstd(work, zstd)}:${process.env.PATH ?? ""}`,
     SWJ_CACHE_READ_UNPINNED: "1",
     CACHE_COMMAND_SECONDS: "2",
   });
+  expect(leftRunning(join(work, "zstd.pid"), zstd)).toBe(false);
   expect(result.code).toBe(0);
   expect(result.out).toContain("tar did not end within 2 s, so it was stopped");
   expect(result.seconds).toBeLessThan(30);
@@ -501,6 +602,57 @@ test("a compressor that never ends is stopped at the command bound, and the obje
     expect.stringMatching(
       new RegExp(`^rejected prefix/${name} 1 [0-9a-f]{64} listing its members failed`)
     ),
+  ]);
+});
+
+/**
+ * `body` run as the driver runs a step, in the background in a process group of its own, its
+ * output in $OUT/step.log; then, once `file` holds a line or the step has ended, the stop
+ * structural_witness_stop makes: TERM to the step's group, and KILL 5 s later where it still runs.
+ */
+const stoppedStep = (body: string, file: string) => `
+set -m
+{ ${body}; } > "$OUT/step.log" 2>&1 &
+step=$!
+set +m
+for _ in $(seq 100); do [ -s ${file} ] || ! kill -0 "$step" 2> /dev/null && break; sleep 0.1; done
+kill -TERM -- "-$step" 2> /dev/null
+for _ in 1 2 3 4 5; do kill -0 -- "-$step" 2> /dev/null || break; sleep 1; done
+kill -KILL -- "-$step" 2> /dev/null
+wait "$step"
+echo "the step stopped"
+`;
+
+test("a cache command the step's stop ends leaves no process of it, nor of what it started", () => {
+  const work = scratch("stopped");
+  const { lock } = bunObject(work, 2);
+  const zstd = "stalled-zstd-stopped";
+  const result = run(
+    work,
+    stoppedStep(`structural_witness_cache_bun "$CACHE/b.absent" ${lock}`, join(work, "zstd.pid")),
+    { PATH: `${stallingZstd(work, zstd)}:${process.env.PATH ?? ""}`, SWJ_CACHE_READ_UNPINNED: "1" }
+  );
+  expect(leftRunning(join(work, "zstd.pid"), zstd)).toBe(false);
+  expect(result.out).toContain("the step stopped");
+  expect(readFileSync(join(work, "out", "step.log"), "utf8")).not.toContain("so it was stopped");
+  expect(result.seconds).toBeLessThan(30);
+});
+
+test("a cache step that ends before the step's stop restores its object, and the stop ends nothing", () => {
+  const work = scratch("unstopped");
+  const { lock, name } = bunObject(work, 2);
+  const result = run(
+    work,
+    stoppedStep(`structural_witness_cache_bun "$CACHE/b.absent" ${lock}`, join(work, "zstd.pid")),
+    { SWJ_CACHE_READ_UNPINNED: "1" }
+  );
+  expect(result.out).toContain("the step stopped");
+  expect(readFileSync(join(work, "out", "step.log"), "utf8")).toContain(
+    `restored ${name} into ${join(work, "bun-cache")}`
+  );
+  expect(readdirSync(join(work, "bun-cache")).sort()).toEqual(["pkg-0@1", "pkg-1@1"]);
+  expect(result.records).toEqual([
+    expect.stringMatching(new RegExp(`^unpinned prefix/${name} 1 [0-9a-f]{64}$`)),
   ]);
 });
 
