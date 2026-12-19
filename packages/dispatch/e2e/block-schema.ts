@@ -265,6 +265,19 @@ export async function restoreContentCapability(): Promise<void> {
   await writeContentCapability(null);
 }
 
+/** The creatable_since of requirement's `block+` content shape in the schema one process serves
+ *  now: null while no version creates it, and undefined where the schema declares no such entry.
+ *  The four types' entries move together (`writeContentCapability`), so one is read for them all.
+ *  With `process` the read is pinned to that process of the two-process lane. */
+export async function servedContentCapability(
+  process?: DispatchProcess
+): Promise<number | null | undefined> {
+  const requirement = (await installedSchema(process)).types.find(
+    (type) => type.name === "requirement"
+  );
+  return requirement?.content_versions?.["block+"]?.creatable_since;
+}
+
 /** The creatable_since of `plan_role` in the schema the server serves now, 1 where it names none,
  *  and undefined where it serves no such type (`stagedCreatableSince`). With `process` the read is
  *  pinned to that process of the two-process lane, each of which installs the schema itself. */

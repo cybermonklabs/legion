@@ -1,0 +1,905 @@
+//go:build twobuild
+
+// The content element of this release beside an earlier build (DISPATCH_PREVIOUS_BUILD) on one
+// database and one NATS: no build of the roll stores a list, a heading or another block where a
+// requirement, a check, a plan task or a reading admits only paragraphs, through a page's socket,
+// the edits route, an accepted suggestion, an upload or an import, while a paragraph-only block of
+// each type is still created and edited through the same paths
+// (TestNoBuildOfTheRollStoresTheWidenedShape); the processes of this build roll back to the
+// earlier build with every ordinary document as it was
+// (TestTheReaderProcessesRollBackToMainWithOrdinaryDocumentsUnchanged); and the store migration of
+// the four types' content_versions entries, applied by this build's runner at boot over a database
+// an earlier release migrated, serves the capability off and leaves the earlier build refusing the
+// shape (TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityOff).
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/reearth/ygo/crdt"
+	ygsync "github.com/reearth/ygo/sync"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
+)
+
+// applyCheckMerge is the merge that brought the page apply check (#10175): an earlier build
+// refuses a page's update that puts a list in a requirement only where its commit holds this one.
+const applyCheckMerge = "d569a0883c5d348cdae20b23e652abe7fb0aeeeb"
+
+// rollSession is the session the shared agent bearer writes this file's documents as: decisions
+// and readings are an agent's.
+const rollSession = "ses_two_builds_content_versions"
+
+func rollActor() map[string]string { return map[string]string{"kind": "session", "id": rollSession} }
+
+// rollShape is one block whose children break its type's paragraph+ rule (widened), which no
+// build of the roll may store in a document that holds none, and the paragraph-only block of the
+// same type (plain), which every build creates and edits. Each takes the suffix that makes its
+// block ids and words its own in a document. into is the id of the block an insert puts listed
+// inside, and listed what it puts there.
+type rollShape struct {
+	name            string
+	widened, plain  func(suffix string) string
+	into            func(suffix string) string
+	listed          func(suffix string) string
+	socketHolder    string
+	socketTopLevel  bool
+	socketHeadingIn bool
+}
+
+func rollShapes() []rollShape {
+	list := func(s string) string { return "- listed-" + s + "\n" }
+	return []rollShape{
+		{name: "a list in a requirement",
+			widened: func(s string) string {
+				return ":::requirement{#r" + s + "}\nRequirement words " + s + ".\n\n" + list(s) + ":::\n"
+			},
+			plain:  func(s string) string { return ":::requirement{#r" + s + "}\nRequirement words " + s + ".\n:::\n" },
+			into:   func(s string) string { return "r" + s },
+			listed: list, socketHolder: "r"},
+		{name: "a heading in a check",
+			widened: func(s string) string {
+				return ":::check{#c" + s + "}\n## Heading " + s + "\n\nCheck words " + s + ".\n:::\n"
+			},
+			plain:  func(s string) string { return ":::check{#c" + s + "}\nCheck words " + s + ".\n:::\n" },
+			into:   func(s string) string { return "c" + s },
+			listed: func(s string) string { return "## Heading " + s + "\n" }, socketHolder: "c", socketHeadingIn: true},
+		{name: "a list-only plan task",
+			widened: func(s string) string { return ":::plan_task{#t" + s + "}\n" + list(s) + ":::\n" },
+			plain:   func(s string) string { return ":::plan_task{#t" + s + "}\nTask words " + s + ".\n:::\n" },
+			into:    func(s string) string { return "t" + s },
+			listed:  list, socketHolder: "t", socketTopLevel: true},
+		{name: "a list in a reading under a decision",
+			widened: func(s string) string {
+				return "::::decision{#d" + s + "}\nDecided " + s + ".\n\n:::reading{#g" + s + "}\nReading words " + s + ".\n\n" + list(s) + ":::\n::::\n"
+			},
+			plain: func(s string) string {
+				return "::::decision{#d" + s + "}\nDecided " + s + ".\n\n:::reading{#g" + s + "}\nReading words " + s + ".\n:::\n::::\n"
+			},
+			into:   func(s string) string { return "g" + s },
+			listed: list, socketHolder: "g"},
+		{name: "a list in a reading under an ask",
+			widened: func(s string) string {
+				return "::::ask{#q" + s + " urgency=\"med\" multiple=\"false\"}\nWhich reading " + s + "?\n\n:::reading{#h" + s + "}\nAsked reading words " + s + ".\n\n" + list(s) + ":::\n::::\n"
+			},
+			plain: func(s string) string {
+				return "::::ask{#q" + s + " urgency=\"med\" multiple=\"false\"}\nWhich reading " + s + "?\n\n:::reading{#h" + s + "}\nAsked reading words " + s + ".\n:::\n::::\n"
+			},
+			into:   func(s string) string { return "h" + s },
+			listed: list, socketHolder: "h"},
+	}
+}
+
+// requireRollShapesRead holds the fixtures to what this build makes of them, before any process
+// runs: each widened block reads, a write of it into a document that holds none is refused, and
+// each plain block is written. A row whose fixture this build refuses for another reason would
+// prove nothing of the content element.
+func requireRollShapesRead(t *testing.T) {
+	t.Helper()
+	for _, shape := range rollShapes() {
+		if _, err := pmdoc.Parse(shape.widened("-fixture")); err != nil {
+			t.Fatalf("this build does not read %s: %v", shape.name, err)
+		}
+		if _, err := pmdoc.ParseForWrite(shape.widened("-fixture"), nil); err == nil {
+			t.Fatalf("this build writes %s into a document that holds none", shape.name)
+		}
+		if _, err := pmdoc.ParseForWrite(shape.plain("-fixture"), nil); err != nil {
+			t.Fatalf("this build refuses the paragraph-only twin of %s: %v", shape.name, err)
+		}
+	}
+}
+
+// The words of the blocks the edits route's transforms and the suggestion aim at, each ending in
+// the document's suffix so a quote of it finds one block.
+func moveTargetWords(s string) string { return "Move target words " + s + "." }
+func replacedWords(s string) string   { return "Replaced words " + s + "." }
+func suggestedWords(s string) string  { return "Suggested words " + s + "." }
+func movedParagraph(s string) string  { return "A paragraph to move " + s + "." }
+func movedItem(s string) string       { return "the item to move " + s }
+
+// rollSeed is the document each build's writes start from: a paragraph-only block of each shape,
+// three paragraph-only requirements the anchored insert and move, the replace and the suggestion
+// aim at, a decision holding a list and one holding a paragraph for the retype, and a list and a
+// paragraph at the document's level for the move.
+func rollSeed(s string) string {
+	var seed strings.Builder
+	seed.WriteString("The document opens with prose " + s + ".\n\n")
+	for _, shape := range rollShapes() {
+		seed.WriteString(shape.plain(s) + "\n")
+	}
+	seed.WriteString(":::requirement{#rm" + s + "}\n" + moveTargetWords(s) + "\n:::\n\n")
+	seed.WriteString(":::requirement{#rr" + s + "}\n" + replacedWords(s) + "\n:::\n\n")
+	seed.WriteString(":::requirement{#rs" + s + "}\n" + suggestedWords(s) + "\n:::\n\n")
+	seed.WriteString(":::decision{#dl" + s + "}\nDecided with a list " + s + ".\n\n- an option of the decision " + s + "\n:::\n\n")
+	seed.WriteString(":::decision{#dp" + s + "}\nDecided alone " + s + ".\n:::\n\n")
+	seed.WriteString("- " + movedItem(s) + "\n\n" + movedParagraph(s) + "\n")
+	return seed.String()
+}
+
+// ───── the writes of one build ───────────────────────────────────────────────
+
+// rollWriter writes through one process of the roll, p, as the agent's session where the route
+// takes a session and as the test's person where it takes a person, and keeps every document it
+// made. index tells the writers of one row apart: it makes their block ids' suffix and the Yjs
+// clients of their pages.
+type rollWriter struct {
+	b       *twoBuilds
+	p       *dispatchProcess
+	index   int
+	suffix  string
+	project string
+	// key and id are the issue the writes start from and its spec, rollSeed's document.
+	key, id string
+	// notes is the name of the issue document the import of ordinary made, which the uploads
+	// replace.
+	notes     string
+	documents []string
+}
+
+// newRollWriter makes the project and the issue whose spec is rollSeed through p: the import of a
+// document of paragraph-only blocks, which every build takes.
+func newRollWriter(t *testing.T, b *twoBuilds, p *dispatchProcess, index int) *rollWriter {
+	t.Helper()
+	w := &rollWriter{b: b, p: p, index: index, suffix: "-" + strconv.Itoa(index), project: uniqueProjectKey(t, "ROLL")}
+	p.createProject(t, w.project, "Content shapes beside the "+b.buildName(p))
+	answer, key, id := w.createIssue(t, rollSeed(w.suffix))
+	if answer.status != http.StatusCreated {
+		t.Fatalf("the %s refused the import of a document of paragraph-only blocks: %s", b.buildName(p), answer)
+	}
+	w.key, w.id = key, id
+	return w
+}
+
+// createIssue creates an issue of w's project whose spec is spec, and answers the API's answer
+// with the issue's key and spec's id, "" where it refused it.
+func (w *rollWriter) createIssue(t *testing.T, spec string) (httpAnswer, string, string) {
+	t.Helper()
+	answer := w.p.send(t, http.MethodPost, "/api/v1/issues", jsonBody(t, map[string]any{
+		"project": w.project, "title": "Content shapes " + w.suffix, "spec": spec, "force": true, "actor": rollActor(),
+	}), agentBearer())
+	var issue struct {
+		Key               string `json:"key"`
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}
+	if answer.status == http.StatusCreated {
+		if err := json.Unmarshal(answer.body, &issue); err != nil || issue.PrimaryArtifactID == "" {
+			t.Fatalf("decode the created issue: %v: %s", err, answer)
+		}
+		w.documents = append(w.documents, issue.PrimaryArtifactID)
+	}
+	return answer, issue.Key, issue.PrimaryArtifactID
+}
+
+// upload posts content as the document name of w's issue (POST /api/v1/issues/{key}/artifacts),
+// over the version it holds now where it holds one, and answers the API's answer and the
+// document's id.
+func (w *rollWriter) upload(t *testing.T, name, content string) (httpAnswer, string) {
+	t.Helper()
+	artifacts := "/api/v1/issues/" + w.key + "/artifacts"
+	body := map[string]any{"name": name, "content": content, "actor": rollActor()}
+	if base := w.p.uploadBase(t, artifacts, name); base != nil {
+		body["precondition"] = base
+	}
+	answer := w.p.send(t, http.MethodPost, artifacts, jsonBody(t, body), agentBearer())
+	var uploaded struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if answer.status == http.StatusCreated && json.Unmarshal(answer.body, &uploaded) == nil && uploaded.Artifact.ID != "" {
+		if !slices.Contains(w.documents, uploaded.Artifact.ID) {
+			w.documents = append(w.documents, uploaded.Artifact.ID)
+		}
+		return answer, uploaded.Artifact.ID
+	}
+	return answer, ""
+}
+
+// edit applies one operation to the spec through the edits route.
+func (w *rollWriter) edit(t *testing.T, op map[string]any) httpAnswer {
+	t.Helper()
+	return w.p.send(t, http.MethodPost, "/api/v1/artifacts/"+w.id+"/edits",
+		jsonBody(t, map[string]any{"ops": []map[string]any{op}, "actor": rollActor()}), agentBearer())
+}
+
+// suggestAndAccept suggests replacing quote with with on the spec, as the test's person, and
+// accepts the suggestion, answering the accept's answer.
+func (w *rollWriter) suggestAndAccept(t *testing.T, quote, with string) httpAnswer {
+	t.Helper()
+	created := w.p.send(t, http.MethodPost, "/api/v1/issues/"+w.key+"/comments", jsonBody(t, map[string]any{
+		"body": "A suggestion.", "anchor": map[string]any{"artifact": "spec", "quote": quote},
+		"suggestion": map[string]string{"replace_with": with},
+	}), asUser(dispatchTestLogin))
+	var comment struct {
+		ID string `json:"id"`
+	}
+	if created.status != http.StatusCreated || json.Unmarshal(created.body, &comment) != nil || comment.ID == "" {
+		t.Fatalf("the %s's suggestion over %q: %s", w.b.buildName(w.p), quote, created)
+	}
+	return w.p.send(t, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", "{}", asUser(dispatchTestLogin))
+}
+
+// blockID is the id of the block of type typ of the spec whose Markdown range holds words.
+func (w *rollWriter) blockID(t *testing.T, typ, words string) string {
+	t.Helper()
+	text := w.p.documentText(t, w.id)
+	at := strings.Index(text, words)
+	if at < 0 {
+		t.Fatalf("the spec holds no %q: %q", words, text)
+	}
+	var blocks []struct {
+		ID   string `json:"id"`
+		Type string `json:"type"`
+		From int    `json:"from"`
+		To   int    `json:"to"`
+	}
+	getJSON(t, w.p, "/api/v1/artifacts/"+w.id+"/blocks", &blocks)
+	found, span := "", -1
+	for _, block := range blocks {
+		if block.Type == typ && block.From <= at && at < block.To && (span < 0 || block.To-block.From < span) {
+			found, span = block.ID, block.To-block.From
+		}
+	}
+	if found == "" {
+		t.Fatalf("the spec's blocks hold no %s around %q: %+v", typ, words, blocks)
+	}
+	return found
+}
+
+// expectRefused reports an answer that took a write it must refuse.
+func expectRefused(t *testing.T, what string, answer httpAnswer) {
+	t.Helper()
+	if answer.status < 400 || answer.status >= 500 {
+		t.Errorf("%s: answered %s, want a refusal", what, answer)
+		return
+	}
+	t.Logf("%s: refused %s", what, answer)
+}
+
+// expectTaken reports an answer that did not take a write it must take, status want.
+func expectTaken(t *testing.T, what string, answer httpAnswer, want int) {
+	t.Helper()
+	if answer.status != want {
+		t.Errorf("%s: answered %s, want %d", what, answer, want)
+	}
+}
+
+// widenedEdits tries every edit of the spec that would introduce a shape through w's process, and
+// requires each refused: the edits route's insert of each whole widened block and of each shape's
+// content into its block, an anchored insert of a list into a requirement, the retype of a
+// decision holding a list into a requirement, the move of a list into a requirement, a replace
+// that writes a list where a one-paragraph requirement's text stands, and an accepted suggestion
+// whose replacement does the same. It runs before ordinary, whose edits change the text they aim
+// at.
+func (w *rollWriter) widenedEdits(t *testing.T) {
+	t.Helper()
+	build := w.b.buildName(w.p)
+	s := w.suffix
+	for i, shape := range rollShapes() {
+		at := s + "-w" + strconv.Itoa(i)
+		expectRefused(t, build+": the edits route's insert of "+shape.name,
+			w.edit(t, map[string]any{"op": "insert", "after": "end", "markdown": shape.widened(at)}))
+		expectRefused(t, build+": the edits route's insert into the block of "+shape.name,
+			w.edit(t, map[string]any{"op": "insert", "into": "block:" + shape.into(s), "markdown": shape.listed(at)}))
+	}
+	expectRefused(t, build+": the edits route's insert of a list anchored in a requirement",
+		w.edit(t, map[string]any{"op": "insert", "after": moveTargetWords(s), "markdown": "- listed-anchored" + s + "\n"}))
+	expectRefused(t, build+": the edits route's retype of a decision holding a list into a requirement",
+		w.edit(t, map[string]any{"op": "retype", "block": "dl" + s, "type": "requirement"}))
+	expectRefused(t, build+": the edits route's move of a list into a paragraph-only requirement",
+		w.edit(t, map[string]any{"op": "move", "block": w.blockID(t, "bullet_list", movedItem(s)), "after": moveTargetWords(s)}))
+	expectRefused(t, build+": the edits route's replace of a one-paragraph requirement's text with a list",
+		w.edit(t, map[string]any{"op": "replace", "find": replacedWords(s), "with": "- listed-replaced" + s + "\n"}))
+	expectRefused(t, build+": the accept of a suggestion that puts a list in a requirement",
+		w.suggestAndAccept(t, suggestedWords(s), suggestedWords(s)+"\n\n- listed-suggested"+s+"\n"))
+}
+
+// widenedUploads tries, through w's process, an upload of each widened block into the notes
+// document ordinary imported, and the import of each, as a new document and as a new issue's
+// spec, and requires each refused.
+func (w *rollWriter) widenedUploads(t *testing.T) {
+	t.Helper()
+	build := w.b.buildName(w.p)
+	s := w.suffix
+	for i, shape := range rollShapes() {
+		at := s + "-u" + strconv.Itoa(i)
+		answer, _ := w.upload(t, w.notes, w.notesText(at)+"\n"+shape.widened(at))
+		expectRefused(t, build+": the upload of "+shape.name+" into an existing document", answer)
+		answer, _ = w.upload(t, "import"+at+".md", "Imported prose.\n\n"+shape.widened(at))
+		expectRefused(t, build+": the import of "+shape.name+" as a new document", answer)
+		answer, _, _ = w.createIssue(t, "Imported spec.\n\n"+shape.widened(at))
+		expectRefused(t, build+": the import of "+shape.name+" as a new issue's spec", answer)
+	}
+}
+
+// notesText is the Markdown the upload replaces the notes document with, a paragraph of its own
+// before what the upload adds.
+func (w *rollWriter) notesText(at string) string {
+	return "Notes " + at + ".\n"
+}
+
+// ordinary writes through w's process, through the same paths, a paragraph-only block of each
+// type and edits of them, and requires each taken.
+func (w *rollWriter) ordinary(t *testing.T) {
+	t.Helper()
+	build := w.b.buildName(w.p)
+	s := w.suffix
+	for i, shape := range rollShapes() {
+		at := s + "-p" + strconv.Itoa(i)
+		expectTaken(t, build+": the edits route's insert of the paragraph-only twin of "+shape.name,
+			w.edit(t, map[string]any{"op": "insert", "after": "end", "markdown": shape.plain(at)}), http.StatusOK)
+		expectTaken(t, build+": the edits route's insert of a paragraph into the block of "+shape.name,
+			w.edit(t, map[string]any{"op": "insert", "into": "block:" + shape.into(s), "markdown": "Another paragraph " + at + ".\n"}), http.StatusOK)
+	}
+	expectTaken(t, build+": the edits route's insert of a paragraph anchored in a requirement",
+		w.edit(t, map[string]any{"op": "insert", "after": moveTargetWords(s), "markdown": "An anchored paragraph " + s + ".\n"}), http.StatusOK)
+	expectTaken(t, build+": the edits route's retype of a decision holding a paragraph into a requirement",
+		w.edit(t, map[string]any{"op": "retype", "block": "dp" + s, "type": "requirement"}), http.StatusOK)
+	expectTaken(t, build+": the edits route's move of a paragraph into a paragraph-only requirement",
+		w.edit(t, map[string]any{"op": "move", "block": w.blockID(t, "paragraph", movedParagraph(s)), "after": moveTargetWords(s)}), http.StatusOK)
+	expectTaken(t, build+": the edits route's replace of a one-paragraph requirement's text",
+		w.edit(t, map[string]any{"op": "replace", "find": replacedWords(s), "with": "Words replaced " + s + "."}), http.StatusOK)
+	expectTaken(t, build+": the accept of a suggestion over a requirement's text",
+		w.suggestAndAccept(t, suggestedWords(s), "Words accepted "+s+"."), http.StatusOK)
+	var plain strings.Builder
+	for i, shape := range rollShapes() {
+		plain.WriteString(shape.plain(s+"-i"+strconv.Itoa(i)) + "\n")
+	}
+	answer, notes := w.upload(t, "notes"+s+".md", "Imported prose.\n\n"+plain.String())
+	expectTaken(t, build+": the import of a document of paragraph-only blocks", answer, http.StatusCreated)
+	if notes == "" {
+		t.Fatalf("%s: the import of the notes made no document: %s", build, answer)
+	}
+	w.notes = "notes" + s + ".md"
+	answer, _ = w.upload(t, w.notes, w.notesText(s)+"\n"+plain.String()+"\n"+rollShapes()[0].plain(s+"-up"))
+	expectTaken(t, build+": the upload of a paragraph-only requirement into an existing document", answer, http.StatusCreated)
+}
+
+// ───── a page of each build ──────────────────────────────────────────────────
+
+// rollPage dials the document on p as a page presenting page, and returns once the room has
+// granted its token read-write and sent it the document.
+func rollPage(t *testing.T, p *dispatchProcess, id string, page schemaNumbers) *docstest.Peer {
+	t.Helper()
+	url := fmt.Sprintf("ws://127.0.0.1:%d/ws/doc/%s?schema_version=%d&schema_creatable=%d", p.port, id, page.version, page.creatable)
+	peer := docstest.Dial(t, url, asUser(dispatchTestLogin), id, crdt.New())
+	scope, err := peer.AwaitAuthentication(t, strconv.Itoa(page.version))
+	if err != nil {
+		t.Fatalf("authenticate a page at %d/%d: %v\n%s", page.version, page.creatable, err, p.Output.String())
+	}
+	if scope != "read-write" {
+		t.Fatalf("the room admitted a page at %d/%d %q, want read-write: the page of the build itself", page.version, page.creatable, scope)
+	}
+	testwait.Receive(t, "the room to send the page the document", peer.Answers)
+	return peer
+}
+
+// elementWithID is the element of doc's tree whose block id is id.
+func elementWithID(t *testing.T, doc *crdt.Doc, id string) *crdt.YXmlElement {
+	t.Helper()
+	var find func(*crdt.YXmlFragment) *crdt.YXmlElement
+	find = func(parent *crdt.YXmlFragment) *crdt.YXmlElement {
+		for _, child := range parent.Children() {
+			element, ok := child.(*crdt.YXmlElement)
+			if !ok {
+				continue
+			}
+			if value, held := element.GetAttribute(pmdoc.BlockIDAttr); held && value == id {
+				return element
+			}
+			if found := find(&element.YXmlFragment); found != nil {
+				return found
+			}
+		}
+		return nil
+	}
+	element := find(doc.GetXmlFragment("prosemirror"))
+	if element == nil {
+		t.Fatalf("the document holds no block %s: %s", id, doc.GetXmlFragment("prosemirror").ToXML())
+	}
+	return element
+}
+
+// widenOverSocket is the update a page writes, as client, over state to put shape's content into
+// its block of the document whose suffix is s: a bullet list of one item, or a heading for a
+// check, inside the block; a plan task holding only a list at the document's end.
+func widenOverSocket(t *testing.T, state []byte, client crdt.ClientID, shape rollShape, s string) []byte {
+	t.Helper()
+	doc := checkedPageCopy(t, state, client)
+	fragment := doc.GetXmlFragment("prosemirror")
+	words := "listed-socket" + s
+	textIn := func(txn *crdt.Transaction, element *crdt.YXmlElement) {
+		text := crdt.NewYXmlText()
+		element.InsertText(txn, 0, text)
+		text.Insert(txn, 0, words, nil)
+	}
+	listIn := func(txn *crdt.Transaction, holder *crdt.YXmlElement, at int) {
+		list := crdt.NewYXmlElement("bullet_list")
+		holder.InsertElement(txn, at, list)
+		item := crdt.NewYXmlElement("list_item")
+		list.InsertElement(txn, 0, item)
+		paragraph := crdt.NewYXmlElement("paragraph")
+		item.InsertElement(txn, 0, paragraph)
+		textIn(txn, paragraph)
+	}
+	if shape.socketTopLevel {
+		return docspeer.Transact(doc, func(txn *crdt.Transaction) {
+			task := crdt.NewYXmlElement("plan_task")
+			fragment.InsertElement(txn, fragment.Len(), task)
+			task.SetAttributeValue(txn, pmdoc.BlockIDAttr, "t-socket"+s)
+			listIn(txn, task, 0)
+		})
+	}
+	holder := elementWithID(t, doc, shape.socketHolder+s)
+	return docspeer.Transact(doc, func(txn *crdt.Transaction) {
+		if shape.socketHeadingIn {
+			heading := crdt.NewYXmlElement("heading")
+			holder.InsertElement(txn, holder.Len(), heading)
+			heading.SetAttributeValue(txn, "level", float64(2))
+			textIn(txn, heading)
+			return
+		}
+		listIn(txn, holder, holder.Len())
+	})
+}
+
+// pageNumbers is the schema numbers each build's process registered, by process: what that build's
+// own page presents. It waits for both processes of the pair to be registered.
+func pageNumbers(t *testing.T, b *twoBuilds) map[*dispatchProcess]schemaNumbers {
+	t.Helper()
+	live := testwait.Until(t, "both processes of the roll to register", func() ([]processes.Process, bool) {
+		live, err := processes.Live(context.Background(), b.database.Pool)
+		if err != nil {
+			t.Fatalf("read the live processes: %v", err)
+		}
+		return live, len(live) == 2
+	})
+	numbers := map[*dispatchProcess]schemaNumbers{}
+	for _, process := range live {
+		p := b.current()
+		if process.Commit == b.build.commit {
+			p = b.previous()
+		}
+		numbers[p] = schemaNumbers{version: process.SchemaVersion, creatable: process.SchemaCreatable}
+		t.Logf("the %s registered schema %d, creatable %d", b.buildName(p), process.SchemaVersion, process.SchemaCreatable)
+	}
+	if len(numbers) != 2 {
+		t.Fatalf("the registry %+v does not hold one process of the previous build's commit %s and one of another", live, b.build.commit)
+	}
+	return numbers
+}
+
+// holdsApplyCheck is whether commit holds applyCheckMerge, read from this checkout's history.
+func holdsApplyCheck(t *testing.T, commit string) bool {
+	t.Helper()
+	cmd := exec.Command("git", "merge-base", "--is-ancestor", applyCheckMerge, commit)
+	cmd.Dir = testcheckout.Dir(t)
+	output, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return true
+	case errors.As(err, &exit) && exit.ExitCode() == 1:
+		return false
+	default:
+		t.Fatalf("read whether %s holds %s: git merge-base --is-ancestor: %v: %s", commit, applyCheckMerge, err, output)
+		return false
+	}
+}
+
+// socketWrites has a page of p's own build put each shape into the spec of w, and requires the room
+// to refuse it: the close 4413 DOC_UPDATE_REFUSED, with nothing of it stored. A page then adds a
+// paragraph to a requirement, which the room stores.
+func socketWrites(t *testing.T, w *rollWriter, page schemaNumbers) {
+	t.Helper()
+	build := w.b.buildName(w.p)
+	for i, shape := range rollShapes() {
+		client := crdt.ClientID(73100 + 10*w.index + i)
+		peer := rollPage(t, w.p, w.id, page)
+		state := crdt.EncodeStateAsUpdateV1(peer.Doc, nil)
+		update := widenOverSocket(t, state, client, shape, w.suffix)
+		t.Logf("%s: a page sends %s (%d bytes): %x", build, shape.name, len(update), update)
+		if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
+			t.Fatalf("send the update: %v", err)
+		}
+		closed := testwait.Until(t, build+" to store the page's update or close the page", func() (bool, bool) {
+			select {
+			case <-peer.Ended:
+				return true, true
+			default:
+			}
+			return false, checkedPageStoredHolds(t, w.b.database, w.id, client)
+		})
+		if !closed {
+			t.Errorf("%s stored a page's update that puts %s into a document that holds none", build, shape.name)
+			continue
+		}
+		if code := peer.CloseCode(); code != contracts.DocumentTooLargeCloseCode {
+			t.Errorf("%s closed the page that sent %s with %d, want %d: %s", build, shape.name, code, contracts.DocumentTooLargeCloseCode, peer.Ending())
+		}
+		if checkedPageStoredHolds(t, w.b.database, w.id, client) {
+			t.Errorf("%s stored a part of the refused update that puts %s into the document", build, shape.name)
+		}
+	}
+	peer := rollPage(t, w.p, w.id, page)
+	client := crdt.ClientID(73190 + w.index)
+	doc := checkedPageCopy(t, crdt.EncodeStateAsUpdateV1(peer.Doc, nil), client)
+	requirement := elementWithID(t, doc, "r"+w.suffix)
+	update := docspeer.Transact(doc, func(txn *crdt.Transaction) {
+		paragraph := crdt.NewYXmlElement("paragraph")
+		requirement.InsertElement(txn, requirement.Len(), paragraph)
+		text := crdt.NewYXmlText()
+		paragraph.InsertText(txn, 0, text)
+		text.Insert(txn, 0, "A paragraph a page added "+w.suffix+".", nil)
+	})
+	if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
+		t.Fatalf("send the update: %v", err)
+	}
+	stored := testwait.Until(t, build+" to store the page's paragraph or close the page", func() (bool, bool) {
+		select {
+		case <-peer.Ended:
+			return false, true
+		default:
+		}
+		held := checkedPageStoredHolds(t, w.b.database, w.id, client)
+		return held, held
+	})
+	if !stored {
+		t.Errorf("%s closed the page that added a paragraph to a paragraph-only requirement: %s", build, peer.Ending())
+	}
+	peer.Close()
+}
+
+// ───── what persists ─────────────────────────────────────────────────────────
+
+// widenedBlocks is each block of tree whose type is one of widenedTypes and whose children
+// are not paragraphs alone, as type#id.
+func widenedBlocks(tree *pmdoc.Node) []string {
+	var found []string
+	var walk func(*pmdoc.Node)
+	walk = func(n *pmdoc.Node) {
+		if slices.Contains(widenedTypes, n.Type) && slices.ContainsFunc(n.Children, func(child *pmdoc.Node) bool { return child.Type != "paragraph" }) {
+			found = append(found, n.Type+"#"+n.ID())
+		}
+		for _, child := range n.Children {
+			walk(child)
+		}
+	}
+	walk(tree)
+	return found
+}
+
+// expectNothingWidenedStored reports each of documents whose stored load holds a widened block, and
+// each read floor the store holds for one: a floor is raised only by a write that introduced a
+// content shape.
+func expectNothingWidenedStored(t *testing.T, database *store.Store, documents []string) {
+	t.Helper()
+	for _, id := range documents {
+		doc := checkedPageStored(t, database, id)
+		tree, err := pmdoc.Read(doc.GetXmlFragment("prosemirror"))
+		if err != nil {
+			t.Errorf("the stored load of %s does not read: %v", id, err)
+			continue
+		}
+		if widened := widenedBlocks(tree); len(widened) > 0 {
+			t.Errorf("the stored load of %s holds %v, blocks whose children break their type's paragraph+", id, widened)
+		}
+	}
+	var floors []string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select coalesce(array_agg(artifact_id::text || '@' || read_version), '{}') from document_read_floors where artifact_id = any($1::uuid[])`,
+		documents).Scan(&floors); err != nil {
+		t.Fatalf("read the documents' read floors: %v", err)
+	}
+	if len(floors) > 0 {
+		t.Errorf("the store holds read floors %v for the row's documents: a write introduced a content shape", floors)
+	}
+}
+
+// ───── the rows ──────────────────────────────────────────────────────────────
+
+// A process of the previous build and a process of this build on one database: through each, on a
+// document that holds no content shape, a page of its own build, the edits route's inserts,
+// anchored insert, retype, move and replace, an accepted suggestion, an upload and an import try
+// to add a list to a requirement, a heading to a check, a list-only plan task, and a list in a
+// reading under a decision and under an ask, and every one is refused; a paragraph-only block of
+// each type is created and edited through the same paths on both; no document stores a widened
+// block or a read floor; and both builds register the same schema_creatable, this build's. A
+// previous build without the page apply check stores a page's list, so its page's writes are
+// skipped, naming it.
+func TestNoBuildOfTheRollStoresTheWidenedShape(t *testing.T) {
+	t.Parallel()
+	requireRollShapesRead(t)
+	b := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	b.startPrevious(t, checkedPageSettleEnv)
+	b.startCurrent(t, checkedPageSettleEnv)
+	numbers := pageNumbers(t, b)
+	for p, registered := range numbers {
+		if registered.creatable != pmdoc.SchemaCreatable() {
+			t.Errorf("the %s registered schema_creatable %d, want %d, this build's: neither build creates the content shape", b.buildName(p), registered.creatable, pmdoc.SchemaCreatable())
+		}
+	}
+	checked := holdsApplyCheck(t, b.build.commit)
+	var documents []string
+	for i, p := range []*dispatchProcess{b.previous(), b.current()} {
+		t.Run(b.buildName(p), func(t *testing.T) {
+			w := newRollWriter(t, b, p, i)
+			t.Run("socket", func(t *testing.T) {
+				if p == b.previous() && !checked {
+					t.Skipf("the %s's commit does not hold %s, the page apply check, so its page's list would be stored", b.previousName(), applyCheckMerge)
+				}
+				socketWrites(t, w, numbers[p])
+			})
+			w.widenedEdits(t)
+			w.ordinary(t)
+			w.widenedUploads(t)
+			documents = append(documents, w.documents...)
+		})
+	}
+	expectNothingWidenedStored(t, b.database, documents)
+}
+
+// The processes of this build roll back to the previous build: after the ordinary writes of
+// TestNoBuildOfTheRollStoresTheWidenedShape through both builds, this build's process stops, and a
+// process of the previous build boots alone over the store this build migrated. It serves every
+// document byte for byte as the previous build served it before, which is also what this build
+// served, and still refuses a list in a requirement.
+func TestTheReaderProcessesRollBackToMainWithOrdinaryDocumentsUnchanged(t *testing.T) {
+	t.Parallel()
+	b := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	b.startPrevious(t, checkedPageSettleEnv)
+	b.startCurrent(t, checkedPageSettleEnv)
+	var writers []*rollWriter
+	for i, p := range []*dispatchProcess{b.previous(), b.current()} {
+		w := newRollWriter(t, b, p, i)
+		w.ordinary(t)
+		writers = append(writers, w)
+	}
+	before := map[string]string{}
+	for _, w := range writers {
+		for _, id := range w.documents {
+			previous, current := b.previous().documentText(t, id), b.current().documentText(t, id)
+			if previous != current {
+				t.Errorf("document %s before the roll back: the %s serves %q and this build %q", id, b.previousName(), previous, current)
+			}
+			before[id] = previous
+		}
+	}
+	stop(t, b.current(), b.previous())
+	rolled := b.startPrevious(t, checkedPageSettleEnv)
+	t.Logf("the %s booted alone over the store this build migrated", b.previousName())
+	for id, text := range before {
+		if after := rolled.documentText(t, id); after != text {
+			t.Errorf("after the roll back the %s serves document %s as %q, want %q, as before", b.previousName(), id, after, text)
+		}
+	}
+	w := writers[len(writers)-1]
+	w.p = rolled
+	expectRefused(t, "the rolled-back "+b.previousName()+": the edits route's insert of a list into a requirement",
+		w.edit(t, map[string]any{"op": "insert", "into": "block:r" + w.suffix, "markdown": "- listed-after-the-roll-back\n"}))
+	var documents []string
+	for _, w := range writers {
+		documents = append(documents, w.documents...)
+	}
+	expectNothingWidenedStored(t, b.database, documents)
+}
+
+// migrationRows is every version schema_migrations records, with its name.
+func migrationRows(t *testing.T, database *store.Store) map[int64]string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select version, name from schema_migrations order by version`)
+	if err != nil {
+		t.Fatalf("read schema_migrations: %v", err)
+	}
+	defer rows.Close()
+	recorded := map[int64]string{}
+	for rows.Next() {
+		var version int64
+		var name string
+		if err := rows.Scan(&version, &name); err != nil {
+			t.Fatalf("read a row of schema_migrations: %v", err)
+		}
+		recorded[version] = name
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read schema_migrations: %v", err)
+	}
+	return recorded
+}
+
+// logMigrations records the newest versions of recorded, and every version of it that earlier
+// lacks.
+func logMigrations(t *testing.T, when string, recorded, earlier map[int64]string) {
+	t.Helper()
+	versions := make([]int64, 0, len(recorded))
+	for version := range recorded {
+		versions = append(versions, version)
+	}
+	slices.Sort(versions)
+	t.Logf("schema_migrations %s: %d versions, the newest %v", when, len(versions), versions[max(0, len(versions)-5):])
+	for _, version := range versions {
+		if _, held := earlier[version]; !held && earlier != nil {
+			t.Logf("  applied %s: %d %s", when, version, recorded[version])
+		}
+	}
+}
+
+// rollDocumentOfEachType is a document holding a paragraph-only block of each of
+// widenedTypes, a reading under a decision and one under an ask.
+func rollDocumentOfEachType(s string) string {
+	var seed strings.Builder
+	seed.WriteString("One document of each type " + s + ".\n\n")
+	for _, shape := range rollShapes() {
+		seed.WriteString(shape.plain(s) + "\n")
+	}
+	return seed.String()
+}
+
+// servedBlockType is what a test reads of one type of the block schema a process serves: its
+// name, its base content rule as JSON, and each content_versions entry's members as JSON.
+type servedBlockType struct {
+	Name            string                                `json:"name"`
+	Content         json.RawMessage                       `json:"content"`
+	ContentVersions map[string]map[string]json.RawMessage `json:"content_versions"`
+}
+
+// The store migration of the four types' content_versions entries runs through this build's
+// runner: a database a build of the release before migrates first (DISPATCH_RELEASE_BEFORE_BUILD,
+// else the previous build) stands at that release's migrations, this build boots on it and its
+// runner applies the pending ones, schema_migrations before and after and the runner's lines
+// recorded; the block schema it serves holds each of the four types with content paragraph+ and
+// content_versions {"block+":{"since":E,"creatable_since":null}}. Then a process of the previous
+// build boots on the same database, serves a document of each type and refuses a list in a
+// requirement. The row skips, naming it, where the build that migrated the database first applied
+// this release's migration already, as in a pairing whose previous build is this build.
+func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityOff(t *testing.T) {
+	t.Parallel()
+	previous := openPreviousBuild(t)
+	first, set := openReleaseBeforeBuild(t)
+	if !set {
+		first = previous
+	}
+	t.Logf("the build that migrates the database first: %s (commit %s); the previous build: %s (commit %s)", first.dir, first.commit, previous.dir, previous.commit)
+	database := migratedDatabase(t, "content versions migrated first by "+first.dir, func(url string) {
+		migrateInOrder(t, url, first.executable())
+	})
+	before := migrationRows(t, database)
+	logMigrations(t, "after the first build's boot", before, nil)
+	if name, held := before[contentVersionsMigration]; held {
+		t.Skipf("the build that migrated the database first (%s) applied this release's migration %d %s already: the runner has nothing of this release to apply",
+			shortCommit(first.commit), contentVersionsMigration, name)
+	}
+
+	current := currentTwoBuildExecutable(t)
+	if previous.commit == defectsCheckoutCommit(t) {
+		current = unstampedTwoBuildExecutable(t, "same-source-pair")
+	}
+	_, nats := multiprocessNATS(t)
+	url := databaseURLOf(t, database)
+	options := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey}
+	booted := current.start(t, url, options)
+	if err := booted.healthyOrGiveUp(); err != nil {
+		t.Fatalf("this build did not boot over the database at the earlier release's migrations; a store read that refuses an entry names the field it lacks (creatable_since) in this output: %v", err)
+	}
+	recordTwoBuildServer(t, booted)
+	for line := range strings.Lines(booted.Output.String()) {
+		if strings.Contains(strings.ToLower(line), "migrat") {
+			t.Logf("runner: %s", strings.TrimSpace(line))
+		}
+	}
+	after := migrationRows(t, database)
+	logMigrations(t, "after this build's boot", after, before)
+	if _, held := after[contentVersionsMigration]; !held {
+		t.Errorf("this build's runner did not apply migration %d", contentVersionsMigration)
+	}
+
+	t.Run("the runner serves the capability off", func(t *testing.T) {
+		var served struct {
+			Version int               `json:"version"`
+			Types   []servedBlockType `json:"types"`
+		}
+		raw := booted.call(t, http.MethodGet, "/api/v2/block-schema", "", http.StatusOK)
+		if err := json.Unmarshal(raw, &served); err != nil {
+			t.Fatalf("decode the served block schema: %v: %.300s", err, raw)
+		}
+		t.Logf("this build serves block schema version %d", served.Version)
+		for _, typ := range widenedTypes {
+			entry, declared := pmdoc.Element{Kind: pmdoc.ContentElement, Block: typ, Name: string(pmdoc.BlockContentBlocks)}.ContentVersions()
+			if !declared {
+				t.Fatalf("this build's manifest declares no content_versions entry block+ on %s", typ)
+			}
+			index := slices.IndexFunc(served.Types, func(served servedBlockType) bool { return served.Name == typ })
+			if index < 0 {
+				t.Errorf("the served block schema has no type %s", typ)
+				continue
+			}
+			got := served.Types[index]
+			if string(got.Content) != `"paragraph+"` {
+				t.Errorf("the served %s has content %s, want \"paragraph+\"", typ, got.Content)
+			}
+			want := fmt.Sprintf(`{"block+":{"creatable_since":null,"since":%d}}`, entry.Since)
+			gotEntry, err := json.Marshal(got.ContentVersions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(gotEntry) != want {
+				t.Errorf("the served %s has content_versions %s, want %s", typ, gotEntry, want)
+			}
+		}
+	})
+	stop(t, booted)
+
+	t.Run("the previous build reads it and still refuses a list", func(t *testing.T) {
+		options := options
+		options.WebDist = previous.path("web")
+		p := previous.executable().start(t, url, options)
+		waitTwoBuildHealthy(t, p)
+		project := uniqueProjectKey(t, "MIGR")
+		p.createProject(t, project, "The previous build over the migrated store")
+		seed := rollDocumentOfEachType("-m")
+		answer := p.send(t, http.MethodPost, "/api/v1/issues", jsonBody(t, map[string]any{
+			"project": project, "title": "One document of each type", "spec": seed, "force": true, "actor": rollActor(),
+		}), agentBearer())
+		var issue struct {
+			PrimaryArtifactID string `json:"primary_artifact_id"`
+		}
+		if answer.status != http.StatusCreated || json.Unmarshal(answer.body, &issue) != nil || issue.PrimaryArtifactID == "" {
+			t.Fatalf("the %s refused a document of each type over the migrated store: %s", shortCommit(previous.commit), answer)
+		}
+		text := p.documentText(t, issue.PrimaryArtifactID)
+		for _, shape := range rollShapes() {
+			for line := range strings.Lines(shape.plain("-m")) {
+				if !strings.Contains(text, strings.TrimSpace(line)) {
+					t.Errorf("the previous build serves the document without %q of %s: %q", strings.TrimSpace(line), shape.name, text)
+				}
+			}
+		}
+		refused := p.send(t, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", jsonBody(t, map[string]any{
+			"ops": []map[string]any{{"op": "insert", "into": "block:r-m", "markdown": "- listed-over-the-migrated-store\n"}}, "actor": rollActor(),
+		}), agentBearer())
+		expectRefused(t, "the previous build's insert of a list into a requirement over the migrated store", refused)
+		if after := p.documentText(t, issue.PrimaryArtifactID); after != text {
+			t.Errorf("the previous build's document changed after the refused list: %q, before %q", after, text)
+		}
+		stop(t, p)
+	})
+}
