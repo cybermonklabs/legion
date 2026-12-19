@@ -21,6 +21,7 @@ import (
 // stop retired. A cause carried only from a try's start would leave this cut a plain context
 // error, and the row's retry would launch the retired claim again with fresh budgets.
 func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",

@@ -23,6 +23,7 @@ import (
 // cuts nothing waits for the launch, which the test then lets through, and fails only the check
 // that it did not wait: the checks of the row and the relaunch hold either way.
 func TestAnOperatorsStopOfAClaimAnOutboxStartLaunchesHoldsWhenTheOutboxRunsAgain(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
