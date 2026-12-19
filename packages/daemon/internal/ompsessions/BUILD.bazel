@@ -1,4 +1,10 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+# The left-setting matrix, which ompsessions_left_settings_test runs and ompsessions_test skips.
+# The owned-server tests start PostgreSQL 16.16, PostgreSQL 18.7 and PgBouncer 1.25.2 from the
+# pinned trees of //bazel/postgres as child processes (searchpath_test.go), with no Docker.
+_LEFT_SETTINGS = ["TestTheClientHoldsUnderEveryLeftSetting"]
 
 go_library(
     name = "ompsessions",
@@ -25,6 +31,8 @@ go_test(
     name = "ompsessions_test",
     srcs = [
         "bound_test.go",
+        "child_linux_test.go",
+        "child_other_test.go",
         "left_test.go",
         "leftlog_test.go",
         "leftsettings_test.go",
@@ -43,16 +51,39 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
+        anchored(_LEFT_SETTINGS),
     ],  # keep
-    data = glob(["testdata/**"]),
+    # The pinned servers its owned-server tests start as child processes of their own
+    # (searchpath_test.go): PostgreSQL 16.16 and 18.7, each with initdb and psql beside its postgres,
+    # and PgBouncer 1.25.2 with its lib/.
+    data = glob(["testdata/**"]) + [
+        ":ompsessions_go_srcs",  # keep
+        "//bazel/postgres",  # keep
+        "//bazel/postgres:bin_pgbouncer",  # keep
+        "//bazel/postgres:bin_postgres",  # keep
+        "//bazel/postgres:bin_postgres16",  # keep
+        "//bazel/postgres:pgbouncer",  # keep
+        "//bazel/postgres:postgres16",  # keep
+    ],
     deadline = 900,  # keep
     embed = [":ompsessions"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    env = {
+        "LEGION_TEST_PGBOUNCER": "$(rlocationpath //bazel/postgres:bin_pgbouncer)",
+        "LEGION_TEST_POSTGRES16": "$(rlocationpath //bazel/postgres:bin_postgres16)",
+        "LEGION_TEST_POSTGRES18": "$(rlocationpath //bazel/postgres:bin_postgres)",
+    },  # keep
+    # Its tests use a Postgres server of the target's own (services), the declared go (tools) and
+    # the pinned servers above: statements_test.go's type checks run go list -deps -export over this
+    # package and store, in the tree of its declared files (source_tree), where ompsessions_go_srcs
+    # puts their sources; TestEveryPoolPinsItsSearchPath puts the pinned PgBouncer in front of the
+    # target's own server; the owned-server opening tests start their servers on unix sockets in
+    # directories of their own. So it runs in the sandbox under block-network, reaches no server a
+    # job runs, and its passes are cached.
+    services = ["postgres"],
+    tags = ["x86_64"],  # keep
+    tools = [
+        "go",
+        "source_tree",
     ],  # keep
     deps = [
         "//packages/daemon/internal/testpg/testdb",
@@ -67,24 +98,32 @@ go_test(
 )
 
 # The session client under PostgreSQL 16's, PostgreSQL 18's and PgBouncer's left settings, with
-# -test.v for its summary line.
+# -test.v for its summary line. Its servers are the base's pinned trees (data, env), which it
+# starts on unix sockets in directories of its own, so it runs in the sandbox, reads no job's
+# server, starts no server of ompsessions_test's (services = []), and Bazel reuses its result until
+# an input changes.
 # keep
 go_test_part(
     name = "ompsessions_left_settings_test",
     of = "ompsessions_test",
     args = [
         "-test.run",
-        anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
+        anchored(_LEFT_SETTINGS),
         "-test.v",
     ],
     deadline = 900,
+    services = [],
+    tags = ["x86_64"],
 )
 
-# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of (its
-# PoolImage constant), for that check's package mode and its tests (//.github/scripts,
-# families/images.bzl).
+# The sources of this package and of store, and of every package of this repository either
+# imports, which the declared go reads when statements_test.go's type checks run go list -deps
+# -export over them (testtypes.CompiledDependencies).
 # keep
-exports_files(
-    ["searchpath_test.go"],
-    visibility = ["//.github/scripts:__pkg__"],
+go_srcs(
+    name = "ompsessions_go_srcs",
+    deps = [
+        ":ompsessions",
+        "//packages/daemon/internal/store",
+    ],
 )

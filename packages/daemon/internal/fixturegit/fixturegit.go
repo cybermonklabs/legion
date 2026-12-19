@@ -63,8 +63,8 @@ func CompiledGit(tb testing.TB) string {
 // (lookpath.Kind), for a test that runs the real jj, itself or under a jj wrapper of its own. A
 // machine may put a script of its own in front of jj: a dev box's dotfiles shim reads a push's
 // plan with the first git on PATH and refuses the push when that git answers nothing, as a test's
-// logging stand-in git does, so the push never reaches jj. On CI the first jj is the binary the
-// install-jj action puts at ~/.local/bin/jj. The test fails when PATH holds none.
+// logging stand-in git does, so the push never reaches jj. On CI the first jj is the target's
+// declared jj tool (bazel/tools/defs.bzl). The test fails when PATH holds none.
 func CompiledJJ(tb testing.TB) string {
 	tb.Helper()
 	return compiled(tb, "jj")
