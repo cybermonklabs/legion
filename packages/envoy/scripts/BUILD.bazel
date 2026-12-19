@@ -948,9 +948,7 @@ sh_binary(
 # build's output variable is set (DISPATCH_PREVIOUS_BUILD, DISPATCH_FIRST_ROLLOUT_BUILD), it builds
 # the commit the caller names (PREVIOUS_COMMIT, FIRST_ROLLOUT_COMMIT) into that directory, which
 # a cache restore may already hold whole. Where it is unset, as in a test leg, the builder resolves
-# its commit itself and prepares the build into its own $TEST_TMPDIR, as every two-build scenario
-# prepares what it reads (a verified copy of a DISPATCH_BUILD_CACHE entry, else the build; the
-# previous build of TWO_BUILDS_PREVIOUS where a release dispatch names one). Their file inputs are
+# its commit itself and prepares the build into its own $TEST_TMPDIR. Their file inputs are
 # the scripts and the pins: the commits they build are older than the checkout, and the build reads
 # their trees out of git history, not the checkout's files. release-comparison: the release route's
 # population (a two-builds-previous dispatch). merge-group-excluded: nothing reads what they

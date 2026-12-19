@@ -2024,7 +2024,7 @@ packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 A two-build target of `//packages/envoy/cmd/dispatch` reads each earlier Dispatch build as a Bazel
 output it holds, so no test has to run before another and none shares a directory with another.
 `dispatch-build-prepare.sh` resolves the releases from git history, and prepares a build in a
-directory of its caller's own for the targets that still build from history (the cross-build pair
+directory of its caller's own for the targets that build from history (the cross-build pair
 of `//packages/dispatch` and this package's two builders):
 
 ```bash
