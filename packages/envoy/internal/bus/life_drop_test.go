@@ -115,82 +115,134 @@ func TestABucketReadWhoseWatchIsReadOnceItsConnectionDroppedIsLostAtTheDrop(t *t
 		}))
 }
 
-// A bucket read that is the first watched call on its connection, so that nothing followed the
-// connection before the read's send (followedLife), and whose watch is read only once nats.go reads
-// the connection reconnecting, is lost at the drop: it answers ErrRequestLostWithConnection while
-// the connection is still down. The client's connection takes its first follower at a call, so the
-// first call after a connect, and the first after the client dialled a replacement for a closed
-// connection, has no life taken before its send unless the call takes one itself (watchedBy). The
-// row builds its bucket and its handle through nats.go's own JetStream calls on the client's
-// connection, which the bus does not watch, and refuses to go on if anything followed the
-// connection before its read. The client's clock stands still, so the read's own bound never ends
-// it.
+// A bucket read that is the first watched call on its connection, whose watch is read only once
+// nats.go reads the connection reconnecting, is lost at the drop: it answers
+// ErrRequestLostWithConnection while the connection is still down. The read takes its
+// connection's life before its send (watchedBy), and its watch, read once the connection has
+// dropped, follows that life, which the drop ends. Each row reaches one of the two ways the read
+// takes it:
+//   - the client's install follows the connection: a client follows each connection it installs
+//     (followStatus), one its dial returned connected before its constructor returns, so the read
+//     takes the life that follow made on the caller's goroutine (followedLife). The row refuses to
+//     go on if anything but that install followed the connection before its read (followsOf).
+//   - nothing follows the connection yet, as before the install of a background dial or of a
+//     replacement has registered the connection's life: the row forgets the life the install made
+//     (forgetLife), and the read's own goroutine follows the connection and takes its life right
+//     before the send. The row refuses to go on if anything follows the connection before its read.
 //
-// The control is this row with a read that takes no life before its send when nothing follows its
-// connection: its watch, read once nats.go reads the connection reconnecting, follows nothing, and
-// the row gives up.
+// Each row builds its bucket and its handle through nats.go's own JetStream calls on the client's
+// connection, which the bus does not watch. The client's clock stands still, so the read's own
+// bound never ends it.
+//
+// The control for both rows is a read that takes no life before its send: its watch, read once
+// nats.go reads the connection reconnecting, follows nothing, and the row gives up. A read whose
+// own goroutine takes no life when nothing follows its connection fails only the second row.
 func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTheDrop(t *testing.T) {
 	t.Parallel()
-	const bucket = "envoy_first_watched_call"
-	hold := testnats.StartReplyHold(t, testnats.URL(t))
-	t.Cleanup(hold.Restore)
-	ended := make(chan struct{})
-	t.Cleanup(func() { close(ended) })
-	// armed hands the next watch read, the row's own, to the gate: it reads once nats.go has
-	// reported the connection reconnecting, through a status listener of nats.go's own, which
-	// follows nothing for the bus.
-	var armed atomic.Bool
-	var reconnecting chan nats.Status
-	// The keeper's passes run on the test's clock, which nothing moves, and the deployed stream's
-	// subjects are read again only after an hour, so no background call of the client's follows the
-	// connection or takes the row's gate.
-	fake := clocktest.New(time.Now())
-	client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
-		WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
-			o.watchRead = func(take func() connWatch) connWatch {
-				if !armed.CompareAndSwap(true, false) {
-					return take()
-				}
-				select {
-				case <-reconnecting:
-				case <-ended:
-				}
-				return take()
+	for _, row := range []struct {
+		name   string
+		bucket string
+		// forgotten forgets the life the client's install followed the connection with (forgetLife).
+		forgotten bool
+		// follows is how many calls the row requires to have followed the connection before its
+		// read (followsOf), and why says why.
+		follows uint64
+		why     string
+	}{
+		{"the client's install follows the connection", "envoy_first_watched_call_followed", false,
+			1, "the client's own install of it (followStatus), so that the read is the first call to take the life that install made"},
+		{"nothing follows the connection yet", "envoy_first_watched_call_forgotten", true,
+			0, "the row forgot the install's, and with a follow the read takes its life on the caller's goroutine (followedLife), not on its own right before its send"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hold := testnats.StartReplyHold(t, testnats.URL(t))
+			t.Cleanup(hold.Restore)
+			ended := make(chan struct{})
+			t.Cleanup(func() { close(ended) })
+			// armed hands the next watch read, the row's own, to the gate: it reads once nats.go
+			// has reported the connection reconnecting, through a status listener of nats.go's
+			// own, which follows nothing for the bus.
+			var armed atomic.Bool
+			var reconnecting chan nats.Status
+			// The keeper's passes run on the test's clock, which nothing moves, and the deployed
+			// stream's subjects are read again only after an hour, so no background call of the
+			// client's follows the connection or takes the row's gate.
+			fake := clocktest.New(time.Now())
+			client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
+				WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
+					o.watchRead = func(take func() connWatch) connWatch {
+						if !armed.CompareAndSwap(true, false) {
+							return take()
+						}
+						select {
+						case <-reconnecting:
+						case <-ended:
+						}
+						return take()
+					}
+				}))
+			if err != nil {
+				t.Fatalf("connect through the hold: %v", err)
 			}
-		}))
-	if err != nil {
-		t.Fatalf("connect through the hold: %v", err)
+			t.Cleanup(client.Close)
+			conn := client.Connection()
+			js, err := conn.JetStream()
+			if err != nil {
+				t.Fatalf("open a JetStream context of nats.go's own on the client's connection: %v", err)
+			}
+			legacy, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.MemoryStorage})
+			if err != nil {
+				t.Fatalf("create the bucket: %v", err)
+			}
+			streams, err := jetstream.New(conn)
+			if err != nil {
+				t.Fatalf("open a jetstream context on the client's connection: %v", err)
+			}
+			watch, err := streams.KeyValue(testwait.Context(t), row.bucket)
+			if err != nil {
+				t.Fatalf("open the bucket's jetstream handle: %v", err)
+			}
+			kv := NewKeyValue(legacy, watch, streams)
+			if row.forgotten {
+				forgetLife(conn)
+			}
+			if follows := followsOf(conn); follows != row.follows {
+				t.Fatalf("the client's connection was followed %d times before the row's read, want %d: %s", follows, row.follows, row.why)
+			}
+			reconnecting = conn.StatusChanged(nats.RECONNECTING)
+			t.Cleanup(func() { conn.RemoveStatusListener(reconnecting) })
+			armed.Store(true)
+			lostWhileCut(t, hold, client, "the first watched call on the connection, a read of the bucket's stream whose watch was read once the connection dropped",
+				heldNow(hold, jsAPI("STREAM.INFO", "KV_"+row.bucket)), noFlush, runHeld(func() error {
+					_, err := kv.ReadStreamState(testwait.Context(t))
+					return err
+				}))
+		})
 	}
-	t.Cleanup(client.Close)
-	conn := client.Connection()
-	js, err := conn.JetStream()
-	if err != nil {
-		t.Fatalf("open a JetStream context of nats.go's own on the client's connection: %v", err)
+}
+
+// followsOf is how many calls have followed conn through the life that follows it now
+// (connLife.follows), and 0 when nothing follows it.
+func followsOf(conn *nats.Conn) uint64 {
+	connLives.mu.Lock()
+	defer connLives.mu.Unlock()
+	if life := connLives.of[conn]; life != nil {
+		return life.follows
 	}
-	legacy, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
-	if err != nil {
-		t.Fatalf("create the bucket: %v", err)
-	}
-	streams, err := jetstream.New(conn)
-	if err != nil {
-		t.Fatalf("open a jetstream context on the client's connection: %v", err)
-	}
-	watch, err := streams.KeyValue(testwait.Context(t), bucket)
-	if err != nil {
-		t.Fatalf("open the bucket's jetstream handle: %v", err)
-	}
-	kv := NewKeyValue(legacy, watch, streams)
-	if followedLife(conn) != nil {
-		t.Fatal("something followed the client's connection before the row's read, which is then no first watched call: the row proves nothing")
-	}
-	reconnecting = conn.StatusChanged(nats.RECONNECTING)
-	t.Cleanup(func() { conn.RemoveStatusListener(reconnecting) })
-	armed.Store(true)
-	lostWhileCut(t, hold, client, "the first watched call on the connection, a read of the bucket's stream whose watch was read once the connection dropped",
-		heldNow(hold, jsAPI("STREAM.INFO", "KV_"+bucket)), noFlush, runHeld(func() error {
-			_, err := kv.ReadStreamState(testwait.Context(t))
-			return err
-		}))
+	return 0
+}
+
+// forgetLife forgets the life that follows conn, so nothing follows conn for the bus until a call
+// follows it again (lifeOf), as before a client's install has registered the life of a connection
+// a background dial or a replacement gave it (followStatus). The forgotten life keeps its
+// listeners and its goroutines until conn closes, and its end at the close finds no entry of its
+// own and removes nothing (connLife.end), so the bus reads only the life that follows conn
+// afterwards.
+func forgetLife(conn *nats.Conn) {
+	connLives.mu.Lock()
+	defer connLives.mu.Unlock()
+	delete(connLives.of, conn)
 }
 
 // A call made while its connection is down, which nothing tells from a call the drop cut off, is
