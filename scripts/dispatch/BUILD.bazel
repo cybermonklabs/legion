@@ -44,6 +44,7 @@ bun_script_test(
     ],
     data = glob(["**"]) + ["//:biome_config"],
     directory = "",
+    tools = ["node"],
 )
 
 # Job test-arm64: the Dispatch census script's typecheck (`bunx tsc --noEmit -p scripts/dispatch`
@@ -64,6 +65,7 @@ bun_script_test(
     ],
     directory = "",
     overlay = API_GENERATED,
+    tools = ["node"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

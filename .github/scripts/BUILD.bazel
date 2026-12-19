@@ -113,6 +113,8 @@ exports_files(
         "repo-paths.sh",
         "squawk-migrations.sh",
         "test-lib.sh",
+        # Each tool's control (//bazel/tools:tool_<tool>_test) reads the names it is given here.
+        "undeclared-tools.txt",
         "with-legion-base.sh",
         "workflow_expressions.py",
         "workflow_paths.py",
