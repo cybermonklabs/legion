@@ -76,13 +76,13 @@ import (
 // answer and which the triggers on issue_role_holders raise by one for each transaction that
 // changes a pair of the fold, the writes of the build before this one included (migration
 // 20261202231036_issue_role_holder_revisions); that build's /api/v1 route deletes and inserts every
-// pair at each publication, so its publication of the stored pairs raises it too. A write of those two routes may name
-// expected_revision, the revision of the fold it replaces: a stored fold at another revision answers
-// 409 ROLE_HOLDERS_CHANGED and changes nothing (putIssueRoleHoldersFrom). So a writer that reads the
-// set, decides, and writes loses no change of the fold made between its read and its write. A
-// by-session write that keeps every pair of the fold (such as a change of a claim, or of a session
-// the fold does not show) leaves the revision, so a later write of those two routes that
-// names it replaces that write's set with no refusal. The daemon names none.
+// pair at each publication, so its publication of the stored pairs raises it too. A write of those
+// two routes may name expected_revision, the revision of the fold it replaces: a stored fold at
+// another revision answers 409 ROLE_HOLDERS_CHANGED and changes nothing (putIssueRoleHoldersFrom).
+// So a writer that reads the set, decides, and writes loses no change of the fold made between its
+// read and its write. A by-session write that keeps every pair of the fold (such as a change of a
+// claim alone) leaves the revision, so a later write of those two routes that names it replaces
+// that write's set with no refusal. The daemon names none.
 //
 // Each write that changes the fold appends one issue event, issue.role_holders_changed
 // (issueRoleHoldersChange), in the transaction that stores the set: the fold before the write and
