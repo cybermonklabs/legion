@@ -108,6 +108,13 @@ var issueKeySeeds = []keySeed{
 		update: `update check_states set state = 'no', reason = 'seed' where issue_key = 'PUB-1'`,
 	},
 	{
+		table: "design_gate_publications", keys: []string{"project_key"}, want: []string{"PUB"},
+		insert: `insert into design_gate_publications (issue, published_at, open, open_present, published_by)
+			values ('PUB-1', clock_timestamp(), true, true, '{"kind":"session","id":"ses_daemon"}')`,
+		where:  `issue = 'PUB-1'`,
+		update: `update design_gate_publications set published_at = clock_timestamp(), open = false where issue = 'PUB-1'`,
+	},
+	{
 		table: "design_gates", keys: []string{"project_key"}, want: []string{"PUB"},
 		insert: `insert into design_gates (issue, step, artifact_id) values ('PUB-1', 'spec', 'seed')`,
 		where:  `issue = 'PUB-1'`,
