@@ -1380,12 +1380,27 @@ theorem taskIndex_putTask {l : List Task} {i : Nat} (hN : (l.map (·.id)).Nodup)
 
 /-! ## `rejoinAttester` -/
 
+/-- The clear of the round a rejoin enters (`clearRejoinedRound`, LEGION 2026-12-19 11:30:16Z) writes the rows and the
+linked pull requests alone, which no part of the invariant reads. -/
+theorem fr_clearRejoinedRound (a : Stepping) (t : Task) (place : Int64) (step : LineStep) :
+    Fr a (clearRejoinedRound a t place step) := by
+  rw [clearRejoinedRound_eq]
+  exact ⟨by same_rfl, grows_of_eq rfl rfl⟩
+
+theorem clearRejoinedRound_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (t : Task)
+    (place : Int64) (step : LineStep) : Keeps P (clearRejoinedRound st t place step) :=
+  h.fr (fr_clearRejoinedRound st t place step)
+
+theorem grows_clearRejoinedRound (st : Stepping) (t : Task) (place : Int64) (step : LineStep) :
+    Grows st (clearRejoinedRound st t place step) := (fr_clearRejoinedRound st t place step).2
+
 theorem grows_rejoinAttester (st : Stepping) (ti : Nat) : Grows st (rejoinAttester st ti) := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
   · exact Grows.refl _
-  · exact (grows_mootOwed _ _ _).trans ((grows_putTask _ _ _).trans (grows_emit _ _))
+  · exact (grows_mootOwed _ _ _).trans (((grows_putTask _ _ _).trans
+      (grows_clearRejoinedRound _ _ _ _)).trans (grows_emit _ _))
 
 /-- `rejoinAttester` keeps the invariant: the rejoined task waits for its join at its first attesting step, its owed
 starts withdrawn. -/
@@ -1419,7 +1434,8 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
     exact List.mem_cons_self
   have hmt : (mootOwed st (fun o => o.task == T.id) Core.EntrySuperseded).s.tasks = st.s.tasks :=
     SettleFrame.mootOwed_tasks _ _ _
-  refine emit_keeps (putTask_keeps h1 (by rw [hmt]; exact hti) _ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_) _
+  refine emit_keeps (clearRejoinedRound_keeps (putTask_keeps h1 (by rw [hmt]; exact hti) _ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_)
+    _ _ _) _
   · rw [hmt, hT]
   · rw [hmt, hT]
   · rw [hmt, hT]

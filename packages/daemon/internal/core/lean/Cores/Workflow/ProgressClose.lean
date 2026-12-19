@@ -192,17 +192,20 @@ def PullMovedAfterPass (s : State) : Prop :=
 
 /-- **SHARED stall (row "Pull request moved after the pass; review approved behind the head").** An open task waits for
 its attestation at a review step, not on main, its join ready, its work standing, not rejoined by the settle (it
-implements, or its row neither failed nor requested changes and its join is current), and its row holds no approval at
-its own pull request's head: #10082's settle skips it (the review's `continue`), and nothing asks a review of the new
-head (the review step does not run while the task waits). After-cutover PR: the same, the approval re-entry
-(`infra-6532/pull-moved-after-pass`). -/
+implements, or its row neither failed nor requested changes, holds a report the rejoin did not keep alone
+(`unreported`, LEGION's ruling (A) of 2026-12-19 12:50:38Z) and its join is current), and its row holds no approval at
+its own pull request's head given on a report: #10082's settle skips it (the review's `continue`), and nothing asks a
+review of the new head (the review step does not run while the task waits). After-cutover PR: the same, the approval
+re-entry (`infra-6532/pull-moved-after-pass`). -/
 def ApprovalNotAtHead (s : State) : Prop :=
   ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
     (joinInputs s.tasks t).2 = true ∧ ¬ WorkUnstood s t ∧
     ¬ (implements t = false ∧ ((rowHere s t).verdict = VerdictFail ∨
-      (rowHere s t).decision.state = DecisionChangesRequested ∨ joinedCurrent s.tasks t = false)) ∧
+      (rowHere s t).decision.state = DecisionChangesRequested ∨ unreported (rowHere s t) = true ∨
+      joinedCurrent s.tasks t = false)) ∧
     (stepAt t t.«at»).1.phase = Reviewing ∧ onMain t = false ∧
-    ¬ ((rowHere s t).decision.state = DecisionApproved ∧ (rowHere s t).decision.head = t.pullHead)
+    ¬ ((rowHere s t).decision.state = DecisionApproved ∧ (rowHere s t).decision.head = t.pullHead ∧
+      ((rowHere s t).decision.person = true → (rowHere s t).commit ≠ "" ∨ (rowHere s t).record ≠ ""))
 
 /-- **SHARED stall (row "Attestation-head scope").** An open passed task that neither implements nor merges, whose
 joined head does not hold the head an input was attested at by an attester that does not read it

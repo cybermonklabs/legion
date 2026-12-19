@@ -478,10 +478,13 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   have hc5 : Rows.Contract (settleInput s «at»).s := settleInput_contract s «at» hs.1.1
   obtain ⟨hlen6, hall6⟩ := returnLacking_tasks (settleInput s «at») hc5
   have hrows6 : ∀ j < (settleInput s «at»).s.tasks.length,
-      returnsLacking (settleInput s «at»).s ((settleInput s «at»).s.tasks.getD j default) = false → ∀ p r,
+      returnsLacking (settleInput s «at»).s ((settleInput s «at»).s.tasks.getD j default) = false →
+      (rejoinsUnread (settleInput s «at»).s ((settleInput s «at»).s.tasks.getD j default) = true →
+        (stepAt ((settleInput s «at»).s.tasks.getD j default)
+          (firstAttesting ((settleInput s «at»).s.tasks.getD j default))).2 = false) → ∀ p r,
         rowOf (returnLacking (settleInput s «at»)).s.rows ((settleInput s «at»).s.tasks.getD j default).id p r =
           rowOf (settleInput s «at»).s.rows ((settleInput s «at»).s.tasks.getD j default).id p r :=
-    fun j hj hr p r => (hall6 j hj).2.2.2 hr p r
+    fun j hj hr hu p r => (hall6 j hj).2.2.2 hr hu p r
   obtain ⟨hev6, hat6, hli6, -, -, -, -, hrun6⟩ := returnLacking_keeps (settleInput s «at»)
   have hoo6 : (returnLacking (settleInput s «at»)).s.outOfWorkflow = (settleInput s «at»).s.outOfWorkflow :=
     (Fields.returnLacking (Fields.refl _)).2.2.2.2.2.2.2.2.1
@@ -568,7 +571,7 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
       C5Frames.eq_of_ids_nodup hNS hu (Rows.getD_mem hjS) he
     have h1 := hM6.rows (S.tasks.getD j default).id (fun u hu he => by rw [honly u hu he]; exact ha) p r
     have hj5 : j < A5.s.tasks.length := by rw [← hlen6, ← hM6.length]; exact hjS
-    have h3 := hrows6 j hj5 ((hlp j).2 haA6).1 p r
+    have h3 := hrows6 j hj5 ((hlp j).2 haA6).1 ((hlp j).2 haA6).2 p r
     rw [h1, show (S.tasks.getD j default).id = (A5.s.tasks.getD j default).id by rw [hSA6, hA65], h3]
 
 /-- The carried joins' task at each index, as `joinedTask` writes it. -/

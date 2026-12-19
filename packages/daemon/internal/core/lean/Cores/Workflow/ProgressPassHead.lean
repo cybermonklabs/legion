@@ -887,6 +887,13 @@ theorem Ph.passAttested {st : Stepping} {ti : Nat} (h : Ph st) : Ph (passAtteste
   ok_unfold [Workflow.passAttested]
   repeat' ph_step
 
+/-- The clear of the round a rejoin enters (`clearRejoinedRound`, LEGION 2026-12-19 11:30:16Z) writes the rows and the
+linked pull requests alone, which the rule does not read. -/
+theorem Ph.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : Ph st) :
+    Ph (clearRejoinedRound st t place step) := by
+  rw [Workflow.clearRejoinedRound_eq]
+  exact h
+
 theorem Ph.rejoinAttester {st : Stepping} {ti : Nat} (h : Ph st) : Ph (rejoinAttester st ti) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' ph_step

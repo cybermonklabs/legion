@@ -389,6 +389,13 @@ theorem Fields.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {
   fields_unfold [Workflow.holdsStart]
   repeat' fields_step
 
+/-- The clear of the round a rejoin enters (`clearRejoinedRound`, LEGION 2026-12-19 11:30:16Z) writes the rows and the
+linked pull requests alone, which `Fields` does not read. -/
+theorem Fields.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : Fields a st) :
+    Fields a (clearRejoinedRound st t place step) := by
+  rw [clearRejoinedRound_eq]
+  exact h
+
 theorem Fields.rejoinAttester {st : Stepping} {ti : Nat} (h : Fields a st) : Fields a (rejoinAttester st ti) := by
   fields_unfold [Workflow.rejoinAttester]
   repeat' fields_step
