@@ -87,20 +87,17 @@ func BenchmarkLiveDocumentRead(b *testing.B) {
 // once the room's update observer has returned, so a keystroke's latency here is its transaction
 // on the live document, under whose lock the room's commit note classifies it (roomRendering.note:
 // a splice of the block it changed), and the observer's whole turn with the room's log
-// (roomRendering.observe). 120 keystrokes 20 ms apart on a 200 KiB document; each run reports the
-// latencies' percentiles in milliseconds.
+// (roomRendering.observe). Each run types 120 keystrokes 20 ms apart into a 200 KiB document of its
+// own and reports the latencies' percentiles in milliseconds. The keystrokes stay in the document,
+// so a run that typed into another run's document, as -count's repeats in one process would, would
+// start from a longer paragraph.
 func BenchmarkKeystrokeBesideReads(b *testing.B) {
-	live := benchmarkLiveDocument(b, 200<<10)
-	texts := paragraphTexts(live)
-	if len(texts) == 0 {
-		b.Fatal("the document holds no paragraph text")
-	}
 	readers := []struct {
 		name string
-		read func(service *Service)
+		read func(service *Service, live *crdt.Doc)
 	}{
 		{"none", nil},
-		{"copy", func(*Service) {
+		{"copy", func(_ *Service, live *crdt.Doc) {
 			copied := newDocumentCopy()
 			if err := crdt.ApplyUpdateV1(copied, crdt.EncodeStateAsUpdateV1(live, nil), nil); err != nil {
 				b.Error(err)
@@ -110,7 +107,7 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 				b.Error(err)
 			}
 		}},
-		{"readLive", func(service *Service) {
+		{"readLive", func(service *Service, live *crdt.Doc) {
 			if _, err := service.liveTree(live); err != nil {
 				b.Error(err)
 			}
@@ -128,6 +125,11 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 				continue
 			}
 			b.Run(name, func(b *testing.B) {
+				live := benchmarkLiveDocument(b, 200<<10)
+				texts := paragraphTexts(live)
+				if len(texts) == 0 {
+					b.Fatal("the document holds no paragraph text")
+				}
 				service := &Service{}
 				rendering := benchmarkRendering(b, service, "bench", live)
 				for b.Loop() {
@@ -153,7 +155,7 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 									default:
 									}
 								}
-								reader.read(service)
+								reader.read(service, live)
 							}
 						})
 					}
