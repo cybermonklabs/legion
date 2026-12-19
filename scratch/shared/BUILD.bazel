@@ -1,0 +1,77 @@
+load("@rules_oci//oci:defs.bzl", "oci_image")
+load("//bazel/bun:defs.bzl", "bun_test")
+load("//bazel/images:defs.bzl", "built_image_loader")
+load("//bazel/sh:defs.bzl", "built_image_tag")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+# Never merged: the throwaway targets of INFRA-8857 t-shared's label pair
+# (.github/workflows/scratch-label-pair.yaml).
+
+# A closed-egress shell harness: its one outside connection, to 1.1.1.1:443, is refused.
+tool_harness_test(
+    name = "closed_egress_harness_test",
+    src = "closed-egress.test.sh",
+    cacheable = True,
+    tags = [
+        "closed-egress",
+        "no-sandbox",
+    ],
+)
+
+# A closed-egress bun_test: its one outside connection, to 1.1.1.1:443, is refused.
+bun_test(
+    name = "closed_egress_bun_test",
+    srcs = ["closed-egress.test.ts"],
+    cacheable = True,
+    install = False,
+    script = None,
+    tags = [
+        "closed-egress",
+        "no-sandbox",
+    ],
+)
+
+# An image this repository builds: the pulled busybox image with one variable of its own, loaded by
+# built_image_loader under the tag derived from the loader's label and started by its test.
+oci_image(
+    name = "throwaway_image",
+    base = "@ci_busybox",
+    env = {"LEGION_THROWAWAY": "built by //scratch/shared:throwaway_image"},
+)
+
+built_image_loader(
+    name = "throwaway",
+    image = ":throwaway_image",
+)
+
+tool_harness_test(
+    name = "built_image_test",
+    src = "built-image.test.sh",
+    env = {"THROWAWAY_IMAGE": built_image_tag("//scratch/shared:throwaway_built_load")},
+    images = [":throwaway_built_load"],
+    tags = ["requires-docker"],
+)
+
+# Prints kernel.apparmor_restrict_unprivileged_userns as a test sees it, and holds
+# LEGION_ID_NAMESPACES to the digest of what it reads.
+tool_harness_test(
+    name = "apparmor_seen_test",
+    src = "apparmor-seen.test.sh",
+    cacheable = True,
+    env_inherit = ["LEGION_ID_NAMESPACES"],
+    tags = [
+        "closed-egress",
+        "no-sandbox",
+    ],
+)
+
+# A with_tools_test of the browser class: its declared jq answers on PATH in the browser container.
+tool_harness_test(
+    name = "browser_tools_test",
+    src = "browser-tools.test.sh",
+    tags = [
+        "browser",
+        "e2e-project:scratch-with-tools",
+    ],
+    tools = ["jq"],
+)
