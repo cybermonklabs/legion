@@ -3570,9 +3570,12 @@ export const dispatchToolSpecs = [
       `kind narrows the search to the kinds it names (${SEARCH_KINDS.join(", ")}), which are then ` +
       "the only kinds ranked, counted and paged; with no kind named every kind is searched. " +
       "Issues, asks and messages are also found by meaning, and so are comments and documents in each " +
-      "project whose meaning vector graph Dispatch has read into memory, one that shares no word with " +
-      "the query among them. In any other project a live search finds comments and documents by keyword " +
-      "only: it takes the matched comments and documents in keyword order, each kind apart, and, while a " +
+      "searched project, one that shares no word with the query among them: a small project's windows " +
+      "are read exactly, and a large project's through its meaning vector graph once that graph is read " +
+      "into the database's shared buffers. Where a large project's graph is not ready yet (after a " +
+      "server or database restart, or a rebuild of the graph), a live search finds that project's " +
+      "comments and documents by keyword only and marks the answer degraded: meaning_partial: it takes " +
+      "the matched comments and documents in keyword order, each kind apart, and, while a " +
       `kind's windows fit in its window budget (${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS} document windows, ` +
       `${SEARCH_OWN_WINDOW_COMMENT_WINDOWS} comment windows), ranks each with the meaning of ` +
       "its own windows and names its best block; the first of a kind that does not fit, and every " +
