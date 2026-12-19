@@ -108,7 +108,7 @@ func TestAStatementSentThroughAnInterfaceIsJudgedOnEachKeyedPath(t *testing.T) {
 }
 
 // The stale entries of the rule's censuses: writeComment renamed (the plant), persistSuggestions
-// and mentionSender.serve and the shared pool's begin gone are reported at their package's
+// and mentionSender.serve and the shared pool's CopyFrom gone are reported at their package's
 // clause; a function of keyedwrite.Reached no keyed handler reaches, one of ReadsThroughAPool
 // that reads through no pool statement, one of ReadsThroughAnInterface and SentOnThePool that
 // sends nothing through an interface, one of SentInATransaction a keyed path hands the pool, one
@@ -141,8 +141,8 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		api(123, "the rule does not take server.writeMarksIn as handing lockMarkThreads the function LockOwners through a variable (keyedwrite.HandedInAVariable)"),
 		api(123, "the rule does not take server.writeMarksIn as handing lockMarkThreads the function LockOwnersShared through a variable (keyedwrite.HandedInAVariable)"),
 		"cmd/tool: internal/dispatch/docs/docs.go:13: keyedwrite: the rule does not read the SQL of docs.Service.documentRooms through its callers (keyedwrite.ReadThroughCallers)",
-		"cmd/tool: internal/dispatch/store/pool.go:2: keyedwrite: the rule finds no function store.Pool.begin, which a census of keyedwrite names",
-		"cmd/tool: internal/dispatch/store/pool.go:45: keyedwrite: the rule finds no reached call of store.LockOwnersShared in api.lockInboxReadOwners, which calls it through its parameter (keyedwrite.CalledThroughAParameter)",
+		"cmd/tool: internal/dispatch/store/pool.go:2: keyedwrite: the rule finds no function store.Pool.CopyFrom, which a census of keyedwrite names",
+		"cmd/tool: internal/dispatch/store/pool.go:43: keyedwrite: the rule finds no reached call of store.LockOwnersShared in api.lockInboxReadOwners, which calls it through its parameter (keyedwrite.CalledThroughAParameter)",
 	}
 	slices.Sort(want)
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "stale"), keyedwrite.Analyzer, linttest.Elsewhere, "github.com/sjawhar/envoy/cmd/tool"), want...)

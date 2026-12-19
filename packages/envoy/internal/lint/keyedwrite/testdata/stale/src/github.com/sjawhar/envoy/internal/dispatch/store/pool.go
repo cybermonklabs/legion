@@ -1,4 +1,4 @@
-// Package store is the store whose Pool has lost begin, a function keyedwrite.Stops names.
+// Package store is the store whose Pool has lost CopyFrom, a function keyedwrite.Stops names.
 package store
 
 import (
@@ -22,8 +22,6 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) error {
 }
 
 func (p *Pool) SendBatch(ctx context.Context, batch any) error { return p.pool.SendBatch(ctx, batch) }
-
-func (p *Pool) CopyFrom(ctx context.Context, table string) error { return p.pool.CopyFrom(ctx, table) }
 
 func (p *Pool) Begin(ctx context.Context) error { return p.pool.Begin(ctx) }
 
