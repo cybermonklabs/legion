@@ -38,16 +38,15 @@ type launcherCredentials struct {
 }
 
 // credentialRetry is how long after a launcher Secret's read, or a binding of a pod's launcher
-// Secrets at a hello, failed a hello needing it is refused without another (heldOffCalls). A
-// launcher says hello again a second after a refusal, so a Secret the API does not serve costs one
-// read in ten hellos.
+// Secrets at a hello, failed a hello needing it is refused without another (heldOffCalls).
+// Repeated hellos during that interval do not start another read.
 const credentialRetry = 10 * time.Second
 
 // heldOffCalls are calls a hello needs, single-flight, each outliving the hello that began it: the
 // reads of a Sandbox's launcher Secrets (launcherCredential) and the bindings of its pods at a hello
 // (bindAtHello). A hello waits for the call it began or joined until its context ends and is then
-// refused, so the launcher's next hello, a second later, joins the same call or finds what it
-// left, never starting another. Each call is held under a key, and a key whose last call failed is
+// refused, so the launcher's next hello joins the same call or finds what it left, never starting
+// another. Each call is held under a key, and a key whose last call failed is
 // refused without a call until credentialRetry has passed, so launchers whose calls fail cost one
 // call each credentialRetry however often they say hello. A call that declined to act
 // (errDeclined) failed at nothing, and changes no hold-off.

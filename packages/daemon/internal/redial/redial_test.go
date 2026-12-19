@@ -97,3 +97,27 @@ func TestTwoSocketsResetAlikeReadAsOneFailure(t *testing.T) {
 		{2 * time.Second, reset(40003, 7001), Failure, 3},
 	})
 }
+
+// A DNS timeout can embed the resolver socket's local port in a DNSError's text. Changing that
+// port does not change the failure; a different DNS server or cause still does.
+func TestDNSTimeoutsIgnoreTheResolverSocketsLocalPort(t *testing.T) {
+	for _, operation := range []string{"read udp", "write udp", "read tcp", "write tcp"} {
+		t.Run(operation, func(t *testing.T) {
+			timeout := func(local, server, cause string) error {
+				return &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{
+					Name: "daemon.example", Server: server, IsTimeout: true,
+					Err: fmt.Sprintf("%s %s->%s: %s", operation, local, server, cause),
+				}}
+			}
+			var l Log
+			run(t, &l, []step{
+				{0, timeout("10.0.0.2:40001", "10.0.0.53:53", "i/o timeout"), Failure, 1},
+				{time.Second, timeout("10.0.0.2:40002", "10.0.0.53:53", "i/o timeout"), Quiet, 2},
+				{2 * time.Second, timeout("[2001:db8::2]:40003", "10.0.0.53:53", "i/o timeout"), Failure, 3},
+				{3 * time.Second, timeout("[2001:db8::2]:40004", "10.0.0.53:53", "i/o timeout"), Quiet, 4},
+				{4 * time.Second, timeout("[2001:db8::2]:40005", "10.0.0.54:53", "i/o timeout"), Failure, 5},
+				{5 * time.Second, timeout("[2001:db8::2]:40006", "10.0.0.54:53", "network unreachable"), Failure, 6},
+			})
+		})
+	}
+}

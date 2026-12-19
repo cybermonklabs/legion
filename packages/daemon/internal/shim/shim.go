@@ -454,7 +454,11 @@ func (s *shim) connect() (acked bool, err error) {
 	// The ack ends the failures before it, and a shim that logged them says once that the stream
 	// is back.
 	if n := s.failed.Failures(); n > 0 {
-		s.log.Printf("[worker-shim] daemon stream %s connected after %d failures since %s", s.cfg.Address, n, s.failed.Since().UTC().Format(time.RFC3339))
+		word := "failures"
+		if n == 1 {
+			word = "failure"
+		}
+		s.log.Printf("[worker-shim] daemon stream %s connected after %d %s since %s", s.cfg.Address, n, word, s.failed.Since().UTC().Format(time.RFC3339))
 	}
 	s.failed.Connected()
 	// Spawned here, before the next line is read: the daemon's first RPC frame may share a read

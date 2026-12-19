@@ -3,9 +3,8 @@
 // line at each dial for as long as its far side is away: every role's launcher of every issue pod,
 // a line each, while the project's daemon is down. A Log has its caller write the first failure
 // since its start or its last connection and each failure whose text differs from the one before
-// it, and otherwise at most one line in StillInterval that says the failures go on, so an outage
-// costs its log a line a minute however often the process dials. The caller writes the line of a
-// connection made again itself.
+// it, and otherwise at most one line in StillInterval that says the failures go on. The caller
+// writes the line of a connection made again itself.
 package redial
 
 import (
@@ -72,13 +71,30 @@ func (l *Log) Failures() int { return l.failures }
 // Since is when the first of those failures was counted.
 func (l *Log) Since() time.Time { return l.since }
 
-// textOf is err's text less the local address of the socket it names, which is new at each dial:
-// two connections the far side refused or reset alike read alike, so the second is no change.
+// textOf removes the local socket address from an OpError. A DNS timeout may instead contain its
+// resolver socket's address inside DNSError.Err as text; there only its ephemeral port is removed,
+// so a change in local address, DNS server or cause is still a change in the failure.
 func textOf(err error) string {
 	text := fmt.Sprint(err)
 	var op *net.OpError
 	if errors.As(err, &op) && op.Source != nil && op.Addr != nil {
 		text = strings.Replace(text, op.Source.String()+"->", "", 1)
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		for _, prefix := range [...]string{"read udp ", "write udp ", "read tcp ", "write tcp "} {
+			_, after, found := strings.Cut(dns.Err, prefix)
+			if !found {
+				continue
+			}
+			source, _, arrow := strings.Cut(after, "->")
+			host, _, splitErr := net.SplitHostPort(source)
+			ip, _, _ := strings.Cut(host, "%")
+			if arrow && splitErr == nil && net.ParseIP(ip) != nil {
+				text = strings.Replace(text, prefix+source+"->", prefix+net.JoinHostPort(host, "*")+"->", 1)
+			}
+			break
+		}
 	}
 	return text
 }

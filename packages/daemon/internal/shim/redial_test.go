@@ -134,12 +134,22 @@ func TestAStreamAckedAfterFailuresLogsOneLineAndTheCountStartsAgain(t *testing.T
 	if got, ok := p.next(t).(shimwire.Response); !ok || got.ID != "redial-probe" {
 		t.Fatalf("the shim's answer after the second acknowledgement was %#v", got)
 	}
+	_ = p.conn.Close()
+	p = daemon.accept(t)
+	p.expectHello(t)
+	p.send(t, shimwire.HelloAck{})
+	p.send(t, shimwire.GetState{ID: "third-redial-probe"})
+	if got, ok := p.next(t).(shimwire.Response); !ok || got.ID != "third-redial-probe" {
+		t.Fatalf("the shim's answer after the third acknowledgement was %#v", got)
+	}
 	want := []string{
 		fmt.Sprintf("[worker-shim] daemon stream %s unavailable (%s); retrying in 200ms", path, failed),
 		fmt.Sprintf("[worker-shim] daemon stream %s connected after 2 failures since %s", path, start.Format(time.RFC3339)),
 		fmt.Sprintf("[worker-shim] daemon stream %s closed (EOF); reconnecting", path),
 		fmt.Sprintf("[worker-shim] daemon stream %s unavailable (stream closed before hello_ack: EOF); retrying in 200ms", path),
 		fmt.Sprintf("[worker-shim] daemon stream %s connected after 2 failures since %s", path, secondOutage.Format(time.RFC3339)),
+		fmt.Sprintf("[worker-shim] daemon stream %s closed (EOF); reconnecting", path),
+		fmt.Sprintf("[worker-shim] daemon stream %s connected after 1 failure since %s", path, secondOutage.Format(time.RFC3339)),
 	}
 	if got := streamLines(sh.log); !slices.Equal(got, want) {
 		t.Errorf("the shim logged:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
