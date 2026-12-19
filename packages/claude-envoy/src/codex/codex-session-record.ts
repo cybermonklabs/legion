@@ -677,12 +677,16 @@ function namesSharedAppServer(args: ProcessArguments): boolean {
  * or is the one value right after such an option. Codex starts its shared app server as
  * `codex [options] app-server [options]` or `codex [options] agents [options]`, so that line ends in
  * the subcommand and its options, where a plain session's prompt runs on past such a word
- * (`codex -m gpt-5 fix app-server tests`). Two readings are left that the line cannot tell apart,
- * both after a value option: a prompt that ends in a shared subcommand's word
+ * (`codex -m gpt-5 fix app-server tests`). The line keeps no bound between arguments, so some
+ * readings cannot be told apart, and this reading misreads them where a split of the line on its
+ * blanks read them right, which is the trade for reading a value that holds blanks whole. After a
+ * value option, a prompt that ends in a shared subcommand's word
  * (`codex -m gpt-5 list the agents`) reads as the shared app server's, and so does a prompt whose
- * words after such a word all follow an option (`codex -m gpt-5 fix app-server --now please`). So
- * `sh -c read line; : app-server` names the shared app server, as its arguments do, and
- * `codex -C app-server` and `codex fix the app-server tests` do not, as theirs do not. What
+ * words after such a word all follow an option (`codex -m gpt-5 fix app-server --now please`); and
+ * a shared app server whose subcommand option takes a value that holds blanks
+ * (`codex -c x=y app-server --listen unix:///Application Support/x.sock`) reads as a process of
+ * its own. So `sh -c read line; : app-server` names the shared app server, as its arguments do,
+ * and `codex -C app-server` and `codex fix the app-server tests` do not, as theirs do not. What
  * procps-ng's `ps` printed for the processes of the row that tells the two apart is
  * `tests/fixtures/ps/procps-ng-4.0.4-args.json`.
  */

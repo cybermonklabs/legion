@@ -1,13 +1,14 @@
 kind: Fixed
 body: |-
-  On a host with no /proc (macOS), the Codex plugin records a session whatever `ps` takes, and
-  tells Codex's shared app server from a codex process of its own. The `SessionStart` and
-  `SessionEnd` hooks now give `ps` what Codex's hook timeout leaves after the steps that follow
-  it, run the `!` token command only while its 10 s still fits, and say by name what they
-  skipped; the MCP server reads each start once without holding its event loop, and a `ps` it
-  cannot start reads as unknown instead of ending the server. The arguments `ps -o args=` prints
-  are read as one line, so an argument that holds a blank no longer reads as several. On a host
-  with /proc, no `ps` runs for a process that /proc does not list.
+  On a host with no /proc (macOS), the Codex plugin tells Codex's shared app server from a codex
+  process of its own. The `SessionStart` and `SessionEnd` hooks now give `ps` what Codex's hook
+  timeout leaves after the steps that follow it, run the `!` token command only while its 10 s
+  still fits, and say by name what they skipped. The arguments `ps -o args=` prints are read as
+  one line, so an argument that holds a blank no longer reads as several. That line keeps no
+  bound between arguments, so some lines still read wrong: a prompt that ends in `agents` or
+  `app-server` after an option's value reads as the shared app server, and a shared app server
+  whose option's value holds a blank reads as a process of its own. On a host with /proc, no `ps`
+  runs for a process that /proc does not list.
 time: 2026-12-18T23:05:00Z
 custom:
   Issue: pr10614
