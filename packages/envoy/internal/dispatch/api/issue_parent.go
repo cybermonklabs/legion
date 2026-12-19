@@ -117,9 +117,9 @@ func legionManagedStatus(ctx context.Context, tx pgx.Tx, key string) (bool, erro
 // legionManagedStatusBy is legionManagedStatus running walk, a statement that answers as
 // legionManagedStatusSQL does, in its place: the claim's walk runs the one its server names, which
 // only a test makes another (server.claimWalkStatement).
-func legionManagedStatusBy(ctx context.Context, tx pgx.Tx, walk, key string) (bool, error) {
+func legionManagedStatusBy(ctx context.Context, q queryer, walk, key string) (bool, error) {
 	var managed bool
-	if err := tx.QueryRow(ctx, walk, key).Scan(&managed); err != nil {
+	if err := q.QueryRow(ctx, walk, key).Scan(&managed); err != nil {
 		return false, fmt.Errorf("resolve whether Legion manages the status of %s: %w", key, err)
 	}
 	return managed, nil
@@ -128,9 +128,9 @@ func legionManagedStatusBy(ctx context.Context, tx pgx.Tx, walk, key string) (bo
 // legionManagedStatusOfRow is legionManagedStatus for key's row with its parent, labels and
 // project given rather than read (legionManagedStatusOfRowSQL): the row as a write leaves it,
 // before the write writes it (writeAdviceBefore).
-func legionManagedStatusOfRow(ctx context.Context, tx pgx.Tx, key, project string, parent *string, labels []string) (bool, error) {
+func legionManagedStatusOfRow(ctx context.Context, q queryer, key, project string, parent *string, labels []string) (bool, error) {
 	var managed bool
-	if err := tx.QueryRow(ctx, legionManagedStatusOfRowSQL, parent, labels, project).Scan(&managed); err != nil {
+	if err := q.QueryRow(ctx, legionManagedStatusOfRowSQL, parent, labels, project).Scan(&managed); err != nil {
 		return false, fmt.Errorf("resolve whether Legion manages the status of %s: %w", key, err)
 	}
 	return managed, nil

@@ -32,6 +32,19 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
 
+- `internal/dispatch/api/writing_rules.go` and `writing_rules_authorization.go`: the written-rules computation (`POST /writing-rules`), which the CLI's refusal shows before an agent's write.
+  It applies the target route's access checks to the proposed write, names the person who would read it, and returns the plain-words rules with the extra rule sets the deployment enables, without running the write.
+
+- `internal/dispatch/api/writing_check.go` and `internal/dispatch/writingcheck`: the API writing check, which records structure-rule findings and exemptions without refusing writes.
+  `recordTakenWrites` records decisions after successful writes, outside their transactions.
+
+- `internal/dispatch/wordrecords`: the leased worker that classifies committed person-written text asynchronously.
+  `internal/dispatch/store/word_questions.go` owns its durable cursor, pending records, verdicts and retries.
+
+- `internal/dispatch/api/writing_check_counts.go`: the cross-project counts, restricted to authenticated callers who can read every project.
+  `internal/dispatch/store/writing_check_events.go` owns the counts queries and writing-check retention.
+  `docs/site/src/content/docs/dispatch/running-dispatch.md` at the repository root describes the writing check, word records, counts, retention and operating limits.
+
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`).

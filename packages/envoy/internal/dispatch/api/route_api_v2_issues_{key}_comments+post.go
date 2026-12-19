@@ -20,6 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"for a comment it refuses, 400 CAP_EXCEEDED past a bound, 409 ROUTE_CHANGED when the issue's route moves under " +
 			"the write, 404 ISSUE_NOT_FOUND. " + replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
 		Handler:  s.createIssueCommentV2,
+		Writing:  writingRoute{Reader: readerComment},
 		Resource: "comments", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: commentInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: commentWriteResponse{}, Advice: writeAdvice{}, Refusals: anchorRefusalAnswers()},

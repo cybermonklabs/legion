@@ -20,6 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"(blocks sent at another base_revision are not checked, and the ids follow the text), 400 CAP_EXCEEDED " +
 			"past a bound, 404 COMMENT_NOT_FOUND.",
 		Handler:  s.editCommentV2,
+		Writing:  writingRoute{Reader: readerCommentEdit},
 		Resource: "comments", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: editCommentInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: shapedComment{}},

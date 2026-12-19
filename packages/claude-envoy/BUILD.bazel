@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test", "same_test_script")
 
 _PACKAGE = glob(
     ["**"],
@@ -112,17 +112,18 @@ _ALONE = [
     "tests/answers-claude.test.ts",
     "tests/legion-phase-hook-claude.test.ts",
     "tests/stop-open-asks-claude.test.ts",
+    "tests/writing-rules-claude.test.ts",
     "tests/codex-real.test.ts",
 ]
 
-# Job test-arm64: the test script's first command (`bun run test:main`): four workers after the
-# build its tests read (_BUILT). With LEGION_E2E on, tests/agent-stream-reply-grant.test.ts runs
-# the NATS image under the runner's Docker. tests/send-arguments.test.ts runs a row under zsh,
-# refusing on GitHub Actions without it. This command excludes the files of _ALONE; bun_test_alone
-# runs them. They stay in this copy because tests/transpiler-cache.test.ts scans every .ts file
-# under tests/ for the Bun processes it starts and expects open-asks-hook.test.ts among them. Both
-# targets reserve all four CPUs (cpu:4), so Bazel runs neither beside another test on a leg's
-# four-CPU runner.
+# Job test-arm64: the test script's first command (`bun run test:main`): four workers, with the
+# API documents the tests' helpers read (API_GENERATED) and after the build its tests read (_BUILT). With
+# LEGION_E2E on, tests/agent-stream-reply-grant.test.ts runs the NATS image under the runner's
+# Docker. tests/send-arguments.test.ts runs a row under zsh, refusing on GitHub Actions without
+# it. This command excludes the files of _ALONE; bun_test_alone runs them. They stay in this copy
+# because tests/transpiler-cache.test.ts scans every .ts file under tests/ for the Bun processes it
+# starts and expects open-asks-hook.test.ts among them. Both targets reserve all four CPUs
+# (cpu:4), so Bazel runs neither beside another test on a leg's four-CPU runner.
 # tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
 # store is inside the copy (store_in_copy), as in bun_test_build_inputs below. The runner's Docker
 # daemon is outside the sandbox's mounts, so the target runs outside it.
@@ -139,6 +140,7 @@ bun_test(
     before = _SAME_TEST_SCRIPT + _BUILT,
     data = _TEST_DATA + _ALONE + _PACKS,
     env = {"LEGION_E2E": "1"},
+    overlay = API_GENERATED,
     script = "test:main",
     store_in_copy = True,
     tags = [
@@ -150,24 +152,26 @@ bun_test(
 )
 
 # Job test-arm64: the test script's second command (`bun run test:alone`): the files of _ALONE one
-# after another in one process, after the build (_BUILT), each beside no other test file and with
-# no bound changed, as the package's `"//"` note sets out.
+# after another in one process, with the API documents (API_GENERATED) and after the build (_BUILT), each
+# beside no other test file and with no bound changed, as the package's `"//"` note sets out.
 # tests/open-asks-hook.test.ts: the hook's Dispatch read ends at 3 s (OPEN_ASKS_TIMEOUT_MS), a
 # production bound; above the file's calibrated rung a starved host may not finish the credential
 # trade (the six broker-route rows) or the 2 MB read (the large-summary row) inside it. It
 # executes hooks from source.
-# tests/answers-claude.test.ts, tests/legion-phase-hook-claude.test.ts and
-# tests/stop-open-asks-claude.test.ts drive the pinned Claude Code, and tests/codex-real.test.ts
-# the pinned Codex: each a declared tool (tools, bazel/tools/defs.bzl), which sets
-# LEGION_TEST_CLAUDE and LEGION_TEST_CODEX to the binary .claude-code-pin and .codex-pin name, so
-# no leg installs either. codex-real.test.ts's real-references row hung beside other files in
-# bun_test in CI (job 150545040111) and passed in runs of the files one after another.
+# tests/answers-claude.test.ts, tests/legion-phase-hook-claude.test.ts,
+# tests/stop-open-asks-claude.test.ts and tests/writing-rules-claude.test.ts drive the pinned
+# Claude Code, and tests/codex-real.test.ts the pinned Codex: each a declared tool (tools,
+# bazel/tools/defs.bzl), which sets LEGION_TEST_CLAUDE and LEGION_TEST_CODEX to the binary
+# .claude-code-pin and .codex-pin name, so no leg installs either. codex-real.test.ts's
+# real-references row hung beside other files in bun_test in CI (job 150545040111) and passed in
+# runs of the files one after another. writing-rules-claude.test.ts's helpers
+# (@legion/envoy-client/test/writing-rules) read the API document API_GENERATED holds.
 # stop-open-asks-claude.test.ts runs Claude Code with this package as its plugin directory, whose
-# dist/ the build gives; the other three build the plugin they run themselves. The reference rows
+# dist/ the build gives; the other four build the plugin they run themselves. The reference rows
 # of answers-claude.test.ts and codex-real.test.ts relay over the NATS server LEGION_TEST_NATS_URL
 # names, which the target inherits from the run, and start one under the runner's Docker when it
 # is unset, as on the test-arm64 leg; that daemon is outside the sandbox's mounts, so the target
-# runs outside it. None of the five reads LEGION_E2E.
+# runs outside it. None of the six reads LEGION_E2E.
 bun_test(
     name = "bun_test_alone",
     timeout = "long",
@@ -175,6 +179,7 @@ bun_test(
     before = _SAME_TEST_SCRIPT + _BUILT,
     data = _TEST_DATA,
     env_inherit = ["LEGION_TEST_NATS_URL"],
+    overlay = API_GENERATED,
     script = "test:alone",
     tags = [
         "cpu:4",

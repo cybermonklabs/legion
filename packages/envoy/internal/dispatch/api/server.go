@@ -149,6 +149,8 @@ type Deps struct {
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
 	RewriteDefine *RewriteDefine
+	// WritingRules configures the CLI's opt-in written-rules refusal.
+	WritingRules WritingRulesConfig
 	// TestModels are the models a request may name in its Dispatch-Test-Model header in place of
 	// Rewrite's and Define's own model (test_model.go; cmd/dispatch: DISPATCH_TEST_MODELS), each
 	// with its share of its deployment's pacer. Only a server with TestHooksEnabled reads the
@@ -489,6 +491,8 @@ type DepsInput struct {
 	Answerer Answerer
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
 	RewriteDefine *RewriteDefine
+	// WritingRules is the written-rules configuration. See Deps.WritingRules.
+	WritingRules WritingRulesConfig
 	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
 	TestModels               map[string]reviewer.Model
 	Events                   *events.Broker
@@ -677,6 +681,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Embedder:                 input.Embedder,
 		Answerer:                 input.Answerer,
 		RewriteDefine:            input.RewriteDefine,
+		WritingRules:             input.WritingRules,
 		TestModels:               input.TestModels,
 		Envoy:                    envoyClient,
 		Events:                   input.Events,
@@ -1264,7 +1269,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 }
 
 // routeHandler is the chain register mounts one route of the table behind: the route's own
-// handler inside every layer the route runs, in the one order every route runs them. It is the one
+// handler inside every layer the route runs, in the one order every route runs them. It and
+// routeGates, which holds the access gates the written-rules computation shares, are the one
 // place that order is written, so register, a test that mounts a made-up row to meet the chain a
 // real one meets, and a test that walks the table with each row's handler replaced
 // (read_only_token_test.go) build the same chain. A layer whose closure holds its apiRoute
@@ -1352,9 +1358,47 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// through the decoder (v2Body, v2Upload), and never r.FormValue.
 		handler = s.readV2Upload(decoder, handler)
 	}
+	if route.Writing.Reader != "" {
+		// Just around the handler and inside the keyed layer, so the writing check's rows for a
+		// write that carries prose are recorded once its handler answered it 2xx, and a keyed
+		// replay, which runs no handler, records none a second time (writing_check.go).
+		handler = s.recordTakenWrites(handler)
+	}
+	if keyedMethod(route) {
+		handler = s.keyedWrites(route, handler)
+	}
+	handler = s.routeGates(route, decoder, handler)
+	// One place for the whole table: every answer says its body depends on Dispatch-Trees
+	// (varyOnDisplayTrees), so no cache between a browser and Dispatch hands a reader with
+	// trees an answer written for a reader without them. It is outside the scope gate and the
+	// limited-token gate, so a refusal by either carries the header too. The answer's other Vary,
+	// on Accept-Encoding, is added outside it, where the encoding is chosen (compressAnswers).
+	handler = varyOnDisplayTrees(handler)
+	if route.Method != http.MethodGet {
+		// Every layer above may answer before the body is read; the answer waits for the body.
+		//
+		// A client that asked to be told to continue before it sends its body (Expect:
+		// 100-continue) and is answered early sends none of it, and its connection closes after
+		// the answer, as long as nothing reads that body: net/http sends 100 Continue at the
+		// body's first read, and otherwise closes the connection once the answer begins rather
+		// than wait on a body that never comes. It decides from the expect-continue reader its
+		// own response keeps (go1.27's response.ecReader and reqBody), not from the request's
+		// Body, so it is not that routeContext hands this layer a copy of the request: the
+		// handling holds with the drain's body put on net/http's own request. What keeps the body
+		// unread is the drain's guard (drainingWriter.askedContinue) and the keyed layer's
+		// (answerDrainedRepeat), which TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody
+		// pins: without either, the client is told to continue and the answer waits on its body.
+		handler = s.drainBeforeAnswer(route, handler)
+	}
+	return handler
+}
+
+// routeGates is the one place the access-gate order is written: routeHandler wraps it around
+// the keyed layer, and the rules computation around its own answer, so neither can omit or
+// reorder a gate the target runs.
+func (s *server) routeGates(route apiRoute, decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
 	keyedWrite := keyedMethod(route)
 	if keyedWrite {
-		handler = s.keyedWrites(route, handler)
 		// Just outside the keyed layer, so an approve-only token's keyed answer of an ask that is no
 		// approval request is refused before the layer looks its key up, claims it or replays what
 		// it holds (approve_policy.go). Every check outside this one has run before it.
@@ -1379,6 +1423,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.readV2Body(decoder, handler)
 	}
 	if route.Method != http.MethodGet {
+		// A write a person typed in a session marks the events its batches append
+		// (markPersonTyped), whatever runs it inside: a fresh handler, never a keyed replay.
+		handler = markPersonTyped(handler)
 		// A write made for a run of the command bar: the one reader of its header, inside the
 		// checks below, so a caller they refuse is told that first, and outside the keyed
 		// layer and the upload's spool, so a run it refuses claims no key and costs no body
@@ -1429,6 +1476,14 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// told to continue is handled as it is for every other early answer.
 		handler = s.gateRouteScopes(route.OAuthScopes, handler)
 	}
+	if route.AuthBeforeDecode {
+		next := handler
+		handler = func(w http.ResponseWriter, r *http.Request) {
+			if s.requireAuthenticated(w, r) {
+				next(w, r)
+			}
+		}
+	}
 	// Outside the scope gate and every layer inside it, so a request that sends as_of to a row
 	// that holds no history, or an as_of the row cannot read, is refused before anything the row
 	// does: before the row's own scopes, an id prefix's lookup, the stored-text check, the
@@ -1448,28 +1503,6 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// the drain, as the scope gate is, so a client that asked to be told to continue is handled as
 	// for every other early answer.
 	handler = s.refuseLimitedToken(route, handler)
-	// One place for the whole table: every answer says its body depends on Dispatch-Trees
-	// (varyOnDisplayTrees), so no cache between a browser and Dispatch hands a reader with
-	// trees an answer written for a reader without them. It is outside the scope gate and the
-	// limited-token gate, so a refusal by either carries the header too. The answer's other Vary,
-	// on Accept-Encoding, is added outside it, where the encoding is chosen (compressAnswers).
-	handler = varyOnDisplayTrees(handler)
-	if route.Method != http.MethodGet {
-		// Every layer above may answer before the body is read; the answer waits for the body.
-		//
-		// A client that asked to be told to continue before it sends its body (Expect:
-		// 100-continue) and is answered early sends none of it, and its connection closes after
-		// the answer, as long as nothing reads that body: net/http sends 100 Continue at the
-		// body's first read, and otherwise closes the connection once the answer begins rather
-		// than wait on a body that never comes. It decides from the expect-continue reader its
-		// own response keeps (go1.27's response.ecReader and reqBody), not from the request's
-		// Body, so it is not that routeContext hands this layer a copy of the request: the
-		// handling holds with the drain's body put on net/http's own request. What keeps the body
-		// unread is the drain's guard (drainingWriter.askedContinue) and the keyed layer's
-		// (answerDrainedRepeat), which TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody
-		// pins: without either, the client is told to continue and the answer waits on its body.
-		handler = s.drainBeforeAnswer(route, handler)
-	}
 	return handler
 }
 

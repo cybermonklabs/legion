@@ -187,6 +187,18 @@ var (
 	// DeliveryRankBodyInvalid is a delivery rank read missing an array, naming a non-key or a key
 	// twice, or naming a waiting key that is not a key of its line.
 	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
+	// WritingRulesInputInvalid is an envelope with no proposed write, or a target/body that
+	// cannot name a prose write.
+	WritingRulesInputInvalid = Condition{"writing rules proposed write invalid"}
+	// These are the target's shared access gates, forwarded by a rules computation that has
+	// no project or authority of its own.
+	WritingRulesTargetProjectScope    = Condition{"writing rules target outside the credential's project"}
+	WritingRulesTargetAuthority       = Condition{"writing rules target requires a credential scope"}
+	WritingRulesTargetDeploymentScope = Condition{"writing rules target requires deployment-wide reach"}
+	WritingRulesTargetSessionScope    = Condition{"writing rules target outside the credential's session"}
+	WritingRulesTargetActor           = Condition{"writing rules target names no session writer"}
+	WritingRulesTargetBearer          = Condition{"writing rules target of a reply presents no agent bearer token"}
+	WritingRulesTargetState           = Condition{"writing rules target names no declared state"}
 	// BodyHoldsDecisionBlock is a post's body that holds a decision block.
 	BodyHoldsDecisionBlock = Condition{"decision block in a body"}
 	// CommentInvalid is a comment's body or thread members the write refuses: no body, a reply
@@ -808,6 +820,14 @@ var (
 	// to and from, or names one that is no dispatch:// reference: GET /api/v2/references,
 	// /reference-targets and /block-links.
 	ReferenceQueryInvalid = Condition{"reference query invalid"}
+	// WritingCheckCountsRangeInvalid is a malformed, inverted, overlong or expired UTC-day range.
+	WritingCheckCountsRangeInvalid = Condition{"writing-check counts range invalid"}
+	// WritingCheckCountsOutOfReach is a writing-check counts read by a caller that may not read
+	// every project: the counts cover every project, so it is refused as a read nobody holds, 404
+	// NOT_FOUND.
+	WritingCheckCountsOutOfReach = Condition{"writing-check counts of a caller that may not read every project"}
+	// WritingCheckCountsTimedOut is a writing-check counts read whose statement ran past its bound.
+	WritingCheckCountsTimedOut = Condition{"writing-check counts timed out"}
 	// ReferenceReadsUnnamed is a read of several records that names no single read: GET
 	// /api/v2/reference-reads with no read.
 	ReferenceReadsUnnamed = Condition{"reference reads naming no read"}

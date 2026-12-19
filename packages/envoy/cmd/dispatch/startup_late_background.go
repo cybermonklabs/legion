@@ -1,8 +1,10 @@
 package main
 
 import (
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/wordrecords"
 )
 
 func (state *startupState) startLateBackgroundLoops() {
@@ -15,6 +17,11 @@ func (state *startupState) startLateBackgroundLoops() {
 	if wakes.gitHubAuthority != nil {
 		go background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority)
 	}
+	if records := state.wordRecords; records != nil {
+		records.Horizon = background.EventHorizon()
+		go wordrecords.New(*records).Run(ctx, leases.wordRecords)
+	}
+	go api.RunWritingCheckEventSweep(ctx, database, clock.Real())
 	// LEGION-550: resolves write_suggestions outcomes off the write path, from the events written
 	// since its last pass, woken by every event commit whichever process made it. It reads the log
 	// only up to the safe horizon of the API server's one events.Horizon, as the live event feed

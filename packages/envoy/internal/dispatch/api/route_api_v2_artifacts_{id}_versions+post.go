@@ -14,6 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"named version of the live document, and artifact.version appended. Answers 201 the version. 400 " +
 			"INVALID_VERSION for a blank summary, 400 NOT_DOCUMENT, 409 ISSUE_CLOSED, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.createNamedVersionV2,
+		Writing:  writingRoute{Reader: readerDocument, Access: rulesTargetCheck{kind: rulesDocumentWrite}},
 		Resource: "versions", Kind: kindCollection, Key: "{number}",
 		Body:  requestBody{Kind: bodyJSON, Type: createVersionInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: model.Version{}},

@@ -1,0 +1,10 @@
+{
+  "captured_at": "2026-12-12",
+  "provenance": "Stored PostgreSQL event envelopes captured after driving the current API writers on an isolated local server with invented account names, IDs and text. The restored ask was emitted by document settlement. The carried approval was emitted by the unchanged-version approval carry path. Payload files are preserved unchanged, including actor, nullable fields and restoration/carry metadata.",
+  "selection": "select jsonb_build_object('id',e.id,'type',e.type,'actor',e.actor,'payload',e.payload,'issue_key',e.issue_key,'artifact_id',e.artifact_id,'project_key',e.project_key,'created_at',e.created_at) from events e where e.type = any(array['comment.created','comment.answered','message.created','message.answered','ask.opened','ask.answered','ask.resolved','artifact.approved','artifact.changes_requested']) order by e.id",
+  "files": [
+    "comment.created.json", "comment.answered.json", "message.created.json", "message.answered.json",
+    "ask.opened.json", "ask.answered.json", "ask.resolved.json", "artifact.approved.json",
+    "artifact.changes_requested.json", "ask.opened.restored.json", "artifact.approved.carried.json"
+  ]
+}

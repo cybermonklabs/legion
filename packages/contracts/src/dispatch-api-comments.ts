@@ -16,6 +16,7 @@ import {
 } from "./dispatch-api-core";
 import {
   carriedBodyFields,
+  personTypedFields,
   ReplyBlockSchema,
   referenceChangesFields,
   threadLoginsFields,
@@ -184,6 +185,7 @@ export const commentEventPayloadFields = {
   ...referenceChangesFields,
   ...threadLoginsFields,
   ...carriedBodyFields,
+  ...personTypedFields,
 };
 
 export const WrittenCommentEventPayloadSchema = z

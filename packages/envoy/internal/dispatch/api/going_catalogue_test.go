@@ -149,6 +149,10 @@ var goingMutatingRoutesWithNoTool = []string{
 	// opens a hit, so no tool of the catalogue performs it.
 	"POST /api/v1/search-records/{id}/opened-hits",
 	"POST /api/v1/signins/{id}/revoke",
+	// The written-rules computation, sent as a POST: it reads a proposed write's reader and rules
+	// and writes nothing, and the dispatch command asks it before its own write, so no tool of the
+	// catalogue performs it.
+	"POST /api/v1/writing-rules",
 	// A person's agree mark, kept here for the reason the answer above is: a mark is the person's
 	// own word that an answer given for them was right, which no proposed operation may give.
 	"PUT /api/v1/asks/{id}/agreement",

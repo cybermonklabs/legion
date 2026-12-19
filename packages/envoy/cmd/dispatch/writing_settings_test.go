@@ -1,16 +1,22 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -59,6 +65,7 @@ func standInGroup(prefix, kind string, overrides map[string]string) map[string]s
 
 // A whole group of either kind parses into the group the server's model clients are built from.
 func TestAWholeModelGroupParses(t *testing.T) {
+	t.Run("records group", recordsWholeGroupParses)
 	if got, want := resolveWith(t, azureGroup(rewriteDefineModel, nil)).Writing.RewriteDefineModel, (modelGroup{
 		Kind: "azure", Endpoint: "https://models.example/models", Deployment: "grok-4.7",
 		Scope: embed.DefaultEntraScope, TokensPerMinute: 60000,
@@ -77,6 +84,7 @@ func TestAWholeModelGroupParses(t *testing.T) {
 // A group set in part refuses the boot, naming each setting it is missing: its kind, its endpoint,
 // its deployment and its ceiling, and an anthropic group's key file.
 func TestAModelGroupSetInPartRefusesBootNamingTheMissingSetting(t *testing.T) {
+	t.Run("records group", recordsPartialGroupRefuses)
 	const prefix = rewriteDefineModel
 	for _, field := range []string{"KIND", "ENDPOINT", "DEPLOYMENT", "TOKENS_PER_MINUTE"} {
 		refusedWith(t, azureGroup(prefix, map[string]string{prefix + field: ""}), prefix+field+" missing")
@@ -93,6 +101,7 @@ func TestAModelGroupSetInPartRefusesBootNamingTheMissingSetting(t *testing.T) {
 // credential: the group needs no endpoint, key file or sign-in, and refuses them. The stand-in
 // alone sets no group.
 func TestTheStandInModelURLNeedsTheTestHooks(t *testing.T) {
+	t.Run("records group", recordsStandInNeedsHooks)
 	refusedWith(t, map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODEL_URL")
 	refusedWith(t, standInGroup(rewriteDefineModel, "anthropic", map[string]string{"DISPATCH_TEST_HOOKS": ""}), "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODEL_URL")
 	if got, want := resolveWith(t, standInGroup(rewriteDefineModel, "anthropic", nil)).Writing.RewriteDefineModel,
@@ -132,6 +141,7 @@ var noAzureSignIn = map[string]string{"DISPATCH_AZURE_TENANT_ID": "", "DISPATCH_
 // An anthropic group asks for no thinking, and an azure group, a test model of either kind
 // included, sends no reasoning effort at all, since a Foundry chat deployment refuses `none`.
 func TestAnAzureGroupSendsNoReasoningEffort(t *testing.T) {
+	t.Run("records group", recordsGroupEffort)
 	models := resolveWith(t, testModelsEnv(nil)).Writing.TestModels
 	for name, want := range map[string]string{"grok-4.7": "", "claude-haiku-5-5": "off"} {
 		model, err := models[name].agentloopModel()
@@ -247,6 +257,7 @@ func leastCharged(t *testing.T) (least, bound int) {
 // so each kind's ceiling and each test model's quota are held to the charge of the shortest of
 // those.
 func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
+	t.Run("records group", recordsQuotaFloor)
 	const (
 		quotas        = "DISPATCH_MODEL_DEPLOYMENT_QUOTAS"
 		answererQuota = "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE"
@@ -347,6 +358,7 @@ func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
 // boot refuses, and serves it in the others. The boot models how the pacer picks a deployment's
 // rate and what it charges, and this holds the two together.
 func TestTheBootRefusesTheAnswerersQuotaWhereThePacerRefusesTheCall(t *testing.T) {
+	t.Run("records group", recordsAnswererQuotaMatchesPacer)
 	least, bound := leastCharged(t)
 	runes, err := reviewer.LeastSystemPromptRunes(reviewer.DefaultRules, reviewer.PurposeRewrite, reviewer.PurposeDefine)
 	if err != nil {
@@ -436,6 +448,7 @@ func TestAQuotaNoAnswererCallFitsRefusesBoot(t *testing.T) {
 // other host refuses the boot, naming the setting, for Rewrite and Define's group and for the
 // anthropic test models, and https to it starts.
 func TestAnAnthropicGroupCallsPlainHTTPOnlyInsideTheCluster(t *testing.T) {
+	t.Run("records group", recordsAnthropicHTTPIsClusterLocal)
 	for _, endpoint := range []string{
 		gatewayEndpoint, "http://model-gateway.model-gateway.svc:4000", "http://localhost:4000", "http://127.0.0.1:4000",
 		"http://[::1]:4000", "https://model-gateway.example:4000",
@@ -448,5 +461,68 @@ func TestAnAnthropicGroupCallsPlainHTTPOnlyInsideTheCluster(t *testing.T) {
 			rewriteDefineModel+"ENDPOINT="+strconv.Quote(endpoint)+" is http to a host outside the cluster, which would carry Rewrite and Define's model group's key in clear text")
 		refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": endpoint}),
 			"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT="+strconv.Quote(endpoint)+" is http to a host outside the cluster")
+	}
+}
+
+// productionWriting is every writing setting production's deployment sets, at its value there,
+// except each model group's key file, which is the stand-in path anthropicGroup uses.
+var productionWriting = map[string]string{
+	"DISPATCH_WRITING_RULES_REFUSAL":         "off",
+	"DISPATCH_WRITING_RULES_EXTRA":           "",
+	"DISPATCH_WORD_RECORDS":                  "on",
+	rewriteDefineModel + "KIND":              "anthropic",
+	rewriteDefineModel + "ENDPOINT":          gatewayEndpoint,
+	rewriteDefineModel + "DEPLOYMENT":        "claude-opus-5-5",
+	rewriteDefineModel + "KEY_FILE":          "/var/run/model-gateway-key/key",
+	rewriteDefineModel + "TOKENS_PER_MINUTE": "200000",
+	recordsModelPrefix + "KIND":              "anthropic",
+	recordsModelPrefix + "ENDPOINT":          gatewayEndpoint,
+	recordsModelPrefix + "DEPLOYMENT":        "claude-sonnet-5-5",
+	recordsModelPrefix + "KEY_FILE":          "/var/run/model-gateway-key/key",
+	recordsModelPrefix + "TOKENS_PER_MINUTE": "200000",
+}
+
+// Production's writing settings boot as main boots them: the written rules refuse nothing and add
+// no rule set, which the settings route tells the CLI; Rewrite and Define are built on their
+// group; and the records job is built on its group from the default first event time.
+func TestProductionsWritingSettingsBoot(t *testing.T) {
+	t.Parallel()
+	boot := resolveWith(t, productionWriting)
+	writing := boot.Writing
+	if writing.WritingRules.Refusal || len(writing.WritingRules.Extra) != 0 || !writing.WordRecords {
+		t.Errorf("refusal %t, extra %v, records %t; want off, none and on", writing.WritingRules.Refusal, writing.WritingRules.Extra, writing.WordRecords)
+	}
+	if want := time.Date(2026, 10, 16, 0, 0, 0, 0, time.UTC); !writing.WordRecordsFrom.Equal(want) {
+		t.Errorf("the records job starts at %s, want %s", writing.WordRecordsFrom, want)
+	}
+	for name, c := range map[string]struct{ got, want modelGroup }{
+		"Rewrite and Define's group": {writing.RewriteDefineModel, modelGroup{Kind: "anthropic", Endpoint: gatewayEndpoint,
+			Deployment: "claude-opus-5-5", KeyFile: "/var/run/model-gateway-key/key", TokensPerMinute: 200000}},
+		"the records group": {writing.WordRecordsModel, modelGroup{Kind: "anthropic", Endpoint: gatewayEndpoint,
+			Deployment: "claude-sonnet-5-5", KeyFile: "/var/run/model-gateway-key/key", TokensPerMinute: 200000}},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %+v, want %+v", name, c.got, c.want)
+		}
+	}
+
+	pacer := modelpace.New(modelpace.Config{Quotas: writing.DeploymentQuotas})
+	rewriteDefine, err := newRewriteDefine(writing, pacer)
+	if err != nil || rewriteDefine == nil {
+		t.Fatalf("Rewrite and Define = %v (%v), want them built", rewriteDefine, err)
+	}
+	if records, err := newWordRecords(writing, pacer, &store.Store{}); err != nil || records == nil {
+		t.Fatalf("the records job = %v (%v), want it built", records, err)
+	}
+
+	handler := routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t), RewriteDefine: rewriteDefine})
+	answer := serve(handler, personRequest(t, http.MethodGet, "/api/v2/settings/writing-rules", nil, "alice"))
+	var settings struct {
+		Refusal string   `json:"refusal"`
+		Extra   []string `json:"extra"`
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), &settings); err != nil || answer.Code != http.StatusOK ||
+		settings.Refusal != "off" || settings.Extra == nil || len(settings.Extra) != 0 {
+		t.Errorf("GET /api/v2/settings/writing-rules: %d %s (%v), want 200 with refusal off and extra []", answer.Code, answer.Body.String(), err)
 	}
 }

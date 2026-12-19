@@ -1,0 +1,16 @@
+{
+  "properties": {
+    "body": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "route": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "route",
+    "body"
+  ],
+  "type": "object"
+}

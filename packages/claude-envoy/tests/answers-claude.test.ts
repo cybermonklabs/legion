@@ -15,6 +15,7 @@ import { until } from "@legion/test-fixtures/wait"
 import { resolveModSocketPath } from "../hooks/mod-protocol"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { COMMAND_WAITING_VARIABLE } from "../src/user-turn-router"
+import { claudeStreamSession } from "./claude-stream"
 import { modSocketScratch } from "./mod-socket-scratch"
 import {
   exerciseRealTakeRetention,
@@ -401,19 +402,11 @@ async function print(
   }
 }
 
-/** A `claude -p` session in stream-json, the way `legion claude-bridge` drives one: each user
- *  message one line on stdin, each turn's end a `result` line on stdout. */
 function streamSession(
   setup: { readonly work: string; readonly env: Record<string, string> },
   args: readonly string[],
   bridge = false,
-): {
-  readonly turn: (text: string) => Promise<void>
-  readonly end: () => Promise<void>
-  readonly idle: () => Promise<void>
-  readonly resultCount: () => number
-  readonly completedAfter: (before: number) => Promise<void>
-} {
+) {
   const bridgeArgv: string[] = []
   if (bridge) {
     if (bridgeBinary === undefined)
@@ -422,7 +415,11 @@ function streamSession(
       )
     bridgeArgv.push(bridgeBinary, "claude-bridge", "--")
   }
-  const run = Bun.spawn(
+  return claudeStreamSession(
+    {
+      work: setup.work,
+      env: { ...setup.env, ...(bridge ? { LEGION_ROLE: "tester", LEGION_ISSUE: "REF-1" } : {}) },
+    },
     [
       ...bridgeArgv,
       binary(),
@@ -436,122 +433,10 @@ function streamSession(
       "--replay-user-messages",
       ...args,
     ],
-    {
-      cwd: setup.work,
-      env: { ...setup.env, ...(bridge ? { LEGION_ROLE: "tester", LEGION_ISSUE: "REF-1" } : {}) },
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: WAIT_MS,
-    },
+    cleanup,
+    bridge,
+    WAIT_MS,
   )
-  cleanup.push(async () => {
-    run.kill()
-    await run.exited
-  })
-  const lines: string[] = []
-  /** Each turn's `result` line, parsed: Claude Code orders its keys as it likes. */
-  const results: Record<string, unknown>[] = []
-  let waiting: (() => void) | undefined
-  let bridgeBusy = false
-  const reading = (async () => {
-    const decoder = new TextDecoder()
-    let buffered = ""
-    for await (const chunk of run.stdout) {
-      buffered += decoder.decode(chunk, { stream: true })
-      for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
-        const line = buffered.slice(0, end)
-        buffered = buffered.slice(end + 1)
-        lines.push(line)
-        let parsed: unknown
-        try {
-          parsed = JSON.parse(line)
-        } catch {
-          continue
-        }
-        if (typeof parsed === "object" && parsed !== null && "type" in parsed) {
-          if (parsed.type === "agent_start") bridgeBusy = true
-          if (parsed.type === "agent_end") bridgeBusy = false
-          if (parsed.type === (bridge ? "prompt_result" : "result")) {
-            results.push(parsed as Record<string, unknown>)
-            waiting?.()
-          }
-        }
-      }
-    }
-  })()
-  const stderr = new Response(run.stderr).text()
-  const output = async () => `stdout:\n${lines.join("\n")}\nstderr: ${await stderr}`
-  const idle = async () => {
-    if (!bridge) throw new Error("idle reads the bridge's agent_start/agent_end frames")
-    await until("the bridge's current turn to end", () => {
-      if (run.exitCode !== null)
-        throw new Error(`the bridge exited ${run.exitCode} before becoming idle`)
-      return bridgeBusy ? undefined : true
-    })
-  }
-  return {
-    idle,
-    resultCount: () => results.length,
-    async completedAfter(before) {
-      await until("Claude's result after the unsolicited Send turn", () =>
-        results.length > before ? true : undefined,
-      )
-    },
-    async turn(text) {
-      // An inbox delivery can own an unsolicited bridge turn. Its take is not its end.
-      if (bridge) await idle()
-      const id = randomUUID()
-      const ownResult = () =>
-        results.find((result) =>
-          bridge
-            ? result["id"] === id
-            : result["user_message_uuid"] === id ||
-              (Array.isArray(result["user_message_uuids"]) &&
-                result["user_message_uuids"].includes(id)),
-        )
-      const input = bridge
-        ? { type: "prompt", id, message: text }
-        : { type: "user", uuid: id, message: { role: "user", content: [{ type: "text", text }] } }
-      run.stdin.write(`${JSON.stringify(input)}\n`)
-      run.stdin.flush()
-      const done = new Promise<void>((settle) => {
-        waiting = () => {
-          if (ownResult() !== undefined) settle()
-        }
-      })
-      // The process's own `timeout` bounds the wait: Bun kills it, and `exited` settles.
-      const outcome = await Promise.race([
-        done.then(() => "done" as const),
-        run.exited.then(() => "exited" as const),
-      ])
-      if (outcome !== "done" && ownResult() === undefined) {
-        throw new Error(
-          `claude ended no turn for ${JSON.stringify(text)} (${outcome})\n${await output()}`,
-        )
-      }
-      if (bridge ? ownResult()?.["error"] !== undefined : ownResult()?.["is_error"] !== false) {
-        throw new Error(`the turn for ${JSON.stringify(text)} failed\n${await output()}`)
-      }
-    },
-    async end() {
-      run.stdin.end()
-      const exitCode = await run.exited
-      await reading
-      // main's bridge gives Claude Code three seconds after EOF, then SIGTERMs a process
-      // whose mod keeps it alive. Accept only that documented idle shutdown, not a killed turn.
-      if (
-        bridge &&
-        !bridgeBusy &&
-        exitCode === 143 &&
-        (await stderr).includes(
-          "Claude Code is still running 3s after its input ended: sending SIGTERM to Claude Code",
-        )
-      )
-        return
-      if (exitCode !== 0) throw new Error(`claude exited ${exitCode}\n${await output()}`)
-    },
-  }
 }
 
 test.skipIf(skipped)(

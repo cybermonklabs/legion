@@ -205,6 +205,7 @@ type rawField struct {
 // struct (openAPIObjectFields): patchIssueV2Input reads updateIssueInput's rows, and
 // answerAskStateInput reads answerAskInput's.
 var rawFieldSchemas = map[rawFieldKeyOf]rawField{
+	{reflect.TypeOf(writingRulesInput{}), "body"}: rawField{Fragment: map[string]any{"type": "object", "additionalProperties": true}},
 	// acceptDeliveryInput reads the pair for the request log only. An invalid pair is ignored.
 	{reflect.TypeOf(acceptDeliveryInput{}), "envoy_stored_at"}: rawField{Fragment: openAPITimestamp},
 	{reflect.TypeOf(acceptDeliveryInput{}), "plugin_receipt_to_accept_ms"}: rawField{Fragment: map[string]any{

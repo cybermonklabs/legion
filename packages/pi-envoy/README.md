@@ -889,3 +889,8 @@ id, session and time, then the body exactly as stored; `--version <n>` reads an 
 Lifecycle and scope decisions between Legion roles go through `envoy_publish` to the owning
 architect's role topic; Dispatch is for durable questions to the human and the shared
 document, not for coordination between roles.
+
+## The written rules
+
+The shared `dispatch` CLI can show the reader's rules before an agent write.
+[Dispatch for agents](https://cybermonklabs.github.io/legion/dispatch/for-agents/#the-written-rules) describes the opt-in refusal, compaction intervals and typed-call exemption.

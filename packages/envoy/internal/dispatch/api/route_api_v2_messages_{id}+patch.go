@@ -19,6 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Answers the message and appends message.edited. 400 INVALID_MESSAGE for an empty body, 400 CAP_EXCEEDED " +
 			"past a bound, 404 MESSAGE_NOT_FOUND.",
 		Handler:  s.editMessageV2,
+		Writing:  writingRoute{Reader: readerMessageEdit},
 		Resource: "messages", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: editMessageInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.Message{}},

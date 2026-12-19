@@ -34,7 +34,10 @@ var _ = declareRoute(routeDecl{
 	Auth:    authBearer,
 	Description: "Reply to a comment delivery or report a delivery error. A failed read of the mention is 500. A reply names one block of comment {id} in reply_to_block. " +
 		replyQuoteDescription("reply_to_block", "INVALID_COMMENT") + "\n\n" + deliveryCallbackDescription,
-	Handler:    (*server).replyComment,
+	Handler: (*server).replyComment,
+	// A plugin's generated reply is recorded exempt_generated on this route and on POST
+	// /api/v1/messages/{id}/reply alone; /api/v2's replies take the header as no mark.
+	Writing:    writingRoute{Reader: readerCommentReply, Generated: true},
 	Successor:  successorIs(http.MethodPost, "/comments/{id}/replies"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "comment", NotFound: apicode.CommentNotFound},

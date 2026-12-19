@@ -14,7 +14,14 @@ import (
 // /api/v2/artifacts/{id}/rebuilds (rebuildArtifactV2).
 type rebuildArtifactInput struct {
 	Markdown *string `json:"markdown"`
+	// previousFault is the failure of the read of the newest saved version, which the writing check
+	// reads supplied markdown against (previousDocumentMarkdown); nil where that read answered or
+	// none was made. It is no member of the body.
+	previousFault error
 }
+
+// previousUnread answers the failure of the read of the version supplied markdown replaces.
+func (input rebuildArtifactInput) previousUnread() error { return input.previousFault }
 
 // rebuildArtifact discards only a history ygo cannot load and replaces it with one seed update
 // from the latest saved markdown, or supplied markdown. It needs the person scope (its route's OAuthScopes)
@@ -53,7 +60,12 @@ func (s *server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
 // has read its body: the work of POST /api/v1/artifacts/{id}/rebuild (rebuildArtifact) and POST
 // /api/v2/artifacts/{id}/rebuilds (rebuildArtifactV2). It answers the rebuild's report 200.
 func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor model.Actor, input rebuildArtifactInput) {
-	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	artifact, err := s.loadArtifactForRequest(r.Context(), pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -62,6 +74,18 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
+	// Supplied markdown is a new version uploaded whole, so the check reads only the blocks it
+	// adds to the newest saved version.
+	checked := input
+	if input.Markdown != nil {
+		var previous string
+		previous, checked.previousFault = previousDocumentMarkdown(r.Context(), pool, artifact.ID)
+		if checked.previousFault == nil {
+			added := addedMarkdownBlocks(previous, *input.Markdown)
+			checked.Markdown = &added
+		}
+	}
+	s.writingCheck(r, actor, checked)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

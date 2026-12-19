@@ -418,6 +418,7 @@ go_test(
         "render_storm_test.go",
         "replace_marked_span_test.go",
         "replace_span_matrix_test.go",
+        "replica_wordings_test.go",
         "require_document_test.go",
         "resident_render_drain_test.go",
         "resident_render_overtaken_test.go",

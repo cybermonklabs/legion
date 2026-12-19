@@ -81,9 +81,52 @@ func TestTheStoreAddsNoReachAndNoReadChangesShape(t *testing.T) {
 	t.Run("the person read admits a person and nobody else", personReadReach)
 	t.Run("every route the table held before this child keeps the shape the contracts declare", declaredShapesUnchanged)
 	t.Run("a declared shape is not an authorization", threeBadRequests)
+	t.Run("the counts refuse a caller who cannot read a counted text's project", countsAcrossProjectReach)
 	t.Run("a build that cannot address the new kinds reads what it read before", olderBuildReadsTheGraph)
 	t.Run("the comment read and the block read are unchanged, in answer and in plan", readsUnchanged)
 	t.Run("an ask's followers who never commented read the same before and after the backfill", followersAcrossTheBackfill)
+}
+
+// countsAcrossProjectReach: threeBadRequests sends another project's identifier only to a route
+// whose path holds {key} and an object (crossProjectPath), and its other reads run as alice, who
+// reads every project. The counts route has neither place and counts every project, so this is
+// its own probe: a person text of OTH is counted, and a caller who may not read OTH is refused.
+func countsAcrossProjectReach(t *testing.T) {
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	createInteractionIssue(t, handler, "TEST", "A readable project", "A public paragraph.\n")
+	other := createInteractionIssue(t, handler, "OTH", "An unreadable project", "Another paragraph.\n")
+	seedMember(t, database, deps, "counts-reader@example.test", "restricted", "TEST")
+	written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+other.Key+"/comments",
+		map[string]any{"body": "Please explain the retry limit."}, "alice")
+	if written.Code != http.StatusCreated {
+		t.Fatalf("write the counted person text: %d %s", written.Code, written.Body.String())
+	}
+	comment := decodeBody[model.Comment](t, written)
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into word_questions (source, text_key, event_id, person, project, written_at, day, state, verdict, words)
+		select 'event', 'event:' || id::text, id, 'alice', 'OTH', created_at,
+			(created_at at time zone 'UTC')::date, 'done', 'none', '{}'
+		from events where type = 'comment.created' and payload->>'id' = $1`, comment.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		target := version + "/writing-check/counts"
+		owner := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if owner.Code != http.StatusOK {
+			t.Fatalf("%s fixture read: %d %s", target, owner.Code, owner.Body.String())
+		}
+		counts := decodeBody[store.WritingCheckCounts](t, owner)
+		if !slices.ContainsFunc(counts.Items, func(row store.WritingCheckRow) bool {
+			return row.Project == "OTH" && row.Person == "alice" && row.Texts == 1
+		}) {
+			t.Fatalf("%s holds no counted person text in OTH: %+v", target, counts.Items)
+		}
+		refused := dispatchRequest(t, handler, http.MethodGet, target, nil, "counts-reader@example.test")
+		if refused.Code != http.StatusNotFound || responseCode(t, refused) != "NOT_FOUND" ||
+			!strings.Contains(refused.Body.String(), writingCheckCountsUnreadable) {
+			t.Errorf("%s answers a reader outside OTH: %d %s", target, refused.Code, refused.Body.String())
+		}
+	}
 }
 
 // onePersonRead: the store's one new read is one row of the table, with its own description and
@@ -822,8 +865,10 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
 		"GET /api/v2/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
 		// The reader's words, of both versions: alice reads her own.
-		"GET /api/v1/words": url.Values{"reader": {"alice"}}.Encode(),
-		"GET /api/v2/words": url.Values{"reader": {"alice"}}.Encode(),
+		"GET /api/v1/words":                url.Values{"reader": {"alice"}}.Encode(),
+		"GET /api/v2/words":                url.Values{"reader": {"alice"}}.Encode(),
+		"GET /api/v1/writing-check/counts": url.Values{"first": {now.Format(time.DateOnly)}, "last": {now.Format(time.DateOnly)}}.Encode(),
+		"GET /api/v2/writing-check/counts": url.Values{"first": {now.Format(time.DateOnly)}, "last": {now.Format(time.DateOnly)}}.Encode(),
 		// The observation window, which both versions require: seedTwoProjects writes one TEST
 		// observation at its own clock, inside the hour on each side of the probe.
 		"GET /api/v1/projects/{key}/legion/observations": searchedWindow,

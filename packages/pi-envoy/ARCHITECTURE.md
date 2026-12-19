@@ -9,6 +9,8 @@ claude-envoy is the same design for Claude Code.
 
 - The extension: the session's registration and role state at the listener, inbound delivery, a person's turns from Dispatch, and the model-request context.
   It publishes the plugin interface from its factory.
+  It reports each completed main-session `session_compact` to `@legion/envoy-client/dispatch-session-state` through `noteCompaction`; a subagent's compaction does not advance the parent's written-rules state.
+  Its typed shell (`src/typed-shell.ts`) runs a person's `!command` from Dispatch and marks a direct `!dispatch` invocation for the shared CLI's typed-call exemption, which `docs/site/src/content/docs/dispatch/for-agents.md` at the repository root describes with the client text headers.
 
 - The `dispatch` command: a second bundle of `@legion/envoy-client`'s CLI, on the session's `PATH`.
   The extension registers no Dispatch tool, so every host reaches Dispatch through one executor.

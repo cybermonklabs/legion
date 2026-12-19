@@ -118,27 +118,33 @@ func (s *server) lockedCommentForCorrection(
 		s.writeHandlerError(w, r, err)
 		return model.Comment{}, false
 	}
-	if !comment.Author.SameAs(actor) {
-		refuseNotTheAuthor(w, r, "comment", verb, comment.Author, actor)
-		return model.Comment{}, false
-	}
-	if comment.DeletedAt != nil {
-		s.writeHandlerError(w, r, deletedPostError(refs.ItemComment))
+	if err := commentCorrectionRefusal(&comment, actor, verb); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Comment{}, false
 	}
 	return comment, true
 }
 
-// refuseNotTheAuthor answers 403 NOT_AUTHOR to a correction of a post - kind is "comment" or
-// "message" - whose writer is not its author: the refusal of lockedCommentForCorrection and of
-// lockedMessageForCorrection (message_corrections.go), on /api/v1 and /api/v2 alike. Its message
-// names both writers the author check compared, the author Dispatch records and the writer this
-// request resolved to (correctionActor), so a caller refused learns which writer it was taken
-// for and whose post it tried to change.
-func refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, kind, verb string, author, writer model.Actor) {
-	writeError(w, r, apicode.NotAuthor, fmt.Sprintf(
+func commentCorrectionRefusal(comment *model.Comment, actor model.Actor, verb string) error {
+	if !comment.Author.SameAs(actor) {
+		return notTheAuthor("comment", verb, comment.Author, actor)
+	}
+	if comment.DeletedAt != nil {
+		return deletedPostError(refs.ItemComment)
+	}
+	return nil
+}
+
+// notTheAuthor is the 403 NOT_AUTHOR refusal of a correction of a post - kind is "comment" or
+// "message" - whose writer is not its author: the refusal of commentCorrectionRefusal and of
+// messageCorrectionRefusal (message_corrections.go), on /api/v1 and /api/v2 alike, and of the
+// written-rules computation of either. Its message names both writers the author check compared,
+// the author Dispatch records and the writer this request resolved to (correctionActor), so a
+// caller refused learns which writer it was taken for and whose post it tried to change.
+func notTheAuthor(kind, verb string, author, writer model.Actor) error {
+	return errorf(apicode.NotAuthor,
 		"only the %s author may %s it: Dispatch records %s as its author, and this request writes as %s",
-		kind, verb, writerNamed(author), writerNamed(writer)))
+		kind, verb, writerNamed(author), writerNamed(writer))
 }
 
 // writerNamed names a writer as a refusal reads it: a person as `person <login>`, in the canonical
@@ -324,6 +330,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
 		return
 	}
+	s.writingCheck(r, actor, input)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -346,6 +353,8 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		input.BaseRevision = &present.revision
 		if commentBodyUnchanged(actor, comment, input, present) {
+			// The stored body again writes none of the words the check read.
+			dropWritingCheck(r)
 			writeCommentBody(w, present)
 			return
 		}

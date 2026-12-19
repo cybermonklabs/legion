@@ -1,4 +1,3 @@
-import type { WhoamiResponse } from "@legion/contracts";
 import { printsJson, readAtCut, withLeftOut } from "./dispatch-commands/as-of";
 import { checkDispatchCall, dispatchServerUrls } from "./dispatch-commands/check";
 import { commandContext } from "./dispatch-commands/command-context";
@@ -6,6 +5,7 @@ import {
   type DispatchToolResult,
   dispatchClientFor,
   type ExecuteDispatchToolInput,
+  lazyWhoami,
   sessionContext,
 } from "./dispatch-commands/context";
 import { dryRunAsksDispatch } from "./dispatch-commands/result-commands";
@@ -62,16 +62,7 @@ export async function executeDispatchTool(
   // command reads `GET /api/v1/whoami` once: the check's read of the origins, where it makes one,
   // is the read a read command makes first (`readAtCut`). A failed read is not kept, so the later
   // read tries again.
-  let identity: Promise<WhoamiResponse> | undefined;
-  const whoami = (): Promise<WhoamiResponse> => {
-    identity ??= dispatchClientFor(input)
-      .whoami()
-      .catch((error: unknown) => {
-        identity = undefined;
-        throw error;
-      });
-    return identity;
-  };
+  const whoami = input.whoami ?? lazyWhoami(() => dispatchClientFor(input).whoami());
   const checked = await checkDispatchCall({
     ...input,
     serverUrls: dispatchServerUrls(input.config),

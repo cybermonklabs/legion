@@ -1144,7 +1144,6 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	if _, err := uuid.Parse(id); err != nil {
 		return false
 	}
-	const notTheWriter = "only the session a definition's side question went to answers it"
 	ctx := r.Context()
 	var (
 		writer, question, answer string
@@ -1161,9 +1160,10 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		s.writeHandlerError(w, r, err)
 		return true
 	}
+	writerError := definitionReplyWriterRefusal(actor, writer, question)
 	switch {
-	case question == "" || writer != actor.ID:
-		writeError(w, r, apicode.ReplyForbidden, notTheWriter)
+	case writerError != nil:
+		s.writeHandlerError(w, r, writerError)
 		return true
 	case answer != "":
 		WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: definitionAgentAnswered, Body: answer})
@@ -1208,7 +1208,7 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		return true
 	}
 	if kept == "" {
-		writeError(w, r, apicode.ReplyForbidden, notTheWriter)
+		writeError(w, r, apicode.ReplyForbidden, definitionReplyNotTheWriter)
 		return true
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1217,6 +1217,15 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	}
 	WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: definitionAgentAnswered, Body: kept})
 	return true
+}
+
+const definitionReplyNotTheWriter = "only the session a definition's side question went to answers it"
+
+func definitionReplyWriterRefusal(actor model.Actor, writer, question string) error {
+	if question == "" || writer != actor.ID {
+		return errorf(apicode.ReplyForbidden, definitionReplyNotTheWriter)
+	}
+	return nil
 }
 
 // replayDefinitionAnswer answers a keyed repeat of a reply to a definition's side question, whose

@@ -18,3 +18,29 @@ func TestCanonicalLoginLowersASCIILettersAlone(t *testing.T) {
 		})
 	}
 }
+
+func TestActorPersonNamesOnlyAUserOrASessionsOwner(t *testing.T) {
+	t.Parallel()
+	owner := "  Owner@Example.com\n"
+	empty := " \n"
+	for _, tc := range []struct {
+		name  string
+		actor Actor
+		want  string
+	}{
+		{"user", Actor{Kind: "user", ID: " User@Example.com ", Owner: &owner}, "user@example.com"},
+		{"session owner", Actor{Kind: "session", ID: "agent", Owner: &owner}, "owner@example.com"},
+		{"session without owner", Actor{Kind: "session", ID: "agent"}, ""},
+		{"empty owner", Actor{Kind: "session", ID: "agent", Owner: &empty}, ""},
+		{"empty user", Actor{Kind: "user", ID: " \n"}, ""},
+		{"other kind with owner", Actor{Kind: "service", ID: "service", Owner: &owner}, ""},
+		{"unknown kind", Actor{ID: "User@Example.com", Owner: &owner}, ""},
+		{"no Unicode folding", Actor{Kind: "user", ID: "\u212Aate@Example.com"}, "\u212Aate@example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ActorPerson(tc.actor); got != tc.want {
+				t.Fatalf("ActorPerson(%+v) = %q, want %q", tc.actor, got, tc.want)
+			}
+		})
+	}
+}

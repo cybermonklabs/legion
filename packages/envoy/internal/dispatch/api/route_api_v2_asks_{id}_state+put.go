@@ -37,6 +37,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"changes with no text), INVALID_RESOLUTION or CAP_EXCEEDED for a body its " +
 			"state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND.",
 		Handler:  s.putAskStateV2,
+		Writing:  writingRoute{Reader: readerAskReply},
 		Resource: "state", Kind: kindState,
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
 			"answered":  answerAskStateInput{},

@@ -174,7 +174,7 @@ func TestARetiredDocumentsSettlementOpensNoAskForANewAskBlock(t *testing.T) {
 		t.Errorf("the retired document's settlement wrote its block_refs rows: they were %s rows and it left %s, or rewrote one, %d of them shaped rows of block %s, want every row as it stood",
 			rowsOfFingerprint(before), rowsOfFingerprint(after), shapedRows(retired, retiredBlock), retiredBlock)
 	}
-	recorded, err := readRecordedAskAuthors(ctx, database.Pool, retired)
+	recorded, _, err := readRecordedAskAuthors(ctx, database.Pool, retired)
 	if err != nil {
 		t.Fatalf("read the retired document's recorded ask block authors: %v", err)
 	}

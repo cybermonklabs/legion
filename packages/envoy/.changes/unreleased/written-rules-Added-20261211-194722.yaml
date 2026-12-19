@@ -1,0 +1,27 @@
+kind: Added
+body: |-
+  Record writing-check outcomes without refusing writes at either API version. A checker
+  that fails on a write records check_fault, with its panic in the detail, and the write
+  goes on; a migration adds the outcome to the table's check.
+  Honor generated-text headers only on the two v1 delivery-reply routes and preserve
+  person-typed attribution through document settlement, only under the person who typed
+  the settled wording.
+  Add authenticated written-rules settings and computation routes at both API versions.
+  The computation runs the target route's own access gates and checks before returning its
+  reader or rules, stores no prose and calls no model. It refuses a route with no access
+  decision, and answers no reader, nor the reader's words, to a caller who may not read the
+  record that names the reader. The CLI refusal defaults to off, with no extra rule sets.
+  Add the asynchronous word-records job with durable backfill, event rereads and failed
+  classifications retried with backoff. It counts each person's text once, discards a
+  record that reads as no person's text, and reads a session's direct conversation through
+  a new concurrently built index. It shares the API's safe event horizon and the
+  deployment pacer, and is built before any background loop starts. The word-records lease
+  is reserved even when the job is off or unset.
+  Transfer one shared-pool slot to leases, keeping the process ceiling at 124 connections.
+  Add paged daily writing counts at both API versions, readable only by credentials that
+  can read every project. A count past its 10 s statement bound answers
+  503 WRITING_CHECK_COUNTS_TIMEOUT. Keep the deployed 366-day and 90-day decision
+  retentions.
+time: 2026-12-11T19:47:22Z
+custom:
+  Issue: written-rules

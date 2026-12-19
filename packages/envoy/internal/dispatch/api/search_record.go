@@ -691,7 +691,7 @@ func (s *server) insertSearchRecord(ctx context.Context, trace *searchTrace, pip
 type searchRouteRecord struct {
 	server  *server
 	trace   *searchTrace
-	writer  searchStatusWriter
+	writer  statusWriter
 	request *http.Request
 }
 
@@ -699,7 +699,7 @@ type searchRouteRecord struct {
 // on the request's context so runSearch adds to it rather than making its own.
 func (s *server) startSearchRecord(w http.ResponseWriter, r *http.Request) *searchRouteRecord {
 	trace := newSearchTrace()
-	return &searchRouteRecord{server: s, trace: trace, writer: searchStatusWriter{ResponseWriter: w},
+	return &searchRouteRecord{server: s, trace: trace, writer: statusWriter{ResponseWriter: w},
 		request: r.WithContext(withSearchTrace(r.Context(), trace))}
 }
 
@@ -713,10 +713,7 @@ func (s *server) startSearchRecord(w http.ResponseWriter, r *http.Request) *sear
 func (rec *searchRouteRecord) finish() {
 	trace := rec.trace
 	trace.totalUS = time.Since(trace.started).Microseconds()
-	status := rec.writer.status
-	if status == 0 {
-		status = http.StatusOK
-	}
+	status := rec.writer.answered()
 	if accesslog.MarkedClosedByClient(rec.request.Context()) {
 		status = accesslog.StatusClientClosed
 	}
@@ -724,18 +721,17 @@ func (rec *searchRouteRecord) finish() {
 	rec.server.storeSearchRecord(rec.request.Context(), trace)
 }
 
-// searchStatusWriter is a route search's writer: the handler's own, keeping the first status the
-// handler wrote through WriteHeader, which the search's record names. A body written with no
-// status is a 200, as net/http answers it, so the writer keeps no status for it and finish reads
-// the status of 0 as 200; its Write is the embedded writer's own. It unwraps to the writer it
-// wraps, so accesslog.MarkClosedByClient and http.ResponseController still reach the layers below
-// it.
-type searchStatusWriter struct {
+// statusWriter is a handler's writer that keeps the first status the handler wrote through
+// WriteHeader: a route search's record names it (searchRouteRecord), and the writing check records
+// a write's rows only once it is a 2xx (recordTakenWrites). Its Write is the embedded writer's
+// own. It unwraps to the writer it wraps, so accesslog.MarkClosedByClient, http.ResponseController
+// and keyedBeneath still reach the layers below it.
+type statusWriter struct {
 	http.ResponseWriter
 	status int
 }
 
-func (w *searchStatusWriter) WriteHeader(status int) {
+func (w *statusWriter) WriteHeader(status int) {
 	if w.status == 0 {
 		w.status = status
 	}
@@ -743,7 +739,16 @@ func (w *searchStatusWriter) WriteHeader(status int) {
 }
 
 // Unwrap is the writer this one wraps (http.ResponseController's convention).
-func (w *searchStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// answered is the status the handler answered with: the first it wrote, or 200 where it wrote a
+// body or nothing with no status, as net/http answers it.
+func (w *statusWriter) answered() int {
+	if w.status == 0 {
+		return http.StatusOK
+	}
+	return w.status
+}
 
 // searchRouteOf is the search route (*server).search serves r on: GET /api/v1/search/results by
 // its path, and GET /api/v1/search for every other, as the two route files mount one handler.

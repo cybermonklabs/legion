@@ -1,0 +1,49 @@
+{
+  "id": 11,
+  "type": "ask.resolved",
+  "actor": {
+    "id": "fixture@example.test",
+    "kind": "user",
+    "proven": true
+  },
+  "payload": {
+    "id": "cfa2850d-00e7-48f7-a0ed-23a8796469fa",
+    "kind": "question",
+    "state": "resolved",
+    "anchor": null,
+    "answer": null,
+    "author": {
+      "id": "fixture-s1",
+      "kind": "session"
+    },
+    "options": [],
+    "urgency": "med",
+    "asked_of": null,
+    "block_id": null,
+    "multiple": false,
+    "question": "Which fixture remains after this closure?",
+    "edited_at": null,
+    "issue_key": "FREC-1",
+    "created_at": "2026-12-12T00:06:37.972073Z",
+    "resolution": {
+      "at": "2026-12-12T00:06:38.020842616Z",
+      "kind": "resolved",
+      "actor": {
+        "id": "fixture@example.test",
+        "kind": "user",
+        "proven": true
+      },
+      "reason": "The separate restoration fixture exercises the remaining path."
+    },
+    "artifact_id": null,
+    "asked_of_at": null,
+    "asked_of_by": null,
+    "thread_logins": [],
+    "opened_event_id": 10,
+    "scope_artifact_id": "8f46e127-2d30-4661-9e7d-04cbec837496"
+  },
+  "issue_key": "FREC-1",
+  "created_at": "2026-12-12T00:06:38.017079+00:00",
+  "artifact_id": null,
+  "project_key": null
+}

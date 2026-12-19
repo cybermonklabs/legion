@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "reader": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "reader",
+    "text"
+  ],
+  "type": "object"
+}

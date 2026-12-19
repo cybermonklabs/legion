@@ -1,0 +1,7 @@
+<agent_text kind="comment">
+The test passed.
+</agent_text>
+
+<person_text kind="comment">
+Approved, thanks.
+</person_text>

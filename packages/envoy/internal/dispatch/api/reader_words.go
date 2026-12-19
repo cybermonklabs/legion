@@ -1,12 +1,15 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // reader_words.go serves the words a reader asked about: the words of their
@@ -55,10 +58,26 @@ func (s *server) getReaderWords(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.ReaderWordsForbidden, "a person reads their own recorded words alone; an agent's token reads any reader's")
 		return
 	}
-	words, total, err := s.deps.Store.ReaderWordsPage(r.Context(), login, time.Time{}, query.Limit, query.Offset)
+	visible, err := s.readerWordsVisibleTo(r.Context(), actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	words, total, err := s.deps.Store.ReaderWordsPage(r.Context(), login, time.Time{}, query.Limit, query.Offset, visible)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, newPage(words, total, query.pageQuery))
+}
+
+// readerWordsVisibleTo keeps a reader's words to those recorded from texts of the projects caller
+// reads (store.ReaderWordsVisibility): a word a person asked about inside a private project
+// reaches no caller who cannot read that project.
+func (s *server) readerWordsVisibleTo(ctx context.Context, caller model.Actor) (store.ReaderWordsVisibility, error) {
+	viewer, err := s.viewerOf(ctx, caller)
+	if err != nil {
+		return store.ReaderWordsVisibility{}, err
+	}
+	return store.ReaderWordsVisibility{Clause: access.ProjectClause("q.project", "$3"), Viewer: access.VisibilityArgument(viewer)}, nil
 }

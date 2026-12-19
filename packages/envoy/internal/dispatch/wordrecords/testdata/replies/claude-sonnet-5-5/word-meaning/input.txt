@@ -1,0 +1,7 @@
+<agent_text kind="ask">
+The glimmer latch keeps the lease for this run.
+</agent_text>
+
+<person_text kind="comment">
+What does glimmer latch mean?
+</person_text>

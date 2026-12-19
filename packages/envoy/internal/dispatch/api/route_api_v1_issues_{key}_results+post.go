@@ -109,6 +109,7 @@ var _ = declareRoute(routeDecl{
 		"line leaves out. If there is no observation it says The role recorded no reading. Dispatch does not store the " +
 		"line. It builds it on demand using the projects it holds then.",
 	Handler:    (*server).recordCheckResult,
+	Writing:    writingRoute{Reader: readerIssue},
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/results"),
 	WriteClass: scopeProject,
 	Shape: routeShape{

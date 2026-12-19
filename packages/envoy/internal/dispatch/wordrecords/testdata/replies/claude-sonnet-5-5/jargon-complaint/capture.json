@@ -1,0 +1,29 @@
+{
+  "attempts": [
+    {
+      "request": "attempt-1.request.json",
+      "response": "attempt-1.response.sse",
+      "status": 200,
+      "content_type": "text/event-stream; charset=utf-8"
+    }
+  ],
+  "case": "jargon-complaint",
+  "error": null,
+  "expected_verdict": "jargon_complaint",
+  "fault": "",
+  "finished_at": "2026-12-12T00:35:07.620522255Z",
+  "parse_error": null,
+  "requested_model": "claude-sonnet-5-5",
+  "served_model": "claude-sonnet-5-5",
+  "started_at": "2026-12-12T00:35:06.784794562Z",
+  "value": {
+    "verdict": "jargon_complaint",
+    "words": [
+      "workflow horizon"
+    ]
+  },
+  "verdict": "jargon_complaint",
+  "words": [
+    "workflow horizon"
+  ]
+}

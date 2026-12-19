@@ -36,6 +36,7 @@ go_test(
         "command_line_test.go",
         "event_body_test.go",
         "issue_relations_test.go",
+        "person_typed_test.go",
         "reference_changes_test.go",
     ],
     # It skips model_check_states_test's tests, which that target runs, so a run of the package

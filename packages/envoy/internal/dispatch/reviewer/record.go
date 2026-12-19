@@ -249,7 +249,8 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 	}
 
 	if subject.Reader != "" {
-		words, err := database.ReaderWords(ctx, model.CanonicalLogin(subject.Reader), subject.At)
+		// The reader's own Rewrite and Define read every word they asked about.
+		words, err := database.ReaderWords(ctx, model.CanonicalLogin(subject.Reader), subject.At, store.ReaderWordsVisibility{})
 		if err != nil {
 			return Record{}, fmt.Errorf("reviewer: %w", err)
 		}

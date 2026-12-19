@@ -16,6 +16,7 @@ import {
   AnswerCut,
   type DispatchClient,
   DispatchServiceError,
+  DispatchWriteHeld,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
 } from "../dispatch-http";
@@ -368,6 +369,8 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
         answer: message,
       };
     } catch (error) {
+      // The written-rules check holds the reason's post to read it: no post was attempted.
+      if (error instanceof DispatchWriteHeld) throw error;
       if (error instanceof DispatchWriteLandedError) {
         throw new Error(
           `${error.message} That was the closing reason, so the close was not sent: read the issue's messages for it, then close with a reason that points at it, since retrying this call posts its reason again.`,

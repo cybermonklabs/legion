@@ -324,6 +324,7 @@ type testServerOptions struct {
 	// rewriteDefine is a person's Rewrite and Define (Deps.RewriteDefine); nil is a deployment
 	// that sets no model group for them.
 	rewriteDefine *RewriteDefine
+	writingRules  WritingRulesConfig
 	// testModels are the models a request may name in its Dispatch-Test-Model header
 	// (Deps.TestModels), which a server with testHooks reads.
 	testModels map[string]reviewer.Model
@@ -678,6 +679,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Files:                    options.files,
 		DashboardEntry:           options.dashboardEntry,
 		RewriteDefine:            options.rewriteDefine,
+		WritingRules:             options.writingRules,
 		TestModels:               options.testModels,
 		BuildCommit:              options.buildCommit,
 		QuestionMapETagKeys:      questionMapKeys,

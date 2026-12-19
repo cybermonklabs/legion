@@ -28,6 +28,15 @@ import (
 func (startup *startupState) prepareServices() {
 	boot, ctx, dataDir := startup.boot, startup.ctx, startup.dataDir
 	database, serverURL := startup.database, startup.serverURL
+	// pacer is the process's one pacer of model deployments (modelpace): every part of the server
+	// that calls a model joins it, so the callers of one deployment share its quota.
+	startup.pacer = modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
+	// The records job is built before any background loop starts, so its refusal to boot exits
+	// with no loop to stop.
+	if err := startup.prepareWordRecords(); err != nil {
+		slog.Error("dispatch: build the records job", "error", err)
+		os.Exit(1)
+	}
 	// INFRA-555: neither issuer is read at boot. The sign-in issuer's code flow and the
 	// service-account token verifier each discover their issuer in the background from here, and
 	// until then what needs one answers 503 (SIGNIN_UNAVAILABLE, OIDC_ISSUER_UNAVAILABLE) while
@@ -113,9 +122,7 @@ func (startup *startupState) configureRuntime() {
 		embedder = client
 	}
 
-	// pacer is the process's one pacer of model deployments (modelpace): every part of the server
-	// that calls a model joins it, so the callers of one deployment share its quota.
-	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
+	pacer := startup.pacer
 	// answerer is nil where the deployment configured no model, which newAnswerer logs: the
 	// server boots and says it cannot answer. A shape it could not build from is a refusal to
 	// boot, as the embedder's is, since the deployment asked for a model and got none.
@@ -359,6 +366,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentTokens = boot.AgentTokens
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession
+	built.WritingRules = boot.Writing.WritingRules
 	built.ServedOrigins = boot.ServedOrigins
 	built.FormerOrigins = boot.FormerOrigins
 	built.ConversationFrameOrigins = boot.ConversationFrameOrigins

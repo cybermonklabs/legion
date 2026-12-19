@@ -379,11 +379,15 @@ type routeRow struct {
 	Pattern string
 	// Auth is who may call the route, as its handler checks it.
 	Auth routeAuth
+	// AuthBeforeDecode authenticates before the query/body decoder reads this request.
+	AuthBeforeDecode bool
 	// Description is the route's prose, which the route index and the OpenAPI document both
 	// carry.
 	Description string
 	// Handler answers the route.
 	Handler http.HandlerFunc
+	// Writing declares the prose reader and header policy of this mounted row.
+	Writing writingRoute
 	// VariesOnAsks says the route's answer depends on the request's Dispatch-Asks header, since
 	// the route answers a document's markdown in the form that header asks for (readsAsks). Every
 	// answer the document check or the handler writes names Dispatch-Asks in Vary (varyOnAsks), so
@@ -621,7 +625,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		VariesOnAsks: declaration.VariesOnAsks,
+		Writing: declaration.Writing, VariesOnAsks: declaration.VariesOnAsks,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)

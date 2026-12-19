@@ -16,6 +16,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - The Codex plugin is a package of its own: Codex's validator refuses a manifest naming its hooks file, so its hooks sit where Claude Code reads its own, and an npm install takes a package's root.
 
+- The session hook (`hooks/session-hook.ts`) reports each completed `SessionStart` with `source: "compact"` to `@legion/envoy-client/dispatch-session-state` through `noteCompaction`; other session starts and subagent starts do not advance the written-rules state.
+  `docs/site/src/content/docs/dispatch/for-agents.md` at the repository root, "The written rules", describes the shared CLI refusal.
+
 ## Invariants
 
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.

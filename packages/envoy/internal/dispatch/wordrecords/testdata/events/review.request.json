@@ -1,0 +1,170 @@
+{
+  "command": "WORD_RECORDS_CAPTURE_DIR=\u003cevents-directory\u003e WORD_RECORDS_CAPTURE_BINARY=\u003cenvoy-dispatch\u003e go -C packages/envoy test ./cmd/dispatch -run '^TestWordRecordsCaptureWriterPayloads$' -count=1",
+  "producer": "A booted Dispatch server's HTTP writers, driven by cmd/dispatch/word_records_test.go:TestWordRecordsCaptureWriterPayloads; envelopes read unchanged from PostgreSQL.",
+  "events": [
+    {
+      "event": {
+        "id": 7,
+        "type": "ask.answered",
+        "actor": {
+          "id": "alice",
+          "kind": "user",
+          "proven": true
+        },
+        "payload": {
+          "id": "246605d2-c435-4b59-8d0c-1fd71409f928",
+          "kind": "approval",
+          "state": "answered",
+          "anchor": null,
+          "answer": {
+            "at": "2026-12-12T20:15:25.318781Z",
+            "text": "What does a committed row mean?",
+            "user": "alice",
+            "selected": [
+              "Approve"
+            ]
+          },
+          "author": {
+            "id": "session-0123456789abcdef",
+            "kind": "session"
+          },
+          "options": [
+            {
+              "label": "Approve",
+              "description": "Approve this version of the document."
+            },
+            {
+              "label": "Request changes",
+              "description": "Say what must change before it can be approved."
+            }
+          ],
+          "urgency": "high",
+          "approval": {
+            "name": "spec.md",
+            "version": 1,
+            "documents": [
+              {
+                "name": "spec.md",
+                "version": 1,
+                "artifact_id": "b8211c75-5bc6-4675-9ab5-aac91e439a99",
+                "requested_version": 1
+              },
+              {
+                "name": "verification.md",
+                "version": 1,
+                "artifact_id": "bb250c88-1369-4f68-8b6b-4db93240059e",
+                "requested_version": 1
+              }
+            ],
+            "artifact_id": "b8211c75-5bc6-4675-9ab5-aac91e439a99",
+            "requested_version": 1
+          },
+          "asked_of": null,
+          "block_id": null,
+          "multiple": false,
+          "question": "Approve spec.md (version 1) and verification.md (version 1)?",
+          "edited_at": null,
+          "issue_key": "WREC-1",
+          "created_at": "2026-12-12T20:15:25.264082Z",
+          "artifact_id": null,
+          "asked_of_at": null,
+          "asked_of_by": null,
+          "thread_logins": [
+            "alice"
+          ],
+          "opened_event_id": 6,
+          "approval_artifact": {
+            "name": "spec.md",
+            "slug": "spec",
+            "primary": true,
+            "project": "WREC"
+          },
+          "scope_artifact_id": "b8211c75-5bc6-4675-9ab5-aac91e439a99"
+        },
+        "issue_key": "WREC-1",
+        "created_at": "2026-12-12T20:15:25.318781+00:00",
+        "artifact_id": null,
+        "project_key": null
+      },
+      "texts": null
+    },
+    {
+      "event": {
+        "id": 8,
+        "type": "artifact.approved",
+        "actor": {
+          "id": "alice",
+          "kind": "user",
+          "proven": true
+        },
+        "payload": {
+          "kind": "person",
+          "name": "spec.md",
+          "actor": {
+            "id": "alice",
+            "kind": "user",
+            "proven": true
+          },
+          "ask_id": "246605d2-c435-4b59-8d0c-1fd71409f928",
+          "reason": "What does a committed row mean?",
+          "version": 1,
+          "artifact_id": "b8211c75-5bc6-4675-9ab5-aac91e439a99",
+          "content_sha256": "eef90fc58b55dfe4d1a09e3be229ba0e8b26b3cc023e18004ecd49530f3ba064",
+          "carries_version": null,
+          "content_sha256_source": "insert"
+        },
+        "issue_key": "WREC-1",
+        "created_at": "2026-12-12T20:15:25.318781+00:00",
+        "artifact_id": null,
+        "project_key": null
+      },
+      "texts": [
+        {
+          "Key": "review:246605d2-c435-4b59-8d0c-1fd71409f928",
+          "Person": "alice",
+          "Kind": "review",
+          "DecodeError": ""
+        }
+      ]
+    },
+    {
+      "event": {
+        "id": 9,
+        "type": "artifact.approved",
+        "actor": {
+          "id": "alice",
+          "kind": "user",
+          "proven": true
+        },
+        "payload": {
+          "kind": "person",
+          "name": "verification.md",
+          "actor": {
+            "id": "alice",
+            "kind": "user",
+            "proven": true
+          },
+          "ask_id": "246605d2-c435-4b59-8d0c-1fd71409f928",
+          "reason": "What does a committed row mean?",
+          "version": 1,
+          "artifact_id": "bb250c88-1369-4f68-8b6b-4db93240059e",
+          "content_sha256": "dd315275535825d5776ea245241e31eb0321ad0f591f2d57bd1959f44390ed24",
+          "carries_version": null,
+          "content_sha256_source": "insert"
+        },
+        "issue_key": "WREC-1",
+        "created_at": "2026-12-12T20:15:25.318781+00:00",
+        "artifact_id": null,
+        "project_key": null
+      },
+      "texts": [
+        {
+          "Key": "review:246605d2-c435-4b59-8d0c-1fd71409f928",
+          "Person": "alice",
+          "Kind": "review",
+          "DecodeError": ""
+        }
+      ]
+    }
+  ]
+}
