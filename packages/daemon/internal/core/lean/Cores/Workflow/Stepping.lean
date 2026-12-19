@@ -378,6 +378,13 @@ def mootOwed (st : Stepping) («match» : Owed → Bool) («by» : Core.Withdraw
     st := { st with s.owed := kept }
   return st
 
+/-- What the task `t` leaves when it moves to `dest`: to another place than its own, each start still owed to it at its
+place is mooted, no longer wanted; to its own place, nothing (LEGION's decision of 2026-12-19 04:37:14Z, #10082 design
+row 3: no obligation outlives its task's standing). Go writes it inline at `returnWork` and `returnInput`; `moveOn`
+always leaves, and moots unconditionally. -/
+def leftFrom (st : Stepping) (t : Task) (dest : Int64) : Stepping :=
+  if dest != t.«at» then mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted else st
+
 def tellEnded (st : Stepping) (ended : Notice) : Stepping :=
   if ended.kind != "" then (emit st { (default : Effect) with kind := EffectNotice, notice := ended }).2
   else st

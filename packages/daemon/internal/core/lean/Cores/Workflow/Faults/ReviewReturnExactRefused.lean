@@ -190,12 +190,22 @@ theorem copy_heads :
     (returnWork fixing 0 0 default "" default default).effects.head?.map (·.kind) = some EffectOweTask := by
   decide
 
+/-- Where `Owed` holds no start of the returned task at its place, its return leaves nothing to withdraw. -/
+theorem no_left {st : Stepping} {T : Task} {d : Int64} {M : List Effect} (hM : LeftAs st T d M)
+    (h : ¬ ∃ o ∈ st.s.owed, o.task = T.id ∧ o.place = T.«at») : M = [] := by
+  cases M with
+  | nil => rfl
+  | cons x xs =>
+    obtain ⟨o, ho, h1, h2, -⟩ := hM.2 x List.mem_cons_self
+    exact absurd ⟨o, ho, h1, h2⟩ h
+
 /-- The withdrawal of `a`'s obligation is no withdrawal the entry of `b` may emit. -/
 theorem strayMoot_refused : ¬ ReturnWhole strayMoot := by
   intro h
-  obtain ⟨E, rest, hadd, hE, -⟩ := (h.2 owedOther 0 0 default "" default default (by decide) (by decide)
+  obtain ⟨M, E, rest, hadd, hM, hE, -⟩ := (h.2 owedOther 0 0 default "" default default (by decide) (by decide)
     (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
     (fun h => absurd h (by decide))).2.2.2.2
+  rw [no_left hM (by decide), List.nil_append] at hadd
   refine ready_head (rest := rest) (EnterExact.not_childrenHold_default _ _)
     (fun hb => absurd ((EnterExact.busy_iff _ _).mp hb) (by decide)) hE ?_
   rw [← hadd]
@@ -204,9 +214,10 @@ theorem strayMoot_refused : ¬ ReturnWhole strayMoot := by
 /-- The `await_children` where no children hold the start. -/
 theorem childrenInstead_refused : ¬ ReturnWhole childrenInstead := by
   intro h
-  obtain ⟨E, rest, hadd, hE, -⟩ := (h.2 fixing 0 0 default "" default default (by decide) (by decide)
+  obtain ⟨M, E, rest, hadd, hM, hE, -⟩ := (h.2 fixing 0 0 default "" default default (by decide) (by decide)
     (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
     (fun h => absurd h (by decide))).2.2.2.2
+  rw [no_left hM (by decide), List.nil_append] at hadd
   refine ready_head (rest := rest) (EnterExact.not_childrenHold_default _ _)
     (fun hb => absurd ((EnterExact.busy_iff _ _).mp hb) (by decide)) hE ?_
   rw [← hadd]

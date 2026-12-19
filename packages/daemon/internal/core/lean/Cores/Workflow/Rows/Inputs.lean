@@ -46,9 +46,8 @@ theorem returnInput_eq (st : Stepping) (id : String) (place : Int64) (why : Fail
       let X := st.s.tasks.getD (taskIndex st.s.tasks id).1 default
       inputTail (leftFrom st X place) id { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
         why carried := by
-  unfold returnInput inputTail leftFrom
-  simp only [Id.run_bind, id_pure, id_run, id_bind]
-  split <;> simp only [mootOwed_tasks]
+  unfold returnInput inputTail
+  simp only [Id.run_bind, id_pure, id_run, id_bind, leftFrom_tasks]
 
 theorem setAgentWaitFailure_tasks (st : Stepping) (ep : Core.EffectID) (why : FailedInput) :
     (setAgentWaitFailure st ep why).s.tasks = st.s.tasks ∧ (setAgentWaitFailure st ep why).effects = st.effects := by

@@ -215,11 +215,6 @@ def tailOf (st : Stepping) (ti : Nat) (t : Task) (carried : Handoff) (reason : S
   (emit (enter { st with s.tasks := putTask st.s.tasks ti t } t true carried reason ended)
     { (default : Effect) with kind := EffectEndStep, step := worked }).2
 
-/-- What a return of `T` to `P` withdraws before it writes `T` (LEGION 2026-12-19 04:37:14Z): to another place than
-`T`'s, each start still owed to `T` at its place, mooted as no longer wanted; to `T`'s own place, nothing. -/
-def leftFrom (st : Stepping) (T : Task) (P : Int64) : Stepping :=
-  if (P != T.«at») = true then mootOwed st (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted else st
-
 theorem leftFrom_tasks (st : Stepping) (T : Task) (P : Int64) : (leftFrom st T P).s.tasks = st.s.tasks := by
   unfold leftFrom
   split
@@ -237,9 +232,8 @@ theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (rea
       tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
         { worked with result := ResultFailed, returnedTo := P } := by
   have hne' : (returnPlace (st.s.tasks.getD ti default) rt == 0) = false := by simpa using hne
-  unfold returnWork tailOf leftFrom
+  unfold returnWork tailOf
   simp only [Id.run_bind, hret, hne', id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
-  split <;> rfl
 
 theorem ids_put {a : List Task} {k : Nat} {u : Task} (h : (a.getD k default).id = u.id) :
     (putTask a k u).map (·.id) = a.map (·.id) := by

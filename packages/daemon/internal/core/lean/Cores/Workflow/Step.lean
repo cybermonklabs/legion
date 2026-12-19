@@ -323,14 +323,13 @@ def oweFailedFrom (effects : List Effect) («from» : Nat) (id : String) (why : 
 
 /-- Go's `returnInput`: the input `id` goes back to `place`, its last implementing place, running, its
 Pass raised, and that place entered moved back, its owed start carrying `why`. An input that leaves its place for
-it leaves no start owed there: each is mooted, no longer wanted (LEGION 2026-12-19 04:37:14Z). -/
+it leaves no start owed there: each is mooted, no longer wanted (`leftFrom`, LEGION 2026-12-19 04:37:14Z). -/
 def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
     Stepping := Id.run do
   let mut st := st
   let (ii, _) := taskIndex st.s.tasks id
   let mut input := st.s.tasks.getD ii default
-  if place != input.«at» then
-    st := mootOwed st (fun o => o.task == input.id && o.place == input.«at») Core.NoLongerWanted
+  st := leftFrom st input place
   input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
   st := { st with s.tasks := putTask st.s.tasks ii input }
   let owed := st.effects.length
@@ -397,8 +396,8 @@ def returnPlace (t : Task) (returnTo : Int64) : Int64 :=
     if target != 0 then target else t.«at»
 
 /-- Go's `returnWork`. A return to another place than the task's leaves its place: each start still owed to it there
-is mooted, no longer wanted, before the return writes it (LEGION 2026-12-19 04:37:14Z); a return to its own place, the
-step run again, leaves nothing, and its entry withdraws the start owed there as any entry does. -/
+is mooted, no longer wanted, before the return writes it (`leftFrom`, LEGION 2026-12-19 04:37:14Z); a return to its
+own place, the step run again, leaves nothing, and its entry withdraws the start owed there as any entry does. -/
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
@@ -412,8 +411,7 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
   let target := returnPlace t returnTo
   if target == 0 then
     return st
-  if target != t.«at» then
-    st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
+  st := leftFrom st t target
   t := { t with wait := "" }
   let worked := { worked with result := ResultFailed, returnedTo := target }
   t := { t with «at» := target, pass := t.pass + 1 }

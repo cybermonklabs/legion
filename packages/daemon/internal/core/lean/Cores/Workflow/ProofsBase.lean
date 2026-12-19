@@ -436,6 +436,17 @@ theorem mem_emitted_close {issue outcome : String} {last : Core.EffectID} {l : L
   rw [hf]
   rfl
 
+/-- What a task's leaving writes (`leftFrom`, LEGION 2026-12-19 04:37:14Z): only Owed, LastEffect and the moots it
+appends. -/
+theorem leftFrom_eq (st : Stepping) (t : Task) (d : Int64) :
+    ∃ ow L m, leftFrom st t d = { st with s := { st.s with owed := ow, lastEffect := L }, effects := st.effects ++ m } ∧
+      ∀ e ∈ m, e.kind = EffectMoot ∧ e.moot.by_ = Core.NoLongerWanted := by
+  unfold leftFrom
+  split
+  · rw [mootOwed_eq]
+    exact ⟨_, _, _, rfl, fun e he => mem_emitted_moot he⟩
+  · exact ⟨st.s.owed, st.s.lastEffect, [], by rw [List.append_nil], by simp⟩
+
 /-! ### The step's methods -/
 
 theorem emit_eq (st : Stepping) (e : Effect) :
