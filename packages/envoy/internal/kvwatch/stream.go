@@ -96,7 +96,8 @@ const (
 
 // confirmStream reads the bucket's stream for generation and acts on what it finds: the stream
 // probe's read (probe), the gate's before a record is applied (confirmation), and the check before
-// a read completes (streamBeforeCompletion, for completeRead and finishWaitedRead). The request is sent outside the locks, and its answer compared
+// a read completes (streamBeforeCompletion, for completeRead and finishWaitedRead). The request is
+// sent outside the locks, and its answer compared
 // under mu with the stream generation's watch installed, so an answer for a generation since
 // replaced or stopped changes nothing. The read counts as in flight from before its send until its
 // finding is recorded (confirming), so a record or a probe that waited for it acts on that finding.
@@ -113,15 +114,9 @@ const (
 // report, and only a run of them longer than the stale bound stops the copy following (unread).
 // A finding that starts a re-read logs one INFO line, as does one that stops a copy following a
 // deleted bucket, so a probe that finds the same thing again logs nothing; a run of failures that
-// ends the copy's following logs one WARN line.
-func (w *Watcher) confirmStream(generation uint64) streamCheck {
-	check, _ := w.confirmStreamState(generation)
-	return check
-}
-
-// confirmStreamState is confirmStream, and with streamSame the stream's state that read found (the
-// zero state with any other finding).
-func (w *Watcher) confirmStreamState(generation uint64) (streamCheck, bus.StreamState) {
+// ends the copy's following logs one WARN line. With streamSame it also returns the stream's state
+// that read found, the zero state with any other finding.
+func (w *Watcher) confirmStream(generation uint64) (streamCheck, bus.StreamState) {
 	w.mu.Lock()
 	if generation != w.generation || w.stopped {
 		w.mu.Unlock()
@@ -229,7 +224,7 @@ func (w *Watcher) probe(generation uint64) {
 	w.mu.RUnlock()
 	if inflight != nil {
 		<-inflight
-	} else if w.confirmStream(generation) == streamMoot {
+	} else if check, _ := w.confirmStream(generation); check == streamMoot {
 		return
 	}
 	w.mu.Lock()

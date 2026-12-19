@@ -38,6 +38,11 @@ type leaderReads struct {
 	fail  *atomic.Bool
 }
 
+// newLeaderReads is kv's legacy handle counting its leader reads, none failing yet.
+func newLeaderReads(kv bus.KeyValue) leaderReads {
+	return leaderReads{KeyValue: kv.Legacy(), real: kv, calls: &atomic.Int32{}, fail: &atomic.Bool{}}
+}
+
 func (k leaderReads) LastRevisionFromLeader(ctx context.Context, keys string) (uint64, error) {
 	k.calls.Add(1)
 	if k.fail.Load() {
@@ -58,7 +63,7 @@ func TestAReadWhoseNewestRecordCannotBeReadCompletesNothingAndIsReadAgain(t *tes
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
 	putKeys(t, kv, "a.one", "b.unwatched")
-	leader := leaderReads{KeyValue: kv.Legacy(), real: kv, calls: &atomic.Int32{}, fail: &atomic.Bool{}}
+	leader := newLeaderReads(kv)
 	leader.fail.Store(true)
 	failedWatch := func(context.Context, jetstream.KeyValue) (jetstream.KeyWatcher, error) {
 		return nil, errors.New("planted: the re-read's watch was refused")
@@ -136,7 +141,7 @@ func TestAWatcherOfSomeKeysWaitsOnlyForTheNewestRecordOfItsKeys(t *testing.T) {
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
 	putKeys(t, kv, "a.one", "b.unwatched")
-	leader := leaderReads{KeyValue: kv.Legacy(), real: kv, calls: &atomic.Int32{}, fail: &atomic.Bool{}}
+	leader := newLeaderReads(kv)
 	into := newSeen()
 	timers := &pending{}
 	w := kvwatch.New("test cache", bus.NewKeyValue(leader, kv.WatchHandle(), kv.Streams()), into, kvwatch.WithKeys("a.*"),
@@ -164,7 +169,7 @@ func TestAReadThatAppliedItsStreamsLastRecordReadsNoNewestRecord(t *testing.T) {
 	t.Parallel()
 	_, kv := bucket(t, testnats.URL(t))
 	putKeys(t, kv, "one", "two")
-	leader := leaderReads{KeyValue: kv.Legacy(), real: kv, calls: &atomic.Int32{}, fail: &atomic.Bool{}}
+	leader := newLeaderReads(kv)
 	w := kvwatch.New("test cache", bus.NewKeyValue(leader, kv.WatchHandle(), kv.Streams()), newSeen(), kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(w.Stop)
 	w.Start()
@@ -184,7 +189,7 @@ func TestAStreamReadAnsweredWithNoLeaderVouchesForNoRead(t *testing.T) {
 	t.Parallel()
 	_, kv := bucket(t, testnats.URL(t))
 	putKeys(t, kv, "one")
-	leader := leaderReads{KeyValue: kv.Legacy(), real: kv, calls: &atomic.Int32{}, fail: &atomic.Bool{}}
+	leader := newLeaderReads(kv)
 	leader.fail.Store(true)
 	into := newSeen()
 	into.hold("gone")

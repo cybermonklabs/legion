@@ -4,9 +4,11 @@ body: |-
   while the read scanned. A session another listener registered as this listener's session registry
   began a read -- after the read's consumer was made, before its scan ended -- was left out of
   GET /v1/sessions once the copy could be served, until the record's delivery, and a read could
-  sweep such a row. Each read now reads, from the bucket stream's leader, the newest record of the
-  keys it watches once its scan has ended, and completes only once its consumer has delivered it;
-  one whose consumer delivers nothing for the scan idle timeout meanwhile is read again. A read
+  sweep such a row. Each read now holds, once its scan has ended, every record stored before then:
+  where the bucket stream's leader reports nothing past what the read applied it completes at once,
+  and otherwise it reads the newest record of the keys it watches from the leader and completes only
+  once its consumer has delivered it; one whose consumer delivers nothing for the scan idle timeout
+  meanwhile is read again. A read
   that waited reads its bucket's stream again before it completes, and one whose bucket was
   deleted or created again meanwhile completes nothing; the new bucket is read whole. A listener's
   start gate (the cache's readiness) waits for such a read to end, so it finds a copy the read

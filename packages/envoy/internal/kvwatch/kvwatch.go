@@ -270,10 +270,9 @@ type Watcher struct {
 	staleSince    time.Time
 	// reading is set while the current generation's read is under way: installed, not yet ended -
 	// its scan's end and any wait past it for its consumer (completeRead's settle) - and nothing has
-	// taken from it the right to complete: a stream read that found the bucket recreated or deleted
-	// (confirmStream's stopFollowing), a re-read armed in its place (readAgainLater), or the
-	// watcher's own end (recordEnd). Check and Disconnected take that right through err and the
-	// disconnect count (completes). Start sets
+	// taken from it the right to complete: a stream read that found the bucket recreated or deleted,
+	// a Check that found a recreate, or a Disconnected (each through stopFollowing), a re-read armed
+	// in its place (readAgainLater), or the watcher's own end (recordEnd). Start sets
 	// it before it arms the first watch, which is a read under way from the moment it is ordered:
 	// until that watch installs its own read or fails, the copy is one a Rewatch would repair
 	// nothing of, and NeedsRead must not report it.
@@ -745,7 +744,7 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 				scanning = false
 				// A wait the read arms past its scan's end (completeRead) is measured from here,
 				// recorded before the wait is armed, so its first expiry is measured from the
-				// scan's end and never from a time the wait's own arm came after.
+				// scan's end and never from a time after the wait was armed.
 				last = w.now()
 				settle = w.endScan(generation, read, scan, started, false, idle)
 			}

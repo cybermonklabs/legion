@@ -1,6 +1,7 @@
-// A read's completion: once its scan has ended, a read confirms its stream, reads the newest record
-// of its keys from the stream's leader, waits for its consumer to deliver it, and only then has the
-// cache sweep and records that the copy follows its bucket. consume, in kvwatch.go, drives it.
+// A read's completion: once its scan has ended, a read confirms its stream and, unless the stream's
+// leader answered that it holds nothing past what the read applied, reads the newest record of its
+// keys from the stream's leader and waits for its consumer to deliver it; only then does it have the
+// cache sweep and record that the copy follows its bucket. consume, in kvwatch.go, drives it.
 
 package kvwatch
 
@@ -85,7 +86,7 @@ func (w *Watcher) finishWaitedRead(generation uint64, read Read) {
 }
 
 // streamBeforeCompletion reads the bucket's stream before generation's read completes, while the
-// read may still complete (completes), and reports what it found (confirmStreamState), or
+// read may still complete (completes), and reports what it found (confirmStream), or
 // streamMoot, sending nothing, for a read that may not: one a probe's finding, a disconnect or a
 // stop took that right from, which finishRead then refuses. Another stream, or none, stops the
 // copy following, and a recreated bucket is read again (confirmStream); a stream read that fails
@@ -98,7 +99,7 @@ func (w *Watcher) streamBeforeCompletion(generation uint64) (streamCheck, bus.St
 	if !completes {
 		return streamMoot, bus.StreamState{}
 	}
-	check, state := w.confirmStreamState(generation)
+	check, state := w.confirmStream(generation)
 	if check == streamUnread {
 		w.readAgainLater(generation, unconfirmedCause)
 	}
@@ -187,7 +188,8 @@ func (w *Watcher) finishRead(generation uint64, read Read) {
 // reading: a stream read that finds the bucket recreated or deleted, whoever sent it, the read
 // itself or the probe (confirmStream, stopFollowing), a Check that finds a recreate or a
 // Disconnected (stopFollowing), a re-read armed in its place (readAgainLater) and the watcher's
-// own end (recordEnd); the error and disconnect terms say the same of those last three.
+// own end (recordEnd). The error term says the same of a Check's recreate and the watcher's own
+// end, and the disconnect term of a Disconnected.
 func (w *Watcher) completes(generation uint64) bool {
 	return generation == w.generation && w.reading && !w.stopped && w.err == nil && w.disconnects == w.readDisconnects
 }

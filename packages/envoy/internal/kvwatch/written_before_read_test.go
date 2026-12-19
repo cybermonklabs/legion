@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -227,7 +229,7 @@ func TestAReadWaitingForItsNewestRecordCompletesNothingOnceItsBucketWasRecreated
 			conn, kv := bucket(t, testnats.URL(t))
 			sentinelApplied := make(chan struct{})
 			into := newSeen()
-			streams := &probeBesideRead{JetStream: kv.Streams()}
+			streams := &probeBesideRead{HeldStreamRead: kvwatchtest.NewHeldStreamRead(t, kv.Streams())}
 			r := startHeldRead(t, kv, heldReadSetup{
 				into: into,
 				cache: withApply{seen: into, before: func(entry natsgo.KeyValueEntry) {
@@ -252,12 +254,13 @@ func TestAReadWaitingForItsNewestRecordCompletesNothingOnceItsBucketWasRecreated
 			}
 			if found.inside {
 				probed := make(chan struct{})
-				sent := streams.holdNext(t, installedOn, probed)
+				streams.Hold()
 				go func() {
 					defer close(probed)
 					probe.fire()
 				}()
-				testwait.Receive(t, "the probe's read of the stream to be sent", sent)
+				testwait.Receive(t, "the probe's read of the stream to be sent", streams.Reached())
+				streams.answerStale(installedOn, probed)
 			}
 			r.held.deliverLater()
 			offer(t, "the held watch to take the record sent after the held one", r.held.inject, jetStreamEntry(t, wrap(t, conn, recreated), "fresh"))
@@ -270,66 +273,45 @@ func TestAReadWaitingForItsNewestRecordCompletesNothingOnceItsBucketWasRecreated
 	}
 }
 
-// probeBesideRead is a JetStream that lands the probe's finding inside the read's own stream read.
-// Once holdNext arms it, the next read of the bucket's stream (the probe's) is held. The read after
-// it (the read's own, before its completion) lets the held one go, waits until the probe has
+// probeBesideRead lands the probe's finding inside the read's own stream read. Its held read
+// (kvwatchtest.HeldStreamRead's Hold) is the probe's. The read after it, once answerStale arms it
+// (the read's own, before its completion), lets the held one go, waits until the probe has
 // recorded what it found (probed), and is answered with installedOn, the stream the read was
-// installed on, as a read the server answered before the recreate reached it would be. Every
-// other read is the server's, and a held read is let go when the test ends.
+// installed on, as a read the server answered before the recreate reached it would be. Every other
+// read is the server's.
 type probeBesideRead struct {
-	jetstream.JetStream
-	mu          sync.Mutex
-	step        int
+	*kvwatchtest.HeldStreamRead
+	stale atomic.Pointer[staleAnswer]
+}
+
+// staleAnswer is the stream probeBesideRead answers the read's own stream read with, once the
+// probe has recorded its finding.
+type staleAnswer struct {
 	installedOn *jetstream.StreamInfo
-	sent, held  chan struct{}
-	letGo       func()
 	probed      <-chan struct{}
 }
 
-// holdNext arms k, and returns the channel closed once the held read is sent.
-func (k *probeBesideRead) holdNext(t *testing.T, installedOn *jetstream.StreamInfo, probed <-chan struct{}) <-chan struct{} {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	held := make(chan struct{})
-	var once sync.Once
-	k.step, k.installedOn, k.sent, k.held, k.probed = 1, installedOn, make(chan struct{}), held, probed
-	k.letGo = func() { once.Do(func() { close(held) }) }
-	t.Cleanup(k.letGo)
-	return k.sent
+// answerStale arms k's next read to answer with installedOn once probed closes.
+func (k *probeBesideRead) answerStale(installedOn *jetstream.StreamInfo, probed <-chan struct{}) {
+	k.stale.Store(&staleAnswer{installedOn: installedOn, probed: probed})
 }
 
 func (k *probeBesideRead) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
-	k.mu.Lock()
-	step := k.step
-	switch step {
-	case 1:
-		k.step = 2
-		close(k.sent)
-	case 2:
-		k.step = 0
+	answer := k.stale.Swap(nil)
+	if answer == nil {
+		return k.HeldStreamRead.Stream(ctx, name)
 	}
-	held, letGo, probed, installedOn := k.held, k.letGo, k.probed, k.installedOn
-	k.mu.Unlock()
-	switch step {
-	case 1:
-		select {
-		case <-held:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	case 2:
-		letGo()
-		select {
-		case <-probed:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+	k.Let()
+	select {
+	case <-answer.probed:
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	stream, err := k.JetStream.Stream(ctx, name)
-	if err != nil || step != 2 {
-		return stream, err
+	stream, err := k.HeldStreamRead.JetStream.Stream(ctx, name)
+	if err != nil {
+		return nil, err
 	}
-	return staleStream{Stream: stream, info: installedOn}, nil
+	return staleStream{Stream: stream, info: answer.installedOn}, nil
 }
 
 // streamInfo is kv's bucket's stream as the server answers it now.
