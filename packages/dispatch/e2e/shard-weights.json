@@ -1311,7 +1311,7 @@
         "picker keeps a pick on screen: the priority on the project board, over a list read that answers while its save is out": 6.41,
         "project list rows and board cards set an issue's priority in place": 3.85,
         "the board groups into priority swimlanes on a toggle that persists per signed-in user, and dragging across lanes reassigns priority": 4.72,
-        "the board is the kanban: whole-card drag orders List and Board alike, Icebox and Done collapse behind a toggle @pr": 10.59,
+        "the board is the kanban: whole-card drag orders List and Board alike, Icebox and Done collapse behind a toggle": 10.59,
         "v toggles List and Board; Shift+J/K rank a focused card through the one move path; o, Enter, p and Escape work the card; Space lifts nothing": 5.02
       },
       "broadcast.e2e.ts": {
