@@ -2860,7 +2860,7 @@ describe("A long body parsed in the worker", () => {
       await act(() => worker.answer(2));
 
       // Each task leaves the whole prior body or a growing part of its replacement: what the
-      // element holds is read as each task is taken, then the whole body the wait ends on.
+      // element holds is read as each task is taken, and once more where the wait ends.
       const seen: number[] = [];
       const held = (): number => topParagraphs(view.container).length;
       await turnsUntil("the replacing paint's body whole", () => held() === paragraphs + 101, {
@@ -2870,7 +2870,7 @@ describe("A long body parsed in the worker", () => {
           return act(nextTask);
         },
       });
-      seen.push(paragraphs + 101);
+      seen.push(held());
       const filling = seen.findIndex((count) => count !== paragraphs + 1);
       expect(seen.slice(0, filling)).toEqual(seen.slice(0, filling).map(() => paragraphs + 1));
       expect(seen.slice(filling)).toEqual([...seen.slice(filling)].sort((a, b) => a - b));
