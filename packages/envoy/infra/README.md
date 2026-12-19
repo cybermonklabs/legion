@@ -1971,7 +1971,7 @@ Unset, neither variable renders and nothing is checked, and `clusterOnly` refuse
 
 Production's values, from its instance (`max_connections` 800, 3 reserved for a superuser, and each database's backends) and the configuration of each process that connects, each at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
-The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`, 640 in this build: raise it with that constant.
+The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
 The other Dispatch processes in this baseline are the migration runner's lock watch (1), `versions` (1) and the operator's read login (2), which are 4 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
 Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 64 (`store.sharedPoolSize`), one detached migration connection and one lock watch total at most 66, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
@@ -1988,28 +1988,28 @@ It starts no document service or permanent listener.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 165 less 3, 632.
-With no backfill Job or restore/conversion operator declared the account holds 640 + 4 = 644, 12 above it, so at today's `max_connections` the component refuses the account, and the deployment must first make it fit (below).
-At `max_connections` 840 the instance's budget is 840 less 165 less 3, 672; the account fits, and the component accepts:
+With no backfill Job or restore/conversion operator declared the account holds 5 × `dispatchConnectionsPerPod` + 4, which this build's constant puts above 632, so at today's `max_connections` the component refuses the account until the deployment makes it fit (below).
+A block of this shape, with `roles.server` at 5 × `dispatchConnectionsPerPod` and a `maxConnections` that covers the account, is accepted:
 
 ```yaml
 connectionBudget:
   maxConnections: 840
   otherDatabases: 165
   roles:
-    server: 640
+    server: 640 # 5 × dispatchConnectionsPerPod
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
     - { kind: versions, count: 1, connections: 1 }
     - { kind: dispatch-read, count: 1, connections: 2 }
 ```
 
-With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 66 }` or `- { kind: backfill-graph-store, count: 1, connections: 66 }` takes the account to 710, 38 above that budget, and with both to 776, 104 above it; the preview refuses each such account, naming each kind with its count and connections, the total and the budget.
-The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at today's 800 leaves a budget of 604, 40 under the 644.
-So the deployment either raises the instance's `max_connections` to cover the account, 840 for 644 beside 193 and 3, 906 with one of the two Jobs and 972 with both;
+With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 66 }` or `- { kind: backfill-graph-store, count: 1, connections: 66 }` adds 66 to the account, and with both 132; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
+The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at today's 800 leaves a budget of 604.
+So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 66 on top;
 or lowers the app's pools once `DISPATCH_POOL_SIZE_*` makes them settings, since the load stack held at most 44 of the `requests` pool's 64 open and 12 of the `leases` pool's 32 (33 in this build);
 or keeps the daemons' pools within the 165, or each Job out of a roll and the two Jobs out of one apply.
 
-Once the account fits, the app pods render `DISPATCH_CONNECTION_BUDGET=640` and `DISPATCH_CONNECTION_PROCESSES=5`.
+Once the account fits, the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.
 
 `natsInCluster`, `false` by default, has the app's `envoy-dispatch` and the listener's
 `envoy-listener` dial `natsUrl` themselves, at an address their own cluster resolves, rather than
