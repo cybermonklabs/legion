@@ -1,6 +1,6 @@
 {
   "id": "step-notice",
-  "protocol": "the notice core: each notice delivered to its recipient, sent to the controller, written on its issue with one alert, or written into the outage item (internal/core/notice)",
+  "protocol": "the notice core: each notice delivered to its recipient, or written on its issue with one alert; no agent carries it, the controller included (internal/core/notice)",
   "owner": "INFRA-6532",
   "limit": "5m",
   "code": [
@@ -70,9 +70,19 @@
       "test": "TestLean_exactly_one_on_expiry"
     },
     {
-      "name": "Notice.exactly_one_at_controller",
+      "name": "Notice.controller_never_carries",
       "module": "Cores.Notice.Proofs",
-      "test": "TestLean_exactly_one_at_controller"
+      "test": "TestLean_controller_never_carries"
+    },
+    {
+      "name": "Notice.moved_on_once",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_moved_on_once"
+    },
+    {
+      "name": "Notice.runner_keep_within",
+      "module": "Cores.Notice.Proofs",
+      "test": "TestLean_runner_keep_within"
     },
     {
       "name": "Notice.no_escalation_after_take",
@@ -145,24 +155,24 @@
       "test": "TestLean_ConflictRows_not_delivered_publishes_again"
     },
     {
-      "name": "Notice.ConflictRows.holder_refusal_to_controller",
+      "name": "Notice.ConflictRows.holder_refusal_to_issue",
       "module": "Cores.Notice.ConflictRows",
-      "test": "TestLean_ConflictRows_holder_refusal_to_controller"
+      "test": "TestLean_ConflictRows_holder_refusal_to_issue"
     },
     {
-      "name": "Notice.ConflictRows.denied_to_controller",
+      "name": "Notice.ConflictRows.denied_to_issue",
       "module": "Cores.Notice.ConflictRows",
-      "test": "TestLean_ConflictRows_denied_to_controller"
+      "test": "TestLean_ConflictRows_denied_to_issue"
     },
     {
-      "name": "Notice.ConflictRows.no_subscriber_kept_then_controller",
+      "name": "Notice.ConflictRows.no_subscriber_kept_then_issue",
       "module": "Cores.Notice.ConflictRows",
-      "test": "TestLean_ConflictRows_no_subscriber_kept_then_controller"
+      "test": "TestLean_ConflictRows_no_subscriber_kept_then_issue"
     },
     {
-      "name": "Notice.ConflictRows.no_claim_to_controller",
+      "name": "Notice.ConflictRows.no_claim_to_issue",
       "module": "Cores.Notice.ConflictRows",
-      "test": "TestLean_ConflictRows_no_claim_to_controller"
+      "test": "TestLean_ConflictRows_no_claim_to_issue"
     },
     {
       "name": "Notice.ConflictRows.released_delivers_and_starts",
@@ -170,14 +180,14 @@
       "test": "TestLean_ConflictRows_released_delivers_and_starts"
     },
     {
-      "name": "Notice.ConflictRows.paused_to_controller",
+      "name": "Notice.ConflictRows.paused_to_issue",
       "module": "Cores.Notice.ConflictRows",
-      "test": "TestLean_ConflictRows_paused_to_controller"
+      "test": "TestLean_ConflictRows_paused_to_issue"
     },
     {
-      "name": "Notice.ConflictRows.paused_with_controller_to_outage",
+      "name": "Notice.ConflictRows.paused_with_controller_to_issue",
       "module": "Cores.Notice.ConflictRows",
-      "test": "TestLean_ConflictRows_paused_with_controller_to_outage"
+      "test": "TestLean_ConflictRows_paused_with_controller_to_issue"
     },
     {
       "name": "Notice.ConflictRows.paused_controller_first_never_published",
@@ -185,9 +195,9 @@
       "test": "TestLean_ConflictRows_paused_controller_first_never_published"
     },
     {
-      "name": "Notice.ConflictRows.paused_owner_first_publishes",
+      "name": "Notice.ConflictRows.paused_owner_first_to_issue",
       "module": "Cores.Notice.ConflictRows",
-      "test": "TestLean_ConflictRows_paused_owner_first_publishes"
+      "test": "TestLean_ConflictRows_paused_owner_first_to_issue"
     },
     {
       "name": "Notice.ExpiryRows.dead_letter_in_time",
@@ -235,9 +245,9 @@
       "test": "TestLean_ExpiryRows_holder_receipt_ends"
     },
     {
-      "name": "Notice.ExpiryRows.holder_dead_letter_escalates",
+      "name": "Notice.ExpiryRows.holder_dead_letter_to_issue",
       "module": "Cores.Notice.ExpiryRows",
-      "test": "TestLean_ExpiryRows_holder_dead_letter_escalates"
+      "test": "TestLean_ExpiryRows_holder_dead_letter_to_issue"
     },
     {
       "name": "Notice.ExpiryRows.republish_keeps_time_left",
@@ -273,6 +283,11 @@
       "name": "Notice.ExactlyOne.controller_two_clock_case",
       "module": "Cores.Notice.ExactlyOne",
       "test": "TestLean_ExactlyOne_controller_two_clock_case"
+    },
+    {
+      "name": "Notice.ExactlyOne.at_once_two_clock_ctl",
+      "module": "Cores.Notice.ExactlyOne",
+      "test": "TestLean_ExactlyOne_at_once_two_clock_ctl"
     }
   ],
   "faults": [
@@ -570,7 +585,7 @@
       "id": "e4-controller-keep-clock",
       "kind": "lean",
       "module": "Cores.Notice.Faults.E4ControllerKeepClock",
-      "refutes": "Notice.exactly_one_at_controller",
+      "refutes": "Notice.exactly_one_on_expiry",
       "witness": "Notice.Faults.E4ControllerKeepClock.refutes",
       "test": "TestLean_Faults_E4ControllerKeepClock_refutes",
       "valid": "Notice.Faults.E4ControllerKeepClock.control",
@@ -665,6 +680,76 @@
       "test": "TestLean_Faults_G1SubGrainKeep_refutes",
       "valid": "Notice.Faults.G1SubGrainKeep.control_floor",
       "valid_test": "TestLean_Faults_G1SubGrainKeep_control_floor"
+    },
+    {
+      "id": "c4-controller-carries",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.C4ControllerCarries",
+      "refutes": "Notice.controller_never_carries",
+      "witness": "Notice.Faults.C4ControllerCarries.refutes",
+      "test": "TestLean_Faults_C4ControllerCarries_refutes",
+      "valid": "Notice.Faults.C4ControllerCarries.control",
+      "valid_test": "TestLean_Faults_C4ControllerCarries_control"
+    },
+    {
+      "id": "c4-controller-carries-delivered",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.C4ControllerCarries",
+      "refutes": "Notice.controller_never_carries",
+      "witness": "Notice.Faults.C4ControllerCarries.refutes",
+      "test": "TestLean_Faults_C4ControllerCarries_refutes",
+      "valid": "Notice.Faults.C4ControllerCarries.control_delivered",
+      "valid_test": "TestLean_Faults_C4ControllerCarries_control_delivered"
+    },
+    {
+      "id": "c4-controller-carries-upgrade",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.C4ControllerCarries",
+      "refutes": "Notice.controller_never_carries",
+      "witness": "Notice.Faults.C4ControllerCarries.refutes",
+      "test": "TestLean_Faults_C4ControllerCarries_refutes",
+      "valid": "Notice.Faults.C4ControllerCarries.control_upgrade",
+      "valid_test": "TestLean_Faults_C4ControllerCarries_control_upgrade"
+    },
+    {
+      "id": "d1-double-alert",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.D1DoubleAlert",
+      "refutes": "Notice.moved_on_once",
+      "witness": "Notice.Faults.D1DoubleAlert.refutes",
+      "test": "TestLean_Faults_D1DoubleAlert_refutes",
+      "valid": "Notice.Faults.D1DoubleAlert.control",
+      "valid_test": "TestLean_Faults_D1DoubleAlert_control"
+    },
+    {
+      "id": "d1-double-alert-held",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.D1DoubleAlert",
+      "refutes": "Notice.moved_on_once",
+      "witness": "Notice.Faults.D1DoubleAlert.refutes_held",
+      "test": "TestLean_Faults_D1DoubleAlert_refutes_held",
+      "valid": "Notice.Faults.D1DoubleAlert.control",
+      "valid_test": "TestLean_Faults_D1DoubleAlert_control"
+    },
+    {
+      "id": "k2-runner-keep-as-given",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.K2RunnerKeepAsGiven",
+      "refutes": "Notice.runner_keep_within",
+      "witness": "Notice.Faults.K2RunnerKeepAsGiven.refutes",
+      "test": "TestLean_Faults_K2RunnerKeepAsGiven_refutes",
+      "valid": "Notice.Faults.K2RunnerKeepAsGiven.control",
+      "valid_test": "TestLean_Faults_K2RunnerKeepAsGiven_control"
+    },
+    {
+      "id": "k2-runner-keep-as-given-at-step",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.K2RunnerKeepAsGiven",
+      "refutes": "Notice.runner_keep_within",
+      "witness": "Notice.Faults.K2RunnerKeepAsGiven.refutes",
+      "test": "TestLean_Faults_K2RunnerKeepAsGiven_refutes",
+      "valid": "Notice.Faults.K2RunnerKeepAsGiven.control_at_step",
+      "valid_test": "TestLean_Faults_K2RunnerKeepAsGiven_control_at_step"
     }
   ]
 }

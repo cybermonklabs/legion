@@ -1,23 +1,33 @@
 import Cores.Notice.Cases
 
 /-!
-# E4: the controller stage on the core's own clock: the outage item at the publish's time plus the keep
+# E4: the controller on the core's own clock: a notice moves on at its publish's time plus the keep
 
-Before LEGION's decision of 2026-12-18 08:25Z, the controller stage kept the core's own timer: a
-notice at the controller went into the outage item at its publish there plus Envoy's keep, while
-Envoy kept the controller's copy on its own clock, to its keep's end and then to the walk that drops
-it (`packages/envoy/cmd/listener/role_keep.go:69-84` on #10289's head `2d385593`). So a controller
-session could take Envoy's kept copy after the outage item got the notice: the two clocks LEGION's
-rule removes at the recipient, at the controller stage. LEGION decided that the controller stage
-follows the dead-letter rule too, with the core's timer only as the bound there.
+Before LEGION's decision of 2026-12-18 08:25Z, the controller kept the core's own timer: a notice at
+the controller moved on at its publish there plus Envoy's keep, while Envoy kept the controller's
+copy on its own clock, to its keep's end and then to the walk that drops it
+(`packages/envoy/cmd/listener/role_keep.go:69-84` on #10289's head `2d385593`). So a controller
+session could take Envoy's kept copy after the notice moved on: the two clocks LEGION's rule removes
+at the recipient, at the controller. LEGION decided that the controller follows the dead-letter rule
+too, with the core's timer only as the bound there.
 
 The plant: the model with its bound at the controller put back to the keep. It breaks
-`ExactlyOneAtController` (`refutes`): the notice goes to the controller on role 1's dead letter at
-12, Envoy keeps it there at 13, the plant writes it into the outage item at 22, 12 plus the keep,
-and at 24, before the controller's copy ends at 27 (12 plus the keep plus the lag), Envoy's receipt
-tells that a controller session took it; the controller took the notice throughout, so the outage
-write was no at-once move. `control` proves that the model meets the same instance: it writes
-nothing at 22, and the receipt at 24 ends the notice with no outage write.
+`ExactlyOneOnExpiry` at the controller (`refutes`): a notice addressed to the controller is published
+to it at 0, Envoy keeps it at 1, the plant writes it on its issue with one alert at 10, its publish's
+time plus the keep, and at 12, before the controller's copy ends at 15 (the keep plus the lag),
+Envoy's receipt tells that a controller session took it. The controller took the notice throughout,
+so the plant's move was no at-once move, and it came at no dead letter and before the bound: the
+notice reached both its recipient and its issue page. `control` proves that the model meets the same
+instance: it moves nothing at 10, and the receipt at 12 ends the notice with no issue write and no
+alert.
+
+Restated from `ExactlyOneAtController`, which the owner's answer of 2026-12-19
+(dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39; LEGION's rulings of 00:49Z and
+00:52-00:59Z) deleted with the controller stage. The earlier witness published a notice raised to
+role 1 to the controller on role 1's dead letter, and the plant wrote it into the outage item at the
+controller's keep. No notice raised to a role reaches the controller now (`ControllerNeverCarries`),
+and the core writes no outage item, so the same fault is the controller's own clock for a notice
+addressed to it, which `ExactlyOneOnExpiry` covers now that it states the pair over every recipient.
 -/
 
 namespace Notice.Faults.E4ControllerKeepClock
@@ -38,49 +48,47 @@ def rules : Rules :=
 
 def step : StepFn := rules.step
 
+/-- Addressed to the controller and published to it at 0, kept by Envoy at 1, the plant's keep ends
+at 10, and a controller session takes the kept copy at 12. -/
 def evs : List Event :=
-  [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1, .expired 1 r1 12,
-    .result 1 2 .held 13, .tick 22, .taken 1 .controller 24]
+  [ctlUp, .raise 1 .controller .plain 0, .result 1 1 .held 1, .tick 10, .taken 1 .controller 12]
 
-/-- `ExactlyOneAtController` fails for the plant in `evs`: under Envoy's contract for the
-controller's copy with its end at 27, the plant's first outage write after the publish to the
-controller (event 4, at 12) comes at event 6, at 22, after which the controller still takes the
-notice, and at event 7 a controller session takes the controller's copy. -/
-theorem refutes : ¬ ExactlyOneAtController step := by
+/-- `ExactlyOneOnExpiry` fails for the plant in `evs`: under Envoy's contract for the controller's
+copy with its end at 15, the plant's first move of the notice onto its issue page comes at event 3,
+at 10, after which the controller still takes the notice, and at event 4 Envoy's receipt tells that
+a controller session took the kept copy. -/
+theorem refutes : ¬ ExactlyOneOnExpiry step := by
   intro h
-  have htimes : ∀ e ∈ evs, e.time < 27 := by decide
-  have hkeeps : EnvoyKeeps step l evs 4 1 .controller 12 27 := by
+  have htimes : ∀ e ∈ evs, e.time < 15 := by decide
+  have hkeeps : EnvoyKeeps step l evs 1 1 .controller 0 15 := by
     refine ⟨fun j e _ _ he => htimes e (List.mem_of_getElem? he), fun j te _ he => ?_,
       fun j a w te _ he => ?_, Or.inl (by decide)⟩
     · have := List.mem_of_getElem? he
-      simp [evs, ctlUp, role1, r1] at this
+      simp [evs, ctlUp] at this
     · have := List.mem_of_getElem? he
-      simp [evs, ctlUp, role1, r1] at this
-  have hfirst : ∀ k', 2 ≤ k' → k' < 4 → ¬ (∃ f ∈ effectsAt step l evs k', f.escalates 1 = true) ∧
-      Effect.outage 1 ∉ effectsAt step l evs k' ∧ ¬ ReachedAt step l evs k' 1 := by
-    intro k' h2 h4
-    obtain rfl | rfl : k' = 2 ∨ k' = 3 := by omega
+      simp [evs, ctlUp] at this
+  have first : ∀ m', 1 ≤ m' → m' < 3 →
+      ¬ MovesOn 1 (effectsAt step l evs m') ∧ ¬ ReachedAt step l evs m' 1 := by
+    intro m' h1 h3
+    obtain rfl | rfl : m' = 1 ∨ m' = 2 := by omega
     all_goals decide
-  have hfirst2 : ∀ m', 4 ≤ m' → m' < 6 → Effect.outage 1 ∉ effectsAt step l evs m' ∧
-      ¬ ReachedAt step l evs m' 1 := by
-    intro m' h4 h6
-    obtain rfl | rfl : m' = 4 ∨ m' = 5 := by omega
-    all_goals decide
-  exact (h l evs 2 1 1 0 4 2 10 (.expired 1 r1 12) 27 6 (.tick 22) 7
-    (monotone_of_pairwise (by decide)) (by decide) (by decide) (by decide) (by decide) (by decide)
-    hfirst hkeeps (by decide) (by decide) (by decide) hfirst2 (by decide)
-    (Or.inr ⟨24, by decide⟩)).2.2 (by decide)
+  exact (h l evs 1 1 .controller .plain 0 15 3 (.tick 10) 4 (monotone_of_pairwise (by decide))
+    (by decide) (by decide) hkeeps (by decide) (by decide) (by decide) first (by decide)
+    (Or.inr ⟨12, by decide⟩)).2.2 (by decide)
 
 /--
 info: 'Notice.Faults.E4ControllerKeepClock.refutes' depends on axioms: [propext, Quot.sound]
 -/
 #guard_msgs in #print axioms refutes
 
-/-- The model meets the same instance: it writes nothing at event 6, the receipt at event 7 ends the
-notice, and no event of the run writes it into the outage item. The plant writes it there at 22. -/
-theorem control : effectsAt Notice.step l evs 6 = [] ∧ (stateAt Notice.step l evs 8).notices = [] ∧
-    (∀ k ∈ List.range 8, ∀ f ∈ effectsAt Notice.step l evs k, f ≠ .outage 1) ∧
-    effectsAt step l evs 6 = [.outage 1] := by
+/-- The model meets the same instance: it moves nothing at event 3, the notice still waits at the
+controller after it, the receipt at event 4 ends the notice, and no event of the run writes it on its
+issue or alerts it. The plant writes it on its issue with one alert at 10. -/
+theorem control : effectsAt Notice.step l evs 3 = [] ∧
+    MayWait (stateAt Notice.step l evs 4) .controller .plain ∧
+    (stateAt Notice.step l evs 5).notices = [] ∧
+    (∀ k ∈ List.range 5, ∀ f ∈ effectsAt Notice.step l evs k, f ≠ .issue 1 ∧ f ≠ .alert 1) ∧
+    effectsAt step l evs 3 = [.issue 1, .alert 1] := by
   decide
 
 /--

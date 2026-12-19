@@ -10,12 +10,6 @@ The statements' proofs (`Cores.Notice.Proofs`) rest on these.
 
 namespace Notice
 
-/-- The effects end notice `x` where R42 puts it: a plain notice into the outage item, an upgrade
-notice on its issue with its alert. -/
-def EndEffects (x : Notice) (effs : List Effect) : Prop :=
-  (x.kind = .plain ∧ Effect.outage x.id ∈ effs) ∨
-    (x.kind = .upgrade ∧ Effect.issue x.id ∈ effs ∧ Effect.alert x.id ∈ effs)
-
 /-! ## Holders -/
 
 theorem Holder.takes_iff (h : Holder) : h.takes = true ↔ Takes h := by
@@ -52,9 +46,6 @@ theorem canSend_notices (s : State) (ns : List Notice) (x : Notice) :
 
 /-! ## The decision of one notice -/
 
-theorem toController_target (s : State) (x : Notice) : (toController s x).target = .controller := by
-  simp [toController, Notice.target]
-
 theorem bump_target (x : Notice) : (bump x).target = x.target := rfl
 
 theorem sendTo_id (l : Limits) (s : State) (x : Notice) : ∀ g ∈ sendTo l s x, g.id = x.id := by
@@ -69,88 +60,22 @@ theorem sends_sendTo (l : Limits) (s : State) (x : Notice) (effs : List Effect)
   · exact ⟨_, h, by simp [Effect.deliversAttempt]⟩
   · exact ⟨_, h, by simp [Effect.escalatesAttempt]⟩
 
+/-- A move writes the notice on its issue with its alert and keeps nothing (the owner's answer of
+2026-12-19). -/
+theorem moveOn_eq (l : Limits) (s : State) (x : Notice) :
+    moveOn l s x = (none, [.issue x.id, .alert x.id]) := rfl
+
 theorem moveOn_id (l : Limits) (s : State) (x : Notice) : ∀ g ∈ (moveOn l s x).2, g.id = x.id := by
-  have hs := sendTo_id l s (toController s x)
-  have hf := startFor_id s (toController s x)
-  simp only [toController] at hs hf
-  unfold moveOn
-  split
-  · simp [Effect.id]
-  · simp [Effect.id]
-  · split
-    · intro g hg
-      simp only [List.mem_append] at hg
-      rcases hg with hg | hg
-      · exact hs g hg
-      · exact hf g hg
-    · simp [Effect.id]
+  simp [moveOn, Effect.id]
 
-theorem moveOn_upgrade {l : Limits} {s : State} {x : Notice} (hk : x.kind = .upgrade) :
-    moveOn l s x = (none, [.issue x.id, .alert x.id]) := by
-  simp only [moveOn, hk]
+theorem moveOn_movesOn (l : Limits) (s : State) (x : Notice) : MovesOn x.id (moveOn l s x).2 := by
+  simp [moveOn, MovesOn]
 
-theorem moveOn_plain_controller {l : Limits} {s : State} {x : Notice} (hk : x.kind = .plain)
-    (ht : x.target = .controller) : moveOn l s x = (none, [.outage x.id]) := by
-  simp only [moveOn, hk, ht]
-
-theorem moveOn_plain_role {l : Limits} {s : State} {x : Notice} {r : Role} (hk : x.kind = .plain)
-    (ht : x.target = .role r) :
-    moveOn l s x = if s.controller.takes then
-      (some (toController s x), sendTo l s (toController s x) ++ startFor s (toController s x))
-    else (none, [.outage x.id]) := by
-  simp only [moveOn, hk, ht]
-
-/-- A notice's first publish to the controller asks Envoy for the whole keep, floored to the grain
-(the whole keep itself where the keep is a whole number of grains). -/
-theorem sendTo_toController (l : Limits) (s : State) (x : Notice) :
-    sendTo l s (toController s x) = [.escalate x.id (x.attempts + 1) (l.floor l.keep)] := by
-  unfold sendTo; rw [toController_target]
-  simp [keepLeft, toController]
-
-theorem startFor_toController (s : State) (x : Notice) :
-    startFor s (toController s x) =
-      if s.controller.startable then [.start x.id .controller] else [] := by
-  simp [startFor, toController_target, holderOf]; rfl
-
-/-- Every case of `moveOn`, spelled out. -/
-theorem moveOn_cases (l : Limits) (s : State) (x : Notice) :
-    (x.kind = .upgrade ∧ moveOn l s x = (none, [.issue x.id, .alert x.id])) ∨
-    (x.kind = .plain ∧ x.target = .controller ∧ moveOn l s x = (none, [.outage x.id])) ∨
-    (x.kind = .plain ∧ x.target ≠ .controller ∧ s.controller.takes = false ∧
-      moveOn l s x = (none, [.outage x.id])) ∨
-    (x.kind = .plain ∧ x.target ≠ .controller ∧ s.controller.takes = true ∧
-      moveOn l s x = (some (toController s x), [.escalate x.id (x.attempts + 1) (l.floor l.keep)] ++
-        (if s.controller.startable then [.start x.id .controller] else []))) := by
-  cases hk : x.kind with
-  | upgrade => exact Or.inl ⟨rfl, moveOn_upgrade hk⟩
-  | plain =>
-    cases ht : x.target with
-    | controller => exact Or.inr (Or.inl ⟨rfl, rfl, moveOn_plain_controller hk ht⟩)
-    | role r =>
-      rw [moveOn_plain_role hk ht, sendTo_toController, startFor_toController]
-      by_cases hc : s.controller.takes = true
-      · exact Or.inr (Or.inr (Or.inr ⟨rfl, by simp, hc, by simp [hc]⟩))
-      · have hc' : s.controller.takes = false := by simpa using hc
-        exact Or.inr (Or.inr (Or.inl ⟨rfl, by simp, hc', by simp [hc']⟩))
-
-theorem moveOn_movesOn (l : Limits) (s : State) (x : Notice) :
-    MovesOn x.id x.target x.kind (moveOn l s x).2 := by
-  rcases moveOn_cases l s x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ |
-      ⟨hk, ht, -, he⟩ <;> rw [he] <;> simp [MovesOn, hk, Effect.escalates]
-  exact ht
-
-theorem moveOn_none {l : Limits} {s : State} {x : Notice} (h : (moveOn l s x).1 = none) :
-    EndEffects x (moveOn l s x).2 := by
-  rcases moveOn_cases l s x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ |
-      ⟨hk, -, -, he⟩ <;> rw [he] at h ⊢ <;> simp [EndEffects, hk] at h ⊢
+theorem moveOn_fst (l : Limits) (s : State) (x : Notice) : (moveOn l s x).1 = none := rfl
 
 theorem moveOn_some {l : Limits} {s : State} {x y : Notice} (h : (moveOn l s x).1 = some y) :
-    y = toController s x ∧ x.kind = .plain ∧ x.target ≠ .controller ∧ s.controller.takes = true ∧
-      (moveOn l s x).2 = [.escalate x.id (x.attempts + 1) (l.floor l.keep)] ++
-        (if s.controller.startable then [.start x.id .controller] else []) := by
-  rcases moveOn_cases l s x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ |
-      ⟨hk, ht, hc, he⟩ <;> rw [he] at h <;> simp at h
-  exact ⟨h.symm, hk, ht, hc, by rw [he]⟩
+    False := by
+  simp [moveOn] at h
 
 theorem publish_of_canSend {l : Limits} {s : State} {x : Notice} (h : canSend s x = true) :
     publish l s x = (some (bump x), sendTo l s (bump x) ++ startFor s (bump x)) := by
@@ -169,8 +94,6 @@ theorem mustMove_true {l : Limits} {s : State} {x : Notice} :
     mustMove l s x = true ↔
       x.awaiting = false ∧ (canSend s x = false ∨ x.sent + l.bound x.target ≤ s.now) := by
   cases h : x.awaiting <;> simp [mustMove, h]
-
-theorem toController_awaiting (s : State) (x : Notice) : (toController s x).awaiting = true := rfl
 
 theorem bump_awaiting (x : Notice) : (bump x).awaiting = true := rfl
 
@@ -210,20 +133,14 @@ theorem settle_of_stay {l : Limits} {s : State} {x : Notice} (h : mustMove l s x
 
 theorem canSend_bump (s : State) (x : Notice) : canSend s (bump x) = canSend s x := rfl
 
-theorem canSend_toController {s : State} {x : Notice} (hk : x.kind = .plain)
-    (hc : s.controller.takes = true) : canSend s (toController s x) = true := by
-  unfold canSend; rw [toController_target]; simp [holderOf, hc, toController, hk]
-
 /-- A decision on `x` keeps only `x`, under its id, recipient, kind and creation, and its effects
 name only `x`. -/
 def Keeps (x : Notice) (p : Option Notice × List Effect) : Prop :=
   (∀ y, p.1 = some y → y.id = x.id ∧ y.to = x.to ∧ y.kind = x.kind ∧ y.created = x.created) ∧
   ∀ g ∈ p.2, g.id = x.id
 
-theorem keeps_moveOn (l : Limits) (s : State) (x : Notice) : Keeps x (moveOn l s x) := by
-  refine ⟨fun y hy => ?_, moveOn_id l s x⟩
-  obtain ⟨rfl, -⟩ := moveOn_some hy
-  simp [toController]
+theorem keeps_moveOn (l : Limits) (s : State) (x : Notice) : Keeps x (moveOn l s x) :=
+  ⟨fun _ hy => (moveOn_some hy).elim, moveOn_id l s x⟩
 
 theorem keeps_publish (l : Limits) (s : State) (x : Notice) : Keeps x (publish l s x) := by
   cases h : canSend s x
@@ -277,8 +194,7 @@ theorem settle_some_canSend {l : Limits} {s : State} {x y : Notice} (h : (settle
     · exact Or.inr ha
     · exact Or.inl hc
   · rw [settle_of_move hm] at h
-    obtain ⟨rfl, hk, -, hc, -⟩ := moveOn_some h
-    exact Or.inl (canSend_toController hk hc)
+    exact (moveOn_some h).elim
 
 /-! ## The holders an effect needs -/
 
@@ -309,12 +225,7 @@ theorem effOk_startFor (σ : State) (x : Notice) : ∀ g ∈ startFor σ x, EffO
   unfold startFor; split <;> simp_all [EffOk]
 
 theorem effOk_moveOn (l : Limits) (σ : State) (x : Notice) : ∀ g ∈ (moveOn l σ x).2, EffOk σ g := by
-  rcases moveOn_cases l σ x with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ |
-      ⟨-, -, hc, he⟩ <;> rw [he] <;> clear he
-  · simp [EffOk]
-  · simp [EffOk]
-  · simp [EffOk]
-  · split <;> simp_all [EffOk, holderOf]
+  simp [moveOn, EffOk]
 
 theorem effOk_publish (l : Limits) (σ : State) (x : Notice) : ∀ g ∈ (publish l σ x).2, EffOk σ g := by
   cases h : canSend σ x

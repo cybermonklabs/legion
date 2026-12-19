@@ -12,9 +12,17 @@ and one to a role no session holds waits with no bound (`merge_queue_removal.go:
 The plant: a notice to a role whose claim failed or retired is removed at its raise with no effect,
 and one to a role with no holder waits there, unpublished, with no keep. The wait breaks
 `NoticeReachesSomeone` clause 4 (the raise to a role with no holder moves it nowhere), and the drop
-breaks `NoNoticeDropped` clause 2; the model sends both to the controller at once. `refutes` and
-`refutes_drop` prove that the plant breaks each, and `control` and `control_drop` that the model
-meets the same instances.
+breaks `NoNoticeDropped` clause 2; the model writes both on their issue with one alert at once.
+`refutes` and `refutes_drop` prove that the plant breaks each, and `control` and `control_drop` that
+the model meets the same instances.
+
+Restated for the owner's answer of 2026-12-19
+(dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39: "When Legion cannot start the agent
+that a notice is for", the notice goes on its issue page, with LEGION's rulings of 00:49Z and
+00:52-00:59Z): the model's move at the raise is now that write with its alert, where it was a
+publish to the controller. So `control_drop` now has the model hold nothing after the raise and
+meet clause 2 by `MovesOn`, where before it kept the notice, sent to the controller. The plants and
+the witnesses are as before.
 -/
 
 namespace Notice.Faults.R3ConflictDropped
@@ -52,12 +60,12 @@ info: 'Notice.Faults.R3ConflictDropped.refutes' depends on axioms: [propext]
 #guard_msgs in #print axioms refutes
 
 /-- The model meets the same instance of clause 4: the role cannot take the notice, and the step
-sends it to the controller. The plant keeps it at the role and sends it nowhere. -/
+writes it on its issue with one alert. The plant keeps it at the role and moves it nowhere. -/
 theorem control : find 1 noHolder.notices = none ∧
     ¬ MayWait (Notice.step l noHolder raise).1 r1 .plain ∧
-    MovesOn 1 r1 .plain (Notice.step l noHolder raise).2 ∧
-    (Notice.step l noHolder raise).2 = [.escalate 1 1 10] ∧
-    ¬ MayWait (step l noHolder raise).1 r1 .plain ∧ ¬ MovesOn 1 r1 .plain (step l noHolder raise).2 ∧
+    MovesOn 1 (Notice.step l noHolder raise).2 ∧
+    (Notice.step l noHolder raise).2 = [.issue 1, .alert 1] ∧
+    ¬ MayWait (step l noHolder raise).1 r1 .plain ∧ ¬ MovesOn 1 (step l noHolder raise).2 ∧
     find 1 (step l noHolder raise).1.notices ≠ none := by
   decide
 
@@ -77,11 +85,13 @@ info: 'Notice.Faults.R3ConflictDropped.refutes_drop' depends on axioms: [propext
 -/
 #guard_msgs in #print axioms refutes_drop
 
-/-- The model meets the same instance of clause 2: it keeps the notice, sent to the controller. The
-plant holds nothing and writes nothing. -/
+/-- The model meets the same instance of clause 2: it holds nothing after the raise either, but
+writes the notice on its issue with one alert (`MovesOn`). The plant holds nothing and writes
+nothing. -/
 theorem control_drop : find 1 failedClaim.notices = none ∧
-    find 1 (Notice.step l failedClaim raise).1.notices ≠ none ∧
-    (Notice.step l failedClaim raise).2 = [.escalate 1 1 10] ∧
+    find 1 (Notice.step l failedClaim raise).1.notices = none ∧
+    MovesOn 1 (Notice.step l failedClaim raise).2 ∧
+    (Notice.step l failedClaim raise).2 = [.issue 1, .alert 1] ∧
     find 1 (step l failedClaim raise).1.notices = none ∧ (step l failedClaim raise).2 = [] := by
   decide
 

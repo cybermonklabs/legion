@@ -11,9 +11,11 @@ wait without end too [INFERENCE in `notices-read.md`].
 The plant: a notice to a startable holder is published and a start asked, and it then waits there
 with no keep while the holder stays startable. It breaks `NoticeReachesSomeone` clause 6: in a run
 whose every publish is answered within 1 ms (`AnswersWithin`, `R` = 1), at 16, its raise's time plus
-the bound at its recipient plus `R`, the plant has not moved it on, where the model sends it to the
-controller. `refutes` proves that the plant breaks clause 6 in this run, and `control` that the
-model meets the same instance of it.
+the bound at its recipient plus `R`, the plant has not moved it on, where the model writes it on its
+issue with one alert. Restated from "sends it to the controller": no agent carries a notice, so a
+notice that reached no session within the bound goes onto its issue page (the owner's answer of
+2026-12-19, dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39). `refutes` proves that
+the plant breaks clause 6 in this run, and `control` that the model meets the same instance of it.
 -/
 
 namespace Notice.Faults.F3ComingWaits
@@ -47,12 +49,12 @@ info: 'Notice.Faults.F3ComingWaits.refutes' depends on axioms: [propext, Quot.so
 -/
 #guard_msgs in #print axioms refutes
 
-/-- The model meets the same instance of clause 6: it sends the notice to the controller at event 4.
-The plant delivers it and asks a start at its raise, then does nothing at 16. -/
+/-- The model meets the same instance of clause 6: it writes the notice on its issue with one alert
+at event 4. The plant delivers it and asks a start at its raise, then does nothing at 16. -/
 theorem control : heldAt Notice.step l evs 2 1 = none ∧
-    MovesOn 1 r1 .plain (effectsAt Notice.step l evs 4) ∧
+    MovesOn 1 (effectsAt Notice.step l evs 4) ∧
     effectsAt step l evs 2 = [.deliver 1 1 1 10, .start 1 r1] ∧ effectsAt step l evs 4 = [] ∧
-    effectsAt Notice.step l evs 4 = [.escalate 1 2 10] := by
+    effectsAt Notice.step l evs 4 = [.issue 1, .alert 1] := by
   decide
 
 /--

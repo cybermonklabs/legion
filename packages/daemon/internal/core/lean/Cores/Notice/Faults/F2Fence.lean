@@ -10,10 +10,14 @@ Prod: 8 rows behind BET-661's for 15 hours (`prod-triage.md:162`, `:214`).
 The plant: a notice raised while another notice to its target is held waits unpublished; it is
 published, with its keep starting then, once no earlier held notice waits at that target. It breaks
 `NoticeReachesSomeone` clause 6: in a run whose every publish is answered within 1 ms
-(`AnswersWithin`, `R` = 1), notice 2, raised at 1 behind notice 1, is published at 16 and has not
-moved on at 17, its raise's time plus the bound at its recipient plus `R`, where the model sends it
-to the controller at 16. `refutes` proves that the plant breaks clause 6 in this run, and `control`
-that the model meets the same instance of it.
+(`AnswersWithin`, `R` = 1), notice 2, raised at 1 behind notice 1, is published at 16, once notice 1
+went onto its issue page at 15, and has not moved on at 17, its raise's time plus the bound at its
+recipient plus `R`, where the model writes it on its issue with one alert at 16. Restated from
+"sends it to the controller", and the run's answer at 16 to notice 1's publish to the controller
+replaced by a tick: no agent carries a notice, so notice 1 leaves for its issue page at its bound and
+has no second publish to answer (the owner's answer of 2026-12-19,
+dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39). `refutes` proves that the plant
+breaks clause 6 in this run, and `control` that the model meets the same instance of it.
 -/
 
 namespace Notice.Faults.F2Fence
@@ -36,7 +40,7 @@ def step : StepFn := rules.step
 
 def evs : List Event :=
   [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1, .raise 2 r1 .plain 1,
-    .result 2 1 .held 2, .tick 15, .result 1 2 .held 16, .result 2 1 .held 17]
+    .result 2 1 .held 2, .tick 15, .tick 16, .result 2 1 .held 17]
 
 /-- Clause 6 fails for the plant in `evs`, whose every publish is answered within 1 ms: from the
 raise of notice 2 (event 4, at 1) to event 8 (at 17, the raise's time plus the bound plus 1), no
@@ -54,13 +58,14 @@ info: 'Notice.Faults.F2Fence.refutes' depends on axioms: [propext, Quot.sound]
 -/
 #guard_msgs in #print axioms refutes
 
-/-- The model meets the same instance of clause 6: it sends notice 2 to the controller at event 7.
-The plant takes no act on notice 2 until it delivers it at event 7. -/
+/-- The model meets the same instance of clause 6: it writes notice 2 on its issue with one alert at
+event 7. The plant takes no act on notice 2 until it delivers it at event 7, after notice 1 went onto
+its issue page at event 6. -/
 theorem control : heldAt Notice.step l evs 4 2 = none ∧
-    MovesOn 2 r1 .plain (effectsAt Notice.step l evs 7) ∧
-    effectsAt step l evs 4 = [] ∧ effectsAt step l evs 6 = [.escalate 1 2 10] ∧
+    MovesOn 2 (effectsAt Notice.step l evs 7) ∧
+    effectsAt step l evs 4 = [] ∧ effectsAt step l evs 6 = [.issue 1, .alert 1] ∧
     effectsAt step l evs 7 = [.deliver 2 1 1 10] ∧
-    effectsAt Notice.step l evs 7 = [.escalate 2 2 10] := by
+    effectsAt Notice.step l evs 7 = [.issue 2, .alert 2] := by
   decide
 
 /--

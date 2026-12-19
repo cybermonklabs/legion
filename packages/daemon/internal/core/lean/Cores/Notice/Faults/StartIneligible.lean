@@ -10,8 +10,14 @@ backlog, unlabelled, under such an issue, or in a paused project still takes the
 started for it.
 
 `refutes` proves that the plant breaks `NoStartForIneligible` clause 1 at the raise of a notice to a
-startable holder of an ineligible issue, and `control` that the model starts nothing there and sends
-the notice to the controller.
+startable holder of an ineligible issue, and `control` that the model starts nothing there and
+writes the notice on its issue with one alert.
+
+Restated for the owner's answer of 2026-12-19
+(dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39, with LEGION's rulings of 00:49Z
+and 00:52-00:59Z): a notice its recipient cannot take goes onto its issue page with one alert, so
+`control` now expects that write and that alert from the model, where it expected a publish to the
+controller. The plant and the witness are as before.
 -/
 
 namespace Notice.Faults.StartIneligible
@@ -52,9 +58,9 @@ info: 'Notice.Faults.StartIneligible.refutes' depends on axioms: [propext]
 -/
 #guard_msgs in #print axioms refutes
 
-/-- The model starts nothing for the ineligible holder and sends the notice to the controller; the
-plant delivers it and starts the holder. -/
-theorem control : (Notice.step l before raise).2 = [.escalate 1 1 10] ∧
+/-- The model starts nothing for the ineligible holder and writes the notice on its issue with one
+alert; the plant delivers it and starts the holder. -/
+theorem control : (Notice.step l before raise).2 = [.issue 1, .alert 1] ∧
     (step l before raise).2 = [.deliver 1 1 1 10, .start 1 r1] := by
   decide
 

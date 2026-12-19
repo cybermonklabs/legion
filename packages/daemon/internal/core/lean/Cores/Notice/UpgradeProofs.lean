@@ -1,7 +1,11 @@
 import Cores.Notice.StepProofs
 
 /-!
-# `upgrade_notice_never_to_controller`: which notice an effect is of, and how often
+# Which notice an effect is of, and how often
+
+`upgrade_notice_never_to_controller`, clause 1 of `moved_on_once` (an issue write and an alert, each
+once, in the step that ends the notice), and `controller_never_carries` (every publish and start of
+a notice goes to its own recipient).
 -/
 
 namespace Notice
@@ -270,7 +274,7 @@ theorem named_kind {l : Limits} {s : State} {e : Event} {n : Id} (hu : Unique s)
     · exact absurd hgn ((step_absent hx (fun t k tm h => hr ⟨t, k, tm, h⟩)).2 g hg)
 
 /-- An issue write or an alert of notice `n`, from decision `q` on `x` or the settle after it: `x`
-is an upgrade notice, ends in the step, and each effect goes once. -/
+ends in the step, and each effect goes once. -/
 theorem issue_once_core {σ σ₂ : State} {l : Limits} {x : Notice} {q : Option Notice × List Effect}
     (hd : Dec σ x q) {n : Id} (hxn : x.id = n) {post : Option Notice} {ci ca : Nat}
     (hpost : post = q.1.bind (fun z => (settle l σ₂ z).1))
@@ -278,26 +282,21 @@ theorem issue_once_core {σ σ₂ : State} {l : Limits} {x : Notice} {q : Option
     (hca : ca = q.2.count (.alert n) + q.1.elim 0 (fun z => (settle l σ₂ z).2.count (.alert n)))
     (hsrc : (Effect.issue n ∈ q.2 ∨ Effect.alert n ∈ q.2) ∨
       ∃ z, q.1 = some z ∧ (Effect.issue n ∈ (settle l σ₂ z).2 ∨ Effect.alert n ∈ (settle l σ₂ z).2)) :
-    x.kind = .upgrade ∧ post = none ∧ ci = 1 ∧ ca = 1 := by
+    post = none ∧ ci = 1 ∧ ca = 1 := by
   subst hxn hpost hci hca
   by_cases hP : Effect.issue x.id ∈ q.2 ∨ Effect.alert x.id ∈ q.2
-  · obtain ⟨hk, rfl⟩ := hd.issue hP
-    simp [hk]
+  · obtain rfl := hd.issue hP
+    simp
   · rcases hsrc with h | ⟨z, hz, h⟩
     · exact absurd h hP
     · have hzk := hd.keeps.1 z hz
       have hds := dec_settle l σ₂ z
       rw [← hzk.1] at h
-      obtain ⟨hk, hset⟩ := hds.issue h
+      have hset := hds.issue h
       have hi0 : q.2.count (.issue x.id) = 0 := List.count_eq_zero.mpr (fun h' => hP (Or.inl h'))
       have ha0 : q.2.count (.alert x.id) = 0 := List.count_eq_zero.mpr (fun h' => hP (Or.inr h'))
       rw [hi0, ha0, hz, ← hzk.1]
-      simp [hset, ← hzk.2.2.1, hk]
-
-theorem moveOn_some_plain {l : Limits} {σ : State} {x y : Notice} (h : (moveOn l σ x).1 = some y) :
-    y.kind = .plain := by
-  obtain ⟨rfl, hk, -⟩ := moveOn_some h
-  simpa [toController] using hk
+      simp [hset]
 
 /-- A decision that keeps an upgrade notice keeps it at the target it was at. -/
 theorem onResult_upgrade_target {l : Limits} {σ : State} {x y : Notice} {o : Outcome}
@@ -307,17 +306,17 @@ theorem onResult_upgrade_target {l : Limits} {σ : State} {x y : Notice} {o : Ou
   | held => simp [onResult] at h; subst h; rfl
   | refused _ =>
     have h' : (moveOn l σ x).1 = some y := h
-    rw [moveOn_some_plain h'] at hk; cases hk
+    exact (moveOn_some h').elim
   | failed =>
     rcases failed_cases l σ x with ⟨-, hf⟩ | ⟨-, -, -, hf⟩ | ⟨-, -, -, hf⟩ <;> rw [hf] at h
-    · rw [moveOn_some_plain h] at hk; cases hk
+    · exact (moveOn_some h).elim
     · simp at h; subst h; rfl
     · simp at h; subst h; rfl
 
 theorem expire_upgrade_target {l : Limits} {σ : State} {x y : Notice} {t : Target}
     (h : (expire l σ x t).1 = some y) (hk : y.kind = .upgrade) : y.target = x.target := by
   rcases expire_cases l σ x t with ⟨-, -, he⟩ | he <;> rw [he] at h
-  · rw [moveOn_some_plain h] at hk; cases hk
+  · exact (moveOn_some h).elim
   · simp at h; subst h; rfl
 
 /-- No upgrade notice at the controller before the event's own change, none after it. -/
@@ -332,7 +331,7 @@ theorem mid_no_upgrade_controller (l : Limits) (s : State) (e : Event)
     · have hz' := Option.mem_toList.mp hz
       cases hc : canSend (clocked s (.raise n t k tm)) (fresh (clocked s (.raise n t k tm)) n t k)
       · rw [publish_of_not hc] at hz'
-        rw [moveOn_some_plain hz'] at hk; cases hk
+        exact (moveOn_some hz').elim
       · rw [publish_of_canSend hc] at hz'
         simp at hz'; subst hz'
         intro ht
@@ -357,10 +356,10 @@ theorem mid_no_upgrade_controller (l : Limits) (s : State) (e : Event)
 
 /-- `upgrade_notice_never_to_controller`. -/
 theorem upgradeNoticeNeverToController : UpgradeNoticeNeverToController step := by
-  refine ⟨?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_⟩
   · intro l s e n a kf hu hg
     obtain ⟨k, hk, hp⟩ := named_kind (l := l) (e := e) hu hg rfl (by intro t h; cases h)
-      (fun k => k = .plain) (fun σ x p hd hxn hm => hd.escalate a kf (hxn ▸ hm))
+      (fun k => k = .plain) (fun σ x p hd hxn hm => (hd.escalate a kf (hxn ▸ hm)).1)
     exact hk.trans (congrArg some hp)
   · intro l s e hpre y hy hk ht
     have hy' : y ∈ sweepNotices (settle l (mid l s e).1) (mid l s e).1.notices := hy
@@ -369,46 +368,138 @@ theorem upgradeNoticeNeverToController : UpgradeNoticeNeverToController step := 
     · rw [settle_of_stay hm] at hzy; simp at hzy; subst hzy
       exact mid_no_upgrade_controller l s e hpre z hz hk ht
     · rw [settle_of_move hm] at hzy
-      rw [moveOn_some_plain hzy] at hk; cases hk
-  · intro l s e n hu hia
-    have hci : ∀ t, Effect.issue n ≠ .start n t := by intro t h; cases h
-    have hca : ∀ t, Effect.alert n ≠ .start n t := by intro t h; cases h
-    obtain ⟨g, hg, hgk⟩ : ∃ g ∈ (step l s e).2, g = Effect.issue n ∨ g = Effect.alert n := by
-      rcases hia with h | h
-      · exact ⟨_, h, Or.inl rfl⟩
-      · exact ⟨_, h, Or.inr rfl⟩
-    have hgn : g.id = n := by rcases hgk with rfl | rfl <;> rfl
-    have hgs : ∀ t, g ≠ .start n t := by rcases hgk with rfl | rfl <;> intro t h <;> cases h
-    have pick : ∀ L : List Effect, g ∈ L → Effect.issue n ∈ L ∨ Effect.alert n ∈ L := by
-      intro L hL; rcases hgk with rfl | rfl
-      · exact Or.inl hL
-      · exact Or.inr hL
-    cases hx : find n s.notices with
-    | some x =>
-      have hxn := (find_some hx).2
-      obtain ⟨hr, hsrc⟩ := named_held (l := l) (e := e) hu hx hg hgn hgs
-      have hf := (step_held (l := l) (e := e) hu hx).1
-      obtain ⟨hk, hp, h1, h2⟩ := issue_once_core (dec_evolve l s e x hr) hxn hf
-        (step_count_held hu hx rfl hci) (step_count_held hu hx rfl hca)
+      exact (moveOn_some hzy).elim
+
+/-- Clause 1 of `moved_on_once`: an issue write or an alert of notice `n` in a step is of a notice
+the step holds or raises, which it ends, with each effect once. -/
+theorem moved_once_step (l : Limits) (s : State) (e : Event) (n : Id) (hu : Unique s)
+    (hia : Effect.issue n ∈ (step l s e).2 ∨ Effect.alert n ∈ (step l s e).2) :
+    kindOf s e n ≠ none ∧ find n (step l s e).1.notices = none ∧
+      (step l s e).2.count (.issue n) = 1 ∧ (step l s e).2.count (.alert n) = 1 := by
+  have hci : ∀ t, Effect.issue n ≠ .start n t := by intro t h; cases h
+  have hca : ∀ t, Effect.alert n ≠ .start n t := by intro t h; cases h
+  obtain ⟨g, hg, hgk⟩ : ∃ g ∈ (step l s e).2, g = Effect.issue n ∨ g = Effect.alert n := by
+    rcases hia with h | h
+    · exact ⟨_, h, Or.inl rfl⟩
+    · exact ⟨_, h, Or.inr rfl⟩
+  have hgn : g.id = n := by rcases hgk with rfl | rfl <;> rfl
+  have hgs : ∀ t, g ≠ .start n t := by rcases hgk with rfl | rfl <;> intro t h <;> cases h
+  have pick : ∀ L : List Effect, g ∈ L → Effect.issue n ∈ L ∨ Effect.alert n ∈ L := by
+    intro L hL; rcases hgk with rfl | rfl
+    · exact Or.inl hL
+    · exact Or.inr hL
+  cases hx : find n s.notices with
+  | some x =>
+    have hxn := (find_some hx).2
+    obtain ⟨hr, hsrc⟩ := named_held (l := l) (e := e) hu hx hg hgn hgs
+    have hf := (step_held (l := l) (e := e) hu hx).1
+    obtain ⟨hp, h1, h2⟩ := issue_once_core (dec_evolve l s e x hr) hxn hf
+      (step_count_held hu hx rfl hci) (step_count_held hu hx rfl hca)
+      (by rcases hsrc with h | ⟨z, hz, h⟩
+          · exact Or.inl (pick _ h)
+          · exact Or.inr ⟨z, hz, pick _ h⟩)
+    exact ⟨by rw [kindOf_held hx]; simp, hp, h1, h2⟩
+  | none =>
+    by_cases hr : ∃ t k tm, e = .raise n t k tm
+    · obtain ⟨t, k, tm, rfl⟩ := hr
+      have hf := (step_new (l := l) (t := t) (k := k) (tm := tm) hu hx).1
+      have hsrc := named_new (l := l) hu hx hg hgn
+      obtain ⟨hp, h1, h2⟩ := issue_once_core (dec_publish l _ _) rfl hf
+        (step_count_new hu hx rfl) (step_count_new hu hx rfl)
         (by rcases hsrc with h | ⟨z, hz, h⟩
             · exact Or.inl (pick _ h)
             · exact Or.inr ⟨z, hz, pick _ h⟩)
-      exact ⟨by rw [kindOf_held hx, hk], hp, h1, h2⟩
-    | none =>
-      by_cases hr : ∃ t k tm, e = .raise n t k tm
-      · obtain ⟨t, k, tm, rfl⟩ := hr
-        have hf := (step_new (l := l) (t := t) (k := k) (tm := tm) hu hx).1
-        have hsrc := named_new (l := l) hu hx hg hgn
-        obtain ⟨hk, hp, h1, h2⟩ := issue_once_core (dec_publish l _ _) rfl hf
-          (step_count_new hu hx rfl) (step_count_new hu hx rfl)
-          (by rcases hsrc with h | ⟨z, hz, h⟩
-              · exact Or.inl (pick _ h)
-              · exact Or.inr ⟨z, hz, pick _ h⟩)
-        exact ⟨by rw [kindOf_new hx]; exact congrArg some hk, hp, h1, h2⟩
-      · exact absurd hgn ((step_absent hx (fun t k tm h => hr ⟨t, k, tm, h⟩)).2 g hg)
-  · intro l s e n hu hg
-    obtain ⟨k, hk, hp⟩ := named_kind (l := l) (e := e) hu hg rfl (by intro t h; cases h)
-      (fun k => k = .plain) (fun σ x p hd hxn hm => hd.outage (hxn ▸ hm))
-    exact hk.trans (congrArg some hp)
+      exact ⟨by rw [kindOf_new hx]; simp, hp, h1, h2⟩
+    · exact absurd hgn ((step_absent hx (fun t k tm h => hr ⟨t, k, tm, h⟩)).2 g hg)
+
+/-! ## `controller_never_carries` -/
+
+theorem recipientOf_held {s : State} {e : Event} {n : Id} {x : Notice}
+    (hx : find n s.notices = some x) : recipientOf s e n = some x.to := by
+  simp [recipientOf, hx]
+
+theorem recipientOf_new {s : State} {n : Id} {t : Target} {k : Kind} {tm : Time}
+    (hn : find n s.notices = none) : recipientOf s (.raise n t k tm) n = some t := by
+  simp [recipientOf, hn]
+
+/-- The settle never publishes or starts: it keeps a notice with no effect, or writes it on its
+issue with its alert. -/
+theorem settle_effects (l : Limits) (σ : State) (z : Notice) :
+    ∀ g ∈ (settle l σ z).2, g = .issue z.id ∨ g = .alert z.id := by
+  cases hm : mustMove l σ z
+  · rw [settle_of_stay hm]; simp
+  · rw [settle_of_move hm]; simp [moveOn]
+
+/-- Each effect of the event's own change is of a notice whose recipient is the one the step acts
+on: by a decision on it, or a holder event's start of its recipient. -/
+theorem mid_effect_recipient {l : Limits} {s : State} {e : Event} {g : Effect} (hu : Unique s)
+    (hg : g ∈ (mid l s e).2) :
+    ∃ x : Notice, recipientOf s e g.id = some x.to ∧ x.id = g.id ∧
+      ((∃ σ p, Dec σ x p ∧ g ∈ p.2) ∨ ∃ t, g = .start x.id t ∧ x.target = t) := by
+  rcases mid_cases l s e with ⟨m, t, k, tm, rfl, hf, hm⟩ | ⟨m, a, o, tm, x, rfl, hf, -, hm⟩ |
+      ⟨m, t', tm, x, rfl, hf, hm⟩ | ⟨m, t', tm, x, rfl, hf, hm⟩ | ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;>
+      rw [hm] at hg
+  · have hid : g.id = m := (keeps_publish l _ _).2 g hg
+    refine ⟨fresh (clocked s (.raise m t k tm)) m t k, ?_, hid.symm, Or.inl ⟨_, _, dec_publish l _ _, hg⟩⟩
+    rw [hid, recipientOf_new hf]; rfl
+  · have hid : g.id = x.id := (keeps_onResult l _ x o).2 g hg
+    have hxm := (find_some hf).2
+    refine ⟨x, ?_, hid.symm, Or.inl ⟨_, _, dec_onResult l _ x o, hg⟩⟩
+    rw [hid, hxm, recipientOf_held hf]
+  · have hid : g.id = x.id := (keeps_expire l _ x t').2 g hg
+    have hxm := (find_some hf).2
+    refine ⟨x, ?_, hid.symm, Or.inl ⟨clocked s (.expired m t' tm), _, ?_, hg⟩⟩
+    · rw [hid, hxm, recipientOf_held hf]
+    · rcases expire_cases l (clocked s (.expired m t' tm)) x t' with ⟨-, -, he⟩ | he <;> rw [he]
+      · exact dec_moveOn l _ x
+      · exact ⟨⟨fun y hy => by simp at hy; subst hy; simp, by simp⟩, by simp, by simp, by simp,
+          by simp, fun y hy => by simp at hy; subst hy; exact Or.inl ⟨rfl, rfl, rfl⟩, by simp⟩
+  · simp at hg
+  · obtain ⟨-, z, hz, hzt, rfl⟩ := mem_holderStarts (show g ∈ holderStarts s.notices t h from hg)
+    refine ⟨z, ?_, rfl, Or.inr ⟨t, rfl, hzt⟩⟩
+    exact recipientOf_held (find_of_mem hu hz rfl)
+  · simp at hg
+
+/-- An effect of a step that is no issue write and no alert comes from the event's own change. -/
+theorem step_effect_mid {l : Limits} {s : State} {e : Event} {g : Effect} (hg : g ∈ (step l s e).2)
+    (hi : ∀ n, g ≠ .issue n) (ha : ∀ n, g ≠ .alert n) : g ∈ (mid l s e).2 := by
+  rw [step_snd, List.mem_append] at hg
+  rcases hg with hg | hg
+  · exact hg
+  · obtain ⟨z, -, hz⟩ := mem_sweepEffects.mp hg
+    rcases settle_effects l _ z g hz with h | h
+    · exact absurd h (hi _)
+    · exact absurd h (ha _)
+
+/-- `controller_never_carries`. -/
+theorem controllerNeverCarries : ControllerNeverCarries step := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro l s e n a kf hu hg
+    refine ⟨?_, (Holder.takes_iff _).mp (step_effOk l s e _ hg)⟩
+    obtain ⟨x, hrx, hxi, hdec⟩ := mid_effect_recipient hu
+      (step_effect_mid hg (by intro m h; cases h) (by intro m h; cases h))
+    rcases hdec with ⟨σ, p, hd, hp⟩ | ⟨t, ht, -⟩
+    · have hxn : x.id = n := hxi
+      rw [← hxn] at hp
+      have ht := (hd.escalate a kf hp).2
+      exact hrx.trans (congrArg some ht)
+    · cases ht
+  · intro l s e n r a kf hu hg
+    obtain ⟨x, hrx, hxi, hdec⟩ := mid_effect_recipient hu
+      (step_effect_mid hg (by intro m h; cases h) (by intro m h; cases h))
+    rcases hdec with ⟨σ, p, hd, hp⟩ | ⟨t, ht, -⟩
+    · have hxn : x.id = n := hxi
+      rw [← hxn] at hp
+      exact hrx.trans (congrArg some (hd.deliver r a kf hp))
+    · cases ht
+  · intro l s e n t hu hg
+    obtain ⟨x, hrx, hxi, hdec⟩ := mid_effect_recipient hu
+      (step_effect_mid hg (by intro m h; cases h) (by intro m h; cases h))
+    rcases hdec with ⟨σ, p, hd, hp⟩ | ⟨t', ht, hxt⟩
+    · have hxn : x.id = n := hxi
+      rw [← hxn] at hp
+      exact hrx.trans (congrArg some (hd.start t hp))
+    · cases ht
+      exact hrx.trans (congrArg some hxt)
 
 end Notice

@@ -14,9 +14,12 @@ operator or admission, or a tree in the admission line, holds no role and "has n
 
 The plant: a notice whose target's holder is suspended or not admitted waits there, unpublished and
 with no keep. It breaks `NoticeReachesSomeone` clause 4: the raise of a notice to a suspended owner
-leaves it held at that owner and moves it nowhere, where the model sends it to the controller.
-`refutes` proves that the plant breaks clause 4 at this raise, and `control` that the model meets
-the same instance of it.
+leaves it held at that owner and moves it nowhere, where the model writes it on its issue with one
+alert. Restated from "sends it to the controller": no agent carries a notice, the controller
+included, and a notice whose recipient Legion cannot start goes on its issue page with one post in
+#fleet-alerts (the owner's answer of 2026-12-19,
+dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39). `refutes` proves that the plant
+breaks clause 4 at this raise, and `control` that the model meets the same instance of it.
 -/
 
 namespace Notice.Faults.F1UnheldWaits
@@ -48,11 +51,13 @@ info: 'Notice.Faults.F1UnheldWaits.refutes' depends on axioms: [propext]
 #guard_msgs in #print axioms refutes
 
 /-- The model meets the same instance of clause 4: the owner cannot take the notice, and the step
-sends it to the controller. The plant keeps it at the suspended owner and sends it nowhere. -/
+writes it on its issue with one alert and holds it no more. The plant keeps it at the suspended
+owner and writes nothing. -/
 theorem control : find 1 before.notices = none ∧ ¬ MayWait (Notice.step l before raise).1 r1 .plain ∧
-    MovesOn 1 r1 .plain (Notice.step l before raise).2 ∧
-    (Notice.step l before raise).2 = [.escalate 1 1 10] ∧
-    ¬ MayWait (step l before raise).1 r1 .plain ∧ ¬ MovesOn 1 r1 .plain (step l before raise).2 ∧
+    MovesOn 1 (Notice.step l before raise).2 ∧
+    (Notice.step l before raise).2 = [.issue 1, .alert 1] ∧
+    find 1 (Notice.step l before raise).1.notices = none ∧
+    ¬ MayWait (step l before raise).1 r1 .plain ∧ ¬ MovesOn 1 (step l before raise).2 ∧
     find 1 (step l before raise).1.notices ≠ none := by
   decide
 

@@ -3,7 +3,7 @@ import Cores.Notice.StepTrack
 /-!
 # `no_move_while_awaiting`: a notice whose current publish has no answer stays put
 
-Every publish (`bump`, `toController`) leaves its notice awaiting the answer, and only Envoy's answer
+Every publish (`bump`) leaves its notice awaiting the answer, and only Envoy's answer
 to that publish (`answered`) clears it. A notice that awaits no answer after a step was left by the
 step with no effect of its own, so a step that publishes a notice leaves it awaiting
 (`sends_awaiting`). A notice that awaits an answer is left as it is by every event but that answer:
@@ -17,8 +17,7 @@ theorem publish_some_awaiting {l : Limits} {σ : State} {x z : Notice}
     (h : (publish l σ x).1 = some z) : z.awaiting = true := by
   cases hc : canSend σ x
   · rw [publish_of_not hc] at h
-    obtain ⟨rfl, -⟩ := moveOn_some h
-    rfl
+    exact (moveOn_some h).elim
   · rw [publish_of_canSend hc] at h
     simp at h; subst h; rfl
 
@@ -32,28 +31,24 @@ theorem evolve_not_awaiting {l : Limits} {s : State} {e : Event} {x z : Notice}
     | stored => rfl
     | held => rfl
     | refused w =>
-      obtain ⟨rfl, -⟩ := moveOn_some (l := l) hz
-      simp [toController] at ha
+      exact (moveOn_some (l := l) (s := clocked s e) hz).elim
     | failed =>
       rcases failed_cases l (clocked s e) x with ⟨-, hf⟩ | ⟨-, -, -, hf⟩ | ⟨-, -, -, hf⟩ <;>
         rw [hf] at hz ⊢
-      · obtain ⟨rfl, -⟩ := moveOn_some hz
-        simp [toController] at ha
+      · exact (moveOn_some hz).elim
       · simp at hz; subst hz; simp [bump] at ha
   · rw [he] at hz
-    obtain ⟨rfl, -⟩ := moveOn_some hz
-    simp [toController] at ha
+    exact (moveOn_some hz).elim
   · rw [he] at hz; simp at hz
 
-/-- A settle that leaves a notice awaiting no answer leaves it as it was, with no effect. -/
-theorem settle_not_awaiting {l : Limits} {σ : State} {z y : Notice}
-    (hy : (settle l σ z).1 = some y) (ha : y.awaiting = false) :
-    y = z ∧ (settle l σ z).2 = [] := by
+/-- A settle that keeps a notice leaves it as it was, with no effect: the settle's one move ends
+the notice. -/
+theorem settle_keeps {l : Limits} {σ : State} {z y : Notice}
+    (hy : (settle l σ z).1 = some y) : y = z ∧ (settle l σ z).2 = [] := by
   cases hm : mustMove l σ z
   · rw [settle_of_stay hm] at hy ⊢; simp at hy; exact ⟨hy.symm, rfl⟩
   · rw [settle_of_move hm] at hy
-    obtain ⟨rfl, -⟩ := moveOn_some hy
-    simp [toController] at ha
+    exact (moveOn_some hy).elim
 
 theorem sends_named {y : Notice} {effs : List Effect} (h : Sends y effs) :
     ∃ g ∈ effs, g.id = y.id ∧ ∀ t, g ≠ .start y.id t := by
@@ -85,7 +80,7 @@ theorem sends_awaiting {l : Limits} {s : State} {e : Event} {n : Id} {y : Notice
       | some z =>
         rw [hz] at hy
         simp only [Option.bind_some] at hy
-        obtain ⟨rfl, hset⟩ := settle_not_awaiting hy ha
+        obtain ⟨rfl, hset⟩ := settle_keeps hy
         have hev := evolve_not_awaiting hz ha
         rcases hnamed g hg hgi with h | ⟨t, ht⟩ | ⟨z', hz', h⟩
         · rw [hev] at h; simp at h
@@ -101,7 +96,7 @@ theorem sends_awaiting {l : Limits} {s : State} {e : Event} {n : Id} {y : Notice
         | some z =>
           rw [hz] at hy
           simp only [Option.bind_some] at hy
-          obtain ⟨rfl, -⟩ := settle_not_awaiting hy ha
+          obtain ⟨rfl, -⟩ := settle_keeps hy
           rw [publish_some_awaiting hz] at ha
           cases ha
       · rw [(step_absent hx (fun t k tm h => hr ⟨t, k, tm, h⟩)).1] at hy

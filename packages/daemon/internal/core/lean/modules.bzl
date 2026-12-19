@@ -436,6 +436,8 @@ MODULES = {
         "Cores.Notice.Faults.C1NoControllerWaits",
         "Cores.Notice.Faults.C2ControllerWaits",
         "Cores.Notice.Faults.C3NoControllerDropped",
+        "Cores.Notice.Faults.C4ControllerCarries",
+        "Cores.Notice.Faults.D1DoubleAlert",
         "Cores.Notice.Faults.E1KeepClock",
         "Cores.Notice.Faults.E2ShortBound",
         "Cores.Notice.Faults.E3ExpiredTwice",
@@ -455,6 +457,7 @@ MODULES = {
         "Cores.Notice.Faults.G1SubGrainKeep",
         "Cores.Notice.Faults.H1HolderReached",
         "Cores.Notice.Faults.K1FullKeepRepublish",
+        "Cores.Notice.Faults.K2RunnerKeepAsGiven",
         "Cores.Notice.Faults.ObligationControllerPoint",
         "Cores.Notice.Faults.R1ReleasedDropped",
         "Cores.Notice.Faults.R2KeptOnIssue",
@@ -514,6 +517,12 @@ MODULES = {
     "Cores.Notice.Faults.C3NoControllerDropped": [
         "Cores.Notice.Cases",
     ],
+    "Cores.Notice.Faults.C4ControllerCarries": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.D1DoubleAlert": [
+        "Cores.Notice.Cases",
+    ],
     "Cores.Notice.Faults.E1KeepClock": [
         "Cores.Notice.Cases",
     ],
@@ -569,6 +578,9 @@ MODULES = {
         "Cores.Notice.Cases",
     ],
     "Cores.Notice.Faults.K1FullKeepRepublish": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.K2RunnerKeepAsGiven": [
         "Cores.Notice.Cases",
     ],
     "Cores.Notice.Faults.ObligationControllerPoint": [

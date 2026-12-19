@@ -9,10 +9,8 @@ namespace Notice
 theorem publish_some_sends {l : Limits} {σ : State} {x y : Notice} (h : (publish l σ x).1 = some y) :
     Sends y (publish l σ x).2 := by
   cases hc : canSend σ x
-  · rw [publish_of_not hc] at h ⊢
-    rcases (dec_moveOn l σ x).sent y h with ⟨-, ha, -⟩ | hs
-    · obtain ⟨rfl, -⟩ := moveOn_some h; simp [toController] at ha
-    · exact hs
+  · rw [publish_of_not hc] at h
+    exact (moveOn_some h).elim
   · rw [publish_of_canSend hc] at h ⊢
     simp at h; subst h
     exact sends_sendTo l σ _ _ (fun g hg => List.mem_append_left _ hg)
