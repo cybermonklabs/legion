@@ -115,20 +115,14 @@ func jsonHeld(body []byte) string {
 }
 
 // instructedRewriteBody is the instructions the body of POST /asks/{id}/instructed-rewrites gives,
-// "" where the request carries no body or the body gives none ({}). Unlike decodeJSON, which ignores
-// a member its type does not declare (cmd/dispatch/README.md, "Two builds at once"), it refuses one,
-// 400 INVALID_JSON naming it, and instructions of null: a misspelled "instruction", or instructions
-// a client left unset, would otherwise start a Rewrite that read none and answer 202, the drop with
-// no error the route was made to end.
+// as the decoder read it: "" where the request carries no body, one it declares empty or one of
+// unknown length that holds no byte alike (v2BodyBytes), or where the body gives none ({}). Unlike
+// the decoder, which ignores a member its type does not declare (cmd/dispatch/README.md, "Two
+// builds at once"), it refuses one, 400 INVALID_JSON naming it, and instructions of null: a
+// misspelled "instruction", or instructions a client left unset, would otherwise start a Rewrite
+// that read none and answer 202, the drop with no error the route was made to end.
 func instructedRewriteBody(r *http.Request) (string, error) {
-	if r.ContentLength == 0 {
-		return "", nil
-	}
-	var input askRewriteInput
-	body, err := readJSONBody(r, &input, maxJSONRequestBytes, errJSONTooLarge)
-	if err != nil {
-		return "", err
-	}
+	input, body := v2Body[askRewriteInput](r), v2BodyBytes(r)
 	if undeclared := undeclaredMembers(&input, body); len(undeclared) > 0 {
 		return "", errorf(apicode.InvalidJSON, "POST /asks/{id}/instructed-rewrites takes instructions alone, and this body also holds %s",
 			quotedNames(undeclared))
