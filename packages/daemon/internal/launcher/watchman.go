@@ -391,10 +391,11 @@ func Watchman(cfg WatchmanConfig) error {
 	if err != nil {
 		return fmt.Errorf("watchman: no jj on PATH (%s) to make the first snapshot with", os.Getenv("PATH"))
 	}
-	home, err := containWorkspaceRead(cfg.RoleCover, cfg.Workspace, cfg.MicroVM)
+	home, release, err := containWorkspaceRead(cfg.RoleCover, cfg.Workspace, cfg.MicroVM)
 	if err != nil {
 		return fmt.Errorf("watchman: %w", err)
 	}
+	defer release()
 	config := filepath.Join(home, watchmanConfigName)
 	if err := os.WriteFile(config, []byte(watchmanConfig), 0o644); err != nil {
 		return fmt.Errorf("watchman: write watchman's configuration: %w", err)

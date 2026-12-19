@@ -37,13 +37,16 @@ type watchmanHelperPlan struct {
 
 // useWatchmanHelper has every watchman the launcher serves in a case start its init as the pod
 // starts it, in namespaces of its own, with the test binary re-entered as TestWatchmanHelper since a
-// test binary is not `legion`, until the case's end.
-func useWatchmanHelper(t *testing.T) {
+// test binary is not `legion`, until the case's end. It answers the TMPDIR each init is given, a
+// scratch directory outside /tmp that the init's namespace leaves as it is, so a case can see what
+// an init leaves there.
+func useWatchmanHelper(t *testing.T) string {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
+	tmp := namespaceScratch(t, "")
 	root := roleSystemRoot
 	previous := watchmanLaunch
 	watchmanLaunch = func(cfg WatchmanConfig) ([]string, []string, error) {
@@ -51,9 +54,10 @@ func useWatchmanHelper(t *testing.T) {
 		if err != nil {
 			return nil, nil, err
 		}
-		return append([]string{self}, reentry(t, "TestWatchmanHelper")...), []string{watchmanHelperEnv + "=" + string(body)}, nil
+		return append([]string{self}, reentry(t, "TestWatchmanHelper")...), []string{watchmanHelperEnv + "=" + string(body), "TMPDIR=" + tmp}, nil
 	}
 	t.Cleanup(func() { watchmanLaunch = previous })
+	return tmp
 }
 
 // watchmanDefaultStateRoot is the directory under which watchman makes its state directory when it
@@ -129,7 +133,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	// and watchmanRestartDelay.
 	requireRoleNamespaces(t)
 	program := requireWatchman(t)
-	useWatchmanHelper(t)
+	tmp := useWatchmanHelper(t)
 	root := namespaceScratch(t, "fixed/watchman/listener")
 	rolesDir, home, homeMounts, fixed := filepath.Join(root, "roles"), filepath.Join(root, "home"), filepath.Join(root, "home-mounts"), filepath.Join(root, "fixed")
 	gitHome := filepath.Join(root, "git-home")
@@ -337,6 +341,10 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	case <-done:
 	case <-time.After(beforeDeadline(t)):
 		t.Fatalf("the pod's watchman did not end with the launcher's context; the log:\n%s", log.String())
+	}
+	// Each of the two inits made a home of its own under its TMPDIR, and removed it as it ended.
+	if left, err := filepath.Glob(filepath.Join(tmp, "legion-workspace-read-*")); err != nil || len(left) != 0 {
+		t.Errorf("the pod's watchman's inits left their homes %v (%v) in their TMPDIR", left, err)
 	}
 }
 
