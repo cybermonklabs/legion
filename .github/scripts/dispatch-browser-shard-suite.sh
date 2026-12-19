@@ -492,6 +492,11 @@ fi
 # row: this part's rows, the row time it expects of this part and of the group, and how many of
 # its rows it placed by an estimate.
 #
+# `./e2e/run-id-reporter.ts` beside them, named here for the same reason: it names each run, and
+# e2e/update-refused.multiprocess.e2e.ts refuses to run without that name. This script leaves
+# DISPATCH_E2E_PROCESSES as its caller set it, and with it set to 2 its selection can reach that
+# file.
+#
 # Keep the browser in its own session so a signal to this wrapper can stop its whole
 # process tree. The FIFO keeps tee's status separate without losing the suite's status.
 mkfifo "$RUNNER_TEMP/playwright.pipe"
@@ -508,7 +513,7 @@ fi
 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
   env --default-signal=INT,QUIT setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${grep_args[@]}" "${empty_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers 4 \
   --output "$RUNNER_TEMP/test-results" \
-  --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts > "$RUNNER_TEMP/playwright.pipe" 2>&1 &
+  --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts,./e2e/run-id-reporter.ts > "$RUNNER_TEMP/playwright.pipe" 2>&1 &
 browser=$!
 status=0
 wait "$browser" || status=$?

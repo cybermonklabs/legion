@@ -2450,7 +2450,15 @@ which is why a run given one keeps its logs whatever it did, and why
 this file in theirs. `shard-reporter.ts` does nothing in a run without `--shard`, and in one
 with it places the rows on the legs by measured row time in place of Playwright's split by
 count (e2e/shard-split.ts says why), so a local `--shard` run holds the rows the CI leg of
-that number holds; the shard job names it in its own list for the same reason as above. With
+that number holds; the shard job names it in its own list for the same reason as above.
+`run-id-reporter.ts` names each test run in `DISPATCH_E2E_RUN_ID` before its workers start and
+removes the name, and what was stored under it, when the run ends: the hook of
+`e2e/update-refused.multiprocess.e2e.ts`, which runs three rows' work at once, keys the outcomes
+it stores to that name, so a worker that replaces the first later in the run replays them and a
+later run, a re-run in UI or watch mode included, runs the work again. `globalSetup` could not
+name the run, because those modes run it once for the whole session. That group refuses to run
+without the name, so a `--reporter` that can select it names this file too: the shard and alone
+suites' and `scripts/e2e/lib/dispatch-driver.sh`'s do. With
 E2E_MEASURE_FILE set, the timing fixture's reporter writes one row per test beside the list
 reporter's own output (e2e/measure-reporter.ts); the optional timing reporter is absent when E2E_MEASURE_FILE is unset. Under
 Bazel, where TEST_UNDECLARED_OUTPUTS_DIR is set, the list also holds Playwright's own `json`

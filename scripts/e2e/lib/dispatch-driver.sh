@@ -56,13 +56,17 @@ dispatch_driver_in_dir() { local dir=$1; shift; (cd -- "$dir" && "$@"); }
 # dispatch_driver_playwright DIR REPORT PROJECT SPEC PATTERN runs SPEC from DIR, the dispatch
 # package, in Playwright project PROJECT with one worker, --max-failures=0 and the list and JSON
 # reporters, writing the JSON report to REPORT. A nonempty PATTERN narrows the rows (--grep).
+# The --reporter list replaces the config's, so it also names e2e/run-id-reporter.ts: a caller's
+# SPEC under DISPATCH_E2E_PROCESSES=2 can be e2e/update-refused.multiprocess.e2e.ts, which refuses
+# to run without the name that reporter gives each run. It is this checkout's file ($root), since
+# DIR can be a source the witness driver rebuilt from a commit that has none.
 dispatch_driver_playwright() {
   local dir=$1 report=$2 project=$3 spec=$4 narrow=$5
   local extra=()
   if [[ -n $narrow ]]; then extra+=(--grep "$narrow"); fi
   dispatch_driver_in_dir "$dir" env PLAYWRIGHT_JSON_OUTPUT_NAME="$report" \
     bunx playwright test --config=e2e/playwright.config.ts --project="$project" --workers=1 \
-    --max-failures=0 --reporter=list,json "$spec" "${extra[@]}"
+    --max-failures=0 --reporter="list,json,$root/packages/dispatch/e2e/run-id-reporter.ts" "$spec" "${extra[@]}"
 }
 
 # dispatch_driver_keep_results DIR DEST copies the JSON results, error contexts and traces under
