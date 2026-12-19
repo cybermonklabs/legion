@@ -353,3 +353,64 @@ func TestAStaleTreeCloseFinishesAfterItsReservationAndClosesNoClaim(t *testing.T
 		})
 	}
 }
+
+// A look's start is held to its check (checkLookHolds), not to its issue's generation: the
+// validator leaves it to its executor, as it does every start that is no workflowStart, and the
+// executor starts the look of an open check whatever generation its row was queued at. Were the
+// validator to hold it to the generation (superviseFences), the row would be dropped and the
+// implementer never resumed.
+func TestALooksStartIsHeldToItsCheckNotToItsIssuesGeneration(t *testing.T) {
+	t.Parallel()
+	pool, records, root := isolatedOutboxPool(t), record.NewStore(), checkRoot()
+	root.Generation = 2
+	putOutboxIssue(t, pool, records, root)
+	check := openCheck(root, "first")
+	check.Generation = root.Generation
+	putProductionCheck(t, pool, records, check)
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		handlers: []intake.Handler{&outboxFactHandler{}}, now: time.Now}
+	var s staleRun
+	s.watch(runner)
+	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: check.Role, Generation: root.Generation - 1,
+		CheckLook: 1, CheckOpenedAt: check.OpenedAt, LookID: check.CurrentLookID(), Task: "Production check of " + root.Key}, time.Now())
+	start.ID = 58
+	if err := runner.execute(t.Context(), start); err != nil {
+		t.Fatal(err)
+	}
+	if lines := textLines(s.logs.String(), `msg="outbox row dropped by its validator"`); len(lines) != 0 {
+		t.Fatalf("logged %q, want the look's start left to its executor", lines)
+	}
+	if got := machine.Claim(); got.LastStartRow != 58 || len(rt.CallsOf("Resume")) != 1 {
+		t.Fatalf("implementer after the look's start = %s with last start %d and %d resumes, want one resume from row 58", got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
+	}
+}
+
+// A retro start is held to its retro (retroHolds), not to its issue's generation: the start of
+// run 1's open retro, queued at generation 1, still reaches the implementer of a closed issue that
+// now stands at generation 2, since a closed issue takes the task of any run's retro
+// (record.RetroTaskHolds). Were the validator to hold it to the generation (superviseFences), the
+// row would be dropped and the implementer never resumed.
+func TestARetroStartIsHeldToItsRetroNotToItsIssuesGeneration(t *testing.T) {
+	t.Parallel()
+	closed := retroClosedChild()
+	closed.Generation = 2
+	r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
+	var s staleRun
+	s.watch(r.runner)
+	machine, token := r.claimOf(closed, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
+	earlier := closed
+	earlier.Generation = 1
+	run := r.openRetroAfterClose(earlier, token)
+	if err := r.runner.execute(r.ctx, retroStart(t, earlier, claim.RoleImplementer, run, 71)); err != nil {
+		t.Fatalf("the retro start of run %d at generation 2 = %v, want the implementer resumed", run, err)
+	}
+	if lines := textLines(s.logs.String(), `msg="outbox row dropped by its validator"`); len(lines) != 0 {
+		t.Fatalf("logged %q, want the retro's start held to its retro", lines)
+	}
+	if got := machine.Claim(); got.LastStartRow != 71 || got.State == supervise.StateSuspended {
+		t.Fatalf("the implementer after the retro start = %s with last start %d, want resumed by row 71", got.State, got.LastStartRow)
+	}
+	heldRetroTask(t, machine, 71, earlier, run)
+}

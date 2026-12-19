@@ -1,11 +1,15 @@
 package daemon
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
@@ -71,6 +75,80 @@ func TestEachKindsBudgetsAndRouteWaitAreTheOutboxsRules(t *testing.T) {
 		if got := testEffects().RouteWait(kind); got != waits[kind] {
 			t.Errorf("RouteWait(%s) = %t, want %t", kind, got, waits[kind])
 		}
+	}
+}
+
+// A task-branch row whose run meets GitHub's rate limit on the core budget holds back every row
+// whose kind spends that budget (its descriptor's Budgets, read by deferral): a due close of task
+// pull requests runs nothing and is due again at the limit's end, with a cause that names the
+// task-branch row. A due merge-queue read, whose kind spends no budget, is not held.
+func TestARowWaitsBehindAnotherRowsGitHubRateLimit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	runner := &outbox{pool: pool, records: records, log: quietLogger(), project: "legion", dispatchProject: "LEGION", now: func() time.Time { return now }}
+	var mu sync.Mutex
+	var executed []record.OutboxKind
+	runner.beforeExecute = func(row record.OutboxRow) {
+		mu.Lock()
+		defer mu.Unlock()
+		executed = append(executed, row.Kind)
+	}
+	queued := func(payload record.OutboxPayload) record.OutboxRow {
+		t.Helper()
+		row := mustOutboxRow(t, "LEGION-208", payload, now)
+		enqueueOutbox(t, pool, records, row)
+		if err := pool.QueryRow(ctx, "select id from outbox where kind = $1", string(row.Kind)).Scan(&row.ID); err != nil {
+			t.Fatalf("read the %s row: %v", row.Kind, err)
+		}
+		return row
+	}
+	state := func(row record.OutboxRow) (time.Time, string) {
+		t.Helper()
+		var nextAt time.Time
+		var lastError string
+		if err := pool.QueryRow(ctx, "select next_at, coalesce(last_error, '') from outbox where id = $1", row.ID).Scan(&nextAt, &lastError); err != nil {
+			t.Fatalf("read the %s row after its run: %v; want it still queued", row.Kind, err)
+		}
+		return nextAt, lastError
+	}
+	// The task branch's run meets the limit: settle reads the limit off its error (noteLimit).
+	branch := queued(record.TaskBranch{Generation: 1, Task: "T1", Attempt: 1})
+	branch.LeaseToken = leaseOutboxRow(t, pool, branch.ID)
+	limited := &githubrest.Answer{Method: http.MethodPost, Path: "/repos/acme/widgets/git/refs", Status: http.StatusTooManyRequests, RateLimited: true,
+		RetryAfter: 10 * time.Minute, Budget: githubrest.BudgetCore}
+	runner.settle(ctx, branch, fmt.Errorf("create the task branch: %w", limited))
+	if _, lastError := state(branch); !strings.Contains(lastError, "create the task branch") {
+		t.Fatalf("the task branch row after the limit has %q; want it retried with the limit's error", lastError)
+	}
+	until := now.Add(10 * time.Minute)
+	closing := queued(record.TaskPullRequestsClose{Generation: 1, Numbers: []int{7}, Comment: "Closed: the task was redone."})
+	if err := runner.runRow(ctx, closing); err != nil {
+		t.Fatalf("run the close of task pull requests: %v", err)
+	}
+	behind := fmt.Sprintf("behind row %d's GitHub rate limit", branch.ID)
+	if nextAt, lastError := state(closing); !nextAt.Equal(until) || !strings.Contains(lastError, behind) {
+		t.Fatalf("the close of task pull requests is due at %s with %q; want due at the limit's end %s, %s", nextAt, lastError, until, behind)
+	}
+	read := queued(record.MergeQueueRead{Repo: "acme/widgets", Number: 7, Head: "abc123"})
+	if err := runner.runRow(ctx, read); err != nil {
+		t.Fatalf("run the merge-queue read: %v", err)
+	}
+	var left int
+	if err := pool.QueryRow(ctx, "select count(*) from outbox where id = $1", read.ID).Scan(&left); err != nil {
+		t.Fatalf("read the merge-queue read after its run: %v", err)
+	}
+	if left != 0 {
+		if nextAt, lastError := state(read); nextAt.Equal(until) || strings.Contains(lastError, "GitHub rate limit") {
+			t.Fatalf("the merge-queue read is due at %s with %q; want it run, not held behind the limit", nextAt, lastError)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if slices.Contains(executed, record.OutboxKindTaskPullRequestsClose) {
+		t.Fatalf("executors ran for %v; want the close of task pull requests held behind the limit", executed)
 	}
 }
 
