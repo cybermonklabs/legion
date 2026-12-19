@@ -110,6 +110,10 @@ import { tenAtATime } from "./scale-seed";
 import { expect, test } from "./test";
 import { signIn } from "./users";
 
+// The Inbox open's controls fail these rows on purpose, and a run of record keeps no credential,
+// while a failed row's trace records the session cookie its requests carry.
+test.use({ trace: "off" });
+
 const enabled = process.env.INBOX_OPEN_FORCED === "on";
 const iterations = Number(process.env.FORCED_ITERATIONS || "10");
 if (!Number.isInteger(iterations) || iterations < 1) {

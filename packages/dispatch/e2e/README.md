@@ -2536,6 +2536,7 @@ let the worker's stop end, and timed that wait by heartbeats of a worker that ha
 exited, so a slow disk printed "worker-<n> process did not exit within 300000ms after stop"
 for a worker that had exited. patches/playwright@1.64.1.patch removes them in the background
 instead, and e2e/__tests__/playwright-worker-exit.test.ts holds that.
+The document-place, completion and forced Inbox specs set `trace: "off"` (`test.use`): the Inbox open's controls fail their rows on purpose, and a run of record keeps no credential, while a failed row's trace records the session cookie its requests carry.
 
 `screenshot`:
 The one picture of the page when a row fails: the trace records neither screencast
