@@ -111,7 +111,7 @@ func TestAwaitSignalsReadyOnlyAfterOpeningLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := f.WriteString(time.Now().Format("2006/01/02 15:04:05") + " found\n"); err != nil {
-		f.Close()
+		_ = f.Close()
 		t.Fatal(err)
 	}
 	if err := f.Close(); err != nil {

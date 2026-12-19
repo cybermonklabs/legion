@@ -175,11 +175,11 @@ The listener's watcher reads its bucket's stream every 2 s, so it finds a recrea
 and starts the read of the new bucket at once. The `reread` and `interrupt` scenarios observe that
 read of a whole bucket, so the rig stops the listener (`SIGSTOP`) while it deletes, creates and
 fills the bucket, and continues it once the bucket is full. It starts the recreate at once when
-the listener's 30 s self-health monitor will not tick before the read can have completed (15 s for
-a `reread` phase, 20 s for an `interrupt`), and otherwise just after the next tick, so no tick
-falls while the listener is stopped or the read runs. Each scenario stops its polls once each list
-has answered ten times past the moment its judge holds the list to the bucket (the judge's settle
-after the completed read), not after a fixed wait.
+the listener's next 30 s self-health tick is at least 15 s away for a `reread` phase or 20 s for
+an `interrupt`; otherwise it waits until just after the next tick. If a read still takes long
+enough to cross that tick, the phase is `INVALID`, never a pass. Each scenario stops its polls
+once each list has answered ten times past the moment its judge holds the list to the bucket (the
+judge's settle after the completed read), not after a fixed wait.
 
 - `reread`: registers 3,000 `old` and 3,000 `both` sessions, then recreates the session bucket
   holding `both` with changed titles and 3,000 `new`, the interest bucket the same way with changed
@@ -234,9 +234,9 @@ after the completed read), not after a fixed wait.
   are whole again, each with `bash -c`, `ENVOY_URL` and `REFILL_RIG_ROLE`, `REFILL_RIG_HOLDER` (a
   registered session whose topics make it that role's holder), `REFILL_RIG_SESSIONS` and
   `REFILL_RIG_DIR` exported, so another client (an MCP host, Dispatch) is checked in the same
-  window; their output is in `refuse/during-refuse.log` and `refuse/after-refuse.log`. A
-  `--during-refuse` command runs inside the outage for as long as it takes, so with one the
-  buckets keep the fixture's ages and the bound its 2 minutes.
+  window; their output is in `refuse/during-refuse.log` and `refuse/after-refuse.log`. With a
+  `--during-refuse` command the buckets keep the fixture's ages and the bound its 2 minutes, so
+  the hook has the same outage window as before.
 
 Each scenario prints `verdict <scenario> PASS <what it saw>`, `FAIL <reason>`, or
 `INVALID <reason>` when the run missed the window it was there to observe (no poll inside the read,

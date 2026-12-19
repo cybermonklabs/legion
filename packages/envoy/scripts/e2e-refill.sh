@@ -69,7 +69,7 @@ Options:
                                ENVOY_URL and the REFILL_RIG_* variables exported; its output goes
                                to <out>/refuse/during-refuse.log and NATS restarts once it exits.
                                With one, the outage's buckets keep the fixture's ages and the
-                               bound its 2 minutes, so the command can take minutes
+                               bound its 2 minutes, preserving the original hook window.
   --after-refuse <command>     the same, once both lists answer complete again
                                (<out>/refuse/after-refuse.log)
 
@@ -233,13 +233,13 @@ readonly outage_api_count=3
 # bucket envoy-infra buckets creates keeps 2 hours, session.BucketMaxAge). The listener has no
 # setting for it, so the outage makes both its buckets with outage_max_age_seconds, which halves
 # the bound to 1 minute and keeps every record past the outage and the read after it (judge outage
-# requires NATS back 30 s before the records expire). A --during-refuse command runs inside the
-# outage for as long as it takes, so with one the buckets keep the fixture's ages and the 2 minutes.
+# requires NATS back 30 s before the records expire). With --during-refuse, the buckets keep the
+# fixture's ages and the 2-minute bound, preserving the original hook window.
 readonly stale_bound_seconds=120
 readonly outage_max_age_seconds=120
-# The longest a reread phase and an interrupt take from the recreate to the completed read of the
-# new bucket, in seconds, which clear_tick keeps clear of a self-health tick: a reread phase took
-# 2.3 s and an interrupt by SIGSTOP 11.5 s in a 4-CPU build Job, 10 s of it the scan's idle timer.
+# Minimum time to the next self-health tick when beginning each phase, in seconds. A reread took
+# 2.3 s and an interrupt by SIGSTOP 11.5 s on a 4-CPU build Job, 10 s of it the scan's idle timer.
+# A run that exceeds this estimate and crosses the tick is INVALID, never a pass.
 readonly reread_window=15
 readonly interrupt_window=20
 # How many answers each list's poll takes after the moment a judge holds the list to the bucket
@@ -270,6 +270,7 @@ run_dir=""
 listener_log=""
 nats_starts=0
 ready_ns=0
+tick_deadline_ns=0
 listener_start_offset=0
 verdicts=()
 phase_result=""
@@ -452,11 +453,10 @@ wait_polls() {
 }
 
 # clear_tick returns at once when the listener's next self-health tick is more than window seconds
-# away, so a recreate that starts now and the read of the new bucket after it, which take less, end
-# before it. Otherwise, and within 1.5 s after a tick, it returns 1.5 s after that tick, which
-# leaves 28.5 s.
+# away. Otherwise, and within 1.5 s after a tick, it returns 1.5 s after that tick. It records the
+# next tick in tick_deadline_ns so each phase can reject a run that took longer than its window.
 clear_tick() {
-  local window_ms=$(($1 * 1000)) now_ms phase
+  local window_ms=$(($1 * 1000)) now_ms now_ns phase
   now_ms=$(($(date +%s%N) / 1000000))
   phase=$(((now_ms - ready_ns / 1000000) % 30000))
   if ((phase < 1500)); then
@@ -464,6 +464,8 @@ clear_tick() {
   elif ((30000 - phase <= window_ms)); then
     sleep_until_ms $((now_ms + 31500 - phase))
   fi
+  now_ns=$(date +%s%N)
+  tick_deadline_ns=$((ready_ns + ((now_ns - ready_ns) / 30000000000 + 1) * 30000000000))
 }
 
 # sleep_until_ms sleeps until the Unix time in milliseconds, if it is still ahead.
@@ -554,6 +556,11 @@ reread_phase() {
   # judge reread holds the list to the new bucket from 1 s after the read completed (its -settle);
   # the polls end once both lists have answered after_polls times past that.
   if [[ -n "$completed" ]]; then
+    if ((${completed%% *} >= tick_deadline_ns)); then
+      poll_stop
+      phase_result="INVALID the self-health tick fell before the recreated bucket's read completed"
+      return 0
+    fi
     wait_polls $((${completed%% *} + 1000000000)) "$after_polls" \
       "${run_dir}/${name}-sessions.jsonl" "${run_dir}/${name}-interests.jsonl"
   fi
@@ -660,6 +667,11 @@ run_interrupt() {
   if completed="$(await_line -offset "$offset" -match 'session registry cache warm-up@completed' \
     -after-ns "$interrupted" -timeout 120s)"; then
     while :; do
+      if ((${completed%% *} >= tick_deadline_ns)); then
+        poll_stop
+        verdict "interrupt(${mode})" "INVALID the self-health tick fell before the interrupted read recovered"
+        return 0
+      fi
       wait_polls $((${completed%% *} + 2000000000)) "$after_polls" "${run_dir}/interrupt-sessions.jsonl"
       later="$(await_line -offset "$offset" -match 'session registry cache warm-up@completed' \
         -after-ns "${completed%% *}" -timeout 0s 2>/dev/null)" || break
