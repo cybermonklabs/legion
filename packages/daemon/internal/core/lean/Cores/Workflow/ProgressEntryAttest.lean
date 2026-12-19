@@ -399,9 +399,7 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
         · intro _ _ _ _
           have hs : (stepAt t t.«at»).2 = true := by rw [Rows.stepAt_congr hline, hat]; exact hrun.2
           exact Or.inl ⟨⟨by dsimp only; rw [hst]; exact hrun.1, rfl⟩, hs⟩
-        · show (t.id, t.«at») ∈ _
-          rw [hid, hat]
-          exact List.mem_cons_self
+        · refine ⟨show (t.id, t.«at») ∈ _ by rw [hid, hat]; exact List.mem_cons_self, by dsimp only; decide⟩
       · exact ⟨hKM _ hQ, fun hb => Bool.noConfusion hb⟩
   · split
     · -- not held, its wait cleared: idle (or passed) at its place, its pair exempt
@@ -435,9 +433,7 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
           rcases hui with hui | hui
           · exact hr hui.1.1
           · exact hr hui.1
-      · show (t.id, t.«at») ∈ _
-        rw [hid, hat]
-        exact List.mem_cons_self
+      · refine ⟨show (t.id, t.«at») ∈ _ by rw [hid, hat]; exact List.mem_cons_self, by dsimp only; decide⟩
     · exact ⟨hQ, fun hb => Bool.noConfusion hb⟩
 
 theorem passAttested_task (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.length)

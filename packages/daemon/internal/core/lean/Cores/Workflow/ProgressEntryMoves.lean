@@ -114,7 +114,8 @@ theorem enterRest_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
         (if (enteredRow st.s t (stepAt t t.«at»).1).2 = true then
           putRow st.s.rows (enteredRow st.s t (stepAt t t.«at»).1).1 else st.s.rows)
         st.effects st.s.lastEffect (grows_of_eq rfl rfl)
-      exact tellEnded_keeps (waitAgent_keeps hE hi ht hrun hstep rfl rfl hP (fun _ => hocc hI) hPQ st.«at») n
+      exact tellEnded_keeps (waitAgent_keeps hE hi ht hrun hstep rfl rfl (by rw [hw]; decide) (fun _ => hocc hI) hPQ
+        st.«at») n
   · rw [enterRest_accepting st t mb c reason n ha]
     refine tellEnded_keeps ?_ n
     have hR := putRun_keeps h { (default : Run) with
@@ -472,7 +473,7 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
       have hK1 : Keeps ((({ T' with «at» := T'.«at» + 1 } : Task).id, ({ T' with «at» := T'.«at» + 1 } : Task).«at») ::
           (T.id, T.«at») :: P) { B with s.tasks := putTask B.s.tasks ti { T' with «at» := T'.«at» + 1 } } := by
         refine putTask_keeps hpa hiB _ (by rw [hT']) (by rw [hT']) (by rw [hT']) ?_ ?_ ?_ ?_
-          (Or.inl List.mem_cons_self)
+          (Or.inl ⟨List.mem_cons_self, by dsimp only; rw [hw']; decide⟩)
         · intro hIB
           refine ⟨?_, ?_, ?_, ((invAt_iff.mp hIB).1.noHolds.2.2.2.2.1 T' hT'm).2.2.2⟩ <;>
             (dsimp only; rw [hst', hrunT.1]; decide)
@@ -502,7 +503,8 @@ theorem Keeps.drop {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P s
     (hd : ∀ x ∈ P, x ∈ Q ∨ ∀ u ∈ st.s.tasks, u.id ≠ x.1) : Keeps Q st :=
   h.step (Grows.refl _) fun hI => by
     have hc := (invAt_iff.mp hI).1
-    refine Or.inr ⟨hc.contract, hc.noHolds, ledger_mk (Ledger.always hc.ledger) fun u hu hq =>
+    refine Or.inr ⟨hc.contract, hc.noHolds, ledger_mk (Ledger.always hc.ledger)
+      (fun u hu _ => Ledger.waits hc.ledger u hu) fun u hu hq =>
       Ledger.carried hc.ledger u hu fun hp => ?_, hc.occupants⟩
     rcases hd _ hp with h | h
     · exact hq h
@@ -616,7 +618,7 @@ theorem setAgentWaitFailure_keeps {P : List (String × Int64)} {st : Stepping} (
   · rcases List.mem_or_eq_of_mem_set hy with hy | rfl
     · exact ⟨hc.contract.episodes y hy, hc.noHolds.2.2.2.2.2 y hy⟩
     · exact ⟨hc.contract.episodes w hwm, hc.noHolds.2.2.2.2.2 w hwm⟩
-  · intro t _ _ _ _ ⟨y, hy, hY⟩
+  · intro t _ _ _ ⟨y, hy, hY⟩
     obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.mp hy
     by_cases hkj : k = j
     · subst hkj
@@ -694,7 +696,7 @@ theorem inputTail_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
   have hK1 : Keeps ((input.id, input.«at») :: P) { st with s.tasks := putTask st.s.tasks k input } := by
     refine putTask_keeps h hk input hid hl hn ?_ (always_of_ne (by rw [hrun]; decide))
       (fun _ _ _ _ => Or.inl ⟨⟨hrun, hw⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
-      (Or.inl List.mem_cons_self)
+      (Or.inl ⟨List.mem_cons_self, by rw [hw]; decide⟩)
     intro hI
     refine ⟨by rw [hrun]; decide, by rw [hrun]; decide, by rw [hrun]; decide, ?_⟩
     rw [hheld]
@@ -930,7 +932,7 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
               «at» := targetOf T returnTo
               pass := T.pass + 1 } } := by
       refine putTask_keeps h hi _ (by rw [hT0]) (by rw [hT0]) (by rw [hT0]) ?_ ?_ ?_
-        (fun x hx _ => List.mem_cons_of_mem _ hx) (Or.inl List.mem_cons_self)
+        (fun x hx _ => List.mem_cons_of_mem _ hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
       · intro _
         refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hT.1]; decide)
       · exact always_of_ne (by dsimp only; rw [hT.1]; decide)
