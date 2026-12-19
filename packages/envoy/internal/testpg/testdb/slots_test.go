@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -524,7 +525,8 @@ func TestTheSlotDirectoryIsNamedOnlyByASystemIdentifierThatIsANumber(t *testing.
 // line, naming the server's host and port and the dial error, makes no slot directory, and answers
 // that the binary may run its tests, with its processes as asked. Where a server answers the take's
 // connect and refuses it, the binary ends, also where another address of the URL has nothing
-// listening, since a server answered there.
+// listening, since a server answered there; and so it does where the dial succeeds and the
+// connection is reset before any server answers.
 func TestOnlyAServerNothingListensOnLetsABinaryRunWithNoSlot(t *testing.T) {
 	t.Parallel()
 	start := func(t *testing.T, server string) (*slotsChild, string) {
@@ -533,6 +535,25 @@ func TestOnlyAServerNothingListensOnLetsABinaryRunWithNoSlot(t *testing.T) {
 		child := startSlotsChild(t, slotsOrders{Main: true, Processes: 3, Fewest: 1}, nil,
 			"DISPATCH_TEST_DATABASE_URL="+server, SlotsDirEnv+"="+root)
 		return child, root
+	}
+
+	// ended fails t unless child answered that it may not run its tests, exited with an error, named
+	// the failed connect to host and no server nothing listens at, and made no slot directory.
+	ended := func(t *testing.T, child *slotsChild, root, host string) {
+		t.Helper()
+		answer := child.await(t, mainAnswer, "MainSlots' answer")
+		err := child.wait(t, "the child's exit")
+		if err == nil || answer == nil || answer[1] != "false" {
+			t.Fatalf("the child's exit is %v and its answer %q, want it to fail with may run its tests=false:\n%s",
+				err, answer, child.Output.String())
+		}
+		output := child.Output.String()
+		if nothingListensLine.MatchString(output) || !strings.Contains(output, "testdb: connect to the Postgres server at "+host) {
+			t.Errorf("the child's output does not name the failed connect alone:\n%s", output)
+		}
+		if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the slot directory %s after the child: %v, want none made", root, err)
+		}
 	}
 
 	t.Run("a server nothing listens on", func(t *testing.T) {
@@ -569,19 +590,29 @@ func TestOnlyAServerNothingListensOnLetsABinaryRunWithNoSlot(t *testing.T) {
 		refusing := url.URL{Scheme: server.Scheme, User: url.User("testdb_no_such_role"), Host: "127.0.0.1:1," + server.Host,
 			Path: "/postgres", RawQuery: server.RawQuery}
 		child, root := start(t, refusing.String())
-		answer := child.await(t, mainAnswer, "MainSlots' answer")
-		err = child.wait(t, "the child's exit")
-		if err == nil || answer == nil || answer[1] != "false" {
-			t.Fatalf("the child's exit is %v and its answer %q, want it to fail with may run its tests=false:\n%s",
-				err, answer, child.Output.String())
+		ended(t, child, root, refusing.Host)
+	})
+
+	t.Run("a listener that accepts the connection and resets it", func(t *testing.T) {
+		t.Parallel()
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
 		}
-		output := child.Output.String()
-		if nothingListensLine.MatchString(output) || !strings.Contains(output, "testdb: connect to the Postgres server at "+refusing.Host) {
-			t.Errorf("the child's output does not name the refused connect alone:\n%s", output)
-		}
-		if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("the slot directory %s after the child: %v, want none made", root, err)
-		}
+		t.Cleanup(func() { _ = listener.Close() })
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				_ = conn.(*net.TCPConn).SetLinger(0) // so Close sends a reset
+				_ = conn.Close()
+			}
+		}()
+		host := listener.Addr().String()
+		child, root := start(t, "postgres://postgres@"+host+"/postgres")
+		ended(t, child, root, host)
 	})
 }
 

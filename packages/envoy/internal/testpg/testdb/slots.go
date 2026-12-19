@@ -371,8 +371,8 @@ func slotsOverride() (int, error) {
 // reserved_connections. reserved_connections is PostgreSQL 16's; current_setting's missing_ok
 // answers null for it on a server before 16, which reserves none. pg_control_system() needs no
 // superuser. The connect is bounded as a TestMain's are (WithConnectEnd with
-// testwait.MainGiveUpAt), and the read by the same end. Where the connect fails at the dial of
-// every address it tries (dialErrors), the error is a *nothingListensError.
+// testwait.MainGiveUpAt), and the read by the same end. Where each attempt of the connect fails at
+// once at its dial, refused or with no route (dialErrors), the error is a *nothingListensError.
 func serverSlots(server url.URL) (int, string, error) {
 	end, bounded := testwait.MainGiveUpAt()
 	admin, err := WithConnectEnd(DatabaseURL(server, "postgres"), end, bounded)
@@ -407,9 +407,9 @@ func serverSlots(server url.URL) (int, string, error) {
 	return slotCount(connections, superuser, reserved), name, nil
 }
 
-// nothingListensError is serverSlots's error where no server answered the connect: host is the
-// server's host and port, and dials the dial error of each address the connect tried, each of which
-// names its address and no credential.
+// nothingListensError is serverSlots's error where each attempt of the connect failed at once at
+// its dial: host is the server's host and port, and dials the dial error of each attempt, each of
+// which names its address and no credential.
 type nothingListensError struct {
 	host  string
 	dials []error
@@ -424,11 +424,14 @@ func (e *nothingListensError) Error() string {
 		"each test that asks it for a database fails at its own connect", e.host, strings.Join(texts, "; "))
 }
 
-// dialErrors answers the dial error of each address a failed pgx.Connect tried, where each of them
-// failed at its dial (a *net.OpError whose Op is "dial", such as a refused connection or no route),
-// and nil where any failed another way: a server that answered and refused the connect, a full one
-// (SQLSTATE 53300) among them, or a connection that failed after its dial. pgconn's ConnectError
-// holds one error for each address it tried, joined (errors.Join).
+// dialErrors answers the dial error of each connection attempt of a failed pgx.Connect, where each
+// of them failed at once at its dial (a *net.OpError whose Op is "dial", such as a refused
+// connection or no route), and nil where any failed another way: a server that answered and
+// refused the connect, a full one (SQLSTATE 53300) among them, a connection that failed after its
+// dial, such as one reset on its first read, or a dial the connect's deadline ended, which pgconn
+// answers as a timeout in place of its *net.OpError. pgconn's ConnectError holds one error for each
+// connection attempt, joined (errors.Join): one for each address, and two where sslmode=prefer
+// tries TLS and then plain.
 func dialErrors(err error) []error {
 	var connect *pgconn.ConnectError
 	if !errors.As(err, &connect) {
