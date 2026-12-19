@@ -1156,6 +1156,7 @@ filegroup(
         "//packages/envoy/internal/lint/routefiles:all_files",
         "//packages/envoy/internal/lint/schemawake:all_files",
         "//packages/envoy/internal/lint/searchcallers:all_files",
+        "//packages/envoy/internal/lint/searchitemswriters:all_files",
         "//packages/envoy/internal/lint/searchlabel:all_files",
         "//packages/envoy/internal/lint/senderlocks:all_files",
         "//packages/envoy/internal/lint/specgraphimports:all_files",

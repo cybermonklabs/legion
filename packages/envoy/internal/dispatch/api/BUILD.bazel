@@ -1871,7 +1871,6 @@ go_test(
         "search_index_test.go",
         "search_indexes_test.go",
         "search_items_test.go",
-        "search_items_writer_guard_test.go",
         "search_joined_plan_test.go",
         "search_keywords_only_test.go",
         "search_kind_test.go",
@@ -2550,14 +2549,10 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
-            "TestEveryWriterOfSearchItemsTakesTheSearchItemsLockFirst",
             "TestNoMigrationOrScriptMovesASearchItemToAnotherProject",
             "TestNoMigrationOrScriptWritesTheIssueRoute",
             "TestNoMigrationSpellsWhoWaits",
-            "TestNoRouteReachesAWriteOfSearchItems",
             "TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys",
-            "TestTheSearchItemsRouteGuardSeesTheSearchDrainPastItsStop",
-            "TestTheSearchItemsWriterGuardSeesAPlantedWriter",
             "TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList",
         ]),
     ],

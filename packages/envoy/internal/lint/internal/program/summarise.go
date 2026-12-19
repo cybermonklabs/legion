@@ -34,6 +34,10 @@ const (
 	// own. The summaries keep both functions, so a rule can tell one gone.
 	DecisionBlockRefusal = "api.blockBoundError"
 	DecisionBlockCheck   = "itemblocks.Check"
+	// pgxPackage declares Identifier, the type a CopyFrom names the table it copies into by.
+	pgxPackage = "github.com/jackc/pgx/v5"
+	// searchItemsTable is the table whose writes SearchItemsWrite marks.
+	searchItemsTable = "search_items"
 )
 
 // Each pattern writes the space between two words of SQL as \s+, so this package's own source
@@ -43,7 +47,29 @@ var (
 	pendingRowWrite = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|update)\s+doc_settlements_pending\b`)
 	// EventInsertStatement is an insert into the table events (EventInsert).
 	EventInsertStatement = regexp.MustCompile(`\binsert\s+into\s+events\b`)
+	// SearchItemsWriteStatement is a write of the table search_items (SearchItemsWrite): an insert
+	// into, a delete from, a merge into, a copy into, a truncate or an update of it, wherever in the
+	// statement it sits, a data-modifying common table expression's included. search_items_queue
+	// and search_items_fill are tables of their own, which it leaves out.
+	SearchItemsWriteStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|copy|truncate(?:\s+table)?)(?:\s+only)?\s+` +
+		sqltext.TablePattern(searchItemsTable) + `|\bupdate\s+(?:only\s+)?` + sqltext.TablePattern(searchItemsTable) + `(?:\s+(?:as\s+)?\w+)?\s+set\b`)
 )
+
+// CopiesIntoSearchItems reports whether node is a composite literal of pgx.Identifier whose last
+// part, as fold reads it, is search_items: the table a CopyFrom copies into, which no statement
+// of its own names (SearchItemsWrite).
+func CopiesIntoSearchItems(info *types.Info, fold *sqltext.Result, node ast.Node) bool {
+	literal, ok := node.(*ast.CompositeLit)
+	if !ok || len(literal.Elts) == 0 {
+		return false
+	}
+	named, ok := types.Unalias(info.TypeOf(literal)).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != pgxPackage || named.Obj().Name() != "Identifier" {
+		return false
+	}
+	table, ok := fold.Text(literal.Elts[len(literal.Elts)-1])
+	return ok && table == searchItemsTable
+}
 
 // AdvisoryLockWord is the word every statement that takes an advisory lock holds (AdvisoryLock):
 // the summaries keep the text of those statements alone.
@@ -489,12 +515,16 @@ func (b *builder) calledName(c *ast.CallExpr) string {
 }
 
 // readEffects reads what n's own body does that a rule reads: the statements of its SQL, its
-// pool calls, its reads of the raw query, the types it builds, its writes of a projected table,
-// its calls of graphstore's writers, and the checks it calls.
+// copies into search_items, its pool calls, its reads of the raw query, the types it builds, its
+// writes of a projected table, its calls of graphstore's writers, and the checks it calls.
 func (b *builder) readEffects(n *node) {
 	fn := &n.function
 	ast.Inspect(n.body, func(visited ast.Node) bool {
 		if _, ok := visited.(*ast.FuncLit); ok {
+			return false
+		}
+		if CopiesIntoSearchItems(b.pass.TypesInfo, b.fold, visited) {
+			fn.Statements = append(fn.Statements, Statement{At: b.pos(visited.Pos()), Kinds: SearchItemsWrite})
 			return false
 		}
 		expression, ok := visited.(ast.Expr)
@@ -517,6 +547,9 @@ func (b *builder) readEffects(n *node) {
 		}
 		if EventInsertStatement.MatchString(statement) {
 			kinds |= EventInsert
+		}
+		if SearchItemsWriteStatement.MatchString(statement) {
+			kinds |= SearchItemsWrite
 		}
 		if kinds != 0 {
 			fn.Statements = append(fn.Statements, Statement{At: b.pos(expression.Pos()), Kinds: kinds, Text: held})

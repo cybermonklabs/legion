@@ -15,8 +15,9 @@ body: |-
   apply the statement to its other projects. The server logs, at WARN, each listed project a
   statement relisted as a walk begins, and logs `dispatch: no project is on the search word counts'
   list, so the triggers keep every project's counts`, with the total of relists, when the walk's
-  loop starts and after a walk once no project is listed. A static guard holds every writer of
-  `search_items` to the search items lock and keeps them out of every route's path.
+  loop starts and after a walk once no project is listed. The code-rule analyzer
+  `searchitemswriters` holds every writer of `search_items` to the search items lock and keeps them
+  out of every route's path.
 time: 2026-12-19T11:38:25Z
 custom:
   Issue: INFRA-7302

@@ -35,8 +35,8 @@ var searchLabelMoveAllowed = map[string]string{
 // must not count as a move, so a pattern that missed one fails here. A move belongs behind the
 // same rule: write a queue row of search_items_queue for each moved item in its transaction, which
 // the worker takes under the search items lock, then name it here. A relabel of search_items in the
-// move's transaction would write search_items in a person's write, outside that lock
-// (TestNoRouteReachesAWriteOfSearchItems).
+// move's transaction would write search_items in a person's write, outside that lock (the
+// code-rule analyzer searchitemswriters).
 func TestNoMigrationOrScriptMovesASearchItemToAnotherProject(t *testing.T) {
 	t.Parallel()
 	for _, text := range []string{
