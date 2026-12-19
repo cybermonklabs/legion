@@ -18,7 +18,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { formatOpenAsksSummary } from "@legion/envoy-client/dispatch-execute"
 import { AnswerCut, DispatchClient } from "@legion/envoy-client/dispatch-http"
-import { commandTimeoutMs } from "@legion/envoy-client/envoy-config"
+import { COMMAND_NOT_RUN, commandTimeoutMs } from "@legion/envoy-client/envoy-config"
 import { messageFor } from "@legion/envoy-client/errors"
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
 import { z } from "zod"
@@ -256,7 +256,10 @@ async function sessionStart(raw: unknown): Promise<void> {
   for (const warning of warnings) process.stdout.write(`envoy: ${warning}\n`)
   if (!dispatch.enabled) {
     if (dispatch.error !== null) {
-      const why = runs ? "" : " (too little of this hook's time was left to run a command)"
+      // Only a command the budget kept from running is the budget's doing.
+      const why = dispatch.error.includes(COMMAND_NOT_RUN)
+        ? " (too little of this hook's time was left to run a command)"
+        : ""
       process.stdout.write(`Dispatch authored-ask summary unavailable${why}: ${dispatch.error}\n`)
     }
     return

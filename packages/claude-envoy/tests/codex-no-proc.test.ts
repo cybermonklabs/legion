@@ -288,15 +288,16 @@ describe("the SessionStart hook with no /proc and a ps that never answers", () =
   })
 })
 
-/** Runs the Codex hook's `event` as Codex does, with `input` on its stdin and `data` as its
- *  PLUGIN_DATA, in a process whose reads see no /proc and run the stand-in `ps` at `ps` (a preload
- *  sets `processReads` and `psReads` there); answers its exit and what it printed. Its parent, this
- *  process, is the codex process it reads (`codexProcessId`). */
+/** Runs the Codex hook's `event` as Codex does, with `input` on its stdin, `data` as its
+ *  PLUGIN_DATA and `env` beside it, in a process whose reads see no /proc and run the stand-in `ps`
+ *  at `ps` (a preload sets `processReads` and `psReads` there); answers its exit and what it
+ *  printed. Its parent, this process, is the codex process it reads (`codexProcessId`). */
 async function runCodexHook(
   event: "session-start" | "session-end",
   input: Readonly<Record<string, unknown>>,
   ps: string,
   data: string,
+  env: Readonly<Record<string, string>> = {},
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const preload = join(moduleRoot, `no-proc-preload-${basename(ps)}.ts`)
   writeFileSync(
@@ -316,6 +317,7 @@ async function runCodexHook(
         PATH: process.env["PATH"] ?? "",
         PLUGIN_DATA: data,
         ...NO_TRANSPILER_CACHE,
+        ...env,
       },
       stdin: new TextEncoder().encode(JSON.stringify(input)),
       stderr: "pipe",
@@ -345,6 +347,35 @@ describe("the SessionStart hook with no /proc and a ps that answers the start bu
     )
     expect(existsSync(codexSessionRecordFile(data, process.pid))).toBe(false)
     expect(existsSync(sharedCodexRecordFile(data, process.pid, session))).toBe(false)
+  })
+})
+
+describe("the SessionStart hook's Dispatch error with no /proc and a ps that never answers", () => {
+  test("adds the command budget's note to no Dispatch error but a command it did not run", async () => {
+    const data = join(root, "note-not-command")
+    const config = join(root, "envoy-blank-token.json")
+    writeFileSync(
+      config,
+      JSON.stringify({
+        dispatch: { enabled: true, serverUrl: "http://127.0.0.1:9", token: "a b" },
+      }),
+    )
+    const { exitCode, stdout } = await runCodexHook(
+      "session-start",
+      {
+        cwd: root,
+        session_id: "s-note",
+        source: "startup",
+        transcript_path: join(root, "t.jsonl"),
+      },
+      hanging,
+      data,
+      { ENVOY_CONFIG_FILE: config },
+    )
+    expect(exitCode).toBe(0)
+    // The start read left too little time to run a command, but this token runs none.
+    expect(stdout).toContain("Dispatch authored-ask summary unavailable: ")
+    expect(stdout).not.toContain("too little of this hook's time was left to run a command")
   })
 })
 
