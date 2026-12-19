@@ -710,7 +710,7 @@ func (e *openAPIEmitter) resolveRawFields(routes []apiRoute) error {
 				return fmt.Errorf("rawFieldSchemas row %s names neither a Go type nor a schema", key)
 			}
 			if row.Nullable {
-				schema = openAPINullable(schema)
+				schema = NullableSchema(schema)
 			}
 			e.rawFragments[key] = schema
 		}
@@ -1581,25 +1581,40 @@ func UnionSchema(arms []UnionArm, mapping map[string]any, key string, keyInPath 
 	}
 }
 
-// unionArms reflects the arms of a union by the values that pick them, in the values' order, and
-// maps each value to its arm's schema. An arm is a named struct, since each is a schema of its
-// own that the union refers to.
+// unionArms reflects the arms of a union by the values that pick them, in the values' order
+// (GroupArms). An arm is a named struct, since each is a schema of its own that the union refers
+// to.
 func (e *openAPIEmitter) unionArms(byValue map[string]any) ([]UnionArm, map[string]any, error) {
+	return GroupArms(slices.Sorted(maps.Keys(byValue)),
+		func(value string) reflect.Type { return reflect.TypeOf(byValue[value]) },
+		func(value string) (map[string]any, error) {
+			arm := byValue[value]
+			schema, err := e.schema(arm)
+			if err != nil {
+				return nil, err
+			}
+			if _, named := schema["$ref"].(string); !named {
+				return nil, fmt.Errorf("the %s arm %T is no named struct, and a union's arm is a schema of its own", value, arm)
+			}
+			return schema, nil
+		})
+}
+
+// GroupArms groups the values of a union's key, in their order, into the union's distinct arms,
+// each the Go type typeOf gives a value: an arm comes in the order of the first value that picks
+// it, with the schema schemaOf gives that value, a reference, and every value that picks it. The
+// mapping maps each value to its arm's schema reference.
+func GroupArms(values []string, typeOf func(string) reflect.Type, schemaOf func(string) (map[string]any, error)) ([]UnionArm, map[string]any, error) {
 	var arms []UnionArm
 	index := map[reflect.Type]int{}
 	mapping := map[string]any{}
-	for _, value := range slices.Sorted(maps.Keys(byValue)) {
-		arm := byValue[value]
-		schema, err := e.schema(arm)
+	for _, value := range values {
+		schema, err := schemaOf(value)
 		if err != nil {
 			return nil, nil, err
 		}
-		reference, named := schema["$ref"].(string)
-		if !named {
-			return nil, nil, fmt.Errorf("the %s arm %T is no named struct, and a union's arm is a schema of its own", value, arm)
-		}
-		mapping[value] = reference
-		goType := reflect.TypeOf(arm)
+		mapping[value] = schema["$ref"]
+		goType := typeOf(value)
 		at, seen := index[goType]
 		if !seen {
 			at = len(arms)
@@ -1823,11 +1838,39 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape, facts Route
 	return responses, nil
 }
 
-// response renders one status: the shape it answers, or one of the shapes it answers, beside
-// every content type its bytes are served as, with the headers its success sets. A status answers
-// each shape once, since two of its bodies can name one shape (two rows of Also, a refusal beside
-// errorBody), and plain is errorBody's schema.
+// response renders one status (StatusResponse), each of its bodies reflected into its schema:
+// advised, the first that body or the JSON null where the entry is Nullable, and then naming its
+// write's recipients where the status does. plain is errorBody's schema.
 func (e *openAPIEmitter) response(entry ResponseEntry, plain map[string]any) (*openapi31.Response, error) {
+	bodies := make([]map[string]any, 0, len(entry.Bodies))
+	for index, body := range entry.Bodies {
+		schema, err := e.advisedAnswer(body.Body, body.Advice, body.OtherAdvice)
+		if err != nil {
+			return nil, err
+		}
+		if entry.Nullable && index == 0 {
+			schema = NullableSchema(schema)
+		}
+		if entry.Recipients {
+			if schema, err = e.recipientAnswer(schema); err != nil {
+				return nil, err
+			}
+		}
+		bodies = append(bodies, schema)
+	}
+	object, err := StatusResponse(entry, bodies, plain)
+	if err != nil {
+		return nil, err
+	}
+	return openAPIResponse(object)
+}
+
+// StatusResponse is the response object of one status as JSON, from its entry, the schema of
+// each of its bodies and errorBody's schema (plain): the shape it answers, or one of the shapes it
+// answers, beside every content type its bytes are served as, with the headers its success sets.
+// A status answers each shape once, since two of its bodies can name one shape (two rows of Also,
+// a refusal beside errorBody), and errorBody comes at its place among the bodies (PlainAt).
+func StatusResponse(entry ResponseEntry, bodies []map[string]any, plain map[string]any) (map[string]any, error) {
 	var schemas []map[string]any
 	hold := func(schema map[string]any) error {
 		held, err := json.Marshal(schema)
@@ -1846,21 +1889,9 @@ func (e *openAPIEmitter) response(entry ResponseEntry, plain map[string]any) (*o
 		schemas = append(schemas, schema)
 		return nil
 	}
-	for index, body := range entry.Bodies {
+	for index, schema := range bodies {
 		if entry.Plain && index == entry.PlainAt {
 			if err := hold(plain); err != nil {
-				return nil, err
-			}
-		}
-		schema, err := e.advisedAnswer(body.Body, body.Advice, body.OtherAdvice)
-		if err != nil {
-			return nil, err
-		}
-		if entry.Nullable && index == 0 {
-			schema = openAPINullable(schema)
-		}
-		if entry.Recipients {
-			if schema, err = e.recipientAnswer(schema); err != nil {
 				return nil, err
 			}
 		}
@@ -1868,20 +1899,21 @@ func (e *openAPIEmitter) response(entry ResponseEntry, plain map[string]any) (*o
 			return nil, err
 		}
 	}
-	if entry.Plain && entry.PlainAt >= len(entry.Bodies) {
+	if entry.Plain && entry.PlainAt >= len(bodies) {
 		if err := hold(plain); err != nil {
 			return nil, err
 		}
 	}
 
-	response := &openapi31.Response{Description: http.StatusText(entry.Status)}
+	description := http.StatusText(entry.Status)
 	if entry.Description != "" {
-		response.Description = entry.Description
+		description = entry.Description
 	}
-	content := map[string]openapi31.MediaType{}
+	response := map[string]any{"description": description}
+	content := map[string]any{}
 	switch {
 	case len(schemas) == 1:
-		content["application/json"] = openapi31.MediaType{Schema: schemas[0]}
+		content["application/json"] = map[string]any{"schema": schemas[0]}
 	case len(schemas) > 1:
 		shapes := make([]any, 0, len(schemas))
 		for _, schema := range schemas {
@@ -1891,38 +1923,51 @@ func (e *openAPIEmitter) response(entry ResponseEntry, plain map[string]any) (*o
 		if entry.Plain {
 			combinator = "anyOf"
 		}
-		content["application/json"] = openapi31.MediaType{Schema: map[string]any{combinator: shapes}}
+		content["application/json"] = map[string]any{"schema": map[string]any{combinator: shapes}}
 	}
 	for _, contentType := range entry.ContentTypes {
 		if _, modelled := content[contentType]; modelled {
 			return nil, fmt.Errorf("%d answers %s both as a schema and as bytes", entry.Status, contentType)
 		}
-		content[contentType] = openapi31.MediaType{}
+		content[contentType] = map[string]any{}
 	}
 	if len(content) > 0 {
-		response.Content = content
+		response["content"] = content
 	}
 	if len(entry.Headers) != 0 {
-		// Add standard Header Objects while retaining all modeled response fields.
-		encoded, err := json.Marshal(response)
-		if err != nil {
-			return nil, err
-		}
-		var fields map[string]any
-		if err := json.Unmarshal(encoded, &fields); err != nil {
-			return nil, err
-		}
 		headers := map[string]any{}
 		for name, description := range entry.Headers {
 			headers[name] = map[string]any{"description": description, "schema": map[string]any{"type": "string"}}
 		}
-		fields["headers"] = headers
-		encoded, err = json.Marshal(fields)
+		response["headers"] = headers
+	}
+	return response, nil
+}
+
+// openAPIResponse is a response object StatusResponse wrote, as the document's type. Its schemas
+// stay the maps the emitter built: components change after an operation is built
+// (writeItemUnions, a later route's recipientAnswer), and a response that holds a component's own
+// map shows those changes. A response with headers is decoded through JSON whole, which builds
+// its Header Objects.
+func openAPIResponse(object map[string]any) (*openapi31.Response, error) {
+	if _, headed := object["headers"]; headed {
+		encoded, err := json.Marshal(object)
 		if err != nil {
 			return nil, err
 		}
+		response := &openapi31.Response{}
 		if err := json.Unmarshal(encoded, response); err != nil {
 			return nil, err
+		}
+		return response, nil
+	}
+	description, _ := object["description"].(string)
+	response := &openapi31.Response{Description: description}
+	if content, ok := object["content"].(map[string]any); ok {
+		response.Content = make(map[string]openapi31.MediaType, len(content))
+		for contentType, media := range content {
+			schema, _ := media.(map[string]any)["schema"].(map[string]any)
+			response.Content[contentType] = openapi31.MediaType{Schema: schema}
 		}
 	}
 	return response, nil
@@ -2049,8 +2094,8 @@ func AdvisedV2(payload, advice map[string]any) (map[string]any, error) {
 	return advised, nil
 }
 
-// openAPINullable is a shape a route answers, or a field holds, as the shape or the JSON literal
+// NullableSchema is a shape a route answers, or a field holds, as the shape or the JSON literal
 // null.
-func openAPINullable(schema map[string]any) map[string]any {
+func NullableSchema(schema map[string]any) map[string]any {
 	return map[string]any{"anyOf": []any{schema, map[string]any{"type": "null"}}}
 }
