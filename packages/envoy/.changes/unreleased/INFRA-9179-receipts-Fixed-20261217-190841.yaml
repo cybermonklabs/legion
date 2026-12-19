@@ -11,9 +11,14 @@ body: |-
   A socket's Ping is answered while its answer waits, so a slow store no longer stops the socket.
   Shutdown waits until the bytes of such a waiting part are stored. After a reload, a page sends an
   edit that the document already holds again, and deletes its saved row only on an answer of 1 to
-  a frame that carried it or to a later state the room asked for. Dispatch's test switches add
-  `parked_append_pause`, and its test hooks add
-  `GET /api/v1/artifacts/{id}/_test/hold-verdicts`.
+  a frame that carried it or to a later state the room asked for. Under the test hooks
+  (`DISPATCH_TEST_HOOKS=1`), `PUT /api/v1/artifacts/_test/safe-delete` sets the safe-delete
+  switches, `parked_append_pause` among them; `POST /api/v1/artifacts/{id}/_test/delete-mark`
+  marks a document deleted and adds one to its count of deletes, or clears the mark and keeps the
+  count; `PUT|GET|DELETE /api/v1/artifacts/{id}/_test/socket-pauses/{point}` parks the token step
+  of the document's next socket; `POST /api/v1/issues/{key}/_test/events` appends an event of any
+  type to an issue; and `GET /api/v1/artifacts/{id}/_test/hold-verdicts` lists the store hold's
+  verdicts.
 time: 2026-12-17T19:08:41.000000000Z
 custom:
     Issue: INFRA-9179

@@ -397,7 +397,9 @@ func (s *Service) failInstance(room string, instance *roomInstance, cause error)
 }
 
 // joinDelivery is ygo's OnPeerJoin: the socket that joined room is one of the room instance's
-// sockets from here (bindSocketLocked), before any message is offered to it.
+// sockets from here (bindSocketLocked). ygo runs the hook on a goroutine of its own once the peer
+// is in the room, so a message can be offered to the socket first; onPeerSend binds it then, and
+// this bind finds it bound.
 func (s *Service) joinDelivery(ctx context.Context, room string) {
 	connection, _ := ctx.Value(connectionContextKey{}).(*connectionState)
 	if connection == nil {

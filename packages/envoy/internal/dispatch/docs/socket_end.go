@@ -10,8 +10,9 @@ import (
 	gws "github.com/gorilla/websocket"
 )
 
-// A document socket ends in one of four ways, each of which ends a context: a re-check's revoke
-// and a schema switch cancel the socket's own context (revokeUnless, CloseDocumentSockets), and
+// A document socket ends in one of these ways, each of which ends a context: a re-check's revoke,
+// a schema switch, a failed or late store, and a delete cancel the socket's own context
+// (revokeUnless, CloseDocumentSockets, closeSocketsForStore, closeSocketsForDelete), and
 // the API's heartbeat cancels the request's context when the credential the socket was opened with
 // expires (whileCallerResolves, errCredentialExpired, which closes with the admission-revoked code
 // too) or no longer resolves (which closes with no frame). From that moment the page is owed no
@@ -24,7 +25,8 @@ import (
 // and relays the page's awareness, and the request's end reaches the socket's own context in the
 // request's cancel only where every context between them is one of the standard library's.
 //
-// ygo offers no hook on what it writes to a peer or reads from one, so the socket's end is kept
+// ygo's send hook decides when a message to a peer goes (OnPeerSend), not whether a frame goes
+// out once the socket has ended, and no hook sees what the peer sends, so the socket's end is kept
 // on the connection the websocket upgrade hijacks, where the awareness filter already reads what
 // the page sends (awareness_limit.go): socketEnd decides, under its own lock, each frame ygo
 // writes and each message the page sends, and reads both contexts as it decides. A cancel sets

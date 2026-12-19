@@ -650,7 +650,7 @@ old build's "no route" during a rolling release.
 Such a `PUT` or `DELETE` may or may not have taken effect too when it failed in transport after it went out, its answer's body
 broke off after the status came, the command's deadline ended it in flight or it got Dispatch's
 own 5xx other than `503 BROKER_UNAVAILABLE`, and the command says so and to check whether it did
-before retrying it. A `DELETE` that Dispatch answers `503 TRANSACTION_TIMEOUT` wrote nothing, and
+before retrying it. A `DELETE` of a document (`dispatch artifact-delete`) that Dispatch answers `503 TRANSACTION_TIMEOUT` wrote nothing, and
 the command prints that refusal with none of those words; one answered
 `503 TRANSACTION_OUTCOME_UNKNOWN` says that its outcome is unknown and that sending it again is
 safe.

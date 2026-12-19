@@ -10,7 +10,8 @@ body: |-
   made at another count than the document's own, so an edit made from a read before a delete and
   a restore gets `409 DOCUMENT_DELETED_SINCE_READ`. `artifact --force` reads the owner's documents
   list for a Markdown upload to find the document, and a repair of a document outside the Proof
-  schema sends the count its refusal names. `edit-ask` reads the ask before it rewords it.
+  schema sends the count its refusal names. `edit-ask` given no count reads the ask before it
+  rewords it, for the count of the document its block is in.
 time: 2026-12-16T11:52:34.710359822Z
 custom:
     Issue: INFRA-9179
