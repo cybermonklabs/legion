@@ -298,8 +298,9 @@ They cannot add a gate, upgrade a shared gate, or add an undeclared document-fre
 Issue creation declares its new spec exclusive before its inline node batch, so the ledger's later block batch needs no new gate.
 It also calls `graphstore.RegisterWrite` with the planned block-index write before the inline batch opens the transaction.
 This registers the author nodes of decisions and readings, which lie outside the spec, without writing them before the ledger's batch.
-The publisher's outcome and fallback records, and the role and session backfills, each send their arms on a batch inside one pool transaction.
-They retain their existing non-opening behavior until enabled.
+The publisher's outcome and fallback records, and the role and session backfills, each send their arms as the one batch of a pool transaction, which they enable first (the outbox as the service `outbox`, the backfills as the census's actor) and send with `SendLast`: the batch opens the graph transaction where its arms register a node and carries its commit tail.
+Messages, broadcasts, session replies, decision Keeps and the orphan sweep enable their transactions too; a broadcast plans every copy's node at its open, and a session reply plans the answered session's node with its message's, since a later batch cannot lock a node of no document.
+The lock-step drivers hold every writer they follow to this: a writer stopped at a node row or a tuple append must hold the lock its open's insert into `graph_transactions` took (`lockstep.RequireStoppedAt`, and `api`'s own step harness).
 
 Prior-lock writers register their complete plan on the batch that takes their first row lock.
 `Retarget` enables the tracked transaction, preserving an existing writer, and declares the near node and both far ends before `NodeRowLockSQL`.
@@ -336,17 +337,19 @@ The root graphstore binary intentionally loads no production author-only registr
 
 Only an opened identity's commit tail seals it, as the last statement before `COMMIT`: the head update, the flush of its deferred constraint groups, then the seal.
 The tail goes at the end of the transaction's last write batch where its writer sends that batch with `WriteBatch.SendLast` (the document ledger's write phase when no `AfterWrites` step follows it, and a settlement's), so the write phase holds its transaction id for that one batch and its `COMMIT`, as INFRA-636's xid window asks; the commit then sends `COMMIT` alone, and any later batch is refused with `ErrGraphTransactionSealed`.
-A transaction that takes a `BeforeCommit` step (a keyed request's mark, `api`'s `markRequestKeyCommitted`), or whose last batch was sent with `Send`, gets its tail from the commit path instead, after every `BeforeCommit` statement: the head update and the flush in one batch, then the seal in a batch of its own once that one has answered, so a refusal ends the path before the seal is sent, at two round trips more than the transaction had before it opened.
+A transaction that takes a `BeforeCommit` step (a keyed request's mark, `api`'s `markRequestKeyCommitted`), or whose last batch was sent with `Send`, gets its tail from the commit path instead, after every `BeforeCommit` statement, as one batch: pgx ends a batch with one Sync and PostgreSQL runs no statement after a failed one until it, so a refused head update or flush ends the path before the seal runs, at one round trip more than the transaction had before it opened.
 The flush fires the deferred work the transaction holds pending, so none of it runs after the seal.
-It is one `DO` statement that reads the groups from the current catalog: each distinct schema-qualified group of deferrable constraints with a trigger, except the graph close, `public.graph_transactions_close`.
+It is one `DO` statement that reads the groups from the current catalog: each distinct schema-qualified group of deferrable constraints with a trigger, except the graph close, `public.graph_transactions_close`, and the groups of another session's temporary schema, whose `SET CONSTRAINTS` a role that is not a superuser may not name.
 A constraint of that name in another schema is another group, and the flush sets it.
 It sets every group `IMMEDIATE` in one `set constraints <schema>.<name>, … immediate`, each name quoted as an identifier, so no `search_path` decides what a name means, and never sets `ALL`, which would fire the close before the seal.
 A group with no event pending fires nothing, so the flush reads neither `pg_locks` nor the relations the transaction touched, and it finds the groups from `pg_trigger`'s deferrable triggers rather than by scanning `pg_constraint`, which holds every key, check and not-null constraint; and since every group is `IMMEDIATE` from that statement on, the events a flushed trigger queues in another group fire at that trigger's statement end, still before the seal.
 A head update or a flush that fails rolls the transaction back, and `Commit`, `PrepareTransaction` or `SendLast` returns its error, named as the seal's errors are (`ErrGraphClosedEarly` and the other refusals below), so nothing commits.
 A transaction that never opened sends no tail.
-The head update sets `last_transaction_id` to the transaction's identity, read from `graph_transactions` by the transaction's own id so it can follow the open in the same batch, and `last_changed_at` to its time, on the head of every node a batch of the transaction registered, a node row it writes or the from-end of a tuple it appends; it comes before the flush, so the flush also fires any deferred work that update queues.
+The head update sets `last_transaction_id` to the transaction's identity, read from `graph_transactions` by the transaction's own id so it can follow the open in the same batch, and `last_changed_at` to the time it runs (`clock_timestamp()`, after the open took the head, so a head's time never moves back), on the head of every node the transaction changed: a node of whose `graph_nodes` row it wrote a version, or from which it appended a tuple.
+It reads what changed from the rows, as the close does: a row version or tuple the transaction wrote carries its id as `xmin`, compared in 32 bits, and a tuple it appended has a `seq` above its open's `seq_floor`, so the read is one key range of the tuples appended since the open; a graph write is refused in a savepoint, so each carries the top-level id.
+A head the transaction took only to hold a node, as a retarget holds both far ends of its pointer, or whose node an arm found made already and left, keeps its revision; it comes before the flush, so the flush also fires any deferred work that update queues.
 Those are heads the open or a lazy lock already took, so the update waits on no other writer, and it commits or rolls back with the transaction.
-`graphstore.NodeRevision` reads that identity as the node's revision; a node no graph transaction wrote has none.
+`graphstore.NodeRevision` reads that identity as the node's revision, the last transaction that changed the node; a node no graph transaction changed has none.
 A migration's own seal, `graph_tx_seal()`, writes no head: the close counts a migration's head updates against the heads it holds.
 `PrepareTransaction(ctx, tx, gid)` is the prepared-transaction test helper: it takes those same steps immediately before `PREPARE TRANSACTION`.
 A rollback never seals.
@@ -374,9 +377,9 @@ The real-ledger identity proof is `docs#TestLedgerBatchesShareIdentity`; it stay
 Its `active raw`, `active raw under asof cut` and `aborted raw` arms prove that `BeginOn` refuses a transaction its owner already holds on the connection, and that the owner alone continues, commits or rolls back that transaction.
 `cmd/dispatch#TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition`, under the build tag `multiprocess`, runs the same two schedules against the inert close through the store's exported API alone, as its subtests `deferred-flush-actual-groups` and `deferred-tail-before-position`.
 
-`InstrumentTransactionForTest` instruments only a fresh top-level transaction the pool or `BeginOn` began, before any statement, raw connection escape or graph enabling.
+`WithTransactionInstrumentForTest(ctx, wrap)` names an instrument that every transaction the pool or `BeginOn` begins under that context takes right after its `BEGIN`, so the instrument sees each later statement, the graph protocol's and the `COMMIT` included; a test passes that context to the one `Begin` it instruments, not to the code under test.
 It replaces only the private driver delegate; the caller keeps the same tracked transaction, graph state, `BeforeCommit` step, hold and commit-only seal.
-Its named refusal, `ErrNotInstrumentableForTest`, also rejects cuts, savepoints, foreign transactions and nil.
+A wrap that answers nil instruments nothing.
 Test adapters use it for synchronous statement faults and cancellation immediately after a successful driver commit; no production caller uses it.
 `WriteBatchStatementsForTest` reads queued SQL without running a transaction, for the marking-rule digest.
 
@@ -499,8 +502,8 @@ A run-only object restatement declares both the restated node and its run's inte
 The store takes the declared heads before the queued read runs.
 Both state writes and document removal compare their planned and current node-key sets through `graphstore.CheckStatePlan`.
 A changed set makes `WriteState` return `ErrStatePlanChanged` before any state write; the caller rolls back the whole transaction and a fresh attempt replans it.
-The state route and an untouched document's removal replan on the server for up to three total attempts (`api.statePlanAttempts`).
-Only if every attempt meets a changed subtree do they answer `409 STATE_CONTENDED` with `Retry-After: 1` and nothing written; read again and retry under a new Idempotency-Key, since the key keeps this 409.
+The state route, an untouched document's removal and the pre-mortem conversion replan on the server for up to three total attempts, each through `api`'s `replanned` (`api.statePlanAttempts`).
+Only if every attempt meets a changed plan do they answer `409 STATE_CONTENDED` with `Retry-After: 1` and nothing written; read again and retry under a new Idempotency-Key, since the key keeps this 409.
 Background writers keep their existing failure paths and try again on a later pass.
 An already-open transaction whose first plan omitted a hidden descendant is refused by the store's own `GraphPlanError`, without writing it.
 Document removal declares its complete same-transaction lens cascade before writing the document node, then compares the placement and subtree again under the held plan before deleting the row.

@@ -12,7 +12,7 @@ import (
 // transaction and the pool cannot know at begin whether the caller will open one
 // (EnableGraphTransaction, beginTracked); a context with no connection mark gets a release that
 // marks nothing, so it is still unmarked while the transaction is open.
-func TestUntrackedOperationsNeedNoTrackingWrapper(t *testing.T) {
+func TestAnUntrackedTransactionTakesNoPoolHold(t *testing.T) {
 	t.Parallel()
 	pool := openTestStore(t).Pool
 	ctx := context.Background()

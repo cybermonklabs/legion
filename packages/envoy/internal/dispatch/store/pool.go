@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -1300,6 +1299,11 @@ func beginTracked(ctx context.Context, options pgx.TxOptions, begin func(context
 	if err != nil {
 		return nil, err
 	}
+	if wrap, _ := ctx.Value(transactionInstrumentKey{}).(func(driver pgx.Tx) pgx.Tx); wrap != nil {
+		if instrument := wrap(tx); instrument != nil {
+			tx = instrument
+		}
+	}
 	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	rollbackOnly, _ := ctx.Value(rollbackOnlyKey{}).(bool)
 	tracked := &trackedTx{Tx: tx, beforeCommit: beforeCommit, rollbackOnly: rollbackOnly}
@@ -1311,6 +1315,10 @@ func beginTracked(ctx context.Context, options pgx.TxOptions, begin func(context
 	}
 	return tracked, nil
 }
+
+// transactionInstrumentKey names the instrument a test puts under every transaction the pool or
+// BeginOn begins under a context (WithTransactionInstrumentForTest); beginTracked reads it.
+type transactionInstrumentKey struct{}
 
 // BeforeCommit is a step every transaction a request opens takes just before its COMMIT, inside
 // that transaction, so what it writes commits with the request's own write or not at all. An
@@ -1378,13 +1386,6 @@ type trackedTx struct {
 	rollbackOnly bool
 	// savepoints numbers the savepoints this transaction opens (trackedTx.savepoint).
 	savepoints int
-	// sent is whether the transaction has sent a statement past its BEGIN, or ended:
-	// InstrumentTransactionForTest instruments only a transaction that has not, so the
-	// instrument sees every statement of it. It is atomic because a caller may hand the
-	// transaction's connection to another goroutine (Conn) and send on it there, as the lock
-	// tests of package api do, and because the race detector reads a plain write as a race
-	// whatever the database does with the statements.
-	sent atomic.Bool
 }
 
 // Commit takes the BeforeCommit step, then sends the commit tail of an opened graph transaction
@@ -1394,7 +1395,6 @@ type trackedTx struct {
 // fails rolls the transaction back, and Commit returns that failure.
 func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
-	t.sent.Store(true)
 	if err := t.prepareCommit(ctx); err != nil {
 		return err
 	}
@@ -1425,30 +1425,21 @@ func (t *trackedTx) prepareCommit(ctx context.Context) error {
 }
 
 // sendCommitTail sends an opened graph transaction's commit tail (graphState.commitTail), for
-// every node it holds: the commit path's, which the commit sends before COMMIT and
-// PrepareTransaction before PREPARE TRANSACTION. The head update and the flush go as one batch,
-// and the seal as a batch of its own once that batch has answered, so a refusal of the head
-// update or the flush ends the path before its seal is sent, at one round trip more than the
-// seal alone. A transaction that never opened, or whose last write batch sealed it
-// (WriteBatch.SendLast), sends nothing.
+// every head it holds, as one batch: the commit path's, which the commit sends before COMMIT and
+// PrepareTransaction before PREPARE TRANSACTION. pgx ends a batch with one Sync, and PostgreSQL
+// runs no statement after a failed one until that Sync, so a refused head update or flush ends
+// the path before the seal runs, at one round trip. A transaction that never opened, or whose
+// last write batch sealed it (WriteBatch.SendLast), sends nothing.
 func (t *trackedTx) sendCommitTail(ctx context.Context) error {
 	if t.graph.identity == "" || t.graph.sealed {
 		return nil
 	}
-	tail := t.graph.commitTail(t.graph.written())
-	seal := len(tail) - 1
-	for _, part := range [][]*pgx.QueuedQuery{tail[:seal], tail[seal:]} {
-		batch := pgx.Batch{QueuedQueries: part}
-		if err := t.Tx.SendBatch(ctx, &batch).Close(); err != nil {
-			return err
-		}
-	}
-	return nil
+	batch := pgx.Batch{QueuedQueries: t.graph.commitTail(t.graph.heads())}
+	return t.Tx.SendBatch(ctx, &batch).Close()
 }
 
 func (t *trackedTx) Rollback(ctx context.Context) error {
 	defer t.end()
-	t.sent.Store(true)
 	return t.Tx.Rollback(ctx)
 }
 
@@ -1462,7 +1453,6 @@ func (t *trackedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 // with a savepoint of pgx's own nested transactions or of a statement the caller sends itself.
 func (t *trackedTx) savepoint(ctx context.Context) (pgx.Tx, error) {
 	t.savepoints++
-	t.sent.Store(true)
 	name := "store_savepoint_" + strconv.Itoa(t.savepoints)
 	if _, err := t.Tx.Exec(ctx, "savepoint "+name); err != nil {
 		return nil, err
@@ -1474,51 +1464,11 @@ func (t *trackedTx) savepoint(ctx context.Context) (pgx.Tx, error) {
 // by its Go error (classifyGraphError): a SET CONSTRAINTS that fires the close before the seal
 // answers ErrGraphClosedEarly beside the database's error.
 func (t *trackedTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
-	t.sent.Store(true)
 	tag, err := t.Tx.Exec(ctx, sql, arguments...)
 	if err != nil && t.graph.identity != "" {
 		err = classifyGraphError(err)
 	}
 	return tag, err
-}
-
-// Query, QueryRow, SendBatch, CopyFrom, Prepare and LargeObjects are the transaction's own,
-// marking it as one that has sent a statement (sent).
-func (t *trackedTx) Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error) {
-	t.sent.Store(true)
-	return t.Tx.Query(ctx, sql, arguments...)
-}
-
-func (t *trackedTx) QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row {
-	t.sent.Store(true)
-	return t.Tx.QueryRow(ctx, sql, arguments...)
-}
-
-func (t *trackedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	t.sent.Store(true)
-	return t.Tx.SendBatch(ctx, batch)
-}
-
-func (t *trackedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, source pgx.CopyFromSource) (int64, error) {
-	t.sent.Store(true)
-	return t.Tx.CopyFrom(ctx, table, columns, source)
-}
-
-func (t *trackedTx) Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error) {
-	t.sent.Store(true)
-	return t.Tx.Prepare(ctx, name, sql)
-}
-
-func (t *trackedTx) LargeObjects() pgx.LargeObjects {
-	t.sent.Store(true)
-	return t.Tx.LargeObjects()
-}
-
-func (t *trackedTx) Conn() *pgx.Conn {
-	// Once a raw connection has escaped, a later instrument cannot know whether the caller
-	// already sent a statement on it.
-	t.sent.Store(true)
-	return t.Tx.Conn()
 }
 
 // end clears the caller's mark, when the pool tracks one.

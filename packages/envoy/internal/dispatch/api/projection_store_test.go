@@ -1282,7 +1282,7 @@ type issuedStatement struct {
 }
 
 // watchedTx stands between the store transaction a writer under test runs in and its driver
-// transaction (store.InstrumentTransactionForTest). It records what every statement the writer
+// transaction (store.WithTransactionInstrumentForTest). It records what every statement the writer
 // issues ran on, and can fail the write at a statement of the test's choosing, either before the
 // statement runs (the writer is handed an error) or by aborting the transaction so the statement
 // itself errors. The writer is handed the store's transaction, never this one.
@@ -1650,17 +1650,17 @@ func statementTexts(statements []issuedStatement) []string {
 // issued. failBefore is the statement to fail the write at, -1 for a write that is let through.
 func (r *projectionRun) runWatched(t *testing.T, ctx context.Context, writer projectionWriter, failBefore int, abort bool) *watchedTx {
 	t.Helper()
-	tx, err := r.database.Pool.Begin(ctx)
+	watched := &watchedTx{failBefore: failBefore, abort: abort,
+		traced: &watchedWrite{}}
+	tx, err := r.database.Pool.Begin(store.WithTransactionInstrumentForTest(ctx, func(driver pgx.Tx) pgx.Tx {
+		watched.Tx = driver
+		return watched
+	}))
 	if err != nil {
 		t.Fatalf("begin %s: %v", writer.name, err)
 	}
-	watched := &watchedTx{failBefore: failBefore, abort: abort,
-		traced: &watchedWrite{}}
-	if err := store.InstrumentTransactionForTest(tx, func(driver pgx.Tx) pgx.Tx {
-		watched.Tx = driver
-		return watched
-	}); err != nil {
-		t.Fatalf("watch %s's transaction: %v", writer.name, err)
+	if watched.Tx == nil {
+		t.Fatalf("%s's transaction was not instrumented", writer.name)
 	}
 	watched.backend = tx.Conn().PgConn().PID()
 	// The write runs on a context carrying its record, so the tracer on the run's pool records

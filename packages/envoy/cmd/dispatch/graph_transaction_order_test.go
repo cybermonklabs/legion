@@ -32,15 +32,17 @@ func TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("deferred-flush-actual-groups", func(t *testing.T) {
-		t.Run("empty list", func(t *testing.T) {
+		// A migrated database holds deferrable groups of its own (the comment watermarks'); none
+		// watches the table this transaction writes, and nothing fires.
+		t.Run("a write no group watches", func(t *testing.T) {
 			db, traced, trace := orderStore(t)
-			orderExec(t, db, "create schema order_empty", "create table order_empty.plain_rows (id bigint)")
-			tx := orderOpen(t, ctx, traced, "order-empty", orderInsert("order_empty", "plain_rows"))
+			orderExec(t, db, "create schema order_unwatched", "create table order_unwatched.plain_rows (id bigint)")
+			tx := orderOpen(t, ctx, traced, "order-unwatched", orderInsert("order_unwatched", "plain_rows"))
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			orderCommitPath(t, trace.statements(), orderInsert("order_empty", "plain_rows"), "commit")
-			orderIdentities(t, db, "order-empty", 1)
+			orderCommitPath(t, trace.statements(), orderInsert("order_unwatched", "plain_rows"), "commit")
+			orderIdentities(t, db, "order-unwatched", 1)
 		})
 
 		t.Run("multiple live groups", func(t *testing.T) {
@@ -184,9 +186,11 @@ func TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition(t *testing.T) {
 			if !errors.As(err, &pgErr) || pgErr.Message != "order test refusal" || errors.Is(err, store.ErrGraphClosedEarly) {
 				t.Fatalf("commit = %v; want the flushed trigger's own refusal", err)
 			}
+			// The seal was queued in the flush's batch; PostgreSQL ran nothing after the failed
+			// flush, and the transaction rolled back.
 			statements := trace.statements()
-			if !slices.ContainsFunc(statements, isGraphFlushStatement) || slices.ContainsFunc(statements, isGraphSealStatement) || slices.Contains(statements, "commit") {
-				t.Fatalf("a failed flush must stop the commit path before its seal and COMMIT: %q", statements)
+			if !slices.ContainsFunc(statements, isGraphFlushStatement) || slices.Contains(statements, "commit") {
+				t.Fatalf("a failed flush must stop the commit path before COMMIT: %q", statements)
 			}
 			for _, table := range []string{"order_failure.kept_rows", "order_failure.fail_rows", "order_log.fired"} {
 				if rows := orderCount(t, db, "select count(*) from "+table); rows != 0 {
@@ -280,8 +284,11 @@ func TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition(t *testing.T) {
 		if returned {
 			t.Fatalf("T1's commit returned %v before it waited on the blocker's row lock", early)
 		}
-		if statements := trace.statements(); !slices.ContainsFunc(statements, isGraphFlushStatement) || slices.ContainsFunc(statements, isGraphSealStatement) {
-			t.Fatalf("while T1 waits, its trace holds %q; want its flush and no seal", statements)
+		// The database shows where T1 waits: its backend runs the flush, so the seal queued after it
+		// has not run. pg_stat_activity may cut the text, which leaves a prefix.
+		var running string
+		if err := db.Pool.QueryRow(ctx, "select query from pg_catalog.pg_stat_activity where pid = $1", t1PID).Scan(&running); err != nil || !isGraphFlushStatement(running) {
+			t.Fatalf("while T1 waits, its backend runs %q, %v; want its flush", running, err)
 		}
 
 		t2 := orderOpen(t, ctx, db, "order-tail-disjoint", orderInsert("order_tail", "disjoint_rows"))
@@ -404,7 +411,7 @@ func isGraphFlushStatement(sql string) bool { return strings.HasPrefix(sql, "do 
 
 // isGraphHeadsStatement reports whether sql is the commit tail's head update.
 func isGraphHeadsStatement(sql string) bool {
-	return strings.HasPrefix(sql, "update public.graph_node_heads h\nset last_transaction_id = ")
+	return strings.HasPrefix(sql, "with own as (") && strings.Contains(sql, "update public.graph_node_heads h\nset last_transaction_id = own.id")
 }
 
 // orderOpen begins a transaction of db's pool under ctx, enables it for service, and opens it with

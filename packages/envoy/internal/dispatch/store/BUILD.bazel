@@ -244,6 +244,7 @@ go_test(
         "moved_helpers_test.go",
         "next_number_test.go",
         "node_facts_migration_test.go",
+        "node_revision_test.go",
         "nontransactional_test.go",
         "operating_limits_test.go",
         "ownerlock_fleet_gate_test.go",

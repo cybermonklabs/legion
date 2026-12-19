@@ -806,7 +806,7 @@ func TestAJoinedWritesAuthorsAreRecordedByTheAppendsThatCreditedThem(t *testing.
 var errInjectedCommitRefusal = errors.New("injected commit refusal")
 
 // refusedCommitTx stands between a store transaction and its driver transaction
-// (store.InstrumentTransactionForTest). It rolls the driver transaction back where it is asked to
+// (store.WithTransactionInstrumentForTest). It rolls the driver transaction back where it is asked to
 // commit, and reports that the commit failed, as a commit Postgres refuses does: the store
 // transaction's commit path has run its BeforeCommit step and sealed its graph transaction by then.
 type refusedCommitTx struct {
@@ -859,13 +859,17 @@ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
 		durable[table] = tableFingerprint(t, database, table)
 	}
 
-	tx, err := taskA.store.Pool.Begin(ctx)
+	instrumented := false
+	tx, err := taskA.store.Pool.Begin(store.WithTransactionInstrumentForTest(ctx, func(driver pgx.Tx) pgx.Tx {
+		instrumented = true
+		return refusedCommitTx{Tx: driver}
+	}))
 	if err != nil {
 		t.Fatalf("begin the failing upload: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := store.InstrumentTransactionForTest(tx, func(driver pgx.Tx) pgx.Tx { return refusedCommitTx{Tx: driver} }); err != nil {
-		t.Fatalf("refuse the failing upload's commit: %v", err)
+	if !instrumented {
+		t.Fatal("the failing upload's transaction was not instrumented to refuse its commit")
 	}
 	joined, ledger := taskA.Join(ctx, tx)
 	const uploaded = "First.\n\nSecond, uploaded on task A.\n"

@@ -15,7 +15,7 @@ import (
 // one identity (graph_tx_open, migration 20261217103957_graph_transaction_protocol): it takes
 // every document gate it plans, one at a time in document-id byte order, then every node head
 // it plans in (kind, id) byte order, and records one graph_transactions row. Its commit tail
-// records the transaction on the head of every node it holds, flushes the deferred constraint
+// records the transaction on the head of every node it changed, flushes the deferred constraint
 // groups the transaction holds pending, then seals it (graph_tx_seal) as the last statement
 // before COMMIT, so the deferred close (graph_tx_close) finds the seal and passes; a close fired
 // before then, by SET CONSTRAINTS, refuses the whole transaction.
@@ -46,11 +46,21 @@ const (
 
 // The statements of the protocol this package sends. The seal is built in one place, the commit
 // tail (graphState.commitTail), which TestOnlyTheCommitPathsSealAGraphTransaction holds. Before
-// it, the tail records the transaction's identity and time on the head of every node the
-// transaction holds (graphHeadsStatement): heads the open or a lazy lock already took, so the
-// update waits on no other writer. It names the identity by the transaction's own id
+// it, the tail records the transaction's identity and the time on the head of every node the
+// transaction changed (graphHeadsStatement), so a node's revision (graphstore.NodeRevision) is
+// the last transaction that changed it: a node of whose graph_nodes row this transaction wrote a
+// version, or from which it appended a tuple. Of the heads the transaction holds - the open's and
+// its lazy locks', so the update waits on no other writer - a head it took only to lock a node, as
+// a retarget takes both far ends of its pointer, and the head of a node an arm found there already
+// and left as it was, keep their revision. The statement reads what changed from the rows
+// themselves, as the close does (graph_tx_close): a row version or tuple this transaction wrote
+// carries its transaction id as xmin, compared in 32 bits; a tuple it appended has a seq above the
+// floor its open read (graph_transactions.seq_floor), so the read of the tuples is one key range
+// of the rows appended since the open. A graph write is refused in a savepoint (graphPrefix), so
+// every one of them carries the top-level id. It names the identity by the transaction's own id
 // (graph_transactions.xid), so it can follow the open in the same batch, before this process has
-// read the identity back.
+// read the identity back, and it stamps the time it runs (clock_timestamp), after the open took
+// the head, so a head's time never moves back past the change before it.
 //
 // Between the two, the tail fires the transaction's pending deferred work (graphFlushStatement):
 // in one statement, it reads the deferred constraint groups from pg_catalog alone - each distinct
@@ -69,11 +79,23 @@ const (
 const (
 	graphOpenStatement  = `select public.graph_tx_open($1::jsonb, $2::text[], $3::text[], $4::text[], $5::text[])::text`
 	graphLockStatement  = `select public.graph_tx_lock_nodes($1::text[], $2::text[])`
-	graphHeadsStatement = `update public.graph_node_heads h
-set last_transaction_id = (select t.id from public.graph_transactions t where t.xid = pg_catalog.pg_current_xact_id()),
-	last_changed_at = pg_catalog.now()
-from rows from (pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::text[])) as written(kind, id)
-where h.kind = written.kind and h.id = written.id`
+	graphHeadsStatement = `with own as (
+	select t.id, t.seq_floor, t.xid::pg_catalog.text::pg_catalog.int8 % 4294967296 as xid32
+	from public.graph_transactions t
+	where t.xid = pg_catalog.pg_current_xact_id()
+), appended as (
+	select distinct g.from_kind, g.from_id
+	from public.graph_tuples g, own
+	where g.seq > own.seq_floor and g.xmin::pg_catalog.text::pg_catalog.int8 = own.xid32
+)
+update public.graph_node_heads h
+set last_transaction_id = own.id,
+	last_changed_at = pg_catalog.clock_timestamp()
+from own, rows from (pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::text[])) as held(kind, id)
+where h.kind = held.kind and h.id = held.id
+	and ((held.kind, held.id) in (select a.from_kind, a.from_id from appended a)
+		or exists (select from public.graph_nodes n
+			where n.kind = held.kind and n.id = held.id and n.xmin::pg_catalog.text::pg_catalog.int8 = own.xid32))`
 	graphSealStatement  = `select public.graph_tx_seal()`
 	graphFlushStatement = `do $graph_flush$
 declare
@@ -89,6 +111,7 @@ begin
 		join pg_catalog.pg_constraint c on c.oid = t.tgconstraint
 		join pg_catalog.pg_namespace n on n.oid = c.connamespace
 		where t.tgdeferrable
+			and not pg_catalog.pg_is_other_temp_schema(n.oid)
 			and not (n.nspname = 'public' and c.conname = 'graph_transactions_close')
 	) g;
 	if groups is not null then
@@ -310,10 +333,11 @@ func (g *graphState) holds(node GraphNode) bool {
 	return locked
 }
 
-// written is every node whose head the transaction holds, in (kind, id) order: each node one of
-// its batches registered (WriteBatch.RegisterGraphNode), as a node row it writes or the from-end
-// of a tuple it appends, which the open declared or a later batch locked lazily.
-func (g *graphState) written() []GraphNode {
+// heads is every node whose head the transaction holds, in (kind, id) order: each node one of
+// its batches registered (WriteBatch.RegisterGraphNode), which the open declared or a later batch
+// locked lazily. These are the head update's candidates; it moves only the ones the transaction
+// changed (graphHeadsStatement).
+func (g *graphState) heads() []GraphNode {
 	nodes := slices.Clone(g.nodes)
 	for node := range g.lazy {
 		nodes = append(nodes, node)
@@ -515,15 +539,15 @@ func lastBatchTail(tx pgx.Tx, registration graphRegistration) []*pgx.QueuedQuery
 }
 
 // heldWith is every node whose head the transaction holds once a batch that registers nodes has
-// run, in (kind, id) order: the ones it holds already (written) and nodes.
+// run, in (kind, id) order: the ones it holds already (heads) and nodes.
 func (g *graphState) heldWith(nodes []GraphNode) []GraphNode {
-	held := append(g.written(), nodes...)
+	held := append(g.heads(), nodes...)
 	slices.SortFunc(held, compareGraphNodes)
 	return slices.Compact(held)
 }
 
-// commitTail is g's commit tail, for the heads held: the head update of each (none for no node),
-// the flush and the seal, each answering a refusal of the protocol by its Go error
+// commitTail is g's commit tail, for the heads held: the update of the heads it changed (none for
+// no head held), the flush and the seal, each answering a refusal of the protocol by its Go error
 // (classifyGraphError). The seal's result marks g sealed, so no batch follows it (graphPrefix).
 // It is the one builder of the seal: the commit sends it (trackedTx.sendCommitTail), or the
 // transaction's last write batch does (lastBatchTail).
@@ -676,7 +700,6 @@ func PrepareTransaction(ctx context.Context, tx pgx.Tx, gid string) error {
 	case graphAtCut, graphForeign:
 		return ErrGraphForeignTransaction
 	}
-	tracked.sent.Store(true)
 	if err := tracked.prepareCommit(ctx); err != nil {
 		return err
 	}

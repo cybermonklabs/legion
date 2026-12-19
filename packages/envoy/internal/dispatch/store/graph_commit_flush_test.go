@@ -28,17 +28,37 @@ func TestTheCommitFlushSelectsTheCurrentDeferrableGroups(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	t.Run("empty list", func(t *testing.T) {
+	// A migrated database holds deferrable groups of its own (the comment watermarks'), so the
+	// flush sets some; none of them watches the table this transaction writes, and nothing fires.
+	t.Run("a write no group watches", func(t *testing.T) {
 		trace := new(graphCommitTrace)
 		db := flushStore(t, trace)
-		flushExec(t, db, "create schema flush_empty", "create table flush_empty.plain_rows (id bigint)")
+		flushExec(t, db, "create schema flush_unwatched", "create table flush_unwatched.plain_rows (id bigint)")
 		from := len(trace.statements())
-		tx := openFlushTransaction(t, ctx, db, "flush-empty", insertInto("flush_empty", "plain_rows"))
+		tx := openFlushTransaction(t, ctx, db, "flush-unwatched", insertInto("flush_unwatched", "plain_rows"))
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
 		requireCommitTail(t, trace.statements()[from:], "commit")
-		requireIdentities(t, db, "flush-empty", 1)
+		requireIdentities(t, db, "flush-unwatched", 1)
+	})
+
+	// In a database whose catalog holds no deferrable group, the catalog read finds none, and the
+	// flush sends no SET CONSTRAINTS: an EXECUTE of the empty list would run a null query string.
+	t.Run("no group in the catalog", func(t *testing.T) {
+		db := openEmptyTestStore(t)
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		var groups int
+		if err := tx.QueryRow(ctx, "select count(*) from pg_catalog.pg_trigger where tgdeferrable").Scan(&groups); err != nil || groups != 0 {
+			t.Fatalf("the empty database holds %d deferrable triggers, %v; want none", groups, err)
+		}
+		if _, err := tx.Exec(ctx, graphFlushStatement); err != nil {
+			t.Fatalf("the flush where the catalog holds no group = %v; want it to set nothing", err)
+		}
 	})
 
 	t.Run("multiple live groups", func(t *testing.T) {
@@ -82,8 +102,9 @@ func TestTheCommitFlushSelectsTheCurrentDeferrableGroups(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		// "F" sorts before "f" in byte order, and flush_twin_b's group of the same name, whose table
-		// the transaction never wrote, does not fire. A name the flush quoted wrong would fail it.
+		// flush_twin_b's group of the same name, whose table the transaction never wrote, holds
+		// nothing pending, so its trigger does not fire. A name the flush quoted wrong would fail the
+		// commit.
 		requireCommitTail(t, trace.statements()[from:], "commit")
 		requireFiredBeforeTheSeal(t, db, "Flush Mixed.Group.One", "flush_twin_a.twin_group")
 	})
@@ -209,9 +230,11 @@ func TestTheCommitFlushSelectsTheCurrentDeferrableGroups(t *testing.T) {
 		if !errors.As(err, &pgErr) || pgErr.Message != "flush test refusal" || errors.Is(err, ErrGraphClosedEarly) {
 			t.Fatalf("commit = %v; want the flushed trigger's own refusal", err)
 		}
+		// The seal was queued in the flush's batch; PostgreSQL ran nothing after the failed flush,
+		// and the transaction rolled back: no row, no log entry and no identity is left.
 		statements := trace.statements()[from:]
-		if !slices.Contains(statements, graphFlushStatement) || slices.ContainsFunc(statements, isGraphSeal) || slices.Contains(statements, "commit") {
-			t.Fatalf("a failed flush must stop the commit path before its seal and COMMIT: %q", statements)
+		if !slices.Contains(statements, graphFlushStatement) || slices.Contains(statements, "commit") {
+			t.Fatalf("a failed flush must stop the commit path before COMMIT: %q", statements)
 		}
 		for _, table := range []string{"flush_failure.kept_rows", "flush_failure.fail_rows", "flush_log.fired"} {
 			if rows := countRows(t, db, "select count(*) from "+table); rows != 0 {
@@ -308,8 +331,12 @@ func TestACommitFlushesTheDeferredTailBeforeItsSeal(t *testing.T) {
 	if returned {
 		t.Fatalf("T1's commit returned %v before it waited on the blocker's row lock", early)
 	}
-	if statements := trace.statements()[from:]; !slices.Contains(statements, graphFlushStatement) || slices.ContainsFunc(statements, isGraphSeal) {
-		t.Fatalf("while T1 waits, its trace holds %q; want its flush and no seal", statements)
+	// The database shows where T1 waits: its backend runs the flush, so the seal queued after it has
+	// not run. pg_stat_activity may cut the text at track_activity_query_size, which leaves a prefix.
+	var running string
+	if err := other.Pool.QueryRow(ctx, "select query from pg_catalog.pg_stat_activity where pid = $1", t1PID).Scan(&running); err != nil ||
+		!strings.HasPrefix(running, "do $graph_flush$") || !strings.HasPrefix(graphFlushStatement, running) {
+		t.Fatalf("while T1 waits, its backend runs %q, %v; want its flush", running, err)
 	}
 
 	t2 := openFlushTransaction(t, ctx, other, "flush-tail-disjoint", insertInto("flush_tail", "disjoint_rows"))

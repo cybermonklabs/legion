@@ -457,71 +457,50 @@ func TestLazyGraphLocksKeepTheirRefusalOrderAndEmptyCall(t *testing.T) {
 	}
 }
 
-func TestTransactionInstrumentationRefusesAnythingButAFreshPoolTransaction(t *testing.T) {
+// Every entry (Pool.Begin, Pool.BeginTx, BeginOn) puts the instrument its context names under the
+// transaction it begins, right after its BEGIN, so the instrument sees every later statement, the
+// COMMIT included. A transaction begun under a context that names none, and one whose wrap answers
+// nil, runs on its driver transaction alone.
+func TestTheTransactionInstrumentSeesEveryStatementAfterBegin(t *testing.T) {
 	t.Parallel()
 	db := openTestStore(t)
-	ctx := context.Background()
-	for _, before := range []string{"savepoint", "foreign", "nil", "cut", "enabled", "exec", "query", "query row", "batch", "copy", "prepare", "large objects", "connection", "commit", "rollback"} {
-		t.Run(before, func(t *testing.T) {
-			tx, err := db.Pool.Begin(ctx)
+	for _, entry := range []string{"begin", "begin-tx", "begin-on", "nil wrap", "none"} {
+		t.Run(entry, func(t *testing.T) {
+			ctx := context.Background()
+			seen := new(graphCommitTrace)
+			wrap := func(driver pgx.Tx) pgx.Tx {
+				return instrumentedCommitTx{Tx: driver, seen: seen, atCommit: func() error { return nil }}
+			}
+			var tx pgx.Tx
+			var err error
+			switch entry {
+			case "begin":
+				tx, err = db.Pool.Begin(WithTransactionInstrumentForTest(ctx, wrap))
+			case "begin-tx":
+				tx, err = db.Pool.BeginTx(WithTransactionInstrumentForTest(ctx, wrap), pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+			case "begin-on":
+				tx, err = BeginOn(WithTransactionInstrumentForTest(ctx, wrap), pinnedConn(t, db, new(graphCommitTrace)), pgx.TxOptions{})
+			case "nil wrap":
+				tx, err = db.Pool.Begin(WithTransactionInstrumentForTest(ctx, func(pgx.Tx) pgx.Tx { return nil }))
+			case "none":
+				tx, err = db.Pool.Begin(ctx)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer tx.Rollback(ctx)
-			candidate := tx
-			switch before {
-			case "savepoint":
-				candidate, err = tx.Begin(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer candidate.Rollback(ctx)
-			case "foreign":
-				candidate = tx.(*trackedTx).Tx
-			case "nil":
-				candidate = nil
-			case "cut":
-				candidate = &cutTx{Tx: tx}
-			case "enabled":
-				err = EnableGraphTransaction(tx, ServiceGraphWriter("instrument-refusal"))
-			case "exec":
-				_, err = tx.Exec(ctx, "select 1")
-			case "query":
-				var rows pgx.Rows
-				rows, err = tx.Query(ctx, "select 1")
-				if err == nil {
-					rows.Close()
-				}
-			case "query row":
-				var one int
-				err = tx.QueryRow(ctx, "select 1").Scan(&one)
-			case "batch":
-				var batch pgx.Batch
-				batch.Queue("select 1")
-				err = tx.SendBatch(ctx, &batch).Close()
-			case "copy":
-				_, err = tx.CopyFrom(ctx, pgx.Identifier{"graph_document_gates"}, []string{"document_id"}, pgx.CopyFromRows([][]any{{"instrument-refusal"}}))
-			case "prepare":
-				_, err = tx.Prepare(ctx, "instrument_refusal", "select 1")
-			case "large objects":
-				_ = tx.LargeObjects()
-			case "connection":
-				_ = tx.Conn()
-			case "commit":
-				err = tx.Commit(ctx)
-			case "rollback":
-				err = tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, "select 'instrumented'"); err != nil {
+				t.Fatal(err)
 			}
-			if err != nil {
-				t.Fatalf("prepare the %s control: %v", before, err)
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
 			}
-			called := false
-			err = InstrumentTransactionForTest(candidate, func(driver pgx.Tx) pgx.Tx {
-				called = true
-				return driver
-			})
-			if !errors.Is(err, ErrNotInstrumentableForTest) || called {
-				t.Fatalf("%s instrumentation = %v (wrapper called %t); want the named refusal without calling it", before, err, called)
+			want := []string{"select 'instrumented'", "commit"}
+			if entry == "nil wrap" || entry == "none" {
+				want = nil
+			}
+			if got := seen.statements(); !slices.Equal(got, want) {
+				t.Fatalf("the instrument saw %q; want %q", got, want)
 			}
 		})
 	}
@@ -561,15 +540,10 @@ func TestTransactionInstrumentationRetainsTheTrackedGraphCommitPath(t *testing.T
 		_, err := tx.Exec(ctx, "select 'instrumented before commit'")
 		return err
 	})
-	tx, err := db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	top := tx.(*trackedTx)
+	var top *trackedTx
 	committed := false
 	seen := new(graphCommitTrace)
-	if err := InstrumentTransactionForTest(tx, func(driver pgx.Tx) pgx.Tx {
+	tx, err := db.Pool.Begin(WithTransactionInstrumentForTest(ctx, func(driver pgx.Tx) pgx.Tx {
 		return instrumentedCommitTx{Tx: driver, seen: seen, atCommit: func() error {
 			queries := seen.statements()
 			if !beforeCommit || !top.graph.sealed || len(queries) == 0 || queries[len(queries)-1] != graphSealStatement {
@@ -578,9 +552,12 @@ func TestTransactionInstrumentationRetainsTheTrackedGraphCommitPath(t *testing.T
 			committed = true
 			return nil
 		}}
-	}); err != nil {
+	}))
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer tx.Rollback(ctx)
+	top = tx.(*trackedTx)
 	if err := EnableGraphTransaction(tx, ServiceGraphWriter("instrumented-commit")); err != nil {
 		t.Fatal(err)
 	}
