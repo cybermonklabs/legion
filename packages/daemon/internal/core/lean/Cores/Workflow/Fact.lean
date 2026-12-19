@@ -415,12 +415,12 @@ def StartRows (s : State) (r : OpenRun) (rows : List Row) : Prop :=
         rows = putFresh (withoutSignOffAt s r.task r.place)
           { (default : Row) with task := r.task, place := r.place, role := r.role, claim, reviewedHead, reviews })
 
-/-- G16. A run's start is of its step's role: `record.StartRun` writes the role the run's step runs as, read from the
-plan rows in force at the start by the store's function of the rule `PlaceRole` states (`step_run_role`,
-`record/step_starts.go:547-555`), which no write changes after; the core reads it as the open run's role
-(`openRunOf`, `corerun/workflowcore/settle_inputs.go:69-70`). -/
+/-- G16. A run's start is of its step's role: `record.StartRun` writes the role the run's step runs as, the step of
+its task at its place, read from the plan rows in force at the start by the store's function of the rule `PlaceRole`
+states (`step_run_role`, `record/step_starts.go:547-555`), which no write changes after; the core reads it as the open
+run's role (`openRunOf`, `corerun/workflowcore/settle_inputs.go:69-70`). -/
 def StartsStep (s : State) (r : OpenRun) : Prop :=
-  ∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place → (stepAt t t.«at»).1.role = r.role
+  ∀ t ∈ s.tasks, t.id = r.task → (stepAt t r.place).1.role = r.role
 
 instance (s : State) (r : OpenRun) : Decidable (StartsStep s r) := by unfold StartsStep; infer_instance
 

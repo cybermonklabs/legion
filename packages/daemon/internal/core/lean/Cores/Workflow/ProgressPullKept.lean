@@ -1,22 +1,19 @@
 import Cores.Workflow.ProgressPassedNoMerge
-import Cores.Workflow.ProgressHeads
 import Cores.Workflow.ProgressClose
 
 /-!
 # A merge whose merger reported stands on a recorded pull request (`PullKept`, INFRA-6532)
 
-`PullKept s`: the issue's own pull request has a state the record writes (`PullDomain`); each merge step of a line is
-the merger's (`MergeRoles`) and each open run of the generation at a merge step is the merger's (`RunRoles`), both read
-by the loader (`plan.RunsAs`, `plan/plan.go:554-561`; the run's role is its step's, `record.StartRun`); the rows are in
-key order (`Heads.RowsSorted`); and a task that runs at its merge whose merger's row is completed stands on a recorded
-pull request (`MergerKept`).
+`PullKept s`:
 
-Every fact keeps it. The core completes the merger's row at a task's merge only through the merger's current report,
-which rule 16a refuses while the record holds no pull request (`Step.lean`, `MERGE_NO_PULL_REQUEST`, LEGION
-2026-12-18 23:26Z), and a task comes to run at its merge only through an entry, which writes the step's row afresh
-(`enteredRow`, `engineEnter`, `clearHandoff`). Among the engine's writes, GitHub's keeps the own pull request of a task
-at its merge recorded (`GitHubKeepsOwn`, LEGION 2026-12-19 05:29:34Z), and the generation clear resets the rows'
-completion (`ClearedRows`, LEGION 2026-12-19 09:35:20Z).
+- `domain` (`PullDomain`): the issue's own pull request has a state the record writes, or none;
+- `roles` (`MergeRoles`): each merge step of a line is the merger's and attests nothing, and no line starts with its
+  merge (`plan.Line`, `plan/plan.go:657-675`; `plan.RunsAs`, `plan.go:554-561`);
+- `runs` (`RunRoles`): each open run of the generation at a merge step of its task is the merger's (the loader reads
+  an open run's role as its record names it, the role of its step, `record.StartRun`, `record/step_starts.go:547-555`,
+  and its place as its kind's, `openRunOf`, `corerun/workflowcore/settle_inputs.go:57-73`);
+- `merger` (`MergerKept`): a task that runs at its merge whose merger's row is completed stands on a recorded pull
+  request.
 
 The corollary (`noMergeAtClosedPull_of_pullKept`): a state that keeps `PullKept` holds no merge at rest on a pull request
 the record does not hold, the configuration the close's exclusion `MergeAtClosedPull` named.
@@ -41,19 +38,18 @@ instance (s : State) : Decidable (PullDomain s) := by unfold PullDomain; infer_i
 
 /-- Each merge step of a task's line is the merger's and attests nothing, and no line starts with its merge: the plan's
 line is its steps, then the retro, then the merge (`plan.Line`, `plan/plan.go:657-675`; `corerun/workflowcore/line.go:
-30-46`), each step run as its role (`plan.RunsAs`, `plan/plan.go:554-561`), an attesting step a tester's, a reviewer's or
-one of a role not Legion's (`SelfCovStep.LoaderFrame`). -/
+30-46`), each step run as its role (`plan.RunsAs`, `plan/plan.go:554-561`), and the merge attests nothing
+(`SelfCovStep.LoaderFrame`). -/
 def MergeRoles (s : State) : Prop :=
   ∀ t ∈ s.tasks, (∀ st ∈ t.line, st.phase = Merging → st.role = Merger ∧ st.attests = false) ∧
     (t.line.getD 0 default).phase ≠ Merging
 
 instance (s : State) : Decidable (MergeRoles s) := by unfold MergeRoles; infer_instance
 
-/-- Each open run of the generation at a merge step of its task is the merger's: the engine opens a run for the owed
-step's role (`record.StartRun`, `record/step_starts.go:561-630`, at the step `plan.RunsAs` gives the role). -/
+/-- Each open run of the generation at a merge step of its task is the merger's. -/
 def RunRoles (s : State) : Prop :=
-  ∀ r ∈ s.openRuns, r.generation = s.generation → ∀ t ∈ s.tasks, t.id = r.task → (stepAt t r.place).1.phase = Merging →
-    r.role = Merger
+  ∀ r ∈ s.openRuns, r.generation = s.generation → ∀ t ∈ s.tasks, t.id = r.task →
+    (stepAt t r.place).1.phase = Merging → r.role = Merger
 
 instance (s : State) : Decidable (RunRoles s) := by unfold RunRoles; infer_instance
 
@@ -67,12 +63,11 @@ structure PullKept (s : State) : Prop where
   domain : PullDomain s
   roles : MergeRoles s
   runs : RunRoles s
-  sorted : Heads.RowsSorted s.rows
   merger : MergerKept s
 
 instance (s : State) : Decidable (PullKept s) :=
-  decidable_of_iff (PullDomain s ∧ MergeRoles s ∧ RunRoles s ∧ Heads.RowsSorted s.rows ∧ MergerKept s)
-    ⟨fun ⟨a, b, c, d, e⟩ => ⟨a, b, c, d, e⟩, fun ⟨a, b, c, d, e⟩ => ⟨a, b, c, d, e⟩⟩
+  decidable_of_iff (PullDomain s ∧ MergeRoles s ∧ RunRoles s ∧ MergerKept s)
+    ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩⟩
 
 /-- **A state that keeps `PullKept` holds no merge at rest on a pull request the record does not hold**: the open run
 whose report was taken at the merge is the merger's (`RunRoles`), so its row is the merger's, which `MergerKept` reads;
@@ -90,8 +85,9 @@ theorem noMergeAtClosedPull_of_pullKept {s : State} (h : PullKept s) : Close.NoM
   · exact h2 h0
   · exact h3 h0
 
-/-! ## A row of another key -/
+/-! ## Rows -/
 
+/-- The row `rowOf` reads is the first of the rows of its key. -/
 theorem rowOf_filter_key (task : String) (p : Int64) (role : String) : ∀ rows : List Row,
     rowOf rows task p role = rowOf (rows.filter fun x => x.task == task && x.place == p && x.role == role) task p role
   | [] => rfl
@@ -102,6 +98,7 @@ theorem rowOf_filter_key (task : String) (p : Int64) (role : String) : ∀ rows 
     · simp only [hx, Bool.false_eq_true, ↓reduceIte]
       exact rowOf_filter_key task p role rows
 
+/-- `putRow` leaves the rows of every other key. -/
 theorem filter_putRow_key_ne {rows : List Row} {row : Row} {task : String} {p : Int64} {role : String}
     (h : ¬ (row.task = task ∧ row.place = p ∧ row.role = role)) :
     (putRow rows row).filter (fun x => x.task == task && x.place == p && x.role == role) =
@@ -131,15 +128,70 @@ theorem filter_putRow_key_ne {rows : List Row} {row : Row} {task : String} {p : 
     rw [hk.1, hk.2.1, hk.2.2]
     exact hrow
 
-/-- `putRow` leaves the row of every other key. -/
-theorem rowAt_putRow_ne {rows : List Row} {row : Row} {task : String} {p : Int64} {role : String}
-    (h : ¬ (row.task = task ∧ row.place = p ∧ row.role = role)) :
-    rowAt (putRow rows row) task p role = rowAt rows task p role := by
+/-- The row `rowAt` reads of rows that start with a row of its key: that row. -/
+theorem rowAt_cons_key {x : Row} {l : List Row} {task : String} {p : Int64} {role : String}
+    (hx : (x.task == task && x.place == p && x.role == role) = true) : rowAt (x :: l) task p role = x := by
   unfold rowAt
-  rw [rowOf_filter_key, filter_putRow_key_ne h, ← rowOf_filter_key]
+  rw [rowOf_cons]
+  simp only [hx, ↓reduceIte]
+
+/-- The rows of a key in a list put: the rows of that key before the put position, then the written row where it has
+that key, then those after; where the put replaces a row, the replaced one has the written row's key. -/
+theorem rowAt_putRow_cases (rows : List Row) (w : Row) (task : String) (p : Int64) (role : String) :
+    rowAt (putRow rows w) task p role = w ∨ rowAt (putRow rows w) task p role = rowAt rows task p role := by
+  by_cases hk : w.task = task ∧ w.place = p ∧ w.role = role
+  · obtain ⟨h1, h2, h3⟩ := hk
+    subst h1 h2 h3
+    let P : Row → Bool := fun x => x.task == w.task && x.place == w.place && x.role == w.role
+    have hPw : P w = true := by simp [P]
+    have hfilt : ∀ l : List Row, rowAt l w.task w.place w.role = rowAt (l.filter P) w.task w.place w.role := by
+      intro l
+      unfold rowAt
+      rw [rowOf_filter_key]
+    rw [hfilt (putRow rows w), hfilt rows]
+    unfold putRow put
+    have hf := @binarySearchFunc_found _ _ _ rows w
+      (fun x y => (compare x.task y.task).then <| (compare x.place y.place).then (compare x.role y.role))
+    generalize binarySearchFunc rows w
+      (fun x y => (compare x.task y.task).then <| (compare x.place y.place).then (compare x.role y.role)) = q at hf
+    obtain ⟨i, found⟩ := q
+    cases found
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      have hsplit : rows.filter P = (rows.take i).filter P ++ (rows.drop i).filter P := by
+        rw [← List.filter_append, List.take_append_drop]
+      rw [List.filter_append, List.filter_cons, hPw, hsplit]
+      simp only [↓reduceIte]
+      rcases hT : (rows.take i).filter P with _ | ⟨x, xs⟩
+      · left; exact rowAt_cons_key hPw
+      · right
+        have hx : P x = true := (List.mem_filter.1 (hT ▸ List.mem_cons_self : x ∈ (rows.take i).filter P)).2
+        rw [List.cons_append, List.cons_append, rowAt_cons_key hx, rowAt_cons_key hx]
+    · obtain ⟨hi, hc⟩ := hf rfl
+      simp only [↓reduceIte]
+      have hk := rowOrder_eq hc
+      have hPi : P (rows[i]'hi) = true := by
+        simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some] at hk
+        simp [P, hk.1, hk.2.1, hk.2.2]
+      have hset : rows.set i w = rows.take i ++ w :: rows.drop (i + 1) := by
+        rw [List.set_eq_take_append_cons_drop, if_pos hi]
+      have hR : rows.filter P = (rows.take i).filter P ++ (rows[i]'hi :: rows.drop (i + 1)).filter P := by
+        rw [← List.filter_append, ← List.drop_eq_getElem_cons hi, List.take_append_drop]
+      rw [hset, hR]
+      rw [List.filter_append, List.filter_cons, List.filter_cons, hPw, hPi]
+      simp only [↓reduceIte]
+      rcases hT : (rows.take i).filter P with _ | ⟨x, xs⟩
+      · left; exact rowAt_cons_key hPw
+      · right
+        have hx : P x = true := (List.mem_filter.1 (hT ▸ List.mem_cons_self : x ∈ (rows.take i).filter P)).2
+        rw [List.cons_append, List.cons_append, rowAt_cons_key hx, rowAt_cons_key hx]
+  · right
+    unfold rowAt
+    rw [rowOf_filter_key, filter_putRow_key_ne hk, ← rowOf_filter_key]
 
 end Progress
 end Workflow
 
-/-- info: 'Workflow.Progress.noMergeAtClosedPull_of_pullKept' depends on axioms: [propext] -/
+/--
+info: 'Workflow.Progress.noMergeAtClosedPull_of_pullKept' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms Workflow.Progress.noMergeAtClosedPull_of_pullKept

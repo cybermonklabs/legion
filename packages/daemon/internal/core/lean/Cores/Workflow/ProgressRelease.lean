@@ -495,10 +495,10 @@ theorem join_run (s : State) (i : Nat) (T : Task) (head : String) (inputs : List
     ⟨t1, by rw [← hget]; exact getD_mem_of_lt hlt1, hrt.symm, hrp.symm⟩ (fun u hu hid _ => by
     have hu' : u = t1 := (task_at_index hN1 hlt1 hu (by rw [hid, hrt, hget])).trans hget
     subst hu'
-    exact ⟨hrun, rfl, hstep, hM⟩) (fun u hu hid _ => by
+    exact ⟨hrun, rfl, hstep, hM⟩) (fun u hu hid => by
     have hu' : u = t1 := (task_at_index hN1 hlt1 hu (by rw [hid, hrt, hget])).trans hget
     subst hu'
-    exact hR) hE
+    rw [hrp]; exact hR) hE
   rw [hrt, hrp] at hW2
   exact ⟨EngineWrite.joinAnswer s i head inputs blocked hw (fun h0 => by
       have h0' : (s.tasks.getD i default).«at» = 0 := h0
@@ -996,10 +996,10 @@ theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hR : ReadyAt s 
       rw [hpr1] at hm
       rw [hpr1, hch1]
       exact hM hph' hm)
-    (fun u hu' hid _ => by
+    (fun u hu' hid => by
       have he : u = t1 := (task_at_index hN1 hlt1 hu' (by rw [hid, hrt, hget])).trans hget
       subst he
-      show (stepAt t1 1).1.role = r.role
+      rw [hrp]
       rw [Rows.stepAt_congr (a := t1) (b := t) rfl]; exact hrr)
     (by rw [hru1, hen1]; exact hE)
   rw [hrt, hrp] at hW2
