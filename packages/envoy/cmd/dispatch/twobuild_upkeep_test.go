@@ -135,24 +135,35 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	prepareUpkeepProject(t, db, head)
 	issue := createUpkeepIssue(t, head, "The head queues this issue")
 	upkeepVersion(t, head, issue.Key, "The head already applied this version.")
+	var post model.Comment
+	upkeepRequire(t, json.Unmarshal(head.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		`{"body":"A comment whose window the release before writes again."}`, http.StatusCreated), &post))
+	commentOwner := "comment/" + post.ID
 	upkeepWaitFor(t, db, "the head to queue the pending issue", `select exists (select from embedding_queue where kind='issue' and id=$1)`, issue.Key)
 	upkeepWaitFor(t, db, "the head's block index to queue its pending window", `select exists (
 		select from embedding_queue where kind='document_block' and split_part(id,'#',1)=$1)`, issue.PrimaryArtifactID)
+	upkeepWaitFor(t, db, "the head's block index to queue the comment's window", `select exists (
+		select from embedding_queue where kind='comment_block' and split_part(id,'#',1)=$1)`, commentOwner)
 	waitForNoUpkeepMarks(t, db)
 	stop(t, head)
-	// Leave the issue's document with no window and owed its windows, as a head that stops before its
-	// block index has windowed a document leaves it: the release before's boot block index writes
-	// those windows before its registration turns marking off, so their marks stand while only the
-	// release before runs. A queued window's class follows its queue row, so only a window with no
-	// queue row moves a count when the release before, which writes no queue row, writes it. A
-	// returning head's activation counts those writes from the source rows and deletes the window
-	// and count marks its snapshot sees (upkeep's fillCounts), so each is counted once.
-	upkeepExec(t, db, `delete from embedding_queue where kind = 'document_block' and split_part(id, '#', 1) = $1`, issue.PrimaryArtifactID)
-	if tag, err := db.Pool.Exec(t.Context(), `delete from embeddings
-		where kind = 'document_block' and split_part(id, '#', 1) = $1`, issue.PrimaryArtifactID); err != nil || tag.RowsAffected() == 0 {
-		t.Fatalf("the head left no window of the document to take away: %d rows, %v", tag.RowsAffected(), err)
+	// Leave the issue's document and its comment with no window and owed their windows, as a head
+	// that stops before its block index has windowed them leaves them: the release before's boot
+	// block index writes those windows before its registration turns marking off, so their marks
+	// stand while only the release before runs. A queued window's class follows its queue row, so
+	// only a window with no queue row moves a count when the release before, which writes no queue
+	// row, writes it. The routes count comment windows, so the comment's marks are ones a returning
+	// head that applied them twice would show. That head's activation counts those writes from the
+	// source rows and deletes the window and count marks its snapshot sees (upkeep's fillCounts),
+	// so each is counted once.
+	for _, owner := range []struct{ kind, key string }{{"document_block", issue.PrimaryArtifactID}, {"comment_block", commentOwner}} {
+		upkeepExec(t, db, `delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2`, owner.kind, owner.key)
+		if tag, err := db.Pool.Exec(t.Context(), `delete from embeddings
+			where kind = $1 and split_part(id, '#', 1) = $2`, owner.kind, owner.key); err != nil || tag.RowsAffected() == 0 {
+			t.Fatalf("the head left no window of %s %s to take away: %d rows, %v", owner.kind, owner.key, tag.RowsAffected(), err)
+		}
 	}
 	upkeepExec(t, db, `update document_block_versions set windows_owed_at = now() where artifact_id = $1::uuid`, issue.PrimaryArtifactID)
+	upkeepExec(t, db, `update comment_block_state set windows_owed_at = now() where comment_id = $1::uuid`, post.ID)
 
 	var kinds, ids, hashes, projects []string
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select array_agg(kind order by kind,id), array_agg(id order by kind,id),
