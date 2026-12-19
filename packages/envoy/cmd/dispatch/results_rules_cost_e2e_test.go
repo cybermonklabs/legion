@@ -73,11 +73,15 @@ type costHead struct {
 
 // costProvedHeads are the heads of the four open pull requests of the issue whose checks CI proves,
 // the newest failing costBuildJob; costFifth is the open head whose record lacks one suite;
-// costSixth is the final head of a merged pull request, which no delivery recorded.
+// costSixth is the final head of a merged pull request, which no delivery recorded; costSettingHeads
+// are the two open heads of one issue whose records each hold their named suite alone, while
+// GitHub lists the run of their other suite too, so a writer's read of the issue asks the CI
+// reconcile for a whole read of both.
 var (
-	costProvedHeads = []costHead{{701, "success"}, {702, "success"}, {703, "success"}, {704, "failure"}}
-	costFifth       = costHead{705, "success"}
-	costSixth       = costHead{706, "success"}
+	costProvedHeads  = []costHead{{701, "success"}, {702, "success"}, {703, "success"}, {704, "failure"}}
+	costFifth        = costHead{705, "success"}
+	costSixth        = costHead{706, "success"}
+	costSettingHeads = []costHead{{707, "success"}, {708, "success"}}
 )
 
 func (h costHead) commit() string { return costCommit(h.number) }
@@ -139,6 +143,7 @@ const (
 	costStepSettle          = "the listener's webhooks and the settles they cause"
 	costStepProved          = "the marked read of the issue whose checks CI proves at four heads"
 	costStepNone            = "the marked read of the issue whose check CI proves nothing"
+	costStepSetting         = "the marked writer's read of the issue of the two setting heads"
 	costStepFifthFirst      = "the first marked read of the fifth head's issue"
 	costStepSixthFirst      = "the first marked read of the sixth head's issue"
 	costStepPass            = "the one CI reconcile pass the test released"
@@ -307,11 +312,14 @@ type costBuild struct {
 	dispatch, listener string
 	server             *rulesServer
 	steps              *costSteps
-	// proved, fifth, sixth and none are the fixture's issues: the one whose checks CI proves at
-	// the four heads of costProvedHeads, the one of costFifth, the one of costSixth, and the one
-	// whose check CI proves nothing.
-	proved, fifth, sixth, none string
-	reads                      map[string]costRead
+	// proved, fifth, sixth, setting and none are the fixture's issues: the one whose checks CI
+	// proves at the four heads of costProvedHeads, the one of costFifth, the one of costSixth, the
+	// one of costSettingHeads, and the one whose check CI proves nothing.
+	proved, fifth, sixth, setting, none string
+	reads                               map[string]costRead
+	// settingAsked is the head's whole-read request of each of costSettingHeads after its issue's
+	// marked read, "" for none.
+	settingAsked []string
 	// ran says the build's run reached its last step.
 	ran bool
 }
@@ -330,7 +338,11 @@ func (b *costBuild) run(t *testing.T) {
 	b.steps.during(costStepSettle, func() { b.deliver(t) })
 	b.read(t, costStepProved, b.proved)
 	b.read(t, costStepNone, b.none)
+	b.read(t, costStepSetting, b.setting)
 	if !b.base {
+		for _, at := range costSettingHeads {
+			b.settingAsked = append(b.settingAsked, b.wholeRead(t, at))
+		}
 		b.read(t, costStepFifthFirst, b.fifth)
 		b.read(t, costStepSixthFirst, b.sixth)
 		b.steps.during(costStepPass, func() { b.server.reconcileOnce(t) })
@@ -354,13 +366,13 @@ func (b *costBuild) run(t *testing.T) {
 // each head; the project, which imports rulesRepo's main; the issues; the four open pull requests
 // of the issue whose checks CI proves; the fifth head's open pull request, whose event is dated
 // back past UnreadGrace, so the released pass takes it up, while every other head's event is too
-// new for it; the sixth head's merged pull request; and a pass recorded of the check CI proves
-// nothing of.
+// new for it; the sixth head's merged pull request; the two open pull requests of the setting
+// heads' issue; and a pass recorded of the check CI proves nothing of.
 func (b *costBuild) fixture(t *testing.T) {
 	t.Helper()
 	s := b.server
 	s.github.setMain(costCommitBefore, costChecksFile)
-	for _, head := range slices.Concat(costProvedHeads, []costHead{costFifth, costSixth}) {
+	for _, head := range slices.Concat(costProvedHeads, []costHead{costFifth, costSixth}, costSettingHeads) {
 		s.github.setRuns(rulesRepo, head.commit(), head.checkRuns()...)
 		s.github.setWorkflowRuns(rulesRepo, head.commit(), head.workflowRuns()...)
 	}
@@ -372,11 +384,16 @@ func (b *costBuild) fixture(t *testing.T) {
 	b.sixth = s.issue(t, costProject, "Checks at a merged head no delivery recorded", rulesRepo,
 		costCheckBlock("c-build", costBuildJob)+costCheckBlock("c-lint", costLintJob))
 	b.none = s.issue(t, costProject, "A check CI proves nothing of", "", rulesCheckBlock("c-docs", "", "The guide states the rule."))
+	b.setting = s.issue(t, costProject, "A check at two heads whose records hold one of the suites GitHub lists", rulesRepo,
+		costCheckBlock("c-build", costBuildJob))
 	for _, head := range costProvedHeads {
 		s.openPullRequest(t, b.proved, rulesRepo, head.number, head.commit())
 	}
 	s.openPullRequestAt(t, b.fifth, rulesRepo, costFifth.number, costFifth.commit(), time.Now().Add(-2*cireconcile.UnreadGrace))
 	s.mergedPullRequest(t, b.sixth, rulesRepo, costSixth.number, costSixth.commit())
+	for _, head := range costSettingHeads {
+		s.openPullRequest(t, b.setting, rulesRepo, head.number, head.commit())
+	}
 	control := rulesNegativeControl
 	if answer := s.postResult(t, rulesResultRoutes[0], b.none, "c-docs", "pass", costRecordedCommit, &control); answer.status != http.StatusCreated {
 		t.Fatalf("record the pass of c-docs: %s", answer)
@@ -425,22 +442,28 @@ func (b *costBuild) restart(t *testing.T) {
 }
 
 // deliver posts to the build's listener each workflow_run and check_run delivery of the open heads,
-// but the fifth head's workflow_run of its named suite, which the harness withholds, and waits for
-// the settles they cause: the four heads' checks stored with their verdicts and, at the head's
+// but the fifth head's workflow_run of its named suite and each setting head's workflow_run and
+// check_run of its other suite, which the harness withholds, and waits for the settles they cause:
+// the four heads' checks and the setting heads' stored with their verdicts and, at the head's
 // build, the fifth head's check stored unknown (read_failed), and the settler's request that the
 // CI reconcile read the fifth head whole (pull_request_heads.ci_read_whole_sha), which is how the
-// pass takes up a head whose webhooks carry its record.
+// pass takes up a head whose webhooks carry its record. The settler sees only the record's runs,
+// so it asks no whole read of a setting head, and the test fails where it did.
 func (b *costBuild) deliver(t *testing.T) {
 	t.Helper()
 	listener := b.server.listener
-	for _, head := range append(slices.Clone(costProvedHeads), costFifth) {
+	for _, head := range slices.Concat(costProvedHeads, []costHead{costFifth}, costSettingHeads) {
+		setting := slices.Contains(costSettingHeads, head)
 		for _, run := range head.workflowRuns() {
-			if head == costFifth && run.CheckSuiteID == head.namedSuite() {
+			if head == costFifth && run.CheckSuiteID == head.namedSuite() || setting && run.CheckSuiteID == head.otherSuite() {
 				continue
 			}
 			listener.postWorkflowRun(t, rulesRepo, head.commit(), head.number, "completed", run)
 		}
 		for _, run := range head.checkRuns() {
+			if setting && run["id"] == head.otherBuild() {
+				continue
+			}
 			listener.postCheckRun(t, rulesRepo, head.commit(), head.number, "completed", run)
 		}
 	}
@@ -453,8 +476,20 @@ func (b *costBuild) deliver(t *testing.T) {
 		b.requireStored(t, b.proved, head, "c-build", stored, buildCase)
 		b.requireStored(t, b.proved, head, "c-lint", "yes", lintCase)
 	}
+	settingCase := "success"
+	if b.base {
+		settingCase = ""
+	}
+	for _, at := range costSettingHeads {
+		b.requireStored(t, b.setting, at, "c-build", "yes", settingCase)
+	}
 	if b.base {
 		return
+	}
+	for _, at := range costSettingHeads {
+		if asked := b.wholeRead(t, at); asked != "" {
+			t.Fatalf("the settler asked the CI reconcile for a whole read of the setting head %s at %s, want none before its issue's marked read", at.commit(), asked)
+		}
 	}
 	b.requireStored(t, b.fifth, costFifth, "c-build", "unknown", "read_failed")
 	testwait.Until(t, "the settler to ask the CI reconcile for a whole read of the fifth head", func() (string, bool) {
@@ -466,6 +501,21 @@ func (b *costBuild) deliver(t *testing.T) {
 		}
 		return *asked, *asked == costFifth.commit()
 	})
+}
+
+// wholeRead is the build's request that the CI reconcile read head whole
+// (pull_request_heads.ci_read_whole_sha), "" for none.
+func (b *costBuild) wholeRead(t *testing.T, head costHead) string {
+	t.Helper()
+	var asked *string
+	if err := b.server.database.Pool.QueryRow(testwait.Context(t),
+		`select ci_read_whole_sha from pull_request_heads where repo = $1 and number = $2`, rulesRepo, head.number).Scan(&asked); err != nil {
+		t.Fatalf("read the whole-read request of %s#%d: %v", rulesRepo, head.number, err)
+	}
+	if asked == nil {
+		return ""
+	}
+	return *asked
 }
 
 // requireStored waits for the build's stored check state of check of issue at head to read state,
@@ -544,6 +594,18 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		}
 	})
 
+	t.Run("the head's marked writer's read of an issue whose two open pull requests' current heads each list a suite their records lack sets both whole-read requests in one statement, making at most the base's db_calls plus 2", func(t *testing.T) {
+		requireRan(t, builds...)
+		for index, at := range costSettingHeads {
+			if asked := head.settingAsked[index]; asked != at.commit() {
+				t.Errorf("%s: the head's whole-read request of %s#%d reads %q after the read, want %s", costStepSetting, rulesRepo, at.number, asked, at.commit())
+			}
+		}
+		if baseCalls, headCalls := base.reads[costStepSetting].calls, head.reads[costStepSetting].calls; headCalls > baseCalls+2 {
+			t.Errorf("%s: the head's db_calls are %d, want at most the base's %d plus 2", costStepSetting, headCalls, baseCalls)
+		}
+	})
+
 	t.Run("each answer carries its checks' verdicts", func(t *testing.T) {
 		requireRan(t, builds...)
 		newest := costProvedHeads[len(costProvedHeads)-1]
@@ -569,7 +631,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 
 	t.Run("during each marked read the loopback GitHub records the same requests at the head as at the base: one check-run listing for each head and none for the issue with none", func(t *testing.T) {
 		requireRan(t, builds...)
-		for _, step := range []string{costStepProved, costStepNone} {
+		for _, step := range []string{costStepProved, costStepNone, costStepSetting} {
 			if baseCalls, headCalls := costCalls(base.steps.of(step)), costCalls(head.steps.of(step)); !slices.Equal(baseCalls, headCalls) {
 				t.Errorf("%s: the head's loopback GitHub answered %q, the base's %q", step, headCalls, baseCalls)
 			}
@@ -587,13 +649,20 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 			if none := b.steps.of(costStepNone); len(none) != 0 {
 				t.Errorf("%s: the %s's loopback GitHub answered %v, want nothing", costStepNone, b.name, none)
 			}
+			want := make([]string, len(costSettingHeads))
+			for index, at := range costSettingHeads {
+				want[index] = "GET " + costCheckRunsPath(at.commit())
+			}
+			if calls := costCalls(b.steps.of(costStepSetting)); !slices.Equal(calls, want) {
+				t.Errorf("%s: the %s's loopback GitHub answered %q, want the one check-run listing of each setting head, %q", costStepSetting, b.name, calls, want)
+			}
 		}
 	})
 
 	t.Run("no marked read lists the workflow runs of any head", func(t *testing.T) {
 		requireRan(t, builds...)
 		for _, b := range builds {
-			for _, step := range []string{costStepProved, costStepNone, costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond} {
+			for _, step := range []string{costStepProved, costStepNone, costStepSetting, costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond} {
 				if heads := costWorkflowRunListings(b.steps.of(step)); len(heads) != 0 {
 					t.Errorf("%s: the %s listed the workflow runs of %q", step, b.name, heads)
 				}
@@ -631,7 +700,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		}
 	})
 
-	t.Run("a settle of the six heads, the fifth before the pass and after it, makes no GitHub request", func(t *testing.T) {
+	t.Run("no settle, of the fifth head before the pass and after it or of any other head, makes a GitHub request", func(t *testing.T) {
 		requireRan(t, head)
 		for _, step := range []string{costStepSettle, costStepSettleAfterPass} {
 			if requests := head.steps.of(step); len(requests) != 0 {
@@ -651,22 +720,34 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		}
 	})
 
-	t.Run("an import of a moved head whose .dispatch files did not change makes one listing of .dispatch, no listing of .dispatch/architecture and no blob read", func(t *testing.T) {
-		requireRan(t, head)
-		moved := head.steps.of(costStepMoved)
-		if listed := costCount(moved, costTreePath(costCommitMoved, ".dispatch")); listed != 1 {
-			t.Errorf("the head listed .dispatch at the moved head %d times, want once", listed)
+	t.Run("the head's first import reads the repository once for its default branch and the map file's blob once; its import of the moved head makes the base's requests there, with one listing of .dispatch in place of the listing of .dispatch/architecture, and no read of the repository and no blob read", func(t *testing.T) {
+		requireRan(t, builds...)
+		first := head.steps.of(costStepImport)
+		if read := costCount(first, "/repos/"+rulesRepo); read != 1 {
+			t.Errorf("%s: the head read the repository %d times, want once for its default branch", costStepImport, read)
 		}
-		if listed := costCount(moved, costTreePath(costCommitMoved, ".dispatch/architecture")); listed != 0 {
-			t.Errorf("the head listed .dispatch/architecture at the moved head %d times, want never", listed)
+		if read := costPrefixed(first, "/repos/"+rulesRepo+"/git/blobs/"); read != 1 {
+			t.Errorf("%s: the head read %d blobs, want the map file's once", costStepImport, read)
 		}
-		if read := costPrefixed(moved, "/repos/"+rulesRepo+"/git/blobs/"); read != 0 {
-			t.Errorf("the head read %d blobs at the moved head, want none", read)
+		baseListing, headListing := "GET "+costTreePath(costCommitMoved, ".dispatch/architecture"), "GET "+costTreePath(costCommitMoved, ".dispatch")
+		var want []string
+		for _, call := range costCalls(base.steps.of(costStepMoved)) {
+			if call == baseListing {
+				call = headListing
+			}
+			want = append(want, call)
+		}
+		slices.Sort(want)
+		if !slices.Contains(want, headListing) {
+			t.Errorf("%s: the base's loopback GitHub answered %q, which holds no %s", costStepMoved, want, baseListing)
+		}
+		if got := costCalls(head.steps.of(costStepMoved)); !slices.Equal(got, want) {
+			t.Errorf("%s: the head's loopback GitHub answered %q, want %q", costStepMoved, got, want)
 		}
 	})
 
 	t.Run("the test logs the db_calls counts and each loopback GitHub's record", func(t *testing.T) {
-		for _, step := range []string{costStepProved, costStepNone} {
+		for _, step := range []string{costStepProved, costStepNone, costStepSetting} {
 			t.Logf("%s: db_calls %d at the base, %d at the head", step, base.reads[step].calls, head.reads[step].calls)
 		}
 		for _, step := range []string{costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond} {
