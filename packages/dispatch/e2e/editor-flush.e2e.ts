@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
 import type { Artifact } from "../web/src/api/types";
+import { SAVE_BOUND_MS } from "../web/src/features/shell/save-before-reload";
 import { createIssue, createIssueArtifact, createProject, dashboardOrigin } from "./api";
 import { documentEditor, documentTransport, placeCaretAtEnd } from "./editor";
 import {
@@ -354,6 +355,11 @@ for (const input of INPUTS) {
       await expect
         .poll(async () => (await sockets())[0]?.closedWith, { message: "the page gets 4410" })
         .toBe(DOCUMENT_DELETED_CLOSE_CODE);
+      // The hold is what keeps the page's read of the text from landing before the restore: a row
+      // whose hold caught no read would check the panel after a sequence it never made.
+      await expect
+        .poll(reads.held, { message: "the page's read after the 4410 is held here" })
+        .toBeGreaterThan(0);
       await expectSavedRow(page, document.id, input.text, input.saved);
       await restoreAnnounced(stack, document);
       await reads.release();
@@ -671,6 +677,10 @@ test("safe delete: flush: chunk failure: a chunk that fails to download while th
     const reloaded = page.waitForEvent("load");
     // A modulepreload of an asset this build's server never had: the browser fails it as it fails
     // a chunk of a build a deploy replaced.
+    // The window of a second in which nothing may reload opens once the failure has reached the
+    // page, not when the row asks for it: the server's answer for the asset is what the page's
+    // handlers read, and under load it can come after a second.
+    const failed = page.waitForResponse((response) => /\/assets\/replaced-/u.test(response.url()));
     await page.evaluate(() => {
       const link = document.createElement("link");
       link.rel = "modulepreload";
@@ -680,6 +690,7 @@ test("safe delete: flush: chunk failure: a chunk that fails to download while th
     // While the save is held the page must not reload. A reload that skips the save follows the
     // failed preload within milliseconds, and the held save keeps it back for up to 5 s, so a
     // second with no load shows the page waiting for the save, not a reload still on its way.
+    await failed;
     await sleep(1_000);
     expect(navigations, "the page asks for no navigation while the save is held").toBe(0);
     await page.evaluate(() => {
@@ -711,7 +722,10 @@ test("safe delete: flush: chunk failure: a chunk that fails to download while th
     // decided, which a loaded machine's slow load cannot hide.
     const reloading = page.waitForRequest(
       (request) => request.isNavigationRequest() && request.frame() === page.mainFrame(),
-      { timeout: 10_000 }
+      // Under the page's own bound for the save (`SAVE_BOUND_MS`), so a hand-off that waited that
+      // bound out and only then reloaded fails this row. The navigation starts milliseconds after
+      // `location.reload()`, so this waits on no page load.
+      { timeout: SAVE_BOUND_MS - 1_000 }
     );
     await page.evaluate(() => {
       const link = document.createElement("link");

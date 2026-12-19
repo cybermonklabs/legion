@@ -5,7 +5,7 @@
  * the store refuses it, unsaved input of the document that outlives the view and the connection.
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { until } from "@legion/test-fixtures/wait";
+import { span, until } from "@legion/test-fixtures/wait";
 import { IDBObjectStore } from "fake-indexeddb";
 import * as Y from "yjs";
 
@@ -254,9 +254,15 @@ test("saveUnreadInput settles once the connection says what the store holds", as
   const saving = session.saveUnreadInput().then(() => {
     settled = true;
   });
-  await Promise.resolve();
-  expect(connection.asked).toBe(1);
-  expect(settled).toBe(false);
+  await until(
+    "the session asked the connection what the store holds",
+    () => connection.asked === 1
+  );
+  await span(
+    50,
+    "the save settles on the connection's answer alone, and this row has not answered yet"
+  );
+  expect(settled, "the save waits for the store's answer").toBe(false);
   connection.answer({ unsaved: [entry("refused")] });
   await saving;
 

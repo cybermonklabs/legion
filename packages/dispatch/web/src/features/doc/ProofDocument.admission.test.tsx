@@ -19,6 +19,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { stubFailedCopy } from "../../__tests__/clipboard";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -1012,9 +1013,10 @@ test("ProofDocument shows input the store refused as not saved, with Copy text, 
 // hand; the entry and its Copy text stay, and the next press can succeed.
 test("Copy text that the browser refuses says so and prints the text, and the rows stay", async () => {
   const user = userEvent.setup();
-  const writeText = spyOn(navigator.clipboard, "writeText").mockRejectedValue(
-    new Error("the clipboard is not allowed here")
-  );
+  // Both routes refuse, as a browser that allows neither does: the clipboard rejects the write and
+  // the legacy fallback copies nothing. A row that only rejects the clipboard leaves the fallback
+  // free, and would read a copy that went through it as one that failed.
+  const restoreCopy = stubFailedCopy();
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const { callbacks, connections, editors, sync, view } = renderProofDocument({
     document: { ...artifact, id: "artifact-refused-copy" },
@@ -1043,7 +1045,7 @@ test("Copy text that the browser refuses says so and prints the text, and the ro
     expect(within(notice).getByRole("button", { name: "Copy text" })).not.toBeNull();
   } finally {
     view.unmount();
-    writeText.mockRestore();
+    restoreCopy();
   }
 });
 
