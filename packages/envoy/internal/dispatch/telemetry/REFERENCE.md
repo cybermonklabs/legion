@@ -38,7 +38,7 @@ A select of `events.bus_in` can answer no row, so `legion_bus_writer` may select
 Every view of the store runs as its definer, the login the migrations ran as (`DEFINER = CURRENT_USER SQL SECURITY DEFINER`): each materialized view inserts, and each view reads, with that login's rights.
 
 - `legion_bus_writer`, the reader's role, may insert into `events.bus_in` and select from it, and nothing else.
-- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; and `events.github_rate_malformed`, which counts malformed `github_rate` messages and names no project. It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.github_rate`, `events.project_visibility`, `events.public_projects` nor `events.private_repositories`.
+- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; and `events.github_rate_malformed`, which counts the malformed `github_rate` messages of no project and of a project marked public, and names no project. It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.github_rate`, `events.project_visibility`, `events.public_projects` nor `events.private_repositories`.
 - `legion_dispatch_reader` reads every table and view below with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails. A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit. Dispatch filters each of its reads by the viewer's projects.
 
 The private rule: a row that names a project reaches `legion_reader` only when the project is marked public, in `events.public_projects`: by the project's row of `events.project_visibility` with the greatest (`event_id`, `is_snapshot`, `written_at`).
@@ -574,7 +574,7 @@ How fresh the store is, with no subject and no body: one row for each stream, la
 
 ### events.github_rate_malformed
 
-The `github_rate` messages that break their contract (`events.github_rate`'s `malformed`), counted: for each hour a message was first written in, its program and deployment, and each field it breaks, how many messages. It names no project and no subject, so `legion_reader` reads it. A message delivered twice counts once.
+The `github_rate` messages that break their contract (`events.github_rate`'s `malformed`), counted: for each hour a message was first written in, its program and deployment, and each field it breaks, how many messages, of the messages of no project and of a project marked public. It names no project and no subject, so `legion_reader` reads it. A message delivered twice counts once.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -674,7 +674,7 @@ WHERE minute > now() - INTERVAL 1 HOUR
 GROUP BY stream, lane
 ```
 
-Each caller's calls to GitHub under one installation by hour, rate resource and status class, as `legion_dispatch_reader` reads them, from the messages in the form; a caller listed with no call is listed with 0:
+Each caller's calls to GitHub under one installation by hour, rate resource and status class, as `legion_dispatch_reader` reads them, from the messages in the form; a caller listed with no call is listed with 0, and a call refused under a hold, which never reached GitHub, is left out:
 
 ```sql
 SELECT toStartOfHour(read_at) AS hour, program, caller, resource, status_class, sum(count) AS calls
@@ -683,7 +683,7 @@ FROM (
         tupleElement(x, 'status_class') AS status_class, tupleElement(x, 'count') AS count
     FROM events.github_rate FINAL
     ARRAY JOIN callers AS c
-    LEFT ARRAY JOIN tupleElement(c, 'calls') AS x
+    LEFT ARRAY JOIN arrayFilter(x -> tupleElement(x, 'status_class') != 'refused', tupleElement(c, 'calls')) AS x
     WHERE scope_kind = 'installation' AND scope_id = '171974194' AND empty(malformed)
 )
 GROUP BY hour, program, caller, resource, status_class

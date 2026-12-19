@@ -140,8 +140,9 @@ WHERE stream = 'ENVOY_NOTIFICATIONS'
     AND startsWith(subject, 'notifications.envoy.github_rate.');
 
 -- The malformed messages, counted: for each hour a message was first written in, its program and
--- deployment, and each field the message breaks the contract on, how many messages. It names no
--- project and no subject, so legion_reader reads it.
+-- deployment, and each field the message breaks the contract on, how many messages, of the
+-- messages of no project and of a project marked public. It names no project and no subject, so
+-- legion_reader reads it.
 CREATE VIEW IF NOT EXISTS events.github_rate_malformed
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
@@ -153,7 +154,7 @@ SELECT
 FROM (
     SELECT message_id, any(program) AS program, any(deployment) AS deployment, any(malformed) AS fields, min(written_at) AS first_written_at
     FROM events.github_rate
-    WHERE notEmpty(malformed)
+    WHERE notEmpty(malformed) AND (project_key = '' OR project_key IN (SELECT project_key FROM events.public_projects))
     GROUP BY message_id
 )
 ARRAY JOIN fields AS field
