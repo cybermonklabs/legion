@@ -145,13 +145,13 @@ export function goInDaemonModule(
         if (command === "run") {
           return goOutputSync(["run", "-overlay", overlay, "./cmd/daemon-pane", ...args], {
             cwd: module,
-            ...(input === undefined ? {} : { stdin: new TextEncoder().encode(input) }),
+            stdin: input === undefined ? "inherit" : new TextEncoder().encode(input),
           });
         }
         const binary = path.join(scratch, "daemon-pane.test");
         const built = goOutputSync(
           ["test", "-c", "-vet=off", "-o", binary, "-overlay", overlay, "./cmd/daemon-pane"],
-          { cwd: module }
+          { cwd: module, stdin: "inherit" }
         );
         // `go test -c` exits 0 and writes no binary for a package with no test file.
         if (!existsSync(binary)) {

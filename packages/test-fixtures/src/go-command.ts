@@ -63,7 +63,7 @@ export async function goOutput(
 /** A synchronous go command's directory, environment and standard input (goSpawnSync). */
 export type GoCommandSync = GoCommand & {
   readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly stdin?: Uint8Array | "ignore";
+  readonly stdin?: Uint8Array | "inherit" | "ignore";
 };
 
 /**
@@ -87,8 +87,9 @@ export type GoRun = { readonly stdout: string; readonly stderr: string } & (
 /**
  * Runs `go <args>` and answers how it ended, its standard output and its standard error, without
  * throwing; go's standard error also reaches this process's as go writes it. `command.stdin` is
- * go's standard input: bytes, or "ignore" for none; left out, this process's. `command.env`, when
- * set, is go's whole environment; left out, go inherits this process's.
+ * go's standard input: bytes, "inherit" for this process's, or "ignore" for none, which is what
+ * it is when left out, as for Bun.spawnSync. `command.env`, when set, is go's whole environment;
+ * left out, go inherits this process's.
  *
  * A synchronous spawn hands back a pipe's bytes only once go exits, so bash tees go's standard
  * error (TEE): to this process's as go writes it, and to a file this reads once go has ended.
@@ -104,7 +105,7 @@ export function goSpawnSync(args: readonly string[], command: GoCommandSync): Go
     const added = bashAdded(command.env ?? process.env);
     const run = Bun.spawnSync(["bash", "-c", TEE, kept, ...added, ...args], {
       cwd: command.cwd,
-      stdin: command.stdin ?? "inherit",
+      stdin: command.stdin ?? "ignore",
       stdout: "pipe",
       stderr: "inherit",
       ...(command.env === undefined ? {} : { env: { ...command.env } }),
@@ -147,6 +148,7 @@ const TEE = [
   'if [ "$3" = 1 ]; then export SHLVL="$4"; else unset SHLVL; fi',
   'if [ "$5" = 1 ]; then under=(_="$6"); else under=(-u _); fi',
   "shift 6",
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: bash's own array expansion, not a template.
   '{ env "${under[@]}" go "$@" 2>&1 1>&3 3>&- | tee -- "$0" >&2 3>&-; status=$PIPESTATUS; } 3>&1',
   'exit "$status"',
 ].join("\n");
