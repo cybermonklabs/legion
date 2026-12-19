@@ -2519,7 +2519,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	// A read that found no stored count reads the live statement in the second batch, which it
 	// then sends even for an issue with no artifact and no open ask, but in the new page's form.
 	var queueLive func(*pgx.Batch) error
-	if storedRead && !stored.Stored && parts.countForm != backlinkCountStored {
+	if storedRead && !stored.Stored {
 		queueLive = func(batch *pgx.Batch) error {
 			queueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
 			queueLocalSetting(batch, "work_mem", "8MB")
