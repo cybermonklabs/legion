@@ -74,7 +74,8 @@ const INVENTORY: Readonly<Record<string, ClassifiedSite>> = {
   "api/queries.ts#issueQuery": {
     allowedCallees: ["api.getIssue"],
     classification: "query-definition",
-    reason: "Shared live-count issue query (no referenced_by_count option).",
+    reason:
+      "Shared issue query (no referenced_by_count option): the stored count, or the live one where none is stored.",
   },
   "api/queries.ts#issuePageQuery": {
     allowedCallees: ["api.getIssue"],
@@ -137,21 +138,21 @@ const INVENTORY: Readonly<Record<string, ClassifiedSite>> = {
     reason: "Records the open issue page's title using the form of the page that address opens.",
   },
 
-  // Readers outside the two issue pages (must keep bare issueQuery, live count)
+  // Readers outside the two issue pages (must keep bare issueQuery)
   "features/inbox/ThreadBody.tsx#CommentThreadBody": {
     allowedCallees: ["issueQuery"],
     classification: "outside-pages",
-    reason: "Inbox comment thread body reads the live count with no option.",
+    reason: "Inbox comment thread body reads the issue with no count option.",
   },
   "features/inbox/ThreadBody.tsx#MessageThreadBody": {
     allowedCallees: ["issueQuery"],
     classification: "outside-pages",
-    reason: "Inbox message thread body reads the live count with no option.",
+    reason: "Inbox message thread body reads the issue with no count option.",
   },
   "features/inbox/PaneDocument.tsx#useDocumentAtBlock": {
     allowedCallees: ["issueQuery"],
     classification: "outside-pages",
-    reason: "Inbox document pane reads the live count with no option.",
+    reason: "Inbox document pane reads the issue with no count option.",
   },
   "features/architecture/ComponentDetails.tsx#IssueChildren": {
     allowedCallees: ["issueQuery"],
@@ -161,12 +162,12 @@ const INVENTORY: Readonly<Record<string, ClassifiedSite>> = {
   "features/refs/RefPreview.tsx#IssuePreview": {
     allowedCallees: ["issueQuery"],
     classification: "outside-pages",
-    reason: "Hover preview of another issue reads the live count with no option.",
+    reason: "Hover preview of another issue reads it with no count option.",
   },
   "features/refs/reference-target.ts#prefetchReference": {
     allowedCallees: ["issueQuery", "getQueryData"],
     classification: "outside-pages",
-    reason: "Hover prefetch of another issue reads the live count with no option.",
+    reason: "Hover prefetch of another issue reads it with no count option.",
   },
   "features/search/SendToAgentOffer.tsx#useSendToAgentOffer": {
     allowedCallees: ["issueQuery"],
@@ -617,7 +618,7 @@ describe("IssueCacheReaderWriterInventory", () => {
       );
       newHook.unmount();
 
-      // 3. Outside the pages (no context): sends no count form and reads the shared live entry.
+      // 3. Outside the pages (no context): sends no count form and reads the shared entry.
       const outsideClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       const outsideHook = renderHook(() => useIssueRead("CORE-1"), {
         wrapper: ({ children }: { children: ReactNode }) =>

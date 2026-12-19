@@ -1,13 +1,18 @@
 kind: Added
 body: |-
-  The issue read's `referenced_by_count` is nullable: it is null only for a read that asks for
-  `referenced_by_count=stored` where no count is stored yet, which the OpenAPI document declares
-  with the query's two forms, `stored` and `stored_or_live`. The live socket's union gains the
-  `backlink_count` view (`{kind: "backlink_count", issue}`) and its frame
-  (`{type: "backlink_count", sub, issue, count?}`): the subscription's first frame carries the
-  reader's stored count of the issue (`count`, a number, or null where none is stored), every
-  later frame carries no count, and a page reads the issue again only when that count is null,
-  absent or differs from the number it shows.
+  `GET /api/v1/issues/{key}`'s `referenced_by_count` query takes two more values beside `none`,
+  `stored` and `stored_or_live`, and the /api/v1 OpenAPI document declares all three. With no
+  value, and with `stored_or_live`, the answer's `referenced_by_count` is the count kept in the
+  background where one is stored for the issue, which can trail a change of a link until it is
+  counted again, and the live count where none is; `GET /api/v2/issues/{key}` answers the same
+  for `include=referenced_by_count`, as the /api/v2 document says. `stored` answers that stored
+  count, or null where none is stored, so the member is null for `none`, as before, and for
+  `stored` on an issue not yet counted. The live socket's union gains the `backlink_count` view
+  (`{kind: "backlink_count", issue}`) and its frame (`{type: "backlink_count", sub, issue,
+  count?}`): the subscription's first frame carries the reader's stored count of the issue
+  (`count`, a number, or null where none is stored), every later frame carries no count, and a
+  page reads the issue again only when that count is null, absent or differs from the number it
+  shows.
 time: 2026-12-01T01:46:01Z
 custom:
     Issue: INFRA-7290

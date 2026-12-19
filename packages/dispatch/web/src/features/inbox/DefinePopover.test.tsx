@@ -103,8 +103,8 @@ function issueOf(key: string): IssueDetails {
   return { key, primary_artifact_id: `${key}-spec` } as unknown as IssueDetails;
 }
 
-/** A read of an issue: its key, and the count form it sends (`?referenced_by_count=<form>`), none
- *  for a bare read of the live count. */
+/** A read of an issue: its key, and the count form it sends (`?referenced_by_count=<form>`),
+ *  undefined for a bare read. */
 interface IssueRead {
   readonly form: string | undefined;
   readonly key: string;
@@ -128,9 +128,9 @@ function stubCitedDefinition(links: string[]): IssueRead[] {
 }
 
 // Inside an issue page every read of the page's own issue shares the page's entry, in the count
-// form the page sends, and none asks for the live count; a read of another issue, and every read
-// outside the pages, is the bare read of the live count. Define's citation of a spec reads the
-// spec's issue for the id of its spec.
+// form the page sends, and none is bare; a read of another issue, and every read outside the
+// pages, is bare: it sends no count form. Define's citation of a spec reads the spec's issue for
+// the id of its spec.
 test("inside an issue page, a citation of the page's own spec reads its issue in the page's form, and another issue's spec reads its issue bare", async () => {
   const reads = stubCitedDefinition(["dispatch://CORE-1/spec#b-r3", "dispatch://CORE-9/spec#b-r3"]);
   const cases: { readonly page?: IssuePageRead; readonly sent: IssueRead[] }[] = [

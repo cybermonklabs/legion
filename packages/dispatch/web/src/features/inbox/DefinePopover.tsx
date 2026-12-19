@@ -142,9 +142,9 @@ type Answered =
 /** The text of a document a citation names, with its blocks: an issue's spec by the issue's
  *  document, or another document of the issue by its slug. Undefined for any other place. The
  *  spec of the issue whose page encloses the popover (`page`) is found through that page's own
- *  entry (`issuePageQuery`), so the page's cached answer serves it and no live-count read of the
- *  page's issue goes out; any other issue's spec, and every spec outside an issue page, is found
- *  by a read of its issue with no count form, as every other surface reads an issue. */
+ *  entry (`issuePageQuery`), so the page's cached answer serves it and the page's issue is never
+ *  read with no count form there; any other issue's spec, and every spec outside an issue page,
+ *  is found by a read of its issue with no count form, as every other surface reads an issue. */
 async function citedText(
   route: DispatchReferenceRoute,
   queryClient: QueryClient,
