@@ -63,8 +63,12 @@ func processesOf(dir string) ([]prepushProcess, error) {
 // leftOf is each process, but a zombie, whose environment holds the mark of the push whose
 // directory is dir, waited for until deadline to go: a process the step killed may take a moment
 // to be reaped. Each is its pid and command line. A process table it cannot read fails the test.
+// A scan reads /proc's list once and then each process on it, so a child forked after the list was
+// read, of a parent that exited before it was read, is missed by that scan: none is left only once
+// two scans in a row find none, the second begun after the first ended.
 func leftOf(t *testing.T, dir string, deadline time.Time) []string {
 	t.Helper()
+	empty := 0
 	for ; ; time.Sleep(100 * time.Millisecond) {
 		processes, err := processesOf(dir)
 		if err != nil {
@@ -74,8 +78,15 @@ func leftOf(t *testing.T, dir string, deadline time.Time) []string {
 		for _, process := range processes {
 			left = append(left, strconv.Itoa(process.pid)+": "+strings.Join(process.argv, " "))
 		}
-		if len(left) == 0 || time.Now().After(deadline) {
+		switch {
+		case len(left) == 0:
+			if empty++; empty == 2 {
+				return nil
+			}
+		case time.Now().After(deadline):
 			return left
+		default:
+			empty = 0
 		}
 	}
 }
