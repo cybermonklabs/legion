@@ -274,12 +274,19 @@ func (s *standIn) entry(raw []byte) (Entry, error) {
 		return Entry{}, err
 	}
 	role := claim.Role(entry.Role)
-	_, agent, ok := claim.Token(entry.RoleToken).Cut()
-	token, err := claim.AgentToken(entry.LegionProject, entry.Issue, agent)
-	numbered, isNumbered := claim.NumberedAgentRole(string(agent), []claim.Role{role})
-	ofRole := agent == claim.RoleAgentName(role) || isNumbered && numbered == role
-	if !ok || !ofRole || err != nil || string(token) != entry.RoleToken {
-		return Entry{}, fmt.Errorf("role_token %s is not the one %s, %s and %s build", entry.RoleToken, entry.LegionProject, entry.Issue, entry.Role)
+	if role == claim.RoleController {
+		if entry.Issue != "" || entry.RoleToken != string(claim.ControllerToken(entry.LegionProject)) {
+			return Entry{}, fmt.Errorf("the controller's entry names issue %q and role_token %s, want none and %s",
+				entry.Issue, entry.RoleToken, claim.ControllerToken(entry.LegionProject))
+		}
+	} else {
+		_, agent, ok := claim.Token(entry.RoleToken).Cut()
+		token, err := claim.AgentToken(entry.LegionProject, entry.Issue, agent)
+		numbered, isNumbered := claim.NumberedAgentRole(string(agent), []claim.Role{role})
+		ofRole := agent == claim.RoleAgentName(role) || isNumbered && numbered == role
+		if !ok || !ofRole || err != nil || string(token) != entry.RoleToken {
+			return Entry{}, fmt.Errorf("role_token %s is not the one %s, %s and %s build", entry.RoleToken, entry.LegionProject, entry.Issue, entry.Role)
+		}
 	}
 	if at, err := time.Parse(time.RFC3339, entry.StartedAt); err != nil || at.Location() != time.UTC || !strings.HasSuffix(entry.StartedAt, "Z") {
 		return Entry{}, fmt.Errorf("started_at %q is not RFC 3339 UTC", entry.StartedAt)
@@ -377,6 +384,40 @@ func TestMirrorPublishesNumberedAgentsActualTokenAtBootAndRegistration(t *testin
 	_, puts, _ := listener.snapshot()
 	if len(puts) != 1 || puts[0].SessionID != "ses-implementer-2-next" || puts[0].RoleToken != string(numbered.Token) || puts[0].Role != "implementer" {
 		t.Fatalf("registration puts = %+v; want the numbered agent's session and actual token", puts)
+	}
+}
+
+// The project's controller is a Legion agent of its project and of no issue: its registration is
+// recorded as an agent's is, and the mirror puts its entry, naming no issue, the role controller
+// and the token legion-<project>-controller, titled `Legion controller`. A registration with no
+// session, the control, records nothing.
+func TestTheRecorderRecordsTheControllersRegistrationAndTheMirrorPutsIt(t *testing.T) {
+	t.Parallel()
+	listener, server := newStandIn(t)
+	st := &fakeStore{}
+	log := &logs{}
+	m, clock := runMirror(t, server, st, log)
+	clock.wait(t)
+	recorder := Recorder{Store: st, Harness: func(claim.Role) runtime.Backend { return runtime.BackendOmp },
+		Now: clock.Now, Mirror: m, Log: log.logger()}
+	controller := supervise.Claim{Token: claim.ControllerToken(legionProject), Project: legionProject, Role: claim.RoleController}
+	recorder.Registered(context.Background(), controller)
+	controller.Session, controller.SessionFile = "ses-controller", "/sessions/ses-controller.jsonl"
+	recorder.Registered(context.Background(), controller)
+	clock.wait(t)
+	_, puts, _ := listener.snapshot()
+	want := Entry{SessionID: "ses-controller", LegionProject: legionProject, Role: "controller",
+		RoleToken: string(claim.ControllerToken(legionProject)), Title: "Legion controller", Harness: "omp"}
+	if len(puts) != 1 {
+		t.Fatalf("registration puts = %+v; want the controller's entry alone", puts)
+	}
+	got := puts[0]
+	got.StartedAt = ""
+	if got != want {
+		t.Fatalf("the controller's entry = %+v; want %+v", got, want)
+	}
+	if rows, _ := st.AgentConversations(context.Background(), legionProject); len(rows) != 1 || rows[0].Session != "ses-controller" {
+		t.Fatalf("recorded conversations = %+v; want the controller's alone", rows)
 	}
 }
 
@@ -577,8 +618,8 @@ func TestAStoredEntryTheListenerCannotDecodeCostsOnlyItself(t *testing.T) {
 }
 
 // Each registration is one PUT of its session with exactly the contract's fields: the role's
-// harness, the registration's time, the title the agent gives itself. The daemon's own controller,
-// which is no agent of an issue, records and writes nothing.
+// harness, the registration's time, the title the agent gives itself. A registration that names no
+// session records and writes nothing. The controller's is TestTheRecorderRecordsTheControllersRegistrationAndTheMirrorPutsIt.
 func TestEachRegistrationIsOnePutOfItsSession(t *testing.T) {
 	listener, server := newStandIn(t)
 	st := &fakeStore{}
@@ -593,7 +634,7 @@ func TestEachRegistrationIsOnePutOfItsSession(t *testing.T) {
 		Role: claim.RoleImplementer, Session: "4b1c7a52-0d55-4f0e-9b8e-2f1d6c3a9e10", SessionFile: "/state/claude/x/projects/-work/4b1c7a52-0d55-4f0e-9b8e-2f1d6c3a9e10.jsonl"}
 	recorder.Registered(context.Background(), implementer)
 	clock.wait(t)
-	recorder.Registered(context.Background(), supervise.Claim{Token: claim.ControllerToken(legionProject), Project: legionProject, Role: claim.RoleController, Session: "ses-controller"})
+	recorder.Registered(context.Background(), supervise.Claim{Token: token(t, "LEGION-8", claim.RoleTester), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-8", Role: claim.RoleTester})
 
 	_, puts, _ := listener.snapshot()
 	want := Entry{SessionID: implementer.Session, LegionProject: legionProject, Issue: "LEGION-7", Role: "implementer",

@@ -27,8 +27,14 @@ type Store interface {
 
 // Title is the title a Legion agent's session gives itself (packages/pi-legion/src/session-title.ts,
 // and the Claude bridge's `/rename`, internal/claudebridge): `Legion <role> · <ISSUE>`, which for a
-// root architect, whose issue is its tree, is `Legion architect · <tree>`.
-func Title(role claim.Role, issue string) string { return "Legion " + string(role) + " · " + issue }
+// root architect, whose issue is its tree, is `Legion architect · <tree>`. The project's
+// controller, an agent of no issue, is `Legion controller`.
+func Title(role claim.Role, issue string) string {
+	if issue == "" {
+		return "Legion " + string(role)
+	}
+	return "Legion " + string(role) + " · " + issue
+}
 
 // Recorder records every registration a claim persists (supervise.Deps.Registered) as a
 // registered conversation, and hands the row to Mirror when the answer loop is configured.
@@ -43,12 +49,12 @@ type Recorder struct {
 	Log    *slog.Logger
 }
 
-// Registered records c's registration. A claim on no issue role (the daemon's own controller) is
-// no agent of an issue, and one with no session has nothing to record. A failed write is logged:
-// the registration it records has already been persisted, and refusing it now would leave the
-// agent without the answer its registration is owed.
+// Registered records c's registration: an agent of an issue role, or the project's controller,
+// the one agent of no issue. A claim of any other role, or with no session, has nothing to record.
+// A failed write is logged: the registration it records has already been persisted, and refusing
+// it now would leave the agent without the answer its registration is owed.
 func (r Recorder) Registered(ctx context.Context, c supervise.Claim) {
-	if !claim.IsRole(c.Role) || c.Session == "" {
+	if (!claim.IsRole(c.Role) && c.Role != claim.RoleController) || c.Session == "" {
 		return
 	}
 	now := r.Now().UTC()
