@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.25` in place of `v1.55.1-legion.18`.
-  The new release keeps every member of `v1.55.1-legion.18` and adds `Server.OnPeerSend`, a hook
+  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.25` in place of `v1.55.1-legion.20`.
+  The new release keeps every member of `v1.55.1-legion.20` and adds `Server.OnPeerSend`, a hook
   that can hold each message the server is about to queue for one peer until a channel closes.
   With `AnswerOnceStored`, which Dispatch turns on, a frame is answered 1 only once every commit
   the room made before the answer is stored, including a commit whose observers have not run yet,
@@ -12,10 +12,9 @@ body: |-
   its room's answers: where one type's event cannot be built, only that type's observers are
   skipped, so the room still stores and relays the commit (a port of reearth/ygo#448); where no
   event can be built, the room settles the commit at once as not stored, and answers 0, as after a
-  store that failed, until the room is loaded again. The release also brings lighter transaction
-  bookkeeping and a callback that counts a state split's readiness checks, which Dispatch does not
-  set; the fork's RELEASE_NOTES.md lists them. No other module version changes because
-  `v1.55.1-legion.25` requires the same modules as `v1.55.1-legion.18`.
+  store that failed, until the room is loaded again. The fork's RELEASE_NOTES.md lists each
+  release from `v1.55.1-legion.21` to `.25`. No other module version changes because
+  `v1.55.1-legion.25` requires the same modules as `v1.55.1-legion.20`.
 time: 2026-12-16T11:38:48Z
 custom:
     Issue: INFRA-9179

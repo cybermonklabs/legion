@@ -503,7 +503,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 
 		{"POST /api/v1/asks/{id}/answer", questions.ID, http.StatusOK,
 			request(http.MethodPost, "/api/v1/asks/"+question("answered")+"/answer", map[string]any{"selected": []string{"Postgres"}, "expected_edited_at": nil})},
-		// Agree (#7417) marks the caller's agreement with the answer the probe above stored, in
+		// Agree marks the caller's agreement with the answer the probe above stored, in
 		// answer_agreements alone: it writes no document's text.
 		{"PUT /api/v1/asks/{id}/agreement", questions.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 			answered := question("answered")

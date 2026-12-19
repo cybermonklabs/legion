@@ -85,7 +85,7 @@ func holdTheDocumentLock(t *testing.T, lockStore *store.Store, room string) (pid
 
 // parkedAnswerModes are the two answers ygo can give a frame that leaves part of it past the
 // store: 0, as Dispatch runs it (Server.AnswerParkedNotApplied), and 1, ygo's answer with the
-// option off. Each layer of R1 keeps a cut frame's 1 back alone: with ygo's 0 the frame gets no 1
+// option off. Each layer keeps a cut frame's 1 back alone: with ygo's 0 the frame gets no 1
 // whatever the appender does, so the cut-frame rows run a second time with ygo answering 1, where
 // only the appender's refusal of the sender (refuseCutSender, refuseSender) keeps the 1 back, and
 // a change that drops either layer fails a row.
