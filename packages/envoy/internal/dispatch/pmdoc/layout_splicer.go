@@ -30,7 +30,13 @@ type splicer struct {
 	// a kept block whose place as the document's first changed (carry). It is nil otherwise, and
 	// where the splice cannot keep it exact.
 	partial *partialRecords
-	markers listMarkers
+	// census is the new layout's carry census where the old layout's records are not measured and
+	// it holds one (renderWithLayout), and oldCensus the old layout's: a kept block keeps its unit
+	// (carry), a rendered block holding a typed block takes one read off the writing the splice
+	// makes (measure). censused says the splice keeps one.
+	census, oldCensus []blockCarryUnit
+	censused          bool
+	markers           listMarkers
 	// touched is the blocks the change changed or inserted, in document order, and at is how
 	// many of them the splice has taken.
 	touched []touchedBlock
@@ -401,7 +407,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	spans := r.spanBudget
 	start := r.b.Len()
 	r.breakLineHTML = htmlOnBreakLines(node, written)
-	if s.records != nil {
+	if s.records != nil || s.censused && holdsTypedBlock(written) {
 		// The block's carry unit is read off this writing (splicer.measure).
 		r.beginCarryBlock()
 	}
@@ -461,16 +467,20 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 // recorded where it is rendered (splicer.render).
 func (s *splicer) measure(written, source *Node, start int) string {
 	own := string(s.r.b.Bytes()[start:])
+	index := len(s.next.ends) - 1
 	if s.records == nil {
 		if s.partial != nil {
-			index := len(s.next.ends) - 1
 			block := measureOneBlock(index, written, own, s.footnotes.keys)
 			s.partial.totals.add(block, s.next.flags[index]&blockEmptyParagraph == 0, 1)
 			s.partial.blocks[index] = block
 		}
+		if s.censused && holdsTypedBlock(written) {
+			if unit := carryUnitOf(index, written, source, s.r, own); unit != nil {
+				s.census = append(s.census, blockCarryUnit{block: int32(index), unit: unit})
+			}
+		}
 		return own
 	}
-	index := len(s.next.ends) - 1
 	var stored blockStored
 	stored, s.scan = s.records.appendMeasured(index, written, own, s.footnotes.keys, s.scan)
 	if stored.nonEmpty() {
@@ -500,6 +510,11 @@ func (s *splicer) carry(old int, markdown string) {
 		s.carryRecords(old, index, markdown)
 	} else if s.partial != nil && (old == 0) != (index == 0) {
 		s.carryFirstTotals(old, int(index), markdown)
+	}
+	if s.censused {
+		if unit := censusUnit(s.oldCensus, old); unit != nil {
+			s.census = append(s.census, blockCarryUnit{block: index, unit: unit})
+		}
 	}
 	if !s.keptLabels {
 		for s.atLabels < len(s.l.labels) && s.l.labels[s.atLabels].block < int32(old) {

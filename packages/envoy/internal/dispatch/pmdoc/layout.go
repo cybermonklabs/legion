@@ -162,13 +162,22 @@ func (d ValidDocument) RenderWithLayout() (string, []BlockOffset, *Layout, error
 	return renderWithLayout(d.doc, false)
 }
 
+// renderWithLayout renders doc with its layout, which records the carry unit of each top-level
+// block holding a typed block (carryCensusUnits): the carry then reads the units of a rendering a
+// room keeps without reading or rendering a block again, and a splice keeps them for the blocks it
+// keeps (splicer.carry) and writes them for the blocks it renders (splicer.measure). A block whose
+// census cannot be taken leaves the layout with none, whose carry then takes its whole path.
 func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
 	r, err := renderDocument(doc, maxSpanCells, validate, true)
 	if err != nil {
 		return "", nil, nil, err
 	}
 	r.layout.emptyRootAttrs = len(writtenAttrs(doc)) == 0
-	return r.b.String(), r.blockOffsets, r.layout, nil
+	markdown := r.b.String()
+	if census, err := r.layout.WithCarryCensus(markdown, r.blockOffsets, func(index int) (*Node, error) { return doc.Children[index], nil }); err == nil {
+		r.layout.census = census.census
+	}
+	return markdown, r.blockOffsets, r.layout, nil
 }
 
 // newLayout is a layout about to record blocks top-level blocks, incremental until a check fails.

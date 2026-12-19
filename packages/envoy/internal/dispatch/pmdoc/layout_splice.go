@@ -435,6 +435,11 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		pending:     -1,
 		partial:     partial,
 	}
+	if oldRecords == nil && l.census != nil {
+		// The new layout keeps a carry census as the old one held (renderWithLayout).
+		s.censused, s.oldCensus = true, *l.census
+		s.census = make([]blockCarryUnit, 0, len(s.oldCensus))
+	}
 	if records != nil {
 		s.stored = sharedBlockRecords[blockStored]{old: oldRecords.stored, next: &records.stored, block: func(r blockStored) int32 { return r.block }}
 		s.stored.keep(runs, keepIndexes)
@@ -527,6 +532,10 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	} else {
 		next.records = &layoutRecords{}
 		next.partial = s.partial
+		if s.censused {
+			census := s.census
+			next.census = &census
+		}
 	}
 	if summed {
 		// The sum reads the buffer the splice wrote, so the new document is never copied into

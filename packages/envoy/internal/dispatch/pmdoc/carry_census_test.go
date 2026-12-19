@@ -13,18 +13,23 @@ import (
 // (causeCensusPlainBlock). It reads no block that holds no typed block.
 func TestACarryCensusAnswersAsTheMeasuredLayout(t *testing.T) {
 	t.Parallel()
-	shapes, typed, streams, whole := 0, 0, 0, 0
+	shapes, typed, streams, whole, spliced := 0, 0, 0, 0, 0
+	mint := countingMint("census")
 	for _, shape := range editCostCorpus(t) {
 		measured := renderingOf(t, shape.tree)
-		_, _, plain, err := RenderWithLayout(shape.tree)
+		markdown, offsets, plain, err := RenderWithLayout(shape.tree)
 		if err != nil {
 			t.Fatalf("%s: render: %v", shape.name, err)
 		}
-		if plain.carryWholeCause != "" || !plain.measuredBlocks {
+		if plain.carryWholeCause != "" || !plain.measuredBlocks || plain.census == nil {
 			continue
 		}
+		// The census a reader takes of the same rendering reads only the blocks holding a typed
+		// block, and holds what the render recorded.
+		bare := *plain
+		bare.census = nil
 		var read []int
-		census, err := plain.WithCarryCensus(measured.markdown, measured.offsets, func(index int) (*Node, error) {
+		census, err := bare.WithCarryCensus(measured.markdown, measured.offsets, func(index int) (*Node, error) {
 			read = append(read, index)
 			return shape.tree.Children[index], nil
 		})
@@ -38,6 +43,25 @@ func TestACarryCensusAnswersAsTheMeasuredLayout(t *testing.T) {
 			}
 		}
 		typed += len(read)
+		if !reflect.DeepEqual(*census.census, *plain.census) {
+			t.Errorf("%s: the render's census differs from the census a reader takes", shape.name)
+		}
+		// A splice keeps the census: the kept blocks' units and the rendered blocks' own, which
+		// are the census a render of the new document records.
+		for _, change := range editCostChanges(t, shape.tree, mint) {
+			_, _, next, ok, _, _ := plain.AgentSplice(markdown, offsets, change.runs, func(index int) (*Node, error) { return change.next.Children[index], nil })
+			if !ok {
+				continue
+			}
+			_, _, fresh, err := RenderWithLayout(change.next)
+			if err != nil || fresh.census == nil {
+				continue
+			}
+			spliced++
+			if next.census == nil || !reflect.DeepEqual(*next.census, *fresh.census) {
+				t.Errorf("%s: %s: the splice's census differs from a render's of the new document", shape.name, change.name)
+			}
+		}
 		gotNodes, gotOK := census.CarryAskNodes()
 		wantNodes, wantOK := measured.layout.CarryAskNodes()
 		if gotOK != wantOK || !reflect.DeepEqual(gotNodes, wantNodes) {
@@ -72,20 +96,10 @@ func TestACarryCensusAnswersAsTheMeasuredLayout(t *testing.T) {
 			streams++
 		}
 	}
-	t.Logf("shapes %d, typed blocks read %d, streams compared %d, whole carries %d", shapes, typed, streams, whole)
-	if shapes == 0 || typed == 0 || streams == 0 {
-		t.Fatalf("the corpus gave %d shapes, %d typed blocks and %d streams: the test compares nothing", shapes, typed, streams)
+	t.Logf("shapes %d, typed blocks read %d, streams compared %d, whole carries %d, splices keeping the census %d", shapes, typed, streams, whole, spliced)
+	if shapes == 0 || typed == 0 || streams == 0 || spliced == 0 {
+		t.Fatalf("the corpus gave %d shapes, %d typed blocks, %d streams and %d splices: the test compares nothing", shapes, typed, streams, spliced)
 	}
-}
-
-// holdsTypedBlock reports whether node is or holds a typed block.
-func holdsTypedBlock(node *Node) bool {
-	held := false
-	Walk(node, func(n *Node) bool {
-		held = held || IsTypedBlock(n.Type)
-		return !held
-	})
-	return held
 }
 
 // answeredAll is every id of nodes, answered.

@@ -13,12 +13,13 @@ import (
 // something of (carryUnit): the blocks holding a typed block, whose writings a carry neutralises
 // differently, and the plain blocks whose escapes, list markers, leading byte-order mark or rule
 // spelling a carry's dropped blocks could change. A layout whose records are measured
-// (MeasureBlocks) holds every unit. One that is not - an agent edit's, which measures only the
-// blocks it touches (WithDocumentTotals) - takes the units of the typed blocks alone, the blocks
-// the render's offsets name as holding one, each read and written at its place (readsItsBytes),
-// and never a unit of a plain block: CarryStream composes such a block from its own bytes, and
-// answers the whole carry (CarryWholeError, causeCensusPlainBlock) where a drop would change
-// how one of them is written.
+// (MeasureBlocks) holds every unit. Every other layout a render makes holds the units of the
+// typed blocks alone, the blocks the render's offsets name as holding one, each written at its
+// place (readsItsBytes) right after the render (renderWithLayout); a splice keeps them for the
+// blocks it keeps and writes them for the blocks it renders, so an edit reads and renders no
+// untouched block for them. It never holds a unit of a plain block: CarryStream composes such a
+// block from its own bytes, and answers the whole carry (CarryWholeError, causeCensusPlainBlock)
+// where a drop would change how one of them is written.
 
 // causeCensusPlainBlock: a carry's dropped blocks change how a plain block the census holds no
 // unit of is written: its footnote escapes, its list marker, its leading byte-order mark or its
@@ -29,13 +30,26 @@ const causeCensusPlainBlock = "a plain block the carry census holds no unit of"
 // WalkAskWordings, MarkedCheckBlocks) answer from the units of the top-level blocks of markdown,
 // l's rendering, that hold a typed block, as offsets, that rendering's block offsets, name them:
 // each block read through read and written at its place (readsItsBytes). It answers l itself
-// where l's records are measured, which hold every unit, and an error where a block does not
-// write the bytes the rendering holds for it.
+// where l's records are measured, which hold every unit, or l holds a census already (every
+// render and splice keeps one), and an error where a block does not write the bytes the rendering
+// holds for it.
 func (l *Layout) WithCarryCensus(markdown string, offsets []BlockOffset, read func(index int) (*Node, error)) (census *Layout, err error) {
 	defer recoverPanic(&census, &err, "taking a layout's carry census")
 	if l == nil || l.measuredRecords() != nil || l.census != nil {
 		return l, nil
 	}
+	units, err := l.carryCensusUnits(markdown, offsets, read)
+	if err != nil {
+		return nil, err
+	}
+	next := *l
+	next.census = &units
+	return &next, nil
+}
+
+// carryCensusUnits is the carry unit of each top-level block of l, of markdown, that holds a
+// typed block (CarryCensusBlocks), each read through read and written at its place.
+func (l *Layout) carryCensusUnits(markdown string, offsets []BlockOffset, read func(index int) (*Node, error)) ([]blockCarryUnit, error) {
 	if len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
 		return nil, fmt.Errorf("%w: the layout records no rendering of %d bytes to take a census of", ErrSchema, len(markdown))
 	}
@@ -58,9 +72,18 @@ func (l *Layout) WithCarryCensus(markdown string, offsets []BlockOffset, read fu
 			units = append(units, blockCarryUnit{block: int32(index), unit: unit})
 		}
 	}
-	next := *l
-	next.census = &units
-	return &next, nil
+	return units, nil
+}
+
+// holdsTypedBlock reports whether node is or holds a typed block (IsTypedBlock): a block the
+// census holds the unit of.
+func holdsTypedBlock(node *Node) bool {
+	held := false
+	Walk(node, func(n *Node) bool {
+		held = held || IsTypedBlock(n.Type)
+		return !held
+	})
+	return held
 }
 
 // CarryCensusBlocks is the index of each top-level block of l that holds a block offsets name as
