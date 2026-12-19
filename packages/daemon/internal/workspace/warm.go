@@ -235,8 +235,8 @@ func adoptWarmWorkspace(ctx context.Context, run Runner, workspace, warm Workspa
 	updateStale := []string{"jj", "workspace", "update-stale"}
 	if jjUpdateStaleSkipsSnapshot(ctx, run, filepath.Dir(workspace.Dir)) {
 		// The working copy is the warm fill's, unchanged since jj recorded it, so the two snapshots
-		// `update-stale` takes, each a read of every file's metadata (73 s and 28 s for 452,000
-		// files on a gVisor pod's disk made from an image), would find nothing.
+		// `update-stale` takes, each a read of every file's metadata (46 s and 28 s of a 75 s update
+		// for 452,000 files on a gVisor pod's disk made from an image), would find nothing.
 		updateStale = append(updateStale, "--no-snapshot")
 	}
 	if _, err := runCheckedInWithin(ctx, run, workspace, bound, updateStale); err != nil {
