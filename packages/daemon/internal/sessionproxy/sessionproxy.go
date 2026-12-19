@@ -9,10 +9,10 @@
 // with a user and a database and no password; this proxy dials Cloud SQL for every accepted
 // connection with automatic IAM database authentication and copies bytes both ways.
 //
-// Nothing here reads the Postgres wire protocol, and nothing here belongs to it: with automatic
-// IAM database authentication the login token travels in the connector's ephemeral-certificate
-// exchange, not in the startup packet, which is why Google's own cloud-sql-proxy is likewise a
-// plain bidirectional copy over the connector's net.Conn.
+// Client traffic stays a plain bidirectional copy; it is never reconnected or replayed.
+// Separate sign-ins, each a startup and one SELECT 1, refresh pooled IAM credentials at each
+// new login token. Only those sign-ins speak the PostgreSQL protocol. The login token travels
+// in the connector's ephemeral-certificate exchange, never in a startup packet.
 package sessionproxy
 
 import (
@@ -32,6 +32,7 @@ import (
 
 	"cloud.google.com/go/cloudsqlconn"
 	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
 	"golang.org/x/oauth2/google/externalaccount"
 	"google.golang.org/api/impersonate"
 	"google.golang.org/api/option"
@@ -69,6 +70,9 @@ type Config struct {
 	// Instance is the Cloud SQL instance connection name, project:region:instance, or
 	// domain:project:region:instance for a domain-scoped project (ompsessions.ValidInstance).
 	Instance string
+	// User and Database name the session principal whose pooled IAM credential the
+	// sign-in rounds refresh. They are required with the built-in connector.
+	User, Database string
 	// ImpersonateServiceAccount is the email of the Google service account the proxy impersonates
 	// and signs in as (ompsessions.ServiceAccountLogin says which emails are one). The pod's own
 	// credentials impersonate it, or the writer token does when WriterAudience is set. Empty signs
@@ -89,6 +93,7 @@ type Config struct {
 	// WriterAudience and WriterTokenFile. Nil builds the Cloud SQL connector's (connectorOptions):
 	// it dials the instance's private IP with automatic IAM database authentication, and signs in
 	// as the signer's account, or as the pod itself when the signer names no account.
+	// A supplied dialer owns its credential lifecycle; the built-in connector owns the rounds.
 	NewDialer func(ctx context.Context, signer Signer) (Dialer, error)
 	// StartCurl starts the curl of the record of a TLS handshake timeout that the writer token's
 	// clients write (connectorOptions, tlstimeout.Recorder.Start). The proxy runs in the launcher's
@@ -108,7 +113,7 @@ type Config struct {
 	Drain time.Duration
 	// Log takes one line per event: the proxy's start, a connection the proxy refused (Admit), a
 	// connection the upstream refused, an accept loop that stopped on its own, connections Close
-	// closed once the drain was over. Nil logs nothing.
+	// closed once the drain was over, and the result of each sign-in round. Nil logs nothing.
 	Log io.Writer
 	// Admit decides if the proxy serves an accepted connection, from the process that made it
 	// (Peer). The proxy reads the peer and asks Admit before it dials anything for the
@@ -118,6 +123,10 @@ type Config struct {
 	// connection. The proxy reads a peer on Linux alone, so on another system a set Admit refuses
 	// every connection.
 	Admit func(Peer) error
+	// Only package tests replace endpoints or shorten the sign-in timing.
+	google        googleEndpoints
+	roundTiming   *roundTiming
+	disableRounds bool
 }
 
 // Signer is the identity a proxy's dialer signs in to Cloud SQL as, and the credential that signs
@@ -159,7 +168,8 @@ type Proxy struct {
 	// inFlight counts the accept loop and every connection it is still copying for.
 	inFlight sync.WaitGroup
 	// drain is Config.Drain: how long Close waits for established connections before closing them.
-	drain time.Duration
+	drain  time.Duration
+	rounds *signinRounds
 
 	// connsMu guards closing and conns. closing is set once Close has begun, after which a pair
 	// serve would register is closed at once instead; conns maps every client the proxy is copying
@@ -228,18 +238,36 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 		return nil, fmt.Errorf("sessionproxy: listen on %s: %w", cfg.Socket, err)
 	}
 
-	newDialer := cfg.NewDialer
-	if newDialer == nil {
-		newDialer = func(ctx context.Context, signer Signer) (Dialer, error) {
-			return newConnectorDialer(ctx, signer, cfg.StartCurl)
-		}
-	}
 	// The serving context outlives ctx: it carries ctx's values and nothing of its cancellation, and
 	// only Close ends it.
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	dialer, err := newDialer(runCtx, Signer{
+	p := &Proxy{
+		instance: cfg.Instance, listener: listener, admit: cfg.Admit,
+		cancel: cancel, drain: cfg.Drain, conns: make(map[net.Conn]net.Conn), log: cfg.Log,
+	}
+	signer := Signer{
 		Account: cfg.ImpersonateServiceAccount, WriterAudience: cfg.WriterAudience, WriterTokenFile: cfg.WriterTokenFile,
-	})
+	}
+	var dialer Dialer
+	if cfg.NewDialer != nil {
+		dialer, err = cfg.NewDialer(runCtx, signer)
+	} else {
+		if cfg.User == "" || cfg.Database == "" {
+			cancel()
+			_ = listener.Close()
+			return nil, errors.New("sessionproxy: the connector needs User and Database for its sign-in rounds")
+		}
+		var settings connectorSettings
+		settings, err = connectorOptions(runCtx, signer, cfg.google, cfg.StartCurl)
+		if err == nil {
+			login := settings.login
+			if !cfg.disableRounds {
+				p.rounds = newSigninRounds(cfg.User, cfg.Database, settings, cfg.roundTiming, p.logf)
+				login = &roundLoginSource{source: login, rounds: p.rounds}
+			}
+			dialer, err = settings.newDialer(runCtx, login, false)
+		}
+	}
 	if err != nil {
 		cancel()
 		_ = listener.Close()
@@ -269,16 +297,7 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	// generation's next start.
 	listener.(*net.UnixListener).SetUnlinkOnClose(false)
 
-	p := &Proxy{
-		instance: cfg.Instance,
-		listener: listener,
-		dialer:   dialer,
-		admit:    cfg.Admit,
-		cancel:   cancel,
-		drain:    cfg.Drain,
-		conns:    make(map[net.Conn]net.Conn),
-		log:      cfg.Log,
-	}
+	p.dialer = dialer
 	// The start line names the identity and the credential that signs it in, and never a token.
 	switch {
 	case cfg.WriterAudience != "":
@@ -290,6 +309,13 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	}
 	p.inFlight.Add(1)
 	go p.accept(runCtx)
+	if p.rounds != nil {
+		p.inFlight.Add(1)
+		go func() {
+			defer p.inFlight.Done()
+			p.rounds.run(runCtx, p.instance)
+		}()
+	}
 	return p, nil
 }
 
@@ -309,10 +335,10 @@ func (p *Proxy) Close() error {
 		p.closing = true
 		p.connsMu.Unlock()
 		err := p.listener.Close()
+		p.cancel()
 		if dialerErr := p.dialer.Close(); err == nil {
 			err = dialerErr
 		}
-		p.cancel()
 
 		drained := make(chan struct{})
 		go func() {
@@ -484,25 +510,14 @@ type connectorDialer struct {
 }
 
 func (c connectorDialer) Dial(ctx context.Context, instance string) (net.Conn, error) {
-	return c.dialer.Dial(ctx, instance)
+	conn, err := c.dialer.Dial(ctx, instance)
+	if err != nil {
+		return nil, credentialError{operation: "connector dial", cause: err}
+	}
+	return conn, nil
 }
 
 func (c connectorDialer) Close() error { return c.dialer.Close() }
-
-// newConnectorDialer builds the dialer a pod uses, with connectorOptions and Google's own
-// endpoints, its record's curl started through startCurl (Config.StartCurl). It signs in as the
-// signer's account, or as the pod itself when the signer names none.
-func newConnectorDialer(ctx context.Context, signer Signer, startCurl procgroup.Starter) (Dialer, error) {
-	opts, err := connectorOptions(ctx, signer, googleEndpoints{}, startCurl)
-	if err != nil {
-		return nil, err
-	}
-	dialer, err := cloudsqlconn.NewDialer(ctx, opts...)
-	if err != nil {
-		return nil, err
-	}
-	return connectorDialer{dialer: dialer}, nil
-}
 
 // The scopes of the two token sources the connector takes for an impersonated account. The
 // documentation of cloudsqlconn.WithIAMAuthNTokenSources names them: the API client's source
@@ -541,6 +556,9 @@ type googleEndpoints struct {
 	// TLS handshake timeout (connectorOptions): its Client is always legion, its Start always
 	// startCurl, and its Stderr, where unset, the proxy's standard error.
 	tlsTimeouts tlstimeout.Recorder
+	// The fake Admin API and instance transport are used only by package tests.
+	adminURL string
+	dial     func(context.Context, string, string) (net.Conn, error)
 }
 
 // connectorOptions are the Cloud SQL connector's options for a pod. The connector uses automatic
@@ -571,6 +589,8 @@ type googleEndpoints struct {
 // with it, so a credential that fetches its own token with that context keeps doing so for as
 // long as the proxy serves; never Start's own context, which ends once the proof dial is over.
 // Each source refreshes its one-hour token by itself when the connector next asks for one.
+// The login cache refreshes ten minutes early, before the connector's four-minute
+// certificate refresh window, so a new round starts with at least 50 minutes left.
 //
 // The writer token's two clients, the exchange's and the IAM Credentials client's, each send over
 // http.DefaultTransport (or google.iam) with a record of each TLS handshake timeout they meet,
@@ -580,21 +600,35 @@ type googleEndpoints struct {
 // startCurl (Config.StartCurl, nil for none). One record serves both clients, so both share its
 // rate limit. The client the library builds from the pod's own credentials for an account alone is
 // the library's, and records nothing.
-func connectorOptions(ctx context.Context, signer Signer, google googleEndpoints, startCurl procgroup.Starter) ([]cloudsqlconn.Option, error) {
-	opts := make([]cloudsqlconn.Option, 0, 4)
+func connectorOptions(ctx context.Context, signer Signer, endpoints googleEndpoints, startCurl procgroup.Starter) (connectorSettings, error) {
+	opts := make([]cloudsqlconn.Option, 0, 6)
 	opts = append(opts,
 		cloudsqlconn.WithIAMAuthN(),
 		cloudsqlconn.WithDefaultDialOptions(cloudsqlconn.WithPrivateIP()),
 		cloudsqlconn.WithBuiltInMetrics(false),
 	)
+	if endpoints.adminURL != "" {
+		opts = append(opts, cloudsqlconn.WithAdminAPIEndpoint(endpoints.adminURL+"/"))
+	}
+	if endpoints.dial != nil {
+		opts = append(opts, cloudsqlconn.WithDialFunc(endpoints.dial))
+	}
 	account := signer.Account
 	if account == "" {
-		return opts, nil
+		api, err := google.DefaultTokenSource(ctx, sqlAdminScope, cloudPlatformScope)
+		if err != nil {
+			return connectorSettings{}, credentialError{operation: "find pod API credentials", cause: err}
+		}
+		login, err := google.DefaultTokenSource(ctx, sqlLoginScope)
+		if err != nil {
+			return connectorSettings{}, credentialError{operation: "find pod login credentials", cause: err}
+		}
+		return connectorSettings{opts: opts, api: api, login: earlyLoginSource(login)}, nil
 	}
 	var iam []option.ClientOption
 	switch {
 	case signer.WriterAudience != "":
-		tlsTimeouts := google.tlsTimeouts
+		tlsTimeouts := endpoints.tlsTimeouts
 		tlsTimeouts.Client, tlsTimeouts.Start = "legion", startCurl
 		if tlsTimeouts.Stderr == nil {
 			tlsTimeouts.Stderr = os.Stderr
@@ -605,35 +639,35 @@ func connectorOptions(ctx context.Context, signer Signer, google googleEndpoints
 		federated, err := externalaccount.NewTokenSource(exchange, externalaccount.Config{
 			Audience:         signer.WriterAudience,
 			SubjectTokenType: JWTTokenType,
-			TokenURL:         cmp.Or(google.stsURL, STSTokenURL),
+			TokenURL:         cmp.Or(endpoints.stsURL, STSTokenURL),
 			Scopes:           []string{cloudPlatformScope},
 			CredentialSource: &externalaccount.CredentialSource{File: signer.WriterTokenFile},
 		})
 		if err != nil {
-			return nil, fmt.Errorf("exchange the writer token to impersonate %s: %w", account, err)
+			return connectorSettings{}, credentialError{operation: "exchange writer credentials", cause: err}
 		}
 		// tlstimeout.Transport sends over http.DefaultTransport where google.iam is nil, a pod's
 		// case, as oauth2.Transport does where its own Base is nil.
 		iam = []option.ClientOption{option.WithHTTPClient(&http.Client{Timeout: writerCallTimeout, Transport: &oauth2.Transport{
 			Source: oauth2.ReuseTokenSourceWithExpiry(nil, federated, writerTokenEarlyRefresh),
-			Base:   tlstimeout.Transport(google.iam, &tlsTimeouts),
+			Base:   tlstimeout.Transport(endpoints.iam, &tlsTimeouts),
 		}})}
-	case google.iam != nil:
-		iam = []option.ClientOption{option.WithHTTPClient(&http.Client{Transport: google.iam})}
+	case endpoints.iam != nil:
+		iam = []option.ClientOption{option.WithHTTPClient(&http.Client{Transport: endpoints.iam})}
 	}
 	api, err := impersonate.CredentialsTokenSource(ctx, impersonate.CredentialsConfig{
 		TargetPrincipal: account,
 		Scopes:          []string{sqlAdminScope, cloudPlatformScope},
 	}, iam...)
 	if err != nil {
-		return nil, fmt.Errorf("impersonate %s for the Admin API: %w", account, err)
+		return connectorSettings{}, credentialError{operation: "impersonate API account", cause: err}
 	}
 	login, err := impersonate.CredentialsTokenSource(ctx, impersonate.CredentialsConfig{
 		TargetPrincipal: account,
 		Scopes:          []string{sqlLoginScope},
 	}, iam...)
 	if err != nil {
-		return nil, fmt.Errorf("impersonate %s for the database login: %w", account, err)
+		return connectorSettings{}, credentialError{operation: "impersonate login account", cause: err}
 	}
-	return append(opts, cloudsqlconn.WithIAMAuthNTokenSources(api, login)), nil
+	return connectorSettings{opts: opts, api: api, login: earlyLoginSource(login)}, nil
 }

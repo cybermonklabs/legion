@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+    Session database proxies complete 32 sequential sign-ins, each a startup and one `SELECT 1`, at each new IAM login token, including the first, to refresh pooled credentials before the previous token expires.
+    Each round uses a certificate issued with its own token and counts a sign-in only after AuthenticationOk, ReadyForQuery, then one row, CommandComplete and an idle ReadyForQuery for its `SELECT 1`.
+    Rounds run independently of client traffic, keep the connector's own probe, and log their counts, token expiry, how many failures were a pooler's `server login has been failing` error and the SQLSTATE of their first ErrorResponse, without credentials or any server message.
+    An opt-in live check of 64 clients across two token boundaries, with a control without rounds, can be rerun at a release tag.
+time: 2026-12-06T20:00:00Z
+custom:
+    Issue: session-iam-sign-in-rounds
