@@ -24,13 +24,6 @@ func ListMergeGroupRuns(ctx context.Context, waits pageClock, client *githubapp.
 	})
 }
 
-// ListStagingRuns lists ci.yaml push runs at the exact staging commit.
-func ListStagingRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, headSHA string) ([]FetchedRun, error) {
-	return readActionsItems(decodeWorkflowRunsPage, func(decode githubapp.ActionsPageDecode) error {
-		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", "push", headSHA, pageRetry(waits), decode)
-	})
-}
-
 // MainRecordArtifact adds the publication time needed to bound a record's cutoff.
 type MainRecordArtifact struct {
 	FetchedArtifact
@@ -107,10 +100,10 @@ func FetchRecordProducer(ctx context.Context, waits pageClock, client *githubapp
 	return RecordProducer{ID: payload.ID, Workflow: payload.Path, Branch: payload.Branch, HeadRepository: payload.HeadRepository.FullName, Conclusion: payload.Conclusion}, nil
 }
 
-// ListDispatchRunsAt lists ci.yaml workflow dispatches at the exact commit.
-func ListDispatchRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, headSHA string) ([]FetchedRun, error) {
+// ListRunsAt lists ci.yaml's runs of event at the exact commit.
+func ListRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, event, headSHA string) ([]FetchedRun, error) {
 	return readActionsItems(decodeWorkflowRunsPage, func(decode githubapp.ActionsPageDecode) error {
-		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", "workflow_dispatch", headSHA, pageRetry(waits), decode)
+		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", event, headSHA, pageRetry(waits), decode)
 	})
 }
 
@@ -153,14 +146,16 @@ func decodeWorkflowRunsPage(body []byte) ([]FetchedRun, int, error) {
 	return runs, payload.TotalCount, nil
 }
 
-// PullRequestEnd is what the merge bot reads of a pull request whose head left the merge queue:
-// the head GitHub holds now, whether it merged and when (nil where it did not), and how many files
-// its change touches, as GitHub counts them (changed_files).
+// PullRequestEnd is what the merge bot reads of a pull request: the head and base branch GitHub
+// holds now, whether it merged and when (nil where it did not), the commit its merge made ("" where
+// it did not merge), and how many files its change touches, as GitHub counts them (changed_files).
 type PullRequestEnd struct {
 	Head         string
+	Base         string
 	Merged       bool
 	Closed       bool
 	MergedAt     *time.Time
+	MergeCommit  string
 	ChangedFiles int
 }
 
@@ -176,8 +171,12 @@ func FetchPullRequestEnd(ctx context.Context, waits pageClock, client *githubapp
 	if err != nil {
 		return PullRequestEnd{}, err
 	}
-	return PullRequestEnd{Head: payload.Head.SHA, Merged: payload.Merged || payload.MergedAt != nil, Closed: payload.State == "closed", MergedAt: payload.MergedAt,
-		ChangedFiles: payload.ChangedFiles}, nil
+	end := PullRequestEnd{Head: payload.Head.SHA, Base: payload.Base.Ref, Merged: payload.Merged || payload.MergedAt != nil, Closed: payload.State == "closed", MergedAt: payload.MergedAt,
+		ChangedFiles: payload.ChangedFiles}
+	if end.Merged && payload.MergeCommitSHA != nil {
+		end.MergeCommit = *payload.MergeCommitSHA
+	}
+	return end, nil
 }
 
 // PullRequestFile is one file of a pull request's change, as GitHub lists it: its path, its status
