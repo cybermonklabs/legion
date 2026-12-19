@@ -79,13 +79,18 @@ type ciDrops struct {
 // readCIDrops starts a store of its own whose reader runs on config, publishes each message of c
 // once, waits until clickhouse-ci has every one acknowledged (at most ciAckDeadline), and answers
 // what the reader made of them. A durable that still holds a message pending or unacknowledged, or
-// whose floor is short of the stream's last message, is a failure.
+// whose floor is short of the stream's last message, is a failure. It stops its reader before it
+// returns: on servers the next store shares, a reader still running would bind the durable the
+// next store makes under the same name and take that store's messages through its own rules (Job
+// ctb-rb-ex-ks7m6: the shipped reader, left running, took the bare control's check_run delivery
+// and dropped it, so that control stored none).
 func readCIDrops(t *testing.T, c telemetrytest.Case, config []byte) ciDrops {
 	t.Helper()
 	options := telemetrytest.EnvOptions()
 	options.ReaderConfig = config
 	store := telemetrytest.Start(t, options)
 	store.Migrate(t)
+	defer store.StopReader(t)
 	store.GrantReaders(t)
 	drops := ciDrops{copies: map[string]int{}}
 	for _, sent := range c.PublishOnce(t, store, telemetrytest.Direct) {
