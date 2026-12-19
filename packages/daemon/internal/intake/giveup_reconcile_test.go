@@ -35,11 +35,11 @@ func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T
 		{name: "a Dispatch event whose handling failed to the bound", consumer: dispatchConsumerName("CAPTURE"),
 			subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated", data: capturedIssueUpdatedEnvelope(t), seq: 9101, told: []string{"CAPTURE-3"}},
 		{name: "a Dispatch message that does not decode", consumer: dispatchConsumerName("CAPTURE"),
-			subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated", data: []byte(`{`), seq: 9102, told: []string{"CAPTURE-3"}},
+			subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated", data: undecodableEnvelope(t, "dispatch"), seq: 9102, told: []string{"CAPTURE-3"}},
 		{name: "a Dispatch event whose subject names the issue under its project", consumer: dispatchConsumerName("CAPTURE"),
 			subject: "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", data: capturedIssueUpdatedEnvelope(t), seq: 9105, told: []string{"CAPTURE-3"}},
 		{name: "a GitHub message that does not decode", consumer: githubConsumerName("CAPTURE"),
-			subject: "notifications.github.sjawhar.legion.pr.42", data: []byte(`{`), seq: 9103},
+			subject: "notifications.github.sjawhar.legion.pr.42", data: undecodableEnvelope(t, "github"), seq: 9103},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var mu sync.Mutex

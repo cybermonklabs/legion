@@ -286,10 +286,14 @@ func TestIntakeCommandsReplayAndDiscardRecordedGiveUps(t *testing.T) {
 			`"payload":{"key":%q,"status":"backlog","title":"an event given up","rank":"A","parent":null,"labels":[],"resolved_repo":"acme/widgets"}}`, id, key, key)
 		stored.Store(key, id, json.RawMessage(event))
 		eventID := fmt.Sprintf("dispatch-%d", id)
-		envelope := fmt.Sprintf(`{"event_id":%q,"source":"dispatch","source_event_id":"%d","topic":"issue","dedupe_key":%q,`+
-			`"issued_at":1,"payload_summary":"%s issue updated","payload":%s,"trace_id":%q}`, eventID, id, eventID, key, strconv.Quote(event), eventID)
-		message := record.IntakeMessage{Project: project, Consumer: "legion-go-LEGION-dispatch", Subject: "notifications.dispatch.issue." + key + ".issue.updated",
-			StreamSeq: seq, StoredAt: time.Now().Add(-3 * time.Hour).UTC(), Payload: []byte(envelope), EventSource: "dispatch", EventID: eventID}
+		subject := "notifications.dispatch.issue." + key + ".issue.updated"
+		envelope := fmt.Sprintf(`{"event_id":%q,"source":"dispatch","source_event_id":"%d","topic":%q,"dedupe_key":%q,`+
+			`"issued_at":1,"payload_summary":"%s issue updated","payload":%s,"trace_id":%q}`, eventID, id, subject, eventID, key, strconv.Quote(event), eventID)
+		// The message as Dispatch's publisher puts it on the stream, under its Nats-Msg-Id, which a
+		// replay's lane rule requires.
+		message := record.IntakeMessage{Project: project, Consumer: "legion-go-LEGION-dispatch", Subject: subject,
+			StreamSeq: seq, StoredAt: time.Now().Add(-3 * time.Hour).UTC(), Payload: []byte(envelope), EventSource: "dispatch", EventID: eventID,
+			Headers: record.IntakeHeaders(map[string][]string{"Nats-Msg-Id": {eventID + ":" + subject}})}
 		var failure record.IntakeFailure
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			noted, err := records.NoteFailure(ctx, tx, message, 21, "the handler failed", time.Now().Add(-2*time.Hour))

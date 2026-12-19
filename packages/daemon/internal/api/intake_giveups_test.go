@@ -150,12 +150,17 @@ func giveUpEventID(t *testing.T, key string) int64 {
 }
 
 // giveUpMessage is the Dispatch durable's message of key's issue event at stream sequence seq, as
-// project's daemon records it.
+// project's daemon records it: on its own topic, under the Nats-Msg-Id Dispatch's publisher puts on
+// it, which a replay's lane rule requires (intake's storedLaneReason).
 func giveUpMessage(t *testing.T, project, key string, seq uint64) record.IntakeMessage {
 	t.Helper()
+	subject := "notifications.dispatch.issue." + key + ".issue.updated"
+	eventID := fmt.Sprintf("dispatch-%d", giveUpEventID(t, key))
 	return record.IntakeMessage{Project: project, Consumer: "legion-go-" + project + "-dispatch",
-		Subject: "notifications.dispatch.issue." + key + ".issue.updated", StreamSeq: seq, StoredAt: giveUpsNow.Add(-3 * time.Hour),
-		Payload: giveUpEnvelope(t, key), EventSource: "dispatch", EventID: fmt.Sprintf("dispatch-%d", giveUpEventID(t, key))}
+		Subject: subject, StreamSeq: seq, StoredAt: giveUpsNow.Add(-3 * time.Hour),
+		Headers:     record.IntakeHeaders(map[string][]string{"Nats-Msg-Id": {eventID + ":" + subject}}),
+		Payload:     []byte(strings.Replace(string(giveUpEnvelope(t, key)), `"topic":"issue"`, `"topic":"`+subject+`"`, 1)),
+		EventSource: "dispatch", EventID: eventID}
 }
 
 // givenUp records message as the intake records a decoded message it gives up at its bound

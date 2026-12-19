@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -107,9 +108,12 @@ func storedUndecodable(t *testing.T, pool *pgxpool.Pool, consumer, subject strin
 	return given
 }
 
+// intakeTestMessage is data as consumer took it on subject at stream sequence seq, as the bus
+// publishes it there (testnats.LaneMessage), its header block with it.
 func intakeTestMessage(consumer, subject string, data []byte, seq uint64) record.IntakeMessage {
+	message := testnats.LaneMessage(subject, data)
 	return record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject, StreamSeq: seq,
-		StoredAt: replayNow.Add(-2 * time.Hour), Payload: data}
+		StoredAt: replayNow.Add(-2 * time.Hour), Headers: record.IntakeHeaders(message.Header), Payload: message.Data}
 }
 
 // replayIssueEnvelope is Dispatch's event id on CAPTURE issue key, under the event id
@@ -460,8 +464,8 @@ func TestAReplayThatFailsKeepsTheRecordOpenWithItsNewError(t *testing.T) {
 		{name: "the handling fails again", want: "CAPTURE-3 still fails", given: func(t *testing.T, pool *pgxpool.Pool, feed *dispatchFeed) record.IntakeFailure {
 			return storedGiveUp(t, pool, dispatch, replayIssueSubject("CAPTURE-3"), replayIssueEnvelope(t, feed, "CAPTURE-3", 7003), 7, 21)
 		}},
-		{name: "the message still does not decode", want: "decode Envoy envelope", given: func(t *testing.T, pool *pgxpool.Pool, _ *dispatchFeed) record.IntakeFailure {
-			return storedUndecodable(t, pool, dispatch, replayIssueSubject("CAPTURE-3"), []byte(`{`), 7, "an earlier decoder's error")
+		{name: "the message still does not decode", want: "payload is not JSON", given: func(t *testing.T, pool *pgxpool.Pool, _ *dispatchFeed) record.IntakeFailure {
+			return storedUndecodable(t, pool, dispatch, replayIssueSubject("CAPTURE-3"), undecodableEnvelope(t, "dispatch"), 7, "an earlier decoder's error")
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

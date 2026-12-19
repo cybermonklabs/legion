@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/laneaccept"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -73,6 +75,8 @@ type GiveUps struct {
 	handoff      HandoffHandler
 	token        string
 	handoffs     string
+	// lane counts the give-ups a replay refused by the lane's rule (laneRefusals).
+	lane *laneRefusals
 }
 
 // NewGiveUps is the replay and the discard of the give-ups of records' project, a replay applying
@@ -94,7 +98,7 @@ func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
 		return nil, err
 	}
 	return &GiveUps{pool: records.Pool, spec: spec, repositories: records.Repositories, held: records.Held, links: records.links,
-		created: records.created, handlers: handlers, handoff: records.Handoff, token: token, handoffs: handoffConsumerName(token)}, nil
+		created: records.created, handlers: handlers, handoff: records.Handoff, token: token, handoffs: handoffConsumerName(token), lane: &laneRefusals{}}, nil
 }
 
 // ReplayHeldError is the error of a replay of a Dispatch event of an issue admission holds a newer
@@ -205,6 +209,15 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	replayed := ReplayedGiveUp{ID: given.ID, Consumer: given.Consumer, StreamSeq: given.StreamSeq}
 	if given.Consumer == g.handoffs {
 		return g.replayHandoff(ctx, replayed, given, caller)
+	}
+	// A give-up kept from before the lane's rule may hold a forged copy, which no release may
+	// apply: it is refused as a live delivery is, logged and counted, and stays open with the
+	// refusal as its error, for the operator to discard.
+	if reason := storedLaneReason(given.Subject, given.Headers, given.Payload); reason != laneaccept.OK {
+		reader := laneReader(given.Subject)
+		g.spec.Logger.Warn(laneRefusedLine, "reader", reader, "reason", string(reason), "refused_count", g.lane.add(reader, reason),
+			"subject", storetext.Text(given.Subject), "stream_seq", given.StreamSeq, "replay", given.ID)
+		return g.failed(ctx, replayed, fmt.Errorf("%w: %s", errLaneRefused, reason))
 	}
 	decoded, err := decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
 	if err != nil {

@@ -81,6 +81,15 @@ func newDelivery(t testing.TB, consumer, subject string, data []byte, seq uint64
 	}}
 }
 
+// undecodableEnvelope is a message of source's lane as its publisher publishes it, an envelope the
+// lane's rule takes, whose payload is no JSON, so the intake's own decode refuses it: on Dispatch's
+// and GitHub's lanes a message that is no envelope at all is refused before any decode
+// (consumerRun.laneRefused), and never reaches the decoder or a give-up.
+func undecodableEnvelope(t *testing.T, source string) []byte {
+	t.Helper()
+	return envelopeJSON(t, source+"-undecodable", source, "not JSON")
+}
+
 // deliveredAgain is the same message delivered for the n-th time to the same row, with nothing
 // asked of it yet.
 func (d *fakeDelivery) deliveredAgain(n uint64) *fakeDelivery {
@@ -519,7 +528,7 @@ func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 		{name: "a give-up before the handler, after a delivery that did not end", stopFirst: true, reason: record.GiveUpDidNotEnd},
 		{name: "a give-up before the stream deletes the message", production: true, storedAgo: notificationStreamMaxAge - 30*time.Second,
 			reason: record.GiveUpRetention},
-		{name: "a message that does not decode", data: []byte(`{`), reason: record.GiveUpUndecodable},
+		{name: "a message that does not decode", data: undecodableEnvelope(t, "dispatch"), reason: record.GiveUpUndecodable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			seq := uint64(300 + i)
@@ -618,7 +627,7 @@ func TestWhileTheRecordCannotBeWrittenTheMessageIsNakedAndRecordedLater(t *testi
 		data []byte
 	}{
 		{name: "a decoded message whose handler fails", data: capturedIssueUpdatedEnvelope(t)},
-		{name: "a message that does not decode", data: []byte(`{`)},
+		{name: "a message that does not decode", data: undecodableEnvelope(t, "dispatch")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			raw := migratedPool(t)

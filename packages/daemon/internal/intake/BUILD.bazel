@@ -159,6 +159,7 @@ go_test(
         "redelivered_test.go",
         "refused_check_report_test.go",
         "replay_external_test.go",
+        "replay_lane_rule_test.go",
         "replay_test.go",
         "resolved_decode_test.go",
         "review_kind_test.go",

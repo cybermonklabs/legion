@@ -41,9 +41,14 @@ func TestTheBootedDaemonsIntakeRoutesReachItsGiveUps(t *testing.T) {
 	// no fact.
 	given := func(seq uint64, key string) record.IntakeFailure {
 		t.Helper()
+		// Another project's issue event as Dispatch's publisher puts it on the stream, under its
+		// Nats-Msg-Id, which a replay's lane rule requires: this daemon decodes it to no fact.
+		subject := "notifications.dispatch.issue." + key + ".issue.updated"
 		message := record.IntakeMessage{Project: cfg.Project, Consumer: "legion-go-" + cfg.Project + "-dispatch",
-			Subject: "notifications.dispatch.issue." + key + ".issue.updated", StreamSeq: seq, StoredAt: time.Now().Add(-time.Hour).UTC(),
-			Payload: []byte(`{`)}
+			Subject: subject, StreamSeq: seq, StoredAt: time.Now().Add(-time.Hour).UTC(),
+			Headers: record.IntakeHeaders(map[string][]string{"Nats-Msg-Id": {"dispatch-1:" + subject}}),
+			Payload: []byte(`{"event_id":"dispatch-1","source":"dispatch","source_event_id":"1","topic":"` + subject +
+				`","dedupe_key":"dispatch-1","issued_at":1,"payload_summary":"an event","payload":"{}","trace_id":"dispatch-1"}`)}
 		var failure record.IntakeFailure
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error

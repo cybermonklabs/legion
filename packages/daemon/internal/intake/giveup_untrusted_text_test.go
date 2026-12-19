@@ -65,12 +65,25 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 			seq := uint64(900 + i)
 			data := row.data
 			if data == nil {
-				data = []byte(`{`)
+				data = undecodableEnvelope(t, "dispatch")
 			}
 			first := newDelivery(t, row.consumer, row.subject, data, seq, base.Add(-time.Minute))
 			calls := 0
 			consumeDelivery(context.Background(), first, run, failingHandler(&calls))
 
+			if string([]rune(row.subject)) != row.subject {
+				// No envelope names a subject that is no UTF-8 as its topic, since JSON carries none,
+				// so the lane's rule refuses the message before any decode and records nothing.
+				if acks, terms, naks := first.asked(); acks != 1 || terms != 0 || len(naks) != 0 || calls != 0 {
+					t.Fatalf("the delivery asked %d acks, %d terms and naks %v of JetStream and ran the handler %d times, want it acknowledged with no handler run",
+						acks, terms, naks, calls)
+				}
+				requireLogLine(t, logs, "level=WARN", laneRefusedLine)
+				if got, found := intakeRecordOf(t, pool, row.consumer, seq); found {
+					t.Fatalf("the record = %+v, want none: the lane's rule refused the message", got)
+				}
+				return
+			}
 			if row.dropped {
 				if acks, terms, naks := first.asked(); acks != 1 || terms != 0 || len(naks) != 0 || calls != 0 {
 					t.Fatalf("the delivery asked %d acks, %d terms and naks %v of JetStream and ran the handler %d times, want it acknowledged with no handler run",

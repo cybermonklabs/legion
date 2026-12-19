@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -88,4 +89,25 @@ func (r consumerRun) laneRefused(ctx context.Context, message jetstream.Msg, met
 	}
 	logMessage(r.spec.Logger, slog.LevelWarn, laneRefusedLine, message, attributes...)
 	return true, acknowledged(ctx, message, metadata, r, r.mayHaveFailed(metadata), false)
+}
+
+// errLaneRefused is the error of a replay of a give-up whose message the lane's rule refuses
+// (storedLaneReason): no release applies it, so the record stays open for the operator to discard.
+var errLaneRefused = errors.New("the lane's rule refused the message, which is no publish of its lane's publisher; discard it")
+
+// storedLaneReason is the lane's rule applied to a message a give-up record keeps: its subject,
+// its header block as record.IntakeHeaders wrote it, and its payload. A subject the rule does not
+// cover is OK; a header block that does not decode is read as none, which carries no id.
+func storedLaneReason(subject string, headers, payload []byte) laneaccept.Reason {
+	if !laneaccept.Covers(subject) {
+		return laneaccept.OK
+	}
+	var header nats.Header
+	if len(headers) > 0 {
+		if decoded, err := nats.DecodeHeadersMsg(headers); err == nil {
+			header = decoded
+		}
+	}
+	_, reason := laneaccept.Notification(subject, header, payload)
+	return reason
 }
