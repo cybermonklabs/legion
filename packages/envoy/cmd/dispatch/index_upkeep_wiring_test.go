@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io/fs"
@@ -146,42 +147,7 @@ func TestAGiveWayBeforeBindIsLoggedThenRecordedAtBind(t *testing.T) {
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
-	for _, statement := range []string{`create table public.gw_boot (id int)`, `insert into public.gw_boot values (1)`,
-		`insert into public.index_upkeep_tables (table_name, first_seen_option_off) values ('public.gw_boot', false)`} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	config := database.Pool.Config().ConnConfig.Copy()
-	config.RuntimeParams["application_name"] = store.MaintenanceReindexApplication
-	holder, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = holder.Close(context.Background()) })
-	var pid uint32
-	var backendStart time.Time
-	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1, 0)`, indexupkeep.KeyNamespace); err != nil {
-		t.Fatalf("take UPKP as the rebuild's backend: %v", err)
-	}
-	if err := holder.QueryRow(ctx, `select pid, backend_start from pg_stat_activity where pid = pg_backend_pid()`).Scan(&pid, &backendStart); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(ctx, `insert into public.index_upkeep (index_name, table_name, index_oid, size_bytes, population, tup_upd, tup_del, baseline_at,
-			rebuild_started_at, rebuild_backend, rebuild_backend_start)
-		values ('public.gw_boot_all', 'public.gw_boot', 0, 0, 0, 0, 0, now(), now(), $1, $2)`, int64(pid), backendStart); err != nil {
-		t.Fatalf("record the holder as a rebuild's backend: %v", err)
-	}
-	held := make(chan error, 1)
-	go func() {
-		_, err := holder.Exec(ctx, `select pg_sleep(60) from public.gw_boot`)
-		held <- err
-	}()
-	testwait.Until(t, "the holder's statement to run on public.gw_boot", func() (string, bool) {
-		var running bool
-		err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where pid = $1 and state = 'active')`, int64(pid)).Scan(&running)
-		return "not running yet", err == nil && running
-	})
+	pid, held := heldByARebuild(t, ctx, database, "gw_boot")
 
 	startup := &startupState{ctx: ctx, boot: resolveWith(t, hooks(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()}))}
 	giving, err := startup.openStore()
@@ -192,17 +158,7 @@ func TestAGiveWayBeforeBindIsLoggedThenRecordedAtBind(t *testing.T) {
 		testwait.Returns(t, "every connection of the boot's store to come back, so the pool closes", giving.Pool.Close)
 	})
 	const migration = "99991231235959_gw_boot_c.up.sql"
-	set := fstest.MapFS{"migrations/" + migration: &fstest.MapFile{Data: []byte(`alter table public.gw_boot add column c int`)}}
-	if err := fs.WalkDir(store.Migrations(), "migrations", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
-		}
-		data, err := fs.ReadFile(store.Migrations(), path)
-		set[path] = &fstest.MapFile{Data: data}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	set := migrationsWith(t, migration, `alter table public.gw_boot add column c int`)
 	migrating, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	began := time.Now()
@@ -235,6 +191,109 @@ func TestAGiveWayBeforeBindIsLoggedThenRecordedAtBind(t *testing.T) {
 	}
 	if lines := strings.TrimSuffix(logs.Lines(`msg="`+indexupkeep.LineGaveWay+`"`), "\n"); strings.Count(lines, "\n") != 0 {
 		t.Errorf("the bind logged the give-way again: %q", lines)
+	}
+}
+
+// heldByARebuild creates public.<table>, records it in the index upkeep's record with a rebuild
+// of public.<table>_all started on a session that holds UPKP and names itself
+// dispatch-maintenance:reindex, as a rebuild's backend does, and has that session run a 60-second
+// statement on the table, which a migration that alters it waits behind. It returns the session's
+// pid and the channel its statement's end is sent on.
+func heldByARebuild(t *testing.T, ctx context.Context, database *store.Store, table string) (uint32, <-chan error) {
+	t.Helper()
+	name := "public." + table
+	for _, statement := range []string{`create table ` + name + ` (id int)`, `insert into ` + name + ` values (1)`,
+		`insert into public.index_upkeep_tables (table_name, first_seen_option_off) values ('` + name + `', false)`} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	config := database.Pool.Config().ConnConfig.Copy()
+	config.RuntimeParams["application_name"] = store.MaintenanceReindexApplication
+	holder, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	var pid uint32
+	var backendStart time.Time
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1, 0)`, indexupkeep.KeyNamespace); err != nil {
+		t.Fatalf("take UPKP as the rebuild's backend: %v", err)
+	}
+	if err := holder.QueryRow(ctx, `select pid, backend_start from pg_stat_activity where pid = pg_backend_pid()`).Scan(&pid, &backendStart); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into public.index_upkeep (index_name, table_name, index_oid, size_bytes, population, tup_upd, tup_del, baseline_at,
+			rebuild_started_at, rebuild_backend, rebuild_backend_start)
+		values ($1, $2, 0, 0, 0, 0, 0, now(), now(), $3, $4)`, name+"_all", name, int64(pid), backendStart); err != nil {
+		t.Fatalf("record the holder as a rebuild's backend: %v", err)
+	}
+	held := make(chan error, 1)
+	go func() {
+		_, err := holder.Exec(ctx, `select pg_sleep(60) from `+name)
+		held <- err
+	}()
+	testwait.Until(t, "the holder's statement to run on "+name, func() (string, bool) {
+		var running bool
+		err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where pid = $1 and state = 'active')`, int64(pid)).Scan(&running)
+		return "not running yet", err == nil && running
+	})
+	return pid, held
+}
+
+// migrationsWith is the store's migrations and one more, named name, that runs sql.
+func migrationsWith(t *testing.T, name, sql string) fstest.MapFS {
+	t.Helper()
+	set := fstest.MapFS{"migrations/" + name: &fstest.MapFile{Data: []byte(sql)}}
+	if err := fs.WalkDir(store.Migrations(), "migrations", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(store.Migrations(), path)
+		set[path] = &fstest.MapFile{Data: data}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return set
+}
+
+// TestASubcommandsMigrationGivesWayAsTheBootsDoes: a DB subcommand opens and migrates its store
+// (openMigratedWithoutBlockSchema, which openMigrated runs too) with the give-way of the boot's
+// store (TestAGiveWayBeforeBindIsLoggedThenRecordedAtBind), so a migration the subcommand runs
+// that a rebuild's backend holds up, one that holds UPKP and names itself
+// dispatch-maintenance:reindex, cancels it and applies within its lock_timeout, and the give-way
+// is recorded as what held the rebuild's cycle. A store opened without the give-way waits behind
+// the backend instead, and fails this test.
+func TestASubcommandsMigrationGivesWayAsTheBootsDoes(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	pid, held := heldByARebuild(t, ctx, database, "gw_sub")
+	var out bytes.Buffer
+	opened, ok := openMigratedWithoutBlockSchema(ctx, "backfill-files", database.Pool.Config().ConnString(), &out)
+	if !ok {
+		t.Fatalf("open the database as a DB subcommand does: %s", out.String())
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the subcommand's store to come back, so the pool closes", opened.Pool.Close)
+	})
+	const migration = "99991231235959_gw_sub_c.up.sql"
+	migrating, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	began := time.Now()
+	if err := opened.MigrateSet(migrating, migrationsWith(t, migration, `alter table public.gw_sub add column c int`)); err != nil {
+		t.Fatalf("the migration the holder held up answered %v after %v, want it applied: the subcommand's store gave no way", err, time.Since(began))
+	}
+	if took := time.Since(began); took > pgmigrate.LockTimeout {
+		t.Errorf("the migration took %v, want it applied within its lock_timeout %v", took, pgmigrate.LockTimeout)
+	}
+	if err := testwait.Receive(t, "the holder's statement to end", held); err == nil || !strings.Contains(err.Error(), "57014") {
+		t.Errorf("the holder's statement ended with %v, want its cancel, SQLSTATE 57014", err)
+	}
+	record := heldOf(t, database, "public.gw_sub")
+	if record["reason"] != "give_way" || record["pid"] != float64(pid) || record["statement"] != string(indexupkeep.StatementRebuild) || record["to"] != migration {
+		t.Errorf("the record = %v, want the give-way of the rebuild's backend %d to %s", record, pid, migration)
 	}
 }
 
