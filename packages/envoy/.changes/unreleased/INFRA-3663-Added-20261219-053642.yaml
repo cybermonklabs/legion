@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  With `ENVOY_CI_LANE=on` the webhook listener also publishes each GitHub `check_run` delivery raw on
+  `notifications.ci.<owner>.<repo>.check_run`, after it folds the run into its CI record as before:
+  it answers `2xx` only when both succeeded and `503` when the publish failed (three tries within the
+  request's deadline), so GitHub's redelivery runs both again. Dispatch reads the CI lane through the
+  durable `dispatch-ci` and applies it in batches of up to 100 messages, one transaction a batch and a
+  savepoint a message, into its own CI record (`ci_check_runs`, with `ci_event_positions`,
+  `ci_event_projections`, `ci_event_parked` and `ci_event_gaps`), the record's one writer. A message
+  of a kind this build has no handler for is parked with its payload and replayed by the kind's first
+  handler; an undecodable or poison message is parked and acknowledged; `workflow_job` is
+  acknowledged unread. Every stored stream sequence is kept with the stream's epoch, its created time
+  in microseconds. The intake watches the stream for messages that left it before Dispatch read them
+  (`ci_event_gaps`, ERROR `dispatch ci intake: messages left the stream before Dispatch read them`)
+  and exports `envoy_dispatch_ci_intake_lag_messages`, `…_oldest_pending_seconds`,
+  `…_gap_messages_total`, `…_parked_total`, `…_held_messages`, `…_replayed_total` and
+  `…_apply_seconds`. Dispatch's NATS user gains `ENVOY_CI_EVENTS`'s stream info and `dispatch-ci`'s
+  info, next and acknowledgement. The envelope schema's `source` gains `dispatch-repair`, the source
+  of the repair messages Dispatch publishes on `notifications.ci.<owner>.<repo>.repair`
+  (`internal/dispatch/lanerepair`).
+time: 2026-12-19T05:36:42Z
+custom:
+  Issue: INFRA-3663
