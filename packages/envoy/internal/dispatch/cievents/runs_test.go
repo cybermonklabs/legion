@@ -494,6 +494,27 @@ func TestAMarkerEnvelopeStoresTheRunBodyOmitted(t *testing.T) {
 	}
 }
 
+func TestAMarkerWithCheckRunSummaryRemainsBodyOmitted(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	run := newTestRun(7903)
+	msg := markerOf(t, recorded(t, "completed", run, nil), 10)
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(msg.Envelope.Payload), &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload["check_run"] = map[string]any{"name": "build", "status": "completed", "conclusion": "success"}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg.Envelope.Payload = string(body)
+	apply(t, pool, msg)
+	if got := mustStored(t, pool, run.id); !got.BodyOmitted || got.Repo != testRepo || got.HeadSHA != run.sha {
+		t.Fatalf("stored marker = %+v, want body omitted with its repository and head", got)
+	}
+}
+
 // A repair answer's boundary epoch, carried through the payload's JSON as an integer of
 // microseconds (contracts.RepairInput.BoundaryEpoch), compares equal to the epoch the rows keep, the
 // same integer: an answer of boundary 60 in the epoch a run was stored at sequence 50 settles it,

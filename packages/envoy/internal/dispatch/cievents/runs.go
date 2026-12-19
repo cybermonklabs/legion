@@ -268,10 +268,10 @@ func incomingOf(msg Message) (incoming, error) {
 	if err := json.Unmarshal([]byte(msg.Envelope.Payload), &top); err != nil {
 		return incoming{}, fmt.Errorf("decode the payload: %w", err)
 	}
+	if _, ok := top["body_omitted"]; ok {
+		return in.ofMarker(msg.Envelope.Payload)
+	}
 	if _, ok := top["check_run"]; !ok {
-		if _, ok := top["body_omitted"]; ok {
-			return in.ofMarker(msg.Envelope.Payload)
-		}
 		return incoming{}, errors.New("the payload holds no check_run")
 	}
 	checkRun, ok, err := top.object("check_run")
