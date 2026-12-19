@@ -10,8 +10,8 @@
 # developer's whole clone shallow or hide a job that skipped the history step.
 # The `targets` job of .github/workflows/ci.yaml runs it, on every route, and writes what it prints
 # to base.txt: .github/scripts/ci-targets/impacted.sh hands it to bazel-diff as the base it compares
-# the head with, and the test legs give it to the tests that read history as LEGION_BASE_SHA
-# (.github/scripts/with-legion-base.sh;
+# the head with, and the test legs export it to Bazel as LEGION_BASE_SHA, which the git facts read
+# for the tests that compare a change with its base (bazel/git_facts.bzl;
 # .github/ci-notes/ci-job-targets.md#the-comparison-base). Each test leg checks in
 # `ci-leg.sh validate` that its own checkout holds that commit as an ancestor of HEAD. The pr-title
 # job runs it for the quality report's base. On a merge group, .github/scripts/merge-group-entries.sh

@@ -3,11 +3,18 @@
 # the browser editor's engine, and the head judged against the base (differential_test.go).
 #
 #   bash differential.sh --base <rev> [--head <rev>] [--corpus <file.jsonl|dir>]... [--out <dir>] [--rendering-reported]
+#   bash differential.sh --base-facts <state> [--corpus <file.jsonl|dir>]... [--out <dir>] [--rendering-reported]
 #   CI_COMPARISON_KIND=none bash differential.sh [--head <rev>] [--corpus <file.jsonl|dir>]... [--out <dir>] [--rendering-reported]
 #
 # --base and --head are git revisions of this repository (a jj commit id is one); --head defaults
-# to the working tree. The in-repo corpus (testdata/corpus/*.md and testdata/corpus-display/*.md)
-# is always read; each --corpus adds a JSONL file of {"id", "md"} lines, or every *.jsonl in a
+# to the working tree. --base-facts names the base by the state file of a git_facts repository that
+# holds the envoy module at the change base and its modules (bazel/git_facts.bzl's archive and
+# modules, the repository envoy_base), which //packages/envoy/internal/dispatch/pmdoc/gen:differential
+# passes, so it reads no git: under state base, the base is that archive, built with that module
+# tree as GOPROXY; under none, the run has the no-base fact, as CI_COMPARISON_KIND=none gives it;
+# under unset, which names no base, the script exits 2.
+# The in-repo corpus (testdata/corpus/*.md and testdata/corpus-display/*.md) is always read; each
+# --corpus adds a JSONL file of {"id", "md"} lines, or every *.jsonl in a
 # directory, ids prefixed with the file's name. It prints the counts and exits non-zero when
 # any GATE count is above zero. With --rendering-reported, churn, engine-tree churn and lost
 # fixed points are REPORTED instead of gating. Every flagged document is in <out>/report.jsonl.
@@ -32,11 +39,12 @@ set -euo pipefail
 
 gen=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 pmdoc=$(dirname "$gen")
-base="" base_given=0 head="" out="" rendering_reported=0 no_base=0
+base="" base_given=0 base_facts="" head="" out="" rendering_reported=0 no_base=0
 corpora=()
 while [ $# -gt 0 ]; do
   case $1 in
     --base) base=$2; base_given=1; shift 2 ;;
+    --base-facts) base_facts=$2; shift 2 ;;
     --head) head=$2; shift 2 ;;
     --corpus) corpora+=("$2"); shift 2 ;;
     --out) out=$2; shift 2 ;;
@@ -55,8 +63,34 @@ if [ -n "${CI_COMPARISON_KIND+set}" ]; then
   fi
   no_base=1
 fi
-[ -n "$base" ] || [ "$no_base" = 1 ] || { echo "differential.sh: --base <rev> is required" >&2; exit 2; }
-repo=$(git -C "$gen" rev-parse --show-toplevel)
+base_tree="" base_proxy=""
+if [ -n "$base_facts" ]; then
+  if [ "$base_given" = 1 ] || [ -n "$head" ] || [ "$no_base" = 1 ]; then
+    echo "differential.sh: --base-facts names the base, and the head is the working tree: it takes no --base, --head or CI_COMPARISON_KIND" >&2
+    exit 2
+  fi
+  [ -r "$base_facts" ] || { echo "differential.sh: --base-facts names $base_facts, which is no readable state file" >&2; exit 2; }
+  facts=$(cd "$(dirname "$base_facts")" && pwd)
+  case $(cat "$base_facts") in
+    base)
+      base_tree=$facts/archive base_proxy=$facts/archive_modules
+      [ -d "$base_tree/packages/envoy" ] || { echo "differential.sh: the base facts' state is base, and $base_tree holds no packages/envoy" >&2; exit 2; }
+      [ -d "$base_proxy" ] || { echo "differential.sh: the base facts hold no module tree at $base_proxy" >&2; exit 2; }
+      ;;
+    none) no_base=1 ;;
+    unset)
+      echo "differential.sh: the base facts name no base: LEGION_BASE_SHA is not set; the targets job writes the base to base.txt and the leg exports it to Bazel (bazel/git_facts.bzl); outside CI, run bazel test with --repo_env=LEGION_BASE_SHA=<commit>" >&2
+      exit 2
+      ;;
+    *) echo "differential.sh: $base_facts holds the state '$(cat "$base_facts")', and a base's state is base, none or unset" >&2; exit 2 ;;
+  esac
+fi
+[ -n "$base" ] || [ -n "$base_tree" ] || [ "$no_base" = 1 ] || { echo "differential.sh: --base <rev> is required" >&2; exit 2; }
+# git names a revision of the repository, which only --base and --head read.
+repo=
+if [ -n "$base" ] || [ -n "$head" ]; then
+  repo=$(git -C "$gen" rev-parse --show-toplevel)
+fi
 sides=(base head)
 if [ "$no_base" = 1 ]; then
   sides=(head)
@@ -86,19 +120,26 @@ echo "corpus: $(wc -l < "$corpus") documents in $out" >&2
 # with no judgment at all: it runs the dump alone, and a judgment of its own
 # (differential_gate_test.go, once a base carries this commit) would compile against the head's
 # reading and break the base build the first time that reading changes.
-build() { # <name> <rev or empty for the working tree> <"drop-judgment" to build it without one>
-  local tree=$pmdoc
+build() { # <name> <rev, facts for the base facts' archive, or empty for the working tree> <"drop-judgment" to build it without one>
+  local tree=$pmdoc proxy=()
   if [ -n "$2" ]; then
     local root=$out/$1-tree
     rm -rf "$root" && mkdir -p "$root"
-    git -C "$repo" archive "$2" packages/envoy | tar -x -C "$root"
+    if [ "$2" = facts ]; then
+      # Links dereferenced, since go:embed takes no link, and writable, since the copy is edited.
+      cp -RL "$base_tree/." "$root/"
+      chmod -R u+w "$root"
+      proxy=("GOPROXY=file://$base_proxy")
+    else
+      git -C "$repo" archive "$2" packages/envoy | tar -x -C "$root"
+    fi
     tree=$root/packages/envoy/internal/dispatch/pmdoc
     cp "$pmdoc/differential_test.go" "$tree/"
     if [ "${3:-}" = drop-judgment ]; then rm -f "$tree/differential_gate_test.go"; fi
   fi
-  (cd "$tree" && GOWORK=off go test -c -o "$out/$1.test" .)
+  (cd "$tree" && env GOWORK=off "${proxy[@]}" go test -c -o "$out/$1.test" .)
 }
-if [ "$no_base" = 0 ]; then build base "$base" drop-judgment; fi
+if [ "$no_base" = 0 ]; then build base "${base:-facts}" drop-judgment; fi
 build head "$head"
 
 waitAll() {

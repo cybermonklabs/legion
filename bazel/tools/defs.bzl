@@ -1,4 +1,4 @@
-"""Explicit tools for a test: with_tools_test(name, test, tools) and tool_harness_test.
+"""Explicit tools for a test: with_tools_test(name, test, tools), tool_harness_test and git_facts_test.
 
 with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the script resolves the
 runfiles of the named tools (tool_attributes), then execs `test`, a wrapped executable, with this
@@ -9,7 +9,9 @@ with-tools.sh runs as `<name>_run`, the test of the service_test. Tool packages 
 complete SDK are runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS and the PostgreSQL
 repository's resolved-library manifest.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
-the harness run there) under with-tools.sh, for a harness that runs tools.
+the harness run there) under with-tools.sh, for a harness that runs tools. git_facts_test runs a
+check that asks git about the checkout in a copy of its declared files that the git_facts tool
+makes the checkout's git repository from the facts of bazel/git_facts.bzl.
 with_tools_test also takes the images of a requires-docker test (bazel/sh/defs.bzl), which
 with-tools.sh loads into the test's Docker before it runs the test.
 
@@ -54,11 +56,6 @@ TOOLS = {
     # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
     # test hands docker itself.
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
-    "go": struct(
-        path = ["//bazel/tools:go"],
-        files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
-        data = ["//:go_work"],
-    ),
     # The target's declared files as the checkout's git repository: source_tree's copy, whose index,
     # HEAD and change base git-facts-checkout.sh makes from the facts of bazel/git_facts.bzl the
     # target names in LEGION_GIT_INDEX, LEGION_GIT_BASE_TREE and LEGION_GIT_BASE_FILES, for a check
@@ -66,6 +63,11 @@ TOOLS = {
     "git_facts": struct(
         env = {"LEGION_SOURCE_TREE": "facts"},
         files = {"LEGION_GIT_FACTS_CHECKOUT": "//bazel/tools:git-facts-checkout.sh"},
+    ),
+    "go": struct(
+        path = ["//bazel/tools:go"],
+        files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
+        data = ["//:go_work"],
     ),
     # The SDK's gofmt, built from the source of the SDK go.work selects (bazel/go/sdk_command.bzl).
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),

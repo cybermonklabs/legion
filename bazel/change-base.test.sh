@@ -6,8 +6,11 @@
 # refused by name, and a directory's path it holds as a file or with a symbolic link or a
 # submodule below it; a commit a clone one commit deep lacks, fetched from its origin with no ref,
 # shallow list or object of the clone's written and no scratch left, also where the origin is a
-# path relative to the clone; and a commit no one holds, a checkout with no origin, a directory
-# that is no checkout, and bad arguments refused.
+# path relative to the clone; a commit no one holds, a checkout with no origin, a directory that is
+# no checkout, and bad arguments refused. --tree writes the commit's whole listing, or with --scope
+# that of the scope's directories, and fails where it lists nothing; --archive writes the files of
+# its paths as git archive lays them out, a link kept as a link and an executable file's mode kept,
+# and nothing for a path the commit lacks, and fails for a commit it cannot read.
 #
 # Run from anywhere: bash bazel/change-base.test.sh
 set -euo pipefail
@@ -174,6 +177,38 @@ out=$work/plain-out
 run "$out" "$work/plain" "$first" "$out" top.txt
 check "it exits 1" "$(is "$status" 1)"
 check "it says the directory is no checkout" "$(contains "$err" "is not a git checkout")"
+
+echo "case: the base's listing, whole and scoped"
+out=$work/listing
+run "$out" --tree "$origin" "$second" "$out"
+check "it exits 0" "$(is "$status" 0)"
+check "tree.z is the commit's whole listing" \
+  "$(cmp -s "$out/tree.z" <(git -C "$origin" ls-tree -r -z --full-tree "$second") && echo true || echo false)"
+check "it writes no file of a path it was not given" "$(is "$(find "$out" -path "$out/files/*" -type f | wc -l)" 0)"
+out=$work/listing-scoped
+run "$out" --tree --scope=dir --scope=web/ "$origin" "$second" "$out"
+check "a scope: it exits 0" "$(is "$status" 0)"
+check "the listing holds the entries below the scope's directories alone" \
+  "$(is "$(tr '\0' '\n' < "$out/tree.z" | cut -f2 | paste -sd ' ')" "dir/added.txt dir/inside.txt web/scripts/baseline.json")"
+out=$work/listing-empty
+run "$out" --tree --scope=missing "$origin" "$second" "$out"
+check "a scope the commit holds nothing below: it exits 1, a listing of nothing being no listing" "$(is "$status" 1)"
+check "it says the commit lists nothing there" "$(contains "$err" "lists no file below missing")"
+
+echo "case: the base's files as git archive lays them out"
+out=$work/archive
+run "$out" --archive=dir --archive=linked --archive=run.sh --archive=missing "$origin" "$first" "$out"
+check "it exits 0" "$(is "$status" 0)"
+check "it writes each file below the directories, and nothing for the path the commit lacks" \
+  "$(is "$(cd "$out/archive" && find . \( -type f -o -type l \) | sort | paste -sd ' ')" "./dir/inside.txt ./dir/nested/deep.txt ./linked/beside.txt ./linked/link ./run.sh")"
+check "a file's bytes are the commit's" \
+  "$(cmp -s "$out/archive/dir/nested/deep.txt" <(git -C "$origin" cat-file blob "$first:dir/nested/deep.txt") && echo true || echo false)"
+check "a link stays a link to what it names" "$(is "$(readlink "$out/archive/linked/link")" beside.txt)"
+check "an executable file stays executable" "$([ -x "$out/archive/run.sh" ] && echo true || echo false)"
+out=$work/archive-absent
+run "$out" --archive=dir "$origin" 0123456789abcdef0123456789abcdef01234567 "$out"
+check "a commit neither the checkout nor an origin holds: it exits 1" "$(is "$status" 1)"
+check "it writes no archive" "$(is "$(find "$out" -path "$out/archive/*" | wc -l)" 0)"
 
 echo "case: bad arguments"
 out=$work/bad

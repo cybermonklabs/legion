@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # packages/envoy/internal/dispatch/pmdoc/gen/differential.test.sh
 #
-# differential.sh's refusals of the no-base fact, run as a run outside CI runs
-# the script: before it reads the corpus or builds a revision it refuses CI_COMPARISON_KIND of
-# another value and the fact beside --base, given even empty, each by name and with exit 2, and a
-# run with neither still needs --base. A failing Git stand-in shows a valid invocation reaches Git
-# and the refused invocations do not.
+# differential.sh's refusals of the no-base fact and of base facts it cannot build from, run as a
+# run outside CI runs the script: before it reads the corpus or builds a revision it refuses
+# CI_COMPARISON_KIND of another value and the fact beside --base, given even empty, each by name
+# and with exit 2, and a run with neither still needs --base. It refuses --base-facts beside
+# --base, --head or the fact, a state file that names no base (unset) or a state it does not know,
+# and facts of a base that hold no archive or no module tree, so facts that read nothing never
+# pass as an empty base. A failing Git stand-in shows a valid invocation reaches Git and the
+# refused invocations do not.
 #
 # Run from anywhere: bash packages/envoy/internal/dispatch/pmdoc/gen/differential.test.sh
 set -euo pipefail
@@ -56,6 +59,26 @@ refuses none "differential.sh: --base '' names a base, and CI_COMPARISON_KIND=no
 refuses commit "differential.sh: CI_COMPARISON_KIND is 'commit': a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND" --base "$base"
 refuses '' "differential.sh: CI_COMPARISON_KIND is '': a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND"
 refuses NONE "differential.sh: CI_COMPARISON_KIND is 'NONE': a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND"
+
+# facts <name> <state>: a git_facts repository's state file under $work, as bazel/git_facts.bzl
+# writes it; echoes its path.
+facts() {
+  mkdir -p "$work/$1"
+  printf '%s\n' "$2" > "$work/$1/state"
+  printf '%s' "$work/$1/state"
+}
+unset_facts=$(facts unset unset)
+refuses - "differential.sh: the base facts name no base: LEGION_BASE_SHA is not set; the targets job writes the base to base.txt and the leg exports it to Bazel (bazel/git_facts.bzl); outside CI, run bazel test with --repo_env=LEGION_BASE_SHA=<commit>" --base-facts "$unset_facts"
+odd_facts=$(facts odd maybe)
+refuses - "differential.sh: $odd_facts holds the state 'maybe', and a base's state is base, none or unset" --base-facts "$odd_facts"
+empty_facts=$(facts empty base)
+refuses - "differential.sh: the base facts' state is base, and $work/empty/archive holds no packages/envoy" --base-facts "$empty_facts"
+no_modules=$(facts no-modules base)
+mkdir -p "$work/no-modules/archive/packages/envoy"
+refuses - "differential.sh: the base facts hold no module tree at $work/no-modules/archive_modules" --base-facts "$no_modules"
+refuses - "differential.sh: --base-facts names the base, and the head is the working tree: it takes no --base, --head or CI_COMPARISON_KIND" --base-facts "$no_modules" --base "$base"
+refuses none "differential.sh: --base-facts names the base, and the head is the working tree: it takes no --base, --head or CI_COMPARISON_KIND" --base-facts "$no_modules"
+refuses - "differential.sh: --base-facts names $work/missing/state, which is no readable state file" --base-facts "$work/missing/state"
 
 if [ "$failures" != 0 ]; then
   echo "differential.test: $failures case(s) failed" >&2

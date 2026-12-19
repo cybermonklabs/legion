@@ -91,17 +91,36 @@ harness_test(
     ],
 )
 
-# Job test-arm64: change-base.sh, the reader of change_base.bzl's repository, over scratch
-# repositories: the bytes of each kind of file at a commit, nothing for a path it lacks, each file
-# below a directory's path, a path held as no file or no directory refused, a commit a shallow
-# clone lacks fetched from its origin with nothing of the clone's written, and a commit no one
-# holds refused.
+# Job test-arm64: change-base.sh, the reader of the change base's facts of git_facts.bzl's
+# repository, over scratch repositories: the bytes of each kind of file at a commit, nothing for a
+# path it lacks, each file below a directory's path, a path held as no file or no directory
+# refused, a commit a shallow clone lacks fetched from its origin with nothing of the clone's
+# written, and a commit no one holds refused; the base's listing, whole and scoped, and its files
+# as git archive lays them out.
 harness_test(
     name = "change_base_test",
     src = "change-base.test.sh",
     data = [
         "change-base.sh",
         "//.github/scripts:test-lib.sh",
+    ],
+)
+
+# Job test-arm64: git-index.sh and git-range.sh, git_facts.bzl's other readers, and
+# tools/git-facts-checkout.sh, which makes a git_facts test's copy the checkout's repository from
+# their facts, over scratch repositories: the copy's tracked paths, links, diff of the base and HEAD
+# and attributes are the checkout's, a base file the facts do not hold fails to read, and each
+# refuses facts it cannot read (an undeclared tracked file, a malformed or cut record, a missing
+# listing, a base file of other bytes, a base the checkout lacks).
+harness_test(
+    name = "git_facts_test",
+    src = "git-facts.test.sh",
+    data = [
+        "change-base.sh",
+        "git-index.sh",
+        "git-range.sh",
+        "//.github/scripts:test-lib.sh",
+        "//bazel/tools:git-facts-checkout.sh",
     ],
 )
 

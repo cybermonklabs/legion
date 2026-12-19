@@ -15,6 +15,22 @@
 // first-parent commits need not be changes of their own: a branch can add a
 // route in one commit and edit the README in the next, or merge a main that did
 // both.
+//
+// The command reads no git. It reads the range's facts, which bazel/git-range.sh
+// writes before the build (the git_facts repository readme_guard_range,
+// bazel/git_facts.bzl), and which name those changes:
+//
+//	dispatch-readme-guard --range <range>/state
+//
+// state is unset or none where the run names no base, unchanged where the
+// README is the base's, or changed; under changed, steps holds each change to
+// judge, and trees/<label> the files of each revision below or at a change
+// that it builds the server at (the base, base, or an entry of the range,
+// entry-<n>), whose modules the directory range_modules_<label> beside range
+// holds as a GOPROXY=file:// tree. The working tree, head, is the copy of the
+// target's declared files that LEGION_TEST_CHECKOUT names (the source_tree
+// tool), built with the go tool's module tree. A relative <range> is read below
+// TEST_SRCDIR, as Bazel's runfiles path of the state file.
 package main
 
 import (
@@ -39,28 +55,49 @@ const (
 	kindMountedPath = "mounted path"
 )
 
+// The labels of the revisions a step names: the base, the working tree, and
+// each entry of a merged range, entry-<n>.
+const (
+	labelBase = "base"
+	labelHead = "head"
+)
+
 type commandRunner func(dir, name string, args ...string) (stdout []byte, stderr string, exit int)
 
-// A binaryBuilder builds envoy-dispatch at revision, or from the working tree at
-// root where revision is "", to the path out.
-type binaryBuilder func(root, revision, out string, command commandRunner) error
+// A binaryBuilder builds envoy-dispatch at the revision label names to the
+// path out.
+type binaryBuilder func(label, out string) error
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, execute, buildDispatchBinaries))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, execute, nil))
 }
 
+// run judges the range the facts at --range name. With a nil build, it builds
+// each revision with go (buildDispatchBinaries).
 func run(args []string, stdout, stderr io.Writer, command commandRunner, build binaryBuilder) int {
 	flags := flag.NewFlagSet("dispatch-readme-guard", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	base := flags.String("base", "", "the commit the change is merged onto")
+	statePath := flags.String("range", "", "the state file of the range's facts (bazel/git-range.sh)")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if strings.TrimSpace(*base) == "" || flags.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: dispatch-readme-guard --base <commit>")
+	if strings.TrimSpace(*statePath) == "" || flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "usage: dispatch-readme-guard --range <range>/state")
 		return 2
 	}
-	refused, err := check(*base, stdout, command, build)
+	path := *statePath
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(os.Getenv("TEST_SRCDIR"), path)
+	}
+	facts, err := readRange(filepath.Dir(path))
+	if err != nil {
+		fmt.Fprintf(stderr, "dispatch-readme-guard: %v\n", err)
+		return 2
+	}
+	if build == nil {
+		build = buildDispatchBinaries(facts.dir, os.Getenv("LEGION_TEST_CHECKOUT"))
+	}
+	refused, err := check(facts, stdout, command, build)
 	if err != nil {
 		fmt.Fprintf(stderr, "dispatch-readme-guard: %v\n", err)
 		return 2
@@ -89,34 +126,113 @@ type refusal struct {
 	added []string
 }
 
-// A step is one change: the revision below it and its own, "" for the working
-// tree, its commit where it is an entry of a merged range, whether it edits the
-// README, and whether the README is all it changes.
+// A step is one change: the labels of the revision below it and of its own,
+// its commit and subject where it is an entry of a merged range, whether it
+// edits the README, and whether the README is all it changes.
 type step struct {
-	entry, before, after string
-	editsREADME          bool
-	onlyREADME           bool
+	entry, subject, before, after string
+	editsREADME, onlyREADME       bool
 }
 
-func check(base string, stdout io.Writer, command commandRunner, build binaryBuilder) (_ []refusal, err error) {
-	out, detail, code := command("", "git", "rev-parse", "--show-toplevel")
-	if code != 0 {
-		return nil, commandError("find the repository root", detail, code)
-	}
-	root := strings.TrimSuffix(string(out), "\n")
-	out, detail, code = command("", "git", "-C", root, "rev-parse", "--verify", "--quiet", "--end-of-options", base+"^{commit}")
-	if code != 0 {
-		return nil, commandError(fmt.Sprintf("read base commit %q", base), detail, code)
-	}
-	commit := strings.TrimSpace(string(out))
-	edited, err := readmeDiffers(root, command, commit)
-	if err != nil || !edited {
-		// Only a README edit needs server builds.
-		return nil, err
-	}
-	steps, err := changeSteps(root, commit, command, os.Getenv("REGISTRY_MODE") == "merged-range")
+// rangeFacts are the facts of a range: the directory that holds them, whether
+// the README differs from the base's, and the steps to judge where it does.
+type rangeFacts struct {
+	dir     string
+	changed bool
+	steps   []step
+}
+
+// readRange reads the facts bazel/git-range.sh wrote to dir. A run with no
+// base, facts it cannot read, and a step that builds a revision the facts hold
+// no tree of are errors: a guard that read no range has judged nothing.
+func readRange(dir string) (rangeFacts, error) {
+	facts := rangeFacts{dir: dir}
+	raw, err := os.ReadFile(filepath.Join(dir, "state"))
 	if err != nil {
-		return nil, err
+		return facts, fmt.Errorf("read the range's state: %w", err)
+	}
+	switch state := strings.TrimSpace(string(raw)); state {
+	case "unchanged":
+		return facts, nil
+	case "changed":
+		facts.changed = true
+	case "unset":
+		return facts, errors.New("this run names no change base: LEGION_BASE_SHA is not set, so the README cannot be compared with the base's; the targets job writes the base to base.txt and the leg exports it to Bazel, whose range facts read it (bazel/git_facts.bzl); outside CI, run bazel test with --repo_env=LEGION_BASE_SHA=<commit>")
+	case "none":
+		return facts, errors.New("this run has no base (CI_COMPARISON_KIND=none), so the README cannot be compared with the base's")
+	default:
+		return facts, fmt.Errorf("the range's state is %q, which is no state bazel/git-range.sh writes", state)
+	}
+	raw, err = os.ReadFile(filepath.Join(dir, "steps"))
+	if err != nil {
+		return facts, fmt.Errorf("read the range's steps: %w", err)
+	}
+	fields := strings.Split(string(raw), "\x00")
+	if len(fields) < 7 || fields[len(fields)-1] != "" || (len(fields)-1)%6 != 0 {
+		return facts, fmt.Errorf("the range's steps are %d fields, not records of six ended by a NUL", len(fields)-1)
+	}
+	entries := map[string]string{}
+	for i := 0; i+6 < len(fields); i += 6 {
+		s := step{entry: fields[i], subject: fields[i+1], before: fields[i+2], after: fields[i+3]}
+		for _, flagField := range []struct {
+			value string
+			into  *bool
+		}{{fields[i+4], &s.editsREADME}, {fields[i+5], &s.onlyREADME}} {
+			switch flagField.value {
+			case "1":
+				*flagField.into = true
+			case "0":
+			default:
+				return facts, fmt.Errorf("step %d of the range holds %q where 1 or 0 belongs", i/6+1, flagField.value)
+			}
+		}
+		for _, label := range []string{s.before, s.after} {
+			if label != labelBase && label != labelHead && !strings.HasPrefix(label, "entry-") {
+				return facts, fmt.Errorf("step %d of the range names the revision %q, which is no label bazel/git-range.sh writes", i/6+1, label)
+			}
+		}
+		if strings.HasPrefix(s.after, "entry-") {
+			entries[s.after] = s.entry
+		}
+		if s.editsREADME && !s.onlyREADME {
+			for _, label := range []string{s.before, s.after} {
+				if label == labelHead {
+					continue
+				}
+				if info, err := os.Stat(filepath.Join(dir, "trees", label)); err != nil || !info.IsDir() {
+					return facts, fmt.Errorf("the range holds no tree of %s, which step %d builds the server at", label, i/6+1)
+				}
+			}
+		}
+		facts.steps = append(facts.steps, s)
+	}
+	for i, s := range facts.steps {
+		if strings.HasPrefix(s.before, "entry-") {
+			if _, ok := entries[s.before]; !ok {
+				return facts, fmt.Errorf("step %d of the range starts at %s, which no step of the range ends at", i+1, s.before)
+			}
+		}
+	}
+	return facts, nil
+}
+
+func check(facts rangeFacts, stdout io.Writer, command commandRunner, build binaryBuilder) (_ []refusal, err error) {
+	if !facts.changed {
+		// Only a README edit needs server builds.
+		return nil, nil
+	}
+	// Each revision is named as before: base, head, or the entry's commit.
+	commits := map[string]string{}
+	for _, s := range facts.steps {
+		if strings.HasPrefix(s.after, "entry-") {
+			commits[s.after] = s.entry
+		}
+	}
+	name := func(label string) string {
+		if commit, ok := commits[label]; ok {
+			return commit
+		}
+		return label
 	}
 
 	tmp, err := os.MkdirTemp("", "dispatch-readme-guard-")
@@ -128,32 +244,23 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 			err = errors.Join(err, fmt.Errorf("remove the build directory: %w", removeErr))
 		}
 	}()
-	// Each revision is built once, as "base", "head" or its commit: an entry's
-	// own build is the build below the entry after it.
-	label := func(revision string) string {
-		switch revision {
-		case commit:
-			return "base"
-		case "":
-			return "head"
-		}
-		return revision
-	}
+	// Each revision is built once: an entry's own build is the build below the
+	// entry after it.
 	built := make(map[string]string)
-	binary := func(revision string) (string, error) {
-		if bin, ok := built[revision]; ok {
+	binary := func(label string) (string, error) {
+		if bin, ok := built[label]; ok {
 			return bin, nil
 		}
-		bin := filepath.Join(tmp, label(revision))
-		if err := build(root, revision, bin, command); err != nil {
+		bin := filepath.Join(tmp, name(label))
+		if err := build(label, bin); err != nil {
 			return "", err
 		}
-		built[revision] = bin
+		built[label] = bin
 		return bin, nil
 	}
 
 	var refused []refusal
-	for _, s := range steps {
+	for _, s := range facts.steps {
 		if !s.editsREADME || s.onlyREADME {
 			continue
 		}
@@ -165,16 +272,16 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 		if err != nil {
 			return nil, err
 		}
-		before, compareMounted, err := readIdentities(label(s.before), beforeBin, true, command)
+		before, compareMounted, err := readIdentities(name(s.before), beforeBin, true, command)
 		if err != nil {
 			return nil, err
 		}
-		after, _, err := readIdentities(label(s.after), afterBin, false, command)
+		after, _, err := readIdentities(name(s.after), afterBin, false, command)
 		if err != nil {
 			return nil, err
 		}
 		if !compareMounted {
-			fmt.Fprintf(stdout, "dispatch-readme-guard: mounted paths were not compared because the %s binary predates mounted-paths.\n", label(s.before))
+			fmt.Fprintf(stdout, "dispatch-readme-guard: mounted paths were not compared because the %s binary predates mounted-paths.\n", name(s.before))
 		}
 		var added []string
 		for id := range after {
@@ -187,102 +294,63 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 		}
 		if len(added) > 0 {
 			sort.Strings(added)
-			name := ""
+			refusedName := ""
 			if s.entry != "" {
-				out, detail, code := command("", "git", "-C", root, "log", "-1", "--format=%s", s.entry)
-				if code != 0 {
-					return nil, commandError("read the subject of "+s.entry, detail, code)
-				}
-				name = s.entry + " (" + strings.TrimSpace(string(out)) + ")"
+				refusedName = s.entry + " (" + s.subject + ")"
 			}
-			refused = append(refused, refusal{name: name, added: added})
+			refused = append(refused, refusal{name: refusedName, added: added})
 		}
 	}
 	return refused, nil
 }
 
-// readmeDiffers reports whether the README differs between from and to, or
-// between from and the working tree where to is omitted.
-func readmeDiffers(root string, command commandRunner, from string, to ...string) (bool, error) {
-	args := append(append([]string{"-C", root, "diff", "--quiet", from}, to...), "--", readme)
-	_, detail, code := command("", "git", args...)
-	switch code {
-	case 0:
-		return false, nil
-	case 1:
-		return true, nil
-	}
-	return false, commandError("git diff for "+readme, detail, code)
-}
-
-// changeSteps lists the changes to judge, which the caller has found edit the
-// README between commit and the working tree. Unless the run splits a merged
-// range (split), that is one change, unnamed: the working tree against commit.
-// A run that splits lists the entries of commit..HEAD along the first parent,
-// one entry or many, each against the one below it, with whether each edits the
-// README and whether that is all it changes. A merged range with no entry, where
-// HEAD is commit and the edit is the working tree's alone, is the one change too.
-func changeSteps(root, commit string, command commandRunner, split bool) ([]step, error) {
-	whole := []step{{before: commit, after: "", editsREADME: true}}
-	if !split {
-		return whole, nil
-	}
-	out, detail, code := command("", "git", "-C", root, "rev-list", "--first-parent", "--reverse", commit+"..HEAD")
-	if code != 0 {
-		return nil, commandError("list the entries of "+commit+"..HEAD", detail, code)
-	}
-	entries := strings.Fields(string(out))
-	if len(entries) == 0 {
-		return whole, nil
-	}
-	steps := make([]step, 0, len(entries))
-	before := commit
-	for i, entry := range entries {
-		after, to := entry, []string{entry}
-		if i == len(entries)-1 {
-			after, to = "", nil
-		}
-		s := step{entry: entry, before: before, after: after}
-		edits, err := readmeDiffers(root, command, before, to...)
-		if err != nil {
-			return nil, err
-		}
-		if edits {
-			s.editsREADME = true
-			args := append(append([]string{"-C", root, "diff", "--name-only", before}, to...), "--")
-			out, detail, code := command("", "git", args...)
-			if code != 0 {
-				return nil, commandError("list the files entry "+entry+" changes", detail, code)
+// buildDispatchBinaries builds envoy-dispatch with go: the working tree from
+// root, the copy of the target's declared files, with the go tool's module tree
+// (GOPROXY as the go tool sets it), and another revision from a copy of its
+// tree in the range's facts, links dereferenced (go:embed takes no link), with
+// the module tree beside the facts, range_modules_<label>, as GOPROXY. Each
+// builds in the workspace its tree's go.work makes.
+func buildDispatchBinaries(rangeDir, root string) binaryBuilder {
+	return func(label, out string) error {
+		tree := root
+		env := os.Environ()
+		if label != labelHead {
+			tree = out + ".tree"
+			if err := os.MkdirAll(tree, 0o755); err != nil {
+				return fmt.Errorf("make the tree of %s: %w", label, err)
 			}
-			s.onlyREADME = strings.TrimSpace(string(out)) == readme
-		}
-		steps = append(steps, s)
-		before = entry
-	}
-	return steps, nil
-}
-
-func buildDispatchBinaries(root, revision, out string, command commandRunner) (err error) {
-	tree := root
-	if revision != "" {
-		tree = out + ".worktree"
-		_, detail, code := command("", "git", "-C", root, "worktree", "add", "--detach", tree, revision)
-		defer func() {
-			_, removeDetail, removeCode := command("", "git", "-C", root, "worktree", "remove", "--force", tree)
-			// A failed add may never have registered the worktree. Keep its error.
-			if code == 0 && removeCode != 0 {
-				err = errors.Join(err, commandError("remove the worktree of "+revision, removeDetail, removeCode))
+			if output, err := exec.Command("cp", "-RL", filepath.Join(rangeDir, "trees", label)+"/.", tree).CombinedOutput(); err != nil {
+				return fmt.Errorf("copy the tree of %s: %w: %s", label, err, strings.TrimSpace(string(output)))
 			}
-		}()
-		if code != 0 {
-			return commandError("check out commit "+revision, detail, code)
+			proxy, err := filepath.Abs(filepath.Join(filepath.Dir(rangeDir), "range_modules_"+label))
+			if err != nil {
+				return fmt.Errorf("find the modules of %s: %w", label, err)
+			}
+			if info, err := os.Stat(proxy); err != nil || !info.IsDir() {
+				return fmt.Errorf("the range holds no modules of %s at %s", label, proxy)
+			}
+			env = append(env, "GOPROXY=file://"+proxy)
+		} else if root == "" {
+			return errors.New("LEGION_TEST_CHECKOUT names no copy of the working tree to build the head from: the target names the source_tree tool")
 		}
+		cmd := exec.Command("go", "build", "-o", out, "./cmd/dispatch")
+		cmd.Dir = filepath.Join(tree, "packages/envoy")
+		cmd.Env = env
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			code := -1
+			if cmd.ProcessState != nil {
+				code = cmd.ProcessState.ExitCode()
+			}
+			detail := strings.TrimSpace(stderr.String())
+			if detail == "" {
+				detail = err.Error()
+			}
+			return commandError("build "+filepath.Base(out)+" envoy-dispatch", detail, code)
+		}
+		return nil
 	}
-	_, detail, code := command(filepath.Join(tree, "packages/envoy"), "go", "build", "-o", out, "./cmd/dispatch")
-	if code != 0 {
-		return commandError("build "+filepath.Base(out)+" envoy-dispatch", detail, code)
-	}
-	return nil
 }
 
 // An identity holds only the columns used to compare a row, not its description

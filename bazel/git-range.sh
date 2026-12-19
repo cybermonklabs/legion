@@ -94,7 +94,7 @@ else
   for index in "${!entries[@]}"; do
     entry=${entries[$index]}
     after=entry-$((index + 1))
-    [ "$index" -lt $((${#entries[@]} - 1)) ] || after=head
+    [ "$index" -lt $((${#entries[@]} - 1)) ] || after="head"
     to=()
     [ "$after" = head ] || to=("$entry")
     edits=0 only=0

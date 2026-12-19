@@ -1971,8 +1971,8 @@ func dropCensusCompanions(files fstest.MapFS) {
 }
 
 // changeBaseMigrations reads the change base's migrations from @dispatch_migrations_base
-// (bazel/change_base.bzl), the repository that MODULE.bazel fills from LEGION_BASE_SHA, the change
-// base CI names (.github/scripts/with-legion-base.sh), and whose state file
+// (bazel/git_facts.bzl), the repository that MODULE.bazel fills from LEGION_BASE_SHA, the change
+// base CI's test legs export to Bazel, and whose state file
 // DISPATCH_MIGRATION_BASE_STATE names in the test's runfiles: under state base, each file of the
 // base's migrations/, served as migrations/, and a line naming it for the log. A run with no such
 // repository, or whose repository holds no base (state none or unset), named no base, which skips

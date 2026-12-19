@@ -1,6 +1,7 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")
+load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
 # Job test-x86_64: `bun run check` (gen.ts renders the corpus through the proof editor and compares
 # each fixture and schema copy it writes with the committed one in the pmdoc package). It reads and
@@ -73,35 +74,45 @@ harness_test(
 )
 
 # Job test-x86_64: the comparison of pmdoc's reading with the browser editor's, run from the pmdoc
-# package: `bash gen/differential.sh --base <base> --out <dir> --rendering-reported`, the base
-# the commit the change lands onto (LEGION_BASE_SHA), within a 3-minute deadline. It builds
-# pmdoc at the base from git and at the head with the host go (GOWORK=off) and reads the corpus with
-# bun through the checkout's node_modules (`bun install`), so it runs in the checkout. Its data are
-# what it reads: the envoy module (pmdoc, its corpus and gen/), the proof editor's sources and the
-# Bun install.
-step_test(
+# package: `bash gen/differential.sh --base-facts <state> --out <dir> --rendering-reported`, within
+# a 3-minute deadline, in the sandbox. The base is the envoy module at the commit the change lands
+# onto (LEGION_BASE_SHA), which @envoy_base reads before the build (bazel/git_facts.bzl), with the
+# modules its go.mod names (@envoy_base//:archive_modules); the script builds pmdoc there and at the
+# head, the copy of the declared files (source_tree), with the go tool (GOWORK=off), and reads the
+# corpus with the pinned bun through the install bun_checkout puts in that copy. Its data are what
+# it reads: the envoy module (pmdoc, its corpus and gen/), the proof editor's sources and the Bun
+# install. The key holds them and the base's module, and no commit id, so a result is reused until
+# one changes.
+with_tools_test(
     name = "differential",
-    command = [
+    args = [
+        "--in",
+        "packages/envoy/internal/dispatch/pmdoc",
+        "--",
         "bash",
         "gen/differential.sh",
-        "--base",
-        "$${LEGION_BASE_SHA}",
+        "--base-facts",
+        "$${TEST_SRCDIR}/$(rlocationpath @envoy_base//:base)",
         "--out",
         "$${TEST_TMPDIR}/pmdoc-differential",
         "--rendering-reported",
     ],
     data = [
-        "//:bun_install_inputs",
+        "//:bazel_pins",
         "//packages/envoy:tree",
         "//packages/proof-editor:srcs",
+        "@envoy_base//:archive_modules",
+        "@envoy_base//:base",
     ],
     deadline = 180,
-    directory = "packages/envoy/internal/dispatch/pmdoc",
-    env_inherit = ["LEGION_BASE_SHA"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    tags = ["x86_64"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go",
+        "jq",
+        "source_tree",
     ],
 )
 

@@ -58,15 +58,22 @@ mkdir -p "$work"
 # The index's entries: a file's path goes to git hash-object, which writes each file's bytes as an
 # object and prints its id, in order; a link's and a submodule's entry is whole already.
 files=() modes=()
+records=0
 : > "$work/entries"
 while IFS= read -r -d '' mode && IFS= read -r -d '' path && IFS= read -r -d '' extra; do
+  records=$((records + 1))
+  if [[ -z $path || $path == /* || /$path/ == */../* || /$path/ == */./* ]]; then
+    fail "the index facts hold the path '$path', which is no path below the repository's root"
+  fi
   case $mode in
     100644 | 100755)
+      [ -z "$extra" ] || fail "the index facts hold the file $path with a third field, which only a link or a submodule has"
       [[ $path != *$'\n'* ]] || fail "the index tracks a path holding a newline, which git hash-object --stdin-paths cannot name: $path"
       [ -f "$path" ] && [ ! -L "$path" ] || fail "the index tracks $path, which the test's declared files do not hold as a file: declare it (//:tree holds every package's all_files)"
       files+=("$path") modes+=("$mode")
       ;;
     120000)
+      [ -n "$extra" ] || fail "the index facts hold the link $path with no text it points to"
       rm -rf -- "$path"
       mkdir -p -- "$(dirname -- "$path")"
       ln -s -- "$extra" "$path"
@@ -74,6 +81,7 @@ while IFS= read -r -d '' mode && IFS= read -r -d '' path && IFS= read -r -d '' e
       printf '%s %s\t%s\0' "$mode" "$oid" "$path" >> "$work/entries"
       ;;
     160000)
+      [[ $extra =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || fail "the index facts hold the submodule $path naming '$extra', which is no commit id"
       rm -rf -- "$path"
       mkdir -p -- "$path"
       printf '%s %s\t%s\0' "$mode" "$extra" "$path" >> "$work/entries"
@@ -81,6 +89,10 @@ while IFS= read -r -d '' mode && IFS= read -r -d '' path && IFS= read -r -d '' e
     *) fail "the index facts hold $path with mode $mode" ;;
   esac
 done < "$index"
+# A record cut short ends the loop above as the file's end does, so the fields are counted too.
+fields=$(tr -cd '\0' < "$index" | wc -c)
+[ "$fields" -eq $((records * 3)) ] ||
+  fail "the index facts hold $fields fields, which are not $records records of three ended by a NUL"
 [ "${#files[@]}" -gt 0 ] || fail "the index facts hold no file"
 mapfile -t oids < <(printf '%s\n' "${files[@]}" | git hash-object -w --no-filters --stdin-paths) ||
   fail "could not write the declared files as objects"

@@ -32,8 +32,8 @@ A git_facts repository holds, for what its attributes ask:
              them out, links and modes kept, for a check that builds the base, and with modules
              the target :archive_modules, the Go modules those of its files name (go_module_proxy);
   index.z    with index, the paths the checkout's git index holds (bazel/git-index.sh);
-  range/     with range_path, what dispatch-readme-guard judges (bazel/git-range.sh): whether
-             range_path differs between the base and the working tree, and where it does, the
+  range/     with range_file, what dispatch-readme-guard judges (bazel/git-range.sh): whether
+             that file differs between the base and the working tree, and where it does, the
              changes to judge, with each revision's archive below range/trees/<label>/ and its
              modules as the target :range_modules_<label>.
 and the targets :base (state, with the base's facts as its runfiles), :index and :range.

@@ -155,9 +155,10 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: with-legion-base.sh over a scratch git repository: a base sets the variable
-    # the command reads; the no-base fact runs the command with no variable set; the fact beside a
-    # base, a CI_COMPARISON_KIND of another value, and no base at all each refuse.
+    # Job test-arm64: with-legion-base.sh over a scratch git repository, as a git_facts copy runs it:
+    # facts of a base set the variable the command reads; facts of no base run the command with no
+    # variable and the no-base fact; facts that read no base, a state it does not know, a base the
+    # repository lacks and no facts at all each refuse.
     harness_test(
         name = "with_legion_base_test",
         src = "with-legion-base.test.sh",

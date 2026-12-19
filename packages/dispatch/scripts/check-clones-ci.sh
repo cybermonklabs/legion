@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the clone scan in the Bun runner's copy against the change base's clone baseline, which the
-# target declares: @dispatch_clone_base (bazel/change_base.bzl) holds the baseline's bytes at the
+# target declares: @dispatch_clone_base (bazel/git_facts.bzl) holds the baseline's bytes at the
 # change base, or the no-base fact, and CHANGE_BASE_STATE names its state file as a runfiles path.
 # The gate asks git for its files and for its base, so the copy becomes a repository of its own,
 # with an empty index: the scan's `git ls-files --others` then lists every file the target declares

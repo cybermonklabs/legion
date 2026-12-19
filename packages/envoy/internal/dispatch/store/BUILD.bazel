@@ -309,7 +309,7 @@ go_test(
     deadline = 1800,  # keep
     embed = [":store"],
     # The apply-order test pairs the migrations this binary embeds with the change base's, which
-    # @dispatch_migrations_base holds as bytes (bazel/change_base.bzl): the key holds both sets and
+    # @dispatch_migrations_base holds as bytes (bazel/git_facts.bzl): the key holds both sets and
     # not the base's commit id, so a new base with the same migrations leaves the result cached.
     env = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"},
     race = "on",  # keep
