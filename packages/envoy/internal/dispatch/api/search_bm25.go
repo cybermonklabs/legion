@@ -1118,17 +1118,15 @@ func searchBM25OwnCountSQL(projects searchProjectScope, kinds searchKinds, p sea
 // the words' place, and their ids after the viewer.
 func searchBM25KeptSQL(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
 	return `select s.kind, s.id from search_items s
-   where (s.kind, s.id) in (select * from unnest(` + searchParam(p.words) + `::text[], ` + searchParam(p.viewer+1) + `::text[]))
-     and ` + searchBM25Label(projects) + searchBM25Filters(projects, kinds, p)
+   where (s.kind, s.id) in (select * from unnest(` + searchParam(p.viewer+1) + `::text[], ` + searchParam(p.viewer+2) + `::text[]))
+     and ` + searchBM25Counted(projects, kinds, p)
 }
 
 // searchBM25KeptArguments binds the check of read's candidates (searchBM25KeptSQL): the count's
 // arguments (searchBM25CountArguments) with the candidates' kinds in the words' place, and their ids
 // after the viewer.
 func searchBM25KeptArguments(parameters searchParameters, read searchBM25Read) []any {
-	arguments := searchBM25CountArguments(parameters, read.engine)
-	arguments[0] = read.kinds
-	return append(arguments, read.ids)
+	return append(searchBM25CountArguments(parameters, read.engine), read.kinds, read.ids)
 }
 
 // keepBM25Read is read, which a transaction before tx made, less each candidate whose search_items
