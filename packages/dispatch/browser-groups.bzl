@@ -367,6 +367,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/margin.e2e.ts",
             "e2e/mermaid.e2e.ts",
             "e2e/message-agent.e2e.ts",
+            "e2e/model-aid-latency.e2e.ts",
             "e2e/parent-status-choice.e2e.ts",
             "e2e/paste-recovery.e2e.ts",
             "e2e/polish.e2e.ts",

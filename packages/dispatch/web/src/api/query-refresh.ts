@@ -146,7 +146,6 @@ interface QueryRecord {
   /** The turn of the last such event naming it by any target, which dates that batch's refresh of
    *  a query `heard` holds. */
   arrived?: number;
-  /** The query's fetch order. */
   order?: FetchOrder;
 }
 

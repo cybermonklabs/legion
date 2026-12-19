@@ -348,9 +348,8 @@ export type TimingMarkContexts = Record<
   > & {
     element_timing?: ElementTimingSupport;
     estimate_ms?: number;
-    /** On a frame estimate where `element_timing` is `supported` or `unknown`, whether the
-     *  estimate came from the native wait's decision or from its fallback after the decision
-     *  failed; never on one where it is `unsupported`. */
+    /** On a frame estimate where `element_timing` is `supported` or `unknown`, why the mark ended
+     *  at the estimate (`InboxOpenMissedPaint`); never on one where it is `unsupported`. */
     missed_paint?: InboxOpenMissedPaint;
     /** On an element end that took an element's move into view (`InboxOpenWatchRecord`). */
     moved_into_view?: readonly InboxOpenMovedIntoView[];

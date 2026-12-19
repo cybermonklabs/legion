@@ -212,7 +212,11 @@ test("a body's table filled in two batches reads each cell once, to the widths t
     const reads = new Map<unknown, number>();
     const frames: FrameRequestCallback[] = [];
     // A copy reads 8 px a character on one line, and each cell has a box, as on a page.
-    Object.defineProperty(window.HTMLTableCellElement.prototype, "getBoundingClientRect", {
+    // happy-dom shares its element classes across windows, and every file of the package runs in
+    // one process, so the box is put back for the rows after this one.
+    const cellPrototype = window.HTMLTableCellElement.prototype;
+    const ownBox = Object.getOwnPropertyDescriptor(cellPrototype, "getBoundingClientRect");
+    Object.defineProperty(cellPrototype, "getBoundingClientRect", {
       configurable: true,
       value: () => ({ height: 20, width: 100 }),
     });
@@ -264,43 +268,48 @@ test("a body's table filled in two batches reads each cell once, to the widths t
       Array.from(root.querySelectorAll("td"), (cell) =>
         (cell as unknown as HTMLElement).style.getPropertyValue("--proof-cell-line")
       );
-    await withGlobals(globals, async () => {
-      const sliced = window.document.createElement("div");
-      const whole = window.document.createElement("div");
-      window.document.body.append(sliced, whole);
-      const stops = [
-        drawCellLineWidths(sliced as unknown as HTMLElement),
-        drawCellLineWidths(whole as unknown as HTMLElement),
-      ];
-      try {
-        await changed(sliced, () => {
-          sliced.innerHTML = `<table><tbody>${rows(0, 3)}</tbody></table>`;
-        });
-        frame();
-        const first = Array.from(sliced.querySelectorAll("td"));
-        expect(first.map((cell) => reads.get(cell))).toEqual([1, 1, 1, 1, 1, 1]);
-        const body = sliced.querySelector("tbody");
-        if (body === null) throw new Error("expected the table's body");
-        // Rows are parsed in a table of their own: outside one, the parser drops their tags.
-        const batch = window.document.createElement("table");
-        batch.innerHTML = `<tbody>${rows(3, 6)}</tbody>`;
-        await changed(sliced, () => body.append(...batch.querySelectorAll("tr")));
-        frame();
-        const cells = Array.from(sliced.querySelectorAll("td"));
-        expect(cells).toHaveLength(12);
-        expect(
-          cells.map((cell) => reads.get(cell)),
-          "each cell read once, the first batch's not again with the second"
-        ).toEqual(Array(12).fill(1));
-        await changed(whole, () => {
-          whole.innerHTML = `<table><tbody>${rows(0, 6)}</tbody></table>`;
-        });
-        frame();
-        expect(widths(whole)).not.toContain("");
-        expect(widths(sliced), "the widths the table read whole gets").toEqual(widths(whole));
-      } finally {
-        for (const stop of stops) stop();
-      }
-    });
+    try {
+      await withGlobals(globals, async () => {
+        const sliced = window.document.createElement("div");
+        const whole = window.document.createElement("div");
+        window.document.body.append(sliced, whole);
+        const stops = [
+          drawCellLineWidths(sliced as unknown as HTMLElement),
+          drawCellLineWidths(whole as unknown as HTMLElement),
+        ];
+        try {
+          await changed(sliced, () => {
+            sliced.innerHTML = `<table><tbody>${rows(0, 3)}</tbody></table>`;
+          });
+          frame();
+          const first = Array.from(sliced.querySelectorAll("td"));
+          expect(first.map((cell) => reads.get(cell))).toEqual([1, 1, 1, 1, 1, 1]);
+          const body = sliced.querySelector("tbody");
+          if (body === null) throw new Error("expected the table's body");
+          // Rows are parsed in a table of their own: outside one, the parser drops their tags.
+          const batch = window.document.createElement("table");
+          batch.innerHTML = `<tbody>${rows(3, 6)}</tbody>`;
+          await changed(sliced, () => body.append(...batch.querySelectorAll("tr")));
+          frame();
+          const cells = Array.from(sliced.querySelectorAll("td"));
+          expect(cells).toHaveLength(12);
+          expect(
+            cells.map((cell) => reads.get(cell)),
+            "each cell read once, the first batch's not again with the second"
+          ).toEqual(Array(12).fill(1));
+          await changed(whole, () => {
+            whole.innerHTML = `<table><tbody>${rows(0, 6)}</tbody></table>`;
+          });
+          frame();
+          expect(widths(whole)).not.toContain("");
+          expect(widths(sliced), "the widths the table read whole gets").toEqual(widths(whole));
+        } finally {
+          for (const stop of stops) stop();
+        }
+      });
+    } finally {
+      if (ownBox === undefined) Reflect.deleteProperty(cellPrototype, "getBoundingClientRect");
+      else Object.defineProperty(cellPrototype, "getBoundingClientRect", ownBox);
+    }
   });
 });

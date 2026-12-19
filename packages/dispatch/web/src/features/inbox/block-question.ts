@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { api } from "../../api/client";
+import { artifactTextWithBlocksQuery } from "../../api/queries";
 import type { CitedBlock } from "./citation-label";
 
 /** The question of the decision block `blockId` of `markdown` as the document holds it: the
@@ -41,9 +41,8 @@ export function useBlockQuestion(ask: {
   const artifactId = ask.block_artifact?.id;
   const blockId = ask.block_id ?? undefined;
   const text = useQuery({
+    ...artifactTextWithBlocksQuery(artifactId ?? ""),
     enabled: artifactId !== undefined && blockId !== undefined,
-    queryFn: () => api.getArtifactTextWithBlocks(artifactId ?? ""),
-    queryKey: ["artifact", artifactId, "text-with-blocks"],
   }).data;
   return useMemo(() => {
     if (text === undefined || blockId === undefined) return undefined;

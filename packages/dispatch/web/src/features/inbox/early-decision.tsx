@@ -28,7 +28,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { api } from "../../api/client";
-import { askThreadQuery } from "../../api/queries";
+import { artifactTextWithBlocksQuery, askThreadQuery } from "../../api/queries";
 import { owesRefresh, subscribeHeardRefreshes } from "../../api/query-refresh";
 import type { Ask, AskRead, AskWithTrees } from "../../api/types";
 import { InboxOpenPaintScope, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
@@ -88,8 +88,8 @@ function earlyDecisionOf(
     return { kind: retiredOnFailure ? "unreadable" : "ended" };
   }
   // A retired document's room is refused, and the projection gives the disposition apart from
-  // retirement. Any other refusal takes the column's path, as the base does; a retired one whose
-  // block or disposition could not be read grants nothing and completes nothing.
+  // retirement. Any other refusal leaves the question to the column's path with no early form; a
+  // retired one whose block or disposition could not be read grants nothing and completes nothing.
   const retirement = retirementOf(readiness);
   if (readiness.admission.state === "refused" && retirement === undefined) return { kind: "ended" };
   const node = readinessNode(readiness);
@@ -308,10 +308,7 @@ export function RetiredContext({
   hold: (target: HTMLElement) => (() => void) | undefined;
   item: string;
 }): ReactNode {
-  const text = useQuery({
-    queryFn: () => api.getArtifactTextWithBlocks(artifactId),
-    queryKey: ["artifact", artifactId, "text", "blocks"],
-  });
+  const text = useQuery(artifactTextWithBlocksQuery(artifactId));
   const root = useRef<HTMLDivElement>(null);
   const [slots, setSlots] = useState<
     | { readonly footer: HTMLElement; readonly header: HTMLElement }

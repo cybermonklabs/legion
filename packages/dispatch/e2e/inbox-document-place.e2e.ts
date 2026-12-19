@@ -4437,7 +4437,7 @@ interface ReadTarget {
  *  her and has no Reply row, and alice's answer, with the session's replies under it, makes one. */
 async function seedReadTarget(
   page: Page,
-  kind: "spec-comment" | "decision" | "decision-reply" | "retired-decision",
+  kind: "spec-comment" | "decision" | "retired-decision",
   long: boolean,
   answered: boolean
 ): Promise<ReadTarget> {
@@ -4485,7 +4485,6 @@ for (const [kind, row] of [
   ["spec-comment", "Reply"],
   ["decision", "question"],
   ["decision", "Reply"],
-  ["decision-reply", "Reply"],
   ["retired-decision", "question"],
   ["retired-decision", "Reply"],
 ] as const) {
@@ -4499,12 +4498,7 @@ for (const [kind, row] of [
       try {
         const page = await alice.newPage();
         const below = placement === "moves it below the fold";
-        const target = await seedReadTarget(
-          page,
-          kind,
-          below,
-          kind === "decision-reply" || row === "Reply"
-        );
+        const target = await seedReadTarget(page, kind, below, row === "Reply");
         // An open decision waits on its reader, so the server lists it in her Waiting on you and
         // never in her unread replies (`myRepliesOwner` in `api/replies.go`), the one set a read
         // mark watches (`useMarkThreadRead`): the base sends it no mark at all.

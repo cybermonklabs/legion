@@ -1880,7 +1880,7 @@ test("a deleted root ends at its deletion line", async ({ page }) => {
     threadTarget(thread.root, { kinds: { deletion: `${turnOf(thread.root)} [data-post-deleted]` } })
   );
   const judged = expectElementEnd(opened, "the deleted root");
-  expectCounted(judged, "deletion", "the deleted root");
+  expectEndedOn(judged, "deletion", "the deleted root");
 });
 
 // SLOW(>=2s): a thread whose reply's display tree the schema refuses, opened once.
@@ -1924,7 +1924,7 @@ test("a body shown as plain text by the fallback ends on its fallback element's 
     threadTarget(thread.root, { kinds: { fallback: `${turnOf(reply)} [data-markdown-source]` } })
   );
   const judged = expectElementEnd(opened, "the literal reply");
-  expectCounted(judged, "fallback", "the literal reply");
+  expectEndedOn(judged, "fallback", "the literal reply");
   expect(
     shownOf(judged, "fallback").map(({ element }) => element.words),
     "the fallback's words"
@@ -2027,7 +2027,7 @@ test("a paragraph that mixes words and a Dispatch reference with a cached name, 
   engine.release();
   const opened = await awaitMark(page, from, target);
   const judged = expectElementEnd(opened, "the cold paragraph");
-  expectCounted(judged, "paragraph", "the cold paragraph");
+  expectEndedOn(judged, "paragraph", "the cold paragraph");
   expectNameAtFirstPaint(opened, "the cold paragraph");
 });
 
@@ -2075,7 +2075,7 @@ test("a paragraph that mixes words and a Dispatch reference with a cached name, 
         .map((element) => element.inserted ?? Number.NEGATIVE_INFINITY)
     )
   );
-  expectCounted(judged, "paragraph", "the last slice's paragraph");
+  expectEndedOn(judged, "paragraph", "the last slice's paragraph");
   expectWholeHolders(judged, "root", "the last slice's paragraph");
   expectNameAtFirstPaint(opened, "the last slice's paragraph");
 });
@@ -2469,7 +2469,9 @@ async function openDiagramTwice(
   await awaitListed([a.root, b.root]);
   await readyPage(page);
   await openInbox(page);
-  const target = threadTarget(a.root, { kinds: { diagram: turnOf(a.root) } });
+  const target = threadTarget(a.root, {
+    kinds: { diagram: `${turnOf(a.root)} .dispatch-mermaid` },
+  });
   const first = await openRow(page, target);
   await expect(inboxPane(page).locator(`${turnOf(a.root)} .dispatch-mermaid svg`)).toHaveCount(1);
   await between(turnOf(a.root));
@@ -2482,12 +2484,12 @@ test("a body holding only a Mermaid diagram ends on an entry from inside it, nev
   page,
 }) => {
   const { first, reopened } = await openDiagramTwice(page, async () => {});
-  expectCounted(
+  expectEndedOn(
     expectElementEnd(first, "the diagram's first open"),
     "diagram",
     "the diagram's first open"
   );
-  expectCounted(
+  expectEndedOn(
     expectElementEnd(reopened, "the diagram's reopen"),
     "diagram",
     "the diagram's reopen"
@@ -2505,7 +2507,7 @@ test("a body holding only a Mermaid diagram with its source shown open ends on a
       ""
     );
   });
-  expectCounted(
+  expectEndedOn(
     expectElementEnd(reopened, "the open source's reopen"),
     "diagram",
     "the open source's reopen"

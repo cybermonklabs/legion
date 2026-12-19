@@ -165,7 +165,7 @@ func TestUnreadDirectRepliesWalkSeeksEachParent(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin the plan's transaction: %v", err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			if _, err := tx.Exec(ctx, "set local enable_seqscan = off; set local enable_nestloop = off"); err != nil {
 				t.Fatalf("disable sequential scans and nested loops: %v", err)
 			}

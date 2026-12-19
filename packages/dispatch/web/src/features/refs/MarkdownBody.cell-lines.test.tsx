@@ -26,6 +26,16 @@ interface Frames {
   readonly restore: () => void;
 }
 
+/** The object on `object`'s prototype chain that owns `name`. A spy restores what it replaced on
+ *  the object it was put on, so one put on an object that only inherits `name` leaves an own copy
+ *  there, in front of any later spy on the owner. */
+function ownerOf<T extends object, K extends keyof T>(object: T, name: K): Pick<T, K> {
+  for (let at: object | null = object; at !== null; at = Object.getPrototypeOf(at)) {
+    if (Object.hasOwn(at, name)) return at as Pick<T, K>;
+  }
+  throw new Error(`nothing on the prototype chain owns ${String(name)}`);
+}
+
 /**
  * Holds the page's animation frames, and gives what happy-dom lays out as nothing the sizes a
  * browser gives: each cell on the page a box, and each copy the drawer reads the width of its
@@ -50,21 +60,22 @@ function holdFrames(): Frames {
     if (cell !== null) reads.set(cell, (reads.get(cell) ?? 0) + 1);
     return { width: `${(element.textContent?.length ?? 0) * 8}px` } as CSSStyleDeclaration;
   });
-  const box = spyOn(HTMLTableCellElement.prototype, "getBoundingClientRect").mockImplementation(
-    function (this: HTMLTableCellElement) {
-      const width = this.isConnected ? 100 : 0;
-      return {
-        bottom: 20,
-        height: 20,
-        left: 0,
-        right: width,
-        top: 0,
-        width,
-        x: 0,
-        y: 0,
-      } as DOMRect;
-    }
-  );
+  const boxes = ownerOf(HTMLTableCellElement.prototype, "getBoundingClientRect");
+  const layout = boxes.getBoundingClientRect;
+  const box = spyOn(boxes, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (!(this instanceof HTMLTableCellElement)) return layout.call(this);
+    const width = this.isConnected ? 100 : 0;
+    return {
+      bottom: 20,
+      height: 20,
+      left: 0,
+      right: width,
+      top: 0,
+      width,
+      x: 0,
+      y: 0,
+    } as DOMRect;
+  });
   return {
     reads: (cell) => reads.get(cell) ?? 0,
     restore: () => {

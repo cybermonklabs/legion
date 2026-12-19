@@ -46,6 +46,7 @@ import { markdownText } from "../ask-body/ask-text";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskBlockFooter, AskBlockHeaderContent } from "../doc/AskBlockFooter";
 import { askBlockFooterChoice, askBlockHeaderChoice, askRowAsNew } from "../doc/ask-block-footer";
+import type { EditorHandle } from "../doc/editor";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
   liveTextQueryOptions,
@@ -99,8 +100,8 @@ import { PLACED_TEST_HOOK } from "./placed-test-hook";
  * readiness and its owner's closed state - may stay out before its document is built without
  * waiting for them: the open's 200 ms target. Reads answered within the target are the open's
  * normal case, whose first draw the editor's build must not delay; reads still out past it have
- * missed the target already, so the document is built then and shows at its section in about the
- * base's time.
+ * missed the target already, so the document is built then and shows at its section about as
+ * soon as on the path with no early form.
  */
 export const EARLY_READ_GRACE_MS = 200;
 
@@ -176,8 +177,8 @@ function bringIntoView(
     return;
   }
   const box = visibleBox(column);
-  // A decision's card the base's section placement already shows, whole or cut by the foot,
-  // stays where the base leaves it: only a card wholly out of view is brought in.
+  // A decision's card the section's placement already shows, whole or cut by the foot, stays
+  // where that placement leaves it: only a card wholly out of view is brought in.
   if (hiddenOnly && at.top < box.bottom && at.bottom > box.top) return;
   moveTheBox(column, leastMove(at.top, at.bottom, box));
 }
@@ -275,9 +276,10 @@ interface DocumentAtBlock {
    *  drawn. */
   readonly blockFound: boolean | undefined;
   readonly content: RefObject<HTMLDivElement | null>;
-  /** Whether this document's live editor stands in the column with the whole document drawn, as
-   *  the latest pass over the column read it: every decision block it holds then draws its own
-   *  card. Another document's drawn editor says nothing of this one. */
+  /** Whether this document's live editor stands in the column with the whole document drawn,
+   *  from the commit that stamps it drawn (`onEditorHandle`) and then as the latest pass over the
+   *  column read it: every decision block it holds then draws its own card. Another document's
+   *  drawn editor says nothing of this one. */
   readonly editorDrawn: boolean;
   /** The document cannot be opened beside the list: the read failed, or its own admission did. */
   readonly failed: boolean;
@@ -290,6 +292,9 @@ interface DocumentAtBlock {
    *  written (`keepTheirTurn`). */
   readonly holdTheirTurn: (turn: TheirTurn) => void;
   readonly isClosed: boolean;
+  /** Takes the document's live editor as `ProofDocument` hands it over, in the batch that stamps
+   *  the drawn document, so `editorDrawn` and `blockFound` hold from the commit that stamps it. */
+  readonly onEditorHandle: (handle: EditorHandle | undefined) => void;
   readonly onUnavailable: () => void;
   readonly ownerRead: boolean;
   /** Every read the document needs has landed, so it can be drawn. */
@@ -329,7 +334,8 @@ interface DocumentAtBlock {
  * is held in the column instead of the section, with the comment's mark brought into view beside
  * it (`keepTheirTurn`). A thread that falls back to standing alone opens there unless the reader
  * has acted, and then lets the column go; one whose card would stand wholly outside the column
- * where the column stood opens all the same, as the base's lone thread does.
+ * where the column stood opens all the same, at its first unread reply, as a thread standing
+ * alone does.
  */
 function useDocumentAtBlock({
   artifactId,
@@ -512,8 +518,7 @@ function useDocumentAtBlock({
           // start. That write stays for a document the column already shows: the scroller is
           // one element that outlives the row, so a second question of it would otherwise open
           // at the offset the question before it left. A section whose own heading is not drawn
-          // is written not at all, as it is not today: the start of the document is not where
-          // it is.
+          // is not written at all: the start of the document is not where it is.
           if (heading === null) {
             putTheBoxAt(column, 0);
           } else {
@@ -561,6 +566,25 @@ function useDocumentAtBlock({
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
   }, [artifactId, blockId, inView, inViewHiddenOnly, item, mark, showsDocument]);
+
+  // The editor hands its handle over in the batch that stamps the drawn document
+  // (`DOCUMENT_DRAWN_ATTRIBUTE`), while the watch above reads that stamp only at the next frame:
+  // a readiness answer landing in between would read the drawn document as still drawing, and
+  // draw the early form over it. So the blocks it drew are read here, into the commit that stamps
+  // it; the frame's pass reads the same blocks again and places the section. Its going is left to
+  // that pass: a document read as drawn for one more frame only keeps the early form away.
+  const onEditorHandle = useCallback(
+    (handle: EditorHandle | undefined) => {
+      const drawn = content.current;
+      if (handle === undefined || drawn === null) return;
+      setDrawnEditor(artifactId);
+      const at = blockElement(drawn, blockId) !== null;
+      setFound((current) =>
+        current?.item === item && current.found === at ? current : { found: at, item }
+      );
+    },
+    [artifactId, blockId, item]
+  );
 
   const skipToBlock = useCallback(() => {
     const column = scroller.current;
@@ -649,6 +673,7 @@ function useDocumentAtBlock({
     fellBack,
     holdTheirTurn,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
+    onEditorHandle,
     onUnavailable: () => setUnavailable(artifactId),
     ownerRead: issueKey === null || issue.isSuccess || issue.isError,
     ready: settled && artifact !== undefined && user !== undefined && textQuery.data !== undefined,
@@ -689,6 +714,7 @@ function PaneDocument({
       keptDecisionFooters={keptDecisionFooters}
       key={artifact.id}
       onAskAnswered={onAskAnswered}
+      onEditorHandle={document.onEditorHandle}
       onUnavailable={document.onUnavailable}
       onVersionChange={noVersionChange}
       owner={
@@ -843,13 +869,13 @@ export function DocumentPane(pane: DocumentPaneProps): ReactNode {
  * the path with no early form. Its document is built once the selection has settled on it and
  * that first content has drawn - or the reads it draws from gave up, or stayed out past the open's
  * target (`EARLY_READ_GRACE_MS`), or `FIRST_DRAW_WAIT_MS` passed - so the build never delays that
- * draw; reads still out past the target have missed it already, and the document is built as the
- * base builds it. A document already built for another item of it stays. Once the editor draws the
- * block, the thread, or the decision's footer, moves into it with no further press: it is drawn
- * once, through a portal into an element this pane owns, and that element is moved into the
- * block's slot, so React keeps every instance in it. A decision's footer has an element of its
- * own, so the footer its block received stays in that block, drawn as the block's own, while the
- * reader selects other decisions or threads of the document.
+ * draw; reads still out past the target have missed it already, and the document is built at
+ * once, as on the path with no early form. A document already built for another item of it stays.
+ * Once the editor draws the block, the thread, or the decision's footer, moves into it with no
+ * further press: it is drawn once, through a portal into an element this pane owns, and that
+ * element is moved into the block's slot, so React keeps every instance in it. A decision's footer
+ * has an element of its own, so the footer its block received stays in that block, drawn as the
+ * block's own, while the reader selects other decisions or threads of the document.
  *
  * Memoized: its owner is drawn again with every render of the column above it, and draws it with
  * the pane last handed, which `DocumentPane` keeps while it draws the same.
@@ -990,8 +1016,8 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     readinessFailed: readiness.isError,
   });
   // A malformed block's early form draws the block's own content, every paragraph and list of it,
-  // as the base's placed block does above its malformed footer; a well-formed one draws its
-  // question alone, its options being the footer's.
+  // as the placed block does above its malformed footer; a well-formed one draws its question
+  // alone, its options being the footer's.
   const malformed = earlyForm?.kind === "ready" && earlyForm.facts.malformedReason !== undefined;
   const malformedNode = useMemo(
     () => (malformed && readinessAnswer !== undefined ? readinessNode(readinessAnswer) : undefined),
@@ -1021,10 +1047,9 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   }
   // A block the live editor has drawn draws its own card, however early the readiness answered.
   // Once that editor has drawn the whole document, the early form draws no more: where the block
-  // is not there, the base draws the document with no card, and so does the column, even over an
-  // early form already drawn (`blockGone`). Until then it draws at once, as at the press. A
-  // retired document opens no live editor, so there the early form draws even where the block
-  // drew first.
+  // is not there, the column draws the document with no card, even over an early form already
+  // drawn (`blockGone`). Until then it draws at once, as at the press. A retired document opens no
+  // live editor, so there the early form draws even where the block drew first.
   if (
     earlyForm?.kind === "ready" &&
     keptFooter === undefined &&
@@ -1045,7 +1070,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     (keptFooter !== undefined || (earlyItem === item && earlyForm?.kind === "ready"));
   // A decision whose document fails while its early form's reads are still out waits for every one
   // of them - its readiness, the newer answer a superseded readiness or ask waits for, and its
-  // owner's closed state: its readiness says whether the question takes the base's fall-back or
+  // owner's closed state: its readiness says whether the question takes its fall-back or
   // completes as a retired one with no room, so neither that fall-back nor a result comes before
   // they are in.
   const fallsBack =
@@ -1058,8 +1083,9 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   } else if (fallFrom.current?.item !== item && document.scroller.current !== null) {
     fallFrom.current = { item, top: document.scroller.current.scrollTop };
   }
-  // The question's result is drawn once its early form is, or once the column is on the base's
-  // path: the form ended, the block placed with its readiness still out, or the card fallen back.
+  // The question's result is drawn once its early form is, or once the column is on the path
+  // with no early form: the form ended, the block placed with its readiness still out, or the
+  // card fallen back.
   useInboxOpenResult(
     decision?.open,
     decision !== undefined &&
@@ -1248,7 +1274,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   // A thread that falls back stands alone for good, with no drawing pass to place it: it lets the
   // column go once it is done opening, and a document that comes back before then leaves the
   // placement on. Its card opens at its first unread reply where it would stand wholly outside the
-  // column where the column stood, as the base's lone thread opens, even once the column is the
+  // column where the column stood, as a thread standing alone opens, even once the column is the
   // reader's; while any part of it is in the column, the column stays where the reader has it. A
   // fall-back that ends, its document back, opens nothing the reader has not asked for.
   useLayoutEffect(() => {
@@ -1287,12 +1313,13 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   const footerInBlock = underBlock || keptFooter !== undefined;
   // Under its block the decision's footer is chosen from what the placed block reads then, over
   // the ask the Inbox read, so a block whose facts changed since its readiness shows the footer
-  // the base chooses for them. Its ask is the selected ask's row of its owner's ask list, which
-  // the placed block reads, as the base's card draws it, so whose turn the question is moves when
-  // that list does - but only where that row is as new as the Inbox's read: a row the list read
-  // before an edit or hand-on the Inbox's read holds would draw the question as it stood and drop
-  // a pick of an option the edit added. The Inbox's read stands there, where the block reads no
-  // row of that ask yet - none at all, or another ask's of the same block - and for the early form.
+  // the placed block's card would choose for them. Its ask is the selected ask's row of its
+  // owner's ask list, which the placed block reads and its card would draw, so whose turn the
+  // question is moves when that list does - but only where that row is as new as the Inbox's
+  // read: a row the list read before an edit or hand-on the Inbox's read holds would draw the
+  // question as it stood and drop a pick of an option the edit added. The Inbox's read stands
+  // there, where the block reads no row of that ask yet - none at all, or another ask's of the
+  // same block - and for the early form.
   const decisionBlock = !movesFooter
     ? undefined
     : footerInBlock && placedBlock?.item === item

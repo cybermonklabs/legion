@@ -1132,7 +1132,7 @@ Unknown timing, measurement limitations and changeable work do not qualify.
 An evidence link is a source to review, not automated proof that the described cause is external.
 
 The reader prints these exact standalone prefixes:
-`Inbox open configured verdict:`, `Inbox open all verdict:`, `Inbox open configured lower bounds and view changes:`, `Inbox open all lower bounds and view changes:` and `Inbox open speed condition:`.
+`Inbox open configured verdict:`, `Inbox open all verdict:`, `Inbox open configured lower bounds and view changes:`, `Inbox open all lower bounds and view changes:`, `Inbox open configured credited ends:`, `Inbox open all credited ends:` and `Inbox open speed condition:`.
 The speed line is exactly `Inbox open speed condition: pass.`, `Inbox open speed condition: miss.`, `Inbox open speed condition: unknown.` or `Inbox open speed condition: pending.`.
 The reader exits 0 after generating a valid report even for a miss or an unknown result; invalid input or a failed read exits 2.
 An acceptance wrapper must distinguish report generation from a speed pass: pass maps to 0, miss to 1, unknown or pending to 3, and reader failure to 2.
@@ -1195,7 +1195,7 @@ dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
 ```
 
 `--check-record` validates every timing report format, from the first record, which has no format line, through format 6, for historical and post-roll reports alike.
-In a format 6 record's Inbox open evidence it reads the shapes this build's reader writes, and refuses a `held_back` completion check and a missed-paint record of renewals, which no deployed build wrote.
+In a format 6 record's Inbox open evidence it reads the shapes this build's reader writes, and refuses any other.
 Format 4 records hold no per-build rows.
 Format 3 has one answer row and one comment row for both issues, `Issue answer ask` and `Issue post comment`.
 A record with no format line is the first record: it has no press server parts and no delivery split, and times `Inbox Filter`, `Issue A Details`, `Issue B Details` and `Agent live Help`.
