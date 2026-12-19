@@ -257,7 +257,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	// snapshots this tree rather than walking and rendering the document again
 	// (captureLiveTextAndAuthors), and a later margin write records it again (applyMargin). Only
 	// the transaction's next operation moves the fork, and it records its own.
-	op.write.tree, op.write.markdown, op.write.offsets = rendered.tree, rendered.markdown, rendered.offsets
+	op.write.tree, op.write.markdown, op.write.offsets, op.write.layout = rendered.tree, rendered.markdown, rendered.offsets, rendered.layout
 	if _, err := s.writeVersionTx(ctx, op.tx, op.write.artifactID, rendered, actor, nil); err != nil {
 		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
@@ -523,7 +523,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if op.read.warm() {
 		rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(markdown, offsets, layout), forkVector: fork.StateVector()}
 	}
-	if err := s.recordLiveOperation(ctx, &op, actor, renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets}, contentChanged, rendering); err != nil {
+	if err := s.recordLiveOperation(ctx, &op, actor, renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets, layout: layout}, contentChanged, rendering); err != nil {
 		return err
 	}
 	// A server lifecycle write (withLifecycleWrite) is no edit of the document: it credits no
@@ -717,7 +717,7 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 		if err != nil {
 			return pmdoc.BlockWriting{}, nil, err
 		}
-		return refs.BlockTargets(ctx, tx, artifactID, address, offsetBlocks(offsets), targets)
+		return refs.BlockTargets(ctx, tx, artifactID, address, offsets, targets)
 	}); err != nil {
 		return err
 	}

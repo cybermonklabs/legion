@@ -254,25 +254,23 @@ func heldDocumentBlocks(ctx context.Context, q store.Queryer, refKey string) (ma
 // block another release's version dropped after the store last stated the document. That release
 // deleted the block's row and stated nothing, so its node stands, and it is gone exactly as a
 // block the rows dropped is, by the version that does not hold it.
-func goneSinceStated(held map[string][]heldLink, nodes []model.ArtifactBlock, deleted []string) []string {
+func goneSinceStated(held map[string][]heldLink, nodes versionNodes, deleted []string) []string {
 	if len(held) == 0 {
 		return nil
 	}
-	holds := make(map[string]struct{}, len(nodes)+len(deleted))
-	for _, block := range nodes {
-		holds[block.ID] = struct{}{}
-	}
-	for _, id := range deleted {
-		holds[id] = struct{}{}
-	}
-	var gone []string
+	gone := make(map[string]struct{}, len(held))
 	for id := range held {
-		if _, kept := holds[id]; !kept {
-			gone = append(gone, id)
+		gone[id] = struct{}{}
+	}
+	for position, block := range nodes.blocks {
+		if nodes.node(position) {
+			delete(gone, block.ID)
 		}
 	}
-	slices.Sort(gone)
-	return gone
+	for _, id := range deleted {
+		delete(gone, id)
+	}
+	return slices.Sorted(maps.Keys(gone))
 }
 
 // unheldLinks retracts each link the store states now out of a block of the document (held) that

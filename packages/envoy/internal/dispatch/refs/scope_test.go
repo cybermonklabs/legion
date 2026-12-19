@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -478,6 +479,12 @@ func (q queuedDocument) PendingMarkdown(artifactID string) (string, bool) {
 		return "", false
 	}
 	return q.markdown, true
+}
+
+// PendingQuestionBlocks records nothing of the queued version's blocks, so the reader reads its
+// markdown, which answers the same declarations (Pending.PendingQuestionBlocks).
+func (q queuedDocument) PendingQuestionBlocks(string) ([]pmdoc.QuestionBlock, bool) {
+	return nil, false
 }
 
 func (q queuedDocument) PendingBlockAsks(artifactID string) []PendingBlockAsk {
