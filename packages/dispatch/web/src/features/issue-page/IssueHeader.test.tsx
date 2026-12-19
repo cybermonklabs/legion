@@ -82,7 +82,8 @@ beforeAll(async () => {
 /**
  * The header's cases of `features/issue/IssuePage.test.tsx` at the new page's checkpoint, each
  * mounting the header's slot alone (`slots/header.tsx`), as the new page's root mounts it: from
- * the issue's own read, with the address parsed.
+ * the issue's own read, with the address parsed. The one exception is the drives of the label
+ * line's grid, which mount `HeaderLabels` alone (`lineWithLabels` says why).
  */
 
 const issue = {
@@ -4256,6 +4257,61 @@ async function expectWideMovedBox() {
   }
 }
 
+/**
+ * One label through the whole header. The grid's drives mount the label line alone, and every
+ * other drive and row of the file gives the header no label, three, nineteen or twenty, so a
+ * header that dropped or changed a single label on its way to the line would pass them all. A
+ * fresh fit at 150 px, then a room narrowed to 30 px, where the chip no longer fits its row and
+ * moves the box on to the next one.
+ */
+async function expectSingleLabelThroughHeader() {
+  const client = headerClient();
+  const mount = (labels: readonly string[]) => headerWithLabels(client, labels);
+  const drawnWhole = (boxRow: number): LabelGridLine => ({
+    boxInvisible: false,
+    boxRow,
+    count: null,
+    countInvisible: false,
+    hidden: [],
+    place: "none",
+    shown: ["api"],
+  });
+  expect(
+    await driveLabelGrid(mount, "depth", ["api"], 150, 150, true),
+    "the header draws its one label whole at 150 px, after one reading"
+  ).toEqual({
+    read: drawnWhole(0),
+    changed: drawnWhole(0),
+    between: drawnWhole(0),
+    settled: drawnWhole(0),
+    breaksRule: false,
+    afterReading: 1,
+    settledAt: 1,
+    final: 1,
+  });
+  expect(
+    await driveLabelGrid(mount, "depth", ["api"], 150, 30, true),
+    "narrowed to 30 px, the header hides its one label for a second reading, which moves the box to the next row"
+  ).toEqual({
+    read: drawnWhole(0),
+    changed: {
+      boxInvisible: true,
+      boxRow: 0,
+      count: "+1 label",
+      countInvisible: true,
+      hidden: ["api"],
+      place: "below",
+      shown: ["api"],
+    },
+    between: drawnWhole(1),
+    settled: drawnWhole(1),
+    breaksRule: true,
+    afterReading: 1,
+    settledAt: 2,
+    final: 2,
+  });
+}
+
 // The row drives the grid of the label line (`expectLabelGrid`): 3,744 states, each a render of
 // the label line and its frames, which together take longer than the guard of `test:web`, the
 // command that runs it, on a loaded machine. So the row keeps a guard of its own, and gives it to
@@ -4490,6 +4546,7 @@ async function expectLabelsFitAfterInFrameChange() {
     performance.clearMeasures(LABELS_MEASURE);
   }
   await expectWideMovedBox();
+  await expectSingleLabelThroughHeader();
   await expectLabelGrid();
 }
 
