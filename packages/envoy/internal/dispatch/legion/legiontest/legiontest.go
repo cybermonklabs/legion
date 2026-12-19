@@ -1479,10 +1479,10 @@ type eventWriter interface {
 }
 
 // insertEvents writes events in one statement, which takes their columns as arrays and unnests
-// them. It is the one insert into events this package holds, which api's
-// TestOnlyTheBrokerInsertsEvents counts (legionTestEventInserts): Write's history and
-// WriteOneTreeCases' cases both go in through it. Each event carries the seq its caller gave it,
-// and the caller keeps the issue's last_seq at the seq of its last event.
+// them. It is the one insert into events this package holds, which the code-rule analyzer
+// eventinsert counts (eventinsert.Writers): Write's history and WriteOneTreeCases' cases both go in
+// through it. Each event carries the seq its caller gave it, and the caller keeps the issue's
+// last_seq at the seq of its last event.
 //
 // The events are dated in the history's past. A keyword fill serving the database, as a server
 // does when a command loads a history into it through Write, may have stored a reach above
