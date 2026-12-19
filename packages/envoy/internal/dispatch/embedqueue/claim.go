@@ -192,21 +192,25 @@ func runBounded(ctx context.Context, q batcher, read func(pgx.BatchResults) erro
 func runWithin(ctx context.Context, q batcher, bound serverBound, read func(pgx.BatchResults) error, sql string, args ...any) error {
 	ctx, cancel := context.WithTimeout(ctx, bound.deadline)
 	defer cancel()
-	var err error
-	if bound.lockTry {
-		err = runBoundTransaction(ctx, q, bound, read, sql, args...)
-	} else {
-		batch := &pgx.Batch{}
+	batch := &pgx.Batch{}
+	switch {
+	case bound.copyLater:
+		batch.Queue(owedWriteBoundSetting, bound.timeout, bound.transaction)
+	case bound.transaction != "":
+		batch.Queue(transactionBoundSetting, bound.timeout, bound.transaction)
+	case bound.lockTry:
+		batch.Queue(writeBoundSetting, bound.timeout)
+	default:
 		batch.Queue(boundSetting, bound.timeout)
-		batch.Queue(sql, args...)
-		results := q.SendBatch(ctx, batch)
-		_, err = results.Exec()
-		if err == nil {
-			err = read(results)
-		}
-		if closed := results.Close(); err == nil {
-			err = closed
-		}
+	}
+	batch.Queue(sql, args...)
+	results := q.SendBatch(ctx, batch)
+	_, err := results.Exec()
+	if err == nil {
+		err = read(results)
+	}
+	if closed := results.Close(); err == nil {
+		err = closed
 	}
 	var pgErr *pgconn.PgError
 	switch {
