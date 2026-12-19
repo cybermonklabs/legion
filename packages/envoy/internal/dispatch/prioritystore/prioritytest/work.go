@@ -398,7 +398,7 @@ func PickWriteTargets(t testing.TB, q store.Queryer, raw RawRows, members []Memb
 // so it is the newest under each priority the issue advances, and a read dates those priorities
 // only by probing it. It stops t where no row of issue is left with its pair behind, since a read
 // would then probe nothing; what names the database, for the messages. Its insert is the one of this
-// package that api's TestOnlyTheBrokerInsertsEvents counts (fixtureEventInserts).
+// package that the code-rule analyzer eventinsert counts (eventinsert.Writers).
 func AppendLeavingThePairBehind(t testing.TB, q store.Queryer, issue, what string) int {
 	t.Helper()
 	ctx := t.Context()
