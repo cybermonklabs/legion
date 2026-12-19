@@ -3907,8 +3907,9 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		return versionWriteResult{}, taskErr
 	}
 	// The totals of this rendering, which the next edit of it reads rather than measuring a block
-	// it does not touch (version_totals.go).
-	if err := storeVersionTotals(ctx, tx, artifactID, version.Number, markdown, rendered.layout); err != nil {
+	// it does not touch: an agent edit's as its splice carried them, any other writer's measured
+	// here (version_totals.go).
+	if err := recordVersionTotals(ctx, tx, artifactID, version.Number, markdown, tree, rendered.layout); err != nil {
 		return versionWriteResult{}, err
 	}
 	// The version's references, its mentions' excerpts and its blocks are indexed from the render

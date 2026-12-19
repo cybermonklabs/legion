@@ -148,6 +148,10 @@ func TestAnAgentEditStoresTheTotalsOfTheRenderingItWrites(t *testing.T) {
 func TestAnEditOfAnUntotalledRenderingMeasuresItOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID := versionTotalsRoom(t)
+	// A rendering the index pass has not reached yet: no version holds its totals.
+	if _, err := service.store.Pool.Exec(context.Background(), `delete from document_version_totals where artifact_id = $1`, artifactID); err != nil {
+		t.Fatalf("clear the stored totals of document %s: %v", artifactID, err)
+	}
 	owed := func(work blockWork) int {
 		count := 0
 		for _, whole := range work.Whole {
@@ -176,4 +180,29 @@ func TestAnEditOfAnUntotalledRenderingMeasuresItOnce(t *testing.T) {
 	if got, stored := storedTotals(t, service, artifactID, markdown); !stored || got != want {
 		t.Errorf("after the second edit the stored totals are %+v (%t); a measure of its rendering sums to %+v", got, stored, want)
 	}
+}
+
+// A version a browser's commit leads to, written by its settlement, stores the totals of its
+// rendering as its index pass records them (recordVersionTotals), so the agent edit after it
+// measures none of its blocks: no whole read with the cause owed totals, nor any other.
+func TestABrowserSavedVersionStoresTheTotalsTheNextEditReads(t *testing.T) {
+	t.Parallel()
+	service, artifactID := versionTotalsRoom(t)
+	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children[0].Children[0].Text = "Intro paragraph the browser rewrote."
+		return tree
+	})
+	settleNow(service, artifactID)
+	markdown, want := measuredTotalsOf(t, service, artifactID)
+	if got, stored := storedTotals(t, service, artifactID, markdown); !stored || got != want {
+		t.Fatalf("the browser's settled version stored the totals %+v (%t); a measure of its rendering %q sums to %+v", got, stored, markdown, want)
+	}
+	if _, err := editCostApply(service, artifactID, []model.EditOp{{Op: "replace", Find: "Tail paragraph closes it.", With: "Tail paragraph ends it."}}, nil); err != nil {
+		t.Fatalf("the agent edit answered %v, want it taken", err)
+	}
+	work, held := readBlockWork(t, service)
+	if !held {
+		t.Fatal("this tree's document service records no block work")
+	}
+	editWorkNoWhole(t, "the agent edit after the browser's settled version", work)
 }

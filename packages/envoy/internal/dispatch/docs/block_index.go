@@ -1391,6 +1391,10 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 	if err != nil {
 		return model.Event{}, err
 	}
+	// The totals of the version's rendering, which the next agent edit of it reads (version_totals.go).
+	if err := recordVersionTotals(ctx, tx, artifactID, version, markdown, tree, nil); err != nil {
+		return model.Event{}, err
+	}
 	// The index's writes precede the read of what they leave unstamped. Sealing the queue also
 	// makes the publication batch below run at once, before the caller commits.
 	if ledger := queueFor(ctx, tx); ledger != nil {

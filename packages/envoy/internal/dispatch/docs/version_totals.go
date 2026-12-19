@@ -34,6 +34,10 @@ const wholeCauseOwedTotals = "owed totals"
 // the layout of its rendering holds neither its blocks' records nor totals (writeVersionTx).
 const wholeCauseNoTaskCounts = "no task counts"
 
+// wholeCauseVersionTotals marks the measure of every block of a version's rendering its index
+// pass makes where the writer carried no totals of it (recordVersionTotals).
+const wholeCauseVersionTotals = "version totals"
+
 // heldTotals is the stored totals of one rendering, markdown, of the document a write holds.
 type heldTotals struct {
 	markdown string
@@ -162,4 +166,46 @@ func storeVersionTotals(ctx context.Context, tx pgx.Tx, artifactID string, numbe
 		values ($1, $2, $3, $4)
 		on conflict (artifact_id, markdown_sha256) do nothing`,
 		artifactID, markdownSum(markdown), number, raw)
+}
+
+// recordVersionTotals stores the totals of version number of artifactID, whose rendering is
+// markdown, as the version's index pass records them whoever wrote the version - an agent edit, a
+// browser's settlement, a cold write or a seed - so the next agent edit of that rendering measures
+// none of its blocks (Main's decision on INFRA-7430, dispatch://INFRA-7430/comment/fd6a045d-2de2-452a-b5c6-6ba6a3a18c99).
+// The totals an agent edit's splice carries are stored as they stand (storeVersionTotals).
+// Otherwise every block of tree, the tree markdown was rendered from, is measured
+// (pmdoc.Layout.WithMeasuredTotals) over layout, the layout of that render, or over a render of
+// tree where the caller holds none, which must write markdown itself. Nothing is stored where tree
+// is nil, holds a block the write did not read, or renders other bytes: the next edit of that
+// rendering then measures it once (measureOwedTotals).
+func recordVersionTotals(ctx context.Context, tx pgx.Tx, artifactID string, number int, markdown string, tree *pmdoc.Node, layout *pmdoc.Layout) error {
+	if _, held := layout.DocumentTotals(); held || tree == nil {
+		return storeVersionTotals(ctx, tx, artifactID, number, markdown, layout)
+	}
+	for _, block := range tree.Children {
+		if block.Unfilled() {
+			// A sparse edit whose splice could not keep the totals: measuring the blocks before
+			// its first unread one would be work the edit stores nothing of.
+			return nil
+		}
+	}
+	if layout == nil {
+		rendered, _, own, err := pmdoc.RenderWithLayout(tree)
+		if err != nil || rendered != markdown {
+			return nil
+		}
+		layout = own
+	}
+	done := wholeRenderAt("MeasureVersionTotals", wholeCauseVersionTotals)
+	measured, err := layout.WithMeasuredTotals(markdown, func(index int) (*pmdoc.Node, error) {
+		if index >= len(tree.Children) {
+			return nil, fmt.Errorf("%w: the tree holds no block %d", pmdoc.ErrSchema, index)
+		}
+		return tree.Children[index], nil
+	})
+	done()
+	if err != nil {
+		return nil
+	}
+	return storeVersionTotals(ctx, tx, artifactID, number, markdown, measured)
 }

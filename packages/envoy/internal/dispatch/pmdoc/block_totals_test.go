@@ -1,6 +1,9 @@
 package pmdoc
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 // totalsCopy is an edit's copy of doc's rendering holding totals, the totals of the measured
 // layout of the same rendering, with the blocks change replaces or deletes measured into it, as
@@ -124,4 +127,68 @@ func TestATotalsCopyAnswersAsTheMeasuredLayout(t *testing.T) {
 // fourOf is Layout.Measure's four answers as one comparable value.
 func fourOf(weight, nodes, padding int, size DocumentSize) [4]any {
 	return [4]any{weight, nodes, padding, size}
+}
+
+// A block the edit could not measure - its node writes other bytes than the rendering holds for
+// it, which MeasureBlock refuses (docs' sparseBatch.fill then leaves it unmeasured) - sends every
+// verdict that needs its record to its whole path: the read-backs decide nothing, the splice's
+// copy holds no totals, so the version written of it stores none, and the stored verdict names a
+// cause for the whole judgment.
+func TestABlockTheEditCouldNotMeasureSendsItsVerdictsWhole(t *testing.T) {
+	t.Parallel()
+	tree, err := Parse("Alpha paragraph opens.\n\nBravo paragraph follows.\n\nCharlie paragraph closes.\n")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	measured := renderingOf(t, tree)
+	totals, _ := measured.layout.DocumentTotals()
+	markdown, offsets, layout, err := RenderWithLayout(tree)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	other, err := Parse("A paragraph the rendering does not hold.\n")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	var change blockChange
+	for _, candidate := range editCostChanges(t, tree, countingMint("unmeasured")) {
+		if candidate.name == "block 1 changed" {
+			change = candidate
+		}
+	}
+	if change.next == nil {
+		t.Fatal("the corpus generator made no change of block 1")
+	}
+	copy := layout.WithDocumentTotals(totals)
+	if err := copy.MeasureBlock(markdown, 1, other.Children[0]); !errors.Is(err, ErrSchema) {
+		t.Fatalf("MeasureBlock of a node writing other bytes = %v, want ErrSchema", err)
+	}
+	if copy.WriteReadsBackFromBlocks(tree, change.next, change.runs) {
+		t.Error("WriteReadsBackFromBlocks decided with the replaced block unmeasured")
+	}
+	if _, decided := copy.ReadsBackFromBlocks(tree, change.next, change.runs); decided {
+		t.Error("ReadsBackFromBlocks decided with the replaced block unmeasured")
+	}
+	read := func(index int) (*Node, error) { return change.next.Children[index], nil }
+	_, _, next, ok, _, _ := copy.AgentSplice(markdown, offsets, change.runs, read)
+	if !ok {
+		t.Fatal("the splice declined the change")
+	}
+	if next.HoldsDocumentTotals() {
+		t.Error("the splice's copy holds totals although the block it replaced was not measured")
+	}
+	if _, cause := next.StoredVerdictFromBlocks(copy, tree, change.next); cause == "" {
+		t.Error("the stored verdict decided with the replaced block unmeasured")
+	}
+	// Control: with the block measured, the same copy decides each of them.
+	decided := layout.WithDocumentTotals(totals)
+	if err := decided.MeasureBlock(markdown, 1, tree.Children[1]); err != nil {
+		t.Fatalf("MeasureBlock of the block as written: %v", err)
+	}
+	if _, ok := decided.ReadsBackFromBlocks(tree, change.next, change.runs); !ok {
+		t.Error("control: ReadsBackFromBlocks decides nothing with the replaced block measured")
+	}
+	if _, _, measuredNext, spliced, _, _ := decided.AgentSplice(markdown, offsets, change.runs, read); !spliced || !measuredNext.HoldsDocumentTotals() {
+		t.Error("control: the splice's copy holds no totals with the replaced block measured")
+	}
 }
