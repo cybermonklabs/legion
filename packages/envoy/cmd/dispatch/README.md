@@ -5654,7 +5654,8 @@ Migration `20261219075635_delivery_runs_jobs_final_attempt` adds `delivery_runs.
 Both stay null until such a listing is stored; no stored row is backfilled, so the first passes after the deploy read the jobs of each completed run once more.
 The previous release names its insert columns and never these, so it keeps working beside this one, and a job row its write changes no longer matches the recorded digest.
 The migration replaces `delivery_runs_changed` so that a write changing only `jobs_complete`, `jobs_final_attempt` or `jobs_final_digest` logs no delivery change, and holds `ACCESS EXCLUSIVE` on `delivery_runs` until its transaction commits.
-`20261219075635_delivery_runs_jobs_final_attempt.down.sql` drops both columns and deletes the version row by hand, with no process of this release serving, in one statement, so under psql's autocommit a failure of the delete leaves both columns and the version row.
+`20261219075635_delivery_runs_jobs_final_attempt.down.sql` puts back `delivery_runs_changed` as `0100_delivery_changes` created it, drops both columns and deletes the version row by hand, with no process of this release serving, in one statement, so under psql's autocommit a failure of the delete leaves the function, both columns and the version row.
+Run it only while this migration is the newest one applied: it puts `0100`'s body back over any later migration's replacement of the function.
 `deploys.run_completed_at` remembers the delivery completion already processed.
 A same-build delivery rerun advances this marker without moving `deployed_at`, so replay cannot replace a later build.
 `check_results.check_subject` and `check_program` default to `''` and retain the check attributes read during recording.

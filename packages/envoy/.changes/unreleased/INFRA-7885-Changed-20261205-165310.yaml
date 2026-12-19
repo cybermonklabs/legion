@@ -10,9 +10,10 @@ body: |-
   ends, and a run whose stored jobs a later write changed, and the first passes after the deploy
   read each completed run's jobs once more. It logs
   `msg="dispatch delivery: reconcile workflow run jobs"` with `jobs_read` and `jobs_skipped`. The
-  by-hand script `20261219075635_delivery_runs_jobs_final_attempt.down.sql` drops both proof
-  columns and deletes its version row in one statement, so a failed version delete under psql
-  autocommit preserves both columns and the version row.
+  by-hand script `20261219075635_delivery_runs_jobs_final_attempt.down.sql` puts back
+  `delivery_runs_changed` as it stood before the migration, drops both proof columns and deletes
+  its version row in one statement, so a failed version delete under psql autocommit preserves the
+  function, both columns and the version row.
   Every GET of the GitHub App client that GitHub answered `200` with an `ETag` is kept in one cache
   in the process, a sixteenth of the memory the process may use and at least 64 MiB, and the next
   GET of the same URL, `Accept` header and scope sends `If-None-Match`, so an unchanged head,

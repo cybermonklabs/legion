@@ -33,6 +33,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -237,7 +238,7 @@ func crSummarizeRecord(st cistore.State) *crRecordSummary {
 		s.ClaimGeneration, s.ClaimVerify = st.Claim.Generation, st.Claim.Verify
 	}
 	for _, check := range st.Checks {
-		if check.Status != "completed" || check.Conclusion != "success" {
+		if check.Status != "completed" || cievidence.Conclusion(check.Conclusion).Class() != cievidence.ClassPass {
 			s.AllSuccessful = false
 		}
 		if check.Status != "completed" {
@@ -246,7 +247,7 @@ func crSummarizeRecord(st cistore.State) *crRecordSummary {
 	}
 	slices.Sort(s.UnfinishedRuns)
 	for id, suite := range st.Suites {
-		if suite.Status != "completed" || suite.Conclusion != "success" {
+		if suite.Status != "completed" || cievidence.Conclusion(suite.Conclusion).Class() != cievidence.ClassPass {
 			s.AllSuccessful = false
 		}
 		if suite.Status != "completed" {

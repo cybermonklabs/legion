@@ -55,10 +55,22 @@ func jobsFinalProofVersionRecorded(t *testing.T, store *Store) bool {
 	return recorded
 }
 
+// deliveryRunsChangedIgnoresProof is whether delivery_runs_changed() ignores jobs_final_attempt, as
+// the up file's body does and 0100_delivery_changes' does not.
+func deliveryRunsChangedIgnoresProof(t *testing.T, store *Store) bool {
+	t.Helper()
+	var body string
+	if err := store.Pool.QueryRow(context.Background(), `select prosrc from pg_proc where proname = 'delivery_runs_changed'`).Scan(&body); err != nil {
+		t.Fatalf("read delivery_runs_changed()'s body: %v", err)
+	}
+	return strings.Contains(body, "'jobs_final_attempt'")
+}
+
 // TestAJobsFinalProofDownMigrationWhoseVersionDeleteFailsChangesNothing: run statement by statement,
 // as psql runs it with autocommit, a down migration whose delete of its version row fails leaves
-// both proof columns and the version row. A release that carries the migration then still finds
-// the columns its jobs queries name, rather than a recorded version whose columns are gone.
+// both proof columns, the version row and the up file's delivery_runs_changed(). A release that
+// carries the migration then still finds the columns its jobs queries name, rather than a recorded
+// version whose columns are gone, and its proof writes still log no delivery change.
 func TestAJobsFinalProofDownMigrationWhoseVersionDeleteFailsChangesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -85,6 +97,9 @@ func TestAJobsFinalProofDownMigrationWhoseVersionDeleteFailsChangesNothing(t *te
 	}
 	if !jobsFinalProofVersionRecorded(t, store) {
 		t.Fatalf("schema_migrations no longer records %d after the refused down migration", jobsFinalProofVersion)
+	}
+	if !deliveryRunsChangedIgnoresProof(t, store) {
+		t.Fatal("delivery_runs_changed() no longer ignores jobs_final_attempt after the refused down migration")
 	}
 }
 
