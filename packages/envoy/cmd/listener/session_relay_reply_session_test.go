@@ -319,8 +319,11 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	frameHeld, releaseFrame := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(releaseFrame) }) }
-	two := startSessionStandInOn(t, s2.connect(t, uri), s2.id, func(relayedFrame) []string {
+	// lateReply is written before frameHeld closes and read only after that close is received.
+	var lateReply string
+	two := startSessionStandInOn(t, s2.connect(t, uri), s2.id, func(frame relayedFrame) []string {
 		if holdFrame.CompareAndSwap(true, false) {
+			lateReply = frame.msg.Reply
 			close(frameHeld)
 			<-releaseFrame
 		}
@@ -451,25 +454,47 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	}
 	again := two.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{again}, held)
+	if lateFrame {
+		// The stand-in's callback takes one message at a time, so epoch 2's delivery queues
+		// behind the held frame and the held frame comes first.
+		if again.msg.Reply != lateReply {
+			t.Fatalf("the first frame after epoch 2 carries reply subject %s, want the held epoch-1 frame's token: %s", again.msg.Reply, lateReply)
+		}
+		t.Logf("the first frame after epoch 2 is the held epoch-1 frame %s, whose token epoch 2 retired", again.msg.Reply)
+	}
 	two.reply(again, relayReplyDone)
+	answeredAfter := 0
+	last := "no read of the consumer answered"
 	testwait.Until(t, fmt.Sprintf("the consumer of %s to hold 0 pending ack with everything through %d acked", s2.id, heldFrame.seq), func() (string, bool) {
 		for {
 			select {
 			case next := <-two.frames:
 				requireFrames(t, []relayedFrame{next}, held)
 				two.reply(next, relayReplyDone)
+				answeredAfter++
 			default:
 				info, err := consumers.Info(ctx, s2.id)
 				if errors.Is(err, bus.ErrSessionConsumerNotFound) {
-					return "no consumer yet", false
+					last = "no consumer yet"
+					return last, false
 				}
 				if err != nil {
+					// ctx ends at the give-up, where Until asks once more: that read's error
+					// is the give-up, which Until names.
+					if ctx.Err() != nil {
+						return fmt.Sprintf("%s; the next read of the consumer had no answer by the give-up: %v", last, err), false
+					}
 					t.Fatalf("read the consumer of %s: %v", s2.id, err)
 				}
-				return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == 0 && info.AckFloor.Stream >= heldFrame.seq
+				last = fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream)
+				return last, info.NumAckPending == 0 && info.AckFloor.Stream >= heldFrame.seq
 			}
 		}
 	})
+	if lateFrame && answeredAfter == 0 {
+		t.Fatalf("the consumer of %s acknowledged the frame at seq %d with no frame answered after the held epoch-1 frame %s: that frame's done, whose token epoch 2 retired, moved it",
+			s2.id, heldFrame.seq, lateReply)
+	}
 
 	if got := s1.refusals(); !slices.Equal(got, []string{refusedSubject}) {
 		t.Fatalf("the server refused s1 publishes to %v, want only s2's reply subject %s", got, refusedSubject)
