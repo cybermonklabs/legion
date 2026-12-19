@@ -343,12 +343,23 @@ func TestSettlementLeavesACopyAtTheDecodeCapAsItWasOnceItsSourceIsResolved(t *te
 // decode cap settlement withholds it: the forged value stays, the room is left byte for byte as it
 // was, its stored history still decodes, and the settlement counts no failure.
 func TestSettlementLeavesADecisionsAttributeAtTheDecodeCapAsItWas(t *testing.T) {
-	ctx := context.Background()
 	logs, logger := testLogger(slog.LevelInfo)
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Before.\n\n:::decision{#d1}\nThe corpus stays on one machine.\n:::\n\nContext.\n")
 	service.settleRoom(artifactID, 0)
+	forgeDecider(t, service, artifactID, "d1")
+
+	settleWithheldAtTheDecodeCap(t, service, artifactID, logs, 1)
+}
+
+// forgeDecider requires the store to hold who decided the decision blockID of artifactID, and has
+// a browser put another person, mallory, on the block's decided_by: a value settlement writes back
+// to the store's (reconcileDecisionBlocks), which adds an item to the document rather than taking
+// one off.
+func forgeDecider(t *testing.T, service *Service, artifactID, blockID string) {
+	t.Helper()
+	ctx := context.Background()
 	if !slices.Contains(decisionServerAttributes(), "decided_by") {
 		t.Fatalf("the decision type's server attributes are %v, want decided_by among them", decisionServerAttributes())
 	}
@@ -356,37 +367,36 @@ func TestSettlementLeavesADecisionsAttributeAtTheDecodeCapAsItWas(t *testing.T) 
 	if err := service.store.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, artifactID).Scan(&refKey); err != nil {
 		t.Fatalf("read the document's reference: %v", err)
 	}
-	// The store holds who decided, so settlement's repair writes that value, not a deletion.
-	deciders, err := graphstore.CurrentOut(ctx, service.store.Pool, refs.BlockNodeKind, refs.BlockAddress(refKey, "d1"), []string{graphstore.TupleDecidedBy})
+	deciders, err := graphstore.CurrentOut(ctx, service.store.Pool, refs.BlockNodeKind, refs.BlockAddress(refKey, blockID), []string{graphstore.TupleDecidedBy})
 	if err != nil || len(deciders) != 1 || deciders[0].ToID == "mallory" {
 		t.Fatalf("the store holds the decided_by %+v (%v), want one decider other than mallory", deciders, err)
 	}
 	editAsPeer(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if node.Type == decisionType {
+			if node.Type == decisionType && node.ID() == blockID {
 				node.Attrs.Block["decided_by"] = "mallory"
 			}
 			return true
 		})
 		return tree
 	})
-
-	settleWithheldAtTheDecodeCap(t, service, artifactID, logs, 1)
 }
 
 // A check's broken ci_check comes off in a repair that deletes it (reconcileCICheckBlocks), which
-// adds no struct, so settlement still writes it on a document at the decode cap: the block loses
-// its ci_check, the document stays within the cap and its stored history decodes, and settlement
-// withholds nothing.
+// adds no struct, so settlement still writes it on a document at the decode cap, while it withholds
+// the repair beside it that would add one, a decision's server attribute: the check loses its
+// ci_check, the decision keeps the forged value, the document stays within the cap and its stored
+// history decodes, and settlement logs the one repair it withheld.
 func TestSettlementStillDeletesABrokenCICheckAtTheDecodeCap(t *testing.T) {
 	logs, logger := testLogger(slog.LevelInfo)
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "Before.\n\n"+ciCheckOf("c1", ciCheckKept)+"\nContext.\n")
+	seedServiceText(t, service, artifactID, "Before.\n\n:::decision{#d1}\nThe corpus stays on one machine.\n:::\n\n"+ciCheckOf("c1", ciCheckKept)+"\nContext.\n")
 	service.settleRoom(artifactID, 0)
 	if checks := liveCIChecks(t, service, artifactID); checks["c1"] == "" {
 		t.Fatalf("the seeded check carries the ci_checks %v, want c1's", checks)
 	}
+	forgeDecider(t, service, artifactID, "d1")
 	// A browser takes the negative control off, which breaks the ci_check's rule.
 	editAsPeer(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 		for _, node := range checkBlockNodes(tree) {
@@ -401,17 +411,21 @@ func TestSettlementStillDeletesABrokenCICheckAtTheDecodeCap(t *testing.T) {
 	before := crdt.EncodeStateAsUpdateV1(room, nil)
 
 	settleAnswered(t, service, artifactID)
-	requireWrittenTo(t, service, artifactID, room, before)
-	if checks := liveCIChecks(t, service, artifactID); checks["c1"] != "" {
-		t.Fatalf("the live document's ci_checks are %v, want c1's taken off", checks)
-	}
 	if structs := countRoomStructs(room); structs > maxUpdateItems {
-		t.Fatalf("settlement carried the room to %d structs, past the %d cap", structs, maxUpdateItems)
+		t.Errorf("settlement carried the room to %d structs, past the %d cap", structs, maxUpdateItems)
 	}
 	requireStoredHistoryDecodes(t, service, artifactID)
-	if lines := withheldRepairLines(logs); lines != "" {
-		t.Fatalf("settlement withheld a deletion that adds no struct:\n%s", lines)
+	requireWrittenTo(t, service, artifactID, room, before)
+	if checks := liveCIChecks(t, service, artifactID); checks["c1"] != "" {
+		t.Errorf("the live document's ci_checks are %v, want c1's taken off", checks)
 	}
+	pmdoc.Walk(liveTree(t, service, artifactID), func(node *pmdoc.Node) bool {
+		if node.Type == decisionType && node.Attrs.Block["decided_by"] != "mallory" {
+			t.Errorf("the decision's decided_by is %v, want the forged mallory left as it was", node.Attrs.Block["decided_by"])
+		}
+		return true
+	})
+	requireWithheldRepairs(t, logs, artifactID, 1)
 }
 
 // parkedFork is a stand-in for a write's fork, decoded with no pending cap of a room's
