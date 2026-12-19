@@ -533,7 +533,9 @@ const (
 // other. That is on purpose, not a parse to restore: the coverage cases "string order against time
 // order", "only empty-time descendants", "empty descendant time" and "unreadable descendant time"
 // (capture_coverage_test.go) measured it on 2.1.310 and 2.1.311. The exit and the step back
-// (stepBack) parse the time, as Claude Code does there.
+// (stepBack) parse the time as RFC 3339, where Claude Code parses it with JavaScript's Date, which
+// takes more forms, such as a time with no zone; the two read alike each time Claude Code writes
+// (new Date().toISOString()) and the repair writes (transcriptTime).
 func (c *claudeResume) leaf() (string, resumeOutcome) {
 	var last, newest, newestAt, checkpoint string
 	var named, explicit, withdrawn bool
