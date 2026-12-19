@@ -21,7 +21,7 @@ import (
 var askCountFill func(t *testing.T, database *store.Store)
 
 // askCountCapture keeps the ask read's count statement as the read sends it: the batch statement
-// that follows the read's plan setting (attachAskReadFields), with its arguments.
+// that follows the read's plan setting (attachAskReadFields' queueLocalSetting), with its arguments.
 type askCountCapture struct {
 	mu     sync.Mutex
 	armed  bool
@@ -50,7 +50,7 @@ func (c *askCountCapture) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data p
 		c.sql, c.args = data.SQL, data.Args
 		return
 	}
-	c.follow = strings.HasPrefix(data.SQL, "set local plan_cache_mode")
+	c.follow = data.SQL == localSettingSQL && len(data.Args) > 0 && data.Args[0] == "plan_cache_mode"
 }
 
 func (c *askCountCapture) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
