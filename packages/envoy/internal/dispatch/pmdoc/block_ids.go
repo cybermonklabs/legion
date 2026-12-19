@@ -31,7 +31,9 @@ func SetBlockIDGenerator(mint func() string) {
 	blockIDGenerator.mint = mint
 }
 
-func mintBlockID() string {
+// MintBlockID is the id the package-level generator gives a block that carries none, as
+// EnsureBlockIDsCount stamps it, for a caller that stamps one block alone.
+func MintBlockID() string {
 	blockIDGenerator.RLock()
 	mint := blockIDGenerator.mint
 	blockIDGenerator.RUnlock()
@@ -169,7 +171,7 @@ func BlockIDRepairCount(tree *Node) (repairs int) {
 // peers' merged edits or a client running no such rule left, and the settlement repairs it
 // whatever made it.
 func EnsureBlockIDsCount(tree *Node) (stamped int) {
-	return ensureBlockIDs(tree, mintBlockID)
+	return ensureBlockIDs(tree, MintBlockID)
 }
 
 // ensureBlockIDs is EnsureBlockIDsCount with mint minting every id it stamps. It walks in

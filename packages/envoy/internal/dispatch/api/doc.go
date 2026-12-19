@@ -128,10 +128,11 @@
 // keeps its bare stored hash and answers no 304.
 //
 // A version read with its blocks (include=blocks, and /api/v1's blocks=true) gives each block the
-// same id on each read, the id its stored text names or one named from the stored text and the
-// block's place (docs.VersionRenderingBlocks), so an unchanged version with include=blocks answers
-// 304. For the same reason the /api/v1 blocks reads of an issue's and a project's artifact, read at
-// a past time (as_of), give a typed block whose stored text names no id the same id on each read.
+// same id on each read: the id its stored text names, or one derived from the artifact and the
+// block's content (docs.VersionBlocks), so an unchanged version with include=blocks answers 304.
+// The /api/v1 blocks reads of an issue's and a project's artifact read at a past time (as_of)
+// name a typed block whose stored text names no id from the stored text and the block's place
+// (docs.VersionRenderingBlocks), the same id on each read.
 //
 // # API v1 deprecation and successors
 //

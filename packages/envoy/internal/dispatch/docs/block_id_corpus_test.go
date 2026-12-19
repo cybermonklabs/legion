@@ -17,9 +17,10 @@ import (
 )
 
 // blockIDCorpusKinds are the kinds of change the spec's Design names for the shared corpus, each
-// of which at least one case stands for. A corpus that lost a kind would still pass every case it
-// kept, so the inventory is asserted before any case runs. The one-side cases name kinds of their
-// own (an upload, a settlement, a paste), which are no part of this list.
+// of which at least one case with a Go form stands for, as tests/block-id-corpus.test.ts holds
+// them for the browser forms: a corpus that lost a kind on one side would still pass every case
+// it kept, so the inventory is asserted before any case runs. The one-side cases name kinds of
+// their own (an upload, a settlement, a paste), which are no part of this list.
 var blockIDCorpusKinds = []string{
 	"copy-above", "copy-below", "copy-far", "copy-equal", "copy-with-a-difference",
 	"split-start", "split-middle", "split-end", "split-by-blocks", "split-by-split-block",
@@ -95,13 +96,13 @@ type blockIDCorpusForm struct {
 	Markdown    string         `json:"markdown"`
 }
 
-// The shared corpus of dispatch://INFRA-7439 R1 holds, for each change, the id every block holds
-// after it, and this is the Go side running each of its Go forms: the document is seeded and each
-// block given its label as its id, the form's edit is made through the document service, and the
-// room's tree is read right after the write, before any settlement, and again after one. Both
-// reads answer the case, since the write itself gives each block the id the rule names and the
-// settlement finds nothing to repair. The browser runner reads the same file and runs the browser
-// forms; neither side reads the other's output.
+// The shared corpus holds, for each change, the id every block holds after it, and this is the Go
+// side running each of its Go forms: the document is seeded and each block given its label as its
+// id, the form's edit is made through the document service, and the room's tree is read right
+// after the write, before any settlement, and again after one. Both reads answer the case, since
+// the write itself gives each block the id the rule names and the settlement finds nothing to
+// repair. The browser runner reads the same file and runs the browser forms; neither side reads
+// the other's output.
 func TestTheSharedBlockIDCorpusKeepsEachIDOnTheBlockItsCaseNames(t *testing.T) {
 	t.Parallel()
 	corpus := readBlockIDCorpus(t)
@@ -125,9 +126,9 @@ func TestTheSharedBlockIDCorpusKeepsEachIDOnTheBlockItsCaseNames(t *testing.T) {
 	t.Logf("the corpus holds %d cases; this side ran %d Go forms", len(corpus.Cases), forms)
 }
 
-// requireBlockIDCorpusInventory fails where the corpus holds no case of a kind the spec's Design
-// names, where a case names no kind, or where a case holds forms on one side alone without naming
-// that side as its own.
+// requireBlockIDCorpusInventory fails where no case with a Go form stands for a kind the spec's
+// Design names, where a case names no kind, or where a case holds forms on one side alone without
+// naming that side as its own.
 func requireBlockIDCorpusInventory(t *testing.T, corpus blockIDCorpus) {
 	t.Helper()
 	if len(corpus.Cases) == 0 {
@@ -138,8 +139,10 @@ func requireBlockIDCorpusInventory(t *testing.T, corpus blockIDCorpus) {
 		if len(test.Kinds) == 0 {
 			t.Errorf("case %s names no kind of change", test.Name)
 		}
-		for _, kind := range test.Kinds {
-			kinds[kind] = true
+		if len(test.Go) > 0 {
+			for _, kind := range test.Kinds {
+				kinds[kind] = true
+			}
 		}
 		switch {
 		case test.Only != "" && test.Only != "go" && test.Only != "browser":
@@ -159,7 +162,7 @@ func requireBlockIDCorpusInventory(t *testing.T, corpus blockIDCorpus) {
 	}
 	for _, kind := range blockIDCorpusKinds {
 		if !kinds[kind] {
-			t.Errorf("the shared corpus holds no case of the kind %q the spec's Design names", kind)
+			t.Errorf("no case of the shared corpus with a Go form stands for the kind %q the spec's Design names", kind)
 		}
 	}
 	if t.Failed() {

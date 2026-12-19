@@ -500,8 +500,9 @@ filegroup(
 # tests/task-form-fixtures.ts, the hard-break grid for tests/hard-break-before-html.test.ts, the
 # directive-like text table for tests/directive-like-text.test.ts, the paragraph line verdicts
 # table for tests/paragraph-line-verdicts.test.ts, the span escape table for
-# tests/span-escape.test.ts, the typed-block parity table for tests/typed-block-parity.test.ts, and
-# the engine answers, whose named-markdown rows carry Go's writing of each autolink row to
+# tests/span-escape.test.ts, the typed-block parity table for tests/typed-block-parity.test.ts,
+# the shared block-id corpus for tests/block-id-corpus.test.ts, and the engine answers, whose
+# named-markdown rows carry Go's writing of each autolink row to
 # src/tests/autolink-backslash.test.ts.
 # keep
 filegroup(

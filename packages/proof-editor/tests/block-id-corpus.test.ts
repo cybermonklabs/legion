@@ -1,5 +1,5 @@
-// The browser side of the shared block-id corpus of dispatch://INFRA-7439 R1: one duplicated-id
-// rule in Go and in the browser editor, read from the one case file both suites read
+// The browser side of the shared block-id corpus: one duplicated-id rule in Go and in the browser
+// editor, read from the one case file both suites read
 // (packages/envoy/internal/dispatch/pmdoc/testdata/block-id-corpus.json, whose "about" says what
 // each field holds). Each case gives the document before a change, with each block's id, and the
 // id every block holds after it; each side makes that change with its own edits and reads the
@@ -50,10 +50,10 @@ const CORPUS_PATH = new URL(
 );
 
 /** The kinds of change the spec's Design names for the shared corpus, each of which at least one
- *  case stands for, as packages/envoy/internal/dispatch/docs/block_id_corpus_test.go holds them
- *  on its side: a corpus that lost a kind would still pass every case it kept, so the inventory
- *  is asserted beside the cases. The one-side cases name kinds of their own (an upload, a
- *  settlement, a paste), which are no part of this list. */
+ *  browser form stands for, as packages/envoy/internal/dispatch/docs/block_id_corpus_test.go
+ *  holds the Go forms to: a corpus that lost a kind on one side would still pass every case it
+ *  kept, so the inventory is asserted beside the cases. The one-side cases name kinds of their own
+ *  (an upload, a settlement, a paste), which are no part of this list. */
 const KINDS: readonly string[] = [
   "copy-above",
   "copy-below",
@@ -746,11 +746,15 @@ const everyForm = corpus.cases.flatMap((oneCase) =>
 const ran = new Set<string>();
 
 describe("each case of the shared block-id corpus keeps each id on the block it names", () => {
-  test("the corpus holds a case of each kind of change the rule names", () => {
-    const kinds = new Set(corpus.cases.flatMap((oneCase) => oneCase.kinds));
+  test("the corpus holds a browser form of each kind of change the rule names", () => {
+    // Counted over the cases this side runs: a kind held by Go's forms alone would otherwise
+    // pass here with no browser form of it.
+    const kinds = new Set(
+      corpus.cases.filter((oneCase) => oneCase.browser.length > 0).flatMap((oneCase) => oneCase.kinds)
+    );
     expect(
       KINDS.filter((kind) => !kinds.has(kind)),
-      "the kinds of change no case of the corpus stands for"
+      "the kinds of change no browser form of the corpus stands for"
     ).toEqual([]);
     for (const oneCase of corpus.cases) {
       expect(oneCase.kinds, `the case ${oneCase.name} names no kind`).not.toEqual([]);

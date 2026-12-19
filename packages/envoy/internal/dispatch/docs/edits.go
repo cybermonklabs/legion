@@ -4339,7 +4339,7 @@ func carryReplacedBlockIDs(next *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range
 	blocks := writtenBlockOrder(next)
 	if halves := splitHalves(blocks, at, r, fragment); len(halves) > 0 {
 		for _, half := range halves[1:] {
-			mintFreshBlockID(half)
+			half.SetID(pmdoc.MintBlockID())
 		}
 		return
 	}
@@ -4352,22 +4352,6 @@ func carryReplacedBlockIDs(next *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range
 	if written := blockWithID(next, fragment.Children[0].ID(), "paragraph"); written != nil {
 		written.SetID(held)
 	}
-}
-
-// mintFreshBlockID gives block the id pmdoc mints for a block carrying none (freshBlockID). It
-// stamps that block alone, so the rest of the document is left as it is: a repeat the document
-// already carried is settlement's to repair, not a write's.
-func mintFreshBlockID(block *pmdoc.Node) {
-	block.SetID(freshBlockID())
-}
-
-// freshBlockID is the id pmdoc mints for a block that carries none (EnsureBlockIDs), read from a
-// block of its own so that stamping one block reads and changes no other: EnsureBlockIDs over a
-// subtree would also re-mint a repeat held inside it, which is the settlement's to repair.
-func freshBlockID() string {
-	block := &pmdoc.Node{Type: "paragraph"}
-	pmdoc.EnsureBlockIDs(block)
-	return block.ID()
 }
 
 // stampWrittenBlockIDs gives an id of its own to each block with none among the document-level
@@ -4394,7 +4378,7 @@ func stampWrittenBlockIDs(before, after *pmdoc.Node) {
 				return true
 			}
 			if node.ID() == "" {
-				mintFreshBlockID(node)
+				node.SetID(pmdoc.MintBlockID())
 			}
 			return true
 		})

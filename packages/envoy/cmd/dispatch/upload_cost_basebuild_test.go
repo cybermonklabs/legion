@@ -28,9 +28,11 @@ import (
 
 // costShape is a document and a whole-document upload over it whose pairing costs most where the
 // pairing is weakest: many blocks of one content, or of one text and different attributes, or a
-// reversal, whose change is the whole document.
+// reversal, whose change is the whole document. quotes are words the live text repeats, which the
+// anchored comments of anchoredUploadTimes quote, one occurrence each.
 type costShape struct {
 	name, live, upload string
+	quotes             []string
 }
 
 func costShapes(t *testing.T) []costShape {
@@ -60,18 +62,19 @@ func costShapes(t *testing.T) []costShape {
 		return shortParagraph(index)
 	})
 	return []costShape{
-		{name: "an unchanged table of 2,000 rows", live: table.String(), upload: table.String()},
-		{name: "6,000 equal paragraphs, their unique ends swapped", live: paragraphs("Start unique.", "End unique."), upload: paragraphs("End unique.", "Start unique.")},
-		{name: "4,000 named callouts of one body, a paragraph inserted", live: callouts.String(), upload: "Inserted.\n\n" + callouts.String()},
-		{name: "6,000 code blocks of one text in distinct languages, a paragraph inserted", live: code.String(), upload: "Inserted.\n\n" + code.String()},
-		{name: "6,000 code blocks of one text in distinct languages, the first and the last swapped", live: code.String(), upload: swapEnds(code.String())},
-		{name: "6,000 unique paragraphs, reversed", live: joinParagraphs(unique), upload: joinParagraphs(reversedParagraphs(unique))},
-		{name: "6,000 paragraphs of 3,000 texts each written twice, reversed", live: joinParagraphs(twice), upload: joinParagraphs(reversedParagraphs(twice))},
-		{name: fmt.Sprintf("%d short unique paragraphs, as many as one upload may hold, reversed", most), live: joinParagraphs(short), upload: joinParagraphs(reversedParagraphs(short))},
+		{name: "an unchanged table of 2,000 rows", live: table.String(), upload: table.String(), quotes: []string{"item", "same value"}},
+		{name: "6,000 equal paragraphs, their unique ends swapped", live: paragraphs("Start unique.", "End unique."), upload: paragraphs("End unique.", "Start unique."), quotes: []string{"Same paragraph"}},
+		{name: "4,000 named callouts of one body, a paragraph inserted", live: callouts.String(), upload: "Inserted.\n\n" + callouts.String(), quotes: []string{"One body"}},
+		{name: "6,000 code blocks of one text in distinct languages, a paragraph inserted", live: code.String(), upload: "Inserted.\n\n" + code.String(), quotes: []string{"same code"}},
+		{name: "6,000 code blocks of one text in distinct languages, the first and the last swapped", live: code.String(), upload: swapEnds(code.String()), quotes: []string{"same code"}},
+		{name: "6,000 unique paragraphs, reversed", live: joinParagraphs(unique), upload: joinParagraphs(reversedParagraphs(unique)), quotes: []string{"words of its own"}},
+		{name: "6,000 paragraphs of 3,000 texts each written twice, reversed", live: joinParagraphs(twice), upload: joinParagraphs(reversedParagraphs(twice)), quotes: []string{"written twice"}},
+		{name: fmt.Sprintf("%d short unique paragraphs, as many as one upload may hold, reversed", most), live: joinParagraphs(short), upload: joinParagraphs(reversedParagraphs(short)), quotes: []string{"Short-"}},
 		{
 			name:   fmt.Sprintf("%d short paragraphs, every tenth TBD., the first half's unique ones reversed, the first written as TBD. and the last changed", most),
 			live:   joinParagraphs(tbd),
 			upload: joinParagraphs(firstHalfReversed(tbd, "TBD.")),
+			quotes: []string{"Short-", "TBD"},
 		},
 	}
 }
@@ -275,6 +278,111 @@ func TestAReuploadCostsAtMostTwiceTheBase(t *testing.T) {
 		t.Logf("%s: the upload took %s at this head and %s under the base release", shape.name, atHead[index], atBase[index])
 		if atHead[index] > 2*atBase[index] {
 			t.Errorf("%s: the upload took %s at this head, more than twice the base release's %s", shape.name, atHead[index], atBase[index])
+		}
+	}
+}
+
+// anchoredComments is how many comments anchoredUploadTimes anchors across each live document.
+const anchoredComments = 3_000
+
+// anchorsOf is anchoredComments places of shape's quotes in its live text, spread evenly over
+// every occurrence of each: the quote and its occurrence, counted from 0 as an anchor's
+// occurrence is.
+func anchorsOf(t *testing.T, shape costShape) []map[string]any {
+	t.Helper()
+	type place struct {
+		quote      string
+		occurrence int
+	}
+	var places []place
+	for _, quote := range shape.quotes {
+		for occurrence := range strings.Count(shape.live, quote) {
+			places = append(places, place{quote: quote, occurrence: occurrence})
+		}
+	}
+	if len(places) < anchoredComments {
+		t.Fatalf("%s: its quotes stand %d times, want at least %d", shape.name, len(places), anchoredComments)
+	}
+	anchors := make([]map[string]any, anchoredComments)
+	for index := range anchors {
+		at := places[index*len(places)/anchoredComments]
+		anchors[index] = map[string]any{"quote": at.quote, "occurrence": at.occurrence}
+	}
+	return anchors
+}
+
+// anchoredUploadTimes is uploadTimes with anchoredComments comments anchored across each live
+// document before its upload, so each timed upload also writes its stand-ins and anchors again:
+// one timed upload of each shape on each side, since the upload orphans or moves the comments
+// it is timed with, the servers taking their turns as in uploadTimes.
+func anchoredUploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.Duration {
+	t.Helper()
+	ctx := context.Background()
+	servers := make([]timedServer, len(binaries))
+	times := make([][]time.Duration, len(binaries))
+	for side, binary := range binaries {
+		servers[side] = startTimedServer(t, ctx, binary)
+		times[side] = make([]time.Duration, len(shapes))
+	}
+	for index, shape := range shapes {
+		name := fmt.Sprintf("anchored-%d.md", index)
+		anchors := anchorsOf(t, shape)
+		issues, artifacts := make([]string, len(servers)), make([]string, len(servers))
+		for side, server := range servers {
+			p := server.process
+			issues[side], _ = createCensusIssue(t, p, "COST", "An anchored upload timed: "+shape.name, "The issue of a timed document.\n")
+			body := p.call(t, http.MethodPost, "/api/v1/issues/"+issues[side]+"/artifacts",
+				encodeJSON(t, map[string]any{"name": name, "content": shape.live}), http.StatusCreated)
+			var stored struct {
+				Artifact struct {
+					ID string `json:"id"`
+				} `json:"artifact"`
+			}
+			if err := json.Unmarshal(body, &stored); err != nil || stored.Artifact.ID == "" {
+				t.Fatalf("decode the upload of %s: %v: %s", name, err, body)
+			}
+			artifacts[side] = stored.Artifact.ID
+			settledAndIndexed(t, ctx, server, artifacts[side])
+			for number, anchor := range anchors {
+				anchor["artifact"] = artifacts[side]
+				p.call(t, http.MethodPost, "/api/v1/issues/"+issues[side]+"/comments", encodeJSON(t, map[string]any{
+					"body": fmt.Sprintf("Anchored comment %d.", number+1), "anchor": anchor,
+				}), http.StatusCreated)
+			}
+		}
+		for side, server := range servers {
+			settledAndIndexed(t, ctx, server, artifacts[side])
+		}
+		for side, server := range servers {
+			for other, quiet := range servers {
+				settledAndIndexed(t, ctx, quiet, artifacts[other])
+			}
+			started := time.Now()
+			answer := server.process.send(t, http.MethodPost, "/api/v1/issues/"+issues[side]+"/artifacts",
+				encodeJSON(t, map[string]any{"name": name, "content": shape.upload}), asUser(dispatchTestLogin))
+			times[side][index] = time.Since(started)
+			if answer.status != http.StatusCreated && answer.status != http.StatusOK {
+				t.Fatalf("upload %s (%s): %s", name, shape.name, answer)
+			}
+		}
+	}
+	return times
+}
+
+// Each upload of TestAReuploadCostsAtMostTwiceTheBase, over a document holding 3,000 comments
+// anchored across it, takes at most twice the time of the same upload under the base release, so
+// the stand-ins and the anchor step the upload runs for them stay within the bound (c-upload-ids,
+// the cost).
+func TestAnAnchoredReuploadCostsAtMostTwiceTheBase(t *testing.T) {
+	shapes := costShapes(t)
+	base := baseRelease(t)
+	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
+	times := anchoredUploadTimes(t, []string{base, head}, shapes)
+	atBase, atHead := times[0], times[1]
+	for index, shape := range shapes {
+		t.Logf("%s, %d anchored comments: the upload took %s at this head and %s under the base release", shape.name, anchoredComments, atHead[index], atBase[index])
+		if atHead[index] > 2*atBase[index] {
+			t.Errorf("%s, %d anchored comments: the upload took %s at this head, more than twice the base release's %s", shape.name, anchoredComments, atHead[index], atBase[index])
 		}
 	}
 }

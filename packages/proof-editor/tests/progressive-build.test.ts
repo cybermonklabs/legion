@@ -596,7 +596,7 @@ describe("a document built in batches", () => {
   // drawn stand in the Yjs document and not in the editor, so a block pasted under the id of one
   // of them is a second holder of that id for the server, which the browser is the one to repair
   // (a browser repairs the repeats of its own edits before it sends them). The
-  // block-id plugin reads those blocks through `undrawnOf` (src/progressive-build.ts) for the ids
+  // block-id plugin reads those blocks through `undrawnOf` (src/undrawn-blocks.ts) for the ids
   // the transaction wrote, and counts an id one of them holds as held outside the edit, so every
   // copy of it in the edit takes a fresh id. Each row reads the Yjs document at once, in the held
   // task, which is what the server would be sent.
@@ -710,10 +710,10 @@ describe("a document built in batches", () => {
 
   // What a copy of a comment's words means while the build runs: the comment's mark stays on the
   // text that held it, and a copy pasted elsewhere loses it while the mark still covers other
-  // text (dispatch://INFRA-7439 R3) - which, while the build runs, includes the text of the
-  // blocks the batches have not drawn, which stand in the Yjs document and not in the editor. The
-  // copied-mark plugin reads them through `undrawnOf` (src/progressive-build.ts), so the paste the
-  // build writes to the Yjs document in the same dispatch carries no copy of the mark.
+  // text - which, while the build runs, includes the text of the blocks the batches have not
+  // drawn, which stand in the Yjs document and not in the editor. The copied-mark plugin reads
+  // them through `undrawnOf` (src/undrawn-blocks.ts), so the paste the build writes to the Yjs
+  // document in the same dispatch carries no copy of the mark.
   test("a copy pasted while the build runs carries no mark of a comment on a block not drawn yet", async () => {
     let held: WrittenBlock[] = [];
     let adopted: WrittenBlock[] = [];

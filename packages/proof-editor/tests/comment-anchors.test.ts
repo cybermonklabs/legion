@@ -1,8 +1,8 @@
 // Where a comment's mark stands in the browser editor after its anchored paragraph is split,
-// joined or deleted (dispatch://INFRA-7439 R3): the mark stays on its own words, or no text holds
-// it, and a later edit that types the same words elsewhere brings it back nowhere; an undo of the
-// delete puts it back on its words, as an explicit restoration of the mark does. The server reads
-// where the mark stands (its anchor refresh), so these rows hold the browser's half of that read.
+// joined or deleted: the mark stays on its own words, or no text holds it, and a later edit that
+// types the same words elsewhere brings it back nowhere; an undo of the delete puts it back on its
+// words, as an explicit restoration of the mark does. The server reads where the mark stands (its
+// anchor refresh), so these rows hold the browser's half of that read.
 import { describe, expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";

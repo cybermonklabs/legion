@@ -1,9 +1,8 @@
-// The browser editor keeps a comment's, a suggestion's or an ask's mark on the text that held it
-// (dispatch://INFRA-7439 R3): where text arrives from the clipboard or a drop, the editor removes
-// such a mark from the arriving text while the mark's id still covers other text, and keeps it
-// where the arriving text is the mark's own text put back - a cut's paste, a drag that moves, a
-// paste over the original, an undo. One row per event, each in the real editor, reading where the
-// mark stands.
+// The browser editor keeps a comment's, a suggestion's or an ask's mark on the text that held it:
+// where text arrives from the clipboard or a drop, the editor removes such a mark from the
+// arriving text while the mark's id still covers other text, and keeps it where the arriving text
+// is the mark's own text put back - a cut's paste, a drag that moves, a paste over the original,
+// an undo. One row per event, each in the real editor, reading where the mark stands.
 import { describe, expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
