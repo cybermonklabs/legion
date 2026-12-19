@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/notice"
@@ -12,8 +13,8 @@ import (
 // roleNotice is one message an outbox row carries to a role of its issue, which the notice core
 // decides (runNotice): a role message, a conflict notice, a phase-ended message, a hook or cap
 // prompt, an update round's ask, a merge-forward message and a merge-queue removal. The core
-// publishes it to the role's topic and asks Envoy to keep it for the role's next session
-// (publishKept, noticeKeep), starts a released role, and sends it to the controller when the role
+// publishes it to the role's topic and asks Envoy to keep it for the role's next session for the
+// part of Envoy's keep left at the role (publishKept, the core's KeepFor), starts a released role, and sends it to the controller when the role
 // cannot take it (a failed or retired claim, a role nobody holds, a suspended claim, an issue out
 // of the workflow, a paused project, a refusal of the publish) and when no session took it within
 // Envoy's keep. No message to a role is dropped, kept by the row for an hour, or left unpublished
@@ -35,8 +36,9 @@ type roleNotice struct {
 	// end of Envoy's keep (no withdraw, the decision of 2026-12-18 on INFRA-3570).
 	hold func(ctx context.Context) error
 	// publish replaces the plain kept publish where the message's publish is a step of the role's
-	// machine (an update round's ask); nil publishes the message kept.
-	publish func(ctx context.Context, role string) (deliveryAnswer, error)
+	// machine (an update round's ask), asking Envoy to keep it for keep; nil publishes the message
+	// kept.
+	publish func(ctx context.Context, role string, keep time.Duration) (deliveryAnswer, error)
 	// startHold holds the start of a released role (a design gate); nil holds nothing.
 	startHold func(ctx context.Context) error
 	// taken records a publish a session took or Envoy kept; nil records nothing.
@@ -61,16 +63,16 @@ func (r *outbox) runRoleNotice(ctx context.Context, row record.OutboxRow, m role
 		target: notice.RoleTarget(string(m.token)),
 		kind:   notice.Plain,
 		what:   m.what,
-		deliver: func(ctx context.Context, role string) (deliveryAnswer, error) {
+		deliver: func(ctx context.Context, role string, keep time.Duration) (deliveryAnswer, error) {
 			if m.hold != nil {
 				if err := m.hold(ctx); err != nil {
 					return deliveryAnswer{}, err
 				}
 			}
 			if m.publish != nil {
-				return m.publish(ctx, role)
+				return m.publish(ctx, role, keep)
 			}
-			delivery, err := r.publishKept(ctx, notify.RoleTopicPrefix+role, m.message, payload, key)
+			delivery, err := r.publishKept(ctx, notify.RoleTopicPrefix+role, m.message, payload, key, keep)
 			return deliveryAnswer{delivery: delivery, published: err}, nil
 		},
 		taken: func(ctx context.Context, _ string, delivery notify.Delivery) error {

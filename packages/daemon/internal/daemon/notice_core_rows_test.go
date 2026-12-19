@@ -36,7 +36,7 @@ import (
 // where no session holds the topic (unhold), a publish that names a keep time is kept and every
 // other is refused for no holder, as the listener refuses a keep that names no source session and
 // no keep time; and every other publish is delivered to the topic's session. It records every
-// publish, refused or not.
+// publish, refused or not, and the keep time each kept publish asked for.
 type coreListener struct {
 	fakeRoleListener
 	mu       sync.Mutex
@@ -44,6 +44,7 @@ type coreListener struct {
 	failures map[string]int
 	unheld   map[string]bool
 	attempts []outboxPublish
+	keeps    map[string][]time.Duration
 }
 
 func (l *coreListener) refuse(topic string, err error) {
@@ -79,6 +80,12 @@ func (l *coreListener) answer(published outboxPublish, keepFor time.Duration) (h
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.attempts = append(l.attempts, published)
+	if published.keep {
+		if l.keeps == nil {
+			l.keeps = map[string][]time.Duration{}
+		}
+		l.keeps[published.topic] = append(l.keeps[published.topic], keepFor)
+	}
 	if err := l.refusals[published.topic]; err != nil {
 		return "", false, err
 	}
@@ -103,6 +110,13 @@ func (l *coreListener) Publish(_ context.Context, topic, message string, payload
 func (l *coreListener) PublishKept(_ context.Context, topic, message string, payload any, key string, keepFor time.Duration) (notify.Delivery, error) {
 	holder, kept, err := l.answer(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true}, keepFor)
 	return notify.Delivery{Holder: holder, Kept: kept}, err
+}
+
+// keepsTo is the keep time each kept publish to topic asked for, in order.
+func (l *coreListener) keepsTo(topic string) []time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.keeps[topic])
 }
 
 // to is every publish to topic, in order.

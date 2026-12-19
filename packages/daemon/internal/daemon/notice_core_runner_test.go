@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -144,6 +145,62 @@ func TestTheNoticeCoreCarriesEachPublishUntilItIsAnswered(t *testing.T) {
 	})
 }
 
+// Each publish of the notice core asks Envoy to keep it for the time left of the notice's keep at
+// its target when the row carries it out, floored to whole minutes, which is all keep_for takes
+// (noticeKeepAt): the first publish asks for the whole hour, and the publish again after it failed,
+// which the core asks at once and the row carries out 90 seconds later on its backoff, asks for 58
+// minutes - not the whole hour again, which would keep Envoy's copy 90 seconds past the notice's
+// keep, and not 58 and a half. Both the recipient's and the controller's publishes do.
+func TestTheNoticeCoreAsksEnvoyForTheKeepLeftInWholeMinutes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		controller bool
+	}{
+		{name: "to the recipient"},
+		{name: "to the controller", controller: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newCoreRig(t, false, true)
+			topic := r.controllerTopic()
+			payload := record.OutboxPayload(record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning})
+			if !row.controller {
+				architectClaimOn(t, r.sup, "LEGION-1", supervise.StateWorking, "ses_arch")
+				topic, payload = architectTopic(t, "LEGION-1"), phaseFinished
+			}
+			r.listener.failFirst(topic, 1)
+			r.queue("LEGION-1", payload)
+			r.run()
+			r.after(90 * time.Second)
+			if got, want := r.listener.keepsTo(topic), []time.Duration{time.Hour, 58 * time.Minute}; !slices.Equal(got, want) {
+				t.Fatalf("the publishes to %s asked Envoy to keep them for %v, want %v\nlog:\n%s", topic, got, want, r.logged.String())
+			}
+		})
+	}
+}
+
+// noticeKeepFor is the keep_for a publish asks for the core's KeepFor, in milliseconds: floored to
+// whole minutes, and none - publish nothing - below one minute, which keep_for cannot name.
+func TestTheKeepAPublishAsksIsTheCoresFlooredToWholeMinutes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		keepFor core.Time
+		want    time.Duration
+		ok      bool
+	}{
+		{3_600_000, time.Hour, true},
+		{3_599_999, 59 * time.Minute, true},
+		{60_000, time.Minute, true},
+		{59_999, 0, false},
+		{0, 0, false},
+	} {
+		if got, ok := noticeKeepFor(row.keepFor); got != row.want || ok != row.ok {
+			t.Errorf("noticeKeepFor(%d) = %v, %t, want %v, %t", row.keepFor, got, ok, row.want, row.ok)
+		}
+	}
+}
+
 // runUntilPublished runs the outbox, a minute later each time, until topic was published n times,
 // at most runs times.
 func (r *coreRig) runUntilPublished(topic string, n, runs int) {
@@ -233,7 +290,7 @@ func TestANoticeWhosePublishTheRunnerHoldsReachesTheControllerAtTheBound(t *test
 		t.Fatal(err)
 	}
 	job := r.runner.architectNoticeJob(row, payload, notice.RoleTarget(strings.TrimPrefix(topic, notify.RoleTopicPrefix)), treeSnapshot{}, nil)
-	job.deliver = func(context.Context, string) (deliveryAnswer, error) {
+	job.deliver = func(context.Context, string, time.Duration) (deliveryAnswer, error) {
 		return deliveryAnswer{}, wait.Errorf("the phase-finished notice of LEGION-1 is no longer owed: it is not published")
 	}
 	end := r.clock.Add(noticeBound + fault.BackoffMost + time.Minute)

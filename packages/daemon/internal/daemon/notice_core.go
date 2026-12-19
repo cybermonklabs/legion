@@ -36,7 +36,8 @@ const noticeCoreName = "notice"
 
 // noticeKeep is Envoy's keep, the one constant the listener keeps a role's message by
 // (roleholder.KeptRoleWindow): how long the listener keeps a published message for a session of
-// its role, which every publish of the notice core asks for (keep_for).
+// its role. It is the core's Limits.Keep; each publish asks Envoy for the part of it left at the
+// notice's target (the core's KeepFor, noticeKeepFor).
 const noticeKeep = roleholder.KeptRoleWindow
 
 // noticeLag is Envoy's longest lag from a kept copy's keep end to its drop and dead letter
@@ -45,10 +46,44 @@ const noticeKeep = roleholder.KeptRoleWindow
 // this lag, only where no dead letter comes.
 const noticeLag = roleholder.KeptCopyExpiryLag
 
-// noticeLimits is the notice core's limits: Envoy's keep and its expiry lag, in the core's
-// milliseconds.
+// noticeLimits is the notice core's limits: Envoy's keep, its expiry lag and the grain of the keep
+// it takes (whole minutes, bus.ParseKeepFor in packages/envoy), in the core's milliseconds.
 func noticeLimits() notice.Limits {
-	return notice.Limits{Keep: core.Time(noticeKeep.Milliseconds()), Lag: core.Time(noticeLag.Milliseconds())}
+	return notice.Limits{Keep: core.Time(noticeKeep.Milliseconds()), Lag: core.Time(noticeLag.Milliseconds()),
+		Grain: core.Time(time.Minute.Milliseconds())}
+}
+
+// noticeKeepFor is the keep_for a publish asks Envoy for the core's KeepFor, the keep left at the
+// target in milliseconds: floored to whole minutes, the one grain keep_for takes
+// (bus.ParseKeepFor in packages/envoy), so the copy Envoy keeps never outlives the time left. ok is
+// false below one minute, which keep_for cannot name and the core never asks (its keep_in_grains):
+// the publish is not made.
+func noticeKeepFor(keepFor core.Time) (keep time.Duration, ok bool) {
+	keep = (time.Duration(keepFor) * time.Millisecond).Truncate(time.Minute)
+	return keep, keep >= time.Minute
+}
+
+// noticeKeepAt is the keep a publish of f, carried out now, asks Envoy for: the core's KeepFor,
+// less the time since the notice's first publish at its target that has passed since the core
+// asked it, so Envoy's copy ends by that first publish plus Envoy's keep however late the row
+// carries the effect out (a failed publish's next attempt waits for the row's backoff,
+// fault.Backoff), as the core's kept_within_bound takes Envoy's copy to; floored to whole minutes
+// (noticeKeepFor). ok is false under one minute left: the publish is not made.
+func (r *outbox) noticeKeepAt(run noticeRun, f notice.Effect) (time.Duration, bool) {
+	left := f.KeepFor
+	if x, held := heldNotice(run.State, f.ID); held {
+		left = min(left, max(0, x.Sent+core.Time(noticeKeep.Milliseconds())-core.Time(r.now().UnixMilli())))
+	}
+	return noticeKeepFor(left)
+}
+
+// noticeKeepUnder is the failure of a publish that would ask Envoy for a keep under one minute,
+// which keep_for cannot name: the core never asks one (keep_in_grains), and the runner meets one
+// only where it carries a publish out so late that less than a minute of the keep is left. The
+// publish is not made, and the core reads it as failed, so it waits at its target for its bound.
+func noticeKeepUnder(job noticeJob, f notice.Effect) error {
+	return fmt.Errorf("%s: under one minute of Envoy's keep is left for its publish, which the core asked for %d ms; keep_for takes none under a minute, so the publish is not made",
+		job.what, f.KeepFor)
 }
 
 // noticeRun is what the runner keeps of the project's notice core between rows: the core's state;
@@ -102,10 +137,10 @@ type noticeJob struct {
 	kind   notice.Kind
 	// what names the message in log lines.
 	what string
-	// deliver publishes the message to role's topic, asking Envoy to keep it for noticeKeep, and
-	// answers the listener's answer. Its error is a failure before any publish, which the row
-	// retries with the publish still owed.
-	deliver func(ctx context.Context, role string) (deliveryAnswer, error)
+	// deliver publishes the message to role's topic, asking Envoy to keep it for keep, and answers
+	// the listener's answer. Its error is a failure before any publish, which the row retries with
+	// the publish still owed.
+	deliver func(ctx context.Context, role string, keep time.Duration) (deliveryAnswer, error)
 	// taken records a publish to role that a session took or Envoy kept, before the core is told:
 	// a failure retries the row with the publish still owed, and the listener answers its repeat
 	// under the same key from the forward it stored. nil records nothing.
@@ -229,7 +264,13 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			if job.deliver == nil {
 				return fmt.Errorf("%s: the notice core asked a publish to %s, and the row has no recipient's publish", job.what, f.Role)
 			}
-			answer, err := job.deliver(ctx, f.Role)
+			keep, ok := r.noticeKeepAt(run, f)
+			var answer deliveryAnswer
+			if ok {
+				answer, err = job.deliver(ctx, f.Role, keep)
+			} else {
+				err = noticeKeepUnder(job, f)
+			}
 			if err != nil {
 				// A publish the job held did not happen: the core reads it as failed, which it
 				// asks again on the row's backoff and moves on from at its bound, so a notice that
@@ -250,7 +291,13 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			}
 			outcome = &o
 		case notice.Escalate:
-			o := r.escalate(ctx, row, job.escalation)
+			var o notice.Outcome
+			if keep, ok := r.noticeKeepAt(run, f); ok {
+				o = r.escalate(ctx, row, job.escalation, keep)
+			} else {
+				r.log.Info(noticeKeepUnder(job, f).Error(), "row", row.ID, "issue", row.Issue)
+				o = notice.Outcome{Kind: notice.Failed}
+			}
 			outcome = &o
 		case notice.Start:
 			if job.startHold != nil {
@@ -737,9 +784,9 @@ func (r *outbox) registeredController(ctx context.Context) (string, error) {
 // key, with the daemon's mark (markedNotice), once the session that holds the project's controller
 // registration holds that role live: a publish to any other session reaches no controller, so it is
 // answered as failed and goes again at the row's next attempt. It asks Envoy to keep the notice for
-// noticeKeep. The notice is recorded for the controller's read before the publish
-// (store.RetainControllerNotice).
-func (r *outbox) escalate(ctx context.Context, row record.OutboxRow, n record.Notice) notice.Outcome {
+// keep, the part of Envoy's keep left at the controller (the core's KeepFor). The notice is
+// recorded for the controller's read before the publish (store.RetainControllerNotice).
+func (r *outbox) escalate(ctx context.Context, row record.OutboxRow, n record.Notice, keep time.Duration) notice.Outcome {
 	role := claim.ControllerToken(r.project)
 	session, err := r.registeredController(ctx)
 	if err != nil {
@@ -767,7 +814,7 @@ func (r *outbox) escalate(ctx context.Context, row record.OutboxRow, n record.No
 		r.log.Warn("outbox notice to the controller not published: its record for the controller's read failed", "row", row.ID, "issue", row.Issue, "error", err)
 		return notice.Outcome{Kind: notice.Failed}
 	}
-	outcome := noticeOutcome(r.publishKept(ctx, notify.RoleTopicPrefix+string(role), noticeSummary(n.Kind, row.Issue), marked, key))
+	outcome := noticeOutcome(r.publishKept(ctx, notify.RoleTopicPrefix+string(role), noticeSummary(n.Kind, row.Issue), marked, key, keep))
 	switch outcome.Kind {
 	case notice.Stored, notice.Held:
 		r.log.Info("outbox notice published to the controller", "row", row.ID, "kind", n.Kind, "issue", row.Issue, "kept", outcome.Kind == notice.Held)
