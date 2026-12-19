@@ -1990,7 +1990,10 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		// refused is read with the listener down, so the roster judges no route: a reader for whom
 		// expected holds a routed open issue is answered 503 ENVOY_UNAVAILABLE, and any other an
 		// empty page.
-		refused  bool
+		refused bool
+		// pastEnd is read at its first page past the end, which holds no issue and still answers the
+		// total of expected: a filtered set's count, which only such a page sends.
+		pastEnd  bool
 		expected func(c accessCred) []storedIssueMeta
 	}
 	orderCreds := []accessCred{creds[0], creds[2]}
@@ -2097,6 +2100,13 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 				})
 			},
 		},
+	}
+	// A filtered page that holds no issue, such as the first one past the end, reads its total from
+	// its set's count (issueFilteredCountV2Query), pinned or not.
+	for _, row := range slices.Clone(inventory) {
+		if set, paged := strings.CutSuffix(row.name, "_paged"); paged {
+			inventory = append(inventory, textRow{name: set + "_count", target: row.target, pinned: row.pinned, pastEnd: true, expected: row.expected})
+		}
 	}
 	// The plain set's texts, each across every project and over the private project alone
 	// (project=PB, of which a reader who may not read PB reads nothing): its keys and its count
@@ -2278,6 +2288,24 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 						resp := cred.send(row.target)
 						if resp.Code != http.StatusForbidden {
 							t.Fatalf("%s as %s: status=%d body=%s, want 403", row.target, cred.name, resp.Code, resp.Body.String())
+						}
+						return
+					}
+					if row.pastEnd {
+						want := row.expected(cred)
+						target := withQuery(row.target, fmt.Sprintf("limit=250&offset=%d", (len(want)/250+1)*250))
+						before := len(sent.Statements())
+						resp := cred.send(target)
+						if resp.Code != http.StatusOK {
+							t.Fatalf("%s as %s: status=%d body=%s", target, cred.name, resp.Code, resp.Body.String())
+						}
+						if page := decodeV2IssueListPage(t, resp); len(page.Items) != 0 || page.Total == nil || *page.Total != len(want) {
+							t.Fatalf("%s as %s, the first page past the end of %d issues: %d items, total %v", target, cred.name, len(want), len(page.Items), page.Total)
+						}
+						for _, st := range sent.Statements()[before:] {
+							if wantSQL != "" && st.SQL == wantSQL {
+								sawExpectedSQL = true
+							}
 						}
 						return
 					}
