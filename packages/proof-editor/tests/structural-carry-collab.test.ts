@@ -13071,8 +13071,9 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(control.head.refusalFaults).toEqual([]);
     expect(control.verdict).toBe("pass");
   });
-  // y-prosemirror's diff sets a typed letter's marks by place, on an equal neighbour, and a delete of
-  // that neighbour takes them with or without a structural edit.
+  // y-prosemirror's diff can set the replacing writer's marks on her copy of a letter the typist
+  // deleted; the carry deletes that copy by its identity, and her typed letter then reads as it
+  // would with no replacement.
   test(`seed 278, a reconnect whose answer ygo cuts into messages, with nothing before it, from a server process that writes no marker, reads a, a break, b b b c on every surface, Alice's strong look lost where main keeps it, and the generated check judges it as at main: y-prosemirror's diff writes marks by place, so the look of her strong b stands on her copy of the seed's b, the letter at her caret, which Bob deleted; his page deletes that copy, and her look with it, and her b's stand in the looks their places then gave; main keeps that copy, and with it her look, and the run with nothing replaced loses the look with the seed's b, as the head does`, async () => {
     const head = await judgeSeed(278, undefined, NO_MARKER);
     const main = await play(278, "main", undefined, NO_MARKER);
