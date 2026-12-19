@@ -11,10 +11,14 @@
 # rewrite out of the checkout, which the other checks of the tree read while this one runs.
 #
 # Its target reaches no network (block-network). A lockfile that holds every dependency the
-# manifests name needs no registry; one that lacks a dependency, or a resolution of the range a
-# manifest now asks for, sends bun to the registry for that package's manifest, which bun then
-# reports as `error: <name>@<range> failed to resolve`. That lockfile disagrees with the manifests
-# as surely as one bun would rewrite, so it is refused as one, naming each such dependency.
+# manifests name needs no registry. One that lacks a dependency, or a resolution of the range a
+# manifest now asks for, sends bun to the registry for that package's manifest, and offline bun
+# says so: `error: <name>@<range> failed to resolve` for a dependency, `error: <reason> downloading
+# package manifest <name>` for a peer dependency, and only `warn: <reason> downloading package
+# manifest <name>` for an optional one, after which it exits 0. Each such lockfile disagrees with
+# the manifests as surely as one bun rewrites, so it is refused as one, naming each such
+# dependency, whatever bun's status and whatever it wrote. So is any other line naming a failed DNS
+# lookup (DNSResolveFailed): a reach for the registry that bun did not name a package for.
 #
 # Exits 1 when the two differ, printing the difference or the dependencies bun.lock does not
 # resolve, and with bun's status when bun fails otherwise.
@@ -32,14 +36,22 @@ cp bun.lock "$committed"
 status=0
 output=$(bun install --lockfile-only --ignore-scripts 2>&1) || status=$?
 printf '%s\n' "$output"
-if [ "$status" != 0 ]; then
-  unresolved=$(sed -n 's/^error: \(.*\) failed to resolve$/\1/p' <<<"$output" | paste -sd ' ' -)
-  if [ -n "$unresolved" ]; then
-    echo "::error file=bun.lock::bun.lock disagrees with the workspace manifests: it holds no resolution of $unresolved; run bun install and commit bun.lock, and after a forward merge of main take one side's bun.lock whole before installing"
-    exit 1
-  fi
-  exit "$status"
+unresolved=$(
+  {
+    sed -n 's/^error: \(.*\) failed to resolve$/\1/p' <<<"$output"
+    sed -n 's/^\(warn\|error\): .* downloading package manifest \(.*\)$/\2/p' <<<"$output"
+  } | awk '!seen[$0]++' | paste -sd ' ' -
+)
+lookups=$(sed -n '/DNSResolveFailed/{/ downloading package manifest /!p}' <<<"$output")
+if [ -n "$unresolved" ]; then
+  echo "::error file=bun.lock::bun.lock disagrees with the workspace manifests: it holds no resolution of $unresolved; run bun install and commit bun.lock, and after a forward merge of main take one side's bun.lock whole before installing"
+  exit 1
 fi
+if [ -n "$lookups" ]; then
+  echo "::error file=bun.lock::bun.lock disagrees with the workspace manifests: bun reached for the registry, which a lockfile that holds every resolution needs no reach for: $lookups; run bun install and commit bun.lock"
+  exit 1
+fi
+[ "$status" = 0 ] || exit "$status"
 if ! diff -u --label 'bun.lock (committed)' --label 'bun.lock (bun install --lockfile-only)' "$committed" bun.lock; then
   echo "::error file=bun.lock::bun.lock disagrees with the workspace manifests; run bun install and commit bun.lock, and after a forward merge of main take one side's bun.lock whole before installing"
   exit 1
