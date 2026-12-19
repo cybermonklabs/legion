@@ -3,9 +3,13 @@ load("//bazel/sh:defs.bzl", "built_image_tag")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # The probe runner: each container test of the worker image is a requires-docker
-# tool_harness_test of this file over the loader of the image it probes (run.sh says how).
+# tool_harness_test of run.sh over the loader of the image it probes (run.sh says how);
+# postinst-parity.sh is the probe of //packages/daemon/image:postinst_parity_test.
 exports_files(
-    ["run.sh"],
+    [
+        "postinst-parity.sh",
+        "run.sh",
+    ],
     visibility = ["//packages/daemon/image:__subpackages__"],
 )
 
