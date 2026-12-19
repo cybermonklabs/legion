@@ -8,9 +8,9 @@ import { expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+import { shellQuote } from "@legion/envoy-client/shell-quote";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { shellQuote } from "../../scripts/shell-quote";
 import { requestseedPath } from "../real-broker";
 
 const makeDirectory = temporaryDirectories("run-broker-");

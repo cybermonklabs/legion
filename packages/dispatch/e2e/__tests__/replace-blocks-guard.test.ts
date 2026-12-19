@@ -37,10 +37,10 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { shellQuote } from "@legion/envoy-client/shell-quote";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { shellQuote } from "../../scripts/shell-quote";
 import { handOverMessage } from "../local-instance-hand-over";
 import { dropDatabase, sqlAt } from "../psql";
 import { masked, rowLimit, runBounded } from "./bounded-subprocess";
@@ -125,6 +125,21 @@ const fakeBunDirectories = temporaryDirectories("replace-blocks-fake-bun");
 /** A directory for the fixture log the failed-start row hands `tail`, one per row. */
 const logDirectories = temporaryDirectories("replace-blocks-log");
 
+/** A directory to put first on a driver run's PATH, holding the row's own `bun`: it leaves
+ *  `marker`, prints `log` as the instance's output, and exits 1. */
+function failedStartBun(log = ""): { bin: string; marker: string } {
+  const bin = fakeBunDirectories();
+  const marker = join(bin, "bun-ran");
+  const logFile = join(bin, "instance.log");
+  writeFileSync(logFile, log);
+  writeFileSync(
+    join(bin, "bun"),
+    `#!/usr/bin/env bash\n: >${shellQuote(marker)}\ncat ${shellQuote(logFile)}\nexit 1\n`,
+    { mode: 0o755 }
+  );
+  return { bin, marker };
+}
+
 /** The driver run from the package root with `databaseUrl`, LEGION_TEST_PG_DSN as this run has it
  *  where it has one, `label` as DISPATCH_E2E_CASE, and no other Dispatch, Envoy or libpq variable,
  *  so what it does is the guard's own. The driver never reads DISPATCH_E2E_CASE, and its scrub
@@ -138,17 +153,7 @@ async function drive(
   databaseUrl: string,
   log = ""
 ): Promise<{ code: number; stdout: string; stderr: string; started: boolean }> {
-  const bin = fakeBunDirectories();
-  const marker = join(bin, "bun-ran");
-  const logFile = join(bin, "instance.log");
-  writeFileSync(logFile, log);
-  writeFileSync(
-    join(bin, "bun"),
-    `#!/usr/bin/env bash\n: >${shellQuote(marker)}\ncat ${shellQuote(logFile)}\nexit 1\n`,
-    {
-      mode: 0o755,
-    }
-  );
+  const { bin, marker } = failedStartBun(log);
   const { code, stdout, stderr } = await runBounded({
     argv: ["bash", "e2e/acceptance/replace-blocks.sh"],
     bound: "short",
@@ -319,16 +324,8 @@ async function driveWithStandIn(
   started: boolean;
   calls: { args: string[]; pgpassword: string }[];
 }> {
-  const bin = fakeBunDirectories();
-  const marker = join(bin, "bun-ran");
+  const { bin, marker } = failedStartBun(instance?.log);
   const record = join(bin, "psql-calls");
-  const logFile = join(bin, "instance.log");
-  if (instance !== undefined) writeFileSync(logFile, instance.log);
-  writeFileSync(
-    join(bin, "bun"),
-    `#!/usr/bin/env bash\n: >${shellQuote(marker)}\n${instance === undefined ? "" : `cat ${shellQuote(logFile)}\n`}exit 1\n`,
-    { mode: 0o755 }
-  );
   writeFileSync(
     join(bin, "psql"),
     [

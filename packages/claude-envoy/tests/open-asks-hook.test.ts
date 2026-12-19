@@ -11,7 +11,7 @@ import {
   TRADE_ATTEMPT_VARIABLE,
 } from "@legion/cipher-client/token-client"
 import { COMMAND_TIMEOUT_MS } from "@legion/envoy-client/envoy-config"
-import { shellQuote } from "@legion/envoy-client/shell-quote"
+import { shellQuote as shellWord } from "@legion/envoy-client/shell-quote"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { refusingOrigin } from "@legion/test-fixtures/refused-port"
@@ -653,7 +653,7 @@ test("names a checkout's unread .opencode/envoy.json and still summarises the as
       dispatch: { enabled: true, serverUrl: "http://127.0.0.1:1", token: checkoutToken },
     }),
   )
-  const rename = `envoy: ${old} is not read: mkdir -p ${shellQuote(join(checkout, ".envoy"))} && mv ${shellQuote(old)} ${shellQuote(join(checkout, ".envoy", "envoy.json"))}\n`
+  const rename = `envoy: ${old} is not read: mkdir -p ${shellWord(join(checkout, ".envoy"))} && mv ${shellWord(old)} ${shellWord(join(checkout, ".envoy", "envoy.json"))}\n`
   try {
     const result = await runHook(
       { ...hookInput, cwd: checkout },
