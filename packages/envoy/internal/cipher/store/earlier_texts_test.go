@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"slices"
 	"testing"
+	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -69,5 +71,47 @@ func TestTheBrokerRecordsTheFirstTextOf0063AndItsOwnOfTheRest(t *testing.T) {
 	}
 	if !seen {
 		t.Error("the embedded set holds no version 63")
+	}
+}
+
+// unlistedEdits names each file of set that declares replaces lines, a file edited after it
+// shipped, whose version texts.Versions does not list.
+func unlistedEdits(set []pgmigrate.Migration, texts pgmigrate.EarlierTexts) []string {
+	var unlisted []string
+	for _, m := range set {
+		if _, ok := texts.Versions[m.Version]; len(m.Replaces) > 0 && !ok {
+			unlisted = append(unlisted, m.Name)
+		}
+	}
+	return unlisted
+}
+
+// Every broker file edited after it shipped is listed in earlierTexts with the text its runner
+// records as applied. The broker's pre-merge check keeps the replaces rule alone, so its runner
+// cannot take an edit to have kept its statements, and an unlisted file records its own text,
+// which every release before the edit refuses on a database this runner creates from empty, as
+// #7055's comment edit of 0063 did (INFRA-9318). A new replaces line in a broker file fails here
+// until its version is listed: with the earliest text of its chain whose statements it holds, or
+// with its own where its edit changed a statement. The control is a set holding such a file with
+// no entry, which the check names, beside a file with no replaces line, which it does not.
+func TestEveryEditedBrokerFileListsTheTextItRecords(t *testing.T) {
+	t.Parallel()
+	set, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatalf("load the embedded set: %v", err)
+	}
+	if unlisted := unlistedEdits(set, earlierTexts); len(unlisted) > 0 {
+		t.Errorf("broker files %v declare replaces lines and earlierTexts lists none of them: list each with the text its runner records as applied", unlisted)
+	}
+	first := "create table control (id integer);\n"
+	control, err := pgmigrate.LoadBuilt(fstest.MapFS{
+		"migrations/0001_plain.up.sql":   {Data: []byte("create table plain (id integer);\n")},
+		"migrations/0002_control.up.sql": {Data: []byte("-- A comment edit.\n-- replaces: 0002_control.up.sql sha256:" + pgmigrate.Checksum([]byte(first)) + "\n" + first)},
+	}, "migrations")
+	if err != nil {
+		t.Fatalf("load the control set: %v", err)
+	}
+	if got := unlistedEdits(control, earlierTexts); !slices.Equal(got, []string{"0002_control.up.sql"}) {
+		t.Errorf("control: the check named %v, want the edited file with no entry, 0002_control.up.sql, alone", got)
 	}
 }
