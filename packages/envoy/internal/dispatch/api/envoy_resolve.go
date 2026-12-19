@@ -9,9 +9,11 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -366,28 +368,26 @@ func (s *server) roleReach(ctx context.Context, writer postWriter, token string)
 // of its registry entry, must be a Legion role writer may reach (roleReach). The registry's entry
 // outlives the session and no session credential writes it, so it names the agent a stopped
 // session was, whose record names no roles; a send to that session by its id would otherwise
-// reach the agent a send to its role may not. A writer that sees every project
-// (seesEveryProject) reads no registry entry. A read that fails reaches nothing, the registry's
-// among them: only its own `unknown legion agent` answer says the session is no agent.
+// reach the agent a send to its role may not. The registry is read first, so a session it names no
+// entry of costs one listener call and no read of the database. A registry read that fails reaches
+// nothing, except for a writer that sees every project (seesEveryProject), from whom no agent's
+// project is hidden: only the registry's own `unknown legion agent` answer says the session is no
+// agent.
 func (s *server) sessionReach(ctx context.Context, writer postWriter, sessionID string, roles []string) bool {
 	for _, token := range roles {
 		if _, _, reached := s.roleReach(ctx, writer, token); !reached {
 			return false
 		}
 	}
-	viewer, err := access.RecordedViewer(ctx, s.deps.Store.Pool, writer.author)
-	if err != nil {
-		slog.Warn("dispatch: read what the writer of a send to a session sees", "session", sessionID, "error", err)
-		return false
-	}
-	if seesEveryProject(viewer) {
-		return true
-	}
 	token, err := s.deps.Envoy.LegionAgentRole(ctx, sessionID)
-	if errors.Is(err, dispatchenvoy.ErrNotFound) {
+	switch {
+	case errors.Is(err, dispatchenvoy.ErrNotFound):
 		return true
-	}
-	if err != nil {
+	case err != nil:
+		viewer, viewerErr := access.RecordedViewer(ctx, s.deps.Store.Pool, writer.author)
+		if viewerErr == nil && seesEveryProject(viewer) {
+			return true
+		}
 		slog.Warn("dispatch: read the Legion agent a session a delivery names is", "session", sessionID, "error", err)
 		return false
 	}
@@ -454,23 +454,37 @@ type legionAgents struct {
 // readLegionAgents reads the Legion agent registry's entry of each of listed that holds no Legion
 // role (holdALegionRole), one listener call each: the listener has no read of several entries at
 // once. A session that holds a Legion role is judged by it, as a live agent's record names its
-// own role.
+// own role. The reads run broadcastResolveConcurrency at a time under one budget of
+// broadcastResolveTimeout on the server's clock, as a broadcast's resolution does
+// (resolveBroadcastSessions), so a list naming many sessions costs the read that budget at worst,
+// whatever the listener does; a session whose read the budget ended is unread.
 func (s *server) readLegionAgents(ctx context.Context, listed []dispatchenvoy.Session) legionAgents {
 	agents := legionAgents{roles: map[string]string{}, unread: map[string]bool{}}
+	ctx, cancel := s.clock().WithTimeout(ctx, broadcastResolveTimeout)
+	defer cancel()
+	var mu sync.Mutex
+	var group errgroup.Group
+	group.SetLimit(broadcastResolveConcurrency)
 	for _, session := range listed {
 		if holdALegionRole([]dispatchenvoy.Session{session}) {
 			continue
 		}
-		token, err := s.deps.Envoy.LegionAgentRole(ctx, session.SessionID)
-		switch {
-		case errors.Is(err, dispatchenvoy.ErrNotFound):
-		case err != nil:
-			slog.Warn("dispatch: read the Legion agent a listed session is", "session", session.SessionID, "error", err)
-			agents.unread[session.SessionID] = true
-		default:
-			agents.roles[session.SessionID] = token
-		}
+		group.Go(func() error {
+			token, err := s.deps.Envoy.LegionAgentRole(ctx, session.SessionID)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case errors.Is(err, dispatchenvoy.ErrNotFound):
+			case err != nil:
+				slog.Warn("dispatch: read the Legion agent a listed session is", "session", session.SessionID, "error", err)
+				agents.unread[session.SessionID] = true
+			default:
+				agents.roles[session.SessionID] = token
+			}
+			return nil
+		})
 	}
+	_ = group.Wait()
 	return agents
 }
 

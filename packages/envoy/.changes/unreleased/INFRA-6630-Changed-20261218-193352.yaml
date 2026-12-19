@@ -6,9 +6,9 @@ body: |-
     or stored, an ask's answer leaves it out of `named_targets`, and an issue's route to it is
     refused `400 ROUTE_INVALID`, as for a session that holds the role. An issue's or a document's
     subscriber list, and a write's `write_recipients`, leave it out for a reader who does not see
-    the project. A registry read that fails refuses the send and hides the session; only the
-    registry's own `unknown legion agent` answer says a session is no agent. A writer or reader
-    that sees every project reads no registry entry.
+    the project. A registry read that fails refuses the send and hides the session, except for a
+    writer or reader that sees every project; only the registry's own `unknown legion agent`
+    answer says a session is no agent. Dispatch now reads the registry, where it read none before.
 time: 2026-12-18T19:33:52Z
 custom:
     Issue: INFRA-6630

@@ -543,9 +543,9 @@ the role the listener's Legion agent registry names it the agent of
 the entry outlives the session, and no session credential writes it, so a stopped agent, whose
 record names no roles, is still its role's agent. A session that holds a role the writer may not
 reach, or whose registry entry names such a role, fails with `no live session <id>`, naming no
-session, and nothing is sent or queued for it. A registry read that fails refuses the send too:
-only the registry's own `404` `unknown legion agent <id>` says a session is no agent. A writer
-that sees every project reads no registry entry. An answer to an ask is sent to no role, and no
+session, and nothing is sent or queued for it. A registry read that fails refuses the send too,
+unless the writer sees every project: only the registry's own `404` `unknown legion agent <id>`
+says a session is no agent. An answer to an ask is sent to no role, and no
 session that holds one, that its text names and the answerer may not reach: the answer is taken,
 and such a party is left out of its `named_targets`. An issue's route is held to the same rule,
 the issue being the post: a route to such a role or session is refused `400 ROUTE_INVALID`, as a
@@ -559,8 +559,8 @@ issue's or an ask's route reach, and a `route_status` listing in either order, r
 no holder (`route_status` `no_holder`, `route_holder` null). A subscriber list, and the audience
 a write answers (`write_recipients`), also leave out a session whose registry entry names a role
 of a project the caller does not see, a stopped agent's included, and a session whose entry
-could not be read, for a caller that does not see every project. A project controller's session
-has no registry entry yet, so a stopped controller is not held to this rule.
+could not be read, for a caller that does not see every project. The registry holds no entry of a
+project controller's session, so a stopped controller is not held to this rule.
 
 After a session's `404` with `handoff`, Dispatch sends to that session through the listener,
 whatever the delivery mode, and the attempt records the listener's answer: `sent` to that session
