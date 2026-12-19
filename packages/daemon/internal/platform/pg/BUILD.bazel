@@ -68,6 +68,7 @@ go_test(
         "statement_test.go",
         "tx_test.go",
         "typed_rows_test.go",
+        "wrote_nothing_test.go",
     ],
     args = [
         "-test.skip",

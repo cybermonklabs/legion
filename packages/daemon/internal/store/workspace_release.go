@@ -446,7 +446,12 @@ const confirmationClaims = `select coalesce(string_agg(token || ' (' || state ||
 func (s *Store) PodReleaseConfirmationNow(ctx context.Context, project, issue, pod string) (PodReleaseConfirmation, bool, error) {
 	var found PodReleaseConfirmation
 	var holds bool
-	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	// A caller that uses the confirmation in its own write joins with that write's mode.
+	opts := pgx.TxOptions{}
+	if !pg.CommitScoped(ctx) {
+		opts.AccessMode = pgx.ReadOnly
+	}
+	err := TransactWith(pg.InClass(ctx, pg.ClassFacts), s.pool, opts, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
