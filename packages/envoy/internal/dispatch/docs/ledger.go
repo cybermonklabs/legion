@@ -834,6 +834,29 @@ func (l *Ledger) PendingMarkdown(artifactID string) (string, bool) {
 	return pending.markdown, queued
 }
 
+// PendingQuestionBlocks is what the version of artifactID this transaction has queued declares,
+// as the measure of the layout of the render that wrote it recorded block by block
+// (pmdoc.Layout.QuestionBlocks), so the reader of the queued text reads no block of it again
+// (refs.Pending). It answers false where the transaction queued no version of the document,
+// where the live write's latest operation left no layout, where that layout's rendering is not
+// the queued version's markdown, and where its blocks are not measured (pmdoc.Layout.MeasureBlocks):
+// measuring them costs a render of each block, far more than the caller's own read of the
+// markdown, so this reads a measure some other reader of the layout made and never makes one.
+func (l *Ledger) PendingQuestionBlocks(artifactID string) ([]pmdoc.QuestionBlock, bool) {
+	if l == nil || l.sealed {
+		return nil, false
+	}
+	pending, queued := l.latest[artifactID]
+	if !queued {
+		return nil, false
+	}
+	write := l.liveWriteFor(artifactID)
+	if write == nil || write.layout == nil || write.markdown != pending.markdown {
+		return nil, false
+	}
+	return write.layout.QuestionBlocks()
+}
+
 // PendingBlockAsks is every question block's ask of artifactID this transaction has queued a
 // write of, as the row will stand (recordAskBlock, which loadAskBlocks reads too), in the shape
 // its readers read them by (refs.PendingBlockAsk).
