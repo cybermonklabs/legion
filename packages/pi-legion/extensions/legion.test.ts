@@ -5398,7 +5398,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           await session.reported(1);
           // The bound passes: the send is aborted and the tick that made it ends, rather than
           // leaving the schedule's in-flight guard set for the session's life.
-          await settledInRealTime("the log line that the send's bound passed", bounded.promise);
+          await settled("the log line that the send's bound passed", bounded.promise);
           await drain();
           armedTimers.mockClear();
           clearedTimers.mockClear();

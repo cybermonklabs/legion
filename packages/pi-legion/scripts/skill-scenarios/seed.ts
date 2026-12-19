@@ -3,7 +3,9 @@
 // PLAYWRIGHT_BASE_URL instead, with E2E_AGENT_TOKEN as its bearer, whenever it is set, so seed.ts
 // refuses to run while either is set. Each mode is also an exported function, which seed.test.ts
 // calls against a stubbed fetch. The requests seed.ts and owner-walk-seed.ts make as the agent
-// bearer live in seed-dispatch.ts.
+// bearer live in seed-dispatch.ts. The modes that wait for Dispatch to settle a spec (spec-rewrite,
+// owner-walk, separate-pod and forward) wait until LEGION_PROOF_DEADLINE_MS, epoch milliseconds,
+// which `rig.sh run` sets (run_deadline); without it, their wait refuses to start.
 //
 //   seed.ts project                        WORLD_PROJECT, which each run's own issue is filed in;
 //                                          the world of every scenario but brainstorm
@@ -223,26 +225,18 @@ function sourceEntries(file: string): { kind: string; at: bigint; body: string }
 /** The asks Dispatch opened for the ask blocks of the spec `spec` of `issue`, once its settlement
  * opened one for every block: the spec's blocks of type `ask` (`GET …/blocks`, as the agent bearer),
  * then the issue's asks, read again until each such block has its ask. A wait that ends first names
- * the blocks still without one. */
+ * the blocks. */
 async function specBlockAsks(issue: string, spec: string): Promise<Ask[]> {
   const blocks = (
     await agentGet<ArtifactBlock[]>(`/api/v1/artifacts/${encodeURIComponent(spec)}/blocks`)
   ).filter((block) => block.type === "ask");
   if (blocks.length === 0) return [];
-  let missing = blocks;
-  try {
-    return await until(`Dispatch's ask for each ask block of ${issue}'s spec`, async () => {
-      const asks = await listIssueAsks(issue, { as: "agent" });
-      const opened = blocks.map((block) => asks.find((ask) => ask.block_id === block.id));
-      missing = blocks.filter((_, index) => opened[index] === undefined);
-      return missing.length === 0 ? (opened as Ask[]) : undefined;
-    });
-  } catch (error) {
-    throw new Error(
-      `${issue}'s spec holds ask blocks ${missing.map((block) => block.id).join(", ")} that Dispatch had opened no ask for when the wait ended: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error }
-    );
-  }
+  const ids = blocks.map((block) => block.id).join(", ");
+  return await until(`Dispatch's ask for each ask block of ${issue}'s spec: ${ids}`, async () => {
+    const asks = await listIssueAsks(issue, { as: "agent" });
+    const opened = blocks.map((block) => asks.find((ask) => ask.block_id === block.id));
+    return opened.every((ask) => ask !== undefined) ? (opened as Ask[]) : undefined;
+  });
 }
 
 /** Creates the run's issue as the person, posts the source's input in time order, and writes the
