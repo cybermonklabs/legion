@@ -544,11 +544,17 @@ type rowKDeliveries struct {
 	Replies    []rowKReply       `json:"replies"`
 }
 
+// rowKReply is a reply an attempt names, with its own body. InThread is false where the
+// conversation Dispatch answers for the Send holds no reply of that id.
 type rowKReply struct {
-	ID   string `json:"id"`
-	Body string `json:"body"`
+	ID       string `json:"id"`
+	Body     string `json:"body"`
+	InThread bool   `json:"inThread"`
 }
 
+// rowKReadDeliveries reads the conversation the Send roots. The route answers that whole
+// conversation by the id of any message in it, so a reply's own words are among its replies: a
+// read by the reply's id answers the Send as its message.
 func rowKReadDeliveries(base, id string) rowKDeliveries {
 	status, body := rowKGet(base, "/api/v1/messages/"+url.PathEscape(id))
 	read := rowKDeliveries{Status: status, Message: json.RawMessage(rowKJSON(body))}
@@ -556,6 +562,10 @@ func rowKReadDeliveries(base, id string) rowKDeliveries {
 		Message struct {
 			Deliveries []json.RawMessage `json:"deliveries"`
 		} `json:"message"`
+		Replies []struct {
+			ID   string `json:"id"`
+			Body string `json:"body"`
+		} `json:"replies"`
 	}
 	if json.Unmarshal(body, &stored) != nil {
 		return read
@@ -568,14 +578,14 @@ func rowKReadDeliveries(base, id string) rowKDeliveries {
 		if json.Unmarshal(delivery, &fields) != nil || fields.ReplyID == "" {
 			continue
 		}
-		_, replied := rowKGet(base, "/api/v1/messages/"+url.PathEscape(fields.ReplyID))
-		var reply struct {
-			Message struct {
-				Body string `json:"body"`
-			} `json:"message"`
+		reply := rowKReply{ID: fields.ReplyID}
+		for _, candidate := range stored.Replies {
+			if candidate.ID == fields.ReplyID {
+				reply.Body, reply.InThread = candidate.Body, true
+				break
+			}
 		}
-		_ = json.Unmarshal(replied, &reply)
-		read.Replies = append(read.Replies, rowKReply{ID: fields.ReplyID, Body: cmp.Or(reply.Message.Body, string(replied))})
+		read.Replies = append(read.Replies, reply)
 	}
 	return read
 }
@@ -855,6 +865,10 @@ func rowKTable(rows []rowKRow) string {
 		}
 		replies := make([]string, 0, len(row.Dispatch.Replies))
 		for _, reply := range row.Dispatch.Replies {
+			if !reply.InThread {
+				replies = append(replies, "reply "+reply.ID+" is not in the thread")
+				continue
+			}
 			replies = append(replies, fmt.Sprintf("%q", reply.Body[:min(len(reply.Body), 160)]))
 		}
 		latest := "none"
