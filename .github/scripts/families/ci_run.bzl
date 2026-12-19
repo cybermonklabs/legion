@@ -323,6 +323,5 @@ def ci_run_targets():
             "graph_inputs.py",
             "test-lib.sh",
             "//bazel:bazel_patterns.py",
-            "//bazel:tree_aggregates.py",
         ],
     )

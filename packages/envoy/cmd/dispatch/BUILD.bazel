@@ -227,7 +227,6 @@ go_binary(
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
-        "//packages/envoy:__pkg__",
     ],
 )
 
@@ -236,7 +235,6 @@ go_binary(
     name = "dispatch_test_c1",
     embed = [":dispatch_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_c1"][1]},
 )
 
@@ -245,7 +243,6 @@ go_binary(
     name = "dispatch_test_c2",
     embed = [":dispatch_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_c2"][1]},
 )
 
@@ -254,7 +251,6 @@ go_binary(
     name = "dispatch_test_facts_c1",
     embed = [":dispatch_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_facts_c1"][1]},
 )
 
@@ -263,7 +259,6 @@ go_binary(
     name = "dispatch_test_facts_c2",
     embed = [":dispatch_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_facts_c2"][1]},
 )
 
@@ -272,7 +267,6 @@ go_binary(
     name = "dispatch_test_merge_group_cancel",
     embed = [":dispatch_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_merge_group_cancel"][1]},
 )
 
@@ -281,7 +275,6 @@ go_binary(
     name = "dispatch_test_nats_down",
     embed = [":dispatch_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_nats_down"][1]},
 )
 
@@ -803,18 +796,6 @@ harness_test(
     ],
     deadline = 600,
     tags = ["x86_64"],
-)
-
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-    ],
-    visibility = ["//visibility:public"],
 )
 
 # Job test-arm64: the control patch of issue-create-receiver.sh that mutates this command, applied

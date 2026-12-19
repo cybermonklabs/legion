@@ -61,8 +61,8 @@
 #   printed. The expectation is the capture's, not the head's: a test added later is in no answer
 #   captured before it, and the fixture is evidence of the tool's answer, which a change to these
 #   files captures again.
-# The pins, bazel-diff's answer for go.work's go line, REPO.bazel's ignored directories and the
-# tree aggregates are the graph-input audit's (.github/scripts/graph_inputs.py); the one command
+# The pins, bazel-diff's answer for go.work's go line and REPO.bazel's ignored directories are the
+# graph-input audit's (.github/scripts/graph_inputs.py); the one command
 # .github/scripts/graph-checks.sh runs both, this one under its 360 s ceiling.
 # The lock checks read the same answer: each rule's direct inputs and outputs, which READ_GRAPH
 # walks back from each lock file. Only the main repository's rules are in the answer, so a path

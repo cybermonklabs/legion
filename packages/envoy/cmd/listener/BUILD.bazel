@@ -131,7 +131,6 @@ go_binary(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
-        "//packages/envoy:__pkg__",
     ],
 )
 
@@ -174,7 +173,6 @@ go_binary(
     name = "listener_test_default",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
 )
 
 # keep
@@ -182,7 +180,6 @@ go_binary(
     name = "listener_test_prompt",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["prompt"]},
 )
 
@@ -191,7 +188,6 @@ go_binary(
     name = "listener_test_silent_cut",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["silent_cut"]},
 )
 
@@ -200,7 +196,6 @@ go_binary(
     name = "listener_test_short_grant",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["short_grant"]},
 )
 
@@ -209,7 +204,6 @@ go_binary(
     name = "listener_test_short_budget",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["short_budget"]},
 )
 
@@ -218,7 +212,6 @@ go_binary(
     name = "listener_test_held_windows",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_windows"]},
 )
 
@@ -227,7 +220,6 @@ go_binary(
     name = "listener_test_alone",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["alone"]},
 )
 
@@ -236,7 +228,6 @@ go_binary(
     name = "listener_test_store_wait",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"]},
 )
 
@@ -245,7 +236,6 @@ go_binary(
     name = "listener_test_held_bounds",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_bounds"]},
 )
 
@@ -254,7 +244,6 @@ go_binary(
     name = "listener_test_held_request_wait",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_request_wait"]},
 )
 
