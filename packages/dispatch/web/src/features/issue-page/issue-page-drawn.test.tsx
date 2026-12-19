@@ -11,12 +11,16 @@ const styles = withoutComments(
   readFileSync(join(import.meta.dir, "..", "..", "styles.css"), "utf8")
 );
 
+/** A compound selector for the document element or the body that holds a `:has()`. */
+const HAS_FROM_THE_TOP = /(?<![^\s,>+~])(?:html|body|:root)(?![\w-])[^\s,{>+~]*:has\(/gm;
+
 // A rule that reaches past the new page's own element to the document reads the attribute the page
-// sets on the document element while it is drawn, and no rule searches the document for the
-// page's element from `html`: under `html:has()`, each change under the document, a keystroke in
-// a writing box among them, has the browser search the whole document again.
-test("the rules on the whole document read the new page's document attribute, and none searches from html with :has()", () => {
-  expect(styles.match(/html:has\(/g) ?? []).toEqual([]);
+// sets on the document element while it is drawn, and no rule searches the document for an
+// element from the top of it: under `html:has()`, `:root:has()` or `body:has()`, each change under
+// the document, a keystroke in a writing box among them, has the browser search the whole document
+// again.
+test("the rules on the whole document read the new page's document attribute, and none searches from html, :root or body with :has()", () => {
+  expect(styles.match(HAS_FROM_THE_TOP) ?? []).toEqual([]);
   expect(styles).toContain(`html[${ISSUE_PAGE_DRAWN_ATTRIBUTE}]`);
 });
 

@@ -576,10 +576,9 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
 });
 
 // The new issue page marks the document element (`issue-page-drawn.ts`) for the rules of
-// `styles.css` that reach past the page's own element - its typeface on the whole document, the
-// scroll padding, the box's coarse floors - from the commit that draws the page, before a paint.
-// A move from one issue to another keeps the mark, and a move to a page that is not the issue's
-// takes it away. The issue read is held, so the page stands at its loading line throughout.
+// `styles.css` that reach past the page's own element. The row checks that the mark is on while the
+// page stands at its loading line, stays on through a move from one issue to another, and is taken
+// away by a move to a page that is not the issue's. The issue read is held throughout.
 test("the new issue page marks the document element while it is drawn, from one issue to another, and leaving it takes the mark away", async () => {
   const held = Promise.withResolvers<IssueDetails>();
   renderShellAt(1440, 0, 0, [], "/issues/CORE-1?issue_page=new", () => held.promise);
