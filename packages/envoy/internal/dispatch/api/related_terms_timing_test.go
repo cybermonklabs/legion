@@ -1466,7 +1466,11 @@ type relatedExplanation struct {
 // carry (logRelatedPlanFaults). It answers each plan.
 func explainRelatedStatement(t *testing.T, ctx context.Context, conn *pgx.Conn, name string, bound relatedBound, setup []string) []relatedExplanation {
 	t.Helper()
-	execute := "execute " + relatedExplained + "(" + strings.Join(bound.literals, ", ") + ")"
+	execute := "execute " + relatedExplained
+	if len(bound.literals) > 0 {
+		// Postgres refuses EXECUTE with an empty argument list (SQLSTATE 42601).
+		execute += "(" + strings.Join(bound.literals, ", ") + ")"
+	}
 	explanations := make([]relatedExplanation, 0, len(relatedPlanModes))
 	for _, mode := range relatedPlanModes {
 		under := name + " under " + mode.name
