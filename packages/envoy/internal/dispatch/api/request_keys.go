@@ -428,7 +428,7 @@ func readOnlyCredential(ctx context.Context) *model.Credential {
 // the server longer than the client waits could never land.
 func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
-	wildcards := patternWildcards(pattern)
+	wildcards := PatternWildcards(pattern)
 	keepsAnswer := !mounted.AnswerHoldsSecret
 	bodyLimit, tooLarge := mounted.BodyLimit.Bytes, bodyLimitRefusal(mounted.BodyLimit)
 	run := handler
@@ -687,9 +687,9 @@ func requestKeyLogin(actor model.Actor, human bool) string {
 	}
 }
 
-// patternWildcards names a route pattern's wildcards in order, the path values a request's digest
+// PatternWildcards names a route pattern's wildcards in order, the path values a request's digest
 // covers.
-func patternWildcards(pattern string) []string {
+func PatternWildcards(pattern string) []string {
 	var names []string
 	for segment := range strings.SplitSeq(pattern, "/") {
 		if len(segment) < 3 || segment[0] != '{' || segment[len(segment)-1] != '}' {

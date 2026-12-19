@@ -202,7 +202,7 @@ func cliInputsOf(route apiRoute) (cliOperationInputs, error) {
 	case bodyStateUnion:
 		inputs.discriminator = CLIInput{In: PartBody, Name: "state"}
 	case bodyKindUnion:
-		if patternNames(route.Pattern, "kind") {
+		if PatternNames(route.Pattern, "kind") {
 			inputs.discriminator = CLIInput{In: PartPath, Name: "kind"}
 		} else {
 			inputs.discriminator = CLIInput{In: PartBody, Name: "kind"}

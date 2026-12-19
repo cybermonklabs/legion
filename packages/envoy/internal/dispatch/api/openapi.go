@@ -43,9 +43,9 @@ const (
 	OpenAPIV2DocumentPath = "packages/contracts/schemas/dispatch-openapi-v2.json"
 )
 
-// openAPISchemaPrefix is where a schema is referenced from, which is also what decides the name
+// SchemaPrefix is where a schema is referenced from, which is also what decides the name
 // its TypeScript export carries.
-const openAPISchemaPrefix = "#/components/schemas/"
+const SchemaPrefix = "#/components/schemas/"
 
 // openAPISessionParameter is the one query parameter every operation carries. It is read by
 // actingPerson (server.go) on every route that resolves a person rather than by any one handler,
@@ -790,7 +790,7 @@ func (e *openAPIEmitter) schema(value any) (map[string]any, error) {
 	}
 	reflected, err := e.reflector.Reflect(value,
 		jsonschema.RootRef,
-		jsonschema.DefinitionsPrefix(openAPISchemaPrefix),
+		jsonschema.DefinitionsPrefix(SchemaPrefix),
 		jsonschema.CollectDefinitions(e.define),
 	)
 	if err != nil {
@@ -1529,24 +1529,30 @@ func (e *openAPIEmitter) requestBody(shape routeShape, name string) (*openapi31.
 	return body, nil
 }
 
-// unionBody is the body of a route the decoder reads whose body is a union (Body.Arms), as
-// UnionSchema writes it: a state body, keyed by its `state` member, and a mark, keyed by its
-// `kind` (decode_v2.go, armOf).
+// unionBody is the body of a route the decoder reads whose body is a union (UnionBody), required
+// unless the route takes an empty body.
 func (e *openAPIEmitter) unionBody(route apiRoute) (*openapi31.RequestBody, error) {
-	key := "state"
-	if route.Body.Kind == bodyKindUnion {
-		key = "kind"
-	}
 	arms, mapping, err := e.unionArms(route.Body.Arms)
 	if err != nil {
 		return nil, err
 	}
-	union := UnionSchema(arms, mapping, key, patternNames(route.Pattern, key))
+	union := UnionBody(route.Body, route.Pattern, arms, mapping)
 	body := &openapi31.RequestBody{Content: map[string]openapi31.MediaType{"application/json": {Schema: union}}}
 	if !route.Body.Optional {
 		body.WithRequired(true)
 	}
 	return body, nil
+}
+
+// UnionBody is the schema of a union body (RequestBody.Arms), written as UnionSchema writes it: a
+// state body, keyed by its `state` member, and a mark, keyed by its `kind` (decode_v2.go, armOf),
+// whose key the path holds where pattern names it.
+func UnionBody(body RequestBody, pattern string, arms []UnionArm, mapping map[string]any) map[string]any {
+	key := "state"
+	if body.Kind == BodyKindUnion {
+		key = "kind"
+	}
+	return UnionSchema(arms, mapping, key, PatternNames(pattern, key))
 }
 
 // UnionArm is one distinct arm of a union as the document writes it: its schema, a reference, and
@@ -1582,28 +1588,18 @@ func UnionSchema(arms []UnionArm, mapping map[string]any, key string, keyInPath 
 }
 
 // unionArms reflects the arms of a union by the values that pick them, in the values' order
-// (GroupArms). An arm is a named struct, since each is a schema of its own that the union refers
-// to.
+// (GroupArms).
 func (e *openAPIEmitter) unionArms(byValue map[string]any) ([]UnionArm, map[string]any, error) {
 	return GroupArms(slices.Sorted(maps.Keys(byValue)),
 		func(value string) reflect.Type { return reflect.TypeOf(byValue[value]) },
-		func(value string) (map[string]any, error) {
-			arm := byValue[value]
-			schema, err := e.schema(arm)
-			if err != nil {
-				return nil, err
-			}
-			if _, named := schema["$ref"].(string); !named {
-				return nil, fmt.Errorf("the %s arm %T is no named struct, and a union's arm is a schema of its own", value, arm)
-			}
-			return schema, nil
-		})
+		func(value string) (map[string]any, error) { return e.schema(byValue[value]) })
 }
 
 // GroupArms groups the values of a union's key, in their order, into the union's distinct arms,
 // each the Go type typeOf gives a value: an arm comes in the order of the first value that picks
-// it, with the schema schemaOf gives that value, a reference, and every value that picks it. The
-// mapping maps each value to its arm's schema reference.
+// it, with the schema schemaOf gives that value and every value that picks it. The mapping maps
+// each value to its arm's schema. An arm is a named struct, whose schema is a reference, since
+// each is a schema of its own that the union refers to.
 func GroupArms(values []string, typeOf func(string) reflect.Type, schemaOf func(string) (map[string]any, error)) ([]UnionArm, map[string]any, error) {
 	var arms []UnionArm
 	index := map[reflect.Type]int{}
@@ -1613,8 +1609,12 @@ func GroupArms(values []string, typeOf func(string) reflect.Type, schemaOf func(
 		if err != nil {
 			return nil, nil, err
 		}
-		mapping[value] = schema["$ref"]
 		goType := typeOf(value)
+		reference, named := schema["$ref"].(string)
+		if !named {
+			return nil, nil, fmt.Errorf("the %s arm %s is no named struct, and a union's arm is a schema of its own", value, goType)
+		}
+		mapping[value] = reference
 		at, seen := index[goType]
 		if !seen {
 			at = len(arms)
@@ -2028,14 +2028,14 @@ func AdvisedV1(payload, advice map[string]any) map[string]any {
 // time a route answers it.
 func (e *openAPIEmitter) advisedSchema(payload any, payloadSchema map[string]any, advices []map[string]any, adviceSchema map[string]any) (map[string]any, error) {
 	payloadReference, _ := payloadSchema["$ref"].(string)
-	payloadName, named := strings.CutPrefix(payloadReference, openAPISchemaPrefix)
+	payloadName, named := strings.CutPrefix(payloadReference, SchemaPrefix)
 	if !named {
 		return nil, fmt.Errorf("%T is advised and no named struct: an advised answer's payload is a schema of its own", payload)
 	}
 	adviceNames := make([]string, 0, len(advices))
 	for _, advice := range advices {
 		adviceReference, _ := advice["$ref"].(string)
-		adviceName, named := strings.CutPrefix(adviceReference, openAPISchemaPrefix)
+		adviceName, named := strings.CutPrefix(adviceReference, SchemaPrefix)
 		if !named {
 			return nil, fmt.Errorf("%T's advice %v is no named struct: each advice shape is a schema of its own", payload, advice)
 		}
@@ -2053,7 +2053,7 @@ func (e *openAPIEmitter) advisedSchema(payload any, payloadSchema map[string]any
 		}
 		components.WithSchemasItem(name, advised)
 	}
-	return map[string]any{"$ref": openAPISchemaPrefix + name}, nil
+	return map[string]any{"$ref": SchemaPrefix + name}, nil
 }
 
 // AdvisedName is the name of the /api/v2 schema of an advised answer: the payload's schema name,

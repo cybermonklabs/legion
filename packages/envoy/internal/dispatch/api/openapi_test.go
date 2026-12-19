@@ -263,7 +263,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 		tree, _ := readOpenAPITreeOf(t, version)
 		documents[version], _ = tree.(map[string]any)["paths"].(map[string]any)
 	}
-	plain := openAPISchemaPrefix + "ErrorBody"
+	plain := SchemaPrefix + "ErrorBody"
 	checked := 0
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		paths := documents[route.Version]
@@ -294,7 +294,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{openAPISchemaPrefix + "ForeignChildOpenError", plain} {
+	for _, want := range []string{SchemaPrefix + "ForeignChildOpenError", plain} {
 		if !strings.Contains(string(encoded), `"`+want+`"`) {
 			t.Errorf("PATCH /api/v1/issues/{key} answers 409 with %s, which does not name %s", encoded, want)
 		}
@@ -309,7 +309,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 // code and error as well.
 func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
-	unknown, plain := openAPISchemaPrefix+"QueryKeyUnknownBody", openAPISchemaPrefix+"ErrorBody"
+	unknown, plain := SchemaPrefix+"QueryKeyUnknownBody", SchemaPrefix+"ErrorBody"
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		tree, _ := readOpenAPITreeOf(t, version)
 		paths, _ := tree.(map[string]any)["paths"].(map[string]any)
@@ -843,7 +843,7 @@ func holdWriteRecipientsMember(t *testing.T, name string, schema map[string]any)
 	properties, _ := schema["properties"].(map[string]any)
 	property, holds := properties["write_recipients"].(map[string]any)
 	required, _ := schema["required"].([]any)
-	if !holds || property["$ref"] != openAPISchemaPrefix+"WriteRecipients" || slices.Contains(required, any("write_recipients")) {
+	if !holds || property["$ref"] != SchemaPrefix+"WriteRecipients" || slices.Contains(required, any("write_recipients")) {
 		t.Errorf("%s answers a write, and its write_recipients is %v, required %t: want an optional reference to WriteRecipients",
 			name, properties["write_recipients"], slices.Contains(required, any("write_recipients")))
 	}
@@ -1101,7 +1101,7 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 			if !names {
 				return schema
 			}
-			schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, openAPISchemaPrefix))
+			schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, SchemaPrefix))
 		}
 	}
 	answer := func(method, status string) map[string]any {
@@ -1143,7 +1143,7 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 				if !ok {
 					return schema
 				}
-				schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, openAPISchemaPrefix))
+				schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, SchemaPrefix))
 			}
 		}
 		prefix := versionPrefix(version)
@@ -1264,11 +1264,11 @@ func TestWriteRecipientObjectSchemasKeepTheirNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		name := strings.TrimPrefix(original["$ref"].(string), openAPISchemaPrefix)
+		name := strings.TrimPrefix(original["$ref"].(string), SchemaPrefix)
 		components := emitter.reflector.SpecEns().ComponentsEns()
 		want := maps.Clone(components.Schemas[name])
 		properties := maps.Clone(want["properties"].(map[string]any))
-		properties["write_recipients"] = map[string]any{"$ref": openAPISchemaPrefix + "WriteRecipients"}
+		properties["write_recipients"] = map[string]any{"$ref": SchemaPrefix + "WriteRecipients"}
 		want["properties"] = properties
 		for attempt := range 3 {
 			answer, err := emitter.recipientAnswer(original)

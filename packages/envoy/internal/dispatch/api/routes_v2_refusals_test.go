@@ -43,7 +43,7 @@ func v2Refusals(t *testing.T, table []apiRoute) {
 		}
 		for _, name := range slices.Sorted(maps.Keys(tour.routes)) {
 			route := tour.routes[name]
-			for _, wildcard := range patternWildcards(route.Pattern) {
+			for _, wildcard := range PatternWildcards(route.Pattern) {
 				if !namesAStoredObject(route, wildcard) {
 					continue
 				}

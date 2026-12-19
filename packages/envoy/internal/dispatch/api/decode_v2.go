@@ -1096,7 +1096,7 @@ func (d *v2Decoder) armOf(r *http.Request, data []byte) (reflect.Type, error) {
 		}
 		return reflect.TypeOf(body.Arms[*head.State]), nil
 	}
-	kind, named := r.PathValue("kind"), patternNames(d.route.Pattern, "kind")
+	kind, named := r.PathValue("kind"), PatternNames(d.route.Pattern, "kind")
 	if !named {
 		var head struct {
 			Kind *string `json:"kind"`
@@ -1111,9 +1111,9 @@ func (d *v2Decoder) armOf(r *http.Request, data []byte) (reflect.Type, error) {
 	return reflect.TypeOf(body.Arms[kind]), nil
 }
 
-// patternNames reports whether pattern holds the wildcard {name}.
-func patternNames(pattern, name string) bool {
-	return slices.Contains(patternWildcards(pattern), name)
+// PatternNames reports whether pattern holds the wildcard {name}.
+func PatternNames(pattern, name string) bool {
+	return slices.Contains(PatternWildcards(pattern), name)
 }
 
 // jsonContentTypeRefusal is the refusal of a JSON body sent under another content type, 415

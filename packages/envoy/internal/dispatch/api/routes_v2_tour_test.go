@@ -331,7 +331,7 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 			for _, missing := range step.Missing {
 				t.Run(step.name()+" "+missing.Param, func(t *testing.T) {
 					route := tour.stepRoute(t, step)
-					if !slices.Contains(patternWildcards(route.Pattern), missing.Param) {
+					if !slices.Contains(PatternWildcards(route.Pattern), missing.Param) {
 						t.Fatalf("names {%s}, which is no wildcard of %s", missing.Param, route.Pattern)
 					}
 					request := step.Setup(t, tour)
@@ -512,7 +512,7 @@ func (tour *routeTour) send(t *testing.T, route apiRoute, request tourRequest, k
 func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest, key string) *http.Request {
 	t.Helper()
 	target := route.Pattern
-	for _, name := range patternWildcards(route.Pattern) {
+	for _, name := range PatternWildcards(route.Pattern) {
 		value, named := request.Path[name]
 		if !named {
 			t.Fatalf("the request names no {%s} of %s", name, route.Pattern)

@@ -1077,7 +1077,7 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 			body = probe
 		}
 		target := route.Pattern
-		for _, name := range patternWildcards(route.Pattern) {
+		for _, name := range PatternWildcards(route.Pattern) {
 			value := "x"
 			if union && name == member {
 				// A union keyed by a mark's kind reads the kind from the path where it holds one.
@@ -1186,7 +1186,7 @@ func requestDigestOf(t *testing.T, request *http.Request, pattern string) string
 	if declaration, declared := declaredRoute(request.Method + " " + pattern); declared {
 		limit = declaration.bodyLimit().Bytes
 	}
-	writeRequestFields(digest, request, request.Method, pattern, patternWildcards(pattern))
+	writeRequestFields(digest, request, request.Method, pattern, PatternWildcards(pattern))
 	body, err := readKeyedBody(request.Body, digest, request.Header.Get("Content-Type"), limit)
 	defer body.close()
 	if err != nil {

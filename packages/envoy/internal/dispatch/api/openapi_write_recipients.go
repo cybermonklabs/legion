@@ -8,27 +8,37 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// recipientAnswer adds the optional write field to shared object components without renaming
-// them, so a route that answers a component, or an allOf or a union over components, keeps its
-// schema. Non-object writes also describe the negotiated value wrapper.
+// recipientAnswer is schema naming the write's recipients beside it (RecipientAnswer), over this
+// document's components.
 func (e *openAPIEmitter) recipientAnswer(schema map[string]any) (map[string]any, error) {
 	recipients, err := e.schema(model.WriteRecipients{})
 	if err != nil {
 		return nil, err
 	}
+	return RecipientAnswer(schema, recipients,
+		func(name string) map[string]any { return e.reflector.SpecEns().ComponentsEns().Schemas[name] },
+		func(name string) bool { return e.declareInPlace(name, recipients) })
+}
+
+// RecipientAnswer adds the optional write field, recipients, to shared object components without
+// renaming them, so a route that answers a component, or an allOf or a union over components,
+// keeps its schema. Non-object writes also describe the negotiated value wrapper. component is a
+// component's schema by its name, and declareInPlace answers whether the component of a name is an
+// object, adding the field to it where it lacks one.
+func RecipientAnswer(schema, recipients map[string]any, component func(name string) map[string]any, declareInPlace func(name string) bool) (map[string]any, error) {
 	if reference, ok := schema["$ref"].(string); ok {
-		name := strings.TrimPrefix(reference, openAPISchemaPrefix)
-		if e.declareInPlace(name, recipients) {
+		name := strings.TrimPrefix(reference, SchemaPrefix)
+		if declareInPlace(name) {
 			return schema, nil
 		}
-		schema = e.reflector.SpecEns().ComponentsEns().Schemas[name]
+		schema = component(name)
 	}
 	// An allOf holds every member it lists, so the field declared on one object component it
 	// names is declared on the answer (the /api/v1 advised answers are such an allOf).
 	if members, ok := schema["allOf"].([]any); ok {
 		for _, member := range members {
 			branch, _ := member.(map[string]any)
-			if reference, ok := branch["$ref"].(string); ok && e.declareInPlace(strings.TrimPrefix(reference, openAPISchemaPrefix), recipients) {
+			if reference, ok := branch["$ref"].(string); ok && declareInPlace(strings.TrimPrefix(reference, SchemaPrefix)) {
 				return schema, nil
 			}
 		}
@@ -41,7 +51,7 @@ func (e *openAPIEmitter) recipientAnswer(schema map[string]any) (map[string]any,
 				if !ok {
 					return nil, fmt.Errorf("write union %s has a non-schema branch", union)
 				}
-				answer, err := e.recipientAnswer(branch)
+				answer, err := RecipientAnswer(branch, recipients, component, declareInPlace)
 				if err != nil {
 					return nil, err
 				}

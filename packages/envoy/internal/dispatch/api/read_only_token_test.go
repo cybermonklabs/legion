@@ -44,7 +44,7 @@ import (
 // pattern matches rather than at a literal brace.
 func readOnlyProbePath(pattern string) string {
 	path := routeProbePath(pattern)
-	for _, name := range patternWildcards(pattern) {
+	for _, name := range PatternWildcards(pattern) {
 		path = strings.ReplaceAll(path, "{"+name+"}", "x")
 		path = strings.ReplaceAll(path, "{"+name+"...}", "x")
 	}
