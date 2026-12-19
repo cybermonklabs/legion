@@ -577,8 +577,16 @@ const (
 func r4NativePassLogs(t *testing.T, s *identifierRoleStack) map[string][]r4LogEntry {
 	t.Helper()
 	r4NativeAwaitPassEnd(t, s)
+	return r4NativeProcessPassLogs(t, s, s.Process, "")
+}
+
+// r4NativeProcessPassLogs is r4NativePassLogs of process, one of s's processes whose pass has
+// ended, each stream's name led by prefix: a case whose passes each ran on a process of its own
+// names each pass's streams apart.
+func r4NativeProcessPassLogs(t *testing.T, s *identifierRoleStack, process *dispatchProcess, prefix string) map[string][]r4LogEntry {
+	t.Helper()
 	logs := map[string][]r4LogEntry{}
-	for _, line := range strings.Split(s.Process.Output.String(), "\n") {
+	for _, line := range strings.Split(process.Output.String(), "\n") {
 		if !identifierPassLogged(line) {
 			continue
 		}
@@ -588,7 +596,7 @@ func r4NativePassLogs(t *testing.T, s *identifierRoleStack) map[string][]r4LogEn
 			step, _ := entry.Attrs["step"].(string)
 			stream = r4NativeBackfillLogStream + step
 		}
-		logs[stream] = append(logs[stream], entry)
+		logs[prefix+stream] = append(logs[prefix+stream], entry)
 	}
 	return logs
 }
@@ -599,6 +607,12 @@ func r4NativePassLogs(t *testing.T, s *identifierRoleStack) map[string][]r4LogEn
 // (r4PreparedPermitContributionLines). The windows and held limits their errors print bind through
 // identifierDerivedConfig.
 func r4NativePassLogConfig(cfg *r4ComparisonConfig, left, right *r4Observation, lp, rp *identifierPassRecord, toHead bool) {
+	r4NativePassLogConfigAt(cfg, "", left, right, lp, rp, toHead)
+}
+
+// r4NativePassLogConfigAt is r4NativePassLogConfig for the streams whose names prefix leads
+// (r4NativeProcessPassLogs), the lines of the passes lp and rp record.
+func r4NativePassLogConfigAt(cfg *r4ComparisonConfig, prefix string, left, right *r4Observation, lp, rp *identifierPassRecord, toHead bool) {
 	if cfg.LogTimestampAttrs == nil {
 		cfg.LogTimestampAttrs = map[string]identifierTimestampBinding{}
 	}
@@ -606,8 +620,12 @@ func r4NativePassLogConfig(cfg *r4ComparisonConfig, left, right *r4Observation, 
 		cfg.LogRunScopedAttrs = map[string]func(string, string) error{}
 	}
 	for _, stream := range sortedMapKeys(left.Logs, right.Logs) {
+		own, ok := strings.CutPrefix(stream, prefix)
+		if !ok {
+			continue
+		}
 		cfg.LogTimestampAttrs[stream+".time"] = identifierTimestampBinding{}
-		if step, ok := strings.CutPrefix(stream, r4NativeBackfillLogStream); ok {
+		if step, ok := strings.CutPrefix(own, r4NativeBackfillLogStream); ok {
 			cfg.LogRunScopedAttrs[stream+".window_start"] = identifierBackfillBoundLogCheck(lp.pass(), rp.pass(), step, false)
 			cfg.LogRunScopedAttrs[stream+".window_end"] = identifierBackfillBoundLogCheck(lp.pass(), rp.pass(), step, true)
 		}
@@ -1303,6 +1321,9 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 		passEffects := passWindow.end(t)
 		notified := listener.lastError(t, role)
 
+		// The settings response, the timeline and the live frame are copies of last_error,
+		// compared in diagnostics. The reads' access lines, the live socket's written as it
+		// closes, are no producer the comparison covers, so they are not compared.
 		settingsWindow := beginR4Window(t, eph.Stack.Pool, role+" "+mode.name+" settings read")
 		setAns, _, setLogs := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/settings/delivery",
@@ -2736,6 +2757,8 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 		inRequest = true
 		mu.Unlock()
 		window := beginR4Window(t, eph.Stack.Pool, role+" merge-bot read")
+		// The shadow route is an unlisted caller: the unlisted row compares the error and body it
+		// keeps, and its access line is no producer the comparison covers, so it is not compared.
 		ans, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodGet, Path: path, Credential: credPersonCookie,
 			UserAgent: h.nextUserAgent("d15-merge-bot-" + role + "-" + stage),
@@ -2906,6 +2929,13 @@ func r4NativeRequireNoPassValue(t *testing.T, caseID string, obs r4Observation) 
 	}
 }
 
+// The prefixes of permanent-jobs' log streams of its marking pass and of the next pass, each run
+// by a process of its own (r4NativeProcessPassLogs).
+const (
+	r4NativePermanentPassPrefix = "pass/"
+	r4NativePermanentNextPrefix = "next-pass/"
+)
+
 func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness) {
 	const (
 		repo    = "acme/r4permjobs"
@@ -2942,6 +2972,9 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 		windows    map[string]*identifierRequestEffectDelta
 		pass, next *identifierPassRecord
 		fixtures   map[string]time.Time
+		// logs holds each pass's lines, its own process's (r4NativeProcessPassLogs), under the
+		// prefix of its window's name.
+		logs map[string][]r4LogEntry
 	}
 	observe := func(t *testing.T, role string, input identifierRoleInput, tc permCase) permObs {
 		t.Helper()
@@ -3038,11 +3071,15 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 			delete(eph.env, "DISPATCH_TEST_RECONCILE_AT_START")
 		})
 		proxyWindow := beginR4Window(t, eph.Stack.Pool, role+" "+tc.name+" unlisted proxy read")
+		// The proxy read is an unlisted caller: the unlisted row compares the error it keeps, and
+		// its access line is no producer the comparison covers, so it is not compared.
 		proxy, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/github/rest/repos/" + repo + "/pulls/1",
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d16-proxy-" + role + "-" + tc.name),
 		})
 		out.windows["proxy"] = proxyWindow.end(t)
+		out.logs = r4NativeProcessPassLogs(t, eph.Stack, out.pass.process, r4NativePermanentPassPrefix)
+		maps.Copy(out.logs, r4NativeProcessPassLogs(t, eph.Stack, out.next.process, r4NativePermanentNextPrefix))
 		if !slices.ContainsFunc(out.windows["proxy"].Calls["github"], func(call map[string]any) bool {
 			return identifierInstallationMint.matches(call) && call["status"] == http.StatusUnprocessableEntity
 		}) {
@@ -3078,6 +3115,7 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 						"unlisted_default_renderer": {{Key: "consumer=github-proxy", Columns: o.unlisted}},
 					},
 					Probes: map[string]int64{"jobs_requests": o.jobCalls},
+					Logs:   maps.Clone(o.logs),
 				}
 				for name, effects := range o.windows {
 					r4ObserveWindow(&obs, name, effects)
@@ -3130,8 +3168,12 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 			}
 			if bObs != nil {
 				r4NativeBindFixtureTimes(&wb, wObs, *bObs, wOut.fixtures, left.fixtures)
+				r4NativePassLogConfigAt(&wb, r4NativePermanentPassPrefix, &wObs, bObs, wOut.pass, left.pass, false)
+				r4NativePassLogConfigAt(&wb, r4NativePermanentNextPrefix, &wObs, bObs, wOut.next, left.next, false)
 			}
 			r4NativeBindFixtureTimes(&bh, leftObs, hObs, left.fixtures, hOut.fixtures)
+			r4NativePassLogConfigAt(&bh, r4NativePermanentPassPrefix, &leftObs, &hObs, left.pass, hOut.pass, true)
+			r4NativePassLogConfigAt(&bh, r4NativePermanentNextPrefix, &leftObs, &hObs, left.next, hOut.next, true)
 			r4NativePermitWindowCopies(&bh, leftObs, hObs)
 			r4NativeAssertCompareTripleWitnessed(t, "r4/github/permanent-jobs/"+tc.name, &wObs, bObs, hObs, wb, bh)
 		})
@@ -3159,6 +3201,7 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		windows  map[string]*identifierRequestEffectDelta
 		pass     *identifierPassRecord
 		fixtures map[string]time.Time
+		logs     map[string][]r4LogEntry
 	}
 
 	observe := func(t *testing.T, role string, input identifierRoleInput) prUnfObs {
@@ -3230,9 +3273,12 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		})
 		r4NativeAwaitPassEnd(t, eph.Stack)
 		out.windows["pass"] = passWindow.end(t)
+		out.logs = r4NativeProcessPassLogs(t, eph.Stack, out.pass.process, "")
 
 		now := time.Now().UTC()
 		timelineWindow := beginR4Window(t, eph.Stack.Pool, role+" unfetchable timeline read")
+		// The timeline read is the reasons' display output, compared in delivery_pull_requests;
+		// its access line is no producer the comparison covers, so it is not compared.
 		tlAns, _, _, _, tlClocks := eph.Stack.sendBuiltWitnessed(t, identifierBuiltRequest{
 			Method:     http.MethodGet,
 			Path:       fmt.Sprintf("/api/v1/delivery/timeline?from=%s&to=%s", now.Add(-24*time.Hour).Format(time.RFC3339), now.Add(time.Hour).Format(time.RFC3339)),
@@ -3296,6 +3342,7 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 					{Key: "pr=no_inst", Columns: map[string]any{"db_reason": o.reasonNoInst, "api_reason": o.apiReasonNoIns}},
 				},
 			},
+			Logs: maps.Clone(o.logs),
 		}
 		for name, effects := range o.windows {
 			r4ObserveWindow(&obs, name, effects)
@@ -3312,8 +3359,10 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		b := observation("B", *bOut)
 		bObs, left, leftObs = &b, *bOut, b
 		r4NativeBindFixtureTimes(&wToB, wObs, b, wOut.fixtures, bOut.fixtures)
+		r4NativePassLogConfig(&wToB, &wObs, &b, wOut.pass, bOut.pass, false)
 	}
 	r4NativeBindFixtureTimes(&bToH, leftObs, hObs, left.fixtures, hOut.fixtures)
+	r4NativePassLogConfig(&bToH, &leftObs, &hObs, left.pass, hOut.pass, true)
 	completions := []identifierPartialRow{{repo, prNum404}, {deletedRepo, prNumNoInst}}
 	r4NativeBindPartialCompletions(&wToB, "window:pass", completions...)
 	r4NativeBindPartialCompletions(&bToH, "window:pass", completions...)
@@ -3363,6 +3412,52 @@ func TestIdentifierR4NativeTextsNameTheirOwnGitHubFrontAsOne(t *testing.T) {
 	r4NativeFrontValue("table:github_read_attempts[read=delivery_reconcile]", other, hFront, []string{bFront}, name)
 	if len(named) != 1 || !strings.HasPrefix(named[0], "table:github_read_attempts[read=delivery_reconcile].after.cause names "+bFront) {
 		t.Errorf("a window row's text of another stack's front was not named by its path and the front: %v", named)
+	}
+}
+
+// TestIdentifierR4NativePassLogConfigAtScopesEachPass holds the configuration of two passes' log
+// streams, each under its own prefix (r4NativePassLogConfigAt): from B to H, each pass's
+// contribution line whose B error holds a lone CR compares equal to H's with that CR as LF once both
+// prefixes are configured, and not where only the first is, which leaves the second pass's lines
+// unbound; from W to B the same conversion fails.
+func TestIdentifierR4NativePassLogConfigAtScopesEachPass(t *testing.T) {
+	t.Parallel()
+	const failure = "list jobs: list jobs of acme/r4permjobs run 8101 (page 1): status 404: PERMJOBAA"
+	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	observe := func(role string, at time.Duration, tail string) r4Observation {
+		win := identifierTimeWindow{Start: start.Add(at), End: start.Add(at + 2*time.Second)}
+		line := func() r4LogEntry {
+			return r4LogEntry{Window: win, Attrs: map[string]any{
+				"time": win.Start.Add(time.Second).Format(time.RFC3339Nano), "level": "WARN",
+				"msg": "dispatch delivery: reconcile deploy workflow runs", "step": "reconcile deploy workflow runs", "error": failure + tail,
+			}}
+		}
+		return r4Observation{Role: role, Window: win, Logs: map[string][]r4LogEntry{
+			r4NativePermanentPassPrefix + r4NativePassLogStream: {line()},
+			r4NativePermanentNextPrefix + r4NativePassLogStream: {line()},
+		}}
+	}
+	b, h := observe("B", 0, "\rPERMJOBBB"), observe("H", time.Minute, "\nPERMJOBBB")
+	configured := func(left, right r4Observation, toHead bool, prefixes ...string) r4ComparisonConfig {
+		var cfg r4ComparisonConfig
+		for _, prefix := range prefixes {
+			r4NativePassLogConfigAt(&cfg, prefix, &left, &right, nil, nil, toHead)
+		}
+		return cfg
+	}
+	if res := compareR4BToH(b, h, configured(b, h, true, r4NativePermanentPassPrefix, r4NativePermanentNextPrefix)); !res.Equal {
+		t.Fatalf("both passes' lines, each configured under its own prefix, must compare equal: %v", res.Differences)
+	}
+	first := configured(b, h, true, r4NativePermanentPassPrefix)
+	if _, reached := first.LogTimestampAttrs[r4NativePermanentNextPrefix+r4NativePassLogStream+".time"]; reached {
+		t.Error("the first pass's prefix configured the second pass's stream")
+	}
+	if compareR4BToH(b, h, first).Equal {
+		t.Error("with the second pass's prefix unconfigured, its lines must differ")
+	}
+	w := observe("W", -time.Minute, "\rPERMJOBBB")
+	if compareR4WToB(w, h, configured(w, h, false, r4NativePermanentPassPrefix, r4NativePermanentNextPrefix)).Equal {
+		t.Error("from W to B, a lone CR shown as LF must differ")
 	}
 }
 

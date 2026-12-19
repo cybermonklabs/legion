@@ -485,6 +485,35 @@ func TestIdentifierSlotDHoldersReachTheStopScan(t *testing.T) {
 	}
 }
 
+// TestIdentifierNativeLogSessionLinesNameEachSpelling holds the listener lines a target-read case
+// observes about its session (r4NativeLogSessionLines): named by the session's id as it stands and
+// as the head shows it, they select a store line and a send line under either spelling and no line
+// of another session; named by the id alone, they leave out the head's spelling, so a head that
+// logged the session in its words would go uncompared.
+func TestIdentifierNativeLogSessionLinesNameEachSpelling(t *testing.T) {
+	t.Parallel()
+	form := r4NativeIdentifierForms("TRREG")[0]
+	lines := []r4LogEntry{
+		{Attrs: map[string]any{"msg": r4NativeLogUndecodedRead, "session_id": form.value}},
+		{Attrs: map[string]any{"msg": r4NativeLogUndecodedRead, "session_id": form.shown()}},
+		{Attrs: map[string]any{"msg": r4NativeLogSend, "target_session": form.shown()}},
+		{Attrs: map[string]any{"msg": r4NativeLogSend, "target_session": "r4-another-session"}},
+	}
+	selected := func(selects []r4NativeLogSelect) int {
+		n := 0
+		for _, sel := range selects {
+			n += len(sel.of(lines))
+		}
+		return n
+	}
+	if got := selected(r4NativeLogSessionLines(form.value, form.shown())); got != 3 {
+		t.Errorf("both spellings selected %d lines, want the 3 that name the session", got)
+	}
+	if got := selected(r4NativeLogSessionLines(form.value)); got != 1 {
+		t.Errorf("the id alone selected %d lines, want only the one that names it as it stands", got)
+	}
+}
+
 // r4NativeFormTriple compares a form's observations (r4NativeAssertCompareTriple), with no R4
 // permission where the form holds no lone CR, each comparison with what the windows both its sides'
 // answers hold need bound from each side's own capture (r4BindWindows); b is nil in production
@@ -561,20 +590,20 @@ const (
 const r4NativeLogHolderWait = "dispatch outbox: event waits for its role's holder"
 
 // r4NativeLogInterestLines is every line the listener's store logs about the interest record
-// stored under key.
-func r4NativeLogInterestLines(key string) []r4NativeLogSelect {
+// stored under one of keys.
+func r4NativeLogInterestLines(keys ...string) []r4NativeLogSelect {
 	return []r4NativeLogSelect{
-		r4NativeListenerLog(r4NativeLogWatcherEvict, "key", key),
-		r4NativeListenerLog(r4NativeLogUnboundRead, "session_id", key),
-		r4NativeListenerLog(r4NativeLogUndecodedRead, "session_id", key),
+		r4NativeListenerLog(r4NativeLogWatcherEvict, "key", keys...),
+		r4NativeListenerLog(r4NativeLogUnboundRead, "session_id", keys...),
+		r4NativeListenerLog(r4NativeLogUndecodedRead, "session_id", keys...),
 	}
 }
 
-// r4NativeLogSessionLines is every line the listener logs about session sid, whose interest record
-// a case stored undecodable: its store's lines about the record and the send route's line of each
-// send to the session.
-func r4NativeLogSessionLines(sid string) []r4NativeLogSelect {
-	return append(r4NativeLogInterestLines(sid), r4NativeListenerLog(r4NativeLogSend, "target_session", sid))
+// r4NativeLogSessionLines is every line the listener logs about a session one of sids names: its
+// store's lines about the session's interest record and the send route's line of each send to the
+// session. A case whose session id holds a lone CR names it as it stands and as the head shows it.
+func r4NativeLogSessionLines(sids ...string) []r4NativeLogSelect {
+	return append(r4NativeLogInterestLines(sids...), r4NativeListenerLog(r4NativeLogSend, "target_session", sids...))
 }
 
 // r4NativeLogRoleLines is the send route's line of each send marked with role and the publish
@@ -3151,6 +3180,7 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 		dispatchLogs []string
 		obs          r4Observation
 		proxyCalls   int
+		logs         r4NativeLogs
 	}
 
 	probe := func(t *testing.T, role string, input identifierRoleInput) regReadObs {
@@ -3183,6 +3213,7 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 		defer proxy.Restore()
 		defer r4HoldEffects(eph.Stack.Pool, r4HeldDeliveries)()
 
+		mark := r4NativeLogMarkOf(eph.Stack)
 		start := time.Now().UTC()
 		client := &http.Client{Timeout: 15 * time.Second}
 		var nativeAns httpAnswer
@@ -3217,6 +3248,11 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 				Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
 			},
 			proxyCalls: afterCalls - beforeCalls,
+			// The listener's registry route answers its refusal with no line of its own
+			// (cmd/listener/api.go sessionEntryHandler), so the read's log text is its store's lines
+			// and a send's about the session. The claim's access line carries none of the read's
+			// text, so it is scanned on H and not compared.
+			logs: mark.collect(t, nil, r4NativeLogSessionLines(badID, form.shown())...),
 		}
 	}
 
@@ -3252,12 +3288,13 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 		t.Errorf("H target-read/registry: Refresh timeout diagnostic did not replace lone-CR session ID with LoneCRWords")
 	}
 	var bCmp *r4Observation
+	var bLogs *r4NativeLogs
 	if bObs != nil {
 		_, bErr := r4NativeJSONErrorField(t, bObs.nativeAns.body)
 		if !strings.Contains(bErr, "read session "+badID+" from the bucket") {
 			t.Errorf("B target-read/registry: baseline error did not name raw Refresh read")
 		}
-		bCmp = &bObs.obs
+		bCmp, bLogs = &bObs.obs, &bObs.logs
 	}
 	r4NativeFormTriple(t, form, "r4/target-read/registry", wObs, bCmp, hObs.obs,
 		r4ComparisonConfig{},
@@ -3271,6 +3308,11 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 				}},
 			},
 		})
+	var permits []r4PermittedTransform
+	if r4NativeHoldsLoneCR(badID) {
+		permits = r4NativeLogPermits(r4NativeLogsLeft(&wo.logs, bLogs), "D05", badID, r4TransformWholeIdentifier)
+	}
+	r4NativeLogCompare(t, "r4/target-read/registry/"+form.name, &wo.logs, bLogs, hObs.logs, permits)
 	tokens := []identifierSideTokenPair{{FieldID: "session_id", Left: leftTok, Right: rightTk}}
 	if r4NativeHoldsLoneCR(badID) {
 		r4NativeAssertNoLeakOnH(t, "r4/target-read/registry/native", hObs.nativeAns.body, hObs.nativeAns.header, nil, tokens, nil)
@@ -4333,7 +4375,7 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 		proxyPaths []string
 	}
 
-	probe := func(t *testing.T, role string, input identifierRoleInput) (map[string]routeObs, r4Observation) {
+	probe := func(t *testing.T, role string, input identifierRoleInput) (map[string]routeObs, r4Observation, r4NativeLogs) {
 		t.Helper()
 		_, directNATS := testnats.Start(t)
 		bustest.ProvisionStream(t, []string{directNATS}, testnatsstream.Settings{})
@@ -4367,6 +4409,7 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 			{"v2-doc", "/api/v2/artifacts/" + docID + "/subscribers/" + escID, "/api/v2/artifacts/{id}/subscribers/{session_id}"},
 		}
 
+		mark := r4NativeLogMarkOf(eph.Stack)
 		start := time.Now().UTC()
 		out := make(map[string]routeObs, len(routes))
 		answers := make(map[string]identifierObservedAnswer, len(routes))
@@ -4390,25 +4433,31 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 			out[rt.name] = routeObs{req: req, ans: ans, obsAns: obsAns, logLines: logLines, proxyPaths: paths, docID: docID}
 			answers[rt.name] = obsAns
 		}
-		return out, r4Observation{
+		obs := r4Observation{
 			Role:    role,
 			Answers: answers,
 			Window:  identifierTimeWindow{Start: start, End: time.Now().UTC()},
 		}
+		// The read's log text is the listener's lines about the session. The removals' access lines
+		// carry none of it, and the access log's path field is compared in outputs/accesslog, so
+		// these are scanned on H and not compared.
+		return out, obs, mark.collect(t, nil, r4NativeLogSessionLines(badID, form.shown())...)
 	}
 
-	wOut, wo := probe(t, "W", h.Inputs.Warning)
+	wOut, wo, wLogs := probe(t, "W", h.Inputs.Warning)
 	wObs := &wo
 	var bOut map[string]routeObs
 	var bObs *r4Observation
+	var bLogs *r4NativeLogs
 	// The head is compared with B, or in production mode, which runs no B, with W.
-	leftOut := wOut
+	leftOut, leftLogs := wOut, wLogs
 	if h.Inputs.Mode == idRefModeComplete {
 		var bo r4Observation
-		bOut, bo = probe(t, "B", h.Inputs.Base)
-		bObs, leftOut = &bo, bOut
+		var bl r4NativeLogs
+		bOut, bo, bl = probe(t, "B", h.Inputs.Base)
+		bObs, bLogs, leftOut, leftLogs = &bo, &bl, bOut, bl
 	}
-	hOut, hObs := probe(t, "H", h.Inputs.Head)
+	hOut, hObs, hLogs := probe(t, "H", h.Inputs.Head)
 
 	wantUnfilled := map[string]string{
 		"v1-issue": `</api/v2>; rel="successor-version"; title="DELETE /api/v2/issues/{key}/subscribers/{session_id}"`,
@@ -4475,6 +4524,11 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 				"v2-doc":   {R4Permissions: []identifierR4Permission{r4NativePathEscapedSlotPerm("D07", "$.error", badID, r4NativeLoneCRWords)}},
 			},
 		})
+	var permits []r4PermittedTransform
+	if r4NativeHoldsLoneCR(badID) {
+		permits = r4NativeLogPermits(leftLogs, "D07", badID, r4TransformWholeIdentifier)
+	}
+	r4NativeLogCompare(t, "r4/target-read/nonleader-interest/"+form.name, &wLogs, bLogs, hLogs, permits)
 }
 
 func r4NativeCaseTargetReadHolderBucketOpen(t *testing.T, h *identifierRefusalsHarness) {
