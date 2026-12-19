@@ -416,7 +416,15 @@ def StartMatches (s : State) (start : Owe) : Prop :=
 transaction that applied its owe (`EngineWrite.startRun`; `corerun/workflowcore/carry.go:166-202`), before its delivery
 (`daemon/outbox.go:5026-5038`, a later transaction) and before any report of its worker; so a delivery, and a report of
 a role, find the run of each task owed to it open. The completion route takes a tester's report, and a plan role's, only
-with the verdict pass or fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). -/
+with the verdict pass or fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). An own
+pull request's event carries the pull request the record holds (the handler writes the row, then raises the event in the
+same fact, `workflow/pullrequest.go:437` then `:522`), or, at a task that stands at its merge, rule 2's answer
+(`MergePullRules`; its Go port raises the event at the merge, after the cutover, `merger-no-pull-refused-for-go.md` lines
+290-294): a new own pull request, open, or that pull request merged into the issue's base, which the GitHub write
+before it does not carry (`KeepsBranchMerge`). A merge elsewhere at the merge comes only through that write, after
+which the event carries the record's pull request. An event that newly merged it elsewhere would leave the task idle at
+its merge outside `Carried` (a task at its merge step with its merge run open, and that event: `atMergePull` moves
+nothing; checked by decide +kernel when the clause was set, 2026-12-19). -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
@@ -426,8 +434,18 @@ def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventReport → (e.report.role = Tester ∨ isLegionRole e.report.role = false) →
     e.report.verdict = VerdictPass ∨ e.report.verdict = VerdictFail) ∧
   (e.kind = EventPullRequest → e.pullRequest.own = true →
-    e.pullRequest.pullRequest.state = s.pullRequest.state ∧
-      e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase)
+    (e.pullRequest.pullRequest.state = s.pullRequest.state ∧
+        e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∨
+      ((taskIndex s.tasks e.pullRequest.task).2 &&
+          standing (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) == Merging) = true ∧
+        (e.pullRequest.pullRequest.state = PullRequestOpen ∨
+          e.pullRequest.pullRequest.state = PullRequestMerged ∧ e.pullRequest.pullRequest.mergedIntoIssueBase = true))
+
+set_option synthInstance.maxHeartbeats 400000 in
+set_option synthInstance.maxSize 1024 in
+/-- `EventOK` decides; its instance search is larger than the default bound, so it is stated once here. -/
+instance eventOK_decidable (s : State) (e : Event) : Decidable (EventOK s e) := by
+  unfold EventOK StartMatches; infer_instance
 
 /-- The contract on a list of acts, from the state `s` with the starts `P` still owed: each act meets `guard` in the
 state it is applied to; each event meets `EventOK` and mints ids above 0; each write is one of `EngineWrite`'s, after

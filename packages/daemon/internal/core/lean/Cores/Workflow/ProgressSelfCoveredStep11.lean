@@ -706,7 +706,7 @@ theorem write_selfFrame {s s' : State} {Q R : List (String × Int64)} (hw : Engi
       subst this
       exact clause_prefix (hF.ind t ht) (hC.1.2.2 _ hu) hfields hpre
         (fun step hs => htail step hs) hchg (hL.1 _ hu)
-  | engineMove i t merger ra hi hfields hpass hhead hahead hrec hown _hstart hcase hmerger hsnap =>
+  | engineMove i t merger ra hi hfields hpass hhead hahead hrec hown _hstart _hready hcase hmerger hsnap =>
     obtain ⟨ht1, ht2, ht3⟩ := moveWrite_fields s i t merger
     refine frame_of_loader hC hL (ind_congr (ind_set hF.ind ?_) ht1 ht2 ht3)
     have hN := (hF.lines _ (getD_mem' hi)).1

@@ -81,7 +81,6 @@ instance (s : State) : Decidable (OwesApart s) := by unfold OwesApart; infer_ins
 instance (s : State) : Decidable (EntriesBelow s) := by unfold EntriesBelow; infer_instance
 instance (s : State) : Decidable (RunsApart s) := by unfold RunsApart; infer_instance
 instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
-instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 instance (l : List Effect) : Decidable (IdsPositive l) := by unfold IdsPositive; infer_instance
 instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
 instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried; infer_instance
@@ -392,7 +391,8 @@ def acts5 (s : State) : List Act :=
 def r5 : State := factOf step r4 (acts5 r4) 610 []
 
 theorem acts5_ok : FactActs step 610 [] r4 [] (acts5 r4) := by
-  refine ⟨trivial, _, [], .joinAnswer r4 2 "hc1" [{ key := "a", head := "h1" }] false (by decide +kernel),
+  refine ⟨trivial, _, [], .joinAnswer r4 2 "hc1" [{ key := "a", head := "h1" }] false (by decide +kernel)
+      (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, [], [(cRun.task, cRun.place)],
     .startRun _ cRun cRunRow _ (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)

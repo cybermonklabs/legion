@@ -647,7 +647,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `engine_transition.go:151, 156`; the passed head only where the step left is the last implementation step or the task
   implements nothing, `:150-154`, as `passHead`, never empty, `record/attestations.go:247-260`), and nothing else of it
   changes. It goes back, stays, or goes one
-  place on from a step that attests nothing (`EngineMoveAhead`). It moves to a step where it runs, its start left owed,
+  place on from a step that attests nothing (`EngineMoveAhead`); an unstarted task it starts only where each need is
+  done (`startReady`'s `needsDone`, `workflow/tasks.go:16-24, 101-105`). It moves to a step where it runs, its start left owed,
   the handoff of that step's role cleared (G13); to done or verifying (the merge's take and the close,
   `pullrequest.go:1498-1557`,
   `close_wait.go:506-525, 1473`; a leave, `linger.go:438-461`), giving the start the merge left owed at its place, only
@@ -673,6 +674,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
           (evidenceOf s.evidence t.id t.id t.«at»).1.sourceHead = t.passedHead ∧
           (evidenceOf s.evidence t.id t.id t.«at»).1.verdict = VerdictPass) →
       (isDone t = true → ¬ Unstarted (taskAt s i)) →
+      (Unstarted (taskAt s i) → ¬ Unstarted t →
+        ∀ n ∈ (taskAt s i).needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
       (isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∨
         t.state = TaskPassed ∧ t.wait = "" ∧ s.attests = true ∧ merges t = false ∧ 0 < t.line.length ∧
           t.«at» = Int64.ofNat t.line.length) →
@@ -1026,7 +1029,8 @@ inductive CloseAct : State → Act → Prop
 where no step attests; its start is left owed but where its first step is a merge and its own pull request merged into
 another issue's branch. -/
 theorem readyWrite_engineMove (s : State) (i : Nat) (hi : i < s.tasks.length)
-    (hU : Unstarted (taskAt s i)) (h1 : (stepAt { taskAt s i with «at» := 1, joinUnqueued := false } 1).2 = true) :
+    (hU : Unstarted (taskAt s i)) (h1 : (stepAt { taskAt s i with «at» := 1, joinUnqueued := false } 1).2 = true)
+    (hN : ∀ n ∈ (taskAt s i).needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) :
     EngineWrite s { readyWrite s i with runningAgents := s.runningAgents }
       (if ¬ (phaseAt { taskAt s i with «at» := 1, joinUnqueued := false } = Merging ∧
           s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = true)
@@ -1043,6 +1047,7 @@ theorem readyWrite_engineMove (s : State) (i : Nat) (hi : i < s.tasks.length)
     (fun hD => absurd hD (by
       show ¬ (((taskAt s i).state == TaskVerifying || (taskAt s i).state == TaskDone) = true)
       rw [hU.1]; decide))
+    (fun _ _ => hN)
     (Or.inr (Or.inl ⟨hU.1, hU.2.1, h1⟩)) (fun h => by simp at h) (Or.inl rfl)
   have hr : ({ taskAt s i with «at» := 1, joinUnqueued := false } : Task).state = TaskRunning := hU.1
   have c2 : ¬ (isDone { taskAt s i with «at» := 1, joinUnqueued := false } = true) := by

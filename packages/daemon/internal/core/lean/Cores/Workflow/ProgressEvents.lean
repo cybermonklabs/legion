@@ -19,11 +19,14 @@ INFRA-6532. `EventKeeps step k` (`Progress.lean`) for three kinds of core event,
   (`enterReady`); where the agent is busy, the task waits for it on the held start `waitAgent` puts. Its start is
   dropped from the starts the fact owes (`awaitAgent_keeps_of`). No exclusion is read.
 - `EventPullRequest` (`pullRequestEvent`, `Step.lean`): the event carries the pull request the fact's write left
-  (`EventOK`), so only what it moves changes what the invariant reads. At a task that stands at its merge, rule 2
-  (`atMergePull`, LEGION 2026-12-18 23:44Z): the end of its open merge run where its pull request merged into the
-  issue's base drops that run, and the task, idle there, is carried by that merge (`endMergeRun_keeps`); the tell of
-  its merger; or the start of the merger on it, entered as any entry (`atMergePull_keeps`). At a task that stands
-  implementing, the move on (`moveOn`) and the tell of another head (`eventKeeps_pullRequest_of`).
+  (`EventOK`), so only what it moves changes what the invariant reads; at a task that stands at its merge it may carry
+  rule 2's answer instead, a new own pull request (open) or one merged into the issue's base. At a task that stands at
+  its merge, rule 2 (`atMergePull`, LEGION 2026-12-18 23:44Z): the end of its open merge run where its pull request
+  merged into the issue's base drops that run, and the task, idle there, is carried by that merge
+  (`endMergeRun_keeps`); the tell of its merger; or the start of the merger on it, entered as any entry
+  (`atMergePull_keeps`). A new pull request touches only the history of the one task that merges (`OneMerge`), which
+  `atMergePull` leaves carried, entered or not idle (`atMergePull_keeps_new`). At a task that stands implementing, the
+  move on (`moveOn`) and the tell of another head (`eventKeeps_pullRequest_of`).
 -/
 
 namespace Workflow.ProgressEvents
@@ -470,10 +473,158 @@ theorem atMergePull_keeps {P : List (String × Int64)} {st : Stepping} (h : Prog
       · exact hx
     · exact h
 
+/-- A task at a merge step merges (`merges`): the step it stands at is a step of its line. -/
+theorem merges_of_phaseAt {u : Task} (h : phaseAt u = Merging) : merges u = true := by
+  unfold phaseAt stepAt at h
+  split at h
+  · exact absurd h (by decide)
+  · unfold merges
+    rw [List.any_eq_true]
+    generalize (u.«at» - 1).toNatClampNeg = k at h
+    rw [List.getD_eq_getElem?_getD] at h
+    rcases hx : u.line[k]? with _ | x
+    · rw [hx] at h
+      exact absurd h (by decide)
+    · rw [hx] at h
+      exact ⟨x, List.mem_of_getElem? hx, by simpa using h⟩
+
+/-- `Carried` in a state `b` that keeps the plan's attesting and the held starts, where an idle task meets the merge's
+clause and stays carried. -/
+theorem carried_with {a b : State} {u : Task} (h : Carried a u) (hat : b.attests = a.attests)
+    (hheld : (∃ i, HeldStart a u i) → ∃ i, HeldStart b u i)
+    (hidle : Idle u → IdleCarried a u →
+      (phaseAt u = Merging → b.pullRequest.state = PullRequestMerged →
+        b.pullRequest.mergedIntoIssueBase = true ∨ b.closeHeld = true) ∧ IdleCarried b u) : Carried b u := by
+  obtain ⟨c1, c2, c3, c4, c5, c6, -, c8, c9⟩ := h
+  exact ⟨c1, c2, c3, fun x => by rw [hat]; exact c4 x, c5, c6, fun hi => (hidle hi (c8 hi)).1,
+    fun hi => (hidle hi (c8 hi)).2, fun hr hw => hheld (c9 hr hw)⟩
+
+/-- A write of the state's pull request keeps the invariant where every task at a merge step is exempt: no other task's
+history reads the pull request. -/
+theorem core_pr {P Q : List (String × Int64)} {a : State} (h : ProgressEntry.Core P a) (pr : PullRequest)
+    (hPQ : ∀ x ∈ P, x ∈ Q) (hm : ∀ u ∈ a.tasks, phaseAt u = Merging → (u.id, u.«at») ∈ Q) :
+    ProgressEntry.Core Q { a with pullRequest := pr } where
+  contract := contract0_of h.contract rfl rfl rfl rfl rfl rfl rfl rfl
+  noHolds := noHolds_tasks rfl rfl rfl rfl rfl rfl h.noHolds
+  ledger := by
+    refine ledger_mk (fun u hu => Ledger.always h.ledger u hu) fun u hu hq => ?_
+    have hnm : phaseAt u ≠ Merging := fun hp => hq (hm u hu hp)
+    refine carried_with (Ledger.carried h.ledger u hu fun hp => hq (hPQ _ hp)) rfl (fun hh => ?_)
+      (fun _ hic => ⟨fun hp => absurd hp hnm, ?_⟩)
+    · rw [heldStart_iff] at hh ⊢
+      obtain ⟨w, hw, hW⟩ := hh
+      exact ⟨w, hw, heldW_of hW rfl rfl rfl rfl⟩
+    · rcases hic with h1 | h1 | h1 | ⟨hp, -⟩ | h1
+      · exact Or.inl h1
+      · exact Or.inr (Or.inl h1)
+      · exact Or.inr (Or.inr (Or.inl h1))
+      · exact absurd hp hnm
+      · exact Or.inr (Or.inr (Or.inr (Or.inr h1)))
+  occupants := occupants_tasks rfl rfl h.occupants
+
+/-- The end of a merge run writes the owed starts, the counter and the open runs alone. -/
+theorem endMergeRun_s (st : Stepping) (r : OpenRun) :
+    ∃ ow L ors, (endMergeRun st r).s = { st.s with owed := ow, lastEffect := L, openRuns := ors } := by
+  unfold endMergeRun
+  dsimp only
+  split
+  · rw [mootOwed_eq]
+    exact ⟨_, _, _, rfl⟩
+  · exact ⟨_, _, _, rfl⟩
+
+/-- Rule 2 at a task that stands at its merge keeps the invariant also where the event carries a pull request the state
+does not hold (LEGION 2026-12-18 23:44Z): a new own pull request (open), or one merged into the issue's base. The
+write of the pull request touches only the history of the task at its merge, the one task that merges (`OneMerge`);
+exempt while `atMergePull` runs, it is then carried: by its open merge run where the tell leaves it, by the merge into
+the base where the run ends or no run stands, or it is entered (`enter_keeps`), or it is not idle. -/
+theorem atMergePull_keeps_new {P : List (String × Int64)} {s : State} (hI : InvAt P s) {ti : Nat}
+    (hi : ti < s.tasks.length) (hstand : standing (s.tasks.getD ti default) = Merging) (pr : PullRequest)
+    (hpr : pr.state = PullRequestOpen ∨ pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = true)
+    (at_ : Core.Time) :
+    ProgressEntry.Keeps P
+      (atMergePull { s := { s with pullRequest := pr }, effects := [], «at» := at_ } (s.tasks.getD ti default) pr) := by
+  have hc := (invAt_iff.mp hI).1
+  have hN := hc.contract.nodup
+  obtain ⟨-, hok, hph⟩ := standing_merging hstand
+  have hTm : s.tasks.getD ti default ∈ s.tasks := ProgressEntry.getD_mem hi
+  generalize hT : s.tasks.getD ti default = T at hok hph hTm ⊢
+  have hmT : merges T = true := merges_of_phaseAt hph
+  -- the task at its merge exempt, the pull request written
+  have hA : ProgressEntry.Keeps ((T.id, T.«at») :: P)
+      { s := { s with pullRequest := pr }, effects := [], «at» := at_ } := by
+    refine Or.inr (invAt_iff.mpr ⟨core_pr hc pr (fun x hx => List.mem_cons_of_mem _ hx) fun u hu hp => ?_,
+      (invAt_iff.mp hI).2⟩)
+    have hu' : u = T :=
+      C5Frames.eq_of_ids_nodup hN hu hTm (hc.contract.parts.1.2.2.1.1 u hu T hTm (merges_of_phaseAt hp) hmT)
+    subst hu'
+    exact List.mem_cons_self
+  by_cases hTP : (T.id, T.«at») ∈ P
+  · have hK : ProgressEntry.Keeps P { s := { s with pullRequest := pr }, effects := [], «at» := at_ } :=
+      hA.mono fun x hx => by
+        rcases List.mem_cons.mp hx with rfl | hx
+        · exact hTP
+        · exact hx
+    rw [← hT]
+    exact atMergePull_keeps hK hi hstand pr rfl
+  have hCT : Carried s T := Ledger.carried hc.ledger T hTm hTP
+  have hPQ : ∀ x ∈ (T.id, T.«at») :: P, x.1 ≠ T.id → x ∈ P := fun x hx hne => by
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact absurd rfl hne
+    · exact hx
+  have hcar : ∀ b : State, b.attests = s.attests → b.agentWaiters = s.agentWaiters → b.generation = s.generation →
+      b.ownArchitect = s.ownArchitect → b.tasks = s.tasks →
+      (Idle T → (phaseAt T = Merging → b.pullRequest.state = PullRequestMerged →
+        b.pullRequest.mergedIntoIssueBase = true ∨ b.closeHeld = true) ∧ IdleCarried b T) → Carried b T := by
+    intro b ha hw hg ho ht hidle
+    refine carried_with hCT ha (fun hh => ?_) (fun hi _ => hidle hi)
+    rw [heldStart_iff] at hh ⊢
+    obtain ⟨w, hwm, hW⟩ := hh
+    exact ⟨w, by rw [hw]; exact hwm, heldW_of hW rfl hg ho (by rw [ht])⟩
+  unfold atMergePull
+  split
+  · rename_i r hr
+    have hrm : r ∈ s.openRuns := List.mem_of_find?_eq_some hr
+    have hrp := List.find?_some hr
+    simp only [Bool.and_eq_true, beq_iff_eq] at hrp
+    obtain ⟨⟨⟨hrt, hrpl⟩, -⟩, hrg⟩ := hrp
+    split
+    · rename_i hmb
+      simp only [Bool.and_eq_true, beq_iff_eq] at hmb
+      have hE := endMergeRun_keeps hA hr hTm fun _ => ⟨hph, hmb.1, hmb.2⟩
+      obtain ⟨ow, L, ors, hs⟩ := endMergeRun_s { s := { s with pullRequest := pr }, effects := [], «at» := at_ } r
+      refine hE.discharge (by rw [hs]; exact hTm) (fun _ => ?_) hPQ
+      rw [hs]
+      exact hcar _ rfl rfl rfl rfl rfl fun _ =>
+        ⟨fun _ _ => Or.inl hmb.2, Or.inr (Or.inr (Or.inr (Or.inl ⟨hph, hmb.1, hmb.2⟩)))⟩
+    · split
+      · rename_i hop
+        have hop' : pr.state = PullRequestOpen := by simpa using hop
+        refine emit_keeps (hA.discharge hTm (fun _ => hcar _ rfl rfl rfl rfl rfl fun _ =>
+          ⟨fun _ hm => ?_, Or.inr (Or.inl ⟨r, hrm, hrt, hrpl, hrg⟩)⟩) hPQ) _
+        exact absurd (hop'.symm.trans hm) (by decide)
+      · rename_i hmb hop
+        exfalso
+        rcases hpr with h | h
+        · exact hop (by simp [h])
+        · exact hmb (by simp [h.1, h.2])
+  · split
+    · rename_i hgo
+      simp only [Bool.and_eq_true, beq_iff_eq] at hgo
+      obtain ⟨⟨-, hrun⟩, hw⟩ := hgo
+      exact enter_keeps hA hi hT hrun hw hok List.mem_cons_self hPQ false default "" default
+    · rename_i hgo
+      refine hA.discharge hTm (fun _ => hcar _ rfl rfl rfl rfl rfl fun hidle => ?_) hPQ
+      rcases hpr with hop | hmb
+      · exfalso
+        apply hgo
+        simp [hop, hidle.1, hidle.2]
+      · exact ⟨fun _ _ => Or.inl hmb.2, Or.inr (Or.inr (Or.inr (Or.inl ⟨hph, hmb.1, hmb.2⟩)))⟩
+
 /-- **A pull request keeps the invariant within a fact**, given what the move on of a task that stands implementing
 keeps. The event carries the pull request the fact's write left (`EventOK`), so the state's pull request reads as
-before; at a task that stands at its merge, rule 2 (`atMergePull_keeps`), and else the move on (`moveOn`) and the tell
-of another head (`tellPullRequestAtAnotherHead`) do the rest. -/
+before, but at a task that stands at its merge, where it may carry rule 2's answer, a new own pull request or one merged
+into the issue's base. At a task at its merge, rule 2 (`atMergePull_keeps`, `atMergePull_keeps_new`); else the move on
+(`moveOn`) and the tell of another head (`tellPullRequestAtAnotherHead`) do the rest. -/
 theorem eventKeeps_pullRequest_of
     (hmove : ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ProgressEntry.Keeps P st → ti < st.s.tasks.length → standing (st.s.tasks.getD ti default) = Implementing →
@@ -496,7 +647,30 @@ theorem eventKeeps_pullRequest_of
   · exact ⟨_, rfl, h0⟩
   rename_i hown
   have hown' : e.pullRequest.own = true := by simpa using hown
-  obtain ⟨hps, hpb⟩ := hpr hown'
+  have hpr' := hpr hown'
+  generalize hti : taskIndex s.tasks e.pullRequest.task = q at hpr' ⊢
+  obtain ⟨ti, found⟩ := q
+  dsimp only at hpr' ⊢
+  split
+  · rename_i hm
+    have hm' : found = true ∧ standing (s.tasks.getD ti default) = Merging := by simpa using hm
+    rw [hm'.1] at hti
+    have hltm : ti < s.tasks.length := by
+      have := (C5Frames.taskIndex_found (show (taskIndex s.tasks e.pullRequest.task).2 = true by rw [hti])).1
+      rwa [hti] at this
+    rcases hpr' with ⟨hps, hpb⟩ | ⟨-, hnew⟩
+    · have h1 : ProgressEntry.Keeps P
+          { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := e.«at» } :=
+        h0.frame ⟨rfl, rfl, rfl, rfl, hps, hpb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+          (ProgressEntry.grows_of_eq rfl rfl)
+      exact ⟨_, rfl, atMergePull_keeps h1 hltm hm'.2 _ rfl⟩
+    · exact ⟨_, rfl, atMergePull_keeps_new h hltm hm'.2 _ hnew _⟩
+  rename_i hnm
+  obtain ⟨hps, hpb⟩ : e.pullRequest.pullRequest.state = s.pullRequest.state ∧
+      e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase := by
+    rcases hpr' with hq | ⟨hm2, -⟩
+    · exact hq
+    · exact absurd hm2 hnm
   have h1 : ProgressEntry.Keeps P
       { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := e.«at» } :=
     h0.frame ⟨rfl, rfl, rfl, rfl, hps, hpb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
@@ -505,17 +679,6 @@ theorem eventKeeps_pullRequest_of
       { s := { s with pullRequest := e.pullRequest.pullRequest, movedAt := e.«at» }, effects := [], «at» := e.«at» } :=
     h0.frame ⟨rfl, rfl, rfl, rfl, hps, hpb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
       (ProgressEntry.grows_of_eq rfl rfl)
-  generalize hti : taskIndex s.tasks e.pullRequest.task = q
-  obtain ⟨ti, found⟩ := q
-  dsimp only
-  split
-  · rename_i hm
-    have hm' : found = true ∧ standing (s.tasks.getD ti default) = Merging := by simpa using hm
-    rw [hm'.1] at hti
-    have hltm : ti < s.tasks.length := by
-      have := (C5Frames.taskIndex_found (show (taskIndex s.tasks e.pullRequest.task).2 = true by rw [hti])).1
-      rwa [hti] at this
-    exact ⟨_, rfl, atMergePull_keeps h1 hltm hm'.2 _ rfl⟩
   split
   · exact ⟨_, rfl, h1⟩
   rename_i hg
@@ -558,5 +721,11 @@ theorem eventKeeps_pullRequest_of
 #guard_msgs in #print axioms endMergeRun_keeps
 /-- info: 'Workflow.ProgressEvents.atMergePull_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms atMergePull_keeps
+/-- info: 'Workflow.ProgressEvents.merges_of_phaseAt' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms merges_of_phaseAt
+/-- info: 'Workflow.ProgressEvents.core_pr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms core_pr
+/-- info: 'Workflow.ProgressEvents.atMergePull_keeps_new' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms atMergePull_keeps_new
 
 end Workflow.ProgressEvents

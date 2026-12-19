@@ -64,7 +64,6 @@ instance (s : State) : Decidable (OwesApart s) := by unfold OwesApart; infer_ins
 instance (s : State) : Decidable (EntriesBelow s) := by unfold EntriesBelow; infer_instance
 instance (s : State) : Decidable (RunsApart s) := by unfold RunsApart; infer_instance
 instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
-instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 instance (l : List Effect) : Decidable (IdsPositive l) := by unfold IdsPositive; infer_instance
 instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
 instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried; infer_instance
@@ -454,7 +453,7 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
     refine unheld_pointwise h ha.1 fun k hk => ?_
     have he := congrArg Task.state (ha.2 k hk).1
     exact he
-  | engineMove i t merger ra _ _ _ _ _ _ _ _ hcase =>
+  | engineMove i t merger ra _ _ _ _ _ _ _ _ _ hcase =>
     show ∀ u ∈ (moveWrite s i t merger).tasks, Unheld u
     rw [(Writes.moveWrite_frame s i t merger).2]
     rcases hcase with ⟨hf, _⟩ | ⟨hr, _⟩ | ⟨hp, _⟩
