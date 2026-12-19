@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Publish each unfinished issue's evaluated tree design gate to Dispatch, including changes in approval and document versions.
+  Failed publications retry through the outbox.
+time: 2026-12-13T17:40:42Z
+custom:
+  Issue: pr9506

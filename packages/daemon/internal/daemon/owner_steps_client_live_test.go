@@ -258,16 +258,26 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("the older tester's claim records plugin contract %d after the restart, want %d", got, l.oldContract)
 		}
 		l.note("%s's tester registered, and its claim's plugin_contract set to %d before a restart: the daemon holds contract %d for it", older, l.oldContract, l.oldContract)
-		// The release before presents no credential on its state read, which this daemon refuses
-		// (contract entry 20261130025255): a plugin of that release moves onto this one's, an Oh My
-		// Pi role's by a relaunch and a Claude Code role's by the floor's round over its pod. The
-		// driver lays the claim's own credential on the reads below, so that release's schemas
-		// still read what this daemon serves its contract.
+		// A plugin before contract entry 20261130025255 presents no credential on its state read,
+		// which this daemon refuses: such a plugin moves onto this one's, an Oh My Pi role's by a
+		// relaunch and a Claude Code role's by the floor's round over its pod. A plugin from that
+		// entry on presents its claim's own credential itself. So whether the release before's read,
+		// as its own client makes it, is refused or served follows from that release's contract.
+		// The driver lays the claim's own credential on the reads below where the client presents
+		// none, so that release's schemas still read what this daemon serves its contract.
+		credential := contractEntryNumber(t, "state-read-credential")
 		bare := l.client(l.oldTree, tester, "state", map[string]any{"issue": older, "project": l.cfg.Project, "bare": true}, nil)
-		if err := refused(bare, http.StatusForbidden, ""); err != nil {
-			t.Fatalf("the older client's state read with no credential: %v", err)
+		if l.oldContract >= credential {
+			if !bare.OK {
+				t.Fatalf("the contract %d client's state read as it makes it %s, want it served: a client from contract %d on presents its claim's credential", l.oldContract, bare, credential)
+			}
+			l.note("contract %d client state() as it makes it, presenting its claim's credential (contract %d on): %s", l.oldContract, credential, bare)
+		} else {
+			if err := refused(bare, http.StatusForbidden, ""); err != nil {
+				t.Fatalf("the older client's state read with no credential: %v", err)
+			}
+			l.note("contract %d client state() with no credential: %s", l.oldContract, bare)
 		}
-		l.note("contract %d client state() with no credential: %s", l.oldContract, bare)
 		state := l.client(l.oldTree, tester, "state", map[string]any{"issue": older, "project": l.cfg.Project}, nil)
 		if !state.OK {
 			t.Fatalf("the older client's state read of %s, which stands on plan rows in testing, %s", older, state)

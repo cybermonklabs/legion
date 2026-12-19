@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -122,25 +123,55 @@ func (p *Pool) Logger() *slog.Logger { return p.logger() }
 // changes (storetext.Changes) given as a *string to the same text, in a copy of args. pgx sends a
 // plain string in text format as it is, without asking the codec of its parameter's type, and a
 // *string reaches that codec (the codec rule, registerStorableCodecs), which knows whether the
-// parameter is text or jsonb and applies that type's rule. Every other argument stays as it is,
-// and so does a leading pgx option such as pgx.QueryExecModeSimpleProtocol. A call whose strings
-// the rule keeps gets args itself back, with no allocation.
+// parameter is text or jsonb and applies that type's rule. A pgx.NamedArgs or pgx.StrictNamedArgs
+// gets the same rule on its values, in a copy of the map, since pgx binds those values as it binds
+// positional ones. Every other argument stays as it is, and so does a leading pgx option such as
+// pgx.QueryExecModeSimpleProtocol. A call whose strings the rule keeps gets args itself back, with
+// no allocation.
 func storableArgs(args []any) []any {
 	var storable []any
 	for i, arg := range args {
-		s, ok := arg.(string)
-		if !ok || !storetext.Changes(s) {
+		var replaced any
+		changed := false
+		switch arg := arg.(type) {
+		case string:
+			if changed = storetext.Changes(arg); changed {
+				replaced = new(arg)
+			}
+		case pgx.NamedArgs:
+			replaced, changed = storableNamed(arg)
+		case pgx.StrictNamedArgs:
+			replaced, changed = storableNamed(arg)
+		}
+		if !changed {
 			continue
 		}
 		if storable == nil {
 			storable = slices.Clone(args)
 		}
-		storable[i] = new(s)
+		storable[i] = replaced
 	}
 	if storable == nil {
 		return args
 	}
 	return storable
+}
+
+// storableNamed is named with the argument rule on its string values, in a copy, and whether the
+// rule changed any.
+func storableNamed[M ~map[string]any](named M) (M, bool) {
+	var storable M
+	for name, value := range named {
+		s, ok := value.(string)
+		if !ok || !storetext.Changes(s) {
+			continue
+		}
+		if storable == nil {
+			storable = maps.Clone(named)
+		}
+		storable[name] = new(s)
+	}
+	return storable, storable != nil
 }
 
 // guard refuses a connection to a caller that already holds one, and logs the stack that asked
@@ -346,7 +377,7 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 		}
 		tx, err := conn.BeginTx(writing, options)
 		if err == nil {
-			return &storeTx{Tx: tx, conn: conn, handout: handed, handedOut: handedOut}, nil
+			return &storeTx{Tx: tx, conn: conn, handout: handed, handedOut: handedOut, readOnly: options.AccessMode == pgx.ReadOnly}, nil
 		}
 		closed := conn.Conn().IsClosed()
 		// pgxpool destroys a connection given back closed, and pools again one that a non-fatal
@@ -380,11 +411,15 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 // handedOut is the moment the pool handed the transaction its first connection (BeginTx), which a
 // bounded transaction's write bound counts from (BoundAfterAcquire), so a BEGIN tried again on
 // another connection does not extend it; zero for a savepoint.
+//
+// readOnly is whether the transaction began READ ONLY, which its savepoints keep, so that a typed
+// transaction over it (FromRaw) refuses a write before it sends it.
 type storeTx struct {
 	pgx.Tx
 	conn      *pgxpool.Conn
 	handout   *handout
 	handedOut time.Time
+	readOnly  bool
 }
 
 func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -392,7 +427,7 @@ func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &storeTx{Tx: savepoint, handout: t.handout}, nil
+	return &storeTx{Tx: savepoint, handout: t.handout, readOnly: t.readOnly}, nil
 }
 
 func (t *storeTx) release() {
