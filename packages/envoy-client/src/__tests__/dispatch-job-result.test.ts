@@ -263,6 +263,28 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   }
 
+  /**
+   * Waits for `drive` until the row's real-time deadline, and gives way to the drive's own
+   * failure. A wait inside the drive (`arrived`, `timerSet`) reaches the same deadline and
+   * rejects through the drive before the event loop's next turn, naming the fact it waited for:
+   * that rejection is the one thrown. Only a drive still pending a turn after the deadline fails
+   * as the drive.
+   */
+  async function realDrive(drive: Promise<void>): Promise<void> {
+    const deadline = realTimeDeadline("realDrive");
+    const outcome = drive.then(
+      () => ({ failed: false as const }),
+      (error: unknown) => ({ failed: true as const, error })
+    );
+    const ended =
+      (await Promise.race([outcome, deadline.reached.then(() => undefined)])) ??
+      (await Promise.race([outcome, turns(1).then(() => undefined)]));
+    if (ended === undefined) {
+      throw new Error(`gave up waiting for fake-clock drive to finish (${deadline.source})`);
+    }
+    if (ended.failed) throw ended.error;
+  }
+
   /** The fake clock a row moves (`onFakeClock`). */
   interface FakeClock {
     /** Moves the clock `ms` on, firing each timer due by then. */
@@ -326,8 +348,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       ms = elapsed();
     });
     try {
-      await realSettled(
-        "fake-clock drive to finish",
+      await realDrive(
         drive({
           advance: (step) => jest.advanceTimersByTime(step),
           timerSet: async (index) => {
