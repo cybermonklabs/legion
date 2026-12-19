@@ -1684,12 +1684,112 @@ test("the box's picker names the image of a session nobody titled by the page's 
     drawn: row?.textContent ?? "",
     named: image?.getAttribute("aria-label"),
   }).toEqual({
-    drawn: `${UNTITLED_ROLE.token}${CONTROL_LABELS.unnamed_author} · ${UNTITLED_ROLE.role} · ${BOX_PICKER_LINES.stopped_role} ${BOX_PICKER_NAMES.kinds.role}`,
+    drawn: `${UNTITLED_ROLE.token}${CONTROL_LABELS.unnamed_author} · ${UNTITLED_ROLE.role} · ${BOX_PICKER_LINES.stopped_role_kept} ${BOX_PICKER_NAMES.kinds.role}`,
     named: CONTROL_LABELS.unnamed_author,
   });
   // What a screen reader reads the row by, which takes the image's name in place of its words.
   expect(row).not.toHaveAccessibleName(new RegExp(UNTITLED_ROLE.short, "u"));
 });
+
+/** The page `renderPage` draws: the box's page and its query client. */
+interface DrawnBoxPage extends BoxPage {
+  readonly client: QueryClient;
+}
+
+/** What a case does to aim the box's line before its picker is opened. */
+type BoxAim = (page: DrawnBoxPage, user: UserEvent) => Promise<void>;
+
+/** The detail the box's picker draws on the stopped reviewer's row (`STOPPED_REVIEWER`, whose
+ *  role no live agent holds), opened at the end of the line once `aim` has aimed it, on a page
+ *  whose outline holds bob's message after its other rows (`messageOutline`). */
+async function boxStoppedReviewerDetail(aim: BoxAim): Promise<string> {
+  const user = userEvent.setup();
+  (
+    api.getIssueCollaborators as unknown as Mock<typeof api.getIssueCollaborators>
+  ).mockResolvedValue(issueCollaborators({ agents: [STOPPED_REVIEWER] }));
+  const page = renderPage({}, messageOutline());
+  act(() => page.client.setQueryData(["agents"], [plannerAgent()]));
+  await aim(page, user);
+  await user.click(writeField());
+  await user.keyboard("{End}");
+  await user.paste(" @");
+  const parties = await within(composerBox()).findByRole("listbox", {
+    name: BOX_PICKER_NAMES.label,
+  });
+  const row = await within(parties).findByRole("option", {
+    name: new RegExp(STOPPED_ROLE.token, "u"),
+  });
+  return row.textContent ?? "";
+}
+
+// The box says of a role nobody holds what the line's write does with its mention, as the
+// issue's other composer does. A comment of the issue, a reply to a comment among them, keeps its
+// mention of the issue's own role for the role's next session within the listener's hour
+// (`keptForIssueRole` in the Go API): `stopped_role_kept`. A reply to a message is a message,
+// which reaches its one target alone, in a thread aimed at a session or at nobody, and a question
+// keeps its mentions as references and delivers to nobody: `stopped_role`, not told.
+for (const [write, aim, words] of [
+  ["a comment of the issue", async () => {}, "kept"],
+  [
+    "a reply to bob's comment",
+    async (page) => {
+      await act(async () => page.writer().replyTo(BOBS_COMMENT));
+      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "comment")));
+    },
+    "kept",
+  ],
+  [
+    "a reply to bob's message in a thread aimed at the planner",
+    async (page, user) => {
+      act(() => {
+        page.client.setQueryData(["issue-messages", KEY], [plannerThread()]);
+      });
+      await page.press(user, "message-1", "r");
+      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "message")));
+    },
+    "not told",
+  ],
+  [
+    "a reply to bob's message in a thread aimed at nobody",
+    async (page, user) => {
+      act(() => {
+        page.client.setQueryData(
+          ["issue-messages", KEY],
+          [{ ...plannerThread(), message: { ...plannerThread().message, target: null } }]
+        );
+      });
+      await page.press(user, "message-1", "r");
+      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "message")));
+    },
+    "not told",
+  ],
+  [
+    "a question",
+    async (_page, user) => {
+      await user.click(
+        within(composerBox()).getByRole("button", { name: CONTROL_LABELS.composer_question })
+      );
+      expect(kinds().map((chip) => chip.pressed)).toEqual(["false", "true"]);
+    },
+    "not told",
+  ],
+] satisfies readonly (readonly [string, BoxAim, "kept" | "not told"])[]) {
+  test(`the box's picker, writing ${write}, says of a role nobody runs that a mention ${words === "kept" ? "waits for its next session" : "tells nobody"}`, async () => {
+    const detail = await boxStoppedReviewerDetail(aim);
+    // The words are read for what they say as well as by the page's line, so a line that says
+    // the other thing fails here whatever its name.
+    if (words === "kept") {
+      expect(detail).toContain(
+        `${STOPPED_ROLE.role} · not running: a mention waits an hour for it`
+      );
+      expect(detail).not.toContain("not told");
+    } else {
+      expect(detail).toContain(`${STOPPED_ROLE.role} · ${BOX_PICKER_LINES.stopped_role}`);
+      expect(detail).toContain("not told");
+      expect(detail).not.toContain("waits");
+    }
+  });
+}
 
 // The Design's "focused row": the box publishes how far up from the screen's foot it reaches
 // (`FOOT_HEIGHT_PROPERTY`) while it is drawn, keeps it as the box changes size, and takes it
@@ -3190,7 +3290,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   };
   await user.click(writeField());
   await opened("@");
-  await drawn(BOX_PICKER_LINES.stopped_role);
+  await drawn(BOX_PICKER_LINES.stopped_role_kept);
   // `@` lists agents, roles and people and searches nothing, so it says nothing of what typing
   // searches.
   expect(composerBox().textContent ?? "").not.toContain(BOX_PICKER_LINES.instruction);

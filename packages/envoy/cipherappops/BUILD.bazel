@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cipherappops",
+    srcs = ["cipherappops.go"],
+    importpath = "github.com/sjawhar/envoy/cipherappops",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/internal/cipher/wire"],
+)
+
+go_test(
+    name = "cipherappops_test",
+    srcs = ["cipherappops_test.go"],
+    deps = [
+        ":cipherappops",
+        "//packages/envoy/internal/cipher/api/unreadablekeysettest",
+    ],
+)

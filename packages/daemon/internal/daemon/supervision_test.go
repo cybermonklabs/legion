@@ -62,6 +62,9 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 		{"an operator token file that is not there", func(c *config.Config, _ *overrides) {
 			c.OperatorTokenFile = filepath.Join(c.StateDir, "absent")
 		}, "operator_token_file names"},
+		{"a state token file that is not there", func(c *config.Config, _ *overrides) {
+			c.StateTokenFile = filepath.Join(c.StateDir, "absent")
+		}, "state_token_file names a file that could not be read: it does not exist"},
 		{"an Envoy token file that is not there", func(c *config.Config, _ *overrides) {
 			c.EnvoyTokenFile = filepath.Join(c.StateDir, "absent")
 		}, "envoy_token_file names"},
@@ -413,7 +416,7 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 	}
 
 	// OMP taking back a prompt it acknowledged is a stream event of its own: the task returns to
-	// waiting under a new id, and nothing is charged — the agent is in a turn of its own.
+	// waiting under its id, unread, and nothing is charged — the agent is in a turn of its own.
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
 		api.DeliverRequest{Task: "Say it again."}, true); status != http.StatusOK {
 		t.Fatalf("deliver = %d; body %s", status, body)
@@ -430,7 +433,7 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 		Code:  shimwire.CodeSessionBusy})
 	testwait.Eventually(t, "the refused task to return to waiting", func() bool {
 		c := d.claim(token)
-		return c.Pending != nil && c.Pending.ID != acknowledged && c.Budgets.PromptFailures == 0
+		return c.Pending != nil && c.Pending.ID == acknowledged && c.Pending.DeliveredAt == nil && c.Budgets.PromptFailures == 0
 	})
 
 	// The sweep finding the process gone relaunches the recorded session.
@@ -1382,8 +1385,8 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 				ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: 4}},
 		{stream.ToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4},
 			supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true}},
+		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Generation: 3},
+			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Generation: 3}},
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun}},
 		// Every member of the error object the machine decides on, Oh My Pi's class of the

@@ -93,7 +93,7 @@ func TestAHandedOverChildsHeldCheckStartsItsFirstLookAtItsClose(t *testing.T) {
 	}
 	read := intake.CloseChecksRead{Issue: child, Generation: done.Generation, ReadAt: fixedNow.Add(time.Second),
 		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child}}}
-	if result, err := intake.ApplyFact(context.Background(), pool, "outbox", "close-read", read, engine, admission); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "outbox", "close-read", read, engine, admission); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the read of %s's checks = %+v, %v", child, result.Refusal, err)
 	}
 	done = issue(t, pool, child)

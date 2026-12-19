@@ -8,8 +8,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The second road to one host, which TestACommentAnUnansweredRoleMentionNotYetPinnedReachesThatSessionOnce
@@ -38,7 +38,7 @@ func TestARoleForwardWaitsForAnUnpinnedRoleMentionOfItsHolder(t *testing.T) {
 	const routed = "routed-to-the-holder-of-the-mentioned-role"
 	const mentioned = "mentioned-with-no-session-pinned-yet"
 	const holder = "ses_holds_the_routed_role_and_the_mentioned_one"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + mentioned
 	route := "role:" + routed
 
@@ -142,7 +142,7 @@ func TestAnUnpinnedRoleMentionHoldsBackNoOtherSessionsCopy(t *testing.T) {
 	const mentioned = "mentioned-while-another-session-is-owed-its-copy"
 	const holder = "ses_claims_the_issue_and_holds_the_mentioned_role"
 	const author = "ses_wrote_the_thread_root"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + mentioned
 
 	rig := newRoleRig(t)

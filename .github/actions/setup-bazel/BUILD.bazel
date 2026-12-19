@@ -14,6 +14,23 @@ harness_test(
     ],
 )
 
+# Job test-arm64: the test Docker of a requires-docker test (test-docker.sh), started and stopped as
+# this sandboxed test runs it, with stand-ins for sudo, iptables, ip, unshare, mount, docker and the
+# daemons alone on PATH beside the plain tools the script runs: the rules of the closed network, by
+# their exact arguments over this machine's cgroup and local port range, the containers' own cgroup
+# among them; the daemons' own configuration, sockets and cgroup, in one mount namespace that
+# covers the job Docker's socket and /run/containerd; a second start that adds nothing; the stop
+# that undoes it all, of a dockerd that ends at once and of one that runs on after its TERM; and a
+# runner without dockerd. The stand-ins run the host's python3.
+harness_test(
+    name = "test_docker_test",
+    src = "test-docker.test.sh",
+    data = [
+        "test-docker.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
 # Job test-arm64 (after the leg's setup-bazel step): the downloader config home-rc.sh
 # writes, read by the repository's pinned Bazel from a fixture home in a fixture repository's
 # checkout and in a detached worktree of its older commit, through a stand-in for mirror.bazel.build
@@ -65,6 +82,15 @@ filegroup(
         "sandbox-rc.sh",
     ],
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The setup of the Docker a requires-docker test gets and of the rules that close the network
+# around it: with_tools_test (bazel/tools/defs.bzl) puts it in the data of every test that names
+# images, so a change to the rules or the daemon's settings is a new key for each such test and
+# reruns the canary of that contract (//packages/envoy/internal/dockercanary).
+exports_files(
+    ["test-docker.sh"],
+    visibility = ["//visibility:public"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

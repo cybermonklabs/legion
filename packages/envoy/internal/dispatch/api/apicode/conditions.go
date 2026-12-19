@@ -97,7 +97,7 @@ var (
 var (
 	HistorySessionNotUUID = Condition{"agent history session id is not a UUID"}
 	HistoryCursorInvalid  = Condition{"agent history cursor missing or invalid"}
-	HistoryUnanswered     = Condition{"session did not answer with a valid history page"}
+	HistoryUnanswered     = Condition{"session did not answer with a valid history page, on a page read or on a probe without the probe header"}
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
 )
 
@@ -501,10 +501,14 @@ var (
 	WriteIDCarried = Condition{"marked status write whose uuid an event already carries"}
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
-	RankInvalid           = Condition{"rank invalid"}
-	IssueRouteInvalid     = Condition{"issue route invalid"}
-	AdvancesFilterInvalid = Condition{"advances filter invalid"}
-	ClosedWindowInverted  = Condition{"closed window inverted"}
+	RankInvalid = Condition{"rank invalid"}
+	// RankPlacementContended is a board move refused with nothing applied: one between equal
+	// neighbours while a process of an earlier release serves, or any move whose placement changed
+	// three times under it (apicode.RankContended).
+	RankPlacementContended = Condition{"rank placement contended"}
+	IssueRouteInvalid      = Condition{"issue route invalid"}
+	AdvancesFilterInvalid  = Condition{"advances filter invalid"}
+	ClosedWindowInverted   = Condition{"closed window inverted"}
 	// ClaimHolderMoved is a claim write whose holder changed twice while it ran.
 	ClaimHolderMoved = Condition{"claim holder moved"}
 	// IssueHeldByAnother is a claim or a release the caller may not make over the holder.
@@ -653,6 +657,12 @@ var (
 	GitHubAppKeyMissing = Condition{"github app key missing"}
 	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
 	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
+	// CIVerificationQueryInvalid is a CI verification read whose query names no issue key, no
+	// GitHub repository, no positive pull-request number or no 40-character lowercase hex commit.
+	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
+	// CIVerificationNotFound is a CI verification read of an issue the caller cannot see, of an
+	// issue whose effective repository is another one, or of a head the CI bucket holds no record of.
+	CIVerificationNotFound = Condition{"ci verification context or head not found"}
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
 	BrokerUnreachable = Condition{"secrets broker unreachable"}
 	// ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own
@@ -804,6 +814,9 @@ var (
 	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
 	// /api/v2/merge-bot/groups and /shadow.
 	MergeBotDayInvalid = Condition{"merge bot day invalid"}
+	// DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no
+	// UTC date, YYYY-MM-DD.
+	DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"}
 )
 
 // The conditions of what the caller's credential covers.
@@ -818,6 +831,11 @@ var (
 	// repositories of private projects. The handler decides it from the caller it resolves, by
 	// the api package's provesServiceAlone, before it reads anything.
 	CallerProvesNoService = Condition{"caller proves no service"}
+	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
+	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler
+	// decides it from the caller it resolves, by the api package's readsProjectRepositories, before
+	// it reads anything.
+	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )

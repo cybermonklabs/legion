@@ -22,6 +22,7 @@ import { withIssuePage } from "./issue-page-option";
 import { openedRecord, recordBox, threadsPath } from "./issue-page-threads";
 import { answerTo, keptWrites, watchWrites, watchWritesUnder } from "./keyed-writes";
 import { refPicker } from "./ref-picker";
+import { requestRoundTrip } from "./round-trips";
 import { holdPosts } from "./sends";
 import { setExpanded } from "./settled";
 import { expect, type Locator, type Page, type Response, test } from "./test";
@@ -488,11 +489,11 @@ async function pressRefused(control: Locator): Promise<void> {
   await control.click({ force: true });
 }
 
-/** Waits past where a press that sends would have shown its request. */
+/** Waits until a press that sends would have shown its request to the row's watch. A press that
+ *  sends does so in the task of its gesture, on no timer, so a read the page makes after the press
+ *  (`requestRoundTrip`) answers only once that request has reached the watch. */
 async function pastAnySend(page: Page): Promise<void> {
-  // Nothing being sent cannot be awaited: a press that sends does so in the task of its gesture,
-  // so half a second of real time is many frames past where its request would show.
-  await page.waitForTimeout(500);
+  await requestRoundTrip(page);
 }
 
 /** The id of what a write made, from Dispatch's answer to it. */

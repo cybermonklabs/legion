@@ -51,9 +51,9 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # preload (packages/dispatch/web/src/__tests__/hold-lazy-loads.ts) starts no run, and its author
 # runs that command when the change needs a run before the merge. Main's ruleset does not require
 # this workflow's check, so it gates nothing. The other route was a job in
-# dispatch-browser-nightly.yaml. That would need a third cron there and an `if:` on that file's two
-# jobs, since both of its crons start every job. And a dispatch of that file to prove this job
-# would start the eight-runner full browser lane beside it.
+# dispatch-browser-nightly.yaml. That would need a third cron there and an `if:` on the new job
+# that names it, as each of that file's two jobs names its own cron. And a dispatch of that file
+# to prove this job would start the full browser lane, many runners at once, beside it.
 # why: .github/ci-notes/dispatch-unit-repeat.md#why-a-pull-request-starts-no-run
 #
 # Why 20 reruns a web or harness leg and three legs a lane. Under one seed every rerun repeats one
@@ -104,10 +104,12 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 
 on:
   schedule:
-    # Saturday 09:23 UTC, hours from every other schedule of this repository:
-    # dispatch-browser-nightly.yaml's 02:17 and 13:41 daily, e2e.yaml's 04:41 daily and
-    # codeql.yaml's 04:17 on Tuesdays. Nine legs start at once, and a nightly starting beside them
-    # would queue with them for the account's runners. Off the hour, as codeql.yaml's cron is.
+    # Saturday 09:23 UTC. Nine legs start at once, so this cron is hours from the crons of
+    # dispatch-browser-nightly.yaml's full lane (02:17 daily), e2e.yaml (04:41 daily) and ci.yaml
+    # (16:37 daily), whose runs also start many machines, so that two such runs do not start
+    # together. GitHub can start a scheduled run hours late, and pull requests and merge groups
+    # use the account's runners too, so the spacing does not prevent a run from waiting for a
+    # runner. Off the hour, as codeql.yaml's cron is.
     - cron: "23 9 * * 6"
   workflow_dispatch:
     inputs:

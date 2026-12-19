@@ -39,6 +39,8 @@ type nativeConfigurationVerdict struct {
 type nativeTargetVerdict struct {
 	Label string `json:"label"`
 	nativeJudgment
+	// Status is for merge-bot-check failed-targets, which reads no BEP of its own.
+	Status         string                       `json:"status,omitempty"`
 	Configurations []nativeConfigurationVerdict `json:"configurations"`
 }
 
@@ -51,6 +53,8 @@ type nativeReport struct {
 	nativeJudgment
 	Targets  []nativeTargetVerdict `json:"targets"`
 	TestWork testWorkReport        `json:"test_work"`
+	// DeletedPackages is null where the BEP holds no canonical command line.
+	DeletedPackages []string `json:"deleted_packages"`
 }
 
 func newNativeJudgment() nativeJudgment {
@@ -90,7 +94,7 @@ func newVerdict(stdout io.Writer) *cobra.Command {
 		Short: "Read native check verdicts for an explicit set of expanded target labels",
 		Long: "Read BEP without reports, an execution log or credentials. LABELS holds already-expanded labels exactly as the native events name them, one per line; blank lines and lines starting with # are ignored.\n" +
 			"Print one JSON object with the overall outcome, evidence completeness and each requested target/configuration's outcome and reasons. --command defaults to test, which requires test results for test targets. --command build accepts a successful compile-only build of a test target. A nonempty BuildStarted command must match --command. Any confirmed failed attempt remains FAIL after retries or missing evidence.\n" +
-			"All reported outcomes (PASS, FAIL and INCOMPLETE) exit 0. Exit 1 is a command/output error and exit 2 is a usage error. With --follow --failure-marker FILE (Linux), stdin EOF signals producer completion; cancellation stops observation without JSON. Each first confirmed failed target/configuration is appended to the fresh marker before output. Exit 3 means a confirmed native failure could not be recorded; stderr identifies it. The test_work object reports uncached executed attempt seconds and their completeness, independently of the verdict. This reader does not establish selection completeness or declared-input semantics outside BEP.",
+			"All reported outcomes (PASS, FAIL and INCOMPLETE) exit 0. Exit 1 is a command/output error and exit 2 is a usage error. With --follow --failure-marker FILE (Linux), stdin EOF signals producer completion; cancellation stops observation without JSON. Each first confirmed failed target/configuration is appended to the fresh marker before output. Exit 3 means a confirmed native failure could not be recorded; stderr identifies it. The test_work object reports uncached executed attempt seconds and their completeness, independently of the verdict. Each target's status names its native status (a summary's non-PASSED overall status, else FAILED_TO_BUILD, else PASSED), and deleted_packages lists every --deleted_packages of the canonical command line, null without one; merge-bot-check failed-targets reads both. This reader does not establish selection completeness or declared-input semantics outside BEP.",
 		Args: usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if requested == "" {
@@ -289,8 +293,17 @@ func nativeVerdicts(s *bep.Stream, readErr error, requested []string, command st
 			t.include(v.nativeJudgment)
 			t.Configurations = append(t.Configurations, v)
 		}
+		t.Status = nativeStatus(e)
 		r.include(t.nativeJudgment)
 		r.Targets = append(r.Targets, t)
+	}
+	if s.Canonical != nil {
+		r.DeletedPackages = []string{}
+		for _, option := range s.Canonical.Options {
+			if list, ok := strings.CutPrefix(option, "--deleted_packages="); ok && list != "" {
+				r.DeletedPackages = append(r.DeletedPackages, strings.Split(list, ",")...)
+			}
+		}
 	}
 	if s.Finished != nil && s.Finished.HasExitCode && s.Finished.ExitCode != 0 && r.Outcome != nativeFail {
 		// An unsuccessful invocation with no confirmed check failure can be a
@@ -298,6 +311,32 @@ func nativeVerdicts(s *bep.Stream, readErr error, requested []string, command st
 		r.incomplete(fmt.Sprintf("BuildFinished exit %d (%s) does not establish a check verdict", s.Finished.ExitCode, s.Finished.ExitName))
 	}
 	return r
+}
+
+func nativeStatus(e *nativeTargetEvidence) string {
+	failedBuild, passed := false, false
+	for _, config := range slices.Sorted(maps.Keys(e.configurations)) {
+		c := e.configurations[config]
+		for _, ts := range c.summaries {
+			switch {
+			case ts.Aborted != nil || !ts.HasPayload:
+			case ts.OverallStatus != "PASSED":
+				return ts.OverallStatus
+			default:
+				passed = true
+			}
+		}
+		for _, b := range c.completed {
+			failedBuild = failedBuild || (b.Aspect == "" && b.Aborted == nil && b.HasPayload && !b.Success)
+		}
+	}
+	switch {
+	case failedBuild:
+		return "FAILED_TO_BUILD"
+	case passed:
+		return "PASSED"
+	}
+	return ""
 }
 
 func judgeNativeConfiguration(target *nativeTargetEvidence, c *nativeConfigurationEvidence, command string) nativeJudgment {

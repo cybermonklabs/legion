@@ -143,8 +143,8 @@ SKIPPING = "(Skipping other failed to build tests)"   # Bazel lists five tests t
 TEST_OUTPUT = re.compile(r"^={20} Test output for ")
 RULE = re.compile(r"(?:^|[^=])={80}\s*$")
 # The steps of a test leg (ci.yaml's legs run ci-leg.sh once a step) and ci-leg.sh's own lines: the leg's part, each
-# image its prepare step tests, the end of its ordinary run and of a scheduled run's fresh run, and its reading of
-# the ordinary run's BEP.
+# image its prepare step tests, the end of its ordinary run and of the daily pair's run from nothing, and its reading
+# of the ordinary run's BEP.
 STEP = re.compile(r"^##\[group\]Run (?:bash )?\.github/scripts/ci-leg\.sh (\w+) ")
 OTHER_STEP = re.compile(r"^##\[group\]Run ")
 BAZEL_TEST_STEP = re.compile(r"^##\[group\]Run bazel(?:isk)?(?: --\S+)* test\b")   # the step's script runs it first
@@ -152,8 +152,8 @@ LEG_RUNS = re.compile(r"^ci-leg: (\S+) leg (\S+) runs (\d+) target\(s\):")
 LEG_EMPTY = re.compile(r"^ci-leg: (\S+) leg (\S+): a validated empty part[ ,]")
 LEG_IMAGE = re.compile(r"^ci-leg: \S+ leg \S+: building the image ")
 LEG_END = re.compile(r"^ci-leg: (\S+) leg (\S+): the ordinary run exited")
-FRESH_END = re.compile(r"^ci-leg: \S+ leg \S+: the fresh run exited")
-NO_FRESH = re.compile(r"^ci-leg: \S+ leg \S+: the part holds no daily-compare target")
+FRESH_END = re.compile(r"^ci-leg: \S+ leg \S+: the run from nothing exited")
+NO_FRESH = re.compile(r"^ci-leg: \S+ leg \S+: the daily set is empty, so no run from nothing")
 LEG_WORK = re.compile(r"^ci-leg: (\S+) leg (\S+): predicted test work .*?; actual executed test work "
                       r"(?P<work>\d+(?:\.\d+)?|unknown)(?P<partial> \(partial BEP\))? s;")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")

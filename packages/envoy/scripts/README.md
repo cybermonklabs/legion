@@ -270,7 +270,9 @@ reaches with the floor that consumer stood at, deletes nothing it was not handed
 nothing when the list is refused. A clustered nats-server v2.15.1 reports each position of a list
 page in `consumers`, `missing` or `offline`, and a consumer all of whose peers are offline as a
 record with an empty name beside its name in `missing`; a read that counts only the answered
-records stops at a page of missing names and asks the next page too early after a mixed one.
+records stops at a page of missing names and asks the next page too early after a mixed one. The
+listener asks each page after the first at the last position of the page before it, and the two
+pages must share exactly one name, so a read whose count of the positions is wrong never adds up.
 
 ```bash
 packages/envoy/scripts/check-session-consumer-list.sh --listener <listener binary> --work <new dir> \
@@ -300,13 +302,14 @@ the floor a delete records, and each session's resume record), checks that layou
 snapshots again and judges (`refillrig listjudge`):
 
 - `missing-only`: positions 256 to 511 reported missing (the stream must hold 513 consumers). The
-  listener's reads ask offsets 0, 256 and 512, each read whole; the stale consumer at 512, the only
+  listener's reads ask offsets 0, 255 and 510, each read whole; the stale consumer at 512, the only
   one it is handed, is deleted and its session's resume record holds that consumer's floor and the
   stream's identity; no missing consumer is deleted or given a resume record; every live consumer
   and the durable stand.
 - `boundary`: the live consumer at position 100 replaced by a stand-in and reported missing, every
-  position after 256 reported missing. The next offset is still 256 and the stale consumer there is
-  deleted with its floor recorded; a read that counts the stand-in's empty name asks 257 and skips it.
+  position after 256 reported missing. The next offset is still 255 and the stale consumer at 256 is
+  deleted with its floor recorded; a read that counts the stand-in's empty name asks 256, whose page
+  shares no name with the first page, so none of its reads adds up and it deletes nothing.
 - `refusal`: the list's first page refused. The sweep logs that it could not list the session
   consumers, naming the refusal, deletes nothing and records nothing, and the grant probe's page
   (offset 2147483647, past the list's end) passes unchanged. The probe comes with the kept-role
@@ -840,6 +843,39 @@ it presents `--service-token-file`, and `--no-credential` presents nothing.
 `CALLOUT_CHECK_GRANT_ALL=1`, a service granting every session's channel, fails line 2, and
 a hub that never drops the killed broker's connection fails line 6.
 
+## clickhouse-identity-rig.sh
+
+Runs check `c-broker-identity`: the event store's reader, Redpanda Connect, reading ClickHouse's two
+durables through the identity the NATS auth service admits it by, the CONNECT user `clickhouse`
+and an issuer-signed NATS user JWT as its password, on a throwaway three-server cluster that keeps
+every client in the global account behind the auth callout (`calloutd`, the broker's decision
+code), and writing into `events.bus` on a ClickHouse server. The notification stream comes from
+`testnatsstream.Provision` and ClickHouse's durable from the listener's own create
+(`bus.Client.EnsureClickHouseDurable`). It checks that the reader reads through each round of
+server restarts (`RIG_RESTART_ROUNDS`, `RIG_RESTART_SIGNAL`, `RIG_REFUSE_RECONNECT`), then counts
+in the store every message published across the restarts and a credential rotation (a restart of
+the reader with a new JWT, as a rotation restarts its Deployment), once the durable's 60 s
+acknowledgement wait has passed since the latest of the last id, the last disruption and the last
+row stored. Each message is counted by its rows in `events.bus` and in `rig.keyed`, a table keyed
+by the owner's id as the typed views keep it: the count passes with none missing, none unread and
+each read message one row in the keyed table (`one row per owner's id: N of N`); a second raw row
+is reported, and fails it only with `RIG_COUNT_RAW=1`. The background publisher must still be
+publishing when it is stopped, which a control shows the check can see. Two controls must fail:
+the durable recreated with deliver policy new while messages are published, which leaves some
+unread, and a JWT left to expire. It shows that a pull from another identity's durable draws
+nothing, runs the negative control Verification writes (calloutd answering ClickHouse with the
+other identity's grant, `-clickhouse-grant`), and judges the subjects the reader sent, from the
+servers' trace logs, against `natsgrant.ClickHouse`. With `RIG_INBOX_INQUIRY=1` it also runs the
+inbox inquiry, no step of the check: Redpanda Connect takes no inbox prefix, so its grant
+subscribes `_INBOX.>`.
+
+It needs a ClickHouse server that reads `$RIG_DIR/clickhouse/config.d` (linked into its own
+`config.d` once `$RIG_DIR/clickhouse/ready` exists), serves its native port on 127.0.0.1:9000 and
+stops at `$RIG_DIR/done`, so it runs as a build Job with ClickHouse beside it; `calloutd`,
+`clickhouserig` (`internal/testnats/cmd/`), `nats-server` and `redpanda-connect` come from `RIG_*`
+variables. Each line is PASS, FAIL or UNKNOWN, and the last counts them.
+`clickhouse-identity-rig.test.sh` holds the store judge and the arguments to recorded files.
+
 ## backend-count.sh
 
 Counts, for each test it names, the runs that passed on each store the registry holds: the
@@ -911,10 +947,8 @@ and created again, a JetStream API request held while its server shuts down, rel
 
 ```bash
 packages/envoy/scripts/forced-order.sh ./internal/testnats/hooktest/
-packages/envoy/scripts/forced-order.sh -server 2.15.3 ./internal/testnats/hooktest/
 packages/envoy/scripts/forced-order.sh -server 2.10.29 ./internal/testnats/hooktest/
 packages/envoy/scripts/forced-order.sh -C packages/daemon ./internal/testnats/
-packages/envoy/scripts/forced-order.sh -C packages/daemon -server 2.15.3 ./internal/testnats/
 packages/envoy/scripts/forced-order.sh -drop write.preIO ./internal/testnats/hooktest/
 packages/envoy/scripts/forced-order.sh -timeout 25m ./internal/bus/
 ```
@@ -922,23 +956,22 @@ packages/envoy/scripts/forced-order.sh -timeout 25m ./internal/bus/
 It copies nats-server's module at the version it runs out of the module cache, applies
 `internal/testnats/testdata/hooked/v<version>/server.patch` to the copy, and adds the shared
 `testdata/hooked/zz_measure.go` (the event, the hook and the reporting helpers) and that version's
-`zz_measure_write.go` (its consumer state writer, and on 2.15.1 and 2.15.3 the duplicate-window
+`zz_measure_write.go` (its consumer state writer, and on 2.15.4 the duplicate-window
 hooks, which read that version's own fields). It then runs
 `go test -tags odatrace -race -v -run '^TestForcedOrder'` with
 nats-server replaced by the copy: for a module of the workspace, in a copy of `go.work` with
 absolute `use` paths, so every other module version is the one CI's own build links, except a
-module the hooked version requires at a later release (2.10.29 adds `go.uber.org/automaxprocs`;
-2.15.3 raises `antithesis-sdk-go`, `klauspost/compress`, `nats-io/jwt` and `nats-io/nkeys`
-to the releases its `go.mod` requires); for a module with no workspace, on a copy of the
+module the hooked version requires at a later release (2.10.29 adds `go.uber.org/automaxprocs`);
+for a module with no workspace, on a copy of the
 module's `go.mod`. A workspace that does not use the module, or that replaces a module with a
 directory, is refused.
 Replacements whose targets are module versions remain in the copied workspace.
 A module whose `go.mod` replaces nats-server is refused because the hooked copy would take
 the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
 changes, the repository's own files are never written, and no other build sees a hook.
-The hold points are `write.preIO`, `write.preRename` (2.15.1 and 2.15.3: 2.10.29 writes `o.dat` in
+The hold points are `write.preIO`, `write.preRename` (2.15.4: 2.10.29 writes `o.dat` in
 place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.apply`,
-`stream.apply`, and `dedupe.reset` and `dedupe.purged` (2.15.1 and 2.15.3: a stream update past its
+`stream.apply`, and `dedupe.reset` and `dedupe.purged` (2.15.4: a stream update past its
 re-arm of the purge of remembered duplicate ids and before it stores the new window, and a purge
 that has done its work with the dedupe lock held; 2.10.29's purge takes the lock its update holds
 across both steps, so no purge runs between them there), and `system.account` (2.10.29 alone: a
@@ -949,14 +982,13 @@ client with; a hold at the first until the second starts a member whose Raft mes
 before they stop anything and `server.down` once the shutdown has waited for its goroutines: the
 hook releases every hold on that server at the first and parks none of its goroutines until the
 second, so a `Stop` or a `LameDuck` with an operation held returns, and the held operation lands
-or fails. 2.15.1's lame duck stops JetStream before it calls `Shutdown`; 2.15.3's closes its
-clients first and leaves JetStream to `Shutdown`; on both the report comes as the lame duck
-begins, before it moves its Raft leaders.
+or fails. 2.15.4's lame duck closes its clients first and leaves JetStream to `Shutdown`, and the
+report comes as the lame duck begins, before it moves its Raft leaders.
 
 `-C` names the module, relative to the caller's directory, as `go -C` does (`packages/envoy` by
 default), and the packages are relative to it; an empty `-C` is refused. `-server` is the
-nats-server version, by default the one the build links; 2.15.1 (the VM hub's), 2.15.3 (the
-clustered hub's) and 2.10.29 are hooked, and any other version is refused, so a module
+nats-server version, by default the one the build links; 2.15.4 (the clustered hub's) and
+2.10.29 are hooked, and any other version is refused, so a module
 that moves to a new nats-server fails here until its hooks are ported; an empty value
 is refused too. `-drop <point>` removes the hook calls that pass that point, exactly,
 before the build, which is each test's control: a test holding at a dropped point fails
@@ -971,17 +1003,17 @@ events and replaces a skip-only package's `ok` with `FAIL`.
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
 `forced-order.test.sh` checks eleven cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
-The refusal harness and the three server targets can run concurrently; none is exclusive.
+The refusal harness and the two server targets can run concurrently; none is exclusive.
 The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need the job's Postgres service and `DISPATCH_TEST_DATABASE_URL`.
 The topology row runs `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` and `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` on the linked server alone; both hold `meta.apply`.
 It needs no Postgres service.
-The v2.15.3 target runs hooktest, `./internal/bus/`, `./consumernames/` and listener; listener's row holds `dedupe.reset`.
+The linked target's listener row holds `dedupe.reset`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
 The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
-`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in the `test-x86_64` legs, run the script with `-C packages/daemon`, with no `-server` and with `-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
-When `go.mod` moves to a nats-server with no hooks, both unversioned runs fail until the hooks are ported.
+`forced_order_daemon_test`, in the `test-x86_64` legs, runs the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
+When `go.mod` moves to a nats-server with no hooks, both unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included.
 `.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 
@@ -1558,8 +1590,12 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   behind or beside the commit makes it false; a connection that names no build, a server that does
   not answer, a census that moved between its pages (a count that changed, or a page that does not
   begin with the connection the page before ended on, which a connection closing below the pages
-  read shifts at an unchanged count) and one with no connection but its own make it unknown. It
-  never reads port 8222.
+  read shifts at an unchanged count) and one with no connection but its own make it unknown. The
+  event store's reader, Redpanda Connect, is judged by its user, `clickhouse/<user key>`, which the
+  auth callout gives no other client (`natscallout`'s `decideClickHouse`): it names no build, as no
+  program but Legion's and its plugins' can, and builds no subject, reading only its durables, which
+  (b) judges; a census of no connection but its own and the reader's is unknown. It never reads port
+  8222.
 - **(a3) The publishers**: every user of the hub that may publish a notification subject runs a
   listener pin at or after `--new-form-commit`. The users are read from the hub's `auth.conf`, the
   key of the one ConfigMap the `--hub-statefulset`'s pods mount that holds it, in the shape
@@ -1960,7 +1996,7 @@ Without `--repo`, the script refuses a commit that is not an ancestor of `HEAD`.
 A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
 can run as the earlier side: that release carries migration 0117, from which two builds share one
 database, and migration 20261111210103, after which every project it creates must name a default
-assignee (`cmd/dispatch/README.md`, "Database migrations"), serves on a socket handed to it, which
+assignee (`internal/dispatch/store/README.md`), serves on a socket handed to it, which
 the browser harness holds for it, and knows the one dev sign-in cookie key that run gives both of
 its servers.
 `<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.
@@ -2008,20 +2044,21 @@ packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
 ```
 
 `<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
-release in main's history), `first-rollout` or `base` (the commits `dispatch-build-pins.txt`
-pins; the first-rollout tag must still name its pinned commit), or `same` (`HEAD`). `resolve`
-prints the full sha with `build-dispatch-build.sh --resolve`'s refusals. `prepare` writes the build
-into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names restored cache entries (a
-colon-separated list), it copies the entry whose `COMMIT` is the resolved commit and lets
-`build-dispatch-build.sh` check the copy, building instead where the copy is incomplete; with no
-such entry it builds. `builder` is the step of `//packages/envoy/scripts:dispatch_previous_build`
-and `:dispatch_first_rollout_build`. All three need `origin/main` and the release tags fetched,
-and run from the checkout, never a runfiles copy.
+release in main's history), `first-rollout`, `base`, `retry-rollback` or `rank-first` (the commits
+`dispatch-build-pins.txt` pins; the first-rollout tag must still name its pinned commit), or `same`
+(`HEAD`). `resolve` prints the full sha with `build-dispatch-build.sh --resolve`'s refusals.
+`prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
+restored cache entries (a colon-separated list), it copies the entry whose `COMMIT` is the resolved
+commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
+incomplete; with no such entry it builds. `builder` is the step of
+`//packages/envoy/scripts:dispatch_previous_build` and `:dispatch_first_rollout_build`. All three
+need `origin/main` and the release tags fetched, and run from the checkout, never a runfiles copy.
 
-`dispatch-build-pins.txt` holds the first-rollout and base commits. The two-build targets and
-the steps with id `builds` of `.github/workflows/ci.yaml` and of `.github/workflows/ci-caches.yaml`'s
-`dispatch-builds` fill (through `dispatch-build-prepare.sh resolve`) all read it, so the fill keys
-each entry by the commit the targets look for.
+`dispatch-build-pins.txt` holds the first-rollout, base, retry-rollback and rank-first commits.
+The two-build targets and the steps with id `builds` of `.github/workflows/ci.yaml` and of
+`.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through
+`dispatch-build-prepare.sh resolve`) all read it, so the fill keys each entry by the commit the
+targets look for.
 
 `dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
 `dispatch-build-test.sh`, which prepares each build the scenario reads into `$TEST_TMPDIR`, then

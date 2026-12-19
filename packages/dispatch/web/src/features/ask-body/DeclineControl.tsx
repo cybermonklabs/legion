@@ -259,8 +259,8 @@ interface DeclinePress extends AskPress {
  * an approval request is answered with Approve or Request changes, and the server refuses a
  * decline of one - and, since every surface that shows an ask draws the ask body, whose actions
  * menu opens this, writing it here reaches all of them: the Inbox row, the reading pane, the
- * Conversation, a document's decision block, the margin, Dashboard and the Answers page. The body
- * owns whether the dialog is open (`open`, `onOpenChange`): the menu item, or the card's `n`.
+ * Conversation, a document's decision block, the margin and Dashboard. The body owns whether the
+ * dialog is open (`open`, `onOpenChange`): the menu item, or the card's `n`.
  *
  * The write takes the row out of the Inbox the moment it goes, as the answer write does
  * (`useOutstandingAnswerWrite`). Inside an Inbox the Inbox holds the write, by ask, as it holds

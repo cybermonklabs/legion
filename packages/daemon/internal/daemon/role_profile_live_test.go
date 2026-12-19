@@ -1389,7 +1389,7 @@ func (l *roleProfileLeg) checkLaunchProfile(c *roleProfileCheck, w *roleProfileC
 		return
 	}
 	if w.slug == "root-architect" {
-		status, body := l.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+		status, body := l.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 		var state api.State
 		if status != http.StatusOK || json.Unmarshal(body, &state) != nil || state.Issues[w.issue].Architect == nil ||
 			state.Issues[w.issue].Architect.LaunchProfile != want {
@@ -3022,8 +3022,8 @@ func (c *roleProfileClaim) sent(text string) string {
 // working copy's adoption that carries no email (shimwire.AdoptWorkingCopy.Validate).
 type roleProfileTokens struct{ *workflowTokenRecorder }
 
-func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, repository string) (appauth.Lease, error) {
-	lease, err := s.workflowTokenRecorder.Token(ctx, role, repository)
+func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, repository string, _ []string) (appauth.Lease, error) {
+	lease, err := s.workflowTokenRecorder.Token(ctx, role, repository, []string{"legion"})
 	if err == nil && lease.Identity.Email == "" {
 		lease.Identity.Email = "1+" + lease.Identity.Name + "@users.noreply.github.com"
 	}

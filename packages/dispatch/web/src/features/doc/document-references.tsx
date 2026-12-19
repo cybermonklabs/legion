@@ -1,7 +1,8 @@
 import { mentionDrawn } from "@legion/contracts/dispatch-mentions";
 import type { EditorReferences, OfferedReference, ReferenceTarget } from "@legion/proof-editor";
-import { useQueryClient } from "@tanstack/react-query";
+import { replaceEqualDeep, useQueryClient } from "@tanstack/react-query";
 import {
+  memo,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   useCallback,
@@ -11,6 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { useNavigate } from "react-router-dom";
 
 import { statusGlyphElement } from "../../components/status-glyph";
@@ -92,8 +94,10 @@ interface ReferenceName {
  *  ones every other surface reads a reference's title through, so a title the hover card has
  *  already read costs the editor nothing, and the words are the label every link to a reference
  *  shows (`useReferenceLabel`): a post's citation where its address is written, and its title
- *  where a `#id` names it; a deleted post's deleted line, an edited post's ` · edited`. */
-function ReferenceTitle({
+ *  where a `#id` names it; a deleted post's deleted line, an edited post's ` · edited`. A title
+ *  draws again only when its own props or reads change: a document can cite hundreds, and the
+ *  host draws again at each name any of them reports. */
+const ReferenceTitle = memo(function ReferenceTitle({
   onName,
   reference,
   route,
@@ -119,7 +123,7 @@ function ReferenceTitle({
   // A reference the text no longer holds takes its name with it.
   useEffect(() => () => onName(reference, undefined), [onName, reference]);
   return null;
-}
+});
 
 /** What the editor draws over `resolved`, or undefined while it draws nothing. An issue - its
  *  own address or a tab of its page (`issueOfRoute`) - reads as its status mark and its key, as a
@@ -153,13 +157,29 @@ function drawnTitle(
   return name?.known === true ? { title: reference } : undefined;
 }
 
+/** Whether `next` tells the editor to draw what `told` did: the same candidates, each with the
+ *  same title or none (`replaceEqualDeep` gives back its first value where the second holds the
+ *  same values). */
+function sameAnswers(
+  told: ReadonlyMap<string, ReferenceTarget | null>,
+  next: ReadonlyMap<string, ReferenceTarget | null>
+): boolean {
+  if (told.size !== next.size) return false;
+  for (const [words, target] of next) {
+    if (!told.has(words)) return false;
+    const before = told.get(words) ?? null;
+    if (replaceEqualDeep(before, target) !== before) return false;
+  }
+  return true;
+}
+
 /**
  * Feeds `editor` the references its text holds and their titles, and renders nothing of its own.
  * `source` is the record the text is - the document itself - whose question map the server
  * answers for, so a `#id` in the editor resolves exactly as it does in a rendered body
  * (`useTextReferences`). Text of no record resolves no `#id`.
  */
-export function DocumentReferences({
+export const DocumentReferences = memo(function DocumentReferences({
   editor,
   source,
 }: {
@@ -194,24 +214,55 @@ export function DocumentReferences({
         : [...keys]
     );
   }, []);
+  // The names reported since the last frame, handed to the editor together at the next one: the
+  // titles of a document's references answer one read at a time, and each handover redraws the
+  // titles over the whole document. The handover commits inside the frame's callback
+  // (`flushSync`), so the editor draws the titles before that frame is painted: a tab hidden while
+  // its names answered, where no frame runs, shows them in its first frame back.
+  const reported = useRef(new Map<string, ReferenceName | undefined>());
+  const handover = useRef<number | undefined>(undefined);
+  // Whether this host is unmounting: React runs its cleanup before its titles', and each title's
+  // cleanup reports its name gone, which must ask for no frame once the host is going.
+  const going = useRef(false);
+  useEffect(() => {
+    going.current = false;
+    return () => {
+      going.current = true;
+      if (handover.current !== undefined) cancelAnimationFrame(handover.current);
+      handover.current = undefined;
+    };
+  }, []);
   const onName = useCallback((reference: string, name: ReferenceName | undefined) => {
-    setNames((current) => {
-      const now = current[reference];
-      if (
-        now?.title === name?.title &&
-        now?.pointer === name?.pointer &&
-        now?.status === name?.status &&
-        now?.known === name?.known
-      ) {
-        return current;
-      }
-      const next = { ...current };
-      if (name === undefined) {
-        delete next[reference];
-      } else {
-        next[reference] = name;
-      }
-      return next;
+    if (going.current) return;
+    reported.current.set(reference, name);
+    if (handover.current !== undefined) return;
+    handover.current = requestAnimationFrame(() => {
+      handover.current = undefined;
+      const reports = reported.current;
+      reported.current = new Map();
+      flushSync(() =>
+        setNames((current) => {
+          let changed: Record<string, ReferenceName> | undefined;
+          for (const [key, named] of reports) {
+            const now = (changed ?? current)[key];
+            if (
+              now?.title === named?.title &&
+              now?.pointer === named?.pointer &&
+              now?.status === named?.status &&
+              now?.known === named?.known
+            ) {
+              continue;
+            }
+            changed ??= { ...current };
+            if (named === undefined) {
+              delete changed[key];
+            } else {
+              changed[key] = named;
+            }
+          }
+          return changed ?? current;
+        })
+      );
     });
   }, []);
   // Every candidate the one reader finds, resolved or not: what a candidate resolves to is the
@@ -276,6 +327,13 @@ export function DocumentReferences({
     return found;
   }, [mentioned, reading]);
 
+  // What the editor is told to draw, kept as it was last told while it draws the same: each read
+  // that answers - a key found to name an issue, a question map - makes the answers anew, and the
+  // editor draws the titles over the whole document again for each new value it is handed.
+  const told = useRef<Record<"mentions" | "targets", ReadonlyMap<string, ReferenceTarget | null>>>({
+    mentions: new Map(),
+    targets: new Map(),
+  });
   const { mentions, targets } = useMemo(() => {
     const answers = {
       mentions: new Map<string, ReferenceTarget | null>(),
@@ -297,17 +355,31 @@ export function DocumentReferences({
         length,
       });
     }
-    return answers;
+    told.current = {
+      mentions: sameAnswers(told.current.mentions, answers.mentions)
+        ? told.current.mentions
+        : answers.mentions,
+      targets: sameAnswers(told.current.targets, answers.targets)
+        ? told.current.targets
+        : answers.targets,
+    };
+    return told.current;
   }, [names, offered, resolved]);
 
   const references: EditorReferences = useMemo(
     () => ({ mentions, onKeys, scan, statusMark: statusGlyphElement, targets }),
     [mentions, onKeys, scan, targets]
   );
+  // Each new set of answers replaces the last in place. The editor is told to draw none only as
+  // this host lets it go: told none between two sets, it would drop every title and read every
+  // block of the document again for the next.
   useEffect(() => {
     editor?.setReferences(references);
-    return () => editor?.setReferences(null);
   }, [editor, references]);
+  useEffect(() => {
+    if (editor === undefined) return;
+    return () => editor.setReferences(null);
+  }, [editor]);
   // On a page that gathers its reads (`ReadTogether`), its reads go once the editor has built and
   // the titles of every candidate it reported have mounted, so the link titles, the reads of the
   // ask blocks drawn while it built and the key and question-map reads of its text go in one
@@ -324,14 +396,19 @@ export function DocumentReferences({
   }, [drawnReport, editor, firstWaveMounted]);
 
   // One mount per reference, since a title is a query of its own, read through the page's reads
-  // where the page gathers them; a reference two candidates write differently is read once.
+  // where the page gathers them; a reference two candidates write differently is read once. Each
+  // reading of the text answers its routes in objects of its own, so a reference keeps the route
+  // object it was last read with while the new one holds the same values (`replaceEqualDeep`): a
+  // reading that changes no reference draws no title again.
+  const routes = useRef(new Map<string, DispatchReferenceRoute>());
   const read = useMemo(() => {
     const distinct = new Map<string, DispatchReferenceRoute>();
     for (const { reference, route } of resolved) {
-      if (!distinct.has(reference)) {
-        distinct.set(reference, route);
-      }
+      if (distinct.has(reference)) continue;
+      const kept = routes.current.get(reference);
+      distinct.set(reference, kept === undefined ? route : replaceEqualDeep(kept, route));
     }
+    routes.current = distinct;
     return [...distinct];
   }, [resolved]);
   // Each title reads its role by the issue the document is on, as a rendered body of the same
@@ -343,7 +420,7 @@ export function DocumentReferences({
       ))}
     </RecordIssue.Provider>
   );
-}
+});
 
 /** A rendered link mark's `dispatch://` target, if any. `@legion/proof-editor`'s Markdown
  * serializer sanitizes a `dispatch://` href to `""` (Milkdown's link sanitizer only allows

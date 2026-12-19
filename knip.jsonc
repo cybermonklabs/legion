@@ -62,7 +62,7 @@
         // packages/daemon/docker/worker.Dockerfile runs both.
         "packages/daemon/docker/resolve-playwright-core.mjs",
         "packages/daemon/docker/webkit-launch.mjs",
-        // worker.Dockerfile's codegraph-text-check stage runs it.
+        // //packages/daemon:codegraph_text_test runs it.
         "packages/daemon/docker/omp-plugins/codegraph-text.test.ts",
         // packages/daemon/internal/daemon/bootgate.go embeds and runs both.
         "packages/daemon/internal/daemon/probe.mjs",
@@ -166,7 +166,10 @@
         "hooks/codex-hook.ts",
         "hooks/codex-tool-hook.ts",
         // tests/envoy-client.test.ts runs it as a process.
-        "bin/envoy-send.ts"
+        "bin/envoy-send.ts",
+        // packages/daemon/internal/daemon/delivery_rank_clients_live_test.go, the delivery-rank
+        // proof's c-clients step, runs it.
+        "tests/delivery-rank-clients.ts"
       ]
     },
     "packages/pi-envoy": {
@@ -197,6 +200,8 @@
         "scripts/skill-scenarios/daemon-standin.ts",
         // scripts/skill-scenarios/dispatch-proxy.test.ts runs it as a process.
         "scripts/skill-scenarios/dispatch-proxy.ts",
+        // :served_parsers's action runs it (scripts/skill-scenarios/served-parsers.sh).
+        "scripts/skill-scenarios/served-parsers.ts",
         // src/host-stop.test.ts runs it as a process.
         "test/host-stop-pane.ts",
         // scripts/e2e/register-gate-basis.sh, at the repository root.
@@ -233,6 +238,16 @@
         // package.json's typecheck compiles it: it has no runtime, only assertions tsc checks.
         "src/dispatch-api-owned.ts"
       ]
+    },
+    "packages/design": {
+      "entry": [
+        // checks/design-rules.ts imports each .ts file it finds in checks/rules.
+        "checks/rules/*.ts"
+      ],
+      // checks/design-rules.ts compiles a stylesheet with @tailwindcss/node, which resolves that
+      // sheet's `@import "tailwindcss"` from the sheet's package: checks/fixtures/app.css imports
+      // it, so this package's own install must hold it. No file names it in an import.
+      "ignoreDependencies": ["tailwindcss"]
     },
     "packages/proof-editor": {
       "entry": [

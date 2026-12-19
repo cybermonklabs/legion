@@ -24,7 +24,7 @@ const under = (prefix: string, members: string) =>
 // object name does not exempt new members of that object.
 const BODY = exclusions(
   [
-    "actor agent assignee default_assignee owner session sessions.[] session_ids.[]",
+    "actor agent assignee default_assignee owner session sessions.[] session_ids.[] step_session",
     "attribution or recipients",
   ],
   [under("actor", ACTOR_MEMBERS), "writer identity and origin"],
@@ -245,6 +245,13 @@ const SCOPED_BODY = [
       "holding.[] returned.[] starting.[] waiting.[]",
       "issue keys of a read-only rank request",
     ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/delivery-rank"],
+      ["POST", "/api/v2/delivery-rank"],
+    ]),
+    fields: exclusions(["issues.[]", "issue keys of a read-only rank request"]),
   },
   {
     match: routes([

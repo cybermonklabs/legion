@@ -80,6 +80,7 @@ func orderFailure(sent []string) string {
 // Conn around one pgx connection as ConnectURL builds one (tracedConn), for each exported call that
 // runs a statement.
 func TestEveryTransactionPinsBeforeItsWork(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dsn := testdb.PlainDatabase(t, "legion_ompsessions_order")
 	traced := &tracer{}

@@ -24,6 +24,7 @@ import (
 // makes the swap from inside the install, which is only how the test times it: a role makes it
 // from its own process.
 func TestInstallServedAnswersAParentSwappedForAFifo(t *testing.T) {
+	t.Parallel()
 	// swap moves scratch aside to out and leaves a fifo where it was.
 	swap := func(scratch, out string) error {
 		if err := os.Rename(scratch, out); err != nil {
@@ -95,6 +96,7 @@ func TestInstallServedAnswersAParentSwappedForAFifo(t *testing.T) {
 // link names; Linux, and newer gVisor, refuse that open, so only such a gVisor shows that control
 // fail.
 func TestInstallServedRemovesNothingALinkInTheOldInstallNames(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("as root a 0555 directory does not stop the unlink, so the removal never opens the link")
 	}

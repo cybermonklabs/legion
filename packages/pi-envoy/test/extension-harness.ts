@@ -30,6 +30,7 @@ import { logger, procmgr } from "@oh-my-pi/pi-utils";
 import type { z } from "zod";
 import type * as EnvoyEntry from "../extensions/envoy";
 import { resetEnvoySessionsForTests } from "../src/envoy-session";
+import { contextTimeout } from "./context-timer";
 import {
   advanceRowGeneration,
   fromEndedRow,
@@ -528,10 +529,12 @@ export function createPi(
 /** Every callback the default `sessionContext()` timer ran, awaited after each test. */
 export const contextTimers: Promise<void>[] = [];
 
-/** A managed timer scheduled further out than this is left pending by the fake below, as the
- *  host's own clock leaves it in a test that lasts milliseconds: the heartbeat's extra call
- *  after a failed registration is 20–40 s out, and a test that wants it supplies a `setTimeout`
- *  of its own and runs the callback itself. */
+/** A managed timer due further out than this from the test's start is left pending by the
+ *  stand-in (`contextTimeout`), as the host's own clock leaves it in a test that lasts
+ *  milliseconds: the heartbeat's extra call after a failed registration is 20–40 s out, and a
+ *  test that wants it supplies a `setTimeout` of its own and runs the callback itself. A timer a
+ *  callback arms is due that callback's time plus its delay, so a poll that arms itself again
+ *  runs as often as this allows, not without end. */
 export const TIMER_HORIZON_MS = 1_000;
 
 // The session-manager surface `isSubagentSession` reads. No transcript path reads as a
@@ -552,10 +555,7 @@ export function sessionContext(
     hasUI,
     sessionManager: { ...topLevelSession, getSessionId: () => sessionID },
     setInterval: () => undefined,
-    setTimeout: (callback, delayMs) => {
-      if (delayMs > TIMER_HORIZON_MS) return;
-      contextTimers.push(Promise.resolve().then(callback));
-    },
+    setTimeout: contextTimeout(TIMER_HORIZON_MS, contextTimers),
     ui: {
       notify: () => undefined,
       onTerminalInput: () => () => undefined,

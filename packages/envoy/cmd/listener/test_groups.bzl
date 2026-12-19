@@ -333,7 +333,7 @@ GROUPS = [
         "TestEachSeriesOfTheNoProjectCounterReadsZeroFromTheStart",
         "TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne",
         "TestEdgeAdmitsOnlyTokensOfItsProjects",
-        "TestEdgeAloneGivesAProofBackOnA503",
+        "TestEdgeAndATrustedProxyAloneGiveAProofBackOnA503",
         "TestEdgeForwardedAddressIsReadByTheEdgeAlone",
         "TestEdgeForwardedAddressRefusesWhatGoogleDidNotForward",
         "TestEdgeFrameVerdict",

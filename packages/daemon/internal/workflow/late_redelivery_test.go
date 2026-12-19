@@ -54,7 +54,7 @@ func tablesText(t *testing.T, pool *pgxpool.Pool, tables ...string) string {
 func githubFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) {
 	return func(id string, fact intake.Fact) {
 		t.Helper()
-		if _, err := intake.ApplyFact(context.Background(), pool, "github", id, fact, engine, admissionStub{}); err != nil {
+		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", id, fact, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply %s (%T): %v", id, fact, err)
 		}
 	}

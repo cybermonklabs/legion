@@ -35,11 +35,11 @@ import (
 )
 
 // images is the image of each release a request may name, as .github/ci-images.yaml copies them
-// and CI pulls them before the tests run (testnats.Image's doc).
+// and CI pulls them before the tests run (testnats.Image's doc): 2.15.4 is the clustered hub's
+// image, HubImage.
 var images = map[string]string{
 	"2.10.29": testnats.LegacyImage,
-	"2.15.1":  testnats.Image,
-	"2.15.3":  testnats.HubImage,
+	"2.15.4":  testnats.HubImage,
 }
 
 // imageOf is the image a start runs for release: the reference the variable
@@ -68,7 +68,7 @@ func main() { os.Exit(helper.Run(startRelease)) }
 func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (helper.StartReply, func() error, error) {
 	image, ok := imageOf(args.Release)
 	if !ok {
-		return helper.StartReply{}, nil, fmt.Errorf("no image of nats-server %s is declared; the releases are 2.10.29, 2.15.1 and 2.15.3", args.Release)
+		return helper.StartReply{}, nil, fmt.Errorf("no image of nats-server %s is declared; the releases are 2.10.29 and 2.15.4", args.Release)
 	}
 	options := []testcontainers.ContainerCustomizer{
 		testcontainers.WithCmdArgs("-m", "8222"),

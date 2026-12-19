@@ -10,12 +10,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -422,7 +424,7 @@ func TestAStopEndsTheOwedStartOfAWaitingIssue(t *testing.T) {
 	// line are read, while the test holds the lock every pass applies under (holdFacts), and the
 	// passes have it back only after the reads.
 	hold := holdFacts(t, pool)
-	heldAndRetried(t, hold.conn, d, startedAgainEngine(cfg), member, claim.RoleTester)
+	heldAndRetried(t, hold.pool, d, startedAgainEngine(cfg), member, claim.RoleTester)
 	if owed := startRowsOf(t, pool, member); len(owed) == 0 {
 		t.Fatalf("after the retry of the held phase %s owes the start rows %v, want the one row the retry writes: the retry is the way back the repair leaves",
 			member, owed)
@@ -499,7 +501,7 @@ func TestAFreedSlotGoesPastTheStoppedIssueToTheNextInLine(t *testing.T) {
 
 	// The stop and the end of the other root's work, under the lock every fact takes, so that the
 	// first pass after them is one pass with both.
-	lock, err := pool.BeginTx(context.Background(), pgx.TxOptions{})
+	lock, err := pool.BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("open the transaction the fact lock is held in: %v", err)
 	}
@@ -571,10 +573,10 @@ func heldAndRetried(t *testing.T, pool store.TxPool, d *daemon, engine *workflow
 // (holdFacts). TestAFreedSlotGoesPastTheStoppedIssueToTheNextInLine holds that lock in a
 // transaction, which suits writes the daemon reads only once the passes run; a fact the test
 // applies is a transaction of its own, which would wait for that one. A session that holds an
-// advisory lock is granted it again at once, so a fact applied on conn takes the lock, commits,
-// and leaves it held: the daemon's routes read what the fact wrote while its passes still wait.
+// advisory lock is granted it again at once, so a fact applied through the single-connection pool
+// takes the lock, commits, and leaves it held while the daemon's routes read what the fact wrote.
 type factHold struct {
-	conn *pgx.Conn
+	pool *store.Pool
 	key  int64
 }
 
@@ -584,29 +586,23 @@ type factHold struct {
 // objid), so the hold is that lock and no copy of its key: the session-level hold is taken under
 // it, and outlives the transaction that took it.
 //
-// The connection is opened from the pool's own configuration and runs the pool's AfterConnect,
-// the store's codec rule (registerStorableCodecs), so a fact applied on it writes what the
-// daemon's writes would. It is no store.Pool, so a fact applied on it is not under that pool's
-// refusal of a nested acquire (store.Pool's guard); the two facts this test applies on it, a
-// claim's failure and a retry, run the engine's handlers inside the fact's own transaction and
-// ask for no other connection. The wait for the lock, behind a pass that holds it, is
-// bounded by the test binary's deadline less testwait's margin (testwait.Remaining).
+// A pool with one connection makes the facts and the session-level hold use the same connection.
+// It uses the daemon's own pool configuration and counted transaction layer.
 func holdFacts(t *testing.T, pool *store.Pool) *factHold {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancel()
-	conn, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig.Copy())
+	config := pool.Config().Copy()
+	config.MaxConns = 1
+	config.MinConns = 0
+	raw, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
-		t.Fatalf("open the connection the fact lock is held on: %v", err)
+		t.Fatalf("open the pool the fact lock is held on: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	if after := pool.Config().AfterConnect; after != nil {
-		if err := after(ctx, conn); err != nil {
-			t.Fatalf("run the pool's AfterConnect on the connection the fact lock is held on: %v", err)
-		}
-	}
-	hold := &factHold{conn: conn}
-	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+	counted := store.NewPool(raw)
+	t.Cleanup(counted.Close)
+	hold := &factHold{pool: counted}
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), counted, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return err
 		}
@@ -628,7 +624,7 @@ func (h *factHold) release(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancel()
 	var released bool
-	if err := h.conn.QueryRow(ctx, "select pg_advisory_unlock($1)", h.key).Scan(&released); err != nil || !released {
+	if err := h.pool.QueryRow(ctx, "select pg_advisory_unlock($1)", h.key).Scan(&released); err != nil || !released {
 		t.Fatalf("give the daemon's passes the fact lock back: released %t, %v", released, err)
 	}
 }

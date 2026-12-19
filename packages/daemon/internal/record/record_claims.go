@@ -129,7 +129,7 @@ type RoleRun struct {
 
 // QueuedSupervise is one queued supervise row: its id, which orders it against the others and
 // against the newest start run on the claim, its request, how many of its runs ended without
-// success, whether a lane holds it under a live lease, and how long ago it was queued.
+// success, whether a lane holds it under a live lease, how long ago it was queued and when.
 //
 // Attempts is the row's attempts. The outbox adds one each time a run of the row ends without
 // success and leaves the row queued for its backoff, a failure or a wait alike (wait.ErrWaiting:
@@ -156,12 +156,18 @@ type RoleRun struct {
 // database's now() at the start of the transaction that wrote the row, and subtracting it from
 // the daemon's clock would read the skew between the two clocks as age (the same reason
 // Notice.PacedFrom gives).
+//
+// QueuedAt is created_at itself, for the one reader that measures from it on the daemon's clock as
+// the outbox does when it runs the row: the end of a first message's keep, which the outbox
+// measures from the row it runs (internal/daemon's awaitFirstMessageTurn) and the reviewer's launch
+// from this (internal/daemon's workflowRuntime.firstMessageKeepEnds), so both read the one moment.
 type QueuedSupervise struct {
 	ID       int64
 	Request  SuperviseRequest
 	Attempts int
 	Running  bool
 	Age      time.Duration
+	QueuedAt time.Time
 }
 
 // RoleClaim is a claim as RoleRun reads it: its state, its launch (generation), the word for what

@@ -82,8 +82,8 @@ import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import {
-  memoryRoot,
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
@@ -2182,6 +2182,16 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         ensureOnDisk: options.ensureOnDisk,
         extraRoutes: (url, _body, init) => {
           if (url.pathname === "/legion/v1/issues/REPO-43/record") {
+            // The daemon answers a record read only to a credential of its own
+            // (daemon API contract entry 20261130025255): the claim's secret as the bearer, with
+            // that claim named.
+            const headers = new Headers(init?.headers);
+            if (
+              headers.get("Authorization") !== `Bearer ${booted.registration.secret}` ||
+              headers.get("Legion-Claim") !== booted.claimToken
+            ) {
+              return Response.json({ error: "Invalid state read credential" }, { status: 403 });
+            }
             // A read for the claim, the one handoff_complete makes, carries the daemon's
             // completion metadata for that claim: REPO-43's implementer, the one role here that
             // completes, runs the retro REPO-43 stands in, and its claim serves no retro of no

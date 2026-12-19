@@ -1,6 +1,8 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/sh:defs.bzl", "deadline_test", "harness_test", "test_tags")  # keep
+load("//bazel/sh:defs.bzl", "harness_test", "test_tags")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "NATS_GRANT_SERVERS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
 
 go_library(
@@ -52,6 +54,7 @@ go_library(
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
@@ -84,7 +87,6 @@ go_library(
         "//packages/envoy/dispatchblocks",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
-        "//packages/envoy/listenerwire",
         "//packages/envoy/natsconn",
         "//packages/envoy/pgdsn",
         "//packages/envoy/roleholder",
@@ -338,7 +340,6 @@ go_test(
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
-        "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/natsauth",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/omplaunch",
@@ -348,6 +349,7 @@ go_test(
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/projection",
@@ -383,6 +385,7 @@ go_test(
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testnkeys",
         "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/claimseed",
         "//packages/daemon/internal/testpg/pgplan",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
@@ -403,6 +406,7 @@ go_test(
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/poolguard",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
@@ -690,11 +694,12 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 # (bazel/test-inventory.sh); GO_TEST_RUN_FROM_BAZEL=1 is what rules_go gives a go_test so that it
 # changes to its package's directory. The inner gets no -test.timeout: rules_go sets its Go
 # timeout from the TEST_TIMEOUT deadline.sh exports, the whole deadline, as bazel/go/defs.bzl
-# leaves a wrapper's inner.
+# leaves a wrapper's inner. Its tests run the pinned Claude Code (testbin.Claude), the declared
+# claude tool (bazel/tools/defs.bzl): with-tools.sh sets LEGION_TEST_CLAUDE to the binary
+# .claude-code-pin names before the runner starts, inside the deadline.
 # keep
-deadline_test(
+with_tools_test(
     name = "daemon_step_models_chain_test",
-    src = "step-models-chain-run.sh",
     args = [
         "$(rootpath :daemon_step_models_chain_test_inner)",
         "-test.run",
@@ -723,14 +728,13 @@ deadline_test(
     },
     env_inherit = [
         "HOME",
-        "LEGION_TEST_CLAUDE",
         "LEGION_TEST_OMP",
     ],
     job_services = ["postgres"],
     services = ["nats_jetstream"],
     # no-sandbox keeps this service owner outside the sandbox (bazel/go/services.bzl's
     # service_test_tags names it as the one such owner): its chain builds cmd/legion with the host's
-    # go from the checkout and runs the host's Claude Code under the runner's HOME. A prebuilt
+    # go from the checkout and runs the declared Claude Code under the runner's HOME. A prebuilt
     # //packages/daemon/cmd/legion (LEGION_TEST_BUILD_LEGION) and no checkout read let it run in the
     # sandbox, and the exception goes.
     tags = test_tags([
@@ -738,6 +742,8 @@ deadline_test(
         "requires-network",
         "x86_64",
     ]),
+    test = "step-models-chain-run.sh",
+    tools = ["claude"],
 )
 
 # step-models-chain-run.sh over a stand-in inner test: a nonempty passed.txt passes, a missing or
@@ -793,4 +799,14 @@ go_srcs(
     deps = [
         "//packages/daemon/cmd/legion",
     ],
+)
+
+# Job test-arm64: the control patch of controller-exchange.sh that mutates this package, applied to
+# a copy of it and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_controller_exchange_daemon_broker",
+    driver = "//scripts:e2e/controller-exchange.sh",
+    library = ":daemon",
+    patch = "//scripts:e2e/testdata/controller-exchange-daemon-broker.patch",
 )

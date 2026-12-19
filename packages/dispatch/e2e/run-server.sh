@@ -347,7 +347,7 @@ fi
 # Define. A caller that sets neither (an acceptance script, the skill-scenarios rig) gives its
 # server no group, so it calls no model.
 #
-# With the stand-in, the server also ends a Define at 30s (DISPATCH_TEST_DEFINE_BOUND, under the
+# With the stand-in, the server also ends a Define at 10s (DISPATCH_TEST_DEFINE_BOUND, under the
 # same DISPATCH_TEST_HOOKS=1) in place of its own 150 s (api.DefineBound,
 # internal/dispatch/api/definitions.go), and with a model of the caller's it keeps its own, since a
 # real model can take longer. The rows of e2e/ask-card-define-ends.e2e.ts hold a Define in the
@@ -355,12 +355,16 @@ fi
 # 145-second bound, which a deployment sets 5 s under the server's so the page's reason comes
 # first; the server's bound is the one wait of theirs no page clock moves, so they wait it out.
 # Their page must answer before that bound ends the Define, two real-time events no order of
-# events can fix, so the bound is at least five times the slowest real time from the first press
-# to the answer of rows (e) and (h): 5,979 ms, (h) in a Legion pod under load. Every row reports
-# its own as the annotation define-answer-after-real-ms, and the slowest of rows (e) and (h) in a
-# CI run sets the margin from then on. No other row's Define comes near the bound: the stand-in
-# answers every Define at once unless a row holds it. A caller that set the variable itself keeps
-# its own value, as it does for the settle delay below.
+# events can fix: Postgres arms the bound as the Define's transaction begins
+# (boundDefineStatements), and the insert must already be held when the page answers. Rows (a), (d)
+# and (i) hold their Define until the row lets it go, which must come before the bound too. So the
+# bound is the least whole second five times the slowest real time from the first press to the
+# answer of any of these rows, which each reports as the annotation define-answer-after-real-ms:
+# the slowest of 470 recorded in CI's browser lane and on four workers was 1,817 ms, so 10 s. A CI
+# run whose slowest such time passes a fifth of the bound sets it anew.
+# No other row's Define comes near the bound: the stand-in answers every Define at once unless a
+# row holds it. A caller that set the variable itself keeps its own value, as it does for the
+# settle delay below.
 model_env=()
 if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
   mapfile -t model_names < <(compgen -e DISPATCH_REWRITE_DEFINE_MODEL_)
@@ -377,7 +381,7 @@ elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
     DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
     DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT=stand-in-rewrite-define
     DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE=1000000
-    DISPATCH_TEST_DEFINE_BOUND="${DISPATCH_TEST_DEFINE_BOUND:-30s}"
+    DISPATCH_TEST_DEFINE_BOUND="${DISPATCH_TEST_DEFINE_BOUND:-10s}"
   )
 fi
 

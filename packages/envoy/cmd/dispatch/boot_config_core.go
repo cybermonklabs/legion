@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
@@ -51,6 +53,7 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 		EnvoyToken:            env.get("ENVOY_TOKEN"),
 		EnvoyAccountTokenFile: strings.TrimSpace(env.get("ENVOY_ACCOUNT_TOKEN_FILE")),
 		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
+		LegionStateTokenDir:   strings.TrimSpace(env.get(legion.StateTokenDirVariable)),
 	}
 	if boot.DatabaseURL == "" {
 		return bootConfig{}, errors.New("DATABASE_URL required")
@@ -81,6 +84,9 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 		if boot.AgentTokens, err = auth.ParseSharedAgentTokens(agentTokens); err != nil {
 			return bootConfig{}, fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err)
 		}
+	}
+	if boot.LegionStateTokenURLs, err = statetoken.Parse(env.get(statetoken.URLsVariable)); err != nil {
+		return bootConfig{}, err
 	}
 	if setting := env.get("DISPATCH_SIGNING_KEY"); strings.TrimSpace(setting) != "" {
 		if boot.SigningKey, err = auth.ParseSigningKeys(setting); err != nil {
@@ -267,9 +273,12 @@ func apiV1End(env settingValues) (time.Time, error) {
 	return end, nil
 }
 
-// fillOff reads a background fill's switch, the setting name: DISPATCH_SEARCH_FILL for the keyword
-// fill, DISPATCH_TEXT_TREE_FILL for the display tree fill. on, or unset, starts the fill, and off
-// defers it. Any other value refuses the boot, naming the variable.
+// fillOff reads a background fill's switch once at boot, the setting name: DISPATCH_SEARCH_FILL for
+// the keyword fill, DISPATCH_TEXT_TREE_FILL for the display tree fill. On or unset starts the fill
+// at its saved cursor. Off takes no hold and starts no writer; boot logs the fill's deferred line
+// (searchFillDeferredLine with searchFillTableRows, or textTreeFillDeferredLine). Any other value
+// refuses boot, naming the variable. Present-time search does not read the keyword fill's tables.
+// Search at a cut uses Store.TextVersionsAt and requires the fill to reach the cut (api.search).
 func fillOff(env settingValues, name string) (bool, error) {
 	switch value := env.get(name); value {
 	case "", "on":

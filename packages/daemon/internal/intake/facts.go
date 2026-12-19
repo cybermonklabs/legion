@@ -1,4 +1,19 @@
 // Package intake turns durable Envoy notifications and Go API observations into one transactional fact path.
+//
+// Hand-offs. The Envoy listener hands the Legion daemon every message for one of its agents that is
+// not running, in place of refusing or dropping it: a direct send to the agent's session, a publish
+// to its role, and a bus message on its agent topic that no listener delivers. It publishes each
+// one, wrapped as a Handoff, to the retained subject notifications.legion.<P>.agents.<session>
+// (listenerwire.LegionHandoffSubject), P the Legion project token role tokens carry
+// (claim.ProjectToken, not the Dispatch project key) and session the agent session the message is
+// for, with a JetStream message id derived from the envelope's dedupe key, so the copies two
+// listeners publish for one bus message collapse. The notification stream retains
+// notifications.legion.> (packages/envoy/internal/bus/stream.go), and the daemon reads every
+// hand-off of its project through one durable consumer on notifications.legion.<P>.agents.>
+// (OpenHandoffs), which hands each to the answer loop and acknowledges it only once the loop has
+// recorded it; one the loop keeps failing on is delivered again, given up and kept as an intake
+// message is (consumeHandoff). The same shape is the TypeScript contract's LegionAgentHandoffSchema
+// (packages/contracts/src/legion-handoff.ts).
 package intake
 
 import (
@@ -23,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -72,8 +88,10 @@ type DispatchIssue struct {
 	// of Dispatch's issues writes them with the rest of the observation (blockers.Mirror), and
 	// nothing else reads them: a decision reads HandedOver.
 	Labels []string
-	// ActorSession is the id of a non-daemon session that wrote a delivered event.
-	// A listing recovers no ActorSession.
+	// ActorSession is the id of a non-daemon session that wrote a delivered event, or, for a
+	// listing, the session that made the status change the listing's preparation read from the
+	// issue's log (the daemon's listedWrite), so the engine sets that change back as it sets back
+	// the change's own event.
 	ActorSession string
 	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
 	// or a listing's recovered status-change actor. The status change's sequence is at or below
@@ -480,10 +498,11 @@ type Handover struct {
 func (f Handover) namedIssue() (string, bool) { return f.Issue, true }
 
 // ChildAdoption is an architect's release of children recorded outside its tree Tree, the root
-// key its grant names: each a root that queued in admission before a person made it a child of
-// Tree, under the Dispatch parent the release read. Admission adopts every one into Tree or, when
-// any cannot join it (workflow's AdoptionRefusal, or Tree is not live), refuses the whole fact and
-// writes nothing.
+// key its grant names, under the Dispatch parent the release read: each a root that queued in
+// admission before a person made it a child of Tree, or a member of a closed or a parked tree,
+// which a parked tree gives up with every record of it beneath that member. Admission adopts every
+// one into Tree or, when any cannot join it (workflow's AdoptionRefusal, or Tree is not live),
+// refuses the whole fact and writes nothing.
 type ChildAdoption struct {
 	Tree     string
 	Children []AdoptedChild
@@ -3182,6 +3201,8 @@ type ListenerWake struct {
 	Session string
 	Topic   string
 	At      time.Time
+	// Kept says the listener stored the role message before it reported this wake.
+	Kept bool
 	// Report is the listener's own id for this report, which makes a redelivered report the same
 	// wake rather than a second one.
 	Report string
@@ -4034,19 +4055,19 @@ func LookIDLine(id string) string {
 // hold until a human noticed. Serial facts are a throughput cost; that is the trade being made.
 //
 // A fact takes its pool's turn (factTurns, store.Pool.FactTurn) before it asks the pool for a
-// connection, and hands it on at its COMMIT, as the first of its commit hooks (store.OnCommit), so
+// connection, and hands it on at its COMMIT, as the first of its commit hooks (pg.OnCommit), so
 // the turn is held exactly as long as the fact lock plus the wait for a connection, and no later
 // hook holds it; a fact that does not commit hands it on when store.Transact returns. The facts of
 // one process then wait for each other outside the pool rather than each on a connection of its
 // own, so a burst of facts leaves the rest of the pool to every other read. A fact whose ctx ends
 // while it waits for the turn leaves the line holding nothing. A fact applied inside a transaction
-// already open on ctx joins that transaction (store.TransactWith) and needs no connection, so it
+// already open on ctx joins that transaction (pg.TransactRaw) and needs no connection, so it
 // takes no turn: taking one there could wait on the very fact whose transaction it joins. The hooks
 // a handler asks to run before the next fact (OnCommitBeforeNextFact) run within that release,
 // before the turn is handed on. A fact whose commit's outcome the store cannot say hands the turn
 // on when store.Transact returns, without waiting for the store's answer, and its commit hooks,
 // that release's among them, wait for that answer; the hooks a handler registered for that outcome
-// (store.OnCommitOutcomeUnknown), which store.Transact runs before it returns, run while the fact
+// (pg.OnCommitOutcomeUnknown), which store.Transact runs before it returns, run while the fact
 // still holds the turn.
 //
 // Before anything else, source, eventID and every string fact carries are given through the
@@ -4086,7 +4107,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			return Result{}, err
 		}
 	}
-	joins := store.CommitScoped(ctx)
+	joins := pg.CommitScoped(ctx)
 	if !joins {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
@@ -4170,12 +4191,17 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	defer turn()
 	var result Result
 	all := handlers
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	// The fact's transaction names read committed rather than taking the database's default level:
+	// a fact's writes that wait on another transaction's write of their row read that row again once
+	// it commits, the claim's message mark of a listener's report among them
+	// (store.MarkClaimMessageTx), and at repeatable read such a write fails to serialize instead. A
+	// join is unchanged by it: an open transaction that names no level is read committed already.
+	if err := store.TransactWith(pg.InClass(ctx, pg.ClassFacts), pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
 		// The turn's release is the fact's first commit hook, so the next fact's turn starts at
 		// this one's COMMIT, as its wait on the fact lock does, and no later hook holds it. The
 		// hooks that must run before the next fact (OnCommitBeforeNextFact) run first within it.
 		ctx, handOn := beforeNextFact(ctx, joins, turn)
-		store.OnCommit(ctx, handOn)
+		pg.OnCommit(ctx, handOn)
 		if serial {
 			if err := SerializeFacts(ctx, tx); err != nil {
 				return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
@@ -4293,7 +4319,7 @@ type nextFactHooks struct{ hooks []func() }
 // turn's release with those hooks run first. A fact that joins a transaction already open on ctx
 // hands on no turn of its own and keeps no hooks of its own: its ctx carries none, which also hides
 // the hooks of the fact whose transaction it joins, so its hooks are that transaction's commit
-// hooks (store.OnCommit), and a savepoint its join rolls back cuts them (store.TransactWith).
+// hooks (pg.OnCommit), and a savepoint its join rolls back cuts them (pg.TransactRaw).
 func beforeNextFact(ctx context.Context, joins bool, turn func()) (context.Context, func()) {
 	if joins {
 		return context.WithValue(ctx, beforeNextFactKey{}, (*nextFactHooks)(nil)), turn
@@ -4309,20 +4335,20 @@ func beforeNextFact(ctx context.Context, joins bool, turn func()) (context.Conte
 
 // OnCommitBeforeNextFact runs fn once ctx's fact has committed and before the next fact of the
 // process can take its turn: ApplyFact runs it within the release of the fact's turn, its first
-// commit hook, while every hook of store.OnCommit runs after that release, when the next fact may
+// commit hook, while every hook of pg.OnCommit runs after that release, when the next fact may
 // already hold the turn and the fact lock. So what fn records in memory is there for the next fact
 // to read under the lock. A fact that joins a transaction already open on ctx, and a transaction
-// no ApplyFact opened, run fn as a hook of store.OnCommit. A commit whose outcome was unknown runs
-// it late, with the rest of its hooks (store.OnCommit), after the next fact may have taken the turn,
+// no ApplyFact opened, run fn as a hook of pg.OnCommit. A commit whose outcome was unknown runs
+// it late, with the rest of its hooks (pg.OnCommit), after the next fact may have taken the turn,
 // so fn must be safe to run late as every commit hook must; what the next fact must read in that
-// case is registered with store.OnCommitOutcomeUnknown, which runs before ApplyFact hands the turn
+// case is registered with pg.OnCommitOutcomeUnknown, which runs before ApplyFact hands the turn
 // on. It holds the turn while it runs, so it does no I/O and waits on nothing.
 func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
 	if next, _ := ctx.Value(beforeNextFactKey{}).(*nextFactHooks); next != nil {
 		next.hooks = append(next.hooks, fn)
 		return
 	}
-	store.OnCommit(ctx, fn)
+	pg.OnCommit(ctx, fn)
 }
 
 // ApplyHandlers runs handlers on fact in order, inside the caller's transaction, and combines what
@@ -4453,8 +4479,8 @@ func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID str
 		turn = release
 	}
 	defer turn()
-	err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		store.OnCommit(ctx, turn)
+	err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+		pg.OnCommit(ctx, turn)
 		if err := SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
 		}
@@ -4697,6 +4723,5 @@ const ownWriteSettleWait = time.Second
 // recording's own update runs in the commit hook, after the transaction returned its connection and
 // Postgres released this lock (internal/daemon's hearRecorded).
 func SerializeFacts(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtext('legion.apply_fact'))")
-	return err
+	return pg.TakeLock(ctx, tx, pg.KeyApplyFact)
 }

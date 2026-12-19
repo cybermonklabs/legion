@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -316,12 +317,14 @@ func (s *seeding) served(c composition) []byte {
 		tokens := *c.dispatchTokens
 		view.dispatchTokens = func() sandbox.DispatchTokens { return tokens }
 	}
-	opts := api.Options{State: view, StateTransactions: s.st.Pool(), Steps: cfg.Gates.Steps(), Log: log}
+	opts := api.Options{State: view, StateTransactions: s.st.Pool(), Steps: cfg.Gates.Steps(), OperatorToken: testOperatorToken, Log: log}
 	if c.consumers != nil {
 		opts.ConsumerLag = func(context.Context) []intake.ConsumerLag { return c.consumers }
 	}
 	recorder := httptest.NewRecorder()
-	api.NewServer("127.0.0.1", 0, opts).Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil))
+	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	api.NewServer("127.0.0.1", 0, opts).Handler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK {
 		s.t.Fatalf("GET /legion/v1/state = %d %s, want 200", recorder.Code, recorder.Body)
 	}
@@ -415,7 +418,7 @@ func newSeeding(t *testing.T) *seeding {
 // in runs write in one transaction of the store, as the workflow's own writes run (store.Transact).
 func (s *seeding) in(what string, write func(ctx context.Context, tx pgx.Tx) error) {
 	s.t.Helper()
-	if err := store.Transact(s.ctx, s.st.Pool(), write); err != nil {
+	if err := store.Transact(pg.InClass(s.ctx, pg.ClassFacts), s.st.Pool(), write); err != nil {
 		s.t.Fatalf("seed %s: %v", what, err)
 	}
 }

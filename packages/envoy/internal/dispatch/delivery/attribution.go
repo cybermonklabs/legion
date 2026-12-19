@@ -304,7 +304,7 @@ func isHostByte(b byte) bool {
 	return isDigitByte(b) || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '.' || b == '-'
 }
 
-func (a *Attributor) attributionInputsFrom(facts attributionFacts) AttributionInputs {
+func attributionInputsFrom(facts attributionFacts) AttributionInputs {
 	return AttributionInputs{
 		TitleKeys:         uniqueKeys(facts.Title, facts.Body),
 		CitedIssues:       citedIssues(facts.Repo, citebody.New(facts.Body, nil)),
@@ -706,10 +706,8 @@ type Attributor struct {
 	candidatesQuery    string
 	batchQuery         string
 	resolvedQuery      string
-	linkedQuery        string
 	headQuery          string
 	windowQuery        string
-	headsRead          headsStatement
 	mergeInRead        headsStatement
 	waits              pageClock
 }
@@ -720,10 +718,8 @@ func NewAttributor() *Attributor {
 		candidatesQuery: attributionCandidatesQuery(),
 		batchQuery:      attributionBatchQuery(),
 		resolvedQuery:   resolvedCandidatesQuery(),
-		linkedQuery:     linkedPullRequestsQuery(),
 		headQuery:       headAttributedQuery(),
 		windowQuery:     windowPullRequestsQuery(windowLinkedFrom()),
-		headsRead:       headsAttributedRead(),
 		mergeInRead:     mergeInRead(),
 		waits:           clock.Real(),
 	}

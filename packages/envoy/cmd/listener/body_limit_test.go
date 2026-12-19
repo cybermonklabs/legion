@@ -57,7 +57,7 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	// Nothing advances it because the rows assert responses to body sizes, not timing.
 	fake := clocktest.New(time.Unix(1_700_000_000, 0))
 	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(fake))
-	registry, sessions := openRouteTestRegistries(t, client)
+	registry, sessions := openRouteTestRegistries(t, client, nil)
 	ctx := testwait.Context(t)
 	// The agent store's per-call wait is independent of the held route clock.
 	// Let its bucket reads and writes wait until the fixture's shared give-up.
@@ -86,9 +86,9 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion"},
 		Slack:      &webhook.SlackWebhook{Secret: webhookSecret},
 		BodyBudget: webhook.DefaultBodyBudget,
-	}, nil, webhook.WithSlackClock(fake), webhook.WithSlackAnswerClock(fake))
+	}, nil, nil, webhook.WithSlackClock(fake), webhook.WithSlackAnswerClock(fake))
 	gate := newStartingGate("webhook", logging.New("test"))
-	openWebhooks(gate, hooks, client, ciStore)
+	openWebhooks(gate, hooks, client, nil, ciStore)
 	var webhookPaths []string
 	for _, hook := range hooks {
 		webhookPaths = append(webhookPaths, hook.path)
@@ -104,7 +104,7 @@ func (rig *bodyLimitRig) next(prefix string) string {
 // register writes a live session entry for id, as a registration would.
 func (rig *bodyLimitRig) register(t *testing.T, id string) {
 	t.Helper()
-	if err := rig.sessions.PutWithin(testwait.Context(t), id, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + id, Title: id}); err != nil {
+	if _, err := rig.sessions.PutWithin(testwait.Context(t), id, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + id, Title: id}); err != nil {
 		t.Fatalf("register %s: %v", id, err)
 	}
 }

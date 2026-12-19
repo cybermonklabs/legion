@@ -22,6 +22,7 @@ import (
 // The row stands a shell of its own in for the operator's: it records the HOME it ran under and
 // then execs /bin/sh, so a bootstrap window that ran it leaves the file behind.
 func TestRealTmuxTheBootstrapWindowRunsAsTheDaemonsOwnUser(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	account := thisAccount(t)
@@ -76,6 +77,7 @@ func TestRealTmuxTheBootstrapWindowRunsAsTheDaemonsOwnUser(t *testing.T) {
 // marker of a name the pane environment carries, so a pane of a daemon that holds the name is
 // told the daemon's own value.
 func TestRealTmuxScrubClearsTheSessionsUnsetMarkers(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	const display = ":9"
@@ -117,6 +119,7 @@ func TestRealTmuxScrubClearsTheSessionsUnsetMarkers(t *testing.T) {
 // same server again, setting that name and checking the function it leaves alone. A window opened
 // afterwards, whose command tmux runs with no shell between, holds the function byte for byte.
 func TestRealTmuxScrubKeepsAnExportedBashFunctionAtTheDaemonsValue(t *testing.T) {
+	t.Parallel()
 	const name = "BASH_FUNC_rlocation%%"
 	r := newRig(t)
 	ctx := testwait.Context(t)

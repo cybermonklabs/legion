@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `envoy-infra routes check` sees a route that a hub server dialed on nats-server 2.15.3 and later.
+  Since 2.15.3, nats-server logs such a route as `Route connection created (<host:port>)` and ends
+  a route's close line with `, Host: <host:port>`, which the check did not read, so against the
+  clustered hub's 2.15.3 it could report Clean while a hub server held a route to a peer that is no
+  hub pod. Run `envoy-infra routes check` again with this release on any hub it called Clean.
+time: 2026-12-17T03:48:39Z
+custom:
+  Issue: pr10004

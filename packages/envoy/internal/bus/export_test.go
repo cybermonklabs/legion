@@ -142,10 +142,11 @@ func WithBeforeRequestWait(before func(loss <-chan struct{})) ConnectOption {
 }
 
 // BeforeReportEndsLife runs before on the drain of conn's lives (connLife) each time it has taken a
-// report of nats.go's, and before it ends the life at that report; the life ends only once before
-// returns. It follows conn from now on when nothing follows it yet (lifeOf). A test outside the
-// package holds the end of a lost connection's life with it, so the client hears of the loss
-// first. It is compiled into the package's tests only.
+// report of nats.go's that it reads for the life (reconnecting, disconnected or closed), and before
+// it ends the life at that report, or keeps it at a failed handshake's reconnecting
+// (reportReading); the life ends only once before returns. It follows conn from now on when nothing
+// follows it yet (lifeOf). A test outside the package holds the end of a lost connection's life
+// with it, so the client hears of the loss first. It is compiled into the package's tests only.
 func BeforeReportEndsLife(conn *nats.Conn, before func()) {
 	lifeOf(conn).reportTaken.Store(&before)
 }

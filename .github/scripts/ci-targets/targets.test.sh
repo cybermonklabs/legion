@@ -12,19 +12,23 @@
 # main full fixtures leave out merge-group-excluded; pull-request, schedule and named test-x86_64
 # fixtures keep e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
 # release-comparison test outside x86_64, a browser test with no identity or two, an arm64 test with a
-# leg-prepare tag, and on pull_request an empty answer: an impacted file naming no target of this
-# repository, and a change whose impacted targets hold no test, where an empty change passes; a
-# failed bazel query, the CI tools' dependency query among them, run with --keep_going so Bazel names
-# every missing label and its partial result is refused, which carries every ERROR line of Bazel's
-# but the closers that name nothing, each once (a fault Bazel handled, `Evaluation of query "<expr>"
-# failed: <fault>`, kept), continuation lines and a Starlark traceback's closing `Error in` line
-# joined, and on the data walk `<rule> lists <label> in its data`, replayed on targets job
-# 153098762465's own stderr), the
+# leg-prepare tag, a browser test tagged requires-docker, ci-step or not, and on pull_request an
+# empty answer: an impacted file naming no target of this repository, and a change whose impacted
+# targets hold no test, where an empty change passes; a failed bazel query, the CI tools'
+# dependency query among them, run with --keep_going so Bazel names every missing label and its
+# partial result is refused, which carries every ERROR line of Bazel's but the closers that name
+# nothing, each once (a fault Bazel handled, `Evaluation of query "<expr>" failed: <fault>`, kept),
+# continuation lines and a Starlark traceback's closing `Error in` line joined, and on the data
+# walk `<rule> lists <label> in its data`, replayed on targets job 153098762465's own stderr), the
 # legs each class needs (one per LEG_SECONDS of estimated work or per its longest test, at least one,
 # never more than the job's maximum, so a tiny selection starts one leg a class and an empty class
-# one empty leg), the bootstrap's dealt partition and the table's packed one, each leg's flags, the
-# time limits, the `legs` output every test job builds its matrix from, and the manifest and part
-# files every leg validates. Every selected test that inherits ENVOY_SMOKE_IMAGE or
+# one empty leg), the bootstrap's dealt partition and the table's packed one, each leg's flags and
+# daily list, the docker fact of a ci-step test (the test Docker's canary: in no part; where the
+# route keeps it and no leg of its class has docker already, exactly one leg of its class gets it,
+# the least loaded leg, which is the class's one empty leg where it selected no test; an unimpacted
+# canary, or one of a class the route leaves out, gives none), the time limits, the `legs` output
+# every test job builds its matrix from, and the manifest and part files every leg validates. Every
+# selected test that inherits ENVOY_SMOKE_IMAGE or
 # ENVOY_SMOKE_HELD_PORT_IMAGE runs in test-x86_64's image leg, its last, which holds nothing else and
 # exists on every selection that holds a reader, while the other x86_64 tests pack into the legs
 # before it; with no such test there is no image leg; every selected label is in exactly one leg; and
@@ -97,20 +101,23 @@ FAKE_BAZEL = textwrap.dedent(r'''
             report_missing(sorted({label for label in tools if label not in graph}))
         print("\n".join(sorted(set(tools))))
         sys.exit(0)
-    match = re.fullmatch(r'let t = tests\((.*)\) in \$t except attr\(tags, "\\bci-inner\\b", \$t\) except attr\(tags, "\\bci-service-inner\\b", \$t\) except labels\(binaries, kind\("\^rig_binaries rule\$", //\.\.\.\)\)', text, re.S)
-    if match:
-        universe = match.group(1)
+    def universe_tests(universe):
         if universe == "//...":
-            labels = [label for label in graph if is_test(label)]
-        else:
-            labels = listed(universe)
-            unknown = [label for label in labels if label not in graph]
-            if unknown:
-                sys.exit(f"ERROR: no such target {unknown[0]}")
-            labels = [label for label in labels if is_test(label)]
-        labels = [label for label in labels if not ({"ci-inner", "ci-service-inner"} & set(graph[label].get("tags", [])))]
+            return [label for label in graph if is_test(label)]
+        labels = listed(universe)
+        unknown = [label for label in labels if label not in graph]
+        if unknown:
+            sys.exit(f"ERROR: no such target {unknown[0]}")
+        return [label for label in labels if is_test(label)]
+    match = re.fullmatch(r'let t = tests\((.*)\) in \$t except attr\(tags, "\\bci-inner\\b", \$t\) except attr\(tags, "\\bci-service-inner\\b", \$t\) except attr\(tags, "\\bci-step\\b", \$t\) except labels\(binaries, kind\("\^rig_binaries rule\$", //\.\.\.\)\)', text, re.S)
+    steps = re.fullmatch(r'attr\(tags, "\\bci-step\\b", tests\((.*)\)\)', text, re.S)
+    if match:
+        labels = universe_tests(match.group(1))
+        labels = [label for label in labels if not ({"ci-inner", "ci-service-inner", "ci-step"} & set(graph[label].get("tags", [])))]
         rig = {item for rule in graph.values() if rule["kind"] == "rig_binaries" for item in rule.get("binaries", [])}
         labels = [label for label in labels if label not in rig]
+    elif steps:
+        labels = [label for label in universe_tests(steps.group(1)) if "ci-step" in graph[label].get("tags", [])]
     elif text.startswith("set("):
         labels = listed(text)
         if any(not label.startswith("//") for label in labels):
@@ -150,6 +157,8 @@ FAKE_BAZEL = textwrap.dedent(r'''
             print('        <list name="tags">' + "".join(f'<string value={quoteattr(t)}/>' for t in rule["tags"]) + '</list>')
         if rule.get("data"):
             print('        <list name="data">' + "".join(f'<label value={quoteattr(d)}/>' for d in rule["data"]) + '</list>')
+        if rule.get("srcs"):
+            print('        <list name="srcs">' + "".join(f'<label value={quoteattr(s)}/>' for s in rule["srcs"]) + '</list>')
         if rule.get("env_inherit"):
             print('        <list name="env_inherit">' + "".join(f'<string value={quoteattr(t)}/>' for t in rule["env_inherit"]) + '</list>')
         print('    </rule>')
@@ -162,7 +171,7 @@ GRAPH = {
     "//a:arm_test": {"kind": "go_test"},
     "//a:arm2_test": {"kind": "sh_test", "tags": ["deadline:3600"], "data": ["//a:arm2_test_inner"]},
     "//a:arm2_test_inner": {"kind": "go_test", "tags": ["ci-inner", "manual"]},
-    "//a:slow_test": {"kind": "go_test", "tags": ["slow"]},
+    "//a:slow_test": {"kind": "go_test", "tags": ["slow", "external"]},
     # #8816's with_tools_test: @bun_checkout's install in its own data, in its canonical form.
     "//a:api_test": {"kind": "sh_test",
                      "data": ["//a:api_inner", "@@+_repo_rules+bun_checkout//:install", "//a:fixture.json"]},
@@ -211,6 +220,10 @@ X86 = ["//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_
 BROWSER = ["//packages/dispatch:e2e_chromium_bus", "//packages/dispatch:e2e_full_shard_1"]
 # The x86_64 tests that read the listener image, which test-x86_64's image leg, its last, alone runs.
 IMAGE = ["//packages/envoy/infra/host:host_pulumilive_test", "//packages/envoy/internal/smoke:smoke_test"]
+# The test Docker's canary: tagged ci-step, so it is in no part and runs as a step of a leg whose
+# entry says docker, and requires-docker, the fact it names.
+CANARY = "//packages/envoy/internal/dockercanary:dockercanary_test"
+CANARY_TAGS = ["ci-step", "external", "manual", "requires-docker"]
 JOBS = ("test-arm64", "test-x86_64", "test-browser")
 # The most legs each test job may take: the counts every run took before the count followed the
 # selection (targets.py's JOBS), written here so that a change to them is a change to this test.
@@ -311,12 +324,12 @@ class Graph:
             handle.write(text)
         git("commit", "-q", "-am", f"change {path}", cwd=self.root)
 
-    def env(self, event="pull_request", ref="refs/pull/1/merge"):
+    def env(self, event="pull_request", ref="refs/pull/1/merge", daily_pair=""):
         return {**os.environ, "BAZEL": str(self.bazel), "FAKE_GRAPH": str(self.graph_path), "FAKE_LOG": str(self.log),
                 "GITHUB_OUTPUT": str(self.output), "GITHUB_RUN_ID": "46000000001", "GITHUB_RUN_ATTEMPT": "2",
-                "GITHUB_SHA": SHA, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref}
+                "GITHUB_SHA": SHA, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "CI_DAILY_PAIR": daily_pair}
 
-    def select(self, route, *, job="", impacted=None, event="pull_request", ref="refs/pull/1/merge"):
+    def select(self, route, *, job="", impacted=None, event="pull_request", ref="refs/pull/1/merge", daily_pair=""):
         args = ["select", "--route", route, "--out", str(self.out)]
         if job:
             args += ["--job", job]
@@ -324,7 +337,7 @@ class Graph:
             path = self.tmp / "impacted.txt"
             path.write_text("".join(f"{line}\n" for line in impacted))
             args += ["--impacted", str(path), "--base", self.base]
-        return self.run(args, event=event, ref=ref)
+        return self.run(args, event=event, ref=ref, daily_pair=daily_pair)
 
     def run(self, args, **env):
         if args[0] == "select":
@@ -346,6 +359,16 @@ class Graph:
 
     def timeouts(self):
         return self.outputs("timeouts")
+
+    def ordinary_timeouts(self):
+        """The `ordinary-timeouts` output: each leg's limit for its step "Run this leg's ordinary
+        bazel test", by `<job>-<leg>`."""
+        return self.outputs("ordinary-timeouts")
+
+    def daily_timeouts(self):
+        """The `daily-timeouts` output: each leg's limit for its step "Run the daily pair from
+        nothing and compare it", by `<job>-<leg>`, on a run that owes the pair; empty on others."""
+        return self.outputs("daily-timeouts")
 
     def leg_numbers(self):
         """The `legs` output: each test job's leg numbers, which its matrix is built from."""
@@ -387,6 +410,7 @@ class Routes(unittest.TestCase):
         self.assertTrue(population.startswith('let t = tests(set("//'), population)
         self.assertIn('except attr(tags, "\\bci-inner\\b", $t)', population)
         self.assertIn('except attr(tags, "\\bci-service-inner\\b", $t)', population)
+        self.assertIn('except attr(tags, "\\bci-step\\b", $t)', population)
         self.assertIn('except labels(binaries, kind("^rig_binaries rule$", //...))', population)
         self.assertNotIn("@@rules_go", population)
         # Only what the impacted file names: an impacted set without the browser tests selects none.
@@ -721,6 +745,21 @@ class QueryFailures(unittest.TestCase):
         self.assertEqual(control.select("pull_request", impacted=["//p:delivery_test", "//a:arm_test"]).returncode, 0,
                          control.stderr)
 
+    def test_a_deleted_label_a_filegroup_lists_in_its_srcs_is_named_as_its_srcs(self):
+        # The walk follows a filegroup's srcs as its data, so a deleted label one lists there
+        # fails the walk's set(...) query too; the refusal says where the filegroup lists it.
+        fixture = dict(GRAPH)
+        gone = "//gone:fixture_c"
+        fixture["//p:inputs"] = {"kind": "filegroup", "srcs": [gone], "missing_data": [gone]}
+        fixture["//p:delivery_test"] = {"kind": "go_test", "data": ["//p:inputs"]}
+        graph = Graph(fixture)
+        result = graph.select("pull_request", impacted=["//p:delivery_test", "//a:arm_test"])
+        self.assertEqual(result.returncode, 1, graph.stderr)
+        line = self.error_line(graph)
+        self.assertIn(f"no such target '{gone}'", line)
+        self.assertIn(f"; //p:inputs lists {gone} in its data or srcs", line)
+        self.assertNotIn("//p:delivery_test lists", line)
+
     def test_the_real_jobs_stderr_names_the_rule_that_lists_the_label(self):
         # Job 153098762465's stderr, replayed through the data walk over delivery_test's data at
         # b1308d64: the refusal names the label Bazel named and delivery_test, which Bazel did not.
@@ -886,7 +925,7 @@ class Partition(unittest.TestCase):
     def table(self, **overrides):
         rows = {label: {"uncached_seconds": 10} for label in EVERYTHING}
         rows.update(overrides)
-        return {"targets": rows, "limits": {"test-arm64": {"ordinary_minutes": 40, "setup_minutes": 10}}}
+        return {"targets": rows, "limits": {"test-arm64": {"ordinary_minutes": 40, "pair_minutes": 70, "setup_minutes": 10}}}
 
     def test_packed_partition_is_longest_processing_time_first(self):
         table = self.table(**{"//a:api_test": {"uncached_seconds": 500}, "//a:arm2_test": {"uncached_seconds": 300},
@@ -998,7 +1037,7 @@ class Legs(unittest.TestCase):
     def leg_of(self, graph, job, label):
         return next(leg for leg in graph.selection()["legs"][job].values() if label in leg["labels"])
 
-    def test_flags_follow_the_part(self):
+    def test_flags_and_daily_follow_the_part(self):
         graph = Graph()
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
         legs = graph.selection()["legs"]
@@ -1012,6 +1051,28 @@ class Legs(unittest.TestCase):
                     "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"}), entry)
                 self.assertFalse(entry["docs_chromium"], entry)
                 self.assertEqual(entry["machine_watch"], "//.github/scripts:disk_watch_test" in labels, entry)
+                self.assertEqual(entry["daily"], [label for label in entry["labels"]
+                                                  if label not in ["//a:slow_test", *IMAGE]], entry)
+                self.assertEqual(sorted(entry["daily_withheld"]), sorted(labels & set(IMAGE)), entry)
+        daily = [label for entries in legs.values() for entry in entries.values() for label in entry["daily"]]
+        placed = [label for entries in legs.values() for entry in entries.values() for label in entry["labels"]]
+        withheld = {label: why for entries in legs.values() for entry in entries.values()
+                    for label, why in entry["daily_withheld"].items()}
+        self.assertIn("//a:slow_test", placed)
+        self.assertNotIn("//a:slow_test", daily)
+        self.assertIn("reads ENVOY_SMOKE_IMAGE, which the leg's prepare step builds with the cache",
+                      withheld["//packages/envoy/internal/smoke:smoke_test"])
+        self.assertIn("reads ENVOY_SMOKE_HELD_PORT_IMAGE", withheld["//packages/envoy/infra/host:host_pulumilive_test"])
+        self.assertIn("//x:smoke_name_test", daily)
+        self.assertEqual(len(daily), len(placed) - 1 - len(IMAGE))
+        stack = {**GRAPH, "//a:stack_test": {"kind": "sh_test", "env_inherit": ["LEGION_ENVOY_STACK_BIN"]},
+                 "//a:stack_external_test": {"kind": "sh_test", "tags": ["external"], "env_inherit": ["LEGION_ENVOY_STACK_BIN"]}}
+        graph = Graph(stack)
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
+        withheld = {label: why for entries in graph.selection()["legs"].values() for entry in entries.values()
+                    for label, why in entry["daily_withheld"].items()}
+        self.assertIn("reads LEGION_ENVOY_STACK_BIN", withheld.get("//a:stack_test", ""))
+        self.assertNotIn("//a:stack_external_test", withheld)
         # The walk loads this repository's labels alone, a wrapper at a time.
         walks = [query for query in graph.queries() if query.startswith("set(")]
         self.assertTrue(walks)
@@ -1057,6 +1118,42 @@ class Legs(unittest.TestCase):
         for entry in mixed.selection()["legs"]["test-x86_64"].values():
             self.assertEqual(entry["dispatch_build_cache"], bool(set(entry["labels"]) & set(consumers)), entry)
 
+    def test_env_inherit_holds_every_variable_the_parts_tests_and_their_data_rules_declare(self):
+        # ci-leg.sh restores installs a tool a test reads from a variable only where this list holds
+        # the variable. A wrapper takes its inner's environment: a timed_service_test declares no
+        # env_inherit and passes on its service's (bazel/sh/defs.bzl), as
+        # //packages/daemon/internal/daemon:daemon_step_models_chain_test does with Oh My Pi's
+        # variable, so the list holds what the rules a test's data reaches declare too.
+        fixture = {
+            "//x:claude_test": {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": ["LEGION_TEST_CLAUDE", "HOME"]},
+            "//x:uv_test": {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": ["LEGION_TEST_UV", "HOME"],
+                            "data": ["//x:inner"]},
+            "//x:plain_test": {"kind": "sh_test", "tags": ["x86_64"]},
+            "//x:timed_test": {"kind": "timed_service_test", "tags": ["x86_64"], "data": ["//x:timed_test_service"]},
+            "//x:timed_test_service": {"kind": "service_test", "tags": ["manual", "ci-service-inner"],
+                                       "env_inherit": ["LEGION_TEST_OMP"], "data": ["//x:timed_test_run"]},
+            "//x:timed_test_run": {"kind": "sh_test", "tags": ["manual", "ci-inner"], "env_inherit": ["LEGION_TEST_CLAUDE"]},
+            "//x:inner": {"kind": "sh_test", "tags": ["ci-inner"], "env_inherit": ["ENVOY_INFRA_DOCKER_PLUGIN"]},
+        }
+        public = ["//x:claude_test", "//x:uv_test", "//x:plain_test", "//x:timed_test"]
+        alone = {"targets": {label: {"uncached_seconds": 600} for label in public}}
+        graph = Graph(graph=fixture, table=alone)
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        self.assertEqual(self.leg_of(graph, "test-x86_64", "//x:claude_test")["env_inherit"], ["HOME", "LEGION_TEST_CLAUDE"])
+        self.assertEqual(self.leg_of(graph, "test-x86_64", "//x:uv_test")["env_inherit"],
+                         ["ENVOY_INFRA_DOCKER_PLUGIN", "HOME", "LEGION_TEST_UV"])
+        self.assertEqual(self.leg_of(graph, "test-x86_64", "//x:plain_test")["env_inherit"], [])
+        self.assertEqual(self.leg_of(graph, "test-x86_64", "//x:timed_test")["env_inherit"],
+                         ["LEGION_TEST_CLAUDE", "LEGION_TEST_OMP"])
+        self.assertEqual(graph.selection()["legs"]["test-arm64"]["1"]["env_inherit"], [])
+
+        together = Graph(graph=fixture)
+        self.assertEqual(together.select("group", event="merge_group").returncode, 0, together.stderr)
+        entries = list(together.selection()["legs"]["test-x86_64"].values())
+        self.assertEqual(len(entries), 1, entries)
+        self.assertEqual(entries[0]["env_inherit"],
+                         ["ENVOY_INFRA_DOCKER_PLUGIN", "HOME", "LEGION_TEST_CLAUDE", "LEGION_TEST_OMP", "LEGION_TEST_UV"])
+
     def test_namespace_preparation_follows_new_target_tag(self):
         label = "//new:namespace_test"
         for tags, expected in ((["requires-userns"], True), ([], False)):
@@ -1064,6 +1161,77 @@ class Legs(unittest.TestCase):
                 graph = Graph(graph={label: {"kind": "sh_test", "tags": tags}})
                 self.assertEqual(graph.select("full").returncode, 0, graph.stderr)
                 self.assertEqual(self.leg_of(graph, "test-arm64", label)["machine_watch"], expected)
+
+    def docker_legs(self, graph, job):
+        return [number for number, entry in graph.selection()["legs"][job].items() if entry["docker"]]
+
+    def test_docker_fact_and_the_step_canary_follow_their_tags(self):
+        # A requires-docker test makes its leg start the test Docker and run its canary; the
+        # canary itself, tagged ci-step, is a step of such a leg and in no leg's selection, and
+        # where a leg has the fact already it gives no other leg the fact.
+        docker, plain = "//d:docker_test", "//d:plain_test"
+        fixture = {docker: {"kind": "go_test", "tags": ["requires-docker"]},
+                   plain: {"kind": "sh_test", "tags": []},
+                   CANARY: {"kind": "go_test", "tags": CANARY_TAGS}}
+        alone = {"targets": {label: {"uncached_seconds": 600} for label in (docker, plain)}}
+        graph = Graph(graph=fixture, table=alone)
+        self.assertEqual(graph.select("full", event="schedule").returncode, 0, graph.stderr)
+        self.assertTrue(self.leg_of(graph, "test-arm64", docker)["docker"])
+        self.assertFalse(self.leg_of(graph, "test-arm64", plain)["docker"])
+        selected = [label for entry in graph.selection()["legs"]["test-arm64"].values() for label in entry["labels"]]
+        self.assertNotIn(CANARY, selected)
+
+    def test_an_impacted_canary_gives_exactly_one_leg_of_its_class_docker(self):
+        # A change that reaches the canary and no requires-docker test: the canary is in no part,
+        # yet exactly one leg of its class gets docker, so that leg starts the test Docker and runs
+        # the canary. The least loaded leg takes it: plain_2's 300 s leg.
+        plain = {f"//p:plain_{n}_test": seconds for n, seconds in enumerate((600, 600, 300))}
+        fixture = {label: {"kind": "sh_test", "tags": []} for label in plain}
+        fixture[CANARY] = {"kind": "go_test", "tags": CANARY_TAGS}
+        fixture["//x:x86_test"] = {"kind": "go_test", "tags": ["x86_64"]}
+        rows = {"targets": {label: {"uncached_seconds": seconds} for label, seconds in plain.items()}}
+        graph = Graph(graph=fixture, table=rows)
+        self.assertEqual(graph.select("pull_request", impacted=[*plain, CANARY]).returncode, 0, graph.stderr)
+        legs = graph.selection()["legs"]["test-arm64"]
+        self.assertEqual(sorted(legs), ["1", "2", "3"])
+        self.assertEqual(self.docker_legs(graph, "test-arm64"), ["3"])
+        self.assertEqual(legs["3"]["labels"], ["//p:plain_2_test"])
+        self.assertNotIn(CANARY, graph.labels("test-arm64"))
+        self.assertIn(f"test-arm64 leg 3 takes docker for {CANARY}", graph.stderr)
+        # A class that selects no other test: its one empty leg takes the fact, and still holds no
+        # label, so it sets up for the canary alone (ci-leg.sh restores' empty=false).
+        empty = Graph(graph=fixture)
+        self.assertEqual(empty.select("pull_request", impacted=[CANARY, "//x:x86_test"]).returncode, 0, empty.stderr)
+        self.assertEqual(empty.leg_numbers()["test-arm64"], [1])
+        self.assertEqual(empty.selection()["legs"]["test-arm64"]["1"]["labels"], [])
+        self.assertEqual((empty.out / "parts/test-arm64-1.txt").read_text(), "")
+        self.assertEqual(self.docker_legs(empty, "test-arm64"), ["1"])
+        self.assertEqual(self.docker_legs(empty, "test-x86_64"), [])
+        self.assertEqual(self.docker_legs(empty, "test-browser"), [])
+        # The class is the canary's own: a ci-step test tagged x86_64 gives a test-x86_64 leg the fact.
+        fixture[CANARY] = {"kind": "go_test", "tags": CANARY_TAGS + ["x86_64"]}
+        x86 = Graph(graph=fixture)
+        self.assertEqual(x86.select("pull_request", impacted=[CANARY, "//p:plain_0_test"]).returncode, 0, x86.stderr)
+        self.assertEqual(self.docker_legs(x86, "test-x86_64"), ["1"])
+        self.assertEqual(self.docker_legs(x86, "test-arm64"), [])
+
+    def test_a_canary_the_route_does_not_keep_gives_no_leg_docker(self):
+        # An impacted set without the canary, a named dispatch of another class, and the release
+        # route, which keeps release-comparison alone, give no leg the fact.
+        fixture = {"//p:plain_test": {"kind": "sh_test"}, "//x:x86_test": {"kind": "go_test", "tags": ["x86_64"]},
+                   CANARY: {"kind": "go_test", "tags": CANARY_TAGS}}
+        for route, kwargs in (("pull_request", {"impacted": ["//p:plain_test", "//x:x86_test"]}),
+                              ("named", {"job": "test-x86_64", "event": "workflow_dispatch"}),
+                              ("release", {"event": "workflow_dispatch", "ref": "refs/tags/v1"})):
+            with self.subTest(route=route):
+                graph = Graph(graph=fixture)
+                self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
+                for job in JOBS:
+                    self.assertEqual(self.docker_legs(graph, job), [], job)
+        # The control: the full route requests every test, the canary among them.
+        full = Graph(graph=fixture)
+        self.assertEqual(full.select("full", event="schedule").returncode, 0, full.stderr)
+        self.assertEqual(self.docker_legs(full, "test-arm64"), ["1"])
 
     def test_existing_namespace_targets_follow_their_tags(self):
         for label, job, extra_tags in (
@@ -1099,11 +1267,49 @@ class Legs(unittest.TestCase):
                         # No e2e data in its graph: the contracts bundle's fact stays false.
                         self.assertFalse(entry["playwright"])
 
+    def test_contracts_fact_follows_a_filegroups_srcs(self):
+        # The alone job's four targets reach e2e_data only through :e2e_harness_data, a filegroup
+        # that holds it in its srcs, not its data. A change that selects them alone (#9923's: a
+        # harness script no spec imports) put them in a test-browser leg of their own, and a leg
+        # that read no e2e_data built no contracts bundle, so each failed at once: "Cannot find
+        # module .../@legion/contracts/dist/index.js" (run 49843628146). The control is a browser
+        # target whose filegroups hold no e2e_data, which needs no bundle.
+        harness = "//packages/dispatch:e2e_harness_data"
+        shared = "//packages/dispatch:e2e_shared_inputs"
+        alone = [f"//packages/dispatch:e2e_{project.replace('-', '_')}"
+                 for project in ("chromium-alone", "chromium-bus", "firefox-alone", "webkit-alone")]
+        control = "//packages/dispatch:e2e_no_contracts"
+        fixture = {
+            E2E_DATA: {"kind": "filegroup", "srcs": ["//packages/dispatch:e2e_group_inputs"]},
+            "//packages/dispatch:e2e_group_inputs": {"kind": "filegroup", "srcs": ["//packages/dispatch:package.json"]},
+            harness: {"kind": "filegroup", "srcs": [E2E_DATA, shared, "//packages/dispatch:web_dist"]},
+            shared: {"kind": "filegroup", "srcs": ["//packages/dispatch:e2e/own-network.sh"]},
+            "//packages/dispatch:web_dist": {"kind": "dispatch_web_dist"},
+            "//packages/dispatch:control_inputs": {"kind": "filegroup", "srcs": [shared]},
+            control: {"kind": "sh_test", "tags": ["browser", "e2e-project:no-contracts", "exclusive"],
+                      # A test rule's own srcs, its script, is no input the bundle walk follows.
+                      "srcs": [harness], "data": ["//packages/dispatch:control_inputs"]},
+        }
+        for label in alone:
+            project = label.split(":e2e_")[1].replace("_", "-")
+            fixture[label] = {"kind": "sh_test", "tags": ["browser", f"e2e-project:{project}", "exclusive"],
+                              "data": [harness, "//.github/scripts:dispatch-browser-alone-suite.sh"]}
+        # Each test measured at LEG_SECONDS takes a leg of its own, so no flag is a neighbour's.
+        table = {"targets": {label: {"uncached_seconds": 600} for label in alone + [control]}}
+        graph = Graph(graph=fixture, table=table)
+        result = graph.select("pull_request", impacted=alone + [control])
+        self.assertEqual(result.returncode, 0, graph.stderr)
+        self.assertEqual(len(graph.selection()["legs"]["test-browser"]), len(alone) + 1)
+        for label in alone:
+            self.assertTrue(self.leg_of(graph, "test-browser", label)["playwright"], label)
+        self.assertFalse(self.leg_of(graph, "test-browser", control)["playwright"], control)
+
     def expected_minutes(self, leg, setup=15, deadline_seconds=0):
         """The limit targets.py gives a leg the table names none for: its setup, twice its estimated
-        work and 15 minutes for its builds, or its longest deadline plus setup where that is longer."""
+        work and 15 minutes for its builds, or where it is longer its longest deadline plus setup,
+        15 minutes of builds and the 5 after its test step."""
         work = setup + math.ceil(2 * leg["predicted_test_seconds"] / 60) + 15
-        return max(work, math.ceil(deadline_seconds / 60) + setup if deadline_seconds else 0)
+        return max(work, math.ceil(deadline_seconds / 60) + setup + 15 + 5 if deadline_seconds else 0)
 
     def test_time_limits(self):
         graph = Graph()
@@ -1121,17 +1327,117 @@ class Legs(unittest.TestCase):
         self.assertEqual(graph.select("full", event="pull_request").returncode, 0, graph.stderr)
         timeouts = graph.timeouts()
         long_leg = next(n for n, leg in graph.selection()["legs"]["test-arm64"].items() if "//a:arm2_test" in leg["labels"])
-        # The table names test-arm64's: its deadline of 3,600 s and the family's setup of 10 give 70
-        # minutes over the ordinary 40.
-        self.assertEqual(timeouts[f"test-arm64-{long_leg}"], 70)
-        self.assertEqual({n: timeouts[f"test-arm64-{n}"] for n in graph.leg_numbers()["test-arm64"]}, {1: 40, 2: 70})
+        # The table names test-arm64's: its deadline of 3,600 s, the family's setup of 10, the 15
+        # minutes of builds and the 5 after the test step give 90 minutes over the ordinary 40.
+        self.assertEqual(timeouts[f"test-arm64-{long_leg}"], 90)
+        self.assertEqual({n: timeouts[f"test-arm64-{n}"] for n in graph.leg_numbers()["test-arm64"]}, {1: 40, 2: 90})
         # It names none for test-x86_64: each leg's, the image leg's too, comes from its estimated work.
         for n, leg in graph.selection()["legs"]["test-x86_64"].items():
             self.assertEqual(timeouts[f"test-x86_64-{n}"], self.expected_minutes(leg), n)
-        # The scheduled run of main takes the same limits.
-        scheduled = Graph(table=table)
-        self.assertEqual(scheduled.select("full", event="schedule", ref="refs/heads/main").returncode, 0, scheduled.stderr)
-        self.assertEqual({n: scheduled.timeouts()[f"test-arm64-{n}"] for n in scheduled.leg_numbers()["test-arm64"]}, {1: 40, 2: 70})
+        # Leg 2 holds the deadline test, whose term is the deadline, the setup, the builds and the
+        # 5 minutes after the test step: 60 + 10 + 15 + 5 = 90. A run that owes the daily pair adds
+        # the daily step's own limit to the ordinary run's (test_a_pair_run_gives_the_daily_step_its_
+        # own_limit), so its limits less those are the ordinary 40 and 90.
+        for event, ref in (("schedule", "refs/heads/main"), ("workflow_dispatch", "refs/heads/feature")):
+            with self.subTest(event=event):
+                pair = Graph(table=table)
+                self.assertEqual(pair.select("full", event=event, ref=ref, daily_pair="true").returncode, 0, pair.stderr)
+                limits, dailies = pair.timeouts(), pair.daily_timeouts()
+                self.assertEqual(sorted({limits[f"test-arm64-{n}"] - dailies[f"test-arm64-{n}"]
+                                         for n in pair.leg_numbers()["test-arm64"]}), [40, 90])
+        ordinary = Graph(table=table)
+        self.assertEqual(ordinary.select("full", event="schedule", ref="refs/heads/main",
+                                         daily_pair="false").returncode, 0, ordinary.stderr)
+        self.assertEqual(sorted({ordinary.timeouts()[f"test-arm64-{n}"] for n in ordinary.leg_numbers()["test-arm64"]}),
+                         [40, 90])
+        refused = Graph(table=table)
+        self.assertEqual(refused.select("full", event="schedule", daily_pair="yes").returncode, 1)
+        self.assertIn("CI_DAILY_PAIR is 'yes'; want true, false or empty", refused.stderr)
+        self.assertEqual(refused.queries(), [])
+
+    def assertStepLimits(self, graph, setup_of):
+        """Each leg's test step limit is its limit less its setup and the 5 minutes after the step:
+        at least 2, below the leg's limit, the leg's step_minutes in selection.json (ci-leg.sh's
+        own deadline reads it), and for a leg that holds a deadline test, at least the deadline and
+        the 15 minutes of builds."""
+        limits, steps = graph.timeouts(), graph.ordinary_timeouts()
+        self.assertEqual(set(steps), set(limits))
+        for job, legs in graph.selection()["legs"].items():
+            for n, leg in legs.items():
+                key = f"{job}-{n}"
+                with self.subTest(leg=key):
+                    self.assertEqual(steps[key], limits[key] - setup_of(job) - 5)
+                    self.assertGreaterEqual(steps[key], 2)
+                    self.assertLess(steps[key], limits[key])
+                    self.assertEqual(leg["step_minutes"], steps[key])
+                    if "//a:arm2_test" in leg["labels"]:
+                        self.assertGreaterEqual(steps[key], 60 + 15)
+
+    def test_the_test_step_ends_before_its_leg(self):
+        # A stalled test step ends `failure` at its own limit, so the evidence, upload and verdict
+        # steps still run: a leg cut at its own limit is `cancelled` and runs none of them.
+        table = Partition().table(**{"//a:api_test": {"uncached_seconds": 700}})
+        for name, tabled, args in (
+                ("estimated", False, ("full", "schedule", "refs/heads/main")),
+                ("table, pull request", True, ("full", "pull_request", "refs/pull/1/merge")),
+                ("table, scheduled", True, ("full", "schedule", "refs/heads/main"))):
+            with self.subTest(selection=name):
+                graph = Graph(table=table) if tabled else Graph()
+                route, event, ref = args
+                self.assertEqual(graph.select(route, event=event, ref=ref).returncode, 0, graph.stderr)
+                self.assertStepLimits(graph, lambda job: 10 if tabled and job == "test-arm64" else 15)
+        # A limit that leaves the test step under 2 minutes is refused by name, and 2 is taken (no
+        # deadline test here, whose own term would raise its leg's limit).
+        undated = {label: {**rule, "tags": [tag for tag in rule.get("tags", []) if not tag.startswith("deadline:")]}
+                   for label, rule in GRAPH.items()}
+        for minutes, code in ((16, 1), (17, 0)):
+            with self.subTest(limit=minutes):
+                short = Partition().table()
+                short["limits"]["test-arm64"] = {"ordinary_minutes": minutes, "setup_minutes": 10}
+                graph = Graph(undated, table=short)
+                self.assertEqual(graph.select("full", event="pull_request").returncode, code, graph.stderr)
+                if code:
+                    self.assertIn("limit of 16 minutes leaves its test step 1 after its setup of 10 and the 5 minutes "
+                                  "after the step (LEG_TAIL_MINUTES), where it needs 2", graph.stderr)
+                else:
+                    self.assertEqual({leg["step_minutes"] for leg in graph.selection()["legs"]["test-arm64"].values()}, {2})
+
+    def test_a_pair_run_gives_the_daily_step_its_own_limit(self):
+        # On a run that owes the daily pair, the test step keeps the limit of a run that owes none,
+        # and the pair's minutes past it are the daily step's, so a cut test step and a full daily
+        # run still leave the upload and verdict their LEG_TAIL_MINUTES inside the job's limit.
+        # The daily step gets at least its own run's estimate (its work twice and the builds).
+        table = Partition().table(**{"//a:api_test": {"uncached_seconds": 700}})
+        graph = Graph(table=table)
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main", daily_pair="true").returncode,
+                         0, graph.stderr)
+        limits, steps, dailies = graph.timeouts(), graph.ordinary_timeouts(), graph.daily_timeouts()
+        self.assertEqual(set(dailies), set(limits))
+        for job, legs in graph.selection()["legs"].items():
+            setup, ordinary_limit, pair_limit = (10, 40, 70) if job == "test-arm64" else (15, None, None)
+            for n, leg in legs.items():
+                key = f"{job}-{n}"
+                with self.subTest(leg=key):
+                    deadline = 3600 if "//a:arm2_test" in leg["labels"] else 0
+                    ordinary = max(ordinary_limit or self.expected_minutes(leg, setup=setup),
+                                   60 + setup + 15 + 5 if deadline else 0)
+                    daily = max((pair_limit or 0) - ordinary, self.expected_minutes(leg, setup=0))
+                    self.assertEqual((steps[key], dailies[key], limits[key]),
+                                     (ordinary - setup - 5, daily, ordinary + daily))
+                    self.assertEqual(leg["step_minutes"], steps[key])
+                    self.assertEqual(setup + steps[key] + dailies[key] + 5, limits[key])
+        # A run that owes no pair has no daily step, and no daily limit.
+        ordinary = Graph(table=table)
+        self.assertEqual(ordinary.select("full", event="schedule", ref="refs/heads/main",
+                                         daily_pair="false").returncode, 0, ordinary.stderr)
+        self.assertEqual(ordinary.daily_timeouts(), {})
+        # A pair whose daily step GitHub's cap would leave under 2 minutes is refused by name.
+        capped = Partition().table(**{"//a:api_test": {"uncached_seconds": 700}})
+        capped["limits"]["test-arm64"] = {"ordinary_minutes": 359, "pair_minutes": 360, "setup_minutes": 10}
+        refused = Graph(table=capped)
+        self.assertEqual(refused.select("full", event="schedule", ref="refs/heads/main", daily_pair="true").returncode,
+                         1, refused.stderr)
+        self.assertIn("leaves its daily step 1 minutes after its ordinary run's 359", refused.stderr)
 
     def test_a_stalled_leg_is_cut_at_its_limit(self):
         # A leg of 600 s of estimated work, its class's setup of 15 minutes: 15 + 20 + 15 = 50
@@ -1411,6 +1717,25 @@ class LegCounts(unittest.TestCase):
             graph = Graph(fixture)
             self.assertEqual(graph.select("full", event="schedule").returncode, 0, graph.stderr)
             self.assertTrue(graph.selection()["legs"][job]["1"]["dispatch_host"], job)
+
+    def test_a_requires_docker_tag_in_the_browser_class_refuses(self):
+        # A test-browser leg runs in a container image with no dockerd, and its job has no canary
+        # step: a browser test tagged requires-docker, a selected one or a ci-step one, refuses.
+        for label, tags in (("//packages/dispatch:e2e_docker", ["browser", "e2e-project:docker", "requires-docker"]),
+                            (CANARY, ["browser", *CANARY_TAGS])):
+            with self.subTest(label=label):
+                fixture = dict(GRAPH)
+                fixture[label] = {"kind": "sh_test", "tags": tags}
+                graph = Graph(fixture)
+                self.assertEqual(graph.select("full", event="schedule").returncode, 1, graph.stderr)
+                self.assertIn(f"{label} carries requires-docker and runs in the browser class, but only a test-arm64 or "
+                              f"test-x86_64 leg starts the test Docker and checks its contract", graph.stderr)
+                self.assertFalse((graph.out / "selection.json").exists())
+        # The controls: the same tag on an arm64 or an x86_64 test is that leg's docker fact.
+        for tags, job in (([], "test-arm64"), (["x86_64"], "test-x86_64")):
+            graph = Graph({"//d:docker_test": {"kind": "sh_test", "tags": tags + ["requires-docker"]}})
+            self.assertEqual(graph.select("full", event="schedule").returncode, 0, graph.stderr)
+            self.assertTrue(graph.selection()["legs"][job]["1"]["docker"], job)
 
 
 class SlowTag(unittest.TestCase):
