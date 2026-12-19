@@ -370,30 +370,68 @@ func markedKinds(statement string) []string {
 // stored_state (StoredRowOf).
 var storedVisibilityColumn = regexp.MustCompile(regexp.QuoteMeta(StoredNodeMarker) + `\w+\.visibility as stored_visibility\b`)
 
-// projectsAlias names each alias a statement gives the projects table, as access's clauses read a
-// source's project or a role's (`join projects seen`, `from projects hidden`).
-var projectsAlias = regexp.MustCompile(`\b(?:public\.)?projects\s+(?:as\s+)?([a-z_][a-z_0-9]*)\b`)
+// aliasStart finds each place a statement can give an alias to what it reads, and relationAlias,
+// matched at such a place, reads the alias and what it names: a table or a view after from, join,
+// update or a comma (`join projects seen`, `from public.projects p`), or, as ")", a subquery's or
+// a function's answer (`) as sees`). Each place is matched on its own, so the word one alias is
+// followed by (`count(*) from`, `from refs join`) is still read as the start of the next.
+var (
+	aliasStart    = regexp.MustCompile(`\b(?:from|join|update)\b|[,)]`)
+	relationAlias = regexp.MustCompile(`^(?:(?:from|join|update|,)\s+(?:lateral\s+)?((?:public\.)?[a-z_][a-z_0-9]*)|(\)))\s+(?:as\s+)?([a-z_][a-z_0-9]*)\b`)
+)
 
 // projectVisibilityTests counts the tests of a project's own visibility in statement: a column of
 // the projects table that says whether the project is private, which access's rule of who reads a
 // project tests (accessrule.PersonSeesProjectSQL, access.RoleProjectClause), and which is not the
-// graph's visibility of a node that the registry's predicates hold.
+// graph's visibility of a node that the registry's predicates hold. It counts them through each
+// alias that names the projects table and nothing else in statement: where an alias of projects
+// also names another table or a subquery, which of its tests are a project's no text can tell, so
+// none of them is excused.
 func projectVisibilityTests(statement string) int {
+	named := map[string][]string{}
+	for _, start := range aliasStart.FindAllStringIndex(statement, -1) {
+		if match := relationAlias.FindStringSubmatch(statement[start[0]:]); match != nil {
+			named[match[3]] = append(named[match[3]], strings.TrimPrefix(match[1]+match[2], "public."))
+		}
+	}
 	tests := 0
-	seen := map[string]bool{}
-	for _, match := range projectsAlias.FindAllStringSubmatch(statement, -1) {
-		alias := match[1]
-		switch alias {
-		case "where", "on", "join", "left", "inner", "using", "limit", "offset", "order", "group", "and", "or", "union":
+	for alias, relations := range named {
+		if slices.ContainsFunc(relations, func(relation string) bool { return relation != "projects" }) {
 			continue
 		}
-		if seen[alias] {
-			continue
-		}
-		seen[alias] = true
 		tests += len(regexp.MustCompile(`\b`+regexp.QuoteMeta(alias)+`\.visibility\b`).FindAllStringIndex(statement, -1))
 	}
 	return tests
+}
+
+// A test of `<alias>.visibility` is excused as a project's own only where the alias names the
+// projects table and nothing else in the statement: where the statement also gives that alias to
+// another table or to a subquery, the census counts every test through it as a node's.
+func TestOnlyAnAliasOfProjectsAloneExcusesItsVisibilityTests(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, statement string
+		excused         int
+	}{
+		{"a role's project clause", `select 1 from jsonb_array_elements_text($1::jsonb->'sees') as sees (key)
+			join projects seen on seen.key = sees.key where seen.visibility = 'private'`, 1},
+		{"a project read by its schema", `select p.key from public.projects p
+			where p.visibility = 'private' or p.visibility is null`, 2},
+		{"a node's alias beside a project's", `select n.id from graph_nodes n
+			where n.visibility = 'public' and exists (select 1 from projects p where p.visibility = 'private')`, 1},
+		{"a projects alias another table takes", `select p.id from graph_nodes p
+			where p.visibility = 'public' and exists (select 1 from projects p where p.visibility = 'private')`, 0},
+		{"a projects alias a subquery takes", `select 1 from (select visibility from graph_nodes) as p
+			where p.visibility = 'public' and exists (select from projects p where p.visibility = 'private')`, 0},
+		{"a projects alias a table takes after a count", `select count(*) from graph_nodes p
+			where p.visibility = 'public' and exists (select 1 from projects p where p.visibility = 'private')`, 0},
+		{"a projects alias a table takes after an unaliased one", `select 1 from refs join graph_nodes p on true
+			where p.visibility = 'public' and exists (select 1 from projects p where p.visibility = 'private')`, 0},
+	} {
+		if got := projectVisibilityTests(tc.statement); got != tc.excused {
+			t.Errorf("%s: projectVisibilityTests excuses %d test of `visibility`, want %d\n%s", tc.name, got, tc.excused, tc.statement)
+		}
+	}
 }
 
 // graphRead is one call of a read of the graph: the exported function that made it, the call
@@ -658,12 +696,6 @@ func graphReads(ctx context.Context, database *store.Store, linked, listed strin
 				document:      "00000000-0000-4000-8000-000000000001",
 				pendingCopies: []pendingCopy{{ask: "00000000-0000-4000-8000-000000000003", blocks: []string{"b1"}}},
 			})
-			return err
-		})
-	})
-	family("StoredExcerpts", func(recorder *recordingQueryer, record recordCall) {
-		record("StoredExcerpts", "StoredExcerpts of CORE-1", func() error {
-			_, err := StoredExcerpts(ctx, recorder, who, "issue", "CORE-1")
 			return err
 		})
 	})
