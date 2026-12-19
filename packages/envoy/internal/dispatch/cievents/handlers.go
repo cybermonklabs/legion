@@ -57,6 +57,33 @@ type Handler struct {
 	Version      int
 	Apply        func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error)
 	Rederive     func(ctx context.Context, pool *store.Pool) error // nil where the version derives nothing from rows
+	// Lock, where set, takes the row locks of a batch's messages of the handler's kind once, before
+	// the batch's first savepoint, so the rows two batches share are locked in one order and the
+	// batches never deadlock (plan W2-E1 Step 3). nil where Apply's own locks are enough.
+	Lock func(ctx context.Context, tx pgx.Tx, msgs []Message) error
+}
+
+// lockBatch runs each Lock of a handler of a kind batch holds, once, with the batch's messages of
+// that kind that decode, the kinds in name order. A message that does not decode is parked by its
+// apply and locks nothing.
+func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) error {
+	byKind := map[string][]Message{}
+	for _, raw := range batch {
+		if msg, err := Decode(raw); err == nil {
+			byKind[msg.Kind] = append(byKind[msg.Kind], msg)
+		}
+	}
+	for _, kind := range slices.Sorted(maps.Keys(byKind)) {
+		for _, handler := range registry.Handlers(kind) {
+			if handler.Lock == nil {
+				continue
+			}
+			if err := handler.Lock(ctx, tx, byKind[kind]); err != nil {
+				return fmt.Errorf("cievents: lock the batch's %s rows (%s): %w", kind, handler.Effect, err)
+			}
+		}
+	}
+	return nil
 }
 
 // ErrPoison is a handler's answer for a message no retry can apply: the intake parks it as poison

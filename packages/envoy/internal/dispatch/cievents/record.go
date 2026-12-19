@@ -71,12 +71,16 @@ func (h Head) holds(name string, suiteID int64) bool {
 	})
 }
 
-// headRows reads every row of a head: under repo's spelling, without case, and under the
-// repository id any row of that spelling names, so a renamed repository's rows stay one head
-// (plan D4).
-const headRows = `select ` + runColumns + ` from ci_check_runs
-	where head_sha = $2 and (lower(repo) = lower($1) or repository_id = (
-		select repository_id from ci_check_runs where lower(repo) = lower($1) and repository_id <> 0 limit 1))
+// headRows reads every row of a head (plan D4) in two arms, each read through an index of its own:
+// the rows under repo's spelling, without case (ci_check_runs_head), and the rows under another
+// spelling whose repository id a row of repo's spelling names (ci_check_runs_repository_head), so
+// a renamed repository's rows stay one head. The id is read in the first index's order, so the
+// first row of the spelling that names one answers it.
+const headRows = `select ` + runColumns + ` from ci_check_runs where lower(repo) = lower($1) and head_sha = $2
+	union all
+	select ` + runColumns + ` from ci_check_runs where head_sha = $2 and lower(repo) <> lower($1) and repository_id = (
+		select repository_id from ci_check_runs where lower(repo) = lower($1) and repository_id <> 0
+		order by lower(repo), head_sha limit 1)
 	order by check_run_id`
 
 // Read is the CI record of repo (owner/name) at the commit sha. Missing names each run the

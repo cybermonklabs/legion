@@ -144,6 +144,9 @@ func payloadKind(payload string) string {
 // repair answer that names its object records its read (RecordParkedRead). Any other error is the
 // whole batch's, which the caller hands back: its transaction has to be rolled back.
 func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) ([]Result, error) {
+	if err := lockBatch(ctx, tx, registry, batch); err != nil {
+		return nil, err
+	}
 	results := make([]Result, 0, len(batch))
 	for _, raw := range batch {
 		result, err := applyOne(ctx, tx, registry, raw, false)

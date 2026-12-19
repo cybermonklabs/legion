@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -43,7 +44,29 @@ func init() { Register(CheckRunHandler()) }
 // The row's stream position (stream_epoch, stream_seq) and delivery are those of the message whose
 // state it holds: a replay keeps the parked message's own (Message.Replayed).
 func CheckRunHandler() Handler {
-	return Handler{Kind: contracts.GithubCheckRun, Effect: checkRunEffect, Version: 1, Apply: applyCheckRun}
+	return Handler{Kind: contracts.GithubCheckRun, Effect: checkRunEffect, Version: 1, Apply: applyCheckRun, Lock: lockCheckRuns}
+}
+
+// lockCheckRuns locks, for update, the held row of each check run msgs name, in check_run_id order
+// (plan W2-E1 Step 3), so two batches that share runs take their locks in one order and never
+// deadlock; each message's apply then reads its row under the lock it holds. A message the handler
+// cannot read names no run here, and its apply parks it.
+func lockCheckRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {
+	ids := make([]int64, 0, len(msgs))
+	for _, msg := range msgs {
+		if in, err := incomingOf(msg); err == nil {
+			ids = append(ids, in.id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	slices.Sort(ids)
+	if _, err := tx.Exec(ctx, `select check_run_id from ci_check_runs where check_run_id = any($1)
+		order by check_run_id for update`, slices.Compact(ids)); err != nil {
+		return fmt.Errorf("cievents: lock %d check runs: %w", len(ids), err)
+	}
+	return nil
 }
 
 // applyCheckRun applies msg to the run it names in tx. A message it cannot read is ErrPoison.
@@ -372,10 +395,9 @@ func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 		case cievidence.Newer:
 			in.takeState(&next, state)
 		case cievidence.Equal:
-			if in.read != nil {
-				// A read answer of the same observation gives the run its fields and its read point.
-				in.takeState(&next, state)
-			}
+			// A read answer of the same observation records its read (the facts above) and
+			// changes nothing else of the run (plan D7): its state, its stream position and its
+			// claim stay the message's that took the state.
 		case cievidence.Unresolved:
 			next.Unresolved, next.UnresolvedAt = true, &in.publishedAt
 			if in.read == nil && positionAfter(in.epoch, in.seq, held.StreamEpoch, held.StreamSeq) {

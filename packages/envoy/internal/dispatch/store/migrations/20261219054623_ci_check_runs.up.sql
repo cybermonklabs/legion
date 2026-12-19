@@ -95,6 +95,10 @@ create table ci_check_runs (
 
 create index ci_check_runs_head on ci_check_runs (lower(repo), head_sha);
 
+-- The reader's second arm: a head's rows under the repository id another spelling of the repository
+-- names, so a renamed repository's rows stay one head (cievents.Read).
+create index ci_check_runs_repository_head on ci_check_runs (repository_id, head_sha);
+
 create index ci_check_runs_suite_name on ci_check_runs (check_suite_id, name);
 
 create index ci_check_runs_open on ci_check_runs (lower(repo), head_sha)

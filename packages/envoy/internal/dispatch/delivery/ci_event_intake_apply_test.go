@@ -349,49 +349,59 @@ func runRepair(id int64, conclusion string, readAt time.Time, epoch int64, bound
 
 // storedRun is the record's row of a run, as these tests read it.
 type storedRun struct {
-	conclusion string
-	unresolved bool
-	readAt     *time.Time
-	readStatus *int32
-	streamSeq  int64
-	epoch      int64
-	delivery   string
+	conclusion   string
+	unresolved   bool
+	unresolvedAt *time.Time
+	readAt       *time.Time
+	readStatus   *int32
+	readBoundary *int64
+	streamSeq    int64
+	epoch        int64
+	delivery     string
 }
 
 // readRun reads run id's row of ci_check_runs.
 func (r *ciRig) readRun(id int64) storedRun {
 	r.t.Helper()
 	var run storedRun
-	if err := r.pool.QueryRow(context.Background(), `select conclusion, unresolved, read_at, read_status, stream_seq, stream_epoch, delivery
-		from ci_check_runs where check_run_id = $1`, id).
-		Scan(&run.conclusion, &run.unresolved, &run.readAt, &run.readStatus, &run.streamSeq, &run.epoch, &run.delivery); err != nil {
+	if err := r.pool.QueryRow(context.Background(), `select conclusion, unresolved, unresolved_at, read_at, read_status,
+		read_boundary, stream_seq, stream_epoch, delivery from ci_check_runs where check_run_id = $1`, id).
+		Scan(&run.conclusion, &run.unresolved, &run.unresolvedAt, &run.readAt, &run.readStatus, &run.readBoundary,
+			&run.streamSeq, &run.epoch, &run.delivery); err != nil {
 		r.t.Fatalf("read check run %d: %v", id, err)
 	}
 	return run
 }
 
 // A repair answer the stream holds twice, the second copy beyond the duplicate window, is applied
-// once: the second copy finds the claim of its message id and writes nothing, so the row keeps the
-// first copy's sequence. Mutant: no claim (the copy is applied again as an equal read answer and
-// moves the row's sequence; fails).
+// once: the second copy finds the claim of its message id and writes nothing. Between the two
+// copies a newer delivery that differs leaves the run unresolved; the first copy's read began
+// before that delivery, so a second apply of it would unsettle the run again and move
+// unresolved_at to the copy's publish time. Mutant: no claim (the copy moves unresolved_at; fails).
 func TestARepeatedRepairAnswerIsAppliedOnce(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
-	r.publishDelivery(contracts.GithubCheckRun, "delivery-run", checkRunBody(901, "success"))
-	answer := runRepair(901, "success", time.Now().UTC(), r.streamEpoch(), 1)
-	first := r.publish(answer)
-	second := r.publishWithID(answer, answer.SourceEventID+"-after-the-window")
+	first := r.publishDelivery(contracts.GithubCheckRun, "delivery-run", checkRunBody(901, "success"))
+	answer := runRepair(901, "success", time.Now().UTC(), r.streamEpoch(), first)
+	r.publish(answer)
+	newer := r.publishDelivery(contracts.GithubCheckRun, "delivery-run-newer", checkRunBody(901, "failure"))
 	r.start()
+	r.awaitAckFloor(newer)
+	before := r.readRun(901)
+	if !before.unresolved || before.unresolvedAt == nil {
+		t.Fatalf("after a differing delivery newer than the answer the run is unresolved %t at %v, want unresolved", before.unresolved, before.unresolvedAt)
+	}
+	second := r.publishWithID(answer, answer.SourceEventID+"-after-the-window")
 	r.awaitAckFloor(second)
-	if run := r.readRun(901); run.streamSeq != int64(first) || run.delivery != answer.SourceEventID {
-		t.Errorf("after a repair answer and its copy the run holds sequence %d and claim %q, want the first copy's %d and %q",
-			run.streamSeq, run.delivery, first, answer.SourceEventID)
+	if after := r.readRun(901); after.unresolvedAt == nil || !after.unresolvedAt.Equal(*before.unresolvedAt) ||
+		after.streamSeq != before.streamSeq || after.delivery != before.delivery {
+		t.Errorf("the answer's copy beyond the duplicate window moved the run from %+v to %+v; want it unchanged", before, after)
 	}
 }
 
 // A second read whose answer equals the stored run, under a message id of its own, still records
 // its read: read_at moves to its read time and read_status is GitHub's, and nothing else of the run
-// changes.
+// changes (plan D7): not its state, its stream position, its claim or its read boundary.
 func TestAnEqualRepairAnswerStillRecordsItsRead(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
@@ -408,7 +418,12 @@ func TestAnEqualRepairAnswerStillRecordsItsRead(t *testing.T) {
 	if after.readAt == nil || !after.readAt.Equal(secondRead) || after.readStatus == nil || *after.readStatus != 200 {
 		t.Errorf("after the second equal answer the run reads read_at %v, read_status %v; want %s and 200", after.readAt, after.readStatus, secondRead)
 	}
-	if after.conclusion != before.conclusion || after.unresolved != before.unresolved {
-		t.Errorf("the equal answer changed the run from %+v to %+v", before, after)
+	if after.conclusion != before.conclusion || after.unresolved != before.unresolved || after.streamSeq != before.streamSeq ||
+		after.epoch != before.epoch || after.delivery != before.delivery || (after.readBoundary == nil) != (before.readBoundary == nil) ||
+		after.readBoundary != nil && *after.readBoundary != *before.readBoundary {
+		t.Errorf("the equal answer changed the run beyond its read from %+v to %+v", before, after)
+	}
+	if before.delivery != "delivery-run" || before.readBoundary != nil {
+		t.Errorf("the first equal answer took the run as its own (claim %q, read boundary %v), want the delivery's and none", before.delivery, before.readBoundary)
 	}
 }

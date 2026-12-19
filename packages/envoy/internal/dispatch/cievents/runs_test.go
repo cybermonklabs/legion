@@ -294,12 +294,21 @@ func TestARepairAnswerAndADeliveryOfOneRunEndAsTheSourcesOrderSaysInEitherOrder(
 			first, second = delivery(t, completedBody(e, "success"), 9), answer(e, completedBody(e, "success"), 10, 11)
 		}
 		apply(t, pool, first)
-		before := mustStored(t, pool, e.id).state()
+		held := mustStored(t, pool, e.id)
+		before := held.state()
 		if applied := apply(t, pool, second); applied.Changed {
 			t.Errorf("row e (answer first %t): the second message of the same state reports a change", answerFirst)
 		}
-		if got := want("e", e, "completed", "success", false).state(); got != before {
-			t.Errorf("row e (answer first %t): the second message changed the run from %s to %s", answerFirst, before, got)
+		got := want("e", e, "completed", "success", false)
+		if got.state() != before {
+			t.Errorf("row e (answer first %t): the second message changed the run from %s to %s", answerFirst, before, got.state())
+		}
+		if got.StreamSeq != held.StreamSeq || got.Delivery != held.Delivery || deref(got.ReadBoundary) != deref(held.ReadBoundary) {
+			t.Errorf("row e (answer first %t): the second message moved the row from (%d, %q, boundary %v) to (%d, %q, boundary %v)",
+				answerFirst, held.StreamSeq, held.Delivery, deref(held.ReadBoundary), got.StreamSeq, got.Delivery, deref(got.ReadBoundary))
+		}
+		if !answerFirst && (!sameTime(got.ReadAt, readTime) || got.ReadStatus == nil || *got.ReadStatus != 200) {
+			t.Errorf("row e: the equal answer recorded its read at %s, status %v; want %s, 200", timeText(got.ReadAt), deref(got.ReadStatus), readTime)
 		}
 	}
 
