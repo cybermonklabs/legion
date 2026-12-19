@@ -49,6 +49,7 @@ var issueKeyPattern = regexp.MustCompile(`^` + IssueKeyShape + `$`)
 
 // IsIssueKey reports whether key is a whole issue key as Dispatch writes one (IssueKeyShape).
 func IsIssueKey(key string) bool { return issueKeyPattern.MatchString(key) }
+
 var artifactSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // versionPattern is a document version as a reference writes one: a positive decimal, with no sign
