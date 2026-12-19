@@ -38,22 +38,29 @@ type githubRateIdentity struct {
 	HoldsSet []json.RawMessage `json:"holds_set"`
 }
 
-// subject is the subject of the message's scope: an installation's on its account and _, an App's
-// on _app and its id, and a program's none scope on _none and the program, each part a subject
-// segment (contracts.SanitizeSubjectSegment). A user scope has none.
-func (identity githubRateIdentity) subject() (string, error) {
-	var scope, id string
+// scopeTokens are the two subject tokens of the message's scope: an installation's account and _,
+// an App's _app and its id, and a program's none scope _none and the program. A user scope has
+// none.
+func (identity githubRateIdentity) scopeTokens() (scopeToken, idToken string, err error) {
 	switch identity.ScopeKind {
 	case "installation":
-		scope, id = identity.Account, "_"
+		return identity.Account, "_", nil
 	case "app":
-		scope, id = "_app", identity.ScopeID
+		return "_app", identity.ScopeID, nil
 	case "none":
-		scope, id = "_none", identity.Program
-	default:
-		return "", fmt.Errorf("github-rate: scope_kind %q is none of installation, app and none, so it has no subject", identity.ScopeKind)
+		return "_none", identity.Program, nil
 	}
-	return githubRateSubjectPrefix + contracts.SanitizeSubjectSegment(scope) + "." + contracts.SanitizeSubjectSegment(id), nil
+	return "", "", fmt.Errorf("github-rate: scope_kind %q is none of installation, app and none, so it has no subject", identity.ScopeKind)
+}
+
+// subject is the subject of the message's scope, notifications.envoy.github_rate.<scope>.<id>,
+// each token a subject segment (contracts.SanitizeSubjectSegment).
+func (identity githubRateIdentity) subject() (string, error) {
+	scopeToken, idToken, err := identity.scopeTokens()
+	if err != nil {
+		return "", err
+	}
+	return githubRateSubjectPrefix + contracts.SanitizeSubjectSegment(scopeToken) + "." + contracts.SanitizeSubjectSegment(idToken), nil
 }
 
 // messageID is the message id I3 gives the message, also its source_event_id and its Nats-Msg-Id,
