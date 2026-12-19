@@ -562,8 +562,9 @@ var (
 	// caller-introspection routes (refuseLimitedToken), its send of a state of a route that takes
 	// several by state that the list does not give it (gateApproveOnlyStates), or its answer of
 	// an ask that is no approval request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
-	ApproveOnlyToken   = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
-	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
+	ApproveOnlyToken    = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
+	DelegationOnlyToken = both(contracts.DispatchDelegationOnlyToken, http.StatusForbidden)
+	AsOfTokenNotServed  = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
 	// AsOfNotServed is an as_of sent to a row that holds no history (asOfGate): a /api/v1 route
 	// that does not answer as_of, and a row of the INFRA-979 tree at either path, whose query the
 	// decoder does not read. Another /api/v2 row refuses as_of as it refuses any key it does

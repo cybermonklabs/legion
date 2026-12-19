@@ -57,6 +57,10 @@ A read-only token names no project, unless it narrows a token scoped to one proj
 A job's `public` token names no one project either (below).
 Every actor such a write records carries `proven: true`, as a browser's person does, while a session a body names under any other credential carries no `proven`:
 a reader that trusts only a session the server saw proved reads that mark, and a document version's author keeps it only when every write merged into that author carried it.
+An owned session's ordinary write records `act.session` as that same session, with `act.session_proven: true`.
+A delegated write records the subject session as the proven actor and its authenticated owner or service, and `act.session` as the daemon that acted, also proven.
+The body's owner, service, project, act and proof marks cannot replace these credential facts.
+Authorship remains the subject's: graph ownership aliases that subject to its owner, never the daemon, and reviewer records do not group different subjects' words under their shared daemon.
 Each refusal is its own code and none repeats the token.
 `brokerTokenActor`'s comment (`internal/dispatch/api/broker_token.go`) lists each code, its status and when Dispatch answers it, and `ciphertoken.ErrNotASession` lists every case of a live token that is no session's credential.
 The live socket (`GET /ws/live`) re-resolves its caller while it is open, from the request that opened it (`api.whileCallerResolves`), and for this credential that re-resolution is the broker's introspection answer alone (`callerStillResolves`, `internal/dispatch/api/broker_token.go`):
@@ -207,6 +211,49 @@ The other mounts outside the table read no broker token: `/ws/doc/{room}` answer
 The document socket re-checks only the browser credential it was admitted with (`api.signInStillReadsRoom`), so a read-only token sent beside a cookie cannot keep that socket open once the cookie ends.
 A service whose verifier does not set the switch, the Envoy listener among them, answers a read-only broker token `401`, and the NATS auth service, which reads the broker's answer through `ciphertoken.SessionCaller` with the switch off, refuses a connection that presents one as `not_a_session`.
 
+A delegated token is the short-lived token the broker trades for a session registered by its project's Legion daemon.
+Its project scope is `delegated`, its subject and session name that registered session, its `act.sub` names `legion-daemon:<PROJECT>`, and it holds no OAuth scope.
+Dispatch opts in with `ciphertoken.Options.ServesDelegation` and carries the decision on `model.Credential.Delegated`; its read visibility is the subject's ordinary named-project visibility.
+A verifier that has not opted in refuses it whole.
+
+It may call every semantic session read under the route's ordinary scopes, visibility and handler checks.
+That includes the computations that store nothing which a session's token calls: the markdown and file round trips, the related search, a result's dry run (`POST /api/v1/issues/{key}/results/dry-run`, `POST /api/v2/issues/{key}/results/dry-run`) and the delivery rank (`POST /api/v1/projects/{key}/delivery-rank`, `POST /api/v2/projects/{key}/delivery-rank`).
+A dry run records no result and appends no event, and the delivery rank still answers only for the token's own project (`403 PROJECT_SCOPE` for another).
+The write restriction does not narrow those reads to the delegated project.
+State-writing GETs remain closed, because each writes a row a read may not: the going-request stream (`GET /api/v1/going/requests/{id}/stream`, `GET /api/v2/going-requests/{id}/stream`) and `GET /api/v1/delivery/{timeline,measures,pipeline}` with their `/api/v2` twins.
+The live socket and document-editing sockets remain closed too.
+It may make only these text answer writes:
+
+| Operation | API v1 | API v2 |
+| --- | --- | --- |
+| Issue comment, comment reply or ask-thread discussion | `POST /api/v1/issues/{key}/comments` | `POST /api/v2/issues/{key}/comments` |
+| Document comment or reply | `POST /api/v1/artifacts/{id}/comments` | `POST /api/v2/artifacts/{id}/comments` |
+| Mention-delivery reply | `POST /api/v1/comments/{id}/reply` | `POST /api/v2/comments/{id}/replies` |
+| Issue message or threaded reply, text and threading only, no delivery target | `POST /api/v1/issues/{key}/messages` | `POST /api/v2/issues/{key}/messages` |
+| Message-delivery reply or follow-up | `POST /api/v1/messages/{id}/reply` | `POST /api/v2/messages/{id}/replies` |
+| Resolve a comment thread | `POST /api/v1/comments/{id}/resolve` | `PUT /api/v2/comments/{id}/state` with `state: resolved` |
+
+The v1 declarations state those operations and the resolution's state, and mark four computation reads with `DelegationRead`: the two round trips, the related search and the dry run.
+The delivery-rank row, which no v1 declaration answers for, states `DelegationRead` itself, so both of its mounts carry it.
+`applyDelegationPolicy` compiles those declarations onto their successors.
+At start it refuses an invalid mapping, a computation read on a route that is no POST computation, and a row's own mark where a v1 declaration answers for the row.
+The limited-token gate refuses other routes `403 DELEGATION_ONLY_TOKEN`, before scopes, login checks or keys.
+The body gate admits text and the operation's placement and threading fields only.
+A comment accepts no `mentions` or `delivery`, and its body may name no session or role outside code, because Dispatch would deliver to that party; an address in a code span or block, or a person, stays served.
+An issue message accepts no `target`, `delivery` or `urgency`; its threading and quote placement remain available.
+A reply to the token's own delivery attempt or thread delivers as any reply does.
+Suggestions, delivery errors, command outcomes, other states and upload or form bodies receive the same refusal, including mixed-case and duplicate forbidden members.
+It reads a v1 body within the route's bound and restores it; v2 reuses the decoder's bounded body and members.
+These checks precede key lookup, claim and replay, including the run-header layer's lookup.
+No result record (`POST /api/v1/issues/{key}/results`, `POST /api/v2/issues/{key}/results`), machine-login lookup, ask answer, approval, credential mint, artifact upload or send-to-agent route is granted.
+
+Every write must belong to the delegated project, including a referenced comment parent, ask thread, message parent or anchor document.
+A target outside that project, public or private, is `403 DELEGATION_ONLY_TOKEN`.
+The message-delivery callback checks the message's issue project before replay even though that route is session-scoped.
+Only that callback may write a projectless conversation, and only after the existing delivery authorization admits this subject's reply or follow-up.
+An unauthorized session cannot use this exception to reply to another conversation.
+Delegated request keys use a separate namespace that unambiguously encodes both the subject and acting daemon, so an ordinary token or another subject of the same owner cannot replay the recorded actor.
+
 A results token is the token the broker mints from a result entry's grant (`BROKER_EXCHANGE_RESULT_WORKFLOWS`) for one GitHub Actions run.
 The run itself holds only the broker's proxy placeholder: the broker's airlock proxy puts the token, with a DPoP proof of the broker's own key, into each write the proxy block of the profile `DISPATCH_RESULTS_TOKEN` allows, so the job holds no Dispatch credential.
 The token holds the OAuth scope `results` alone and the project scope `results`, and names a person, one project, the session of its workflow and the run (`ci`).
@@ -252,12 +299,12 @@ Both refuse the write, but not the same way.
 A service whose verifier does not set the switch answers such a token `401`, and the NATS auth service refuses it as `not_a_session`.
 
 A caller-introspection route tells a caller what its own credential may do, so every credential class reaches it: its row states `CallerIntrospection` (`routeRow.CallerIntrospection`, in its file under `internal/dispatch/api`).
-`refuseLimitedToken` resolves a personal token as on every route and then runs the route for every caller, so a results token, an approve-only token, a read-only token and one that carries a cut each reach its handler, which applies the credential's own limits inside its answer.
+`refuseLimitedToken` resolves a personal token as on every route and then runs the route for every caller, so a delegated token, a results token, an approve-only token, a read-only token and one that carries a cut each reach its handler, which applies the credential's own limits inside its answer.
 Such a route answers a token that carries a cut with no cut, and refuses an `as_of` key `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route that declares none does.
 The mark changes neither the route's `auth` nor its resource kind, so such a route that is not public still answers a request with no credential `401`.
 Only `GET /api/v2/openapi`, `POST /api/v2/me/capability-checks` and `GET /api/v2/me/invocations/{id}` may state it (`callerIntrospectionRoutes`), and none of them beside `CreatesCredential`: `register` refuses to mount any other table (`readClassRefusals`).
 `GET /api/v2/openapi` is the one the table mounts.
-The `/api/v2` document lists none of the four limited-token codes on such a route's operation (`openAPIOperationCodes`).
+The `/api/v2` document lists none of the limited-token codes on such a route's operation (`openAPIOperationCodes`).
 
 A job's token is the token the broker mints from a job entry: `BROKER_EXCHANGE_JOB_ACCOUNTS` for a pod, `BROKER_EXCHANGE_JOB_WORKFLOWS` for a GitHub Actions workflow, and `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` for a machine.
 The entry names an identity, its projects and, where it fixes one, a session, and it names no person.
@@ -281,8 +328,8 @@ No other credential holds it: a personal token cannot (`400 TOKEN_SCOPES_INPUT`)
 Dispatch reads it as the proof of the daemon's own token: on that token the daemon of an issue's project writes the issue's step records, their ratings and experiments, its plans and its role holders (`isIssueDaemon`, `internal/dispatch/api/issue_role_holders.go`), and a broker token that proves the daemon's session and holds no `legion-status` writes none of them.
 A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
 
-A credential that names one project writes every project's objects that a credential naming no project may write.
-The one exception is a private project that the credential does not name.
+An ordinary credential that names one project writes every project's objects that a credential naming no project may write, except a private project the credential does not name.
+Results and delegated tokens are narrower: their writes stay in their own project, with the delegated message-delivery exception described above.
 One function holds that test: `access.CredentialCovers` (`internal/dispatch/access/credential.go`).
 Each caller passes it the visibility of the target's project (`projects.visibility`), which it reads in the statement or the transaction that reads that project, before the route writes anything.
 A write to a private project that the credential does not name writes nothing.
