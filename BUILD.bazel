@@ -646,6 +646,7 @@ filegroup(
         "//bazel/nats:all_files",
         "//bazel/patches:all_files",
         "//bazel/postgres:all_files",
+        "//bazel/qemu:all_files",
         "//bazel/seaweedfs:all_files",
         "//bazel/sh:all_files",
         "//bazel/tools:all_files",
@@ -1138,12 +1139,16 @@ filegroup(
         "//packages/envoy/internal/holdrecord:all_files",
         "//packages/envoy/internal/holdrecord/holdrecordtest:all_files",
         "//packages/envoy/internal/id:all_files",
+<<<<<<< c602087a0448c13e15a3b76475e44fbad2eb7664
         "//packages/envoy/internal/intake/bodies:all_files",
         "//packages/envoy/internal/intake/delivery:all_files",
         "//packages/envoy/internal/intake/importtest:all_files",
         "//packages/envoy/internal/intake/intaketest:all_files",
         "//packages/envoy/internal/intake/receiver:all_files",
         "//packages/envoy/internal/intake/stores:all_files",
+=======
+        "//packages/envoy/internal/insncounttest:all_files",
+>>>>>>> a82c20cf9d55888ffbe9a9d0f815f972f91d7f5f
         "//packages/envoy/internal/integration:all_files",
         "//packages/envoy/internal/kvchunk:all_files",
         "//packages/envoy/internal/kvchunk/kvchunktest:all_files",

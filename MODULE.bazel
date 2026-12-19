@@ -881,6 +881,7 @@ deb_package(
     package = "tmux",
 )
 
+<<<<<<< c602087a0448c13e15a3b76475e44fbad2eb7664
 # Ubuntu 24.04's tar and patch, the declared tools a cacheable test runs in place of the runner
 # image's copies, which differ between images (bazel/tools/defs.bzl).
 deb_package(
@@ -904,3 +905,21 @@ dispatch_build_pins(
     name = "dispatch_build_pins",
     pins = "//packages/envoy/scripts:dispatch-build-pins.txt",
 )
+=======
+# The instruction counter (bazel/qemu, bazel/tools/defs.bzl's qemu_counter tool): Debian bookworm's
+# qemu-user 7.2 and the libraries it links, without a host apt install, and QEMU v7.2.0's plugin
+# header, which //bazel/qemu:insnwin builds the plugin against, each at bazel/qemu's lock.
+deb_package(
+    name = "qemu",
+    executables = {
+        "qemu-aarch64": "usr/bin/qemu-aarch64",
+        "qemu-x86_64": "usr/bin/qemu-x86_64",
+    },
+    lock = "//bazel/qemu:packages.lock.json",
+    package = "qemu",
+)
+
+qemu_plugin_header = use_repo_rule("//bazel/qemu:repositories.bzl", "qemu_plugin_header")
+
+qemu_plugin_header(name = "qemu_plugin_header")
+>>>>>>> a82c20cf9d55888ffbe9a9d0f815f972f91d7f5f
