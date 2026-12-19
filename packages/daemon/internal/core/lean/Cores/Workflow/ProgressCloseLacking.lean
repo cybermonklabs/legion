@@ -4,7 +4,7 @@ import Cores.Workflow.ProofsSettle
 import Cores.Workflow.C5
 import Cores.Workflow.GateRules
 import Cores.Workflow.Rows.EnterExact
-import Cores.Workflow.SettleFixpoint
+import Cores.Workflow.SettleAttest
 import Cores.Workflow.ProgressAttestPass
 import Cores.Workflow.ProgressSettle
 
@@ -129,9 +129,9 @@ theorem joinCarried_ids (st : Stepping) : (joinCarried st).s.tasks.map (·.id) =
         b.s.tasks.map (·.id) := C5Frames.map_id_set rfl
     exact hids2.trans hb
 
-/-- The stepping the settle of the attestations leaves (`settleAttestations`): its pass (`settlePassDone`: the rerun of
-the done attesters, then `settlePass`) repeated until a pass changes nothing, so a fixpoint of the rerun and of the
-pass (`SettleFixpoint.settle_fixpoint_parts`, LEGION 2026-12-18 01:41Z and 15:08Z). -/
+/-- The stepping the settle of the attestations leaves (`settleAttestations`): on #10082's copy one pass, the finish
+then each task read once against the tasks the finish left. Where one more pass would change its tasks, that is the
+SHARED stall `SettleUnfixed` (row "Settle fixpoint"); `fix_rule` reads the stepping where it would not. -/
 def settleFix (s : State) («at» : Core.Time) : Stepping := settleAttestations { s, effects := [], «at» := «at» }
 
 /-- The settle of the attestations meets the contract of the event (`Ok`): the input's lines on each task, among them. -/
@@ -140,9 +140,7 @@ theorem ok_settleFix (s : State) («at» : Core.Time) : Ok s (NewSettle «at») 
   have h0 : Ok s (NewSettle «at») s.applied { s, effects := [], «at» := «at» } :=
     ok_initAt «at» (by rw [he]; decide)
   exact Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
-    ⟨Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩))),
-      Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr (Or.inr (Or.inr ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩))⟩)))⟩⟩)
-    (Or.inr he)
+    Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩)))⟩) (Or.inr he)
 
 /-- The state the settle's last pass reads keeps the input's ids, a line of an input task on each task, the plan's
 attests and the tree's lingers. -/
@@ -166,11 +164,11 @@ theorem settleInput_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (�
 theorem contract_of_lines {s x : State} (hc : Rows.Contract s) (hids : x.tasks.map (·.id) = s.tasks.map (·.id))
     (hlines : C5Frames.LinesFrom s x.tasks) : Rows.Contract x := by
   refine ⟨by rw [hids]; exact hc.1, fun u hu => ?_, fun u hu => ?_⟩
-  · rcases hlines u hu with ⟨hl, -⟩ | ⟨o, ho, -, hl⟩
+  · rcases hlines u hu with ⟨hl, -⟩ | ⟨o, ho, -, hl, -⟩
     · intro step hs; rw [hl] at hs; exact absurd hs List.not_mem_nil
     · intro step hs himp
       exact hc.2.1 o ho step (hl ▸ hs) himp
-  · rcases hlines u hu with ⟨hl, -⟩ | ⟨o, ho, -, hl⟩
+  · rcases hlines u hu with ⟨hl, -⟩ | ⟨o, ho, -, hl, -⟩
     · rw [hl]; decide
     · rw [← hl]; exact hc.2.2 o ho
 
@@ -395,7 +393,7 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
         exact ⟨hr, h0⟩
       have hstepEq : lackingStep st.s (st.s.tasks.getD n default) x =
           returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
-            (lackingWhy (st.s.tasks.getD n default) (X n)) default := by
+            (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default := by
         unfold lackingStep
         simp only [hguard, ↓reduceIte]
         rw [← returnInput_moved, hlt]
@@ -403,10 +401,10 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
         rw [hkk, hxn]
       rw [hstepEq]
       obtain ⟨hlen', hothers, -, hB, hNB⟩ := Rows.returnInput_exact x (st.s.tasks.getD n default).id
-        (lastImplementation (X n)) (lackingWhy (st.s.tasks.getD n default) (X n)) default n hkk (by omega) hidn
+        (lastImplementation (X n)) (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default n hkk (by omega) hidn
         (by rw [hxn]; exact ha) (by rw [hxn]; exact hrr) (by rw [hxn]; exact hm)
       have hret : ReturnedBy (X n) ((returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
-          (lackingWhy (st.s.tasks.getD n default) (X n)) default).s.tasks.getD n default) := by
+          (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default).s.tasks.getD n default) := by
         by_cases hb : Rows.Busy x.s { x.s.tasks.getD n default with
             «at» := lastImplementation (X n), state := TaskRunning, wait := "",
             pass := (x.s.tasks.getD n default).pass + 1 }
@@ -418,10 +416,10 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
         taskIndex_found_of (by omega) hidn
       have hrows : ∀ j < st.s.tasks.length, j ≠ n → SettleAttest.RowsOf (X j).id x
           (returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
-            (lackingWhy (st.s.tasks.getD n default) (X n)) default) := fun j hj hjn =>
+            (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default) := fun j hj hjn =>
         rowsOf_returnInput x _ _ _ _ hfx (hne j n hj hn hjn)
       generalize returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
-        (lackingWhy (st.s.tasks.getD n default) (X n)) default = y at hlen' hothers hret hrows ⊢
+        (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default = y at hlen' hothers hret hrows ⊢
       have hyx : ∀ j, j ≠ n → y.s.tasks.getD j default = x.s.tasks.getD j default := hothers
       have hcy := contract_congr hcx hlen' fun j hj => by
         by_cases hjn : j = n
@@ -518,34 +516,68 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
           · exact (hall j hj).2.2.1 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
         · exact (hall j hj).2.2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
 
-/-! ## The settle of the attestations: a fixpoint of its rerun and of its pass -/
-
-theorem settleFix_fixpoint (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
-    settlePass (settleFix s «at») = settleFix s «at» :=
-  (SettleFixpoint.settle_fixpoint_parts _ hN).2
-
-/-- The rerun of the done attesters, from the settle's fixpoint, takes no task (LEGION 2026-12-18 15:08Z). -/
-theorem settleFix_rerun (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
-    rerunDone (settleFix s «at») = settleFix s «at» :=
-  (SettleFixpoint.settle_fixpoint_parts _ hN).1
+/-! ## The settle of the attestations, read where one more pass would change no task -/
 
 theorem settleFix_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     (settleFix s «at»).s.tasks.map (·.id) = s.tasks.map (·.id) ∧ (settleFix s «at»).s.attests = s.attests ∧
-      (settleFix s «at»).s.lingers = s.lingers := by
-  obtain ⟨k, -, hS, -, -⟩ := SettleFixpoint.settle_repeats { s, effects := [], «at» := «at» } hN
-  have hgA := SettleFixpoint.passes_attests k { s, effects := [], «at» := «at» }
-  rw [← hS] at hgA
-  exact ⟨(SettleFrame.settled_settle { s, effects := [], «at» := «at» } hN).2.2.1, hgA.1, hgA.2⟩
+      (settleFix s «at»).s.lingers = s.lingers :=
+  ⟨(SettleFrame.settled_settle { s, effects := [], «at» := «at» } hN).2.2.1, (ok_settleFix s «at»).settings⟩
 
-/-- **What the settle's fixpoint leaves of each task of its result** `Z`: a passed task whose attestation is complete
-would be made done, a task the rule rejoins (its first attesting place a step) would be rejoined, a task the rule
-moves on would move, unless its merge's gate is read and shut, and a task waiting at a review whose approval is not of
-its pull request's head would enter that review again (`PullHeadRules.stale_review_leaves_wait`); the next pass changes
-nothing (`hfix`), so none of these holds but the shut gate. The gate is read on `Z` itself: the pass moves no task
-(`moves_lower_waits`), so the state it reads at the task is `Z` with some tasks rejoined, where a gate is open only if
-it is open on `Z` (`RejoinMono.gateOpen_rej`). -/
-theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (hc : Rows.Contract Z.s) (ha : Z.s.attests = true)
-    (hl : Z.s.lingers = false) (hfix : settlePass Z = Z) (j : Nat) (hj : j < Z.s.tasks.length) :
+theorem int64_succ_ne (x : Int64) : x + 1 ≠ x := by
+  intro h
+  have h2 := congrArg Int64.toBitVec h
+  simp at h2
+
+/-- A move from `B` of a running task `T`, its wait left, leaves it other than `T`, and so does a finish after it:
+past its line's last place it is passed or done, else it stands at the next place. -/
+theorem movesFrom_ne {s : State} {B : Stepping} {k : Nat} {c : Handoff} {e : Notice} {w : StepRecord} {s' : State}
+    {effs : List Effect} {T outT : Task} (hM : SettleAttest.MovesFrom s B k c e w s' effs)
+    (hB : B.s.tasks.getD k default = { T with wait := "" }) (hr : T.state = TaskRunning)
+    (hD : SettleFrame.DoneOrSame (s'.tasks.getD k default) outT) : outT ≠ T := by
+  have hk : k < B.s.tasks.length := by
+    refine Classical.byContradiction fun hk => ?_
+    rw [show B.s.tasks.getD k default = default by
+      simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hk), Option.getD_none]] at hB
+    have h2 := congrArg Task.state hB
+    simp only at h2
+    rw [hr] at h2
+    exact absurd h2 (by decide)
+  intro heq
+  rw [heq] at hD
+  by_cases hl : T.«at» + 1 > Int64.ofNat T.line.length
+  · have hs := SettleAttest.movesFrom_last_state hM hB hk hl
+    rcases hD with h | ⟨-, h⟩
+    · rw [← h, hr] at hs
+      rcases hs with hs | hs <;> exact absurd hs (by decide)
+    · have h2 := congrArg Task.state h
+      simp only at h2
+      rw [hr] at h2
+      exact absurd h2 (by decide)
+  · have hat := (SettleAttest.movesFrom_task hM hB hk).2 hl
+    rcases hD with h | ⟨-, h⟩
+    · rw [← h] at hat
+      exact int64_succ_ne _ hat.symm
+    · have h2 := congrArg Task.«at» h
+      simp only at h2
+      exact int64_succ_ne _ (h2.trans hat).symm
+
+/-- A task the settle moved on (`MovedOn`) from a running task is no longer that task. -/
+theorem movedOn_ne {st : Stepping} {k : Nat} {outT : Task} {effs : List Effect}
+    (h : SettleAttest.MovedOn st k outT effs) (hr : (st.s.tasks.getD k default).state = TaskRunning) :
+    outT ≠ st.s.tasks.getD k default := by
+  obtain ⟨s', e', -, -, hB, hM, -, hD⟩ := h
+  exact movesFrom_ne hM hB hr hD
+
+/-- **What the settle leaves of each task of its result** `Z`, where one more pass would change no task (`hfix`, the
+negation of the SHARED stall `SettleUnfixed`): a passed task whose attestation is complete would be made done, a task
+the rule rejoins (its first attesting place a step) would be rejoined, and a task the rule moves on would move, unless
+its merge's gate is read and shut (`SettleAttest.settle_rule`); none of these holds but the shut gate. The gate is read
+on `Z` itself: a gate is read only for the task that merges (`GateRead`), the one merge (`hM`), so before it the pass
+moves no task, and the stepping it reaches the task with is the finish of `Z`, which makes no task done. -/
+theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.attests = true)
+    (hl : Z.s.lingers = false) (hfix : (settleAttestations Z).s.tasks = Z.s.tasks)
+    (hM : ∀ t ∈ Z.s.tasks, ∀ u ∈ Z.s.tasks, merges t = true → merges u = true → t.id = u.id)
+    (j : Nat) (hj : j < Z.s.tasks.length) :
     ((Z.s.tasks.getD j default).state = TaskPassed →
         ¬ SettleAttest.AttestationComplete Z.s (Z.s.tasks.getD j default)) ∧
       ((SettleAttest.RejoinsIdle Z.s (Z.s.tasks.getD j default) ∨
@@ -553,53 +585,86 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (hc : Rows.
         (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = false) ∧
       (SettleAttest.MovesOn Z.s (Z.s.tasks.getD j default) →
         SettleAttest.GateRead (Z.s.tasks.getD j default) ∧
-          ¬ SettleAttest.GateOpen Z.s (Z.s.tasks.getD j default)) ∧
-      ¬ SettleAttest.ReentersReview Z.s (Z.s.tasks.getD j default) := by
-  have hre : ∀ k, k < Z.s.tasks.length → ¬ SettleAttest.ReentersReview Z.s (Z.s.tasks.getD k default) :=
-    fun k hk hR => by
-      have h := PullHeadRules.stale_review_leaves_wait Z hc ha hl k hk hR
-      rw [hfix] at h
-      exact h hR.1.2.1
+          ¬ SettleAttest.GateOpen Z.s (Z.s.tasks.getD j default)) := by
   obtain ⟨m, -, hR⟩ := SettleAttest.settle_rule Z hN ha hl
-  have hA := hR j hj
-  rw [hfix] at hA
-  obtain ⟨h1, h2, -, -, -, -, -⟩ := hA
-  refine ⟨fun hp hc => ?_, fun hr => ?_, fun hmv => ?_, hre j hj⟩
-  · have h := congrArg Task.state (h1 hp hc)
+  have hout : ∀ k, (settleAttestations Z).s.tasks.getD k default = Z.s.tasks.getD k default := fun k => by
+    rw [hfix]
+  -- no task the rule rejoins at its first attesting place
+  have noRej : ∀ k, k < Z.s.tasks.length →
+      (SettleAttest.RejoinsIdle Z.s (Z.s.tasks.getD k default) ∨
+        SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD k default)) →
+      (stepAt (Z.s.tasks.getD k default) (firstAttesting (Z.s.tasks.getD k default))).2 = false := by
+    intro k hk hr
+    cases hok : (stepAt (Z.s.tasks.getD k default) (firstAttesting (Z.s.tasks.getD k default))).2
+    · rfl
+    · have h := congrArg Task.pass ((hR k hk).2.1 hr hok).1
+      rw [hout] at h
+      simp [SettleAttest.Rejoined] at h
+  -- no task the rule moves on where its gate is not read, or opens where the pass reaches it
+  have noMove : ∀ k, k < Z.s.tasks.length → SettleAttest.MovesOn Z.s (Z.s.tasks.getD k default) →
+      SettleAttest.GateRead (Z.s.tasks.getD k default) ∧
+        ¬ SettleAttest.GateOpensAt (SettleAttest.settleAt Z k) k := by
+    intro k hk hmv
+    have hrun : (Z.s.tasks.getD k default).state = TaskRunning := hmv.1.1
+    by_cases hg : SettleAttest.GateRead (Z.s.tasks.getD k default)
+    · exact ⟨hg, fun ho => movedOn_ne ((hR k hk).2.2.1 hmv (Or.inr ho)).2 hrun (hout k)⟩
+    · exact absurd (hout k) (movedOn_ne ((hR k hk).2.2.1 hmv (Or.inl hg)).2 hrun)
+  refine ⟨fun hp hc => ?_, noRej j hj, fun hmv => ?_⟩
+  · have h := congrArg Task.state ((hR j hj).1 hp hc)
+    rw [hout] at h
     simp only at h
     rw [hp] at h
     exact absurd h (by decide)
-  · cases hok : (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2
-    · rfl
-    · have h := congrArg Task.pass (h2 hr hok).1
-      simp [SettleAttest.Rejoined] at h
-  · have hnm : SettleStill.NoMove Z := by
-      refine ⟨fun k hk hm => ?_, hre⟩
-      refine Classical.byContradiction fun hno => ?_
-      have hlt := (SettleFixpoint.moves_lower_waits Z hN ha hl).2 ⟨k, hk, hm, ?_⟩
-      · rw [hfix] at hlt
-        exact Nat.lt_irrefl _ hlt
-      · by_cases hg : SettleAttest.GateRead (Z.s.tasks.getD k default)
-        · exact Or.inr (Classical.byContradiction fun ho => hno ⟨hg, ho⟩)
-        · exact Or.inl hg
-    obtain ⟨hg, hno⟩ := hnm.1 j hj hmv
+  · obtain ⟨hg, hno⟩ := noMove j hj hmv
     refine ⟨hg, fun ho => hno ?_⟩
+    -- the finish of `Z` makes no task done: the rule would leave such a task done, and the pass left it as `Z` had it
+    have hfin : SettleAttest.finishedTasks Z.s = Z.s.tasks := by
+      have hDE := Workflow.finishAttested_tasks Z
+      rw [SettleAttest.finishAttested_tasks] at hDE
+      obtain ⟨hlen, -, hat⟩ := hDE
+      apply List.ext_getElem hlen
+      intro i h1 h2
+      have e1 : (SettleAttest.finishedTasks Z.s).getD i default = (SettleAttest.finishedTasks Z.s)[i] := by
+        simp [List.getD_eq_getElem?_getD, h1]
+      have e2 : Z.s.tasks.getD i default = Z.s.tasks[i] := by simp [List.getD_eq_getElem?_getD, h2]
+      rw [← e1, ← e2]
+      rcases hat i with h | h
+      · exact h
+      · have h5 := (hR i h2).2.2.2.2.1
+        rw [hout] at h5
+        exact (h5 (by rw [h])).symm
+    -- before `j` the pass moves no task: only `j`'s task merges, so only its gate is read
     have hL := SettleAttest.settle_loop Z hN ha hl
-    have hlenF : (finishAttested Z).s.tasks.length = Z.s.tasks.length :=
-      SettleFrame.length_of_ids (SettleFrame.whole_finishAttested Z).1.2.2.1
-    rw [hlenF] at hL
-    have hall := SettleStill.claim_all hN ha hl hnm
-    have hY : settlePass Z = SettleAttest.settleAt Z Z.s.tasks.length := hL.2.2.2.2.1
-    have hQy : SettleStill.Claim Z Z.s.tasks.length Z := by
-      have := hall _ (Nat.le_refl _)
-      rw [← hY, hfix] at this
-      exact this
-    have hck := hall j (Nat.le_of_lt hj)
-    have hck_k : (SettleAttest.settleAt Z j).s.tasks.getD j default = Z.s.tasks.getD j default := by
-      rw [hck.2.1 j hj, if_neg (Nat.lt_irrefl j), SettleStill.moves_finish hmv]
-    unfold SettleAttest.GateOpensAt
-    rw [SettleStill.finish_finished hck.2.2.1, hck_k]
-    exact RejoinMono.gateOpen_rej (SettleStill.keeps_rej hck hQy) _ ho
+    have hlenF : (finishAttested Z).s.tasks.length = Z.s.tasks.length := by
+      rw [SettleAttest.finishAttested_tasks, hfin]
+    have hstay : ∀ k, k ≤ j → SettleAttest.settleAt Z k = finishAttested Z := by
+      intro k
+      induction k with
+      | zero => intro _; simp [SettleAttest.settleAt]
+      | succ k ih =>
+        intro hk
+        have hkl : k < (finishAttested Z).s.tasks.length := by rw [hlenF]; omega
+        have hS := hL.2.2.2.2.2.1 k hkl
+        rw [← ih (by omega)]
+        obtain ⟨hs1, -, hs3⟩ := hS
+        by_cases hr : SettleAttest.RejoinsIdle Z.s (Z.s.tasks.getD k default) ∨
+            SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD k default)
+        · exact (hs1 hr).2 (noRej k (by omega) hr)
+        · by_cases hm : SettleAttest.MovesOn Z.s (Z.s.tasks.getD k default)
+          · exfalso
+            have hid := hM _ (Rows.getD_mem (by omega)) _ (Rows.getD_mem hj) (noMove k (by omega) hm).1.1 hg.1
+            have h1 := Rows.taskIndex_nodup hN (show k < Z.s.tasks.length by omega)
+            have h2 := Rows.taskIndex_nodup hN hj
+            rw [hid] at h1
+            omega
+          · exact hs3 hr hm
+    rw [hstay j (Nat.le_refl j)]
+    have hK : SettleAttest.Keeps3 Z.s (finishAttested Z).s :=
+      SettleAttest.finishRounds_inv (fun y => SettleAttest.Keeps3 Z.s y.s)
+        (fun y hy => hy.trans (SettleAttest.keeps3_finishPass y)) _ _ (SettleAttest.Keeps3.refl _)
+    rw [SettleAttest.gateOpensAt_iff hK j, SettleAttest.finishAttested_tasks, hfin,
+      show SettleAttest.roundsOf Z.s (Z.s.tasks.length + 1) Z.s.tasks = SettleAttest.finishedTasks Z.s from rfl, hfin]
+    exact ho
 
 /-- `returnLacking` only adds effects. -/
 theorem returnLacking_grows (st : Stepping) : ProgressEntry.Grows st (returnLacking st) := by
