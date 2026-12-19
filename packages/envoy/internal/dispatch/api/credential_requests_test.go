@@ -598,7 +598,7 @@ func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(
 	handler := newCredentialTestHandlerReading(t, rig.server.URL, missing)
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
-	t.Cleanup(accesslog.SetOutput(logs))
+	testcleanup.Add(t, accesslog.SetOutput(logs))
 
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-grants?approver=me", nil, "alice")
 	if response.Code != http.StatusInternalServerError {

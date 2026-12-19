@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // BenchmarkARouteWithAndWithoutItsAccessLogLine measures what the one line per request costs on a
@@ -23,7 +24,7 @@ import (
 // stderr behind it.
 func BenchmarkARouteWithAndWithoutItsAccessLogLine(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
-	b.Cleanup(accesslog.SetOutput(io.Discard))
+	testcleanup.Add(b, accesslog.SetOutput(io.Discard))
 
 	logged, database, _, served := newRegisteredTestServer(b, testServerOptions{})
 	key := benchmarkIssue(b, logged, database)
@@ -59,7 +60,7 @@ func BenchmarkARouteWithAndWithoutItsAccessLogLine(b *testing.B) {
 // writes a short JSON body, so the cost is the log line's rather than a route's work.
 func BenchmarkTheAccessLogLineAlone(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
-	b.Cleanup(accesslog.SetOutput(io.Discard))
+	testcleanup.Add(b, accesslog.SetOutput(io.Discard))
 
 	body := bytes.Repeat([]byte("x"), 512)
 	answer := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

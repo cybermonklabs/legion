@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -36,7 +37,7 @@ func captureDebugLog(t *testing.T) *logBuffer {
 	t.Helper()
 	logged := &logBuffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	t.Cleanup(accesslog.SetOutput(logged))
+	testcleanup.Add(t, accesslog.SetOutput(logged))
 	return logged
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // skippedLine is the log line of a size read that could not size a name because a lock held it.
@@ -345,7 +346,7 @@ func sizeStatementsWaiting(ctx context.Context, database *store.Store) (int, err
 	var waiting int
 	err := database.Pool.QueryRow(ctx, `
 		select count(*) from pg_stat_activity
-		where datname = current_database() and wait_event_type = 'Lock'
+		where datname = current_database() and `+lockwaittest.Waiting+`
 			and query like 'select pg_total_relation_size(%' and pid <> pg_backend_pid()`).Scan(&waiting)
 	return waiting, err
 }

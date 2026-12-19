@@ -51,7 +51,7 @@ func captureLog(t *testing.T) *logBuffer {
 	t.Helper()
 	logged := &logBuffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
-	t.Cleanup(accesslog.SetOutput(logged))
+	testcleanup.Add(t, accesslog.SetOutput(logged))
 	return logged
 }
 

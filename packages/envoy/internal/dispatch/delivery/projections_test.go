@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // projectionSample is one series of WebhookProjectionMetric: its event and projection labels.
@@ -450,7 +451,7 @@ func TestEachDeployedEventIsTimedAtItsOwnCommit(t *testing.T) {
 					counts, _ := projectionSeries(t, registry)
 					var waiting int
 					if err := pool.QueryRow(ctx, `
-						select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'
+						select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.Waiting+`
 					`).Scan(&waiting); err != nil {
 						t.Fatalf("count the lock waits: %v", err)
 					}

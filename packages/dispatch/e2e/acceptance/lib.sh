@@ -574,7 +574,7 @@ access_log() {
 # `fields` is the members `$ARGS.positional` names, each as text, empty for a member the line
 # lacks, joined by the unit separator (0x1f).
 # shellcheck disable=SC2016 # the jq program names jq variables, not shell ones
-readonly access_members='
+access_members='
   def text_members:
     [match("(?:^| )([^ =]+)=(\"(?:[^\"\\\\]|\\\\.)*\"|[^ ]*)"; "g")
       | .captures[1].string as $value
