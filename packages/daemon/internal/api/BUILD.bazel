@@ -102,6 +102,7 @@ go_library(
         "contract_20261215201949_stable-delivery-id.go",
         "contract_20261216100342_narrowed-github-credentials.go",
         "contract_20261217042417_failed-inputs-on-main.go",
+        "contract_20261218021824_plan-task-work-kept.go",
         "contract_20261218035848_stale-plugin-drain.go",
         "contracts.go",
         "controller.go",

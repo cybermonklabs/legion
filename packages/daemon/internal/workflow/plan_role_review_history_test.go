@@ -21,7 +21,9 @@ import (
 )
 
 // Review history belongs to an agent on one task, not to a place that another agent can reuse.
-// A different agent's earlier review is distinct from the entering agent's own earlier review.
+// A different agent's earlier review is distinct from the entering agent's own earlier review. A
+// new task b, which a version gives beside the stopped task a and which a then needs, since a holds
+// implementation work and cannot leave the plan, inherits none of a's reviews.
 func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -72,6 +74,9 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 				given := ownersPlan(t, root.Key, root.Generation, version,
 					givenTask(t, fmt.Sprintf("Build and review revision %d.", version), steps...))
 				given.Plan.Tasks[0].ID = task
+				if task != "a" {
+					given.Plan.Tasks = append(given.Plan.Tasks, keyed(t, "a", "", []string{"implementer", "critic:one"}, task))
+				}
 				given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: typ, Prompt: "Review the change."}}
 				mustTake(t, "the updated critic plan", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, version), given))
 				if version == 1 {
