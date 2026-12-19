@@ -28,9 +28,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// holdLine is the one line a replacement the rule holds writes, for a hold other than a turn's
+// workHoldLine is the one line a replacement the rule holds writes, for a hold other than a turn's
 // (holdsReplacement).
-const holdLine = "supervise: the process speaks another plugin contract; its relaunch waits for the work its process reported"
+const workHoldLine = "supervise: the process speaks another plugin contract; its relaunch waits for the work its process reported"
 
 // turnHoldLine is the line of a replacement held for the agent's turn (holdStaleRelaunch).
 const turnHoldLine = "supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end"
@@ -110,12 +110,12 @@ func TestReplacementHoldOfEachReading(t *testing.T) {
 	}
 }
 
-// holdRig is one worker claim of a paced daemon whose refresh gate it can read (gatedHarness),
+// refreshHoldRig is one worker claim of a paced daemon whose refresh gate it can read (gatedHarness),
 // walked to a state on the harness's contract, which the daemon then moves past: the claim's
 // plugin is stale, and the daemon can relaunch onto its own (PluginRelaunchable). The walk spends
 // the limiter's burst, so a relaunch the rule lets through parks a wake rather than running where
 // it is raised.
-type holdRig struct {
+type refreshHoldRig struct {
 	*harness
 	gate *fakeAdmitter
 	// What mark read before the act under test, which a hold leaves as it was.
@@ -130,19 +130,19 @@ type holdRig struct {
 	task string
 }
 
-func newHoldRig(t *testing.T, state ClaimState) *holdRig {
+func newRefreshHoldRig(t *testing.T, state ClaimState) *refreshHoldRig {
 	t.Helper()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(state)
 	h.m.deps.PluginContract = refreshContract
 	h.m.deps.PluginRelaunchable = true
-	return &holdRig{harness: h, gate: gate}
+	return &refreshHoldRig{harness: h, gate: gate}
 }
 
 // queueTask hands the stale claim a task of its issue's own, which the daemon holds back from a
 // process whose every `legion` call it refuses (sendPending's staleRefusesClaim): the task a hold
 // must keep, unsent, for the process that replaces this one.
-func (r *holdRig) queueTask() {
+func (r *refreshHoldRig) queueTask() {
 	r.t.Helper()
 	r.must(RequestDeliver{Claim: r.token, Task: "review the pull request", ID: "outbox:42", Row: 42, Generation: 7})
 	p := r.pending()
@@ -154,7 +154,7 @@ func (r *holdRig) queueTask() {
 
 // mark reads what a hold must leave as it was: the process, the starts, the prompts, the budgets
 // and the mark of the last relaunch, and the lines of a turn's hold written so far.
-func (r *holdRig) mark() {
+func (r *refreshHoldRig) mark() {
 	r.t.Helper()
 	c := r.claim()
 	r.kept, r.started, r.prompted = r.locator(), r.starts(r.token), len(r.prompts())
@@ -164,13 +164,13 @@ func (r *holdRig) mark() {
 
 // pass is the daemon's stale-plugin pass over the claim with a credit of the gate, as
 // refreshStalePlugins posts a claim it reads idle (refreshPass).
-func (r *holdRig) pass(trigger string) {
+func (r *refreshHoldRig) pass(trigger string) {
 	r.t.Helper()
 	r.mustRefreshPass(r.gate, trigger)
 }
 
 // reregister is the recorded session registering again on the contract the process speaks.
-func (r *holdRig) reregister() error {
+func (r *refreshHoldRig) reregister() error {
 	return r.handle(RequestRegister{Claim: r.token, Generation: r.generation(), Session: session,
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: staleContract})
 }
@@ -178,7 +178,7 @@ func (r *holdRig) reregister() error {
 // reportsThroughTheMachine is the process's report that nothing of its own runs, as internal/api
 // sends the report of a claim whose plugin is stale: as a request of the machine, which writes it
 // to the store (RequestActivity, Deps.PutClaimActivity).
-func (r *holdRig) reportsThroughTheMachine() error {
+func (r *refreshHoldRig) reportsThroughTheMachine() error {
 	return r.handle(RequestActivity{Claim: r.token, Generation: r.generation(), Session: session,
 		Activity: claim.SessionActivity{At: r.clock.Now()}})
 }
@@ -196,7 +196,7 @@ func (h *harness) wantStoredReport(want ActivityReport) {
 
 // ownTurn is a turn of the agent's own, a second after the clock stood, which no task of the
 // daemon's starts: the claim's last turn then starts after every report it has sent.
-func (r *holdRig) ownTurn() {
+func (r *refreshHoldRig) ownTurn() {
 	r.t.Helper()
 	r.advance(time.Second)
 	r.must(StreamTurnStart{Claim: r.token})
@@ -207,7 +207,7 @@ func (r *holdRig) ownTurn() {
 // wantNothingReplaced is the process kept with nothing started over it, no wake left waiting, no
 // credit of the gate left out, nothing charged, the mark of the last relaunch as it was, no
 // prompt sent, and the task queueTask handed the claim still held back unsent.
-func (r *holdRig) wantNothingReplaced() {
+func (r *refreshHoldRig) wantNothingReplaced() {
 	r.t.Helper()
 	r.wantStarts(r.token, r.started)
 	c := r.claim()
@@ -247,16 +247,16 @@ func (r *holdRig) wantNothingReplaced() {
 // line at Info naming the hold, the claim's launch, the report the machine read (seen: its time
 // and its kinds), the claim's last turn's start, the trigger and, for a read that failed, the
 // error.
-func (r *holdRig) wantHeld(hold RefreshHold, trigger string, seen ActivityReport, readErr error) {
+func (r *refreshHoldRig) wantHeld(hold RefreshHold, trigger string, seen ActivityReport, readErr error) {
 	r.t.Helper()
 	r.wantNothingReplaced()
 	if lines := r.records.of(turnHoldLine); len(lines) != r.turnLines {
 		r.t.Errorf("logged %d lines that the relaunch waits for the turn, want the %d of before the act: the claim is in no turn",
 			len(lines), r.turnLines)
 	}
-	lines := r.records.of(holdLine)
+	lines := r.records.of(workHoldLine)
 	if len(lines) != 1 {
-		r.t.Fatalf("logged %d lines %q, want one", len(lines), holdLine)
+		r.t.Fatalf("logged %d lines %q, want one", len(lines), workHoldLine)
 	}
 	line := lines[0]
 	if line.level != slog.LevelInfo {
@@ -281,7 +281,7 @@ func (r *holdRig) wantHeld(hold RefreshHold, trigger string, seen ActivityReport
 // wantTurnHeld is a replacement held for the claim's turn as it always was (holdStaleRelaunch):
 // nothing replaced, the relaunch waiting for the turn's end under trigger, and the turn's own line
 // once since mark, with no hold line of another kind.
-func (r *holdRig) wantTurnHeld(trigger string) {
+func (r *refreshHoldRig) wantTurnHeld(trigger string) {
 	r.t.Helper()
 	r.wantNothingReplaced()
 	r.m.mu.Lock()
@@ -293,14 +293,14 @@ func (r *holdRig) wantTurnHeld(trigger string) {
 	if lines := r.records.of(turnHoldLine); len(lines) != r.turnLines+1 {
 		r.t.Errorf("logged %d lines that the relaunch waits for the turn, want one since the act", len(lines)-r.turnLines)
 	}
-	if lines := r.records.of(holdLine); len(lines) != 0 {
+	if lines := r.records.of(workHoldLine); len(lines) != 0 {
 		r.t.Errorf("logged %d hold lines, want none: the hold is the turn's", len(lines))
 	}
 }
 
 // wantRelaunchedAtItsWake is a replacement the rule let through: a wake of kind waits over the
 // process, its turn replaces that process with one start, and no hold line was written.
-func (r *holdRig) wantRelaunchedAtItsWake(kind WakeKind) {
+func (r *refreshHoldRig) wantRelaunchedAtItsWake(kind WakeKind) {
 	r.t.Helper()
 	waiting := r.wantWaitingWake(kind)
 	r.advance(waiting.At.Sub(r.clock.Now()))
@@ -309,7 +309,7 @@ func (r *holdRig) wantRelaunchedAtItsWake(kind WakeKind) {
 	if len(resumes) == 0 || resumes[len(resumes)-1].Previous == nil || *resumes[len(resumes)-1].Previous != r.kept {
 		r.t.Errorf("the relaunch resumed %+v, want the process the claim ran, %+v, replaced", resumes, r.kept)
 	}
-	if lines := r.records.of(holdLine); len(lines) != 0 {
+	if lines := r.records.of(workHoldLine); len(lines) != 0 {
 		r.t.Errorf("logged %d hold lines, want none: the replacement was let through", len(lines))
 	}
 }
@@ -327,7 +327,7 @@ func TestEveryLaunchOfAStalePluginReplacementReadsTheHoldFirst(t *testing.T) {
 	// every caller of relaunchLater runs after letGo or over a claim with no process. So the
 	// refused relaunch is raised again by the next pass, and its wake's turn reads the hold.
 	t.Run("retry", func(t *testing.T) {
-		r := newHoldRig(t, StateIdle)
+		r := newRefreshHoldRig(t, StateIdle)
 		store := &unansweredCheckLaunchStore{memStore: r.store}
 		r.m.deps.Store = store
 		r.reportActivity()
@@ -359,7 +359,7 @@ func TestEveryLaunchOfAStalePluginReplacementReadsTheHoldFirst(t *testing.T) {
 		h.wantWaitingWake(WakePluginRefresh)
 		h.advanceToTurn(h.m)
 		h.wantStarts(h.token, 2)
-		if lines := h.records.of(holdLine); len(lines) != 0 {
+		if lines := h.records.of(workHoldLine); len(lines) != 0 {
 			t.Errorf("logged %d hold lines, want none: the retry lets no process go", len(lines))
 		}
 	})
@@ -375,7 +375,7 @@ func TestEveryLaunchOfAStalePluginReplacementReadsTheHoldFirst(t *testing.T) {
 		h.reach(StateIdle)
 		h.m.deps.PluginContract = refreshContract
 		h.m.deps.PluginRelaunchable = true
-		r := &holdRig{harness: h, gate: gate}
+		r := &refreshHoldRig{harness: h, gate: gate}
 		r.reportActivity()
 		flag.set(7)
 		r.pass("sweep")
@@ -396,7 +396,7 @@ func TestEveryLaunchOfAStalePluginReplacementReadsTheHoldFirst(t *testing.T) {
 
 	t.Run("delivery", func(t *testing.T) {
 		const task = "look at the production check"
-		r := newHoldRig(t, StateIdle)
+		r := newRefreshHoldRig(t, StateIdle)
 		r.reportActivity()
 		r.pass("sweep")
 		r.wantWaitingWake(WakePluginRefresh)
@@ -425,7 +425,7 @@ func TestEveryLaunchOfAStalePluginReplacementReadsTheHoldFirst(t *testing.T) {
 		h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
 
 		h.wantStarts(h.token, 2)
-		if lines := h.records.of(holdLine); len(lines) != 0 {
+		if lines := h.records.of(workHoldLine); len(lines) != 0 {
 			t.Errorf("logged %d hold lines, want none: the operator's retry lets no process go", len(lines))
 		}
 	})
@@ -469,7 +469,7 @@ func TestAPacedStaleInitialRegistrationRelaunchesAtItsWakeAsBefore(t *testing.T)
 		if got := h.claim().PluginRelaunchFor; got != refreshContract {
 			h.t.Fatalf("the relaunched claim is marked for %d, want %d", got, refreshContract)
 		}
-		if lines := h.records.of(holdLine); len(lines) != 0 {
+		if lines := h.records.of(workHoldLine); len(lines) != 0 {
 			h.t.Fatalf("logged %d hold lines, want none: an initial registration's wake reads no hold", len(lines))
 		}
 	}
@@ -509,24 +509,24 @@ func TestARefreshWhoseClaimReportsBackgroundWorkInsideTheWaitRelaunchesNothing(t
 		name string
 		// park raises the replacement over the claim, whose process has reported that nothing
 		// runs, and answers the wake it parks.
-		park func(r *holdRig) WakeWaiting
+		park func(r *refreshHoldRig) WakeWaiting
 		// asks is what the gate was asked by the end of the row.
 		asks refreshAsks
 		// budgets is the claim's budgets at the end of the row.
 		budgets Budgets
 	}{
-		{name: "the lane's refresh", park: func(r *holdRig) WakeWaiting {
+		{name: "the lane's refresh", park: func(r *refreshHoldRig) WakeWaiting {
 			r.pass("sweep")
 			return r.wantWaitingWake(WakePluginRefresh)
 		}, asks: refreshAsks{asked: 1, granted: 1, released: 1}},
-		{name: "the first stale registration's relaunch", park: func(r *holdRig) WakeWaiting {
+		{name: "the first stale registration's relaunch", park: func(r *refreshHoldRig) WakeWaiting {
 			var refusal claim.Refusal
 			if err := r.reregister(); !errors.As(err, &refusal) || refusal != claim.StalePluginContract(staleContract, refreshContract) {
 				r.t.Fatalf("the stale registration = %v, want the refusal naming %d and %d", err, staleContract, refreshContract)
 			}
 			return r.wantWaitingWake(WakeLaunch)
 		}},
-		{name: "the charged registration's relaunch", park: func(r *holdRig) WakeWaiting {
+		{name: "the charged registration's relaunch", park: func(r *refreshHoldRig) WakeWaiting {
 			// A relaunch onto this daemon's contract already ran for this claim, so its next
 			// stale registration is charged (staleRegistration, relaunchAfterFailure).
 			r.m.mu.Lock()
@@ -540,7 +540,7 @@ func TestARefreshWhoseClaimReportsBackgroundWorkInsideTheWaitRelaunchesNothing(t
 		}, budgets: Budgets{LaunchFailures: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newHoldRig(t, StateReady)
+			r := newRefreshHoldRig(t, StateReady)
 			// The task is sent and its prompt acknowledged before the daemon's contract moves,
 			// which arms the bound the park disarms (acked, waitOnMachine).
 			r.m.deps.PluginContract = r.claim().PluginContract
@@ -578,7 +578,7 @@ func TestARefreshWhoseClaimReportsBackgroundWorkInsideTheWaitRelaunchesNothing(t
 // wake's turn replaces the process.
 func TestAStaleReregistrationInATurnIsAcceptedAndRelaunchedAtTheTurnsEnd(t *testing.T) {
 	t.Parallel()
-	r := newHoldRig(t, StateWorking)
+	r := newRefreshHoldRig(t, StateWorking)
 	r.mark()
 
 	if err := r.reregister(); err != nil {

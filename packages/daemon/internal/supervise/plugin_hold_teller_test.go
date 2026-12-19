@@ -53,10 +53,10 @@ func (k *holdTeller) wantNothingHeard(t *testing.T) {
 	}
 }
 
-// toldHoldRig is the hold rig (newHoldRig) with a teller wired into its machine.
-func toldHoldRig(t *testing.T, state ClaimState) (*holdRig, *holdTeller) {
+// toldHoldRig is the hold rig (newRefreshHoldRig) with a teller wired into its machine.
+func toldHoldRig(t *testing.T, state ClaimState) (*refreshHoldRig, *holdTeller) {
 	t.Helper()
-	r := newHoldRig(t, state)
+	r := newRefreshHoldRig(t, state)
 	teller := &holdTeller{}
 	r.m.deps.RefreshHeld = teller.tell
 	return r, teller
@@ -64,7 +64,7 @@ func toldHoldRig(t *testing.T, state ClaimState) (*holdRig, *holdTeller) {
 
 // wantHeard is the teller called n times since it was wired, each time with the decision want for
 // the launch the claim records now, handed the claim of that launch in state, under a bound.
-func (r *holdRig) wantHeard(teller *holdTeller, n int, want RefreshHeld, state ClaimState) {
+func (r *refreshHoldRig) wantHeard(teller *holdTeller, n int, want RefreshHeld, state ClaimState) {
 	r.t.Helper()
 	heard := teller.calls()
 	if len(heard) != n {
@@ -122,15 +122,15 @@ func TestEveryDecisionThatHoldsAStaleRefreshIsToldWithItsClassAndLaunch(t *testi
 		state ClaimState
 		// held readies what the row's class is read from, and answers the decision the teller
 		// must hear, with no launch: the launch is the one the claim records.
-		held func(r *holdRig) RefreshHeld
+		held func(r *refreshHoldRig) RefreshHeld
 	}{
-		{name: "turn", state: StateWorking, held: func(*holdRig) RefreshHeld { return RefreshHeld{Hold: HoldTurn} }},
-		{name: "background", state: StateIdle, held: func(r *holdRig) RefreshHeld {
+		{name: "turn", state: StateWorking, held: func(*refreshHoldRig) RefreshHeld { return RefreshHeld{Hold: HoldTurn} }},
+		{name: "background", state: StateIdle, held: func(r *refreshHoldRig) RefreshHeld {
 			r.reportActivity("async-job")
 			return RefreshHeld{Hold: HoldBackground}
 		}},
-		{name: "unreported", state: StateIdle, held: func(*holdRig) RefreshHeld { return RefreshHeld{Hold: HoldUnreported} }},
-		{name: "read-failed", state: StateIdle, held: func(r *holdRig) RefreshHeld {
+		{name: "unreported", state: StateIdle, held: func(*refreshHoldRig) RefreshHeld { return RefreshHeld{Hold: HoldUnreported} }},
+		{name: "read-failed", state: StateIdle, held: func(r *refreshHoldRig) RefreshHeld {
 			r.reportActivity()
 			r.store.fail("ClaimActivity", errActivityRead)
 			return RefreshHeld{Hold: HoldReadFailed, ReadErr: errActivityRead}
@@ -212,7 +212,7 @@ func TestNoDecisionThatLetsTheReplacementThroughOrNeverHoldsIsTold(t *testing.T)
 func TestTheTellerHearsTheTaskThatWaitsForTheHeldRefresh(t *testing.T) {
 	t.Parallel()
 	t.Run("a task waits", func(t *testing.T) {
-		r := newHoldRig(t, StateIdle)
+		r := newRefreshHoldRig(t, StateIdle)
 		teller := &holdTeller{}
 		r.m.deps.RefreshHeld = func(ctx context.Context, c Claim, held RefreshHeld) {
 			teller.tell(ctx, c, held)
@@ -262,7 +262,7 @@ func TestTheTellerHearsTheTaskThatWaitsForTheHeldRefresh(t *testing.T) {
 func TestThePublishedHoldEndsWhereTheHoldNoLongerStands(t *testing.T) {
 	t.Parallel()
 	t.Run("a settled report's decision", func(t *testing.T) {
-		r := newHoldRig(t, StateIdle)
+		r := newRefreshHoldRig(t, StateIdle)
 		r.reportActivity("async-job")
 		r.pass("sweep")
 		r.wantPublished(r.m, HoldBackground)
@@ -290,7 +290,7 @@ func TestThePublishedHoldEndsWhereTheHoldNoLongerStands(t *testing.T) {
 		h.wantPublished(h.m, HoldNone)
 	})
 	t.Run("the operator's suspension", func(t *testing.T) {
-		r := newHoldRig(t, StateIdle)
+		r := newRefreshHoldRig(t, StateIdle)
 		r.reportActivity("async-job")
 		r.pass("sweep")
 		r.wantPublished(r.m, HoldBackground)
@@ -301,7 +301,7 @@ func TestThePublishedHoldEndsWhereTheHoldNoLongerStands(t *testing.T) {
 		r.wantPublished(r.m, HoldNone)
 	})
 	t.Run("the turn's end", func(t *testing.T) {
-		r := newHoldRig(t, StateReady)
+		r := newRefreshHoldRig(t, StateReady)
 		// The task is sent and its prompt acknowledged before the daemon's contract moves, so the
 		// turn it starts leaves its result outstanding at the turn's end.
 		r.m.deps.PluginContract = r.claim().PluginContract
@@ -318,7 +318,7 @@ func TestThePublishedHoldEndsWhereTheHoldNoLongerStands(t *testing.T) {
 		r.wantPublished(r.m, HoldNone)
 	})
 	t.Run("a registration on this daemon's contract", func(t *testing.T) {
-		r := newHoldRig(t, StateWorking)
+		r := newRefreshHoldRig(t, StateWorking)
 		r.pass("sweep")
 		r.wantPublished(r.m, HoldTurn)
 

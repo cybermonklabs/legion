@@ -2,7 +2,7 @@ package supervise
 
 // Each automatic replacement path reads the replacement hold (ReplacementHold, holdsReplacement):
 // one row for each cell of the plan's entry point and case cross table that names it, over the
-// hold rig and the outcomes plugin_hold_test.go states (holdRig, wantHeld, wantTurnHeld,
+// hold rig and the outcomes plugin_hold_test.go states (refreshHoldRig, wantHeld, wantTurnHeld,
 // wantRelaunchedAtItsWake).
 
 import (
@@ -38,13 +38,13 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 	for _, trigger := range []string{"boot", "sweep"} {
 		rows = append(rows,
 			row{trigger + "/turn", func(t *testing.T) {
-				r := newHoldRig(t, StateWorking)
+				r := newRefreshHoldRig(t, StateWorking)
 				r.mark()
 				r.pass(trigger)
 				r.wantTurnHeld(trigger)
 			}},
 			row{trigger + "/background", func(t *testing.T) {
-				r := newHoldRig(t, StateIdle)
+				r := newRefreshHoldRig(t, StateIdle)
 				r.queueTask()
 				r.reportActivity("async-job")
 				r.mark()
@@ -52,21 +52,21 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 				r.wantHeld(HoldBackground, trigger, ActivityReport{At: r.clock.Now(), Kinds: []string{"async-job"}}, nil)
 			}},
 			row{trigger + "/settled", func(t *testing.T) {
-				r := newHoldRig(t, StateIdle)
+				r := newRefreshHoldRig(t, StateIdle)
 				r.reportActivity()
 				r.mark()
 				r.pass(trigger)
 				r.wantRelaunchedAtItsWake(WakePluginRefresh)
 			}},
 			row{trigger + "/unreported", func(t *testing.T) {
-				r := newHoldRig(t, StateIdle)
+				r := newRefreshHoldRig(t, StateIdle)
 				r.queueTask()
 				r.mark()
 				r.pass(trigger)
 				r.wantHeld(HoldUnreported, trigger, ActivityReport{}, nil)
 			}},
 			row{trigger + "/read-failed", func(t *testing.T) {
-				r := newHoldRig(t, StateIdle)
+				r := newRefreshHoldRig(t, StateIdle)
 				r.queueTask()
 				r.reportActivity()
 				r.store.fail("ClaimActivity", errActivityRead)
@@ -78,7 +78,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 	}
 	rows = append(rows,
 		row{"sweep/repeated", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.reportActivity("subagent")
 			r.mark()
 			for range 3 {
@@ -93,7 +93,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 		row{"turn-end/turn", func(t *testing.T) {
 			// A turn under a compaction: its end leaves the claim working for the compaction, so
 			// the relaunch still waits (turnEnded), and the compaction's end decides it.
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.reportActivity()
 			release, compacted := r.compactHeld()
 			r.must(StreamTurnStart{Claim: r.token})
@@ -110,7 +110,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.wantRelaunchedAtItsWake(WakePluginRefresh)
 		}},
 		row{"turn-end/background", func(t *testing.T) {
-			r := newHoldRig(t, StateWorking)
+			r := newRefreshHoldRig(t, StateWorking)
 			r.pass("sweep")
 			r.reportActivity("async-job")
 			r.mark()
@@ -118,7 +118,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.wantHeld(HoldBackground, "sweep", ActivityReport{At: r.clock.Now(), Kinds: []string{"async-job"}}, nil)
 		}},
 		row{"turn-end/settled", func(t *testing.T) {
-			r := newHoldRig(t, StateWorking)
+			r := newRefreshHoldRig(t, StateWorking)
 			r.pass("sweep")
 			r.reportActivity()
 			r.mark()
@@ -128,7 +128,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 		row{"turn-end/unreported", func(t *testing.T) {
 			// The process reported before this turn began, and its report of the turn is not in
 			// when the turn ends.
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.reportActivity()
 			reported := r.clock.Now()
 			r.advance(time.Second)
@@ -141,7 +141,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.wantHeld(HoldUnreported, "sweep", ActivityReport{At: reported}, nil)
 		}},
 		row{"turn-end/read-failed", func(t *testing.T) {
-			r := newHoldRig(t, StateWorking)
+			r := newRefreshHoldRig(t, StateWorking)
 			r.pass("sweep")
 			r.reportActivity()
 			r.store.fail("ClaimActivity", errActivityRead)
@@ -153,7 +153,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 		// A stale re-registration: held, it is accepted, so an old plugin that sent it keeps
 		// running; let through, it is refused and relaunched as it always was.
 		row{"reregister/turn", func(t *testing.T) {
-			r := newHoldRig(t, StateWorking)
+			r := newRefreshHoldRig(t, StateWorking)
 			r.mark()
 			if err := r.reregister(); err != nil {
 				t.Fatalf("the stale re-registration in a turn = %v, want it accepted", err)
@@ -161,7 +161,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.wantTurnHeld("registration")
 		}},
 		row{"reregister/background", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.queueTask()
 			r.reportActivity("async-job")
 			r.mark()
@@ -171,7 +171,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.wantHeld(HoldBackground, "registration", ActivityReport{At: r.clock.Now(), Kinds: []string{"async-job"}}, nil)
 		}},
 		row{"reregister/settled", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.reportActivity()
 			r.mark()
 			var refusal claim.Refusal
@@ -182,7 +182,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.wantBudgets(r.budgets)
 		}},
 		row{"reregister/unreported", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.queueTask()
 			r.mark()
 			if err := r.reregister(); err != nil {
@@ -191,7 +191,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.wantHeld(HoldUnreported, "registration", ActivityReport{}, nil)
 		}},
 		row{"reregister/read-failed", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.queueTask()
 			r.reportActivity()
 			r.store.fail("ClaimActivity", errActivityRead)
@@ -202,7 +202,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.wantHeld(HoldReadFailed, "registration", ActivityReport{}, errActivityRead)
 		}},
 		row{"reregister/repeated", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.reportActivity("subagent")
 			r.mark()
 			for i := range 3 {
@@ -218,7 +218,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 		// report (internal/daemon's raiseStaleRefresh) is decided as any post is: at the turn's
 		// end for a claim in a turn, at once for a claim in none.
 		row{"activity/turn", func(t *testing.T) {
-			r := newHoldRig(t, StateWorking)
+			r := newRefreshHoldRig(t, StateWorking)
 			r.mark()
 			if err := r.reportsThroughTheMachine(); err != nil {
 				t.Errorf("the settled report of a stale claim in a turn = %v, want it recorded", err)
@@ -236,7 +236,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			}
 		}},
 		row{"activity/settled", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.mark()
 			if err := r.reportsThroughTheMachine(); err != nil {
 				t.Errorf("the settled report of a stale claim = %v, want it recorded", err)
@@ -247,7 +247,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.wantRelaunchedAtItsWake(WakePluginRefresh)
 		}},
 		row{"activity/read-failed", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.queueTask()
 			if err := r.reportsThroughTheMachine(); err != nil {
 				t.Errorf("the settled report of a stale claim = %v, want it recorded", err)
@@ -260,7 +260,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.gate.wantAsks(t, "the held activity post", refreshAsks{})
 		}},
 		row{"activity/repeated", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.mark()
 			for i := range 3 {
 				if err := r.reportsThroughTheMachine(); err != nil {
@@ -274,7 +274,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.wantWakeLine(r.token, "kind=plugin-refresh")
 		}},
 		row{"activity/turn-moved", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.queueTask()
 			if err := r.reportsThroughTheMachine(); err != nil {
 				t.Errorf("the settled report of a stale claim = %v, want it recorded", err)
@@ -290,7 +290,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 		// The turn of a parked wake: admitted while the process said nothing runs, the refresh
 		// is decided again where it would let the process go.
 		row{"wake/turn", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.reportActivity()
 			r.mark()
 			r.pass("sweep")
@@ -303,13 +303,13 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			if lines := r.records.of(overturnedLine); len(lines) != 1 {
 				t.Errorf("logged %d lines that the refresh's fact is gone, want one", len(lines))
 			}
-			if lines := r.records.of(holdLine); len(lines) != 0 {
+			if lines := r.records.of(workHoldLine); len(lines) != 0 {
 				t.Errorf("logged %d hold lines, want none: the turn keeps its own line", len(lines))
 			}
 			r.gate.wantAsks(t, "the wake whose turn found a turn", refreshAsks{asked: 1, granted: 1, released: 1})
 		}},
 		row{"wake/background", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.reportActivity()
 			r.pass("sweep")
 			waiting := r.wantWaitingWake(WakePluginRefresh)
@@ -321,7 +321,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.wantHeld(HoldBackground, "wake", ActivityReport{At: reported, Kinds: []string{"subagent"}}, nil)
 		}},
 		row{"wake/settled", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.reportActivity()
 			r.mark()
 			r.pass("sweep")
@@ -329,7 +329,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.gate.wantAsks(t, "the refresh that ran its turn", refreshAsks{asked: 1, granted: 1, released: 1})
 		}},
 		row{"wake/unreported", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.reportActivity()
 			reported := r.clock.Now()
 			r.pass("sweep")
@@ -340,7 +340,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.wantHeld(HoldUnreported, "wake", ActivityReport{At: reported}, nil)
 		}},
 		row{"wake/read-failed", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.reportActivity()
 			r.pass("sweep")
 			waiting := r.wantWaitingWake(WakePluginRefresh)
@@ -354,7 +354,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 		// A claim whose recorded contract is the daemon's is decided nothing, by a pass or by a
 		// registration, whatever it has reported.
 		row{"current", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.m.deps.PluginContract = r.claim().PluginContract
 			r.mark()
 			r.pass("sweep")
@@ -366,7 +366,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			if held := r.m.View().WakeWaiting; held != nil {
 				t.Errorf("the current claim holds the wake %+v, want none", held)
 			}
-			for _, message := range []string{holdLine, turnHoldLine} {
+			for _, message := range []string{workHoldLine, turnHoldLine} {
 				if lines := r.records.of(message); len(lines) != 0 {
 					t.Errorf("logged %d lines %q, want none: a current claim is no stale one", len(lines), message)
 				}
@@ -377,7 +377,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 		// Three re-registrations and three passes over a claim held for its background work:
 		// nothing is relaunched, charged or marked, and the hold is named once.
 		row{"repeated", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.queueTask()
 			r.reportActivity("async-job")
 			r.mark()
@@ -401,12 +401,12 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 		row{"contract-below", func(t *testing.T) { wantContractHeld(t, 1) }},
 		row{"contract-above", func(t *testing.T) { wantContractHeld(t, -1) }},
 		row{"contract-equal", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.m.deps.PluginContract = r.claim().PluginContract
 			r.mark()
 			r.pass("sweep")
 			r.wantStarts(r.token, r.started)
-			if lines := r.records.of(holdLine); len(lines) != 0 {
+			if lines := r.records.of(workHoldLine); len(lines) != 0 {
 				t.Errorf("logged %d hold lines over a claim at the daemon's contract, want none", len(lines))
 			}
 		}},
@@ -414,7 +414,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 		// The operator's stop and suspension of a held claim keep their authority: each stops
 		// the process the hold kept, and nothing is relaunched.
 		row{"operator-stop", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.reportActivity("async-job")
 			r.mark()
 			r.pass("sweep")
@@ -426,7 +426,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.wantStarts(r.token, r.started)
 		}},
 		row{"operator-suspend", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.reportActivity("async-job")
 			r.mark()
 			r.pass("sweep")
@@ -445,7 +445,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 		// A re-registration over the wake a settled claim's refresh parked: the existing refusal,
 		// no second relaunch and no charge, and the wake's turn relaunches once (launchWaits).
 		row{"reregister-over-wake", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.reportActivity()
 			r.mark()
 			r.pass("sweep")
@@ -463,7 +463,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 
 		// One hold line for each change of what holds the claim, not one for each pass.
 		row{"one-line", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.reportActivity("async-job")
 			r.mark()
 			for range 3 {
@@ -474,7 +474,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 				r.pass("sweep")
 			}
 			r.wantNothingReplaced()
-			lines := r.records.of(holdLine)
+			lines := r.records.of(workHoldLine)
 			if len(lines) != 2 {
 				t.Fatalf("logged %d hold lines over six passes, want two: one for the background work and one once the turn left it unreported", len(lines))
 			}
@@ -488,7 +488,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 		// of background work it sends before that wake's turn holds the replacement there. The
 		// second hold writes its own line, naming the wake that read it.
 		row{"line-again", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.reportActivity("async-job")
 			r.mark()
 			r.pass("sweep")
@@ -498,7 +498,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.reportActivity("async-job")
 			r.advance(waiting.At.Sub(r.clock.Now()))
 			r.wantNothingReplaced()
-			lines := r.records.of(holdLine)
+			lines := r.records.of(workHoldLine)
 			if len(lines) != 2 {
 				t.Fatalf("logged %d hold lines, want two: the sweep's hold and the wake's, after the settled report let the replacement through between them", len(lines))
 			}
@@ -514,7 +514,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 		// line was the latest the claim had, so the end of the turn writes the background hold's
 		// line again, naming the trigger the turn's hold kept.
 		row{"line-after-turn", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
+			r := newRefreshHoldRig(t, StateIdle)
 			r.reportActivity("async-job")
 			r.mark()
 			r.pass("sweep")
@@ -530,7 +530,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.mustQuiet(StreamTurnEnd{Claim: r.token})
 			r.wantState(StateIdle)
 			r.wantNothingReplaced()
-			lines := r.records.of(holdLine)
+			lines := r.records.of(workHoldLine)
 			if len(lines) != 2 {
 				t.Fatalf("logged %d hold lines, want two: the sweep's hold and the turn's end, after the turn's hold between them", len(lines))
 			}
@@ -563,7 +563,7 @@ func wantControllerRelaunchedAtOnce(t *testing.T, state ClaimState) {
 
 	h.wantStarts(c.Token, 1)
 	h.wantWakeLine(c.Token, "kind=plugin-refresh", "waited=false", "paced=false")
-	for _, message := range []string{holdLine, turnHoldLine} {
+	for _, message := range []string{workHoldLine, turnHoldLine} {
 		if lines := h.records.of(message); len(lines) != 0 {
 			t.Errorf("logged %d lines %q, want none: the controller is never held", len(lines), message)
 		}
@@ -576,7 +576,7 @@ func wantControllerRelaunchedAtOnce(t *testing.T, state ClaimState) {
 // one below it.
 func wantContractHeld(t *testing.T, below int) {
 	t.Helper()
-	r := newHoldRig(t, StateIdle)
+	r := newRefreshHoldRig(t, StateIdle)
 	r.m.deps.PluginContract = r.claim().PluginContract + below
 	r.queueTask()
 	r.mark()
