@@ -20,15 +20,16 @@ var ciRecordTables = []string{"ci_check_runs", "ci_event_positions", "ci_event_p
 
 // ciRecordWriters is where a write of each table may stand: the intake's apply and its handlers in
 // package cievents write every one of them; the intake's own files in package delivery
-// (ci_event_intake*.go) write its position, its parked rows, its gaps and its pending held claims
-// alone (a held message's Ack and hand-back clear its claim), as D6 says, never a row of the record;
-// and the tables' own migration may write them. Nothing else may.
+// (ci_event_intake*.go) write its position, its parked rows, its gaps and its pending held claims.
+// The operator purge command writes gap rows before purging; it never writes the record itself.
+// The tables' own migration may write them. Nothing else may.
 var ciRecordWriters = []struct {
 	path   *regexp.Regexp
 	tables []string
 }{
 	{regexp.MustCompile(`^internal/dispatch/cievents/[^/]+\.go$`), ciRecordTables},
 	{regexp.MustCompile(`^internal/dispatch/delivery/ci_event_intake[^/]*\.go$`), []string{"ci_event_positions", "ci_event_parked", "ci_event_gaps", "ci_event_held"}},
+	{regexp.MustCompile(`^cmd/dispatch/ci_purge\.go$`), []string{"ci_event_gaps"}},
 	{regexp.MustCompile(`^internal/dispatch/store/migrations/20261219054623_ci_check_runs\.(up|down)\.sql$`), ciRecordTables},
 }
 
@@ -123,8 +124,8 @@ func TestARepairIsWrittenOnlyThroughTheLane(t *testing.T) {
 		}
 	}
 	if len(offences) > 0 {
-		t.Errorf("only the CI-lane intake writes Dispatch's CI record (package cievents, and the intake's own "+
-			"files in delivery for its position, parked rows, gaps and pending held claims), and these statements also do:\n\t%s\n"+
+		t.Errorf("only the CI-lane intake writes Dispatch's CI record; the operator purge command also writes "+
+			"gap rows before purging. These statements write outside those places:\n\t%s\n"+
 			"Publish the answer on the CI lane as a repair message (internal/dispatch/lanerepair) and let the "+
 			"intake apply it: a write of its own would skip the order, the claim and the facts the intake keeps.",
 			strings.Join(offences, "\n\t"))
