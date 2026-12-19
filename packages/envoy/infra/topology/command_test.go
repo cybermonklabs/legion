@@ -604,32 +604,41 @@ type applyRun struct {
 }
 
 // standIn is an apply that answers its runs in order, and every run past them as the last one;
-// runs counts its runs. Where clock is set, each run advances it by runTime, as a run against a
-// hub takes time.
+// runs counts its runs.
 type standIn struct {
 	answers []applyRun
-	clock   *clocktest.Fake
-	runTime time.Duration
 	runs    atomic.Int32
 }
 
 func (s *standIn) apply(context.Context) ([]reconcile.Change, error) {
 	run := s.answers[min(int(s.runs.Add(1)), len(s.answers))-1]
-	if s.clock != nil {
-		s.clock.Advance(s.runTime)
-	}
 	return run.made, run.err
 }
 
 // startWait runs the apply command's wait over apply on c in a goroutine of its own, and returns
 // the channel that receives what the wait returned.
-func startWait(ctx context.Context, c *clocktest.Fake, stderr io.Writer, apply *standIn) <-chan applyRun {
+func startWait(ctx context.Context, c *clocktest.Fake, stderr io.Writer, apply func(context.Context) ([]reconcile.Change, error)) <-chan applyRun {
 	returned := make(chan applyRun, 1)
 	go func() {
-		made, err := command.ApplyWhilePeerOffline(ctx, c, stderr, apply.apply)
+		made, err := command.ApplyWhilePeerOffline(ctx, c, stderr, apply)
 		returned <- applyRun{made, err}
 	}()
 	return returned
+}
+
+// endingClock ends a context in each Sleep and still reports that the pause's timer won, as a
+// Sleep may when both are ready at once; each Sleep moves its time on by the pause.
+type endingClock struct {
+	now time.Time
+	end context.CancelFunc
+}
+
+func (c *endingClock) Now() time.Time { return c.now }
+
+func (c *endingClock) Sleep(_ context.Context, d time.Duration) error {
+	c.end()
+	c.now = c.now.Add(d)
+	return nil
 }
 
 // noPlacement is a create of the revisions stream refused with nats-server's "no suitable peers
@@ -643,7 +652,7 @@ func noPlacement(description string) error {
 // answer, after each pause, and fails with the last run's answer once its wait has passed since
 // the first such end, its last pause cut short to end there. A "peer offline" that clears within
 // the wait ends in success, listing every change any run made once, in order. A context that ends
-// during a pause ends the wait with the context's error beside the answer. "No suitable peers" for
+// during a pause, or as it ends, ends the wait with the context's error beside the answer. "No suitable peers" for
 // another reason, or with a second reason, a "peer offline" beside another refusal and any other
 // error end it at the first run.
 func TestTopologyApplyAppliesAgainWhileAPeerIsOffline(t *testing.T) {
@@ -663,9 +672,16 @@ func TestTopologyApplyAppliesAgainWhileAPeerIsOffline(t *testing.T) {
 		apply := &standIn{answers: []applyRun{
 			{made: []reconcile.Change{revisions, durable}, err: errors.Join(peerOffline)},
 			{err: errors.Join(laterPeerOffline)},
-		}, clock: fake, runTime: runTime}
+		}}
+		// Each run takes runTime, as a run against a hub takes time, and moves the fake on by it.
+		// The test moves the fake only forward (Advance), so a run that the end of a pause wakes
+		// first is never moved back.
+		run := func(ctx context.Context) ([]reconcile.Change, error) {
+			fake.Advance(runTime)
+			return apply.apply(ctx)
+		}
 		var stderr bytes.Buffer
-		returned := startWait(testwait.Context(t), fake, &stderr, apply)
+		returned := startWait(testwait.Context(t), fake, &stderr, run)
 		bound := start.Add(runTime + command.PeerOfflineWait)
 		pauses := 0
 		for at := start.Add(runTime); ; at = at.Add(command.PeerOfflinePause + runTime) {
@@ -682,9 +698,9 @@ func TestTopologyApplyAppliesAgainWhileAPeerIsOffline(t *testing.T) {
 				require.True(t, at.Add(command.PeerOfflinePause).After(bound), "the last pause was a whole one, so this case shows no cut")
 				break
 			}
-			fake.Set(want)
+			fake.Advance(want.Sub(fake.Now()))
 		}
-		fake.Set(bound)
+		fake.Advance(bound.Sub(fake.Now()))
 		got := testwait.Receive(t, "the wait's return at its bound", returned)
 		if !errors.Is(got.err, laterPeerOffline) || errors.Is(got.err, peerOffline) {
 			t.Fatalf("the wait at its bound returned %v, want the last run's peer-offline answer", got.err)
@@ -702,7 +718,7 @@ func TestTopologyApplyAppliesAgainWhileAPeerIsOffline(t *testing.T) {
 			{made: []reconcile.Change{revisions, durable}, err: peerOffline},
 			{made: []reconcile.Change{revisions, listener}},
 		}}
-		returned := startWait(testwait.Context(t), fake, io.Discard, apply)
+		returned := startWait(testwait.Context(t), fake, io.Discard, apply.apply)
 		fake.AwaitArmedAt(t, "the pause before the second apply", start.Add(command.PeerOfflinePause))
 		fake.Set(start.Add(command.PeerOfflinePause))
 		got := testwait.Receive(t, "the wait's return after the second apply", returned)
@@ -716,12 +732,23 @@ func TestTopologyApplyAppliesAgainWhileAPeerIsOffline(t *testing.T) {
 		apply := &standIn{answers: []applyRun{{err: peerOffline}}}
 		ctx, cancel := context.WithCancel(testwait.Context(t))
 		defer cancel()
-		returned := startWait(ctx, fake, io.Discard, apply)
+		returned := startWait(ctx, fake, io.Discard, apply.apply)
 		fake.AwaitArmed(t, "the pause before the second apply", 1)
 		cancel()
 		got := testwait.Receive(t, "the wait's return at its context's end", returned)
 		if !errors.Is(got.err, peerOffline) || !errors.Is(got.err, context.Canceled) {
 			t.Fatalf("the wait whose context ended returned %v, want the peer-offline answer and context.Canceled", got.err)
+		}
+		require.EqualValues(t, 1, apply.runs.Load())
+	})
+	t.Run("a context that ends as its pause ends", func(t *testing.T) {
+		t.Parallel()
+		apply := &standIn{answers: []applyRun{{err: peerOffline}}}
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		defer cancel()
+		_, err := command.ApplyWhilePeerOffline(ctx, &endingClock{now: start, end: cancel}, io.Discard, apply.apply)
+		if !errors.Is(err, peerOffline) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("the wait whose context ended with its pause returned %v, want the peer-offline answer and context.Canceled", err)
 		}
 		require.EqualValues(t, 1, apply.runs.Load())
 	})

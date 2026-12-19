@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -96,7 +95,12 @@ func IsPeerOffline(err error) bool {
 			return held.ErrCode == ErrCodeNoSuitablePeers && held.Description == peerOfflineDescription
 		case interface{ Unwrap() []error }:
 			joined := held.Unwrap()
-			return len(joined) > 0 && !slices.ContainsFunc(joined, func(err error) bool { return !IsPeerOffline(err) })
+			for _, each := range joined {
+				if !IsPeerOffline(each) {
+					return false
+				}
+			}
+			return len(joined) > 0
 		case interface{ Unwrap() error }:
 			err = held.Unwrap()
 		default:

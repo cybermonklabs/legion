@@ -469,7 +469,8 @@ const routeSettle = 2 * time.Second
 
 // routeSet is every member's route connections, each as member, route id and peer, sorted, and
 // whether they are settled: each member routes to both of its peers, and each route started at
-// least routeSettle ago. A route that registers again resets the peer's record on its member.
+// least routeSettle ago. The first route of a peer's pool that registers again resets the peer's
+// record on its member (internal/topology's IsPeerOffline).
 func (h *hub) routeSet() (string, bool, error) {
 	var set []string
 	for i := range h.monitors {

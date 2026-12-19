@@ -30,7 +30,9 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     anything or lowering a limit. While a run's only failure is a create, or an update that
     raises a stream's replicas, answered "no suitable peers for placement, peer offline" (error
     code 10005), as a hub answers for a moment after a member's route pool registers again, apply
-    runs again each second for up to 11 seconds, logging each such answer with the time.
+    runs again after each pause of 1 second, a chosen length, for up to 11 seconds: one STATSZ
+    interval of nats-server and one pause, a bound that holds for any pause longer than one run.
+    It logs each such answer with the time.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key. In fresh consumer-name mode a missing consumer Dispatch names afresh is reported as owed
@@ -230,17 +232,17 @@ func awaitAdmission(ctx context.Context, servers, tokenFile, seedFile string, wa
 const statszInterval = 10 * time.Second
 
 // peerOfflinePause is the pause between two applies while a run's only error is
-// reconcile.IsPeerOffline: the meta leader's record of a server changes only with that server's
-// STATSZ, and a server sends at most one STATSZ a second (defaultStatszRateLimit and limitStatsz,
-// server/events.go:105 and 1135-1147).
+// reconcile.IsPeerOffline. Its length is a choice: peerOfflineWait holds for any pause longer than
+// one run of apply, since the last apply then starts after the latest moment the peer's STATSZ can
+// come.
 const peerOfflinePause = time.Second
 
 // peerOfflineWait is how long after the first apply that ended on reconcile.IsPeerOffline the
 // command applies again. A server whose record the meta leader reset (reconcile.IsPeerOffline)
 // sends its next STATSZ within statszInterval of the reset, which came before that first answer,
-// and the last apply runs one peerOfflinePause after the latest moment that STATSZ can come. The
-// topology user holds no grant on $SYS, so a request's own answer is the one fact of that record
-// it can read, and applying again is the wait.
+// so no later than one peerOfflinePause before the wait ends. The topology user holds no grant on
+// $SYS, so a request's own answer is the one fact of that record it can read, and applying again
+// is the wait.
 const peerOfflineWait = statszInterval + peerOfflinePause
 
 // waitClock is the part of clock.Clock that applyWhilePeerOffline reads.
@@ -252,9 +254,9 @@ type waitClock interface {
 // applyWhilePeerOffline runs apply, and while a run ends on reconcile.IsPeerOffline it logs the
 // answer with the time on stderr and runs apply again after peerOfflinePause on c, until
 // peerOfflineWait has passed on c since the first such end, a last pause ending where that wait
-// does. It returns the
-// changes of every run, each once, in the order they were first made, and the last run's error,
-// its refusals among them; a ctx that ends during a pause adds ctx's error to that one.
+// does. It returns the changes of every run, each once, in the order they were first made, and the
+// last run's error, its refusals among them; a ctx that ends during a pause, or as it ends, adds
+// ctx's error to that one.
 //
 // Running reconcile.Apply whole again is safe: it reads each declared store before it writes it,
 // so a store one run made the next compares as one the hub held, and sends it nothing where it
@@ -282,7 +284,12 @@ func applyWhilePeerOffline(ctx context.Context, c waitClock, stderr io.Writer, a
 			return changes, err
 		}
 		fmt.Fprintf(stderr, "%s %v; applying again until %s\n", now.Format(time.RFC3339Nano), err, end.Format(time.RFC3339Nano))
-		if ended := c.Sleep(ctx, min(peerOfflinePause, end.Sub(now))); ended != nil {
+		ended := c.Sleep(ctx, min(peerOfflinePause, end.Sub(now)))
+		if ended == nil {
+			// Sleep can report its timer when ctx ended at the same moment.
+			ended = ctx.Err()
+		}
+		if ended != nil {
 			return changes, errors.Join(err, ended)
 		}
 	}
