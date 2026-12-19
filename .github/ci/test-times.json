@@ -1061,14 +1061,6 @@
       "uncached_seconds": 0,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/daemon:go_vet_darwin": {
-      "uncached_seconds": 82.8,
-      "uncached_runs": ["49384048764"]
-    },
-    "//packages/daemon:go_vet_e2e": {
-      "uncached_seconds": 17.2,
-      "uncached_runs": ["49384048764"]
-    },
     "//packages/daemon:gofmt": {
       "uncached_seconds": 8.4,
       "uncached_runs": ["49384048764"]
@@ -1455,14 +1447,6 @@
     },
     "//packages/envoy/infra/topology:topology_test": {
       "uncached_seconds": 115.8,
-      "uncached_runs": ["49384048764"]
-    },
-    "//packages/envoy/infra:go_vet_darwin": {
-      "uncached_seconds": 8.9,
-      "uncached_runs": ["49384048764"]
-    },
-    "//packages/envoy/infra:go_vet_live": {
-      "uncached_seconds": 3.9,
       "uncached_runs": ["49384048764"]
     },
     "//packages/envoy/infra:plugin_schema": {
@@ -1956,30 +1940,6 @@
     "//packages/envoy:edited_migrations": {
       "uncached_seconds": 3.1,
       "uncached_runs": ["49384059347"]
-    },
-    "//packages/envoy:go_vet_cipher_no_github": {
-      "uncached_seconds": 27.4,
-      "uncached_runs": ["49384048764"]
-    },
-    "//packages/envoy:go_vet_cipher_no_google": {
-      "uncached_seconds": 27.4,
-      "uncached_runs": ["49384048764"]
-    },
-    "//packages/envoy:go_vet_cipher_no_kubernetes": {
-      "uncached_seconds": 16.9,
-      "uncached_runs": ["49384048764"]
-    },
-    "//packages/envoy:go_vet_darwin": {
-      "uncached_seconds": 541.3,
-      "uncached_runs": ["49384059347"]
-    },
-    "//packages/envoy:go_vet_modellive_agentloop": {
-      "uncached_seconds": 12.1,
-      "uncached_runs": ["49384048764"]
-    },
-    "//packages/envoy:go_vet_moto_cipher": {
-      "uncached_seconds": 15.4,
-      "uncached_runs": ["49384048764"]
     },
     "//packages/envoy:gofmt": {
       "uncached_seconds": 9.1,
