@@ -203,10 +203,10 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 	if made {
 		return nil, nil
 	}
-	if _, err := store.TryWrite(ctx, tx, `alter table project_rank_orders alter column rank_order set default 'one_board_order'`); err != nil {
-		if errors.Is(err, store.ErrRowsBusy) {
-			return nil, &deliveryRankCutoverHeld{pool: s.deps.Store.Pool, table: err}
-		}
+	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', '500ms', true)`); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `alter table project_rank_orders alter column rank_order set default 'one_board_order'`); err != nil {
 		return nil, fmt.Errorf("make one_board_order the default of project_rank_orders.rank_order: %w", err)
 	}
 	var admitted bool
@@ -227,17 +227,8 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 		return nil, fmt.Errorf("read every project under the lock of project_rank_orders: %w", err)
 	}
 	owners := make([]model.Event, len(projects))
-	locks := make([]store.Owner, len(projects))
 	for i, key := range projects {
 		owners[i] = projectOwner(key).event("project.updated", model.DeliveryRankCutoverActor, nil)
-		locks[i] = store.ProjectOwner(key)
-	}
-	try, err := store.TryOwnerLocks(ctx, tx, locks...)
-	if err != nil {
-		return nil, fmt.Errorf("try every project's owner lock: %w", err)
-	}
-	if len(try.Locked) > 0 || len(try.Rows) > 0 {
-		return nil, &deliveryRankCutoverHeld{pool: s.deps.Store.Pool, locked: try.Locked, rows: try.Rows}
 	}
 	if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, fmt.Errorf("lock every project: %w", err)
