@@ -165,8 +165,9 @@ func TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason(t *
 // parseWithContractsSchema parses each payload, as the event log stores it, with
 // @legion/contracts' CheckStateChangedEventPayloadSchema, through bun, and fails the test where
 // the schema refuses one. bun is required, with packages/contracts' dependencies installed: under
-// Bazel the test's tools give both (bun, and the install bun_checkout publishes), and a plain `go
-// test` needs bun on PATH and `bun install` run at the repository's root.
+// Bazel the test's tools give the pinned bun, and its runfiles link the declared install's
+// node_modules beside the contracts sources (@bun_deps//:node_modules); a plain `go test` needs
+// bun on PATH and `bun install` run at the repository's root.
 func parseWithContractsSchema(t *testing.T, payloads ...[]byte) {
 	t.Helper()
 	bun, err := exec.LookPath("bun")
