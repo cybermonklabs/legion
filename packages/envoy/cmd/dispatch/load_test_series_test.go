@@ -312,17 +312,19 @@ func TestTheFinalLineHoldsARequestThatEndsAfterSIGTERM(t *testing.T) {
 		_, _ = w.Write([]byte("done"))
 	}, requests, nil))
 	rig := startStopRig(t, storetest.Open(t), registry, nil, handler, func() {}, nil)
+	_ = testwait.Until(t, "the server to accept a connection", func() (error, bool) {
+		conn, err := net.Dial("tcp", strings.TrimPrefix(rig.url, "http://"))
+		if err == nil {
+			_ = conn.Close()
+		}
+		return err, err == nil
+	})
 	answered := make(chan error, 1)
 	go func() {
-		var response *http.Response
-		var err error
-		for range 100 {
-			if response, err = http.Get(rig.url + "/slow"); err == nil {
-				_, _ = io.Copy(io.Discard, response.Body)
-				_ = response.Body.Close()
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
+		response, err := http.Get(rig.url + "/slow")
+		if err == nil {
+			_, _ = io.Copy(io.Discard, response.Body)
+			_ = response.Body.Close()
 		}
 		answered <- err
 	}()
