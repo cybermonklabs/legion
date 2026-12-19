@@ -1383,7 +1383,8 @@ func containEveryRoleCover(cover RoleCover, reviews string, microVM bool) error 
 // volume's reviews directory beside dir, with the /proc its sandbox allows), with a home of the
 // read's own on an empty filesystem of its own (workspaceReadHome), which it answers. Every jj of
 // the read then starts in the role's own unprivileged user namespace (nestedReadStarter), where
-// these covers are locked.
+// these covers are locked. The init of the pod's watchman is contained the same way over the
+// workspace it watches (Watchman), and starts watchman and every command of its first steps there.
 func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (string, error) {
 	// A workspace outside a state directory's layout has no reviews directory beside it, and the
 	// read's guards refuse it (workspace.GuardJJ).
