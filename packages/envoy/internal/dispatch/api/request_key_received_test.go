@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -180,5 +181,55 @@ func TestAKeyedUploadSaysHowMuchOfItsBodyHasArrivedWhileItArrives(t *testing.T) 
 	}
 	if after, _ := asked("v1", "alice"); after.Code != http.StatusNotFound {
 		t.Fatalf("once the upload was answered: status=%d body=%s, want 404", after.Code, after.Body.String())
+	}
+}
+
+// An upload the keyed layer answers before reading it whole has the rest of its body read and
+// discarded outside the count (drainBeforeAnswer), so its count ends with that answer rather than
+// stand at what the layer had read while the rest still arrives. Here the layer cannot spool the
+// body past the megabyte it holds in memory, and the ask made while the rest arrives is answered
+// 404.
+func TestAKeyedUploadAnsweredBeforeItsBodyIsReadWholeIsNoLongerCounted(t *testing.T) {
+	// Not parallel: it sets the environment variable TMPDIR of the whole process (t.Setenv).
+	handler, _, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
+	issue := createArtifactIssue(t, handler)
+	body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": "unspooled.bin"}, "unspooled.bin",
+		"application/octet-stream", bytes.Repeat([]byte("a"), 2<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := body.Bytes()
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	reader, writer := io.Pipe()
+	// A failure part way leaves the drain reading the pipe: closing it ends that read.
+	testcleanup.Add(t, func() { writer.CloseWithError(io.ErrUnexpectedEOF) })
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", reader)
+	request.ContentLength = int64(len(whole))
+	request.Header.Set("Content-Type", bodyType)
+	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set(contracts.IdempotencyKeyHeader, "unspooled-upload")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		answered <- response
+	}()
+	// The pipe's write returns once every byte it sent was read, and the bytes past the layer's
+	// megabyte are read only by the drain, which begins after the layer gave its answer.
+	part := keyedBodyInMemory + 512<<10
+	if _, err := writer.Write(whole[:part]); err != nil {
+		t.Fatal(err)
+	}
+	if asked := dispatchRequest(t, handler, http.MethodGet, "/api/v1/request-keys/unspooled-upload/received", nil, "alice"); asked.Code != http.StatusNotFound {
+		t.Fatalf("asked while the rest of the body is discarded: status=%d body=%s, want 404", asked.Code, asked.Body.String())
+	}
+	if _, err := writer.Write(whole[part:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if response := testwait.Receive(t, "the upload's answer", answered); response.Code != http.StatusInternalServerError {
+		t.Fatalf("the upload the layer could not spool: status=%d body=%s, want 500", response.Code, response.Body.String())
 	}
 }

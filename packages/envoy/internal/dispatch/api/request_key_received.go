@@ -12,14 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// receivingBodies tracks each caller's keyed request bodies while this process reads them.
-// A body leaves at EOF, a read error, Close, or the end of its request, if that comes first.
-// A client holds each attempt of a write to a silence bound, and sees its body go out only as its
-// connection takes it, into buffers that hold megabytes ahead of the line; so while it waits it
-// asks GET /api/v2/request-keys/{key}/received, or its /api/v1 path, whether the body still
-// arrives (envoy-client's #askReceived, the page's askReceived), and only a number that grew
-// restarts its bound. The answer is this process's own: a body another process reads is answered
-// 404 here, which tells the client nothing, and its bound runs on as it did before the route.
+// receivingBodies tracks each caller's keyed request bodies while this process reads them, for
+// GET /api/v2/request-keys/{key}/received, whose row says who asks it and why.
+// A body leaves at EOF, a read error, Close, or the end of its request, if that comes first; the
+// keyed layer also ends the count of a body it answers before reading it whole (keyedWrites).
+// The answer is this process's own: a body another process reads is answered 404 here, which
+// tells the client nothing, and its bound runs on with no count from Dispatch.
 type receivingBodies struct {
 	mu     sync.Mutex
 	bodies map[receivingKey][]*receivingBody
