@@ -1421,6 +1421,7 @@ MODULES = {
         "Cores.Workflow.ProgressWrites",
     ],
     "Cores.Workflow.ProgressJoinedHead": [
+        "Cores.Workflow.FirstJoinRules",
         "Cores.Workflow.ProgressHeads",
     ],
     "Cores.Workflow.ProgressKept": [
