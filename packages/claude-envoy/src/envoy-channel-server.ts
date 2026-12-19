@@ -405,7 +405,8 @@ export interface ChannelDelivery {
    * is posted), and `true` without a write for an event whose card the session already has.
    * A returned slash command gives the relay a separate promise for its Dispatch settlement.
    * `late` is a relay frame delivered before or stored before the current epoch
-   * (`ConsumerFrame.late`): a late BTW is suppressed.
+   * (`ConsumerFrame.late`): a late BTW is suppressed, and resolves `"passed over"`, so the relay
+   * settles its claim and no later copy of it runs.
    * A relay supplies its lifetime and tracks when each frame starts handoff.
    */
   enqueue(
@@ -424,7 +425,7 @@ interface ChannelDeliveryFrame {
   readonly deliveryKey?: string | undefined
 }
 
-type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused"
+type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused" | "passed over"
 
 /**
  * The delivery path of a running session, which also shows Envoy's own notices on the same
@@ -1125,7 +1126,7 @@ export function createChannelDelivery(input: {
         )
         return tail.then(() => false)
       }
-      if (late === true && passOverLateBtw(rendered)) return tail.then(() => false)
+      if (late === true && passOverLateBtw(rendered)) return tail.then(() => "passed over" as const)
       const checkSession = (): void => {
         if (recipient !== input.identity.id) {
           throw new Error(
@@ -1905,8 +1906,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     } finally {
       owner.handoffs.delete(handoff)
     }
-    if (outcome === "withdrawn" || outcome === "refused") {
-      // A lost `done` can bring the frame back, but it never becomes a card or ledger entry.
+    if (outcome === "withdrawn" || outcome === "refused" || outcome === "passed over") {
+      // A lost `done` can bring the frame back, or a restart at the ack floor can send again one
+      // acked out of order, but it never becomes a card or ledger entry: the settled claim answers
+      // that copy `done`.
       claim.settle()
       frame.done()
       owner.delivery.persist()
