@@ -1,0 +1,14 @@
+kind: Fixed
+body: >-
+  `TestRunReportsTheCommandsOwnFailureNotATimeoutWhenAChildHoldsItsOutputPastTheDeadline`
+  and the exit-3 subtest of
+  `TestRunCommandReportsTheCommandsOwnExitWhenAChildHoldsItsPipesPastIt`
+  now use a fake clock.
+  A `setsid` `testexec.PipeHolder` child holds the output pipes until its
+  lifeline closes.
+  The tests advance the clock only after the command is reaped.
+  The exit-0 subtest uses no fake clock and receives the command's answer
+  before waiting for the child's mark.
+time: 2026-12-09T06:33:56Z
+custom:
+  Issue: pr8355

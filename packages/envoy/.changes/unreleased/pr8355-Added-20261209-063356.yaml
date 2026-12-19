@@ -1,0 +1,12 @@
+kind: Added
+body: >-
+  Added the cross-module `PipeHolder` and `PipeHolderMark` fixture helpers
+  to `packages/envoy/testexec`.
+  `NewPipeLifeline`, `PipeLifeline.Attach`, and `PipeLifeline.Release` keep
+  the holder alive through a pipe, then release it without polling.
+  Only the read end passes to the child as fd 3, so test-process death also
+  releases the holder.
+  Callers retain their choice of `setsid` or plain-`sh` process-group ownership.
+time: 2026-12-09T06:33:56Z
+custom:
+  Issue: pr8355
