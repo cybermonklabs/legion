@@ -19,6 +19,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import {
+  type APIResponse,
   type BrowserContext,
   expect,
   type Locator,
@@ -464,25 +465,30 @@ export async function removeDocumentRow(id: string): Promise<void> {
  * document - is held in the browser; that read then goes on to the server and meets what `meet`
  * changed. Answers the server's answer to that read. This is how a page meets a change at its
  * admission: one between the page's read of the document's address and its read of the text.
+ *
+ * The held read itself takes the server's answer (`route.fetch`), and that one answer is what the
+ * page receives (`route.fulfill`) and what this returns: the row reads the answer the page got, from
+ * the row's side. Read from the page's side instead, its body can be gone: a page done with the
+ * read before Playwright asks the browser for the body leaves the browser none
+ * (`Network.getResponseBody`: "No data found for resource with given identifier"), and the row then
+ * read the answer as one with no code.
  */
 export async function admissionMeets(
   page: Page,
   id: string,
   navigate: () => Promise<unknown>,
   meet: () => Promise<unknown>
-): Promise<Response> {
+): Promise<APIResponse> {
   const path = `/api/v1/artifacts/${id}/text`;
   const { held } = await holdFirstRequest(page, new RegExp(`${path}(\\?|$)`, "u"), {
     method: "GET",
   });
-  const answered = page.waitForResponse(
-    (response) => response.request().method() === "GET" && new URL(response.url()).pathname === path
-  );
   await navigate();
   const route: Route = await held;
   await meet();
-  await route.continue();
-  return answered;
+  const answer = await route.fetch();
+  await route.fulfill({ response: answer });
+  return answer;
 }
 
 /** `admissionMeets` with the removal of the document (`removeDocumentRow`): how a page meets a
@@ -492,7 +498,7 @@ export function admissionMeetsRemoval(
   page: Page,
   id: string,
   navigate: () => Promise<unknown>
-): Promise<Response> {
+): Promise<APIResponse> {
   return admissionMeets(page, id, navigate, () => removeDocumentRow(id));
 }
 

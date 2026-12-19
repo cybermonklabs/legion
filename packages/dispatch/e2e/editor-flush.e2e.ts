@@ -21,7 +21,12 @@ import {
   storedRows,
   storedTree,
 } from "./kept-edits";
-import { appendIssueEvent, type DocumentApi, deleteDocument, restoreDocument } from "./safe-delete";
+import {
+  appendIssueEvent,
+  type DocumentApi,
+  deleteDocument,
+  restoreAnnounced,
+} from "./safe-delete";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -307,7 +312,9 @@ for (const input of INPUTS) {
   });
 
   // SLOW(>=2s): the document is deleted and restored while the page's read of the text is held,
-  // and the page opens a fresh copy at the new count.
+  // and the page opens a fresh copy at the new count. The restore appends its artifact.restored, as
+  // a real one does: a read of the page's own that met the delete is read again on it
+  // (`restoreAnnounced`).
   test(`safe delete: flush: an input-method composition or a character meets a 4410 close and ends in a saved row the panel shows (${input.kind})`, async ({
     browser,
   }) => {
@@ -335,7 +342,7 @@ for (const input of INPUTS) {
         .poll(async () => (await sockets())[0]?.closedWith, { message: "the page gets 4410" })
         .toBe(DOCUMENT_DELETED_CLOSE_CODE);
       await expectSavedRow(page, document.id, input.text, input.saved);
-      await restoreDocument(stack, document.id);
+      await restoreAnnounced(stack, document);
       await reads.release();
       await page.getByTestId("kept-edits-link").click();
       const panel = keptEditsPanel(page);
