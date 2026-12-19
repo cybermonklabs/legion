@@ -848,7 +848,7 @@ Its checks then count as in review mode, but for the approval check itself, whic
 A pull request in the merge queue stays ready by its place there in both modes.
 
 The conflict worker returns both `forward_merge_only` and `base_merges_only` for each approval-to-head range.
-The former still accepts only clean base merges with their clean trees; the latter accepts every two-parent base merge whatever tree it records: a clean merge, a conflict resolution, or a merge that adds another edit.
+The former still accepts only clean base merges with their clean trees; the latter accepts every two-parent base merge whatever tree it records: a clean merge, a conflict resolution, or a merge that adds another edit. A two-parent commit beside a base commit the branch already holds brings nothing in, and both fields accept it only where it records the branch's own tree, so it hides no edit.
 The window carries an approval when either field is true, so a worker built before `base_merges_only` was added still proves clean carry during a rolling release.
 The worker's `conflict_merges` list keeps its existing meaning, but review-mode carry no longer reads it.
 An unanswered pair leaves only the approvals that need it unread; an approval at the head needs no worker proof.

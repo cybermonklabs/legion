@@ -221,6 +221,7 @@ Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares 
 For each forward-merge pair, both rules require `from` to be an ancestor of `to`.
 They examine the commits reachable from `to` that neither `from` nor `base` reaches (`git rev-list from..to ^base`).
 Each commit must have exactly two parents, at least one of which `base` reaches, in either parent position.
+A commit beside a parent the branch already holds brings no `base` commit in: both rules accept it only where it records the tree of its other parent, so it hides no edit.
 `forward_merge_only` is true only when every re-merge of those parents is clean and writes the commit's recorded tree.
 `base_merges_only` accepts each such merge whatever tree it records: one whose parents conflict when re-merged, and one whose tree differs from the tree a clean re-merge writes.
 Both rules reject ordinary commits and merges of three or more parents.
