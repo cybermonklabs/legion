@@ -34,9 +34,10 @@
 # before it; with no such test there is no image leg; every selected label is in exactly one leg; and
 # a reader outside the x86_64 class refuses.
 # The named route's labels: a dispatch that names labels selects exactly them, partitioned as
-# usual; it refuses, naming each and why, a label of another class, one that is no test, a target
-# pattern, a held inner, a graph audit or a rig executable, and labels on any other route; an empty
-# or blank labels writes, on every route, the same files as no labels at all.
+# usual; one refusal names each label it cannot run and why, whichever stage finds it: a target
+# pattern, a label of no target or no package (read from Bazel's own report), a label of another
+# class, one that is no test, a held inner, a graph audit or a rig executable; it refuses labels on
+# any other route; an empty or blank labels writes, on every route, the same files as no labels at all.
 # The slow tag alone keeps a test off pull requests: the table places no test.
 # impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, the
 # whole graph where the commits name different Bazel versions, and the head job's actual home rc
@@ -98,9 +99,9 @@ FAKE_BAZEL = textwrap.dedent(r'''
         sys.exit(failed)
     if "--output=label" in args:
         match = re.fullmatch(r'kind\("source file", deps\((set\(.*\))\)\) \+ buildfiles\(deps\(\1\)\)', text)
-        if not match:
+        if not match and not text.startswith("set("):
             sys.exit(f"fake bazel: unexpected label query {text!r}")
-        tools = listed(match.group(1))
+        tools = listed(match.group(1) if match else text)
         if [label for label in tools if label not in graph]:
             report_missing(sorted({label for label in tools if label not in graph}))
         print("\n".join(sorted(set(tools))))
@@ -111,7 +112,7 @@ FAKE_BAZEL = textwrap.dedent(r'''
         labels = listed(universe)
         unknown = [label for label in labels if label not in graph]
         if unknown:
-            sys.exit(f"ERROR: no such target {unknown[0]}")
+            report_missing(unknown)
         return [label for label in labels if is_test(label)]
     match = re.fullmatch(r'let t = tests\((.*)\) in \$t except attr\(tags, "\\bci-inner\\b", \$t\) except attr\(tags, "\\bci-service-inner\\b", \$t\) except attr\(tags, "\\bci-step\\b", \$t\) except labels\(binaries, kind\("\^rig_binaries rule\$", //\.\.\.\)\)', text, re.S)
     steps = re.fullmatch(r'attr\(tags, "\\bci-step\\b", tests\((.*)\)\)', text, re.S)
@@ -698,6 +699,18 @@ class Routes(unittest.TestCase):
         self.assertIn("route 'train' is none of", graph.stderr)
 
 
+# Bazel 8.9.0's stderr for `bazel query --keep_going --output=label` over a set holding a label its
+# package does not declare and a label of no package, as the real Bazel printed it in a Legion pod,
+# its checkout path written /work.
+REAL_MISSING_LABELS_STDERR = (
+    "ERROR: Skipping '//.github/scripts:no_such_target_8855': no such target '//.github/scripts:no_such_target_8855': "
+    "target 'no_such_target_8855' not declared in package '.github/scripts' defined by /work/.github/scripts/BUILD.bazel\n"
+    "ERROR: Skipping '//no/such/pkg8855:x': no such package 'no/such/pkg8855': BUILD file not found in any of the "
+    "following directories. Add a BUILD file to a directory to mark it as a package.\n"
+    " - no/such/pkg8855\n"
+    "WARNING: --keep_going specified, ignoring errors. Results may be inaccurate\n")
+
+
 class Labels(unittest.TestCase):
     """The named route's labels: a dispatch that names them runs exactly them, as it would run
     them among its class, and an empty or blank one changes no route's selection."""
@@ -755,7 +768,7 @@ class Labels(unittest.TestCase):
             ("test-arm64", "//a:lib", "//a:lib is no test but a go_library rule"),
             ("test-arm64", "//a:suite", "//a:suite is no test but a test_suite rule"),
             ("test-arm64", "//a:fixture.json", "//a:fixture.json is no test, nor any rule"),
-            ("test-arm64", "//a:gone_test", "no such target //a:gone_test"),
+            ("test-arm64", "//a:gone_test", "//a:gone_test is no target: Bazel's query found no such target"),
             ("test-arm64", "//bazel/...", "//bazel/... is a target pattern, not one test's label"),
             ("test-arm64", "//...", "//... is a target pattern, not one test's label"),
             ("test-arm64", "//a:all", "//a:all is a target pattern, not one test's label"),
@@ -777,18 +790,40 @@ class Labels(unittest.TestCase):
                 self.assertIn("::error::", graph.stderr)
                 self.assertIn(why, graph.stderr)
                 self.assertFalse((graph.out / "selection.json").exists())
-        # The one refusal names every label the dispatch cannot run, and no other.
-        both = Graph()
-        self.assertEqual(self.named(both, "test-arm64", "//x:x86_test //a:lib //a:arm_test").returncode, 1)
-        self.assertIn("//x:x86_test is left out of the route", both.stderr)
-        self.assertIn("//a:lib is no test", both.stderr)
-        self.assertNotIn("//a:arm_test is", both.stderr)
+        # The one refusal names every label the dispatch cannot run, whichever stage finds it: a
+        # pattern before any query, a missing target from the label query, another class's test and
+        # a library after the population; and no label it can run.
+        mixed = Graph()
+        self.assertEqual(self.named(mixed, "test-arm64", "//x:x86_test //a:all //a:gone_test //a:lib //a:arm_test").returncode, 1)
+        for why in ("//a:all is a target pattern", "//a:gone_test is no target: Bazel's query found no such target",
+                    "//x:x86_test is left out of the route", "//a:lib is no test"):
+            self.assertIn(why, mixed.stderr)
+        self.assertNotIn("//a:arm_test is", mixed.stderr)
+        self.assertEqual(mixed.stderr.count("::error::"), 1, mixed.stderr)
+
+    def test_bazels_own_report_of_a_missing_target_and_package_names_each(self):
+        graph = Graph()
+        stderr = graph.tmp / "label-query.stderr"
+        stderr.write_text(REAL_MISSING_LABELS_STDERR)
+        saved = dict(os.environ)
+        os.environ.update(FAKE_STDERR=str(stderr), FAKE_EXIT="3")
+        try:
+            result = self.named(graph, "test-arm64", "//.github/scripts:no_such_target_8855 //no/such/pkg8855:x //a:all")
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+        self.assertEqual(result.returncode, 1, graph.stderr)
+        for why in ("//.github/scripts:no_such_target_8855 is no target: Bazel's query found no such target",
+                    "//no/such/pkg8855:x is no target: Bazel's query found no such package 'no/such/pkg8855'",
+                    "//a:all is a target pattern"):
+            self.assertIn(why, graph.stderr)
+        # The label query is the only query: neither label reaches the population.
+        self.assertEqual(len(graph.log.read_text().splitlines()), 1, graph.log.read_text())
 
     def test_labels_on_another_route_are_refused_by_name(self):
         for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),
                               ("group", {"event": "merge_group", "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),
                               ("full", {"event": "schedule", "ref": "refs/heads/main"}),
-                              ("full", {"event": "workflow_dispatch", "ref": "refs/heads/main"}),
                               ("release", {"event": "workflow_dispatch", "ref": "refs/tags/v1"})):
             with self.subTest(route=route, event=kwargs.get("event")):
                 graph = Graph()

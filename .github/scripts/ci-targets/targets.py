@@ -456,10 +456,37 @@ def read_labels(words):
     return sorted(labels), refused
 
 
-def labelled(labels, tests, steps, job):
+def known_labels(labels):
+    """labels without those the graph holds no target for, and why each of those is none. With
+    --keep_going Bazel's query names every missing label and package (query_failure); a failed query
+    that names none of labels refuses as it is."""
+    if not labels:
+        return labels, []
+    expression = quoted_set(labels)
+    result = run_query(expression, output=("--output=label",))
+    if result.returncode == 0:
+        return labels, []
+    failure = query_failure(result, expression)
+    packages = {package.removeprefix("@@").removeprefix("//") for package in failure.packages}
+    known, refused = [], []
+    for label in labels:
+        package = label[2:].partition(":")[0]
+        if label in failure.targets:
+            refused.append(f"{label} is no target: Bazel's query found no such target")
+        elif package in packages:
+            refused.append(f"{label} is no target: Bazel's query found no such package '{package}'")
+        else:
+            known.append(label)
+    if not refused:
+        raise failure
+    return known, refused
+
+
+def labelled(labels, tests, steps, job, refused):
     """The rules of tests and steps (population and step_tests over labels) that labels names, the
     named route's population: a test_suite's tests are not named by it. Each label the route of job
-    cannot run refuses the selection, named with why: one it leaves out (another class's, a graph
+    cannot run refuses the selection, in one refusal with refused, the reasons of the stages before
+    (read_labels, known_labels), each named with why: one it leaves out (another class's, a graph
     audit, a shared image), one that is no test, a held inner and a rig's executable."""
     tests = {label: rule for label, rule in tests.items() if label in labels}
     steps = {label: rule for label, rule in steps.items() if label in labels}
@@ -484,8 +511,9 @@ def labelled(labels, tests, steps, job):
                           f"with its own selection")
         else:
             why[label] = f"{label} is no test but a {rule['kind']} rule"
-    if why:
-        raise cannot_run(job, [why[label] for label in labels if label in why])
+    reasons = refused + [why[label] for label in labels if label in why]
+    if reasons:
+        raise cannot_run(job, reasons)
     return tests, steps
 
 
@@ -747,9 +775,9 @@ def select(args):
                   "any test runs, so every test is selected", file=sys.stderr)
             universe = None
     elif words:
-        universe, refused = read_labels(words)
-        if refused:
-            raise cannot_run(args.job, refused)
+        labels, refused = read_labels(words)
+        universe, missing = known_labels(labels)
+        refused += missing
     else:
         # group (a merge group, the train or the merge bot's dispatch) requests every required
         # test, as full does, and Bazel's test cache answers the ones the change did not touch: root R6.
@@ -757,7 +785,7 @@ def select(args):
     tests = population(universe)
     steps = step_tests(universe)
     if words:
-        tests, steps = labelled(universe, tests, steps, args.job)
+        tests, steps = labelled(universe, tests, steps, args.job, refused)
     if args.route == "pull_request" and not tests and changed:
         # Every tracked file is data of a //:tree check (//.github/scripts:check_private_names among
         # them), so a change always reaches a test: an empty answer means bazel-diff saw less than
