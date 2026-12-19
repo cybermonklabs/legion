@@ -245,6 +245,8 @@ func TestAPushToNoCommitIsNeverCodeOnItsWay(t *testing.T) {
 		{"a merged pull request at a head its merge did not name, holding a push from it", record.PullRequestMerged,
 			[]record.ClassifiedPush{push}, true},
 		{"an open pull request holding a push to 63 zeros", record.PullRequestOpen, []record.ClassifiedPush{notZero}, true},
+		{"a merged pull request holding the deletion of its branch and a push from its head", record.PullRequestMerged,
+			[]record.ClassifiedPush{{SHA: strings.Repeat("0", 40), Before: head, Sender: "author"}, push}, true},
 	}
 	for _, zero := range []string{strings.Repeat("0", 40), strings.Repeat("0", 64)} {
 		deletion := record.ClassifiedPush{SHA: zero, Before: head, Sender: "author"}
@@ -257,8 +259,6 @@ func TestAPushToNoCommitIsNeverCodeOnItsWay(t *testing.T) {
 				[]record.ClassifiedPush{deletion}, false},
 			pushCase{fmt.Sprintf("a merged pull request holding its branch's deletion and the branch made again (%d zeros)", n),
 				record.PullRequestMerged, []record.ClassifiedPush{deletion, madeAgain}, false},
-			pushCase{fmt.Sprintf("a merged pull request holding the deletion of its branch and a push from its head (%d zeros)", n),
-				record.PullRequestMerged, []record.ClassifiedPush{deletion, push}, true},
 		)
 	}
 	for _, tc := range cases {

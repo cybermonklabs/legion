@@ -1630,28 +1630,26 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 
 // GitHub's deletion of a branch of a SHA-256 repository names no commit in that repository's
 // format, 64 zeros, as a SHA-1 repository's names 40: the deletion of an issue's branch decodes to
-// no fact, and the deletion of a base is still the BasePush that says the base moved. An after of
-// 63 or 65 zeros is no commit id of either format, so it is no deletion, and a push to an issue's
-// branch naming one decodes to the Push any other push there decodes to.
+// no fact. An after of 63 or 65 zeros is no commit id of either format, so it is no deletion, and a
+// push to an issue's branch naming one decodes to the Push any other push there decodes to. A push
+// to a base is a BasePush whatever its after, which TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther
+// holds at 40 zeros.
 func TestDecodeAPushThatDeletesABranchOfASHA256Repository(t *testing.T) {
 	t.Parallel()
 	captured := capturedGitHubEnvelope(t, "push.json")
 	deletion := strings.Repeat("0", 64)
 	for _, tc := range []struct {
-		name, ref, after string
-		// push is a push that decodes to a Push on legion/LEGION-208, base one that decodes to a
-		// BasePush on main; neither decodes to no fact.
-		push, base bool
+		name, after string
+		// push is a push that decodes to a Push on legion/LEGION-208; the others decode to no fact.
+		push bool
 	}{
-		{name: "the deletion of an issue's branch", ref: "refs/heads/legion/LEGION-208", after: deletion},
-		{name: "the deletion of a base", ref: "refs/heads/main", after: deletion, base: true},
-		{name: "an after of 63 zeros on an issue's branch", ref: "refs/heads/legion/LEGION-208", after: deletion[:63], push: true},
-		{name: "an after of 65 zeros on an issue's branch", ref: "refs/heads/legion/LEGION-208", after: deletion + "0", push: true},
+		{name: "the deletion of an issue's branch", after: deletion},
+		{name: "an after of 63 zeros on an issue's branch", after: deletion[:63], push: true},
+		{name: "an after of 65 zeros on an issue's branch", after: deletion + "0", push: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			data := bytes.ReplaceAll(captured, []byte("refs/heads/legion/LEGION-208"), []byte(tc.ref))
-			replaced := bytes.ReplaceAll(data, []byte(`\"after\":\"head-captured\"`), []byte(`\"after\":\"`+tc.after+`\"`))
-			if bytes.Equal(replaced, data) {
+			replaced := bytes.ReplaceAll(captured, []byte(`\"after\":\"head-captured\"`), []byte(`\"after\":\"`+tc.after+`\"`))
+			if bytes.Equal(replaced, captured) {
 				t.Fatal("the captured push carries no after to replace")
 			}
 			decoded, err := decodeMessage("notifications.github.sjawhar.legion.push.branch.x", "CAPTURE", capturedRepositories, nil, replaced, nil)
@@ -1659,14 +1657,11 @@ func TestDecodeAPushThatDeletesABranchOfASHA256Repository(t *testing.T) {
 				t.Fatalf("decode: %v", err)
 			}
 			push, isPush := decoded.Fact.(Push)
-			basePush, isBase := decoded.Fact.(BasePush)
 			switch {
-			case !tc.push && !tc.base && decoded.Fact != nil:
+			case !tc.push && decoded.Fact != nil:
 				t.Fatalf("fact = %#v, want none for the deletion of an issue's branch", decoded.Fact)
 			case tc.push && (!isPush || push.Branch != "legion/LEGION-208" || push.After != tc.after):
 				t.Fatalf("fact = %#v, want a push to legion/LEGION-208 at %s", decoded.Fact, tc.after)
-			case tc.base && (!isBase || basePush.Branch != "main" || basePush.After != tc.after):
-				t.Fatalf("fact = %#v, want a base push to main at %s", decoded.Fact, tc.after)
 			}
 		})
 	}

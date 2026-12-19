@@ -77,20 +77,24 @@ func TestMigration20261218221850TakesASHA256Head(t *testing.T) {
 
 // Each check 20261218221850 writes spells commitid.Pattern out, and each must take exactly the
 // heads commitid.Valid takes. Each check, as the store holds it (pg_get_constraintdef), is copied
-// onto a temporary table of the columns it reads, and a row of each head built from
-// commitid.Formats() is inserted there: for each format an id of its length, one digit shorter and
-// one longer, in upper case, holding a `g`, and with a trailing newline, and the empty string. A row
-// is taken exactly where commitid.Valid takes its head, so a format the table gains changes the
-// rows with it, and a check that drifts from the Go value fails.
+// onto a temporary table of the columns it reads, and a row of each probe head is inserted there:
+// lower-case hex of every length from 0 to headProbeDigits, a bound fixed here rather than read from
+// commitid's table, so a length the table drops or gains is probed all the same; and for each
+// format an id of its length in upper case, holding a `g`, and with a trailing newline. A row is
+// taken exactly where commitid.Valid takes its head, so a check that drifts from the Go value, in
+// either direction, fails.
 func TestMigration20261218221850HoldsEachHeadCheckToCommitIDPattern(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
-	heads := []string{""}
+	const headProbeDigits = 130
+	var heads []string
+	for n := 0; n <= headProbeDigits; n++ {
+		heads = append(heads, strings.Repeat("a", n))
+	}
 	for format := range commitid.Formats() {
 		n := format.HexLength()
-		heads = append(heads, strings.Repeat("a", n), strings.Repeat("a", n-1), strings.Repeat("a", n+1),
-			strings.Repeat("A", n), strings.Repeat("a", n-1)+"g", strings.Repeat("a", n)+"\n")
+		heads = append(heads, strings.Repeat("A", n), strings.Repeat("a", n-1)+"g", strings.Repeat("a", n)+"\n")
 	}
 	// A temporary table is its session's alone, so every statement runs on one connection.
 	conn := openWayBackConn(t, store).conn
