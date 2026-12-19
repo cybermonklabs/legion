@@ -165,3 +165,25 @@ type detachedWorker struct{ detached duty.Work }
 func (s *detachedWorker) UnrecordedDetached() {
 	s.detached.Go(func() {})
 }
+
+func ConnOfAStoreTransaction(ctx context.Context, db *store.Pool) (byte, error) {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	return tx.Conn().PgConn().TxStatus(), nil
+}
+
+func ConnAsAValue(tx pgx.Tx) func() *pgx.Conn { return tx.Conn }
+
+func LargeObjectsOfATransaction(tx pgx.Tx) pgx.LargeObjects { return tx.LargeObjects() }
+
+func ConnOfATransactionsRows(ctx context.Context, tx pgx.Tx) error {
+	rows, err := tx.Query(ctx, `select 1`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	return rows.Conn().Ping(ctx)
+}
