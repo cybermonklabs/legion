@@ -451,17 +451,7 @@ func TestTextIsCutToItsValidPrefixAndLosesItsNulBytes(t *testing.T) {
 func TestAMarkerEnvelopeStoresTheRunBodyOmitted(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
-	marker := func(body []byte, seq uint64) Message {
-		decoded := map[string]any{}
-		if err := json.Unmarshal(body, &decoded); err != nil {
-			t.Fatal(err)
-		}
-		guid := fmt.Sprintf("delivery-%d", seq)
-		envelope := contracts.GithubCIMarkerEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: guid, Body: decoded},
-			2_000_000, "past the hub's max payload of 1048576 bytes")
-		return Message{Subject: envelope.Topic, Kind: contracts.GithubCheckRun, StreamEpoch: testEpoch, StreamSeq: seq,
-			PublishedAt: at(seq), ID: guid, Envelope: envelope}
-	}
+	marker := func(body []byte, seq uint64) Message { return markerOf(t, body, seq) }
 
 	lacking := newTestRun(7901)
 	apply(t, pool, marker(recorded(t, "completed", lacking, nil), 10))
