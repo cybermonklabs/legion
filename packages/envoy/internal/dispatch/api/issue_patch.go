@@ -656,9 +656,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		// (patchHold): a move whose plan turned ordinary since plans again rather than wait for the
 		// lock here.
 		if input.Rank != nil && !rankPlan.Equal {
-			if !hold.rankKey {
-				return issueWriteResult{}, boardrank.ErrPlanChanged
-			}
 			if err := boardrank.Lock(ctx, tx, project); err != nil {
 				return issueWriteResult{}, err
 			}
