@@ -1,4 +1,5 @@
 import Cores.Workflow.Step
+import Cores.Workflow.ReviewHandler
 
 /-!
 # The engine's fact over one issue, as the runner applies it
@@ -349,6 +350,44 @@ waits for nothing). The engine's review moves follow Go's `transition`, which ha
 fact (`startWith`, `workflow/effects_starts.go:34-114` at 1f57adef), as `engineMove` leaves its start owed. -/
 def handedOff (s s' : State) : List (String × Int64) := (idleSteps s').filter fun p => p ∉ idleSteps s
 
+/-- The engine's settle of task `task`'s review round on the row the record holds, with no new decision
+(`settleRound`, `workflow/review.go:1733-1735`, its body `settleReview` at `:1737-1809`, at #10082's head
+dd2687611432), on the engine's own copy of that body (`engineSettleReview`, `ReviewHandler.lean`): where the round is
+open, a request for changes rejects it (the engine's `rejectedAttestation` for a task on an attesting plan, then the
+return), an approval passes the review step and moves the task on, and a stuck round writes its told marks or clears its
+deferral. The engine settles a round so after a push, a draft change or a merge (`reaskRound`,
+`workflow/pullrequest.go:799-830`, called at `:627`, `:629`, `:710`, `:739`, `:1077`, `:1144` and
+`workflow/links.go:605`), after a held batch (`settleRoundsAfter`, `pullrequest.go:873-905`, called at `:663`, `:1886`
+and `workflow/resume.go:229`), at the read of a merge state (`review.go:433`, `:1354`) and at a retry in reviewing
+(`workflow/engine_retry.go:516-517`). The round as the fact found it (`before`), who the notice says acted (`said`)
+and whether the reviewer answered (`answered`) are the caller's, so the write admits any. Where Go errs the fact's
+transaction rolls back (`engineSettleReview` is `none`), and the record keeps `s`. -/
+def roundSettle (s : State) («at» : Core.Time) (task : String) (before : Round) (said : String) (answered : Bool) :
+    State × List Effect :=
+  let (ti, found) := taskIndex s.tasks task
+  if !found then (s, []) else
+  let t := s.tasks.getD ti default
+  match engineSettleReview { s, effects := [], «at» } ti (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer)
+      before said answered with
+  | some st => (st.s, st.effects)
+  | none => (s, [])
+
+/-- The task `task`'s own evidence at its place is no newer than its join attempt and its reviewer's latest run: where
+the plan attests, the task implements and its place's step attests at or past its last implementation step, a stored
+own row's attempt is below the task's join attempt, or equal with its entry at most the entry of the reviewer's latest
+run there. Go keeps it: `entryRunOn` reads the latest entry of the role's place at the generation
+(`workflow/attestation.go:172`, `workflow/engine_workers.go:191-209`); every own row at that position is written by a
+run at that place at its entry and the task's join attempt then (`attestation.go:194-195`, `review.go:1066-1070`);
+`PutAttestation` keeps the newer of two by attempt, then entry (`record/attestations.go:282-296`); join attempts only
+rise (`record/plan_tasks.go:245-259`). -/
+def RoundFresh (s : State) (task : String) : Prop :=
+  let T := s.tasks.getD (taskIndex s.tasks task).1 default
+  s.attests = true → (stepAt T T.«at»).1.attests = true → ¬ T.«at» < lastImplementation T →
+    implements T = true → (evidenceOf s.evidence T.id T.id T.«at»).2 = true →
+    (evidenceOf s.evidence T.id T.id T.«at»).1.attempt < T.joinAttempt ∨
+      (evidenceOf s.evidence T.id T.id T.«at»).1.attempt = T.joinAttempt ∧
+        (evidenceOf s.evidence T.id T.id T.«at»).1.entry ≤ (entryRun s.runs T.id (rolePlace T Reviewer) Reviewer).1.entry
+
 /-- Every effect a step mints has an id above 0: the store's `check (id > 0)` on the effects the runner keeps. -/
 def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id
 
@@ -416,12 +455,13 @@ gives.
 **Known incomplete.** The audit of every engine write at daemon-cutover 1f57adef (INFRA-6532,
 `local-notes/engine-writes-1f57.md` in the coordinator's session folder, 2026-12-18) found writes no constructor here
 models (its rows G1-G31: the close hold, the engine's attestations, told marks, the waits it sets, sign-off rows,
-re-plans, new runs, tree clears, ...) and constructors to widen (W1-W5); and #10082's engine review handler is modelled
-only by its after-cutover pull request. The writes the close makes are modelled (the move time, a ready task's start
-waiting for its join and its join attempt, the clear of a role's handoff, the stop of a lost role, the hold of a start on
-the issue's children: `moved`, `readyJoin`, `clearHandoff`, `stopTask`, `childrenHold`; G1On10082's close trace,
-2026-12-19). The other writes are the constructors `unlisted` and `reviewWrite`, which admit any state: the guarantee
-covers them, and each step of its proof that reads one is a `sorry` naming the gap (`ProgressWrites.lean`). -/
+re-plans, new runs, tree clears, ...) and constructors to widen (W1-W5). The writes the close makes are modelled (the
+move time, a ready task's start waiting for its join and its join attempt, the clear of a role's handoff, the stop of a
+lost role, the hold of a start on the issue's children: `moved`, `readyJoin`, `clearHandoff`, `stopTask`,
+`childrenHold`; G1On10082's close trace, 2026-12-19), and so are the engine's review handler and its settle of a
+review round (`reviewHandler`, `roundSettle`, `ReviewHandler.lean`). The other writes are the constructor `unlisted`,
+which admits any state: the guarantee covers them, and each step of its proof that reads one is a `sorry` naming the
+gap (`ProgressWrites.lean`). -/
 inductive EngineWrite : State → State → List (String × Int64) → List (String × Int64) → Prop
   /-- The answer of a read the core asked (`read_attestations`), as the engine's guard takes it (`ReadAnswerOK`,
   `workflow/attestation.go:634-690` `attestationJoined` at 0d2156a2): the outbox reads GitHub
@@ -549,11 +589,31 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   | childrenHold (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (mf : MergeForward) :
       i < s.tasks.length → Unstarted (s.tasks.getD i default) →
       EngineWrite s (childrenHeld s i cw since mf) [] []
-  /-- A write of #10082's engine review handler (`Engine.review`, `workflow/review.go`, and its round settles): its
-  model is the after-cutover pull request's (SHARED, the classification's row "Review handler: HANDOFF_HEAD_REQUIRED,
-  the unstood rejoin, completion time max(t, 1)"; p-after-cutover's "the review handler as an engine write"), so this
-  constructor admits any state, and each step of the proof that reads it is a `sorry` naming that row. -/
-  | reviewWrite (s s' : State) : EngineWrite s s' [] []
+  /-- The engine's review handler on a deciding GitHub review of a task's own pull request or a linked one
+  (`Engine.review`, `workflow/engine.go:429`, `workflow/review.go:1049-1196` at #10082's head dd2687611432;
+  `Workflow.reviewHandler`, `ReviewHandler.lean`, which reads the engine's standing, `enginePhaseAt` = `record.PhaseAt`,
+  so a passed task stands in done and no round of it is judged, and moves as Go's `transition` does, its start handed
+  off): the decision written on the reviewer's row, then the round settled. LEGION 2026-12-18 08:34Z, item (9). The
+  reviewed task's state is a state the loader gives outside a hold (`LoadedState`), and its own evidence is no newer
+  than its round (`RoundFresh`); the starts the write hands off are left owed to the fact (`handedOff`). A request for
+  changes on a task the settle rejoined at its reviewer is applied as Go applies it (ClassifyJoinWait 2026-12-19,
+  trigger (2a)): `returnAttested` writes the attestation wait over the join wait (`engineReturnAttested`, `engineWait`;
+  Go `attestation.go:257`, `:331-345`), and the core's settle rejoins it on its rejected or unreported row
+  (`settleAttestations`, `Step.lean`). An approval moves no task that waits (trigger (2b): `approveAttestation`
+  answers false while any wait stands, Go `attestation.go:169`, the copy's `Review.lean` `approveAttestation`). On
+  #10082 the review path still has the linger guards, the children's hold of a returned input and the stop of a task
+  with no step to return to, which `ReviewHandler.lean` drops as decided; a write of theirs leaves a hold or changes
+  nothing, and the handler's write is #10082's elsewhere. -/
+  | reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) :
+      LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default) → RoundFresh s v.task →
+      EngineWrite s (Workflow.reviewHandler s «at» v).1 (handedOff s (Workflow.reviewHandler s «at» v).1) []
+  /-- The engine's settle of a task's review round on the row the record holds (`roundSettle`): the task's state is
+  one the loader gives outside a hold (`LoadedState`), its own evidence is no newer than its round (`RoundFresh`), and
+  the starts it hands off are left owed to the fact (`handedOff`). -/
+  | roundSettle (s : State) («at» : Core.Time) (task : String) (before : Round) (said : String) (answered : Bool) :
+      LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default) → RoundFresh s task →
+      EngineWrite s (roundSettle s «at» task before said answered).1
+        (handedOff s (roundSettle s «at» task before said answered).1) []
   /-- A write of the engine that no constructor above models (the audit's rows G1-G31 and widenings W1-W5,
   `engine-writes-1f57.md`): it admits any state, and each step of the proof that reads it is a `sorry` naming that gap. -/
   | unlisted (s s' : State) : EngineWrite s s' [] []
