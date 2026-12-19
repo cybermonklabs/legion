@@ -837,7 +837,7 @@ theorem attests_of_guard {s : State} (h : ¬ ((!s.attests || s.lingers) = true))
 /-- Re-entering a review keeps the task history; restoring an approval writes rows only. -/
 theorem KeepsPast.reenterReview {a x : Stepping} {ti : Nat} (h : KeepsPast a x) :
     KeepsPast a (reenterReview x ti) := by
-  unfold reenterReview
+  unfold Workflow.reenterReview
   dsimp only
   split
   next hg =>
