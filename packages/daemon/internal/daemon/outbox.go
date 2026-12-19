@@ -746,7 +746,9 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 // (branchRefusedNotice) only where that record is new: a second refused row of the generation, and
 // one run again after a restart, tell nobody. A controller notice of an alert kind that the
 // project's alert route with no topic could deliver to no person (alertline.ErrNoTopic) tells
-// nobody and writes a line at ERROR, since the controller hears no alert.
+// nobody and writes a line at ERROR, since the controller hears no alert. An outage write Dispatch
+// refused for good tells nobody and writes a line at ERROR that names the refusal, since nothing
+// else says the project's outage issue lacks that join or end.
 // Each of those rows is written in the finish's own transaction, which owns the commit hook
 // that write registers (projectRecords, pg.OnCommit), so the notice's lane is woken as the
 // finish commits and the notice is published without a sweep. A hand-over's finish settles as a
@@ -944,6 +946,16 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		told = func() {
 			r.log.Error("outbox alert finished undelivered: the daemon's alert route has no topic, and the controller is told no alert",
 				"row", row.ID, "issue", row.Issue, "kind", value.Kind, "variable", alertline.TopicVariable, "error", kept)
+		}
+	case record.CoreOutage:
+		// Nobody is told: Dispatch refused the daemon's own write, a body it will never take or an
+		// effect's key sent with another body, which no architect can repair. permanentRefusal
+		// ended the row only on dispatch.PermanentRefusal, so refusal is set.
+		refusal, _ := dispatch.PermanentRefusal(cause)
+		told = func() {
+			r.log.Error("outbox outage write refused by Dispatch for good and dropped; the project's outage issue lacks it",
+				"row", row.ID, "issue", row.Issue, "project", value.Project, "action", value.Action, "item", value.Item,
+				"effect", value.Effect, "status", refusal.Status, "code", refusal.Code, "error", kept)
 		}
 	}
 	return r.endRefused(ctx, row, follow, told, dropsFence)
@@ -1206,20 +1218,24 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 }
 
 // permanentRefusal is a row's failure no retry repairs, so the row is finished with its follow-up
-// (finishRefused) rather than retried: a Dispatch status write or message post Dispatch refuses
-// the same way every time (dispatch.PermanentRefusal) — a refused status would hold every later
-// status of its issue behind it, and a refused post, a block over Dispatch's own bound among
-// them, would retry on its backoff for ever and tell nobody. A claim release is the shared
-// Dispatch rule whole: its executor answers both of Dispatch's 409s as waits of its own before
-// this is reached (claimHeldWait, claimContendedWait), and each wraps no *dispatch.Error on
-// purpose, because this is computed before settle tests wait.ErrWaiting and a wait that let the
-// refusal through here would be finished rather than retried. A 404, and every other coded 4xx,
-// stay permanent and end the row. A step record and a plan record end on exactly the refusals
-// their routes make for good (recordRefused), so a credential answer retries. The router's
-// 404 of a Dispatch that has no route for a record's or the role holders' write (NOT_FOUND for an
-// /api/v1 path, NO_ROUTE for an /api/v2 one, both dispatch.NoRoute) never reaches this: execute
-// makes it a wait (waitsForTheRoute), which wraps nothing of it. For every other kind it is the
-// coded 404 it says. An issue's branch row ends on GitHub's refusal of its create or its move that
+// (finishRefused) rather than retried: a Dispatch status write, message post or outage write
+// Dispatch refuses the same way every time (dispatch.PermanentRefusal) — a refused status would
+// hold every later status of its issue behind it, and a refused post, a block over Dispatch's own
+// bound among them, or a refused outage write, its effect's key sent with another body
+// (KEY_REUSED) among them, would retry on its backoff for ever and tell nobody. The outage route's
+// 503 OUTAGE_NOT_READY, an end before its join or a join while another item is open, is a 5xx,
+// which that rule retries. A claim release is the shared Dispatch rule whole: its executor answers
+// both of Dispatch's 409s as waits of its own before this is reached (claimHeldWait,
+// claimContendedWait), and each wraps no *dispatch.Error on purpose, because this is computed
+// before settle tests wait.ErrWaiting and a wait that let the refusal through here would be
+// finished rather than retried. A 404, and every other coded 4xx, stay permanent and end the row.
+// A step record and a plan record end on exactly the refusals their routes make for good
+// (recordRefused), so a credential answer retries. The router's 404 of a Dispatch that has no
+// route for the write of a kind that waits for its route (waitsForTheRoute: a record, the role
+// holders' or the project controller's publication, an outage write), NOT_FOUND for an /api/v1
+// path and NO_ROUTE for an /api/v2 one (both dispatch.NoRoute), never reaches this: execute makes
+// it a wait, which wraps nothing of it. For every other kind it is the coded 404 it says. An
+// issue's branch row ends on GitHub's refusal of its create or its move that
 // the same write meets again (ghbranch.PermanentRefusal), since it would otherwise retry for ever
 // and tell nobody, while every start of its issue's roles waits behind it. A controller notice
 // ends on an alert its route has no topic for (alertline.ErrNoTopic), which no retry delivers. A
@@ -1234,7 +1250,7 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		return true
 	}
 	switch row.Kind {
-	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease:
+	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease, record.OutboxKindCoreOutage:
 		_, permanent := dispatch.PermanentRefusal(err)
 		return permanent
 	case record.OutboxKindIssueBranch:
@@ -1361,14 +1377,18 @@ func (r *outbox) execute(ctx context.Context, row record.OutboxRow) error {
 // waitsForTheRoute reports which kinds treat a router's 404 as a wait during rollout.
 func waitsForTheRoute(kind record.OutboxKind) bool {
 	return record.LaneOf(kind) == record.LaneRecord ||
-		kind == record.OutboxKindRoleHoldersPublish || kind == record.OutboxKindProjectControllerPublish
+		kind == record.OutboxKindRoleHoldersPublish || kind == record.OutboxKindProjectControllerPublish ||
+		kind == record.OutboxKindCoreOutage
 }
 
 // coreOutage carries a composed-core outage obligation to the project's one outage issue through
 // Dispatch's dedicated route, under the key of the effect that raised it, so a retry replays or
-// recovers Dispatch's first answer and never opens a second issue. Any error leaves the row to be
-// retried: an end before its join, a second item while one is open, or a Dispatch older than the
-// route (or a test's Dispatch that is not an OutageWriter) waits rather than being spent.
+// recovers Dispatch's first answer and never opens a second issue; a join that comes after its
+// item ended is answered ended and posts nothing. Dispatch's 503 OUTAGE_NOT_READY (an end before
+// its join, a second item while one is open), a credential answer and an outage are retried. The
+// router's 404 of a Dispatch older than the route (waitsForTheRoute) and a test's Dispatch that is
+// not an OutageWriter are waits. A refusal Dispatch makes for good, KEY_REUSED among them, ends
+// the row with a line that names it (permanentRefusal, finishRefused).
 func (r *outbox) coreOutage(ctx context.Context, outage record.CoreOutage) error {
 	writer, ok := r.dispatch.(dispatch.OutageWriter)
 	if !ok {
