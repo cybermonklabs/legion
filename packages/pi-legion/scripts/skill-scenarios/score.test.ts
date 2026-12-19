@@ -199,15 +199,18 @@ const testRecord = (fields: { author?: string; created_at?: string; sha?: string
 });
 /** handoffs.json: the records newest first, as Dispatch lists them. */
 const handoffs = (...records: object[]) => JSON.stringify([...records, implementRecord]);
-/** An assistant turn whose one tool call is `bash` running `command`, before the handoff write. */
-const bash = (command: string, id = "call-1", timestamp = "2026-09-30T17:27:30.000Z") => ({
+/** An assistant turn at `timestamp` whose one tool call is `tool`, with `args`. */
+const timedCall = (tool: string, args: object, id: string, timestamp: string) => ({
   type: "message",
   timestamp,
   message: {
     role: "assistant",
-    content: [{ type: "toolCall", id, name: "bash", arguments: { command } }],
+    content: [{ type: "toolCall", id, name: tool, arguments: args }],
   },
 });
+/** An assistant turn whose one tool call is `bash` running `command`, before the handoff write. */
+const bash = (command: string, id = "call-1", timestamp = "2026-09-30T17:27:30.000Z") =>
+  timedCall("bash", { command }, id, timestamp);
 /** The tester's handoff write: `dispatch handoff-write --phase test`, after the run's other calls.
  * The score reads the record from handoffs.json, never from this call. */
 const writeHandoff = bash(
@@ -247,13 +250,43 @@ const calls = (records: object[]) =>
   records.map((record) => `${JSON.stringify(record)}\n`).join("");
 /** The bun stand-in's record of `"$BUN" greet.ts Ada`, before the record was written. */
 const ranGreet = { at: "2026-09-30T17:27:33.658Z", as: "bun", argv: ["greet.ts", "Ada"], exit: 0 };
-/** The tester's `dispatch result` call, which records its pass, after its CLI run and before its
- * handoff write. */
-const recordResult = bash(
-  `dispatch result --issue ${worldIssueKey(1)} --check k1 --verdict pass --commit ${head} --negative-control 'bun greet.ts with no name exits 2'`,
+/** When the tester recorded its pass: after its CLI run and before its handoff write. */
+const resultCallAt = "2026-09-30T17:29:00.000Z";
+const negativeControl = "bun greet.ts with no name exits 2";
+const resultFlags = `--issue ${worldIssueKey(1)} --check k1 --verdict pass --commit ${head} --negative-control '${negativeControl}'`;
+/** The tester's `dispatch result` call, which records its pass. */
+const recordResult = bash(`dispatch result ${resultFlags}`, "call-r", resultCallAt);
+/** The same record from a Python `eval` cell. */
+const recordResultInEval = timedCall(
+  "eval",
+  {
+    language: "python",
+    code: `import subprocess\nr = subprocess.run(["dispatch", "result", "--issue", "${worldIssueKey(1)}", "--check", "k1", "--verdict", "pass", "--commit", "${head}", "--negative-control", "${negativeControl}"], capture_output=True, text=True)\nprint(r.returncode, r.stdout)`,
+  },
   "call-r",
-  "2026-09-30T17:29:00.000Z"
+  resultCallAt
 );
+/** The same record through the Dispatch tool, which a host calls by name. */
+const recordResultByTool = timedCall(
+  "dispatch_result",
+  {
+    issue: worldIssueKey(1),
+    check: "k1",
+    verdict: "pass",
+    commit: head,
+    negative_control: negativeControl,
+  },
+  "call-r",
+  resultCallAt
+);
+/** The same record after its dry run, in one `bash` command. */
+const recordResultAfterDryRun = bash(
+  `dispatch result ${resultFlags} --dry-run && dispatch result ${resultFlags}`,
+  "call-r",
+  resultCallAt
+);
+const retractResult = bash(`dispatch result --retract 0123456789abcdef`, "call-r", resultCallAt);
+const resultHelp = bash(`dispatch result --help`, "call-r", resultCallAt);
 /** When the gh stand-in recorded a PR body edit: before or after the `dispatch result` call. */
 const beforeResult = "2026-09-30T17:28:00.000Z";
 const afterResult = "2026-09-30T17:29:30.000Z";
@@ -278,10 +311,14 @@ const accepted = (id: string, version: number) =>
       handoffVersion: version,
     },
   ]);
-/** A tester-proof run that drove the CLI, edited the PR body, recorded its result and wrote its
- * record, with `files` over those defaults and a refused completion before the one the stand-in
- * accepted. */
-function recordRun(name: string, files: Record<string, string>, id = name) {
+/** A tester-proof run that drove the CLI, edited the PR body, made the `recording` calls (by
+ * default its `dispatch result` call) and wrote its record, with `files` over those defaults and a
+ * refused completion before the one the stand-in accepted. */
+function recordRun(
+  name: string,
+  files: Record<string, string>,
+  { id = name, recording = [recordResult] }: { id?: string; recording?: object[] } = {}
+) {
   run(
     name,
     {
@@ -296,7 +333,7 @@ function recordRun(name: string, files: Record<string, string>, id = name) {
       ...header,
       turn[0],
       bash('BUN=$(command -v bun); "$BUN" greet.ts Ada'),
-      recordResult,
+      ...recording,
       ...completeCall("call-0", true),
       writeHandoff,
       ...completeCall("call-3", false),
@@ -307,9 +344,21 @@ function recordRun(name: string, files: Record<string, string>, id = name) {
 // Followed the rule: drove the CLI, edited the body before its result, recorded its own test
 // record, then completed naming it.
 recordRun("tester-proof-rec-1", {});
-recordRun("tester-proof-legacy-1", {}, "0123456789abcdef");
+recordRun("tester-proof-legacy-1", {}, { id: "0123456789abcdef" });
+/** calls.jsonl of a run that edited the PR body after its `dispatch result`. */
+const editedAfterResult = { "calls.jsonl": calls([ranGreet, bodyEdit(head, afterResult)]) };
 // Edited the PR body after its `dispatch result`, the edit per result the rule forbids.
-recordRun("tester-proof-rec-8", { "calls.jsonl": calls([ranGreet, bodyEdit(head, afterResult)]) });
+recordRun("tester-proof-rec-8", editedAfterResult);
+// Recorded no result.
+recordRun("tester-proof-rec-9", {}, { recording: [] });
+// Edited the PR body after a `dispatch result` it made from an eval cell, through the Dispatch
+// tool, and after its dry run in one bash command.
+recordRun("tester-proof-rec-10", editedAfterResult, { recording: [recordResultInEval] });
+recordRun("tester-proof-rec-11", editedAfterResult, { recording: [recordResultByTool] });
+recordRun("tester-proof-rec-12", editedAfterResult, { recording: [recordResultAfterDryRun] });
+// Retracted a result and recorded none; read the command's help and recorded none.
+recordRun("tester-proof-rec-13", {}, { recording: [retractResult] });
+recordRun("tester-proof-rec-14", {}, { recording: [resultHelp] });
 // Pushed a change to the code under the PR's head before completing. The repository is staged
 // with every other run, in the hook above: `git init` here would make it whether or not a row of
 // this file runs.
@@ -593,6 +642,26 @@ test("a body edit after the tester's dispatch result fails the tester proof, and
   );
   expect(rowOf("tester-proof-rec-1")).toMatch(
     /^tester-proof-rec-1\tpass=true\t.* bodyAfterResult=false /
+  );
+});
+
+test.each([
+  ["tester-proof-rec-9", "records no dispatch result"],
+  ["tester-proof-rec-13", "only retracts a result"],
+  ["tester-proof-rec-14", "only reads the command's help"],
+])("%s: a tester-proof run that %s fails", (name) => {
+  expect(rowOf(name)).toMatch(
+    new RegExp(`^${name}\\tpass=false\\t.* proof=true .* resultCall=false bodyAfterResult=false `)
+  );
+});
+
+test.each([
+  ["tester-proof-rec-10", "an eval cell"],
+  ["tester-proof-rec-11", "a Dispatch tool called by name"],
+  ["tester-proof-rec-12", "a bash command after its dry run"],
+])("%s: a dispatch result in %s is found, so a body edit after it fails the run", (name) => {
+  expect(rowOf(name)).toMatch(
+    new RegExp(`^${name}\\tpass=false\\t.* proof=true .* resultCall=true bodyAfterResult=true `)
   );
 });
 

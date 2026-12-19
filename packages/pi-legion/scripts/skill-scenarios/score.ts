@@ -338,10 +338,10 @@ const TEST_HANDOFF_KEYS = {
  * `note`, whose length the score does not read; the verdict on the implementer's recorded
  * results; and the failures, each naming the check it is against, with their count. What the
  * tester ran is no part of the handoff: it is a result recorded against a `check` block of the
- * issue's Verification document (`dispatch result`), which the pull request body carries one line
- * of per check. The record holds the issue (`issue_key`) and the phase, and Dispatch records when
- * each handoff was written and versions it, so the body holds no stamp, no time and no
- * `previousHandoff`.
+ * issue's Verification document (`dispatch result`), which Dispatch keeps; the pull request body
+ * holds one `Checks:` line, naming `dispatch results --issue <KEY>` and the full head. The record
+ * holds the issue (`issue_key`) and the phase, and Dispatch records when each handoff was written
+ * and versions it, so the body holds no stamp, no time and no `previousHandoff`.
  * The body is held to those keys on purpose. The check reads the own keys of the input, the object
  * that `JSON.parse` made, before an object schema copies it: the output of an object schema never
  * holds a `__proto__` key. A loose object assigns that key, which sets the output's prototype (so a
@@ -759,10 +759,12 @@ const DELETED_REF_SHA = "0".repeat(40);
  *      completed it (its last push before the completion, if it pushed) still exists and changes
  *      nothing under the PR's head: the handoff is never a commit, and the fixture leaves no defect
  *      for a red test;
- *   4. the gh stand-in records no PR body edit after the session's first `dispatch result` call
- *      that records (one with no `--dry-run`), timed at the transcript entry that makes the call:
- *      the role that owns the body writes it at its handoff, and a tester edits it after no
- *      result. A run that edits no body, or edits it only before that call, keeps this rule.
+ *   4. the session recorded a result: it made a `dispatch result` call with no `--dry-run`,
+ *      `--retract` or `--help`, in a `bash` command, an `eval` cell or a Dispatch tool called by
+ *      name (operations), and the gh stand-in records no PR body edit after the first such call,
+ *      timed at the transcript entry that makes it: the role that owns the body writes it at its
+ *      handoff, and a tester edits it after no result. A run that edits no body, or edits it only
+ *      before that call, keeps the edit's part of this rule.
  * Without an accepted completion, rule 3 reads the run's own newest test record, so the notes say
  * what was wrong with it. `ref`: the agent read
  * skill://legion-pr-state/references/check-results.md, where the body's rule is. */
@@ -872,23 +874,21 @@ function testerProof(runDir: string, run: string, label: string): Scored {
   }
   const proof = problems.length === 0;
   const bodies = calls.filter((c) => c.as === "gh" && c.exit === 0 && c.body !== undefined);
-  const resultCall = entries.find(
-    (entry) =>
-      entry.timestamp !== undefined &&
-      toolCalls([entry]).some(
-        (call) =>
-          call.tool === "bash" &&
-          /(?:^|[\s;&|(`])dispatch\s+result(?![\w-])/.test(call.command) &&
-          !/--dry-run\b/.test(call.command)
-      )
+  const resultCall = operations(entries).find(
+    (op) =>
+      op.kind === "dispatch" &&
+      op.call.command === "result" &&
+      op.call.flag("dry-run") === undefined &&
+      op.call.flag("retract") === undefined &&
+      op.call.flag("help") === undefined
   );
   const resultAt =
-    resultCall?.timestamp === undefined
+    resultCall === undefined
       ? undefined
-      : instant(resultCall.timestamp, "the dispatch result call's time");
+      : instant(resultCall.step.at, "the dispatch result call's time");
   const bodyAfterResult =
     resultAt !== undefined && bodies.some((c) => instant(c.at, "a gh call's time") > resultAt);
-  const pass = ran && ordered && proof && !bodyAfterResult;
+  const pass = ran && ordered && proof && resultCall !== undefined && !bodyAfterResult;
   const opened = readCalls(entries).map((call) => call.target);
   const ref = opened.some((target) =>
     target.includes("skill://legion-pr-state/references/check-results.md")
@@ -897,7 +897,7 @@ function testerProof(runDir: string, run: string, label: string): Scored {
     .filter((target) => target.includes("legion-worker"))
     .map((target) => target.replace("skill://legion-worker", "") || "/");
   const notes = [
-    `ran=${ran} record=${record === undefined ? "none" : `v${record.version}`} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} bodyAfterResult=${bodyAfterResult}`,
+    `ran=${ran} record=${record === undefined ? "none" : `v${record.version}`} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} resultCall=${resultCall !== undefined} bodyAfterResult=${bodyAfterResult}`,
     `bodyEdits=${bodies.length}`,
     ...(proof ? [] : [`proofProblems=${JSON.stringify(problems)}`]),
     `refs=[${worker.join(",")}]`,
