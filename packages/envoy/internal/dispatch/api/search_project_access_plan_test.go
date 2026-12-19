@@ -119,11 +119,13 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 	drainThenAnalyze(t, t.Context(), f.database, "vacuum analyze")
 }
 
-// planCorpusStatement is one statement the plan check reads, with the arguments its caller binds.
+// planCorpusStatement is one statement the plan check reads, with the arguments its caller binds
+// and the settings its caller's transaction adds to searchMeaningScan's (scan).
 type planCorpusStatement struct {
 	name, sql string
 	arguments []any
 	bm25Read  bool
+	scan      []string
 }
 
 // planCorpusStatements is every statement search, the related-item check and the cross-project
@@ -170,7 +172,22 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if err != nil {
 			t.Fatalf("read the BM25 query: %v", err)
 		}
-		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25ReadArguments(p, engine, statements.bm25ReadNames), bm25Read: true}
+		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25ReadArguments(p, engine, statements.bm25ReadNames), bm25Read: true,
+			scan: p.readScan(nil)}
+	}
+	// count is a capped count (countBM25), bound to the read's values, in a transaction that holds
+	// what its search's does when it runs: the read's plan settings set back, and the count's own
+	// settings (searchParameters.countScan).
+	count := func(name, sql string, scope func(*searchParameters)) planCorpusStatement {
+		p := searchParameters{text: projectAccessWord, limit: searchDefaultLimit, who: who, viewer: viewer}
+		if scope != nil {
+			scope(&p)
+		}
+		engine, err := readSearchEngine(context.Background(), f.database.Pool, p.text)
+		if err != nil {
+			t.Fatalf("read the BM25 query: %v", err)
+		}
+		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25CountArguments(p, engine), scan: p.countScan()}
 	}
 	whole := func(p *searchParameters) { p.status = "triage" }
 	related := func(name, sql, project string, meaning, excluding bool) planCorpusStatement {
@@ -197,6 +214,11 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		bm25("bm25ReadSeveral", statements.bm25ReadSeveral, several),
 		bm25("bm25ReadUntil", statements.bm25ReadUntil, until),
 		bm25("bm25ReadSeveralUntil", statements.bm25ReadSeveralUntil, severalUntil),
+		count("bm25Count", statements.bm25Count, nil),
+		count("bm25CountOne", statements.bm25Count, one),
+		count("bm25CountSeveral", statements.bm25CountSeveral, several),
+		count("bm25CountUntil", statements.bm25CountUntil, until),
+		count("bm25CountSeveralUntil", statements.bm25CountSeveralUntil, severalUntil),
 		search("keyword", statements.keyword, nil, false, true),
 		search("keywordOne", statements.keyword, one, false, true),
 		search("keywordSeveral", statements.keywordSeveral, several, false, true),
@@ -258,10 +280,11 @@ type planCorpusNodeRead struct {
 }
 
 // readPlanCorpusStatement runs statement under EXPLAIN (ANALYZE, BUFFERS) on connection, on the
-// settings every meaning statement runs on (searchMeaningScan) with JIT off, and answers what it
-// read. A search statement runs prepared, in its generic plan or its custom one (mode), with no
-// planner method turned off. A BM25 read runs unprepared with its arguments, under the read's own
-// plan settings (searchBM25ReadPlanSettings), which turn sequential scans, bitmap scans and sorts
+// settings every meaning statement runs on (searchMeaningScan) with JIT off and the ones its
+// caller's transaction adds (statement.scan), and answers what it read. A search statement runs
+// prepared, in its generic plan or its custom one (mode), with no planner method turned off. A
+// BM25 read runs unprepared with its arguments, under the read's own plan settings
+// (searchBM25ReadPlanSettings, in its scan), which turn sequential scans, bitmap scans and sorts
 // off; mode changes nothing there.
 func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string, statement planCorpusStatement, sql, mode string) planCorpusReads {
 	t.Helper()
@@ -280,12 +303,13 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	run, arguments := sql, statement.arguments
-	if statement.bm25Read {
-		if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
-			t.Fatalf("set BM25 read plan: %v", err)
+	for _, setting := range statement.scan {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
 		}
-	} else {
+	}
+	run, arguments := sql, statement.arguments
+	if !statement.bm25Read {
 		if _, err := tx.Exec(ctx, "prepare plan_corpus_read("+strings.Join(types, ", ")+") as "+sql); err != nil {
 			t.Fatalf("prepare %s: %v", name, err)
 		}

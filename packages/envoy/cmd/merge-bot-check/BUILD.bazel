@@ -82,6 +82,7 @@ go_test(
     embed = [":merge-bot-check_lib"],
     deps = [
         "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/testexec",
     ],
 )
