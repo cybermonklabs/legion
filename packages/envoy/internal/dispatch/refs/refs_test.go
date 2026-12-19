@@ -715,10 +715,12 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 // A cited document or file is named as its Referenced by panel is opened - its uuid and its
 // dispatch:// address, an issue's primary document as its spec - beside the issues and asks; a
 // block of a document by its node id, its reference and its document's uuid, whatever block the
-// document holds now; a citation that resolves to nothing is not named. Each kind is capped on its
-// own: an index citing 25 documents names every one, and past CountedChangeLimit documents the
-// event names none of them, says documents were cut and still names the issue and the block,
-// with the truncated flag an older reader falls back on set.
+// document holds now; a citation that resolves to nothing is not named, nor is a file of an
+// agent's conversation, which belongs to no project: an event names a target only of its own
+// project or a public one (eventHides, the ruling on INFRA-6168's A1, TD10407f's F2). Each kind is
+// capped on its own: an index citing 25 documents names every one, and past CountedChangeLimit
+// documents the event names none of them, says documents were cut and still names the issue and
+// the block, with the truncated flag an older reader falls back on set.
 func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -732,12 +734,12 @@ func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 	createReferenceIssue(t, tx, "CORE-1", "CORE")
 	runbookID, runbookKey := createReferenceArtifact(t, tx, "", "CORE", "runbook")
 	specID, specKey := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
-	var shotID, shotKey string
+	var shotKey string
 	if err := tx.QueryRow(ctx, `
 		insert into artifacts (session_id, slug, name, kind, created_by)
 		values ('session-1', 'shot-png', 'shot.png', 'image', '{"kind":"session","id":"session-1"}')
-		returning id::text, ref_key
-	`).Scan(&shotID, &shotKey); err != nil {
+		returning ref_key
+	`).Scan(&shotKey); err != nil {
 		t.Fatalf("create agent artifact: %v", err)
 	}
 
@@ -759,7 +761,6 @@ func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 		{Kind: "artifact", ID: runbookID, Ref: "dispatch://CORE/artifact/runbook"},
 		{Kind: "issue", ID: "CORE-1"},
 		{Kind: "artifact", ID: specID, Ref: "dispatch://CORE-1/spec"},
-		{Kind: "artifact", ID: shotID, Ref: "dispatch://agent/session-1/artifact/shot-png"},
 		{Kind: "block", ID: specKey + "#ship_it", ArtifactID: &specID, Ref: "dispatch://CORE-1/spec#b-ship%5Fit"},
 	}}
 	if !reflect.DeepEqual(changes, want) {

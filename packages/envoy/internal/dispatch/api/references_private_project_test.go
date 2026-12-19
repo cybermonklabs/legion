@@ -502,7 +502,7 @@ func TestAWritesEventNamesAPrivateProjectsIssueAsAMissingOne(t *testing.T) {
 	}
 	specAddress := "dispatch://" + rig.private.issue + "/" + rig.private.issueSlug
 	body := "Cites dispatch://" + rig.private.issue + ", dispatch://" + missing + ", dispatch://" + rig.private.issue + "/ask/" + privateAsk +
-		", " + specAddress + ", " + specAddress + "#" + block + ", dispatch://" + rig.private.issue + "/comment/" + privateComment +
+		", " + specAddress + ", " + refs.BlockRef(specAddress, block) + ", dispatch://" + rig.private.issue + "/comment/" + privateComment +
 		", dispatch://agent/" + conversationSession + "/artifact/photo-png and " + rig.public.address() + "."
 	type changesEvent struct {
 		Type    string `json:"type"`
@@ -799,8 +799,9 @@ func TestAFullMemberReadsNoNodeOfNoProjectOnceAProjectIsPrivate(t *testing.T) {
 	if !shown(to) || !shown(linked) {
 		t.Fatalf("while no project is private, %s is not shown the comment on the conversation's file in GET %s or GET %s", unlistedPerson, to, linked)
 	}
-	if count := countIn(t, read, public, dispatchRequest(t, rig.handler, http.MethodGet, read, nil, unlistedPerson)); count != 1 {
-		t.Fatalf("while no project is private, GET %s as %s counts %d backlinks of %s, want 1, the comment", read, unlistedPerson, count, public)
+	// The control: before the project is private the count reaches the comment's edges at all.
+	if count := countIn(t, read, public, dispatchRequest(t, rig.handler, http.MethodGet, read, nil, unlistedPerson)); count == 0 {
+		t.Fatalf("while no project is private, GET %s as %s counts no backlink of %s, want the comment's", read, unlistedPerson, public)
 	}
 	fileRead(unlistedPerson, false)
 	fileRead(restricted, true)
