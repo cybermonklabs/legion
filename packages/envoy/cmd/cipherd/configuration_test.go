@@ -158,7 +158,7 @@ func bootConfiguration(t *testing.T, cfg config.Config) (configurationBoot, stri
 	t.Helper()
 	st, secretStore := storetest.Open(t), loaderSecrets()
 	profiles := policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile(appSecret)))
-	current, err := policy.NewCurrent(t.Context(), policyLoader(cfg, st, secretStore, profiles, metrics.New(), nil), time.Hour)
+	current, err := policy.NewCurrent(t.Context(), policyLoader(cfg, st, secretStore, profiles, metrics.New(), nil, secrets.GitHubApp{}), time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func bootConfiguration(t *testing.T, cfg config.Config) (configurationBoot, stri
 		t.Fatalf("the head's configuration digest is %s, want %s, the digest of the configuration the boot was built from", got, digest)
 	}
 	fresh := func(context.Context, string, time.Time) (bool, error) { return true, nil }
-	return configurationBoot{cfg: cfg, st: st, current: current, machine: newRequestMachine(cfg, st, current, secretStore, fresh, nil, nil, nil, nil)}, digest
+	return configurationBoot{cfg: cfg, st: st, current: current, machine: newRequestMachine(cfg, st, current, secretStore, fresh, nil, nil, nil, nil, nil)}, digest
 }
 
 // servedOutcome is what the boot's policy does with the secret a session asks for as name, stored
