@@ -1,3 +1,5 @@
+//go:build leancopy
+
 package leancodec
 
 import (
@@ -6,7 +8,9 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,10 +32,18 @@ const (
 	kindMoot
 )
 
+// linked stops a test that runs the Lean copy where no copy is linked. This file builds only with
+// the tag leancopy, so an untagged binary holds no such test; where the run expects the copy
+// (leanlink.Expected) and none is linked, the test fails rather than report a run it never made.
 func linked(t *testing.T) {
-	if !leanlink.Available {
-		t.Skip("built without the tags leancopy and cgo: no Lean copy is linked")
+	t.Helper()
+	if leanlink.Available {
+		return
 	}
+	if leanlink.Expected() {
+		t.Fatal("no Lean copy is linked, though this run expects one (the tag leancopy or LEGION_LEAN_EXPECTED): build with the tags leancopy and cgo and the entry's archive, as cores.bzl's entry tests do")
+	}
+	t.Skip("built without the tags leancopy and cgo: no Lean copy is linked")
 }
 
 var words = []string{"", "a", "step", "T1", "é", "日本", "#1", strings.Repeat("x", 300)}
@@ -164,6 +176,58 @@ func TestLeanRefusesInvalidUTF8(t *testing.T) {
 	linked(t)
 	if _, err := leancopy.Copy.RoundTrip(kindString, []byte{2, 0xc3, 0x28}); err == nil {
 		t.Fatal("the copy decoded a string that is not UTF-8")
+	}
+}
+
+// residentBytes is this process's resident set, from /proc/self/statm, after Go has returned the
+// memory it holds no more.
+func residentBytes(t *testing.T) int64 {
+	t.Helper()
+	debug.FreeOSMemory()
+	statm, err := os.ReadFile("/proc/self/statm")
+	if err != nil {
+		t.Fatalf("reading the resident set: %v", err)
+	}
+	fields := strings.Fields(string(statm))
+	if len(fields) < 2 {
+		t.Fatalf("/proc/self/statm holds no resident set: %q", statm)
+	}
+	pages, err := strconv.ParseInt(fields[1], 10, 64)
+	if err != nil || pages <= 0 {
+		t.Fatalf("/proc/self/statm's resident set %q is no count of pages: %v", fields[1], err)
+	}
+	return pages * int64(os.Getpagesize())
+}
+
+// Every string the copy encodes is freed. Lean 4.35 declares String.toByteArray's runtime function,
+// lean_string_to_utf8, as taking the string owned, while the runtime only borrows it, so a writer
+// that reads a string's bytes with toByteArray never frees the string; Cores/Codec.lean reads them
+// with String.toUTF8, which Lean declares borrowed. Each round trip decodes a 16 KiB string, marks it
+// and encodes the mark, so with the leak each call keeps at least the 16 KiB of the mark, 64 MiB over
+// the 4,096 calls.
+func TestLeanEncodeFreesStrings(t *testing.T) {
+	linked(t)
+	const size, calls, bound = 16 << 10, 4096, 16 << 20
+	var w Writer
+	w.String(strings.Repeat("x", size))
+	value := w.Bytes()
+	roundTrips := func(n int) {
+		for range n {
+			if _, err := leancopy.Copy.RoundTrip(kindString, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	roundTrips(256) // Lean's and Go's heaps reach their working set
+	before := residentBytes(t)
+	start := time.Now()
+	roundTrips(calls)
+	grown := residentBytes(t) - before
+	t.Logf("%d round trips of a %d-byte string in %s: the resident set went from %d to %d bytes (%+d, %+d per call)",
+		calls, size, time.Since(start).Round(time.Millisecond), before, before+grown, grown, grown/calls)
+	if grown > bound {
+		t.Fatalf("the resident set grew by %d bytes over %d round trips of a %d-byte string, above %d: the copy keeps the strings it encodes",
+			grown, calls, size, bound)
 	}
 }
 

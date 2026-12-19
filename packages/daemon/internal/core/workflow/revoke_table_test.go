@@ -120,3 +120,50 @@ func TestRevokeTable_DoneAgainOnlyThroughFinishAttested(t *testing.T) {
 		t.Errorf("attester t waits for %q, join attempt %d; want it rejoined, attempt 2", x.Wait, x.JoinAttempt)
 	}
 }
+
+// revokeWithD is Main9982.lean's integration: integrationOverDone with a's own pull request in state
+// aPull, and d, which implements, needs a, and runs at its implementation step.
+func revokeWithD(aPull string) State {
+	s := integrationOverDone(TaskDone)
+	s.Tasks[0].PullState = aPull
+	s.Tasks = []Task{s.Tasks[0], s.Tasks[1], {ID: "d", Line: implementing(cImplD), At: 1, State: TaskRunning, Needs: []string{"a"}},
+		s.Tasks[2]}
+	s.Runs = []Run{s.Runs[0], s.Runs[1], {Task: "d", Place: 1, Role: Implementer, Claim: cImplD, Entry: 1, Given: true}, s.Runs[2]}
+	return s
+}
+
+// Main9982.lean merged_input_told_to_nobody, row 12 of main's #9982 (workflow/attestation.go:427-436
+// at 22fa0ba1): t fails a and c, both done; a's own pull request merged to main. c goes back; d, which
+// needs a, is told nothing: merged work failed is told to nobody.
+func TestRevokeTable_MergedInputToldToNobody(t *testing.T) {
+	start := revokeWithD(PullRequestMerged)
+	got, effects := Step(start, NewReport(200, failsAC()))
+	if k, want := effectKinds(effects), []EffectKind{EffectOweTask, EffectOpen, EffectEndStep}; !slices.Equal(k, want) {
+		t.Errorf("effects %v, want %v", k, want)
+	}
+	if effects[0].Owe.Task != "c" {
+		t.Errorf("the failure owes task %s, want c", effects[0].Owe.Task)
+	}
+	if !reflect.DeepEqual(got.Tasks[0], start.Tasks[0]) {
+		t.Errorf("input a is %+v, want it as it was: its work is on main", got.Tasks[0])
+	}
+	if c := got.Tasks[1]; c.State != TaskRunning {
+		t.Errorf("input c is %s, want it running: it goes back", c.State)
+	}
+}
+
+// Main9982.lean unmerged_input_told, the control: a's pull request open: d is told a's failed head, and
+// both inputs go back.
+func TestRevokeTable_UnmergedInputTold(t *testing.T) {
+	_, effects := Step(revokeWithD(PullRequestOpen), NewReport(200, failsAC()))
+	want := []EffectKind{EffectTell, EffectOweTask, EffectOpen, EffectOweTask, EffectOpen, EffectEndStep}
+	if k := effectKinds(effects); !slices.Equal(k, want) {
+		t.Fatalf("effects %v, want %v", k, want)
+	}
+	if tell := effects[0].Tell; tell.Task != "d" || tell.Claim != cImplD {
+		t.Errorf("the failure tells task %s's %s, want d's %s", tell.Task, tell.Claim, cImplD)
+	}
+	if effects[1].Owe.Task != "a" || effects[3].Owe.Task != "c" {
+		t.Errorf("the failure owes %s then %s, want a then c", effects[1].Owe.Task, effects[3].Owe.Task)
+	}
+}

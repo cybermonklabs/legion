@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -418,7 +419,7 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 	if given := registerPlan(h, architect.grant(t), root, planDoc, 1); given.Code != http.StatusOK {
 		t.Fatalf("the owner's plan = %d %s, want 200", given.Code, given.Body)
 	}
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = engine.OpenFact(ctx)
 		issue, err := record.NewStore().Issue(ctx, tx, root)
 		if err != nil {

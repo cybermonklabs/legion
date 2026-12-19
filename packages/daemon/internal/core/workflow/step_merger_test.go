@@ -32,34 +32,6 @@ func TestStepMerger(t *testing.T) {
 	}
 }
 
-// Recorded answers a merger's repeat as Step does: a report Step answers with no effect and the
-// state as it was is the one Recorded says is already recorded.
-func TestRecordedRepeatsAMergersReceipt(t *testing.T) {
-	t.Parallel()
-	repeat := mergerRepeat(3, "m1", holdsNoTask(3, Verifying))
-	failed := repeat
-	failed.Write = WriteFailed
-	for _, c := range []struct {
-		name string
-		s    State
-		r    Report
-		want bool
-	}{
-		{"before the completion is taken", verifying(), repeat, false},
-		{"the completion sent again once its receipt is kept", mergedOnce(), repeat, true},
-		{"a completion at another commit than the receipt's", mergedOnce(), mergerRepeat(3, "m2", holdsNoTask(3, Verifying)), false},
-		{"a completion whose record Dispatch did not take", mergedOnce(), failed, false},
-	} {
-		if got := Recorded(c.s, c.r); got != c.want {
-			t.Errorf("Recorded, %s, = %v, want %v", c.name, got, c.want)
-		}
-		next, effects := Step(c.s, NewReport(500, c.r))
-		if quiet := effects == nil && reflect.DeepEqual(next, c.s); quiet != c.want {
-			t.Errorf("Step, %s, answers with no effect and no change = %v, want %v", c.name, quiet, c.want)
-		}
-	}
-}
-
 // mergerSubject is the obligation subject of the merger's task of its first entry.
 const mergerSubject = "LEG-7/a/6/merger/1"
 
@@ -91,6 +63,11 @@ func holdsNoTask(generation int64, p Phase) string {
 func noRunAnswer(holds string, generation int64, p Phase) string {
 	return fmt.Sprintf("this completion belongs to no run of %s: %s; nothing was recorded. Push nothing further, end this turn without completing and tell the architect; if the daemon queues this claim a generation-%d %s task (none may: this run's phase can be another claim's) and its work and handoff are already done, call the same handoff_complete in that task's turn, and never redo the work or write a second handoff",
 		issueKey, holds, generation, p)
+}
+
+func alreadyRecordedAnswer(generation int64) string {
+	return fmt.Sprintf("this completion of %s was already received: the daemon recorded it as the merger's completion of generation %d; this call changed nothing",
+		issueKey, generation)
 }
 
 func judgeClose(id core.EffectID) Effect {
@@ -153,11 +130,14 @@ func mergerSequences() []sequence {
 			},
 		},
 		{
-			name:    "the merger's completion sent again from a claim that serves no run, taken in this generation, is already recorded",
-			control: "the receipt is not read, so the repeat is refused for no run",
+			name:    "the merger's completion sent again from a claim that serves no run, taken in this generation, is refused already recorded, unspent",
+			control: "the receipt is not read, so the repeat is refused for no run; and, apart, its refusal is spent",
 			start:   mergedOnce(),
 			steps: []step{
-				{NewReport(300, mergerRepeat(3, "m1", holdsNoTask(3, Verifying))), mergedOnce(), nil},
+				{NewReport(300, mergerRepeat(3, "m1", holdsNoTask(3, Verifying))), refused(mergedOnce(), 2),
+					[]Effect{refuse(2, 409, "HANDOFF_ALREADY_RECORDED", alreadyRecordedAnswer(3))}},
+				{NewReport(400, mergerRepeat(3, "m1", holdsNoTask(3, Verifying))), refused(mergedOnce(), 3),
+					[]Effect{refuse(3, 409, "HANDOFF_ALREADY_RECORDED", alreadyRecordedAnswer(3))}},
 			},
 		},
 		{
@@ -209,7 +189,8 @@ func mergerSequences() []sequence {
 			control: "the first receipt of the claim and commit answers, the oldest",
 			start:   remerged,
 			steps: []step{
-				{NewReport(300, mergerRepeat(4, "m1", holdsNoTask(4, Verifying))), remerged, nil},
+				{NewReport(300, mergerRepeat(4, "m1", holdsNoTask(4, Verifying))), refused(remerged, 2),
+					[]Effect{refuse(2, 409, "HANDOFF_ALREADY_RECORDED", alreadyRecordedAnswer(4))}},
 			},
 		},
 		{

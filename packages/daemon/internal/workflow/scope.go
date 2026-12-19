@@ -103,20 +103,6 @@ func (s TaskScope) reviewerRunsAt(p phase.Phase) bool {
 	})
 }
 
-// stepOfClaimAgent finds the running step of this task served by agent in the fresh running-step
-// read. Engine.running fills RunsAsAgent from each open run, including migrated unnamed steps.
-func (s TaskScope) stepOfClaimAgent(running []record.RunningStep, agent claim.Agent) (record.RunningStep, bool) {
-	if agent == "" {
-		return record.RunningStep{}, false
-	}
-	for _, step := range running {
-		if step.Task == s.walk.Task && step.RunsAsAgent == agent {
-			return step, true
-		}
-	}
-	return record.RunningStep{}, false
-}
-
 // joinsReview says whether s's task stands at a join that holds the reviewer's step
 // (Walk.joinedPlace) while it stands at p, a phase of a step (standsAtStep), whether that step
 // runs, waits for its agent or has reported.

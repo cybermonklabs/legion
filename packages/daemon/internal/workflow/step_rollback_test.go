@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -231,14 +232,14 @@ const stepRunsMigration = 20261207052831
 const legacyReviewerRunsMigration = 20261210084214
 
 // signOffTimeMigration is the version of the migration that keeps the moment of each sign-off on
-// step_sign_offs (20261215135105_step_sign_off_time.up.sql), a table the step runs make, which
+// step_sign_offs (20261217084900_step_sign_off_time.up.sql), a table the step runs make, which
 // stands above the step runs.
-const signOffTimeMigration = 20261215135105
+const signOffTimeMigration = 20261217084900
 
 // noRoundCountMigration is the version of the migration that drops the round counts of phases and
-// plan_tasks (20261216115619_no_round_count.up.sql), columns the step runs copy, which stands above
+// plan_tasks (20261217084908_no_round_count.up.sql), columns the step runs copy, which stands above
 // the sign-off moment.
-const noRoundCountMigration = 20261216115619
+const noRoundCountMigration = 20261217084908
 
 // generationBoundsMigration is the version of the migration that bounds the generation of a run
 // and of a plan (20261215102522_plan_run_generation_bounds.up.sql). It replaces the check the step

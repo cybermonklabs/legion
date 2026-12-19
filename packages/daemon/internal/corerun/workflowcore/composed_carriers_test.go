@@ -22,7 +22,7 @@ func TestWorkPointQueuesTheBoundOwnersNotice(t *testing.T) {
 	if _, err := runner.Apply(t.Context(), issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report))); err != nil {
 		t.Fatal(err)
 	}
-	r.clock.Advance(120 * time.Second)
+	r.clock.Advance(time.Duration(limits.WorkDeliver) * time.Millisecond)
 	if n, err := runner.Sweep(t.Context()); err != nil || n != 1 {
 		t.Fatalf("the work point delivered = %d, %v; want 1, nil", n, err)
 	}
@@ -38,44 +38,67 @@ func TestWorkPointQueuesTheBoundOwnersNotice(t *testing.T) {
 	}
 }
 
-// Dropping a ControllerNotice must fail independently of the owner notice.
-func TestControllerPointQueuesTheControllerNotice(t *testing.T) {
+// alertsAndMessages is the alert route's rows (alert-class controller notices of an obligation at
+// its alert point), the controller's rows of an obligation notice, and the issue's messages the
+// outbox holds.
+func alertsAndMessages(r *rig) (alerts, controllers []record.ControllerNotice, messages []record.MessagePost) {
+	for _, notice := range payloads[record.ControllerNotice](r, record.OutboxKindControllerNotice) {
+		switch notice.Kind {
+		case record.CoreObligationAlertNotice:
+			alerts = append(alerts, notice)
+		case record.CoreObligationControllerNotice:
+			controllers = append(controllers, notice)
+		}
+	}
+	return alerts, controllers, payloads[record.MessagePost](r, record.OutboxKindDispatchMessage)
+}
+
+// The alert point (R7, version of 2026-12-19: the deadline minus 2r) writes the obligation still
+// open there on its issue as a Dispatch message and gives the alert route one alert of it, in the
+// same transaction; the controller is told nothing. Dropping either write, or telling the
+// controller instead, fails here.
+func TestAlertPointQueuesTheIssueMessageAndOneAlert(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
 	runner := r.daemon()
 	if _, err := runner.Apply(t.Context(), issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report))); err != nil {
 		t.Fatal(err)
 	}
-	// Controller point: 120s work + 3770s budget - 1890s = 2000s.
+	// Alert point: 120 s work + 1900 s budget - 20 s = 2000 s.
 	r.clock.Advance(2000 * time.Second)
 	if n, err := runner.Sweep(t.Context()); err != nil || n != 2 {
-		t.Fatalf("the work and controller points delivered = %d, %v; want 2, nil", n, err)
+		t.Fatalf("the work and alert points delivered = %d, %v; want 2, nil", n, err)
 	}
-	var controllers []record.ControllerNotice
-	for _, notice := range payloads[record.ControllerNotice](r, record.OutboxKindControllerNotice) {
-		if notice.Kind == record.CoreObligationControllerNotice {
-			controllers = append(controllers, notice)
-		}
-	}
+	alerts, controllers, messages := alertsAndMessages(r)
 	want := record.ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}
-	if len(controllers) != 1 || controllers[0].Obligation == nil || *controllers[0].Obligation != want {
-		t.Fatalf("controller notices = %+v, want one for %+v", controllers, want)
+	if len(alerts) != 1 || alerts[0].Obligation == nil || *alerts[0].Obligation != want {
+		t.Fatalf("alerts = %+v, want one for %+v", alerts, want)
+	}
+	if class, _ := record.ControllerNoticeClass(alerts[0].Kind); class != record.ClassAlert {
+		t.Fatalf("the alert's class = %q, want %q: the outbox gives it the alert route, never the controller", class, record.ClassAlert)
+	}
+	if len(controllers) != 0 {
+		t.Fatalf("controller notices = %+v, want none: the alert point tells no controller", controllers)
+	}
+	if len(messages) != 1 || messages[0].Body != alerts[0].Reason {
+		t.Fatalf("issue messages = %+v, want one whose body is the alert's text %q", messages, alerts[0].Reason)
 	}
 }
 
 // A step whose start the engine refused or failed has its start error on record against its owed
 // start (core_start_errors: the engine's refusal of a lost role or model, item 8, or a failed
-// start). The controller point tells the controller that error with the obligation, so the
-// controller reads why the step stands without an agent, not only that it remains open. With no
-// error recorded, the notice says the obligation remains open, as before.
-func TestTheControllerPointCarriesTheRecordedStartError(t *testing.T) {
+// start). The alert point writes that error with the obligation on the issue and in the alert, so a
+// person reads why the step stands without an agent, not only that it remains open. With no error
+// recorded, they say the obligation remains open.
+func TestTheAlertPointCarriesTheRecordedStartError(t *testing.T) {
 	t.Parallel()
+	const open = "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open at its alert point; no agent carries it, and it joins the project's outage item if it is still open at its outage point."
 	for _, tc := range []struct {
 		name, recorded, want string
 	}{
 		{name: "a start error recorded", recorded: "step 2 names the role implementer, which the deployment no longer defines",
-			want: "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open at its controller point. Its start failed: step 2 names the role implementer, which the deployment no longer defines."},
-		{name: "none recorded", want: "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open at its controller point."},
+			want: open + " Its start failed: step 2 names the role implementer, which the deployment no longer defines."},
+		{name: "none recorded", want: open},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -94,16 +117,14 @@ func TestTheControllerPointCarriesTheRecordedStartError(t *testing.T) {
 			}
 			r.clock.Advance(2000 * time.Second)
 			if n, err := runner.Sweep(t.Context()); err != nil || n != 2 {
-				t.Fatalf("the work and controller points delivered = %d, %v; want 2, nil", n, err)
+				t.Fatalf("the work and alert points delivered = %d, %v; want 2, nil", n, err)
 			}
-			var reasons []string
-			for _, notice := range payloads[record.ControllerNotice](r, record.OutboxKindControllerNotice) {
-				if notice.Kind == record.CoreObligationControllerNotice {
-					reasons = append(reasons, notice.Reason)
-				}
+			alerts, _, messages := alertsAndMessages(r)
+			if len(alerts) != 1 || alerts[0].Reason != tc.want {
+				t.Fatalf("alerts = %+v, want one whose text is exactly %q", alerts, tc.want)
 			}
-			if len(reasons) != 1 || reasons[0] != tc.want {
-				t.Fatalf("controller notices' reasons = %q, want exactly %q", reasons, tc.want)
+			if len(messages) != 1 || messages[0].Body != tc.want {
+				t.Fatalf("issue messages = %+v, want one whose body is exactly %q", messages, tc.want)
 			}
 		})
 	}
@@ -117,7 +138,7 @@ func TestNoRecordedStartFailureStillJoinsTheOutage(t *testing.T) {
 	if _, err := runner.Apply(t.Context(), issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report))); err != nil {
 		t.Fatal(err)
 	}
-	r.clock.Advance(3880 * time.Second)
+	r.clock.Advance(2010 * time.Second)
 	if n, err := runner.Sweep(t.Context()); err != nil || n != 3 {
 		t.Fatalf("the three points delivered = %d, %v; want 3, nil", n, err)
 	}

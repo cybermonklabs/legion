@@ -381,7 +381,12 @@ def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, 
             testonly = True,
             test = fuzz_test,
         )
-    _runner(name + "_test", mode_args, entry, [":" + module for module in modules], name + "_go_tests", fuzz_binary, [], deadline)
+
+    # The archive the binaries link as well as the modules: the binaries reach it through :link,
+    # which `bazel query` does not follow, so without it a change to a module only the archive
+    # imports would select no test of the entry.
+    data = [":" + module for module in modules] + [":%s_archive" % name]
+    _runner(name + "_test", mode_args, entry, data, name + "_go_tests", fuzz_binary, [], deadline)
 
 def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline):
     """A test that runs entry-test.sh with lean, lake, go (its test2json) and leancores, and the

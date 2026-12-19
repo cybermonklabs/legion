@@ -200,12 +200,6 @@ func checkStaging(r *stagingRecord, o options) result {
 		"targets": true, "pr-title (staging)": true,
 		"private-names (staging)": true, "ci-ok (staging)": true,
 	}
-	for i := 1; i <= 5; i++ {
-		required[fmt.Sprintf("envoy-go-legs / envoy-go (leg %d)", i)] = true
-	}
-	for i := 1; i <= 3; i++ {
-		required[fmt.Sprintf("envoy-go-race-docs / envoy-go-race-docs (leg %d)", i)] = true
-	}
 	selected := map[string]bool{}
 	for name, legs := range selection.Legs {
 		for leg := range legs {

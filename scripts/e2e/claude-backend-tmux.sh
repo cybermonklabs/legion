@@ -90,8 +90,8 @@
 # (note_github_route).
 # Postgres and NATS are docker containers where docker is on PATH. Where it is not, as in a Legion
 # issue pod, Postgres is a private cluster of the pod's legion-testpg in the run's work directory,
-# on a loopback port the kernel picked, for the user legion_e2ecc with no password, and NATS is a
-# `go run` of the nats-server release packages/envoy/go.mod pins (start_postgres, start_nats); the
+# on a loopback port the kernel picked, for the user legion_e2ecc with no password, and NATS is the
+# nats-server packages/envoy/go.mod pins, built for the run (start_postgres, start_nats); the
 # teardown stops each of them (stop_rig_services). A host with neither docker nor legion-testpg is
 # refused. Where claude is not on PATH, the run installs the Claude Code /opt/legion/claude-code
 # pins, with `npm ci` from that directory's lockfile into its own work directory, as an issue pod's
@@ -102,7 +102,7 @@
 # scripts. With LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane and
 # both plugin installs (lib/install-plugin-profile.sh --omp-path) run that binary, and the run
 # installs no build of .omp-pin (resolve_omp).
-# The NATS container publishes its port, and the `go run` of nats-server binds, on a loopback
+# The NATS container publishes its port, and the built nats-server binds, on a loopback
 # address of this run's own, which packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off
 # Linux).
 # Run inside a Legion role's process, as in an issue pod (LEGION_ROLE is set), the script first drops
@@ -233,6 +233,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-broker.sh
+. "$root/scripts/e2e/lib/dispatch-broker.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/workflow.sh
@@ -245,6 +247,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/model-endpoint.sh"
 # shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
 . "$root/packages/envoy/scripts/lib/nats-host.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 # Nothing the run starts inherits the operator's production Dispatch bearer.
 unset DISPATCH_TOKEN
 
@@ -293,6 +297,7 @@ cleanup() {
   stop_pid "$dispatch_pid"
   stop_pid "$listener_pid"
   stop_pid "$dispatch_identity_issuer_pid"
+  stop_pid "$dispatch_broker_pid"
   stop_pid "$daemon_keeper_pid"
   TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
   # Before the sweep: legion-testpg's server carries the run's mark, and the sweep's SIGKILL would
@@ -336,8 +341,8 @@ trap 'exit 143' TERM
 # start_postgres and start_nats start the rig's Postgres and NATS, stop_rig_services stops them, and
 # db_value reads the daemon's database; each picks its way by whether docker is on PATH. With docker
 # they are containers. With none, as in a Legion issue pod, Postgres is a private cluster of the
-# pod's legion-testpg in $work and NATS a `go run` of nats-server. Either way start_postgres sets
-# pg_url, from which write_legion_config and start_dispatch build their DSNs.
+# pod's legion-testpg in $work and NATS the nats-server packages/envoy pins. Either way
+# start_postgres sets pg_url, from which write_legion_config and start_dispatch build their DSNs.
 start_postgres() {
   if command -v docker >/dev/null; then
     # The password reaches the container through a file of the run's own that only its user reads
@@ -388,20 +393,20 @@ start_nats() {
     return 0
   fi
   # The release packages/envoy/go.mod pins, which Envoy and Dispatch are built and tested against
-  # and which lib/nats-image.sh's image carries. go run builds it first, which from a cold module
-  # cache took 39 s, so its wait is five times the container's. Its port is the kernel's own pick
-  # (-p -1), read back from the line the server logs once it listens (lib/rig.sh's report_port).
-  # GOTMPDIR keeps go run's build in $work: the teardown ends go with SIGKILL (stop_tree), which
-  # leaves that build where go put it.
-  nats_version=$(go -C "$root/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
+  # and which lib/nats-image.sh's image carries, built into $work. Its port is the kernel's
+  # own pick (-p -1), read back from the line the server logs once it listens (lib/rig.sh's
+  # report_port).
+  nats_version=$(GOWORK=off go -C "$root/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
     fail "go list could not read the nats-server version packages/envoy/go.mod pins"
   [ -n "$nats_version" ] || fail "go list read no nats-server version from packages/envoy/go.mod"
-  mkdir -p "$work/nats-store" "$work/go-tmp"
-  GOTMPDIR="$work/go-tmp" start_process nats go run "github.com/nats-io/nats-server/v2@$nats_version" -js -a "$nats_host" -p -1 -sd "$work/nats-store"
-  await_start nats "$nats_pid" 300 "NATS (go run of nats-server $nats_version) to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
+  build_nats_server "$root/packages/envoy" "$nats_version" "$work/nats-server" ||
+    fail "nats-server $nats_version, the version packages/envoy pins, did not build (above)"
+  mkdir -p "$work/nats-store"
+  start_process nats "$work/nats-server" -js -a "$nats_host" -p -1 -sd "$work/nats-store"
+  await_start nats "$nats_pid" 60 "NATS (nats-server $nats_version) to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
   port_nats=$(report_port "$evidence/logs/nats.log" 'Listening for client connections on [^ ]*:') ||
     fail "the nats-server logged no client port; see $evidence/logs/nats.log"
-  rig_nats="go run of nats-server $nats_version"
+  rig_nats="nats-server $nats_version, the version packages/envoy pins"
 }
 
 stop_rig_services() {
@@ -616,6 +621,7 @@ start_dispatch() {
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
     HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" PATH="$rig_path" "${dispatch_identity_dispatch_env[@]}" \
+    "${dispatch_broker_dispatch_env[@]}" \
     "$work/envoy-dispatch"
   await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" \
     curl -fsS "http://127.0.0.1:$port_dispatch/api/v1"
@@ -648,6 +654,9 @@ envoy_token_file: $work/envoy-token
 nats_urls:
   - nats://$nats_host:$port_nats
 dispatch_url: http://127.0.0.1:$port_dispatch
+# The daemon's own Dispatch calls present the token it trades at the run's broker
+# (lib/dispatch-broker.sh); dispatch_token_file is the panes' bearer alone.
+dispatch_token_broker: true
 dispatch_token_file: $work/dispatch-token
 # The project's repository is no key of legion.yaml: the PUT below sets $repo as the project's
 # default repository in Dispatch, and the daemon takes each issue's repository from Dispatch.
@@ -656,8 +665,8 @@ projects:
 gates:
   design: off
 admission_cap: 1
-# This proof explicitly leaves the wake pacing off: it starts many roles and waits on bounded
-# times, which must not be spent queueing for a paced turn.
+# The wake pacing off (INFRA-976): this proof starts many roles and waits on bounded times, and at
+# the default of 8 wakes a minute every wake after the first would spend those waits queueing.
 worker_wakes_per_minute: 0
 instructions: $work/instructions.md
 worker_backends:
@@ -696,7 +705,9 @@ EOF
 # since the bundle's path is known only inside the run, after legion.yaml is written. The listener
 # and Dispatch run outside any such run.
 start_daemon() {
-  local -a daemon=("$work/legion" start --config "$work/legion.yaml")
+  # The broker's trade environment is the daemon's alone: env sets it right before legion start,
+  # inside the proxy run below, so neither agent-secrets run sees the fake broker.
+  local -a daemon=(env "${dispatch_broker_daemon_env[@]}" "$work/legion" start --config "$work/legion.yaml")
   keep_port daemon_keeper port_daemon
   write_legion_config
   if [ "$github_route" = proxy ]; then
@@ -1215,7 +1226,7 @@ for tool in go jq curl python3 tmux bun mise gh jj; do command -v "$tool" >/dev/
 # start_nats, db_value, resolve_claude_code).
 if ! command -v docker >/dev/null; then
   command -v legion-testpg >/dev/null ||
-    fail "neither docker nor legion-testpg is on PATH: the rig's Postgres and NATS are docker containers, or, with no docker, a cluster of legion-testpg's and a go run of nats-server"
+    fail "neither docker nor legion-testpg is on PATH: the rig's Postgres and NATS are docker containers, or, with no docker, a cluster of legion-testpg's and the nats-server packages/envoy pins, built for the run"
   command -v psql >/dev/null || fail "psql is required with no docker: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
 fi
 command -v claude >/dev/null || command -v npm >/dev/null ||
@@ -1240,6 +1251,9 @@ fi
 # legion.yaml's github_apps is the block proved. On the key route the review App's key command runs
 # once, here, in this shell's own environment, into $work/app-key, which the daemon reads the key
 # from and cleanup removes; the proxy route has no key (write_role_apps).
+# Each role's token_command runs in the daemon's environment, which names the fake broker; the
+# preamble gives its agent-secrets this shell's own broker and identity back.
+github_apps_client_preamble=$dispatch_broker_client_preamble
 write_role_apps
 # The Bun on PATH must be the release the repository's .bun-version pins, the file
 # packages/claude-envoy/scripts/build.ts reads: the rig builds the run's claude-envoy with it, and
@@ -1315,12 +1329,14 @@ note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on $nats_
 # No listener creates a bucket it copies: the run provisions its own server with them
 # before the listener starts.
 provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
+# The fake broker runs this checkout's fake-broker.ts, which needs its node_modules.
+(cd "$root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
 dispatch_identity_start
+dispatch_broker_start
 start_listener
 start_dispatch
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Claude backend proof $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
-(cd "$root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
 # The claude-envoy plugin the panes load, built from this checkout outside it: a pull request's tree
 # carries no fresh dist/ or legion/ (packages/claude-envoy/scripts/build.ts --out).
 bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
@@ -1403,7 +1419,7 @@ case "$transcript" in
 esac
 [ -s "$transcript" ] || fail "the implementer's transcript $transcript is missing or empty"
 pane_incarnation=$(claim_incarnation "$issue" implementer)
-cc=$(claude_pid "$pane_incarnation") || fail "the implementer pane (incarnation $pane_incarnation) runs no Claude Code"
+cc=$(claude_pid "$pane_incarnation") || fail "the implementer pane (incarnation $pane_incarnation) runs no Claude Code: $cc"
 argv=$(claude_argv "$cc")
 argv_has_pair "$argv" --session-id "$session" || fail "the implementer's claude was not started with --session-id $session: $(tr '\n' ' ' <<<"$argv" | cut -c1-300)"
 bridged "$cc" || fail "the implementer's claude (pid $cc) is not a child of legion claude-bridge; the pane's processes above it:"$'\n'"$(ancestry "$cc")"
@@ -1427,6 +1443,15 @@ pass
 # instruction arrives well inside that, and were it not to, that reminder is the behaviour under
 # test and the worker answers it as it answered this one.
 begin stop-hook-reminds-the-open-phase
+# The implementer's start prompt is a turn of its own, and one that ends with the phase open earns
+# the same reminder, which offers `declare_wait`: a worker told to hold for the proof's instruction
+# may answer it with a declared wait. The stall instruction goes once that turn has ended, so it is
+# news to any wait standing by then, and news ends the wait (`news` in
+# packages/pi-shared/src/phase-reminder.ts, the daemon's wait news route) before the stall turn
+# settles. Sent while the start turn ran, it was queued before the wait was declared and left that
+# wait standing over the stall turn, whose end the reminder then passed over (run cbt-green2 at
+# 3852d04b: the start turn's reminder at 15:21:28Z, declare_wait at 15:21:35Z, no reminder after).
+until_true 300 "the implementer's start turn to end" issue_worker_state "$issue" implementer idle
 stall_offset=$(stat -c %s "$transcript")
 send_agent "$issue" implementer "Claude backend proof stall operation: reply with one line of plain prose saying you are standing by for your implementation instruction, and end your turn there. Change nothing, do not call the legion tool in this turn, and call no other tool either. Legion will then remind you that your phase is not complete: answer that reminder with one more line of plain prose saying the proof will instruct you next, under these same rules — no legion tool and no other tool."
 timeout_hook=report_stall_entries
@@ -1458,7 +1483,7 @@ pass
 # and no phase waits on them; its Stop hook is quiet for the same reason, which keeps the reminder
 # this proof measured in stop-hook-reminds-the-open-phase out of the way.
 begin claude-background-tasks
-cc=$(claude_pid "$(claim_incarnation "$issue" implementer)") || fail "the implementer pane runs no Claude Code"
+cc=$(claude_pid "$(claim_incarnation "$issue" implementer)") || fail "the implementer pane runs no Claude Code: $cc"
 declare -A background_env=()
 # read_environ fills the array in this shell, so it is called directly: a command substitution's
 # subshell would print its reason and drop the array. A read that fails prints why on this run's
@@ -1510,7 +1535,7 @@ until_true 300 "the relaunched implementer to register" issue_worker_live "$issu
 claim=$(implementer_claim)
 [ "$(jq -r .session <<<"$claim")" = "$session" ] || fail "the relaunch registered session $(jq -r .session <<<"$claim"), want $session"
 [ "$(jq -r .sessionFile <<<"$claim")" = "$transcript" ] || fail "the relaunch registered session file $(jq -r .sessionFile <<<"$claim"), want $transcript"
-cc=$(claude_pid "$(claim_incarnation "$issue" implementer)") || fail "the relaunched implementer pane runs no Claude Code"
+cc=$(claude_pid "$(claim_incarnation "$issue" implementer)") || fail "the relaunched implementer pane runs no Claude Code: $cc"
 argv=$(claude_argv "$cc")
 argv_has_pair "$argv" --resume "$session" || fail "the relaunched claude was not started with --resume $session: $(tr '\n' ' ' <<<"$argv" | cut -c1-300)"
 [ "$(head -c "$size" "$transcript" | sha256sum)" = "$prefix" ] || fail "the transcript's first $size bytes changed across the relaunch"

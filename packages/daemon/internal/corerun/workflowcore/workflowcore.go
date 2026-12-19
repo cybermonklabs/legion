@@ -102,6 +102,11 @@ type Engine interface {
 	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait).
 	StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
 		obligationGeneration uint64) error
+	// StartHandedStep starts role's step of task, the start the engine handed the core (Events.Start)
+	// in the fact this apply settles, whole as the engine made it, with the marks of owed, the
+	// owe_task the core made of it at once because its agent was free (workflow.Owe.FromAgentWait).
+	StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
+		obligationGeneration uint64) error
 	// ReleaseHeldStep makes the rest of the release of task, held before its retro for its children,
 	// that the core decided and Save wrote running again: the phase's status, the issue, the slot it
 	// may owe, its movement and the start of its retro, or of its merge beside it, naming owed.
@@ -116,9 +121,6 @@ type Engine interface {
 	// (the engine's mergeCanLand false, from the fact the settle follows): the core reads it only
 	// for a merge run while the tree lingers (State.MergeCannotLand).
 	MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
-	// HandedOff says whether a start of task of issue in ctx's fact found its agent busy and is held
-	// for the core's wait for that agent (Events.AwaitAgent at the fact's settle) rather than made.
-	HandedOff(ctx context.Context, issue, task string) bool
 	// OpenFact and SettleFact hold an apply to the engine's rules over a whole fact, the end of each
 	// step's run it leaves over among them, without which the engine starts no step.
 	OpenFact(ctx context.Context) context.Context
@@ -209,21 +211,15 @@ func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	return false
 }
 
-// Effect: an owed task is carried to the start queue and kept until its delivery or the close or
-// moot of its wait settles it, but for an owed entry a stale refusal sends again (Owe.Resent),
-// which opens no wait and is carried alone; every effect that writes or tells is carried; an
-// obligation effect is kept for the composed step, which holds the obligation table; a refusal is
-// the answer alone.
+// Effect: an obligation effect is kept for the composed step, which holds the obligation table; a
+// refusal is the answer alone (AnswerOf); a round is dropped. Every other kind is carried, and
+// Carry hands it to the one carrier of its kind (carriers), or refuses it where no carrier takes
+// it, so a kind nothing names fails its apply rather than vanishing. An owed task is also kept
+// until its delivery or the close or moot of its wait settles it, but for an owed entry a stale
+// refusal sends again (Owe.Resent), which opens no wait and is carried alone.
 func (Core) Effect(f workflow.Effect) corerun.Effect {
 	view := corerun.Effect{ID: f.ID, Kind: string(f.Kind)}
 	switch f.Kind {
-	case workflow.EffectOweTask, workflow.EffectOweEntry:
-		view.Carry, view.Keep = true, !f.Owe.Resent
-	case workflow.EffectNotice, workflow.EffectEndStep, workflow.EffectReportStep, workflow.EffectRateRetro,
-		workflow.EffectJudgeClose, workflow.EffectReadMergeState, workflow.EffectAwaitChildren, workflow.EffectPost,
-		workflow.EffectRoleMessage, workflow.EffectTell, workflow.EffectLateReview, workflow.EffectReadInputs, workflow.EffectJoin,
-		workflow.EffectTakeMerge, workflow.EffectAwaitAgent, workflow.EffectTellCloseHolds:
-		view.Carry = true
 	case workflow.EffectOpen:
 		view.Keep = true
 	case workflow.EffectClose:
@@ -236,6 +232,14 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 		if f.Moot.Kind == workflow.ObligationStep {
 			view.Ends = core.EffectID(f.Moot.Episode)
 		}
+	case workflow.EffectRefuse:
+	case workflow.EffectRound:
+		// Main's engine tells nobody of a review round that moved nothing, and no obligation
+		// is opened on one, so the round sends nothing.
+	case workflow.EffectOweTask, workflow.EffectOweEntry:
+		view.Carry, view.Keep = true, !f.Owe.Resent
+	default:
+		view.Carry = true
 	}
 	return view
 }
@@ -249,18 +253,19 @@ func (Core) Names(e workflow.Event) core.EffectID {
 
 // Answer is what the completion route answers for one apply of a report.
 type Answer struct {
-	// Recorded: the report was taken before, HANDOFF_ALREADY_RECORDED.
+	// Recorded: the report's key was spent by an earlier apply (corerun.Result.Repeat),
+	// HANDOFF_ALREADY_RECORDED.
 	Recorded bool
 	// Refusal is the refusal the step answered, nil for none.
 	Refusal *workflow.Refusal
 }
 
-// AnswerOf is the answer of result: a repeat is recorded, whatever the first apply answered, and so
-// is a report the step took as one applied earlier under another key, a merger's repeat its receipt
-// recovers (workflow.Recorded), which it answers with no effect and leaves unspent; otherwise the
-// answer is the step's last effect where that is a refusal.
+// AnswerOf is the answer of result: a repeat is recorded, whatever the first apply answered;
+// otherwise the answer is the step's last effect where that is a refusal, the step's own
+// HANDOFF_ALREADY_RECORDED refusal of a merger's repeat its receipt holds among them, which leaves
+// its key unspent.
 func AnswerOf(result corerun.Result[composed.WorkflowEffect]) Answer {
-	if result.Repeat || !result.Spent && len(result.Effects) == 0 {
+	if result.Repeat {
 		return Answer{Recorded: true}
 	}
 	for i := len(result.Effects) - 1; i >= 0; i-- {

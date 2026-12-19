@@ -658,8 +658,8 @@ async function badgeOn(
       "the page's touch regime"
     ).toEqual({ coarse: true, copyBox: "44px", touchFloor: true, width: touchScreen.width });
   }
-  // Size the body as ask-header-reader does, without a host's max-width or flex sizing
-  // overriding it: the card's own ask body, or the card itself where it is one (the issue
+  // Size the body as `readHeader` (ask-header-geometry.ts) does, without a host's max-width or flex
+  // sizing overriding it: the card's own ask body, or the card itself where it is one (the issue
   // page's views). The normal readings below assert its content width, not this assignment.
   let expectedBodyWidth: number | undefined;
   if (bodyWidthRem !== undefined) {

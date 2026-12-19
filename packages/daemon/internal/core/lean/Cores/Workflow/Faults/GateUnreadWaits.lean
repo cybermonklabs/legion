@@ -24,7 +24,7 @@ open Workflow Workflow.UnreadRules Workflow.LackingRules Workflow.Rows Workflow.
 /-- The pass's return case at 06:33Z: a task whose own head's read lacks an input, passed or at the merge's gate, or a
 passed task that implements and that the settle cannot read. -/
 def passedUnreadReturns (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMainByOwnPullRequest t &&
+  s.attests && !s.lingers && !onMain t &&
     (readLacksInput s t && (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) ||
       implements t && unreadable s t && t.state == TaskPassed)
 
@@ -37,7 +37,7 @@ def passedUnreadPass (st : Stepping) : Stepping := Id.run do
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if passedUnreadReturns s0 t && lastImplementation u != 0 then
-      st := returnInput st t.id (lastImplementation u) (lackingWhy t u) default
+      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
   return st
 
 def gateCase : Stepping := { s := gateNoRun, effects := [], «at» := 100 }

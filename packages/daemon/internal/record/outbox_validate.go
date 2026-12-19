@@ -135,23 +135,20 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("workspace removal requires the root generation of its linger")
 		}
 	case Notice:
-		if err := value.Obligation.validate(); err != nil {
-			return err
-		}
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
-		if value.Kind == CoreObligationOwnerNotice {
-			project, ok := value.Claim.Project()
-			_, _, valid := value.Claim.Cut()
-			if !ok || !valid || !claim.KeyOfProject(project, issue) || value.Obligation == nil {
-				return fmt.Errorf("a core obligation owner notice requires its obligation and a recipient claim of the same project")
-			}
-		} else if value.Claim != "" {
-			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", value.Kind)
+		if err := value.validateObligation(issue); err != nil {
+			return err
 		}
 		if (value.Kind == "catch-up") != (value.CatchUp != nil) {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
+		}
+		if value.Question != nil {
+			return fmt.Errorf("a %s notice carries a question; only a controller's agent-question notice does", value.Kind)
+		}
+		if err := validAgentDecision(value.Kind, value.AgentDecision); err != nil {
+			return err
 		}
 		decision, spec := SpecDecision(value.Kind)
 		if !spec && !basisNoticeKind(value.Kind) && (value.Actor != "" || value.Ref != "") {
@@ -203,14 +200,20 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 	case ControllerNotice:
-		if err := value.Obligation.validate(); err != nil {
-			return err
-		}
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
 		}
-		if value.Kind == CoreObligationControllerNotice && value.Obligation == nil {
-			return fmt.Errorf("a core obligation controller notice requires its obligation")
+		if err := value.validateObligation(); err != nil {
+			return err
+		}
+		if (value.Kind == AgentQuestionNotice) != (value.Question != nil) {
+			return fmt.Errorf("a %s controller notice carries a question only when it is an agent-question notice", value.Kind)
+		}
+		if value.Question != nil && value.Question.ID == "" {
+			return fmt.Errorf("an agent-question notice names its question's id")
+		}
+		if err := validAgentDecision(value.Kind, value.AgentDecision); err != nil {
+			return err
 		}
 		if value.Claim != "" && value.Kind != ProviderErrorsNotice {
 			return fmt.Errorf("a %s controller notice names a claim; only a provider-errors notice speaks for one claim of its role", value.Kind)
@@ -276,15 +279,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
 		}
-		if value.Obligation != nil {
-			if err := value.Obligation.validate(); err != nil {
-				return err
-			}
-			if value.Op != "start" || value.ObligationGeneration == 0 || value.ObligationGeneration > maxInt64 || value.OwedEffect != value.Obligation.Episode {
-				return fmt.Errorf("a start's obligation requires its original generation and matching owed effect")
-			}
-		} else if value.ObligationGeneration != 0 {
-			return fmt.Errorf("an obligation generation requires its original obligation")
+		if err := value.validateObligation(); err != nil {
+			return err
 		}
 		if err := namedClaim(value.Claim, value.ClaimIssue(issue)); err != nil {
 			return err
@@ -391,6 +387,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.AfterSignOff && !signOffStart(value) {
 			return fmt.Errorf("a supervise %s of the %s in phase %q is marked as the merger's start after the owner's sign-off; only a start of the merger in merging that carries a task and its entry, or a pause's start of that merger with no phase, no entry and no task, is marked so",
 				value.Op, value.Role, value.Phase)
+		}
+		if value.FirstMessage && !firstMessageStart(value) {
+			return fmt.Errorf("a supervise %s of the %s is marked as a first message's start; only a start of a role message's wake that names its detail, with no phase, no task and no entry, for neither news nor a slot nor a fresh session nor a retro's wake nor a sign-off, is marked so",
+				value.Op, value.Role)
 		}
 	case RoleMessage:
 		if value.Role == "" {
@@ -607,6 +607,19 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Step != MergeForwardAsk && value.SentLaunch != 0 {
 			return fmt.Errorf("only a merge-forward ask sent again at a launch names the launch it was sent at; a %s names %d", value.Step, value.SentLaunch)
 		}
+	case AgentMessage:
+		if !claim.IsRole(value.Role) {
+			return fmt.Errorf("a message for a released agent names the agent's role on the issue; %q is no role", value.Role)
+		}
+		if err := namedClaim(value.Claim, issue); err != nil {
+			return err
+		}
+		if value.Session == "" || value.Text == "" {
+			return fmt.Errorf("a message for a released agent names the session it was handed off for and carries the text the agent is told")
+		}
+		if value.Decision != nil && value.Decision.ID == "" {
+			return fmt.Errorf("a decision a message for a released agent carries names the decision's id")
+		}
 	// The rest of what Dispatch takes is Dispatch's to judge, and a value it refuses ends the row
 	// with a warning (the outbox's permanentRefusal). These two it would not: an empty id
 	// addresses the route's parent path, which Dispatch's router answers NOT_FOUND "no route for
@@ -809,6 +822,18 @@ func validWakeKind(kind string) bool {
 	default:
 		return false
 	}
+}
+
+// validAgentDecision checks that a notice of kind carries a decision's account when, and only
+// when, it is an agent-decision notice, and that the account names its decision's id.
+func validAgentDecision(kind NoticeKind, decision *AgentDecision) error {
+	if (kind == AgentDecisionNotice) != (decision != nil) {
+		return fmt.Errorf("a %s notice carries a decision only when it is an agent-decision notice", kind)
+	}
+	if decision != nil && decision.ID == "" {
+		return fmt.Errorf("an agent-decision notice names its decision's id")
+	}
+	return nil
 }
 
 // worksCheck says whether role may work a production check's look: the two values a check's

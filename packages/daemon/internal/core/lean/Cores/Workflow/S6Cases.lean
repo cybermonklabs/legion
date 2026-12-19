@@ -32,6 +32,17 @@ theorem merged_refused :
     (backAt mergedAt3 testerBack).1.tasks = mergedAt3.tasks := by
   decide +kernel
 
+/-- Task `a`'s passed head on main by the loader's ancestry fact, its own pull request not merged. -/
+def outsideAt3 : State := { at_ 3 with tasks := [{ task with «at» := 3, passedHeadOnMain := true }] }
+
+/-- #10082's one predicate of "on main" (`onMain`, LEGION 2026-12-18 00:51Z) on the move back: a task whose passed head
+a person merged outside its own pull request is refused as a merged change and moves nothing. -/
+theorem outside_refused :
+    (backAt outsideAt3 testerBack).2.map (·.refuse.code) = ["BACKWARD_REFUSED"] ∧
+    (backAt outsideAt3 testerBack).2.map (·.refuse.words) = [backwardMergedWords Tester "L-7" Implementing] ∧
+    (backAt outsideAt3 testerBack).1.tasks = outsideAt3.tasks := by
+  decide +kernel
+
 /-- `engine_test.go:1072` `TestABackwardMovesNoticeNamesTheMoveAndItsReason` and `backward_reason_test.go:26`
 `TestABackwardMoveThatKeepsItsStatusPostsItsReasonAsAMessage`: the tester's move back enters implementing moved back,
 counts one return, tells the owner the move in its words, ends the tester's run failed and returned, and posts the
@@ -383,5 +394,7 @@ theorem moved_back_hold_told :
 #guard_msgs in #print axioms held_parent_retried_on_both_lines
 /-- info: 'Workflow.S6Cases.moved_back_hold_told' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms moved_back_hold_told
+/-- info: 'Workflow.S6Cases.outside_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms outside_refused
 
 end Workflow.S6Cases

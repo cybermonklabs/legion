@@ -76,6 +76,7 @@ func supervisorOn(t *testing.T, on supervise.Deps, claims ...supervise.Claim) *s
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,
+		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	all := make([]*supervise.Machine, 0, len(claims))
 	for _, c := range claims {
@@ -164,10 +165,11 @@ func TestDeploymentRendersTheReportsOfLiveSessionsAlone(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &supervision{
-				cfg:        config.Config{Runtime: config.Runtime{Name: "tmux"}},
-				log:        quietLogger(),
-				supervisor: supervisorOf(t, tc.claims...),
-				reports:    tc.reports,
+				cfg:         config.Config{Runtime: config.Runtime{Name: "tmux"}},
+				log:         quietLogger(),
+				supervisor:  supervisorOf(t, tc.claims...),
+				reports:     tc.reports,
+				refreshGate: supervise.NewRefreshGate(0),
 			}
 
 			d := s.deployment()
@@ -193,7 +195,7 @@ func TestDeploymentRendersTheReportsOfLiveSessionsAlone(t *testing.T) {
 // reports the deployment from what it has.
 func TestDeploymentWithoutASupervisorRendersNoSession(t *testing.T) {
 	t.Parallel()
-	s := &supervision{cfg: config.Config{Runtime: config.Runtime{Name: "tmux"}}, log: quietLogger()}
+	s := &supervision{cfg: config.Config{Runtime: config.Runtime{Name: "tmux"}}, log: quietLogger(), refreshGate: supervise.NewRefreshGate(0)}
 	if d := s.deployment(); d.Sessions != nil {
 		t.Fatalf("deployment sessions = %+v, want none", d.Sessions)
 	}
@@ -235,6 +237,7 @@ func TestCapabilityReportedKeepsPersistsAndLogsTheReport(t *testing.T) {
 				log:         slog.New(slog.NewTextHandler(&logged, nil)),
 				supervisor:  supervisorOf(t, c),
 				reportStore: store,
+				refreshGate: supervise.NewRefreshGate(0),
 			}
 
 			s.capabilityReported(context.Background(), c, report)
@@ -344,7 +347,7 @@ func redactionBranches(t *testing.T) []redactionBranch {
 // branch's row open on its redacted text.
 func wantStateRedacted(t *testing.T, d *daemon, issue string, branches []redactionBranch) {
 	t.Helper()
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		t.Fatalf("GET the state = %d; body %s", status, body)
 	}
@@ -372,10 +375,10 @@ func wantStateRedacted(t *testing.T, d *daemon, issue string, branches []redacti
 	}
 }
 
-// GET /legion/v1/state answers anyone who reaches the daemon's port, a worker pod included, so a
-// session's report reaches it redacted whatever the session sent: here a ready carries each
-// upstream text a check quotes as it came, credential and all, as a plugin from before its own
-// redaction, or a pod the daemon cannot trust, would send it.
+// GET /legion/v1/state answers every registered role of the project with its own secret, a worker
+// pod included, so a session's report reaches it redacted whatever the session sent: here a ready
+// carries each upstream text a check quotes as it came, credential and all, as a plugin from
+// before its own redaction, or a pod the daemon cannot trust, would send it.
 func TestStateShowsWhatASessionReportedRedacted(t *testing.T) {
 	t.Parallel()
 	branches := redactionBranches(t)

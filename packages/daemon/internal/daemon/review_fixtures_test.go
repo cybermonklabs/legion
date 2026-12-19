@@ -96,17 +96,15 @@ func completedReviewer(handoff string) record.PhaseRow {
 		Summary: "reviewed", CompletedAt: time.Date(2026, 10, 8, 22, 16, 6, 0, time.UTC)}
 }
 
-// reviewerDecision is the state of CAPTURE-1's recorded review decision, "" for none, and the
-// task's count of returns to implementing.
-func reviewerDecision(t *testing.T, pool *store.Pool) (string, int) {
+// reviewerDecision is the state of CAPTURE-1's recorded review decision, "" for none.
+func reviewerDecision(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	var state string
-	var rounds int
-	if err := pool.QueryRow(context.Background(), `select coalesce((select decision->>'state' from phases where issue = 'CAPTURE-1' and role = 'reviewer'), ''),
-		(select rounds from plan_tasks where issue = 'CAPTURE-1' and generation = 1 and task = 'default')`).Scan(&state, &rounds); err != nil {
+	if err := pool.QueryRow(context.Background(),
+		`select coalesce((select decision->>'state' from phases where issue = 'CAPTURE-1' and role = 'reviewer'), '')`).Scan(&state); err != nil {
 		t.Fatalf("read CAPTURE-1's review decision: %v", err)
 	}
-	return state, rounds
+	return state
 }
 
 // submittedFor is the daemon's record of a review submitted for by at head while by served entry,

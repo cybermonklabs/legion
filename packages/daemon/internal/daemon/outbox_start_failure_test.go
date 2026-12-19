@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -101,7 +102,7 @@ func TestOwedStartFailureIsVisibleDuringItsRealRetry(t *testing.T) {
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now}
 	done := make(chan error, 1)
-	go func() { done <- runner.execute(store.ForConcurrentWorker(ctx), leased) }()
+	go func() { done <- runner.execute(pg.Worker(ctx, pg.ClassSupervise), leased) }()
 	select {
 	case <-entered:
 	case <-time.After(10 * time.Second):

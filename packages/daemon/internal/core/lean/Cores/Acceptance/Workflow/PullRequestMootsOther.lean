@@ -12,7 +12,8 @@ p is not Own." doc.go:654-657 asks a `join` only of a settle's rejoin, and doc.g
 the moot be `MootOK`. `StepMootOK`'s entry-superseded arm (`C5.lean:180-184`) accepts as the cause any `join` effect of
 the same step whose task is the owed task's (`g.kind = EffectJoin ∧ g.join.task = o.task`): it ties the cause neither
 to the event, nor to the owed task's place and role, nor to a join the rule asks. B4's restart was rejected only by
-`Withdrawing` excluding a restart and by `RestartChangesNothing`; a pull request event has neither guard, and no
+`Withdrawing` excluding a restart and by the restart's own statement (both since gone with the restart event); a pull
+request event has neither guard, and no
 registered statement reads a pull request event's output (`PullRequestSilent.lean`).
 
 `broken` is `Workflow.step` with one change: on `C5Witness.owing (C5Witness.at_ 2) (owedAt 2 Implementer "i")`
@@ -84,13 +85,13 @@ theorem moot_refused : ¬ MootOK s0 e0 [moot, join] moot := by
   have hno : ∀ g ∈ [moot, join], ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectTakeMerge) := by
     decide
   rintro (⟨o, -, -, hc⟩ | ⟨hk, -⟩)
-  · rcases hc with ⟨-, ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ | ⟨⟨hb, -⟩, -⟩ |
-      ⟨hen, -⟩⟩ | ⟨h1, -⟩
+  · rcases hc with ⟨-, ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ |
+      ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩
     · exact hno g hg (Or.inl hk)
     · exact absurd hk (by decide)
     · exact absurd hk (by decide)
     · exact hno g hg (Or.inr hk)
-    · exact absurd hb (by decide +kernel)
+    · exact (by decide +kernel : ∀ t ∈ s0.tasks, t.pullState ≠ PullRequestMerged) t ht hb
     · exact not_entered _ _ (hen (by unfold C5Frames.DistinctTasks; decide +kernel))
     · exact absurd h1 (by decide)
   · exact absurd hk (by decide)

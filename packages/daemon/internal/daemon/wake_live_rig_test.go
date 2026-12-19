@@ -53,12 +53,11 @@ type pacingKey struct {
 func (k pacingKey) String() string { return string(k.claim) + " " + string(k.kind) }
 
 // pacingWake records a wake's queue, original join, latest First entry for the bound,
-// restored position, catch-up row, the rank of its issue and eventual let-out.
+// restored position, catch-up row and eventual let-out.
 type pacingWake struct {
 	key      pacingKey
 	name     string
 	issue    string
-	rank     pacingRank
 	queue    string
 	waiting  bool
 	joinedAt time.Time
@@ -67,29 +66,6 @@ type pacingWake struct {
 	entry    int
 	row      int64
 	out      *pacingTurn
-}
-
-// pacingRank is the rank admission reads of a wake's issue, which orders the wake's place in its
-// queue (wakepace.Rank, the workflow's issueRank): the band of the priority Dispatch resolves for
-// the issue, the lower first and an issue of none after P3, then the issue's board rank. The rig
-// keeps its own account of it from what it seeded, as it does of every other part of the line.
-type pacingRank struct {
-	band  int
-	board string
-}
-
-// pacingRankOf is the rank of an issue the rig seeded at priority with board rank board.
-func pacingRankOf(priority liveDispatchPriority, board string) pacingRank {
-	band := 4
-	if priority.resolved != nil {
-		band = *priority.resolved
-	}
-	return pacingRank{band: band, board: board}
-}
-
-// above says whether a place of rank r goes before one of rank o in a queue, whatever their joins.
-func (r pacingRank) above(o pacingRank) bool {
-	return r.band < o.band || r.band == o.band && r.board < o.board
 }
 
 // pacingTurn records the observed let-out and the independent queue-share decision. released and
@@ -125,8 +101,6 @@ type pacingLive struct {
 	turns     []*pacingTurn
 	run       int
 	estimates map[pacingKey]time.Time
-	// ranks is the rank of each issue the rig seeded (pacingRank), by key.
-	ranks map[string]pacingRank
 
 	// lines is every `supervise: wake ran` line read so far, and parsed how many bytes of logs
 	// they were read from.
@@ -139,10 +113,10 @@ type pacingLive struct {
 }
 
 // newPacingLive readies a daemon over the package's broker whose clock starts at start and stands
-// still, at the pace these tests chose with no jitter, whose Dispatch board lists every issue it
-// holds — the boot lingers closed a recorded issue the listing does not name — and whose outbox
-// sweeps its lanes every second, so a catch-up row the proof makes due runs within a second
-// (makeDue). Nothing is seeded and nothing booted yet.
+// still, at the shipped pace with no jitter, whose Dispatch board lists every issue it holds — the
+// boot lingers closed a recorded issue the listing does not name — and whose outbox sweeps its lanes
+// every second, so a catch-up row the proof makes due runs within a second (makeDue). Nothing is
+// seeded and nothing booted yet.
 func newPacingLive(t *testing.T, start time.Time) *pacingLive {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -156,7 +130,7 @@ func newPacingLive(t *testing.T, start time.Time) *pacingLive {
 	proof.board.lists = true
 	clock := &waveClock{now: start.UTC().Truncate(time.Millisecond)}
 	r := &pacingLive{liveProof: proof, logs: &syncBuffer{}, clock: clock, rt: newWaveRuntime(clock), origin: clock.Now(),
-		wakes: map[pacingKey]*pacingWake{}, ranks: map[string]pacingRank{}}
+		wakes: map[pacingKey]*pacingWake{}}
 	// The runtime provisions each claim's workspace itself, so a launch reaches the fake without
 	// the daemon cloning acme/widgets (fake.Runtime's InPod).
 	r.rt.fake().InPod = true
@@ -192,14 +166,11 @@ func (r *pacingLive) architectKey(issue string) pacingKey {
 	return pacingKey{claim: r.token(issue, claim.RoleArchitect), kind: supervise.WakeCatchUp}
 }
 
-// pacingRootRank is the board rank of every root the rig seeds, so a root's rank is its band alone.
-const pacingRootRank = "U"
-
 // root seeds issue n as a root of its own tree in implementing, admitted with its lifecycle open
 // and its claims bound to it (seedWorkflowTreeIn), handed to Legion on Dispatch's board under the
 // issue it inherits its priority from (priority.from, "" for none) at priority, as Dispatch serves
 // it at its first sequence: the record keeps the same own and resolved priority, so the boot's
-// listing changes nothing of it. It answers the issue's key, and keeps the issue's rank.
+// listing changes nothing of it. It answers the issue's key.
 func (r *pacingLive) root(n int, priority liveDispatchPriority, claims ...supervise.Claim) string {
 	r.t.Helper()
 	key := r.key(n)
@@ -207,9 +178,8 @@ func (r *pacingLive) root(n int, priority liveDispatchPriority, claims ...superv
 	resolved, _ := record.DispatchPriority(priority.resolved)
 	seedWorkflowTreeIn(r.t, r.st, r.project, record.Issue{Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,
 		Project: r.cfg.Project, Tree: key, Title: key, Parent: record.ParentOf(priority.from), Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: pacingRootRank, LastDispatchSeq: 1,
+		Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U", LastDispatchSeq: 1,
 		Priority: own, Resolved: record.Resolved{Known: true, Priority: resolved, From: priority.from}}, claims...)
-	r.ranks[key] = pacingRankOf(priority, pacingRootRank)
 	r.board.place(key, "in_progress", priority.from, true)
 	r.board.prioritize(key, priority)
 	for _, c := range claims {
@@ -232,7 +202,7 @@ func (r *pacingLive) unfinished(n int, issue string) supervise.Claim {
 }
 
 // idle is the implementer of issue idle on a tmux pane of its own (idleRole), on contract: the
-// daemon's own, or an older one.
+// daemon's own, or an older one, which the boot's stale-plugin pass refreshes through the pacing.
 func (r *pacingLive) idle(n int, issue string, contract int) supervise.Claim {
 	r.t.Helper()
 	return r.idleRole(n, issue, issue, claim.RoleImplementer, contract)
@@ -249,8 +219,8 @@ func (r *pacingLive) idleRole(n int, issue, tree string, role claim.Role, contra
 	return c
 }
 
-// stale is the implementer of issue idle on a plugin contract older than the daemon's, which the
-// boot's stale-plugin pass posts nothing for while it is idle (staleInATurn seeds one in a turn).
+// stale is the implementer of issue idle on a plugin contract older than the daemon's, whose
+// plugin refresh the boot's stale-plugin pass raises through the pacing.
 func (r *pacingLive) stale(n int, issue string) supervise.Claim {
 	r.t.Helper()
 	return r.idle(n, issue, supervise.PodUpdateContract-1)
@@ -282,18 +252,13 @@ func (r *pacingLive) catchUp(issue string) int64 {
 	return pacedCatchUp(r.t, r.st.Pool(), r.records, issue, 1, r.origin.Add(-time.Minute), record.CatchUpHeldAt)
 }
 
-// expect adds a wake at the current clock moment and turn, at the rank of its issue, which the
-// rig seeded.
+// expect adds a wake at the current clock moment and turn.
 func (r *pacingLive) expect(name string, key pacingKey, issue, queue string, row int64) *pacingWake {
 	r.t.Helper()
 	if _, twice := r.wakes[key]; twice {
 		r.t.Fatalf("the fixture raises %s twice", key)
 	}
-	rank, seeded := r.ranks[issue]
-	if !seeded {
-		r.t.Fatalf("the fixture raises %s for %s, an issue it seeded no rank of", key, issue)
-	}
-	w := &pacingWake{key: key, name: name, issue: issue, rank: rank, queue: queue, waiting: true,
+	w := &pacingWake{key: key, name: name, issue: issue, queue: queue, waiting: true,
 		joinedAt: r.clock.Now(), joinTurn: r.turn, entry: r.turn, row: row}
 	r.wakes[key] = w
 	return w
@@ -301,8 +266,7 @@ func (r *pacingLive) expect(name string, key pacingKey, issue, queue string, row
 
 // pacedWake seeds issue n as a root at priority (root) whose implementer claimOf builds, marked
 // for a waiting message where first, and adds the boot's wake in First where marked
-// and Second otherwise. Priority orders the wake's place in its queue through its issue's rank
-// (pacingRank); the share between the queues reads no rank.
+// and Second otherwise. Priority changes no part of the rig's turn model.
 func (r *pacingLive) pacedWake(n int, name string, priority liveDispatchPriority, first bool, kind supervise.WakeKind,
 	claimOf func(n int, issue string) supervise.Claim) *pacingWake {
 	r.t.Helper()
@@ -751,56 +715,18 @@ func (r *pacingLive) pacingBound(w *pacingWake) {
 		w.name, w.entry, w.out.index, waited, bound, k)
 }
 
-// before says whether w was let out before every one of later, each let out or still waiting. Each
-// of later stands behind w's place in its queue: its issue ranks below w's, or with w's and it
-// joined after w's place, a returned kept place standing at its original join's. A wake whose issue
-// ranks above w's goes ahead of w whatever their joins (wakepace.Pacer), so before refuses one, and
-// ahead holds it.
+// before says whether w was let out before every one of later, each let out or still waiting.
 func (r *pacingLive) before(w *pacingWake, later ...*pacingWake) {
 	r.t.Helper()
 	if w.out == nil {
 		r.t.Fatalf("%s was not let out", w.name)
 	}
 	for _, other := range later {
-		if other.rank.above(w.rank) {
-			r.t.Fatalf("the proof names %s as behind %s, but its issue ranks %+v, above %s's %+v", other.name, w.name, other.rank, w.name, w.rank)
-		}
 		if other.out != nil && other.out.index < w.out.index {
-			r.t.Fatalf("%s, which stands behind %s's place in its queue, was let out at turn %d, before %s at turn %d",
+			r.t.Fatalf("%s, which joined its queue after %s's place, was let out at turn %d, before %s at turn %d",
 				other.name, w.name, other.out.index, w.name, w.out.index)
 		}
 	}
-}
-
-// ahead says whether every one of higher, each of a rank above w's that waited in w's queue while w
-// waited, was let out before w: a place goes ahead of every place of a lower rank in its queue,
-// whatever their joins (wakepace.Pacer).
-func (r *pacingLive) ahead(w *pacingWake, higher ...*pacingWake) {
-	r.t.Helper()
-	if w.out == nil {
-		r.t.Fatalf("%s was not let out", w.name)
-	}
-	for _, other := range higher {
-		if !other.rank.above(w.rank) {
-			r.t.Fatalf("the proof names %s as ahead of %s by rank, but its issue ranks %+v, not above %s's %+v", other.name, w.name, other.rank, w.name, w.rank)
-		}
-		if other.out == nil || other.out.index > w.out.index {
-			r.t.Fatalf("%s, whose issue ranks above %s's and which waited in its queue with it, was let out after %s at turn %d (%+v)",
-				other.name, w.name, w.name, w.out.index, other.out)
-		}
-	}
-}
-
-// byRank splits wakes, in their order, into those whose issue ranks above w's and the rest.
-func byRank(w *pacingWake, wakes []*pacingWake) (higher, rest []*pacingWake) {
-	for _, other := range wakes {
-		if other.rank.above(w.rank) {
-			higher = append(higher, other)
-		} else {
-			rest = append(rest, other)
-		}
-	}
-	return higher, rest
 }
 
 // deathWake uses the real fake-runtime observation stream. Waiting for the new wake after every
@@ -856,12 +782,10 @@ func (r *pacingLive) catchUpFamily(parentN, childN int, priority liveDispatchPri
 		r.t.Fatalf("approve the live parent's design gate: %v", err)
 	}
 	level, _ := record.DispatchPriority(priority.own)
-	const childRank = "V"
 	putOutboxIssue(r.t, r.st.Pool(), r.records, record.Issue{Key: child, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,
 		Project: r.cfg.Project, Tree: parent, Parent: &parent, Title: child, Phase: phase.Planning, Generation: 1,
-		Status: "in_progress", DispatchStatus: "in_progress", Rank: childRank, LastDispatchSeq: 1,
+		Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1,
 		Priority: level, Resolved: record.Resolved{Known: true, Priority: level}})
-	r.ranks[child] = pacingRankOf(liveDispatchPriority{resolved: priority.own}, childRank)
 	holdSlot(r.t, r.st.Pool(), child)
 	r.board.place(child, "in_progress", parent, false)
 	r.board.prioritize(child, priority)
@@ -908,47 +832,17 @@ func (r *pacingLive) laterCatchUp(issue, parent string) *pacingWake {
 	return w
 }
 
-// staleTurn is a stale claim in a turn that began before the boot, so the boot's pass holds its
-// relaunch for that turn's end (supervise's holdStaleRelaunch), and the agent that runs the turn
-// once dial connects it (waveTurn). name is the name of the refresh the turn's end raises.
-type staleTurn struct {
-	name      string
-	claim     supervise.Claim
-	bootToken string
-	turn      *waveTurn
-}
-
-// staleInATurn seeds n's implementer as a root of its own at priority, on a plugin contract older
-// than the daemon's (stale), working in a turn that began a minute before the boot.
-func (r *pacingLive) staleInATurn(n int, priority liveDispatchPriority, name string) *staleTurn {
-	r.t.Helper()
-	c := r.stale(n, r.key(n))
-	c.State, c.LastTurnStart = supervise.StateWorking, r.origin.Add(-time.Minute)
-	held := &staleTurn{name: name, claim: c, bootToken: "the-turn-of-" + string(c.Token)}
-	held.claim.BootTokenHash = supervise.HashBootToken(held.bootToken)
-	r.root(n, priority, held.claim)
-	return held
-}
-
-// dial connects the turn's agent to the booted daemon at address, and waits for the claim to stay
-// working on the agent's answer that the turn still runs.
-func (h *staleTurn) dial(t *testing.T, r *pacingLive, address string) {
-	t.Helper()
-	h.turn = dialWaveTurn(t, address, h.bootToken, h.claim.Token)
-	r.awaitClaimState(h.claim.Token, supervise.StateWorking)
-}
-
 // laterPluginRefresh ends a connected stale claim's held turn after the boot.
 // Its refresh must join before any old launch place is replaced.
-func (r *pacingLive) laterPluginRefresh(held *staleTurn) *pacingWake {
+func (r *pacingLive) laterPluginRefresh(c supervise.Claim, turn *waveTurn) *pacingWake {
 	r.t.Helper()
-	held.turn.endTurn()
-	key := pacingKey{claim: held.claim.Token, kind: supervise.WakePluginRefresh}
-	testwait.Eventually(r.t, "the turn's end to raise "+held.name, func() bool {
+	turn.endTurn()
+	key := pacingKey{claim: c.Token, kind: supervise.WakePluginRefresh}
+	testwait.Eventually(r.t, "the held turn's plugin refresh to join after the boot", func() bool {
 		_, waits := r.waitingNow()[key]
 		return waits
 	})
-	w := r.expect(held.name, key, held.claim.Issue, pacingSecond, 0)
-	r.checkpoint(held.name + " joined behind the old launch places")
+	w := r.expect("plugin refresh raised by the held turn's end", key, c.Issue, pacingSecond, 0)
+	r.checkpoint("the held turn's refresh joined behind the old launch places")
 	return w
 }

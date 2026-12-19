@@ -30,13 +30,13 @@ func plannedRig(t *testing.T) (*rig, workflow.Handoff) {
 func TestAMoveEntersThePlaceTheCoreChose(t *testing.T) {
 	t.Parallel()
 	r, planned := plannedRig(t)
-	tester := r.load(workflow.NewRestart(0)).Tasks[0].Line[2].Claim
+	tester := r.load(workflow.Event{}).Tasks[0].Line[2].Claim
 	owe := workflow.Owe{Claim: tester, Role: "tester", Task: "default", Place: 3, Phase: workflow.Testing, Entry: 1, Report: planned}
 	r.carry("jump", func(s *workflow.State) { s.Tasks[0].At = 3 },
 		workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe),
 		workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 1, Role: "planner", Entry: 1,
 			Result: workflow.ResultPassed, Record: "rec-plan", Commit: "c1"}})
-	if task := r.load(workflow.NewRestart(0)).Tasks[0]; task.At != 3 || task.State != workflow.TaskRunning {
+	if task := r.load(workflow.Event{}).Tasks[0]; task.At != 3 || task.State != workflow.TaskRunning {
 		t.Errorf("the task stands at place %d, %s; want place 3, running", task.At, task.State)
 	}
 	if starts := r.starts(); len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].Phase != phase.Testing {
@@ -60,7 +60,7 @@ func TestAMoveIntoTheImplementationStepDropsItsMergeForward(t *testing.T) {
 		Summary: "two tests fail", HandoffRecord: "rec-test", HandoffVersion: 1, HandoffReport: `{"head":"c3"}`, HandoffSession: "ses-tester"})
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c3",
 		MergeForward: &record.MergeForward{Head: "c3", Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing, AskedAt: epoch}})
-	implementer := r.load(workflow.NewRestart(0)).Tasks[0].Line[1].Claim
+	implementer := r.load(workflow.Event{}).Tasks[0].Line[1].Claim
 	failed := workflow.Handoff{Word: "test", Version: 1, Role: "tester", Session: "ses-tester", Head: "c3", Verdict: workflow.VerdictFail,
 		Summary: "two tests fail", Body: `{"head":"c3"}`}
 	owe := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Entry: 1,
@@ -84,7 +84,7 @@ func TestARowOfNoStepStandsForItsRolesSteps(t *testing.T) {
 		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleReviewer,
 			Claim: "legion-legion-legion-208-reviewer", Decision: approved})
 	})
-	row, ok := rowOf(r.load(workflow.NewRestart(0)), "reviewer")
+	row, ok := rowOf(r.load(workflow.Event{}), "reviewer")
 	if !ok || row.Task != "default" || row.Place != 4 || !reflect.DeepEqual(row.Decision, workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h4", Body: "ship it"}) {
 		t.Fatalf("the reviewer's row loads as %+v (found %v), want the approval at place 4 of task default", row, ok)
 	}
@@ -101,7 +101,7 @@ func TestARunOffItsTasksLineKeepsItsRecordedPhase(t *testing.T) {
 		return err
 	})
 	var found []workflow.Run
-	for _, run := range r.load(workflow.NewRestart(0)).Runs {
+	for _, run := range r.load(workflow.Event{}).Runs {
 		if run.Role == "tester" {
 			found = append(found, run)
 		}

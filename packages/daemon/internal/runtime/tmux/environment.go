@@ -3,10 +3,13 @@ package tmux
 import (
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/cipheraddr"
 
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -162,6 +165,12 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 		switch {
 		case !runtime.IsEnvName(name):
 			return fmt.Errorf("tmux runtime: pane variable %q is not an environment variable name", name)
+		case why != "" && theRuntimeSets(name, account):
+			// A name the runtime sets itself that runtime.PaneVariableRefusal refuses too is refused
+			// for that refusal's reason: a session-placing name the runtime sets only under a
+			// session database (OMP_SESSION_STORAGE, OMP_SESSION_SQL_DSN_FILE), whatever store this
+			// daemon runs, and any of its names whose value is a URL carrying a password.
+			return fmt.Errorf("tmux runtime: pane variable %s: %s", name, why)
 		case theRuntimeSets(name, account):
 			return fmt.Errorf("tmux runtime: pane variable %s is one the runtime sets on every pane itself", name)
 		case launcherOwned[name]:
@@ -386,6 +395,41 @@ func PaneUserEnvironment(environ []string, account paneuser.Account) map[string]
 	}
 	env["HOME"], env["USER"], env["LOGNAME"] = account.Home, account.Name, account.Name
 	return env
+}
+
+// modelEndpointNames are the variables that name the model endpoint a pane's agent calls:
+// Claude Code reads ANTHROPIC_BASE_URL. Oh My Pi calls its profile's own baseUrl.
+var modelEndpointNames = []string{"ANTHROPIC_BASE_URL"}
+
+// modelHostsPastTheAirlock adds to env's NO_PROXY and no_proxy the host of each model endpoint a
+// pane is told (modelEndpointNames, operatorEnv's value over env's), when env keeps the secrets
+// broker's airlock proxy (runtime.PaneVariableRefusal's one exception). The airlock opens no
+// tunnel to a host its grant does not name, so a pane's model calls through it fail
+// (ERR_PROXY_TUNNEL, 403), while the pane's git and gh need it for their placeholder. A daemon
+// started inside `agent-secrets NAME -- legion start` gives every pane that proxy, and the
+// loopback and cluster names agent-secrets puts in NO_PROXY do not cover a model gateway outside
+// the cluster. It adds a host only once, keeps every entry already there, and changes nothing
+// when env keeps no airlock proxy. An operator's own NO_PROXY in pane_env outranks the table this
+// writes, as every pane variable does.
+func modelHostsPastTheAirlock(env, operatorEnv map[string]string) {
+	if !cipheraddr.NamesAirlockProxy(env["HTTPS_PROXY"]) && !cipheraddr.NamesAirlockProxy(env["https_proxy"]) {
+		return
+	}
+	for _, name := range modelEndpointNames {
+		value, set := operatorEnv[name]
+		if !set {
+			value = env[name]
+		}
+		endpoint, err := url.Parse(value)
+		if err != nil || endpoint.Hostname() == "" {
+			continue
+		}
+		for _, bypass := range []string{"NO_PROXY", "no_proxy"} {
+			if !slices.Contains(strings.Split(env[bypass], ","), endpoint.Hostname()) {
+				env[bypass] = strings.TrimPrefix(env[bypass]+","+endpoint.Hostname(), ",")
+			}
+		}
+	}
 }
 
 // daemonClientEnvironment is the environment the daemon's own tmux clients run under, and the

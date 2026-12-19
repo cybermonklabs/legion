@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { Subprocess } from "bun";
 import { join } from "node:path";
+import type { Subprocess } from "bun";
 
 import { fakeBrokerAnswer, jwkThumbprint } from "../fake-broker-token";
 
@@ -103,12 +103,15 @@ describe("the fake broker's trade", () => {
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ token: String(body.access_token) }),
     });
-    expect(await introspected.json()).toEqual(answer as Record<string, unknown>);
+    expect(await introspected.json()).toEqual(answer);
   });
 
   test("mints any other session's token with no project and no legion-status", async () => {
     const { dpop } = await proof();
-    const { status, body } = await trade({ session: "legion-acme-acme-1-implementer" }, { DPoP: dpop });
+    const { status, body } = await trade(
+      { session: "legion-acme-acme-1-implementer" },
+      { DPoP: dpop }
+    );
     expect(status).toBe(200);
     const answer = fakeBrokerAnswer(String(body.access_token));
     expect(answer.session).toBe("legion-acme-acme-1-implementer");

@@ -96,10 +96,10 @@ The patch that suspends the pod also names it on the Sandbox, as the `legion.dev
 one merge patch, so a suspension the API server refuses names nothing and every other annotation of the Sandbox stays.
 Once the named pod is being deleted or is gone, the runtime reports each role recorded in it as displaced.
 When its cached copy of the Sandbox does not name the pod yet, it reads the Sandbox from the API server before it reports the end, and reports it uncertain, to be read again, if that read fails.
-The supervisor then resumes the role's session in the new pod at once where its claim owes work: its step is open and wants its agent, or it holds a task its agent has not confirmed.
-A claim that owes nothing is not relaunched: its process is let go with its session kept, as the daemon's own suspension, and the next start or delivery of its step starts it (`supervise: the claim's process went with its pod while it owed no work; not relaunched, its session kept for the next start of its step`).
+The supervisor then logs `supervise: the process ended with a pod
+the daemon replaced; relaunching it uncharged` and resumes the role's session in the new pod at once.
 It charges neither a launch failure nor a death.
-A turn the role was in is lost: its task goes back to waiting and is sent again once the session resumes, as a moved address's relaunch does, and that task is work the claim owes, so the claim is relaunched.
+A turn the role was in is lost: its task goes back to waiting and is sent again once the session resumes, as a moved address's relaunch does.
 The annotation lives on the Sandbox, so a daemon restarted mid-replacement reads it as well.
 
 A launch that replaces a pod of the Sandbox's own that has already ended suspends the Sandbox first where it is not suspended yet, and where the ended pod's status carries a reason of its own — `Evicted` above all — the same merge patch records that end on the Sandbox in two annotations: `legion.dev/ended-pod`, the ended pod's uid, and `legion.dev/ended-pod-end`, the pod's reason and the kubelet's message, cut at 400 characters as a claim's pod end is (`suspendRecordingEnd`, `internal/runtime/sandbox/relaunch.go`).

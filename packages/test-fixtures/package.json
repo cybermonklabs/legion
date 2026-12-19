@@ -53,6 +53,11 @@
       "types": "./src/loopback-host.ts",
       "bun": "./src/loopback-host.ts"
     },
+    "./memory-root": {
+      "types": "./src/memory-root.ts",
+      "bun": "./src/memory-root.ts",
+      "default": "./src/memory-root.ts"
+    },
     "./names-whole": {
       "types": "./src/names-whole.ts",
       "bun": "./src/names-whole.ts"

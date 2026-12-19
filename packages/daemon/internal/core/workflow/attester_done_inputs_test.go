@@ -120,7 +120,7 @@ func TestAFailureRevokesADoneInputNotOnMain(t *testing.T) {
 		t.Fatalf("the failure owes the tasks %v, want a alone: %+v", owed, effects)
 	}
 	owe := effects[slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectOweTask })].Owe
-	if why := (FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1"}); owe.Place != 1 || owe.Role != Implementer || !owe.MovedBack || owe.Failed != why {
+	if why := (FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1"}); owe.Place != 1 || owe.Role != Implementer || !owe.MovedBack || !reflect.DeepEqual(owe.Failed, why) {
 		t.Fatalf("a is owed %+v, want its implementer at place 1, moved back, failed %+v", owe, why)
 	}
 
@@ -161,8 +161,9 @@ func TestAFailureRevokesADoneInputNotOnMain(t *testing.T) {
 		t.Fatalf("input a is %s before a read proves its own head a2, want passed", a.State)
 	}
 
-	// The ancestry read proves a's own head a2.
-	changeTask(t, &got, "a", func(a *Task) { a.JoinedInputs = []Input{{Key: "head:a", Head: "a2"}} })
+	// The ancestry read proves a's own head a2, comparing the inputs a needs now (none): the loader reads
+	// its read:a digest back as ReadComparedKnown.
+	changeTask(t, &got, "a", func(a *Task) { a.JoinedInputs, a.ReadComparedKnown = []Input{{Key: "head:a", Head: "a2"}}, true })
 	got, _ = Step(got, NewSettle(500))
 	if a = taskIn(t, got, "a"); a.State != TaskDone {
 		t.Fatalf("input a is %s once its repair is attested and its head proved, want done", a.State)

@@ -86,30 +86,30 @@ func PutEntry(w *leancodec.Writer, e daemon.Entry) {
 	w.String(e.Owner)
 	w.Int64(int64(e.Created))
 	w.Int64(int64(e.WorkPoint))
-	w.Int64(int64(e.ControllerPoint))
+	w.Int64(int64(e.AlertPoint))
 	w.Int64(int64(e.OutagePoint))
 	w.Int64(int64(e.Deadline))
 	w.Bool(e.WorkDue)
 	w.Bool(e.OwnerTold)
-	w.Bool(e.ControllerTold)
+	w.Bool(e.Alerted)
 	w.Int64(e.Outage)
 }
 
 func GetEntry(r *leancodec.Reader) daemon.Entry {
 	return daemon.Entry{
 		ID: GetID(r), Owner: r.String(), Created: core.Time(r.Int64()), WorkPoint: core.Time(r.Int64()),
-		ControllerPoint: core.Time(r.Int64()), OutagePoint: core.Time(r.Int64()), Deadline: core.Time(r.Int64()),
-		WorkDue: r.Bool(), OwnerTold: r.Bool(), ControllerTold: r.Bool(), Outage: r.Int64(),
+		AlertPoint: core.Time(r.Int64()), OutagePoint: core.Time(r.Int64()), Deadline: core.Time(r.Int64()),
+		WorkDue: r.Bool(), OwnerTold: r.Bool(), Alerted: r.Bool(), Outage: r.Int64(),
 	}
 }
 
 func MarkEntry(p int64, e daemon.Entry) daemon.Entry {
 	return daemon.Entry{
 		ID: MarkID(p+1, e.ID), Owner: leancodec.MarkString(p+2, e.Owner), Created: markTime(p+3, e.Created),
-		WorkPoint: markTime(p+4, e.WorkPoint), ControllerPoint: markTime(p+5, e.ControllerPoint),
+		WorkPoint: markTime(p+4, e.WorkPoint), AlertPoint: markTime(p+5, e.AlertPoint),
 		OutagePoint: markTime(p+6, e.OutagePoint), Deadline: markTime(p+7, e.Deadline),
 		WorkDue: leancodec.MarkBool(p+8, e.WorkDue), OwnerTold: leancodec.MarkBool(p+9, e.OwnerTold),
-		ControllerTold: leancodec.MarkBool(p+10, e.ControllerTold), Outage: leancodec.MarkInt64(p+11, e.Outage),
+		Alerted: leancodec.MarkBool(p+10, e.Alerted), Outage: leancodec.MarkInt64(p+11, e.Outage),
 	}
 }
 

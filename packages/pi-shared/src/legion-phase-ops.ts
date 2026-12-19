@@ -395,7 +395,10 @@ export const PhaseOpArguments = z.discriminatedUnion(
         error: "submit_review's event is approve, request_changes or comment",
       }),
       body: z.string({ error: "submit_review's body is text" }).optional(),
-      head: z.string().regex(/^[0-9a-f]{40}$/).optional(),
+      head: z
+        .string()
+        .regex(/^[0-9a-f]{40}$/)
+        .optional(),
       comments: z.array(reviewComment, { error: REVIEW_COMMENT_REFUSAL }).optional(),
       pull_request: reviewedPullRequest.optional(),
     }).refine((args) => !legionReviewBodyMissing(args.event, args.body), {
@@ -580,9 +583,9 @@ export function legionToolDescription(host: {
     "(RETURN_REFUSED). " +
     "A testing or review step in a task with no implementer attests its implementation inputs. A failed report names every failed input " +
     "with `failed_tasks`, a list of task ids; all other inputs passed that read. A multi-input failure without identities is refused " +
-    "(FAILED_TASKS_REQUIRED). Legion returns only those inputs to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
+    "(FAILED_TASKS_REQUIRED). Legion returns those of them whose own pull request has not merged to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
     "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
-    "A failure that names only inputs whose work is already on main is refused (FAILED_INPUTS_ON_MAIN): that failure is main's, so pass, and tell the architect what fails on main. " +
+    "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
     "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
     `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
     "The daemon writes it as the phase's handoff record on the Dispatch issue, under your session, and hands it to the next step. " +
@@ -739,17 +742,20 @@ export async function mintClaimGrant(
 }
 
 /** One issue's record, read from the record route (`LegionDaemonClient.record`), which answers
- * about two kilobytes where the whole-project body answers megabytes. The words for an issue
- * the daemon records nothing of are the ones `read_record` answered while it read the project.
- * `claim`, a claim token, asks the record for the completion metadata of that claim: the phase
- * its completion is of (`completionPhase`) and whether it serves a retro of no phase
- * (`completionRetroReport`). Every other refusal of the route throws as it came. */
+ * about two kilobytes where the whole-project body answers megabytes, with the claim's own
+ * credential, its token and secret, which every state read presents (daemon API contract entry
+ * 20261130025255). The words for an issue the daemon records nothing of are the ones
+ * `read_record` answered while it read the project. `claim`, a claim token, asks the record for
+ * the completion metadata of that claim: the phase its completion is of (`completionPhase`) and
+ * whether it serves a retro of no phase (`completionRetroReport`). Every other refusal of the
+ * route throws as it came. */
 async function recordFrom(
   daemon: LegionDaemonClient,
+  reader: ClaimCapability,
   issue: string,
   claim?: string
 ): Promise<LegionIssue> {
-  const record = await daemon.record(issue, claim === undefined ? undefined : { claim });
+  const record = await daemon.record(issue, claim === undefined ? { reader } : { reader, claim });
   if (record === undefined) throw new Error(`The daemon has no record for ${issue}`);
   return record;
 }
@@ -885,7 +891,7 @@ export async function executePhaseOp(
     case "read_record": {
       const named = args.issue?.trim() ?? "";
       const issue = named !== "" ? named : claim.issue;
-      return { record: await recordFrom(daemon, issue) };
+      return { record: await recordFrom(daemon, claim, issue) };
     }
     case "read_release_records":
       return releaseRecords(runtime, args.since);
@@ -995,7 +1001,7 @@ export async function executePhaseOp(
       let head = "";
       let failure: string | undefined;
       try {
-        const record = await recordFrom(daemon, claim.issue);
+        const record = await recordFrom(daemon, claim, claim.issue);
         head = await runtime.branchHead(claimStep(runtime, record));
       } catch (error) {
         failure = error instanceof Error ? error.message : String(error);
@@ -1040,7 +1046,9 @@ export async function executePhaseOp(
       return readBuild(runtime);
     case "submit_review": {
       const { comments, pull_request: pullRequest } = args;
-      const head = pullRequest === undefined ? (runtime.env ?? process.env).LEGION_REVIEW_HEAD : args.head;
+      // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
+      const head =
+        pullRequest === undefined ? (runtime.env ?? process.env)["LEGION_REVIEW_HEAD"] : args.head;
       if (pullRequest === undefined && (head === undefined || !/^[0-9a-f]{40}$/.test(head))) {
         throw new Error(
           "submit_review requires LEGION_REVIEW_HEAD, the full 40-character lower-case commit your review pane read. Use the review pane that supplies legion review-read."
@@ -1280,7 +1288,7 @@ async function completeHandoff(
   // The record is read for the claim, so it carries that claim's completion metadata: whether the
   // claim serves a retro of no phase (`completionRetroReport`) and the phase its completion is of
   // (`completionPhase`), which the report below reads.
-  const record = await recordFrom(daemon, claim.issue, claim.claimToken);
+  const record = await recordFrom(daemon, claim, claim.issue, claim.claimToken);
   // A completion carrying a rating of the plan and no verdict, from a claim the daemon's record
   // says serves a retro Legion runs as a task of no phase (the retro after a close, or the retro
   // beside the merge, which goes on while a failed merger's claim holds the issue in merging and

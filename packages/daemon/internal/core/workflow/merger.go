@@ -32,7 +32,7 @@ func (st *stepping) mergerCompleted(r Report, entry Run) {
 // the repeat serves no run: its newest receipt alone says whether the completion was taken.
 func (st *stepping) servesNoRun(t Task, r Report) (State, []Effect) {
 	if recoversByReceipt(st.s, r) {
-		return st.s, nil
+		return st.refuse(409, "HANDOFF_ALREADY_RECORDED", alreadyRecordedWords(st.s.Issue, st.s.Generation))
 	}
 	if g := newestReceipt(st.s.Receipts, r.Claim, r.Commit).Generation; r.Role == Merger && g != 0 && g < st.s.Generation {
 		return st.refuse(409, "HANDOFF_NO_RUN", recordedEarlierWords(st.s.Issue, g, st.s.Generation))
@@ -69,4 +69,8 @@ func noRunWords(issue string, generation int64, p Phase, holds string) string {
 func recordedEarlierWords(issue string, recorded, current int64) string {
 	return fmt.Sprintf("this completion belongs to no run of %s: the daemon already recorded it as the merger's completion of generation %d, and %s is now on generation %d; nothing was recorded. That completion stands: end this turn without completing, and do not send it again",
 		issue, recorded, issue, current)
+}
+
+func alreadyRecordedWords(issue string, generation int64) string {
+	return fmt.Sprintf("this completion of %s was already received: the daemon recorded it as the merger's completion of generation %d; this call changed nothing", issue, generation)
 }

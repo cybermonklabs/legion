@@ -8,12 +8,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -48,7 +50,7 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store) error
 	if err != nil {
 		return err
 	}
-	w.bootRecord, w.bootStore, w.bootStarted = id, st, startedAt
+	w.bootRecord, w.bootStore = id, st
 	if err := st.SetBootRelease(ctx, id, w.release); err != nil {
 		return err
 	}
@@ -99,7 +101,7 @@ func (w *workflowRuntime) stampRecordedBoot() {
 // admitted.
 //
 // Each budget counts from the moment its transaction holds a connection of the pool, and the wait
-// for that connection has replayAcquire of its own (store.BoundAfterAcquire). A budget counted
+// for that connection has replayAcquire of its own (pg.BoundAfterAcquire). A budget counted
 // before that wait would also bound the pool queue: live failures of restored claims apply beside
 // the replay on connections of their own, so the replay could spend its budget waiting for one of
 // the pool's few connections before its read began.
@@ -113,7 +115,7 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 		terminal = append(terminal, c)
 		ids = append(ids, terminalEventID(c, c.State))
 	}
-	read, cancel := store.BoundAfterAcquire(ctx, replayAcquire, budget)
+	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 	applied, err := intake.Applied(read, w.pool, terminalSource, ids)
 	cancel()
 	if err != nil {
@@ -129,7 +131,7 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 		w.log.Info("legion daemon is replaying the terminal facts no daemon applied", "count", len(unapplied), "terminalClaims", len(terminal))
 	}
 	for _, c := range unapplied {
-		fact, cancel := store.BoundAfterAcquire(ctx, replayAcquire, budget)
+		fact, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 		err := w.applyTerminal(fact, c, c.State)
 		cancel()
 		if err != nil {
@@ -194,16 +196,10 @@ func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.D
 // carries what the boot read of the pull requests each running issue links (readLinksAtBoot), which
 // the workflow applies before it sweeps (dispatch://INFRA-5910 decision 9): the read is made once
 // the boot's other stages are done and before the fact is applied (applyBoot), and a boot that
-// retries reads again. Before the fact the workflow core is told of the restart (restartCore). Each
-// obligation point that fell due while the daemon was down is a core_point row the outbox's first
-// sweep runs, once the outbox starts (run).
+// retries reads again. Each obligation point that fell due while the daemon was down is a
+// core_point row the outbox's first sweep runs, once the outbox starts (run).
 func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
-	fact := intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)}
-	_, eventID := w.bootFact(bootID)
-	if err := w.restartCore(ctx, eventID); err != nil {
-		return fmt.Errorf("restart the workflow core of %s: %w", w.dispatchProject, err)
-	}
-	return w.applyBoot(ctx, fact)
+	return w.applyBoot(ctx, intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)})
 }
 
 // applyBoot applies fact, the boot's, under the boot's event id (bootFact). A pull request a
@@ -251,23 +247,15 @@ func (w *workflowRuntime) bootFact(bootID int64) (source, eventID string) {
 	return "daemon", fmt.Sprintf("boot:%s:%d", w.dispatchProject, bootID)
 }
 
-// applyCore applies e to the workflow core's state of issue under key, under the fact lock every
-// writer of the workflow's tables takes: the core's apply settles the engine's fact.
-func (w *workflowRuntime) applyCore(ctx context.Context, issue, key string, e coreworkflow.Event) error {
-	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
-		_, err := w.runner.Apply(ctx, issue, key, coredaemon.WorkflowCoreEvent(issue, e))
-		return err
-	})
-}
-
 // owedTaskDelivered tells the workflow core that the task its effect id owed reached its claim
 // (the outbox's start) at at, the moment the outbox saw it delivered, which ends the core's wait for
-// it. at is the event's source time, which the core's runner stores beside its runner time.
+// it. at is the event's source time, which the core's runner stores beside its runner time. The
+// runner's Apply opens the transaction, takes the fact lock and waits its turn among the composed
+// facts, as the core-point lane's DeliverPoint does.
 func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, id core.EffectID, at time.Time) error {
-	return w.applyCore(ctx, issue, workflowcore.DeliveredKey(id), coreworkflow.NewDelivered(workflowcore.TimeOf(at), id))
+	e := coreworkflow.NewDelivered(workflowcore.TimeOf(at), id)
+	_, err := w.runner.Apply(ctx, issue, workflowcore.DeliveredKey(id), coredaemon.WorkflowCoreEvent(issue, e))
+	return err
 }
 
 // deliverCorePoint applies, in the workflow core's runner, the point a core_point row of issue
@@ -285,27 +273,6 @@ func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p 
 	return err
 }
 
-// restartCore tells the workflow core's state of each issue of this daemon's project the runner
-// holds (ownsCoreSubject) that the runner started again, under key, the boot's, at the boot's start
-// (bootStarted), the restart's source time. The restart changes no state, so an issue whose apply
-// fails is logged and holds up neither the other issues nor the boot.
-func (w *workflowRuntime) restartCore(ctx context.Context, key string) error {
-	subjects, err := w.runner.Subjects(ctx)
-	if err != nil {
-		return err
-	}
-	started := workflowcore.TimeOf(w.bootStarted)
-	for _, issue := range subjects {
-		if !w.ownsCoreSubject(issue) {
-			continue
-		}
-		if err := w.applyCore(ctx, issue, key, coreworkflow.NewRestart(started)); err != nil {
-			w.log.Error("apply the workflow core's restart to an issue", "issue", issue, "error", err)
-		}
-	}
-	return nil
-}
-
 // wireCore gives the runtime the workflow core as the daemon runs it: the adapter over the runtime's
 // records and engine, the core's runner on the daemon's clock, the engine's, and the engine's door
 // to that runner (UseCoreEvents). openWorkflow wires it once the engine stands, and so does every
@@ -315,15 +282,6 @@ func (w *workflowRuntime) wireCore() {
 	adapter := workflowcore.New(w.records, w.engine)
 	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(w.engine)
 	w.engine.UseCoreEvents(workflowcore.NewEvents(w.runner, adapter))
-}
-
-// ownsCoreSubject says whether subject, a subject of the workflow core's runner, is an issue of this
-// daemon's project (claim.KeyOfProject). Every project's daemon on the database shares the runner's
-// tables, and each restarts only its own issues (restartCore): the core loads an issue from the
-// daemon's records, which hold no other project's. Each daemon's outbox runs only its own
-// project's points (record.Store.DueRows scopes every list by the row's project).
-func (w *workflowRuntime) ownsCoreSubject(subject string) bool {
-	return claim.KeyOfProject(w.dispatchProject, subject)
 }
 
 // repairOwnersAcceptances applies the repair of the acceptances a release before this one left
@@ -369,7 +327,7 @@ func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
 // zero included, how many issues stand on a sign-off the backfill could not prove
 // (record.Store.UnprovedSignOffs); the start each owes is named when it is written with no mark.
 func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the open of the uncounted runs with every fact: %w", err)
 		}
@@ -378,13 +336,13 @@ func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 			return err
 		}
 		if opened != 0 {
-			store.OnCommit(ctx, func() { w.log.Info("opened the runs a start of an earlier release began", "count", opened) })
+			pg.OnCommit(ctx, func() { w.log.Info("opened the runs a start of an earlier release began", "count", opened) })
 		}
 		unproved, err := w.records.UnprovedSignOffs(ctx, tx, w.dispatchProject)
 		if err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() { w.log.Info(unprovedSignOffsLine, "count", unproved) })
+		pg.OnCommit(ctx, func() { w.log.Info(unprovedSignOffsLine, "count", unproved) })
 		return nil
 	}); err != nil {
 		return fmt.Errorf("open the runs of %s no start of this release counted: %w", w.dispatchProject, err)
@@ -412,7 +370,7 @@ const unprovedSignOffsLine = "sign-offs an earlier release made that the records
 // not known (a boot before the release was recorded, or none), or where this build names no
 // release.
 func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the repair of the open production checks with every fact: %w", err)
 		}
@@ -421,7 +379,7 @@ func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
 			return err
 		}
 		if known && w.release != "" && before == w.release {
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				w.log.Info("the boot ran the release the project's last boot ran, so it repaired no open production check", "release", w.release)
 			})
 			return nil
@@ -431,7 +389,7 @@ func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
 			return err
 		}
 		if looks != 0 || generations != 0 {
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				w.log.Info("gave open production check looks a look id and a new task, and open checks the generation they opened at",
 					"looks", looks, "generations", generations)
 			})

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
@@ -150,7 +151,7 @@ func (s rollBackStore) issue(key, tree, phase, heldFrom string, generation int) 
 }
 
 // rounds is the round column of phases and its value as the release the store stands at names
-// them in an insert: a release before 20261216115619_no_round_count writes rounds, which has no
+// them in an insert: a release before 20261217084908_no_round_count writes rounds, which has no
 // default there, and this release, which dropped the column, names none.
 func (s rollBackStore) rounds() (column, value string) {
 	s.t.Helper()
