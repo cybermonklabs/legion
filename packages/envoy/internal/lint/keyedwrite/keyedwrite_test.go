@@ -108,15 +108,15 @@ func TestAStatementSentThroughAnInterfaceIsJudgedOnEachKeyedPath(t *testing.T) {
 }
 
 // The stale entries of the rule's censuses: writeComment renamed (the plant), persistSuggestions
-// and mentionSender.serve and the shared pool's begin gone are reported at their package's
-// clause; a function of keyedwrite.Reached no keyed handler reaches, one of ReadsThroughAPool
-// that reads through no pool statement, one of ReadsThroughAnInterface and SentOnThePool that
-// sends nothing through an interface, one of SentInATransaction a keyed path hands the pool, one
-// of GoroutineWork that starts nothing, one of ReadThroughCallers whose SQL is no longer its
-// callers', a caller of HandedInAVariable that hands its callee a function in place, and a
-// function of CalledThroughAParameter the named function no longer calls are reported at their
-// declarations; and a route declaration whose method, pattern, handler, test-hook mark, versions
-// or INFRA-979 mark the route reader cannot read is reported at that field's value.
+// and mentionSender.serve, the shared pool's begin and store's waitForOwnerRow gone are reported
+// at their package's clause; a function of keyedwrite.Reached no keyed handler reaches, one of
+// ReadsThroughAPool that reads through no pool statement, one of ReadsThroughAnInterface and
+// SentOnThePool that sends nothing through an interface, one of SentInATransaction a keyed path
+// hands the pool, one of GoroutineWork that starts nothing, one of ReadThroughCallers whose SQL is
+// no longer its callers', a caller of HandedInAVariable that hands its callee a function in place,
+// and a function of CalledThroughAParameter the named function no longer calls are reported at
+// their declarations; and a route declaration whose method, pattern, handler, test-hook mark,
+// versions or INFRA-979 mark the route reader cannot read is reported at that field's value.
 func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 	t.Parallel()
 	api := func(line int, message string) string {
@@ -132,16 +132,17 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		api(8, "the rule finds no function api.mentionSender.serve, which a census of keyedwrite names"),
 		api(8, "the rule finds no function api.server.persistSuggestions, which a census of keyedwrite names"),
 		api(8, "the rule finds no function api.server.writeComment, which a census of keyedwrite names"),
-		api(105, "the rule does not follow a keyed handler to api.server.deliverResolvedCommentMention (keyedwrite.Reached)"),
-		api(113, "the rule sees no bare pool statement in api.server.messageDeliveryRoute (keyedwrite.ReadsThroughAPool)"),
-		api(115, "the rule does not follow a keyed handler into the function api.server.resolveBroadcastSessions runs on a goroutine of its own (keyedwrite.GoroutineWork)"),
-		api(117, "the rule sees no statement api.server.loadMessage sends through an interface that may hold a pool (keyedwrite.ReadsThroughAnInterface)"),
-		api(117, "the rule finds no keyed path that hands the pool to each statement api.server.loadMessage sends through an interface (keyedwrite.SentOnThePool)"),
-		api(119, "the rule finds a keyed path that hands a statement api.server.writeNearCopyCheck sends through an interface a pool or a value it cannot place"),
-		api(123, "the rule does not take server.writeMarksIn as handing lockMarkThreads the function LockOwners through a variable (keyedwrite.HandedInAVariable)"),
-		api(123, "the rule does not take server.writeMarksIn as handing lockMarkThreads the function LockOwnersShared through a variable (keyedwrite.HandedInAVariable)"),
+		api(107, "the rule does not follow a keyed handler to api.server.deliverResolvedCommentMention (keyedwrite.Reached)"),
+		api(115, "the rule sees no bare pool statement in api.server.messageDeliveryRoute (keyedwrite.ReadsThroughAPool)"),
+		api(117, "the rule does not follow a keyed handler into the function api.server.resolveBroadcastSessions runs on a goroutine of its own (keyedwrite.GoroutineWork)"),
+		api(119, "the rule sees no statement api.server.loadMessage sends through an interface that may hold a pool (keyedwrite.ReadsThroughAnInterface)"),
+		api(119, "the rule finds no keyed path that hands the pool to each statement api.server.loadMessage sends through an interface (keyedwrite.SentOnThePool)"),
+		api(121, "the rule finds a keyed path that hands a statement api.server.writeNearCopyCheck sends through an interface a pool or a value it cannot place"),
+		api(125, "the rule does not take server.writeMarksIn as handing lockMarkThreads the function LockOwners through a variable (keyedwrite.HandedInAVariable)"),
+		api(125, "the rule does not take server.writeMarksIn as handing lockMarkThreads the function LockOwnersShared through a variable (keyedwrite.HandedInAVariable)"),
 		"cmd/tool: internal/dispatch/docs/docs.go:13: keyedwrite: the rule does not read the SQL of docs.Service.documentRooms through its callers (keyedwrite.ReadThroughCallers)",
 		"cmd/tool: internal/dispatch/store/pool.go:2: keyedwrite: the rule finds no function store.Pool.begin, which a census of keyedwrite names",
+		"cmd/tool: internal/dispatch/store/pool.go:2: keyedwrite: the rule finds no function store.waitForOwnerRow, which a census of keyedwrite names",
 		"cmd/tool: internal/dispatch/store/pool.go:45: keyedwrite: the rule finds no reached call of store.LockOwnersShared in api.lockInboxReadOwners, which calls it through its parameter (keyedwrite.CalledThroughAParameter)",
 	}
 	slices.Sort(want)

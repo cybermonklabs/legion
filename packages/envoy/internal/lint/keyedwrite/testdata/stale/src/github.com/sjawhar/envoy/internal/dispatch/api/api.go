@@ -98,6 +98,8 @@ func (s *server) postComment(w http.ResponseWriter, r *http.Request) {
 	s.writeNearCopyCheck(ctx, s.pool)
 	s.writeMarksIn(ctx)
 	s.docs.Settle(ctx)
+	s.beginHolding(ctx)
+	_ = s.pool.WaitForOwnerRows(ctx)
 }
 
 func (s *server) writeAComment(ctx context.Context) { _ = s.pool.Begin(ctx) }
@@ -135,3 +137,5 @@ func lockInboxReadOwners(ctx context.Context, q store.OwnerLocker) {
 
 // Deliver is the one caller of deliverResolvedCommentMention, which no keyed route reaches.
 func Deliver(s *server) { s.deliverResolvedCommentMention(context.Background()) }
+
+func (s *server) beginHolding(ctx context.Context) { _ = s.pool.BeginHolding(ctx) }

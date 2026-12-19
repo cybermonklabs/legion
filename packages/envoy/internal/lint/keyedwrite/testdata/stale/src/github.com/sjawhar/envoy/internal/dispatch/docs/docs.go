@@ -22,9 +22,17 @@ func (s *Service) releaseConditionalEdit(ctx context.Context) {
 	_ = s.pool.Exec(ctx, "update edit_queue set count = count - 1")
 }
 
-// Settle reads the rooms and fails one.
+// Settle reads the rooms, fails one and reserves a live write.
 func (s *Service) Settle(ctx context.Context) {
 	_ = s.documentRooms(ctx)
 	s.failRoomLocked(ctx)
 	s.releaseConditionalEdit(ctx)
+	_ = (&LiveWriteReservation{pool: s.pool}).flushAndReserve(ctx)
 }
+
+func (s *Service) runGuardMoves(ctx context.Context) { _ = s.pool.Begin(ctx) }
+
+// LiveWriteReservation is a live document write's slot.
+type LiveWriteReservation struct{ pool *store.Pool }
+
+func (r *LiveWriteReservation) flushAndReserve(ctx context.Context) error { return r.pool.Begin(ctx) }

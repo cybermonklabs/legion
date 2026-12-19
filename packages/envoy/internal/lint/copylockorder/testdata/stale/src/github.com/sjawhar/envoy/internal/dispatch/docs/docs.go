@@ -41,3 +41,11 @@ type Ledger struct{}
 func (l *Ledger) Commit() error { return nil }
 
 func Settle() error { return (&Service{}).settleRoomWithin() }
+
+type settlement struct{}
+
+func (settlement) inTransaction() error { return markSettlementPending() }
+
+func (settlement) claimRoom() error { return markSettlementPending() }
+
+func (s *Service) restoreDecidedWordingsOnce() error { return markSettlementPending() }
