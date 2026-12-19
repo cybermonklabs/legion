@@ -27,6 +27,7 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   NO_ROUTE_MESSAGE_PREFIX,
 } from "@legion/contracts";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { bearerCredential } from "../bearer";
@@ -129,11 +130,13 @@ type Environment = Record<string, string | undefined>;
 
 /** A pod's environment under `DISPATCH_TOKEN_BROKER=1`, as a role's `dispatch` command reads it:
  *  the host and session the plugin sets, the broker to trade at with the pod's projected token,
- *  the Dispatch server, and this row's own state directory. */
+ *  the Dispatch server, and this row's own state directory. The proxy hands it to its command, a
+ *  Bun child under the stand-ins' fresh HOME, so it carries `bunCacheOff`. */
 function podProxyEnvironment(brokerUrl: string, dispatchUrl: string): Environment {
   return {
     PATH: process.env.PATH,
     ...podEnvironment(brokerUrl, dispatchUrl),
+    ...bunCacheOff,
     DISPATCH_HOST: "omp",
     DISPATCH_SESSION_ID: SESSION,
     DISPATCH_TOKEN_BROKER: "1",

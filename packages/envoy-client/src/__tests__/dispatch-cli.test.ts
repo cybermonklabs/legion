@@ -3952,10 +3952,9 @@ describe("the dispatch entry as its own process", () => {
   });
 
   // The row runs the entry as a child process twice over, once per command, and bun's unwritten
-  // 5,000 ms per-test default is a limit on that work rather than on a hang. Under 16 busy loops
-  // (8 x nproc) in a 2-CPU pod it timed out at 5,261.76 ms, 1 run of 3 with this file alone, where
-  // it costs 0.70 s idle and 6.81 s at most over 23 whole-suite runs under those loops. A child
-  // that never exits fails the wait for it by name.
+  // 5,000 ms per-test default is a limit on that work rather than on a hang: in a 2-CPU pod it
+  // costs 0.70 s idle and 6.81 s at most over 23 whole-suite runs under 16 busy loops (8 x nproc).
+  // A child that never exits fails the wait for it by name.
   test("exits nonzero on the server's block-cap refusal, printing it and nothing of its own", async () => {
     const refusal = printedBlockCapRefusal(1, DISPATCH_BLOCK_UNITS + 1);
     const body = "x".repeat(DISPATCH_BLOCK_UNITS + 1);
@@ -4721,11 +4720,12 @@ describe("the dispatch CLI's subscription note", () => {
 
 // A reader of a transcript, the skill-scenario scorer among them, finds a refusal the CLI printed
 // even when a pipe hid its exit, and reads the CLI's other `dispatch: ` lines as no refusal. The
-// tests that call `run` read what the CLI printed. The tests that call readEnvoyConfig run no CLI:
-// they check older checkout notices on one line, with a deviceOf that puts the unread file on the
-// filesystem of its new place or on another, and refusals dispatchSettings builds with an unread
-// user file's notice at the end. A refusal line built from a natsUrls error starts with a checkout
-// path, so its path alone must not make it a notice.
+// tests that call `run` read what the CLI printed; the physical-line-boundary test also calls
+// readEnvoyConfig, to hold the printed warning to the raw one. The other tests that call
+// readEnvoyConfig run no CLI: they check older checkout notices on one line, with a deviceOf that
+// puts the unread file on the filesystem of its new place or on another, and refusals
+// dispatchSettings builds with an unread user file's notice at the end. A refusal line built from
+// a natsUrls error starts with a checkout path, so its path alone must not make it a notice.
 describe("cliRefusals", () => {
   const fromFile = { ...omp, DISPATCH_URL: undefined, DISPATCH_TOKEN: undefined };
   /** The one refusal `stdout` holds: its first line, and the command it names. */
@@ -5051,12 +5051,20 @@ describe("cliRefusals", () => {
     expect(requests).toEqual([]);
   });
 
-  // Older checkout notices on one line may name a space or a quote and still read as no refusal.
-  // A refusal line built from a natsUrls error starts with such a checkout path and still reads
-  // as one after a notice; the command itself prints that error after `dispatch: dispatch config: `.
+  // Older checkout notices on one line may name a space or a quote and still read as no refusal,
+  // and a path may hold the other form's words before its own form's. A refusal line built from a
+  // natsUrls error starts with such a checkout path and still reads as one after a notice; the
+  // command itself prints that error after `dispatch: dispatch config: `.
   test("legacy checkout notices on one line preserve a following refusal", async () => {
     const root = makeDirectory();
-    for (const name of ["x y", "sq'x", "q?x", "a b/it's here"]) {
+    for (const name of [
+      "x y",
+      "sq'x",
+      "q?x",
+      "a b/it's here",
+      "a is not read, and is on another filesystem than b",
+      "a is not read: mkdir -p b",
+    ]) {
       const cwd = join(root, name);
       const oldDirectory = join(cwd, ".opencode");
       mkdirSync(oldDirectory, { recursive: true });

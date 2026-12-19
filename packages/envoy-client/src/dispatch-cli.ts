@@ -167,12 +167,22 @@ function stateWriteFailed(problem: string): string {
  *  (STATE_WRITE_FAILED), and older file-not-read notices matched by their anchored legacy form.
  *  File-not-read notices can precede a result or a refusal. */
 const NOT_CALLED = new RegExp(`^dispatch (${commandNamePattern(" ")}) was not called: `);
-const NOT_A_REFUSAL = [
-  "dispatch: warning: ",
-  STATE_WRITE_FAILED,
-  // Legacy checkout notices need this absolute-path start and their form's fixed ending.
-  /^dispatch: \/.+? is not read(?:: mkdir -p |, and is on another filesystem than )/,
-];
+const NOT_A_REFUSAL = ["dispatch: warning: ", STATE_WRITE_FAILED];
+
+// An older checkout notice on one line, of either form. A path-led refusal also starts with
+// `dispatch: /`, and a path can hold the other form's words, so the fixed ending chooses the
+// form's own pattern before any path is scanned.
+const LEGACY_MOVE = /^dispatch: \/.+? is not read: mkdir -p /;
+const LEGACY_ACROSS = /^dispatch: \/.+? is not read, and is on another filesystem than /;
+
+function legacyNotice(line: string): boolean {
+  const legacy = line.endsWith(" on the machine that owns it")
+    ? LEGACY_ACROSS
+    : line.endsWith("/.envoy/envoy.json") || line.endsWith("/.envoy/envoy.json'")
+      ? LEGACY_MOVE
+      : undefined;
+  return legacy?.test(line) === true;
+}
 
 export interface CliRefusal {
   /** The refusal's first line. */
@@ -195,19 +205,7 @@ export function cliRefusals(text: string): CliRefusal[] {
       continue;
     }
     if (!line.startsWith("dispatch: ")) continue;
-    if (
-      NOT_A_REFUSAL.some((ok) => {
-        if (typeof ok === "string") return line.startsWith(ok);
-        // Check finite endings before scanning the path, paired with the marker of each form.
-        const marker = line.endsWith(" on the machine that owns it")
-          ? ", and is on another filesystem than "
-          : line.endsWith("/.envoy/envoy.json") || line.endsWith("/.envoy/envoy.json'")
-            ? ": mkdir -p "
-            : undefined;
-        return marker !== undefined && ok.exec(line)?.[0].endsWith(marker) === true;
-      })
-    )
-      continue;
+    if (NOT_A_REFUSAL.some((ok) => line.startsWith(ok)) || legacyNotice(line)) continue;
     found.push({ line, command: null });
   }
   return found;
