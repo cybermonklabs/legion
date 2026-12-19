@@ -687,8 +687,9 @@ func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *te
 // (heartbeatADayAhead), and nothing renews that row: the peer's heartbeat ticks on a fake clock
 // nothing moves, so no beat stamps it back to now(). Register's wait runs on a fake clock of its
 // own, which the test moves one HeartbeatInterval at a time, each once the wait has armed its next
-// try there, until LiveWindow and one HeartbeatInterval have passed on it. So neither the
-// database's clock nor the machine's decides the row.
+// try there, until Register returns (driveRegister): the fake moves only while Register waits, so
+// the time it shows at the refusal is how long Register waited. So neither the database's clock
+// nor the machine's decides the row.
 func TestARefusalBesideAPeerThatStaysLiveStandsAfterTheWait(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -703,26 +704,10 @@ func TestARefusalBesideAPeerThatStaysLiveStandsAfterTheWait(t *testing.T) {
 
 	waits := clocktest.New(time.Now())
 	started := waits.Now()
-	instance := Instance{Commit: "c2", DashboardBuild: "build-c2", SigningKeys: fingerprints(t, "K0"), Clock: waits}
-	ctx := testwait.Context(t)
-	type answer struct {
-		registration *Registration
-		err          error
-	}
-	answered := make(chan answer, 1)
-	go func() {
-		registration, err := Register(ctx, database.Pool, instance)
-		answered <- answer{registration, err}
-	}()
-	for giveUp := started.Add(LiveWindow + HeartbeatInterval); waits.Now().Before(giveUp); {
-		waits.AwaitArmedAt(t, "Register's wait for its next try beside the refusing peer", waits.Now().Add(HeartbeatInterval))
-		waits.Advance(HeartbeatInterval)
-	}
-	got := testwait.Receive(t, "Register's answer once its wait has passed its give-up", answered)
+	results := make(chan registered, 1)
+	startRegister(t, database, waits, "c2", "K0", results)
+	got := driveRegister(t, waits, 0, results)
 	waited := waits.Now().Sub(started)
-	if got.err == nil {
-		t.Cleanup(func() { _ = got.registration.Deregister(context.Background()) })
-	}
 	if !errors.Is(got.err, ErrKeySetMismatch) || !strings.Contains(got.err.Error(), peer.ID) {
 		t.Fatalf("a process beside a live peer with another key registered with %v, want ErrKeySetMismatch naming %s", got.err, peer.ID)
 	}
