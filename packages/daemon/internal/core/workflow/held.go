@@ -2,20 +2,41 @@ package workflow
 
 import "github.com/sjawhar/legion/daemon/internal/core"
 
+// gatePull is the task's own pull request as the implementing gate's own event leaves it
+// (INFRA-3570 spec v117, R13; the owner's answer to D7; the copy's gatePull): the pull request the
+// event carries, with the fields the core alone writes kept from old (its approval, why it last
+// reset, the merger's mark and the reviews it consumed, as changeOn keeps them), and its approval set
+// to no, with why, where the change is a reset event (resetBy). No step goes stale here: the task
+// returns through its review.
+func gatePull(old PullRequest, p PullRequestEvent) PullRequest {
+	pr := p.PullRequest
+	pr.Approval, pr.ResetWhy, pr.MergerTold, pr.SeenAt, pr.SeenID = old.Approval, old.ResetWhy, old.MergerTold, old.SeenAt, old.SeenID
+	if why, _, ok := resetBy(ownEvent{old: old, new: pr, work: p.NewWork}); ok && old.Approval.Yes {
+		pr.Approval.Yes, pr.ResetWhy = false, why
+	}
+	return pr
+}
+
 // pullRequestEvent resumes an implementation its completion left held: the completion was taken
 // while the record's pull request stood open at another head than its commit (a completion while no
 // pull request lets an implementation move is refused, attestationOf), so only a pull request that
 // reaches the completion's commit moves the task on, and each one that comes to stand open at another
-// head is told to the owner.
+// head is told to the owner. The task's own pull request takes the place of the state's (gatePull);
+// off implementing the merger is told what the pull request now reads (A8, tellMerger, as changeOn
+// tells it), so a merge of main at the merge moves its mark to the new head.
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	if !ownPullRequest(s, p.PullRequest) {
 		return s, nil
 	}
 	st := &stepping{s: s, at: at}
-	st.s.PullRequest = p.PullRequest
+	st.s.PullRequest = gatePull(s.PullRequest, p)
 	ti, found := taskIndex(s.Tasks, p.Task)
-	if !found || standing(s.Tasks[ti]) != Implementing {
+	if !found {
 		return st.s, nil
+	}
+	if standing(s.Tasks[ti]) != Implementing {
+		st.tellMerger(ti)
+		return st.s, st.effects
 	}
 	t := s.Tasks[ti]
 	// A passed task whose own pull request merged to main stands as on main: its own pull request's

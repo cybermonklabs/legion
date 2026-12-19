@@ -190,7 +190,7 @@ func techreadSequences() []sequence {
 			steps: []step{
 				{NewReport(200, reviewerReport()), with(trReviewed(trConflicting(), 4), func(s *State) {
 					s.Rows[3].Decision.Deferred = trDeferred()
-				}), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), roundWaiting(3, "a", 4), trRead(4)}},
+				}), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), roundAsked(3, "a", 4), trRead(4)}},
 			},
 		},
 		{

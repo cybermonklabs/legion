@@ -145,45 +145,43 @@ func (st *stepping) oweRerun(ti int, why string) {
 	st.s.Tasks = tasks
 }
 
-// holdWhy is why the merger holds (A8).
-func holdWhy(a Approval, t Task, head string) string {
+// holdWhy is why the merger holds (A8): the approval reads no, a stale step runs again, or else
+// (the merger is told to hold only at the first two) the head the approval reads yes at.
+func holdWhy(pr PullRequest, t Task) string {
 	switch {
-	case a.State == ApprovalPending:
-		return fmt.Sprintf("the comparison of the forward merge from %s to %s has no answer yet", a.Head, head)
-	case a.State == ApprovalEnded:
-		return fmt.Sprintf("its approval ended (%s); the stale steps run again", a.Why)
+	case !pr.Approval.Yes:
+		return fmt.Sprintf("its approval reads no (%s); a review that approves the head sets it to yes", pr.ResetWhy)
 	case len(t.Reruns) > 0:
 		return "a step whose pass went stale runs again"
 	}
-	return fmt.Sprintf("its approval of %s does not stand at head %s", a.Head, head)
+	return fmt.Sprintf("the approval reads yes at head %s", pr.Head)
 }
 
-// tellMerger tells the merger of the task at ti, standing at its merge, what it may merge: the head
-// its approval stands at, the end of the carry chain, once no stale step runs again; else to hold
-// (A8 and Q7; LEGION, 2026-12-17 22:40Z, point 4 at 23:31Z). It is told once for each head and status
-// (Approval.Told).
+// tellMerger tells the merger of the task at ti, standing at its merge, that it may merge the head
+// where the approval reads yes and no stale step runs again; else to hold (INFRA-3570 spec v117,
+// R13 and A8; point 4 of LEGION's 2026-12-17 23:31Z). It is told once for each head and status
+// (PullRequest.MergerTold), the approval reading no included.
 func (st *stepping) tellMerger(ti int) {
 	t := st.s.Tasks[ti]
 	pr := st.s.PullRequest
-	a := pr.Approval
-	if standing(t) != Merging || a.Head == "" || pr.State != PullRequestOpen {
+	if standing(t) != Merging || pr.State != PullRequestOpen {
 		return
 	}
-	merges := a.State == "" && len(t.Reruns) == 0 && (a.Head == pr.Head || carriedTo(pr, a.Head))
+	merges := pr.Approval.Yes && len(t.Reruns) == 0
 	status := "hold"
 	if merges {
 		status = "merge"
 	}
 	told := status + "@" + pr.Head
-	if a.Told == told {
+	if pr.MergerTold == told {
 		return
 	}
-	st.s.PullRequest.Approval.Told = told
+	st.s.PullRequest.MergerTold = told
 	merger := claimOf(st.s, t, t.At)
 	if merger == "" {
 		return
 	}
-	words := mergeHoldWords(pr, holdWhy(a, t, pr.Head))
+	words := mergeHoldWords(pr, holdWhy(pr, t))
 	if merges {
 		words = mergeMayWords(pr, pr.Head)
 	}
@@ -198,7 +196,7 @@ func (st *stepping) afterEntry(t Task, step LineStep) {
 		return
 	}
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
-	st.oweRerun(ti, st.s.PullRequest.Approval.Why)
+	st.oweRerun(ti, st.s.PullRequest.ResetWhy)
 	st.tellMerger(ti)
 }
 
@@ -225,38 +223,65 @@ func (st *stepping) rerunPassed(ti int, place int64, worked StepRecord) {
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	worked.Result = ResultPassed
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
-	st.oweRerun(ti, st.s.PullRequest.Approval.Why)
+	st.oweRerun(ti, st.s.PullRequest.ResetWhy)
 	st.tellMerger(ti)
 }
 
-// comparisonSubject is the subject of the comparison obligation of pr (Q4).
-func comparisonSubject(issue string, pr PullRequest) string {
-	return fmt.Sprintf("%s/%s#%d/comparison", issue, pr.Repo, pr.Number)
+// ownEvent is what happened to the task's own pull request, as an event carries it, for the
+// approval's resets (the copy's OwnEvent): a review (review set: reviewOn reads it of a review that
+// decides, R27 "Who decides", or of a dismissal), or else a change of the pull request from old to
+// new whose new head holds a new commit that is no merge of main where work
+// (PullRequestEvent.NewWork).
+type ownEvent struct {
+	review   *Review
+	old, new PullRequest
+	work     bool
 }
 
-// mootComparison withdraws the approval's open comparison, by by.
-func (st *stepping) mootComparison(by core.Withdrawal) {
-	a := st.s.PullRequest.Approval
-	if a.Asked == 0 {
-		return
+// ReviewDismissed is the state of a review event that dismisses a review (R13 v117: a dismissal
+// resets the approval).
+const ReviewDismissed = "dismissed"
+
+// resetBy is the events that reset the approval of the task's own pull request (INFRA-3570 spec
+// v117, R13 and design row 13, with the owner's answer to D7, INFRA-3570 ask cb294037), each with why
+// and whether the passes of the testing steps go stale with the review steps' (LEGION's Q9); ok false
+// for none. The list is this function and its table cases only:
+//
+//   - a new commit that is no merge of main: a change of the task's work (R24), a rebase, a
+//     force-push with new commits, or a commit of the reviewing agent;
+//   - a dismissal;
+//   - a request for changes.
+//
+// A change of the base branch resets nothing, and a merge of main never resets, extra edits
+// included: a merge commit with main among its parents is a merge of main, which the engine reads
+// from the commits' parents (NewWork), with no comparison.
+func resetBy(e ownEvent) (why string, testing bool, ok bool) {
+	if e.review != nil {
+		switch e.review.State {
+		case ReviewDismissed:
+			return "a review was dismissed", false, true
+		case DecisionChangesRequested:
+			return "a request for changes", false, true
+		}
+		return "", false, false
 	}
-	st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: ObligationComparison,
-		Subject: comparisonSubject(st.s.Issue, st.s.PullRequest), Episode: a.Asked, By: by}})
-	st.s.PullRequest.Approval.Asked = 0
+	if e.work && e.new.Head != e.old.Head {
+		return "a new commit that is no merge of main: a change of the task's work, a rebase or a force-push", true, true
+	}
+	return "", false, false
 }
 
-// endApproval ends the approval of the task at ti, why (A5, INFRA-3570 R13). Its open comparison is
-// withdrawn. The steps of stale join the task's reruns; where the task stands at its merge and none
-// ran, the first runs again in place (A6, LEGION's Q2, Q3, Q9 and points 1-3 of 23:31Z), and the
-// merger is told to hold (A8). An ended approval moves no work back (R13: "That step runs again at
-// the new head while the task stays at its merge").
-func (st *stepping) endApproval(ti int, why string, stale []int64) {
-	a := st.s.PullRequest.Approval
-	if a.Head == "" || a.State == ApprovalEnded {
+// resetApproval resets the approval of the task at ti to no, why (INFRA-3570 spec v117, R13: "An
+// event that resets the approval sets it to no when the event happens"). The steps of stale join the
+// task's reruns; where the task stands at its merge and none ran, the first runs again in place (A6,
+// LEGION's Q2, Q3, Q9 and points 1-3 of 23:31Z), and the merger is told to hold (A8). A reset moves
+// no work back (R13: "That step runs again at the new head while the task stays at its merge"). An
+// approval that reads no is left as it is.
+func (st *stepping) resetApproval(ti int, why string, stale []int64) {
+	if !st.s.PullRequest.Approval.Yes {
 		return
 	}
-	st.mootComparison(core.NoLongerWanted)
-	st.s.PullRequest.Approval.State, st.s.PullRequest.Approval.Why = ApprovalEnded, why
+	st.s.PullRequest.Approval.Yes, st.s.PullRequest.ResetWhy = false, why
 	t := st.s.Tasks[ti]
 	idle := len(t.Reruns) == 0
 	t.Reruns = joinReruns(t, stale)
@@ -267,72 +292,12 @@ func (st *stepping) endApproval(ti int, why string, stale []int64) {
 	st.tellMerger(ti)
 }
 
-// approvalCurrent says whether the decision of t's review step stands for the approval record: it
-// approves the record's head.
-func approvalCurrent(s State, t Task) bool {
-	d := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer).Decision
-	a := s.PullRequest.Approval
-	return a.Head != "" && d.State == DecisionApproved && d.Head == a.Head
-}
-
-// approvalOnHead moves the approval at a change of the task's own pull request (A3, A4, A5(a),
-// A5(b)): a change of base ends it; a new head back at the approved one stands; any other new head
-// waits for the comparison of a forward merge from the approved head (R13: "The approval reads
-// pending while the comparison of a forward merge runs"), asked once for that head and opened as its
-// obligation (Q4), the earlier one withdrawn as superseded.
-func (st *stepping) approvalOnHead(ti int) {
-	t := st.s.Tasks[ti]
-	pr := st.s.PullRequest
-	a := pr.Approval
-	if a.State == ApprovalEnded || !approvalCurrent(st.s, t) {
-		return
-	}
-	if a.Base != "" && pr.Base != "" && pr.Base != a.Base {
-		st.endApproval(ti, "the pull request's base changed", stalePlaces(st.s, t, false))
-		return
-	}
-	if pr.State != PullRequestOpen || pr.Head == "" || pr.Head == a.At {
-		return
-	}
-	st.mootComparison(core.EntrySuperseded)
-	if pr.Head == a.Head {
-		st.s.PullRequest.Approval.State, st.s.PullRequest.Approval.At = "", pr.Head
-		st.tellMerger(ti)
-		return
-	}
-	id := st.emit(Effect{Kind: EffectReadForward, Forward: ForwardAnswer{Repo: pr.Repo, Number: pr.Number, From: a.Head,
-		Head: pr.Head, Base: a.Base}})
-	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationComparison, Subject: comparisonSubject(st.s.Issue, pr),
-		Episode: int64(id), Owner: st.s.Owner, WorkLimit: core.ComparisonBound}})
-	st.s.PullRequest.Approval.State, st.s.PullRequest.Approval.At, st.s.PullRequest.Approval.Asked = ApprovalPending, pr.Head, int64(id)
-	st.tellMerger(ti)
-}
-
-// forwardOn takes the comparison's answer (A3, A4, A5(a), A5(e); LEGION's Q1, Q4 and N7). An answer
-// of another comparison, or one no read gave, changes nothing: the approval stays pending, and its
-// obligation tells the issue's architect at its work point (R7). A read that answered closes the
-// obligation. Every commit the base lacks a forward merge, none by the approver, carries the
-// approval to the head; else it ends, the review steps stale for the approver's own commit and the
-// testing and review steps for a commit that is no forward merge (Q9).
-func (st *stepping) forwardOn(ti int, f ForwardAnswer) {
-	pr := st.s.PullRequest
-	a := pr.Approval
-	if f.Repo != pr.Repo || f.Number != pr.Number || a.State != ApprovalPending || f.From != a.Head ||
-		f.Head != a.At || f.Head != pr.Head || f.Base != a.Base || !f.Read {
-		return
-	}
-	st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: ObligationComparison, Subject: comparisonSubject(st.s.Issue, pr),
-		Episode: a.Asked, Outcome: core.Answered}})
-	st.s.PullRequest.Approval.Asked = 0
-	t := st.s.Tasks[ti]
-	switch {
-	case f.Carries && !slices.Contains(f.Authors, a.Approver):
-		st.s.PullRequest.Approval.State = ""
-		st.tellMerger(ti)
-	case f.Carries:
-		st.endApproval(ti, "a commit by the agent that approved", stalePlaces(st.s, t, false))
-	default:
-		st.endApproval(ti, "a commit that is no forward merge", stalePlaces(st.s, t, true))
+// resetOn resets the approval of the task at ti where e, an event of its own pull request, is a
+// reset event (resetBy), with the stale steps that event names (resetApproval); any other event
+// changes nothing here.
+func (st *stepping) resetOn(ti int, e ownEvent) {
+	if why, testing, ok := resetBy(e); ok {
+		st.resetApproval(ti, why, stalePlaces(st.s, st.s.Tasks[ti], testing))
 	}
 }
 
@@ -371,28 +336,20 @@ func seenBy(pr PullRequest, rv Review) PullRequest {
 	return pr
 }
 
-// startApproval starts the approval a review that decides a round gives the task's own pull request
-// (A1): its head, base, review, approver (the claim of the step's agent, or a person's login:
-// LEGION's N7, Q8), and the entry of its run. A request for changes ends the approval it follows
-// (A5(d)).
+// startApproval sets the approval a review that decides a round (A1) gives the task's own pull
+// request (R13 v117): an approval of its head sets it to yes, an approval of another head sets
+// nothing. A request for changes resets an approval that reads yes (resetBy), with no step stale: the
+// round returns the task (A5(d)).
 func (st *stepping) startApproval(d ReviewDecision, rv Review) {
 	pr := st.s.PullRequest
-	switch {
-	case d.State == DecisionApproved:
-		st.mootComparison(core.EntrySuperseded)
-		base := rv.Base
-		if base == "" {
-			base = pr.Base
+	if d.State == DecisionApproved {
+		if d.Head != "" && d.Head == pr.Head {
+			st.s.PullRequest.Approval = Approval{Yes: true}
 		}
-		approver := rv.Author
-		if rv.ByApp {
-			approver = rv.Claim
-		}
-		st.s.PullRequest.Approval = Approval{Head: d.Head, Base: base, Review: rv.ID, Approver: approver, Person: !rv.ByApp,
-			Entry: d.Entry, At: d.Head}
-	case pr.Approval.Head != "" && pr.Approval.State != ApprovalEnded:
-		st.mootComparison(core.NoLongerWanted)
-		st.s.PullRequest.Approval.State, st.s.PullRequest.Approval.Why = ApprovalEnded, "a request for changes"
+		return
+	}
+	if why, _, ok := resetBy(ownEvent{review: &rv}); pr.Approval.Yes && ok {
+		st.s.PullRequest.Approval.Yes, st.s.PullRequest.ResetWhy = false, why
 	}
 }
 
@@ -442,9 +399,9 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 	}
 	place := rolePlace(t, Reviewer)
 	entry, ran := entryRun(st.s.Runs, t.ID, place, Reviewer)
-	// A dismissal takes back the decisions its review gave and ends the approval it gave (A5(c); Q3:
-	// "GitHub's stale-review dismissal included").
-	if rv.State == "dismissed" {
+	// A dismissal takes back the decisions its review gave and resets the approval (A5(c); Q3:
+	// "GitHub's stale-review dismissal included"; R13 v117: "a dismissal").
+	if rv.State == ReviewDismissed {
 		if rv.ID == 0 {
 			return
 		}
@@ -464,8 +421,8 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 		if taken != nil {
 			st.s.Linked = taken
 		}
-		if own && st.s.PullRequest.Approval.Review == rv.ID {
-			st.endApproval(ti, "the approving review was dismissed", stalePlaces(st.s, t, false))
+		if own {
+			st.resetOn(ti, ownEvent{review: &rv})
 		}
 		return
 	}
@@ -527,18 +484,22 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 	} else if !rv.CanWrite {
 		return
 	}
-	// After the round, at the merge: a request for changes ends the approval and returns the task as
-	// R24 says (A5(d); Q2: "that return leaves the merge, and the open retro keeps running"); any other
+	// After the round, a request for changes resets the approval (R13 v117). At the merge it returns
+	// the task as R24 says (A5(d); Q2: "that return leaves the merge, and the open retro keeps
+	// running"); before the merge its review step runs again at the merge (resetApproval); any other
 	// review decides nothing (N8). On work already on main it sends nothing back: the reviewer is told
 	// the failure is main's (S1's merged-never-back over S3; LEGION 22:52Z).
 	if !roundStands(t) {
-		a := st.s.PullRequest.Approval
-		if own && rv.State == DecisionChangesRequested && standing(t) == Merging && a.Head != "" && a.State != ApprovalEnded {
+		if own && rv.State == DecisionChangesRequested && st.s.PullRequest.Approval.Yes {
+			if standing(t) != Merging {
+				st.resetOn(ti, ownEvent{review: &rv})
+				return
+			}
+			st.startApproval(ReviewDecision{}, rv)
 			if onMain(t) {
 				st.tellRejection(t, rowAt(st.s.Rows, t.ID, place, Reviewer), 0)
 				return
 			}
-			st.startApproval(ReviewDecision{}, rv)
 			merger, _ := entryRun(st.s.Runs, t.ID, t.At, Merger)
 			st.clearReruns(ti)
 			st.returnWork(ti, 0, Handoff{}, rv.Body, Notice{},
@@ -556,17 +517,20 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 
 // changeOn takes a change of a pull request of the task, as the event carries it: the task's own
 // (ownPullRequest, which the core derives from State.PullRequest; S1) takes the place of the
-// state's, the fields the core alone writes kept (its approval and the reviews it consumed, LEGION's
-// Q5), and moves its approval (approvalOnHead); a linked one takes its place among Linked, its
-// decision kept and taken back where it no longer stands at the head (INFRA-3570 spec v109, R27,
-// "Linked pull requests"; N5).
+// state's, the fields the core alone writes kept (its approval, why it last reset, the merger's mark
+// and the reviews it consumed, LEGION's Q5), its approval resets where the new head holds a new
+// commit that is no merge of main (resetOn, R13 v117), and the merger is told what it now reads (A8,
+// tellMerger: a merge of main at the merge moves the merger's mark to the new head); a linked one
+// takes its place among Linked, its decision kept and taken back where it no longer stands at the
+// head (INFRA-3570 spec v109, R27, "Linked pull requests"; N5).
 func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 	pr := p.PullRequest
 	if ownPullRequest(st.s, pr) {
 		old := st.s.PullRequest
-		pr.Approval, pr.SeenAt, pr.SeenID = old.Approval, old.SeenAt, old.SeenID
+		pr.Approval, pr.ResetWhy, pr.MergerTold, pr.SeenAt, pr.SeenID = old.Approval, old.ResetWhy, old.MergerTold, old.SeenAt, old.SeenID
 		st.s.PullRequest = pr
-		st.approvalOnHead(ti)
+		st.resetOn(ti, ownEvent{old: old, new: pr, work: p.NewWork})
+		st.tellMerger(ti)
 		return
 	}
 	li, found := linkedIndex(st.s.Linked, pr.Repo, pr.Number)
@@ -575,7 +539,7 @@ func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 	}
 	old := st.s.Linked[li]
 	pr.Decision, pr.SeenAt, pr.SeenID = old.Decision, old.SeenAt, old.SeenID
-	if pr.Decision.State != "" && !approvalStands(pr, pr.Decision.Head) {
+	if pr.Decision.State != "" && !approvalStands(pr, false, pr.Decision.Head) {
 		pr.Decision = takenBack(pr.Decision)
 	}
 	st.s.Linked = slices.Clone(st.s.Linked)
@@ -592,11 +556,22 @@ func (st *stepping) waitOnGitHub(ti int) {
 	}
 }
 
+// summaryOf is the summary of the fact by in a round's notice: the engine's words for a read of
+// GitHub's merge state (byMergeState), any other summary as it is. It names the notice only:
+// roundAfter reads the cause itself to end a deferred technical read.
+func summaryOf(by string) string {
+	if by == CauseMergeState {
+		return byMergeState
+	}
+	return by
+}
+
 // roundAfter settles, after a pull-request event, the round of the task at ti where it stands
 // (INFRA-3570 spec v109, R27; the engine's re-ask of the round at each fact), with by the fact's
-// summary, and its wait on GitHub follows (N1). A read of GitHub's merge state that GitHub would merge
-// from, or that confirms the conflict with the head's checks concluded, ends a deferred technical
-// read first (R27, "A report at a conflicting head"), so the round tells its undecided notice once.
+// summary (summaryOf), and its wait on GitHub follows (N1). A read of GitHub's merge state that GitHub
+// would merge from, or that confirms the conflict with the head's checks concluded, ends a deferred
+// technical read first (R27, "A report at a conflicting head"), so the round tells its undecided
+// notice once.
 func (st *stepping) roundAfter(ti int, by string) {
 	if t := st.s.Tasks[ti]; roundStands(t) && !st.s.Lingers {
 		place := rolePlace(t, Reviewer)
@@ -615,22 +590,22 @@ func (st *stepping) roundAfter(ti int, by string) {
 		view := t
 		view.At = place
 		ended, worked := endingOf(st.s, view, Reviewing, row, entry)
-		st.settleRound(ti, row, by, st.at, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session,
+		st.settleRound(ti, row, summaryOf(by), st.at, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session,
 			Head: row.Commit, Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
 	}
 	st.waitOnGitHub(ti)
 }
 
 // roundEvent takes the widened pull_request event (S3). At implementing, a change of the task's own
-// pull request is the implementing gate's, as before (pullRequestEvent). Elsewhere the review event,
-// the comparison's answer or the change applies, then the round settles (roundAfter).
+// pull request is the implementing gate's, as before (pullRequestEvent). Elsewhere the review event
+// or the change applies, then the round settles (roundAfter).
 func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	ti, found := taskIndex(s.Tasks, p.Task)
 	if !found {
 		return s, nil
 	}
 	t := s.Tasks[ti]
-	if standing(t) == Implementing && p.Cause != CauseReview && p.Cause != CauseForward {
+	if standing(t) == Implementing && p.Cause != CauseReview {
 		return pullRequestEvent(s, at, p)
 	}
 	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
@@ -640,17 +615,13 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 		p.Review.Claim != "" && row.Completed != 0 && p.Review.Submitted > row.Completed+answerSkew
 	st := &stepping{s: s, at: at}
 	by := p.Cause
-	switch p.Cause {
-	case CauseReview:
+	if p.Cause == CauseReview {
 		st.reviewOn(ti, p.Review)
 		by = byOtherReview
 		if answered {
 			by = byAnswer
 		}
-	case CauseForward:
-		st.forwardOn(ti, p.Forward)
-		by = byComparison
-	default:
+	} else {
 		st.changeOn(ti, p)
 	}
 	// A passed task whose work is on main moves nothing at a pull-request event: the event writes the

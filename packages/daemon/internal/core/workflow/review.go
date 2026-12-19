@@ -232,7 +232,7 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 		return round{}
 	}
 	switch {
-	case d.State == DecisionApproved && approvalStands(*pr, d.Head):
+	case d.State == DecisionApproved && approvalStands(*pr, own, d.Head):
 		if d.Person {
 			if !completed {
 				return round{}
@@ -247,7 +247,7 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 		case PullRequestMerged:
 			return round{outcome: roundApproved}
 		}
-		if !roundWaitsOnMergeState(d, *pr) {
+		if !roundWaitsOnMergeState(d, *pr, own) {
 			return round{outcome: roundApproved}
 		}
 		outcome := mergeOutcomeOf(*pr, at)
@@ -260,44 +260,25 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 		return round{}
 	case d.State == "":
 		return round{outcome: roundStuck, cause: stuckUndecided, head: pr.Head, reason: undecidedWords(d, *pr)}
-	case approvalSetAside(*pr, d.Head):
+	case approvalSetAside(*pr, own, d.Head):
 		return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.Head, reason: setAsideWords(d.Head, *pr)}
 	}
 	return round{}
 }
 
-// carriedTo says whether the approval of reviewed is carried to the pull request's head, the end of
-// a chain of forward merges from it, and stands there (S3: INFRA-3570 R13, R27, design row 12).
-func carriedTo(pr PullRequest, reviewed string) bool {
-	return pr.Approval.Head == reviewed && pr.Approval.State == "" && pr.Approval.At == pr.Head
+// approvalStands says whether an approval of reviewed stands for the round, and no push is on its
+// way: the review approves the pull request's head (doc.go lines 717-718), or on the task's own pull
+// request (own) R13's approval reads yes (spec v117), so a merge of main since the review keeps the
+// round's approval (R27: "A forward merge of main (R13) is no change of the task's work"). It reads no
+// commit an approval approved.
+func approvalStands(pr PullRequest, own bool, reviewed string) bool {
+	return reviewed != "" && (reviewed == pr.Head || own && pr.Approval.Yes) && !codeOnItsWay(pr)
 }
 
-// approvalEnded says whether the approval of reviewed ended (S3; R13: "It ends at a force-push or a
-// rebase, a change of the base branch, a dismissal or a request for changes, and a commit by the
-// agent that approved").
-func approvalEnded(pr PullRequest, reviewed string) bool {
-	return pr.Approval.Head == reviewed && pr.Approval.State == ApprovalEnded
-}
-
-// approvalPending says whether the approval of reviewed waits for the comparison of the forward
-// merge to the pull request's head (S3; R13: "The approval reads pending while the comparison of a
-// forward merge runs").
-func approvalPending(pr PullRequest, reviewed string) bool {
-	return pr.Approval.Head == reviewed && pr.Approval.State == ApprovalPending && pr.Approval.At == pr.Head
-}
-
-// approvalStands says whether an approval of reviewed stands at the pull request's head: it
-// approves that head, or since S3 it is carried there (carriedTo), it did not end, and no push is on
-// its way.
-func approvalStands(pr PullRequest, reviewed string) bool {
-	return reviewed != "" && !approvalEnded(pr, reviewed) && (reviewed == pr.Head || carriedTo(pr, reviewed)) && !codeOnItsWay(pr)
-}
-
-// approvalSetAside says whether an approval of reviewed is set aside: it does not stand, no push is
-// on its way, and since S3 no comparison of a forward merge to the head is on its way
-// (approvalPending, R13).
-func approvalSetAside(pr PullRequest, reviewed string) bool {
-	return reviewed != "" && !approvalStands(pr, reviewed) && !codeOnItsWay(pr) && !approvalPending(pr, reviewed)
+// approvalSetAside says whether an approval of reviewed is set aside: it does not stand and no push
+// is on its way (doc.go line 725).
+func approvalSetAside(pr PullRequest, own bool, reviewed string) bool {
+	return reviewed != "" && !approvalStands(pr, own, reviewed) && !codeOnItsWay(pr)
 }
 
 // reviewRerun says whether the review step of t runs again in place at its merge (S3; LEGION,
@@ -326,9 +307,9 @@ func conflictRound(pr PullRequest) bool {
 }
 
 // roundWaitsOnMergeState says whether an approval d of pr's head waits on GitHub's merge state, read
-// at the record's own read time.
-func roundWaitsOnMergeState(d ReviewDecision, pr PullRequest) bool {
-	return pr.State == PullRequestOpen && d.State == DecisionApproved && approvalStands(pr, d.Head) &&
+// at the record's own read time; own says whether pr is the task's own (approvalStands).
+func roundWaitsOnMergeState(d ReviewDecision, pr PullRequest, own bool) bool {
+	return pr.State == PullRequestOpen && d.State == DecisionApproved && approvalStands(pr, own, d.Head) &&
 		mergeOutcomeOf(pr, pr.StateReadAt) != mergeEndsRound && !conflictRound(pr)
 }
 
@@ -516,22 +497,19 @@ func stuckWord(r round) string {
 // obligation's work point tells the reviewer (Message); it sends nothing at once. The composed route
 // keys the obligation on the issue, the task, the role and "round", the round effect's id its
 // episode; a later completion of the same open round asks again, and the route closes the open
-// episode answered on that report (LEGION 2026-12-17 23:07Z, INFRA-3570). Where the round waits on
-// GitHub (roundWaits), the effect names R7's row "a review round waits on GitHub's merge state" as
-// its work limit (core.ReviewWaitBound, 30 minutes): LEGION 2026-12-18 07:39Z made the round the one
-// obligation of a waiting round.
+// episode answered on that report (LEGION 2026-12-17 23:07Z, INFRA-3570). The round effect names no
+// work limit of its own, whether or not the round waits on GitHub (roundWaits): the owner's ask
+// d5dc55fd (INFRA-6532, 2026-12-19) removed the program wait on GitHub's merge state, so a waiting
+// round's next move is GitHub's answer, which it asks (waitOnGitHub), and its obligation keeps the
+// start limit.
 func (st *stepping) openRound(ti int, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	if t.State != TaskRunning || t.Wait != "" || slices.ContainsFunc(st.s.Owed, func(o Owed) bool { return o.Task == t.ID }) {
 		return
 	}
-	f := Effect{Kind: EffectRound,
+	st.emit(Effect{Kind: EffectRound,
 		Owe:     Owe{Claim: worked.Claim, Role: Reviewer, Task: t.ID, Place: t.At, Phase: Reviewing, Entry: worked.Entry},
-		Message: Message{To: worked.Claim, Role: Reviewer, Body: roundWords(t.ID, t.At)}}
-	if roundWaits(st.s, t) {
-		f.Open = core.Open{WorkLimit: core.ReviewWaitBound}
-	}
-	st.emit(f)
+		Message: Message{To: worked.Claim, Role: Reviewer, Body: roundWords(t.ID, t.At)}})
 }
 
 // roundWaits says whether the round of t waits on GitHub (N1, LEGION 2026-12-17 23:05Z; INFRA-3570
@@ -542,9 +520,9 @@ func roundWaits(s State, t Task) bool {
 	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
 	return roundStands(t) &&
 		(s.PullRequest.State != "" && deferredFor(row, s.PullRequest) ||
-			s.PullRequest.State != "" && roundWaitsOnMergeState(row.Decision, s.PullRequest) ||
+			s.PullRequest.State != "" && roundWaitsOnMergeState(row.Decision, s.PullRequest, true) ||
 			worksLinks(t) && slices.ContainsFunc(s.Linked, func(pr PullRequest) bool {
-				return pr.State == PullRequestOpen && roundWaitsOnMergeState(pr.Decision, pr)
+				return pr.State == PullRequestOpen && roundWaitsOnMergeState(pr.Decision, pr, false)
 			}))
 }
 

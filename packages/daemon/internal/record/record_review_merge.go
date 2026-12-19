@@ -67,26 +67,17 @@ type ReviewDecision struct {
 }
 
 // Approval is the one record of the approval of a task's own pull request, which the workflow core
-// writes and no fact handler does (INFRA-3570 S3, R13, design rows 12 and 13; LEGION's Q1-Q9 and
-// Q5; workflow.Approval): the approved Head, the Base it was given on, the Review that gave it, its
-// Approver (the claim of the step's agent, or a person's login) and whether a person gave it
-// (Person), and the Entry of its review run. State is "" while it stands, "pending" while the
-// comparison of a forward merge has no answer, and "ended"; At is the head it stands or waits at,
-// Why why it ended, Asked the episode of the open comparison, and Told the merger's told mark,
-// `<status>@<head>`. The store keeps it as the jsonb of pull_requests.approval (migration
-// 20261218232801), null for none, and a new generation clears it with the decision.
+// writes and no fact handler does (INFRA-3570 S3; spec v117, R13 and design row 13, with the owner's
+// answer to D7; LEGION's Q5; workflow.Approval): Yes while it reads yes, ResetWhy why it last reset
+// (workflow.PullRequest.ResetWhy), and MergerTold the merger's told mark, `<status>@<head>`
+// (workflow.PullRequest.MergerTold). It stores no commit and no approver: Legion reads no earlier
+// approval, and no reset reads who approved. The store keeps it as the jsonb of
+// pull_requests.approval (migration 20261218232801), null for none, and a new generation clears it
+// with the decision.
 type Approval struct {
-	Head     string `json:"head"`
-	Base     string `json:"base,omitempty"`
-	Review   int64  `json:"review,omitempty"`
-	Approver string `json:"approver,omitempty"`
-	Person   bool   `json:"person,omitempty"`
-	Entry    int64  `json:"entry,omitempty"`
-	State    string `json:"state,omitempty"`
-	At       string `json:"at,omitempty"`
-	Why      string `json:"why,omitempty"`
-	Asked    int64  `json:"asked,omitempty"`
-	Told     string `json:"told,omitempty"`
+	Yes        bool   `json:"yes"`
+	ResetWhy   string `json:"reset_why,omitempty"`
+	MergerTold string `json:"merger_told,omitempty"`
 }
 
 // DeferredReviewStuck identifies the completed handoff whose undecided-round notice is waiting

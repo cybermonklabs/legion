@@ -1,12 +1,14 @@
 -- 20261218232801_pull_request_approval.up.sql — the workflow core's approval and a task's reruns.
 --
 -- The workflow core takes the review round and the approval of a task's own pull request
--- (INFRA-3570 one decider S3; R13, design rows 12 and 13; LEGION's Q1-Q9). It keeps the one record of
--- that approval per pull request (Q5: the engine decides nothing of a review), which a fact handler
--- does not write: pull_requests.approval, the jsonb of record.Approval, null for none (every row
--- this migration finds). A new generation clears it with the review decision (Store.ClearGeneration).
+-- (INFRA-3570 one decider S3; spec v117, R13 and design row 13, with the owner's answer to D7;
+-- LEGION's Q5). It keeps the one record of that approval per pull request (Q5: the engine decides
+-- nothing of a review), which a fact handler does not write: pull_requests.approval, the jsonb of
+-- record.Approval (yes or no, why it last reset, and the merger's told mark), null for none (every
+-- row this migration finds). A new generation clears it with the review decision
+-- (Store.ClearGeneration).
 --
--- When the approval ends while the task stands at its merge, the steps whose pass went stale run
+-- When the approval resets while the task stands at its merge, the steps whose pass went stale run
 -- again in place there, in line order, before the merger merges (R13, R24; LEGION 2026-12-17
 -- 23:31Z): plan_tasks.reruns, the places of those steps, the first of which runs. '{}' is a task
 -- with none, and the value of every row this migration finds.

@@ -89,7 +89,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			continue
 		}
 		if err := c.flow.PutPullRequestReview(ctx, tx, pr.Repo, int(pr.Number), record.ReviewOrder{SubmittedAt: clockOrZero(pr.SeenAt), ID: pr.SeenID},
-			decisionTo(pr.Decision), approvalTo(pr.Approval)); err != nil {
+			decisionTo(pr.Decision), approvalTo(pr)); err != nil {
 			return err
 		}
 	}
@@ -387,25 +387,27 @@ func decisionTo(d workflow.ReviewDecision) *record.ReviewDecision {
 }
 
 // reviewRecord is the part of a pull request's review record other than its decision, compared
-// whole: the newest deciding review it consumed and its approval.
+// whole: the newest deciding review it consumed, its approval, why the approval last reset, and the
+// merger's mark.
 type reviewRecord struct {
-	seenAt   core.Time
-	seenID   int64
-	approval workflow.Approval
+	seenAt     core.Time
+	seenID     int64
+	approval   workflow.Approval
+	resetWhy   string
+	mergerTold string
 }
 
 func reviewRecordOf(pr workflow.PullRequest) reviewRecord {
-	return reviewRecord{seenAt: pr.SeenAt, seenID: pr.SeenID, approval: pr.Approval}
+	return reviewRecord{seenAt: pr.SeenAt, seenID: pr.SeenID, approval: pr.Approval, resetWhy: pr.ResetWhy, mergerTold: pr.MergerTold}
 }
 
-// approvalTo is a as the record keeps the approval of a task's own pull request, nil for the zero
-// approval.
-func approvalTo(a workflow.Approval) *record.Approval {
-	if a == (workflow.Approval{}) {
+// approvalTo is the approval of pr, a task's own pull request, as the record keeps it (R13 v117): yes
+// or no, why it last reset and the merger's mark; nil where the core holds none of the three.
+func approvalTo(pr workflow.PullRequest) *record.Approval {
+	if !pr.Approval.Yes && pr.ResetWhy == "" && pr.MergerTold == "" {
 		return nil
 	}
-	return &record.Approval{Head: a.Head, Base: a.Base, Review: a.Review, Approver: a.Approver, Person: a.Person, Entry: a.Entry,
-		State: a.State, At: a.At, Why: a.Why, Asked: a.Asked, Told: a.Told}
+	return &record.Approval{Yes: pr.Approval.Yes, ResetWhy: pr.ResetWhy, MergerTold: pr.MergerTold}
 }
 
 // clockOrZero is t as the record keeps a moment, the zero moment for 0.

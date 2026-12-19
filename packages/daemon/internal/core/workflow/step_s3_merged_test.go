@@ -44,10 +44,10 @@ func TestALinkedReviewAtAnOldHeadKeepsTheMarksItConsumed(t *testing.T) {
 	}
 }
 
-// mergedAtMerge is task a at its merge, its own pull request merged to main (onMain), its approval of
-// h2 standing.
+// mergedAtMerge is task a at its merge, its own pull request merged to main (onMain), its approval
+// reading yes at h2 (abAtMerge).
 func mergedAtMerge() State {
-	return with(approvedAtMerge(), func(s *State) {
+	return with(abAtMerge(abYes("h2")), func(s *State) {
 		s.Tasks[0].PullState = PullRequestMerged
 	})
 }

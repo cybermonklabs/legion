@@ -143,14 +143,6 @@ func roundAsked(id core.EffectID, task string, place int64) Effect {
 		Message: Message{To: cReviewer, Role: Reviewer, Body: roundWords(task, place)}}
 }
 
-// roundWaiting is roundAsked for a round that waits on GitHub (roundWaits): its work limit is R7's
-// row "a review round waits on GitHub's merge state" (S3, LEGION 2026-12-18 07:39Z).
-func roundWaiting(id core.EffectID, task string, place int64) Effect {
-	e := roundAsked(id, task, place)
-	e.Open.WorkLimit = core.ReviewWaitBound
-	return e
-}
-
 // mergeStateRead is the read of o/r#7's merge state a round that waits on GitHub asks (waitOnGitHub,
 // S3's N1).
 func mergeStateRead(id core.EffectID) Effect {
@@ -428,9 +420,9 @@ func reviewSequences() []sequence {
 			start:   behind,
 			steps: []step{
 				{NewReport(200, reviewerReport()), with(told(completed(behind, "reviewer", 200), "h2", "behind", StuckTold{State: "behind"}), func(s *State) { s.LastEffect = 4 }),
-					append(mergeStuck(1, behindWords), roundWaiting(3, "a", 4), mergeStateRead(4))},
+					append(mergeStuck(1, behindWords), roundAsked(3, "a", 4), mergeStateRead(4))},
 				{again("reviewer-again", 300), with(told(completed(completed(behind, "reviewer", 200), "reviewer-again", 300), "h2", "behind", StuckTold{State: "behind"}), func(s *State) { s.LastEffect = 6 }),
-					[]Effect{roundWaiting(5, "a", 4), mergeStateRead(6)}},
+					[]Effect{roundAsked(5, "a", 4), mergeStateRead(6)}},
 			},
 		},
 		{
@@ -438,7 +430,7 @@ func reviewSequences() []sequence {
 			control: "a blocked head whose checks run is told",
 			start:   running,
 			steps: []step{
-				{NewReport(200, reviewerReport()), lastEffect(completed(running, "reviewer", 200), 2), []Effect{roundWaiting(1, "a", 4), mergeStateRead(2)}},
+				{NewReport(200, reviewerReport()), lastEffect(completed(running, "reviewer", 200), 2), []Effect{roundAsked(1, "a", 4), mergeStateRead(2)}},
 			},
 		},
 		{
@@ -446,9 +438,9 @@ func reviewSequences() []sequence {
 			control: "the clock's bound on a run of null mergeable reads is not read",
 			start:   nulls,
 			steps: []step{
-				{NewReport(2000, reviewerReport()), lastEffect(completed(nulls, "reviewer", 2000), 2), []Effect{roundWaiting(1, "a", 4), mergeStateRead(2)}},
+				{NewReport(2000, reviewerReport()), lastEffect(completed(nulls, "reviewer", 2000), 2), []Effect{roundAsked(1, "a", 4), mergeStateRead(2)}},
 				{again("reviewer-again", nullAt), with(told(completed(completed(nulls, "reviewer", 2000), "reviewer-again", nullAt), "h2", MergeStateBlocked, StuckTold{Hold: "mergeable-null"}), func(s *State) { s.LastEffect = 6 }),
-					append(mergeStuck(3, nullWords), roundWaiting(5, "a", 4), mergeStateRead(6))},
+					append(mergeStuck(3, nullWords), roundAsked(5, "a", 4), mergeStateRead(6))},
 			},
 		},
 		{
@@ -457,7 +449,7 @@ func reviewSequences() []sequence {
 			start:   requested,
 			steps: []step{
 				{NewReport(200, reviewerReport()), with(told(completed(requested, "reviewer", 200), "h2", MergeStateBlocked, StuckTold{Hold: "review-requested"}), func(s *State) { s.LastEffect = 4 }),
-					append(mergeStuck(1, requestedWords), roundWaiting(3, "a", 4), mergeStateRead(4))},
+					append(mergeStuck(1, requestedWords), roundAsked(3, "a", 4), mergeStateRead(4))},
 			},
 		},
 		{
@@ -465,7 +457,7 @@ func reviewSequences() []sequence {
 			control: "evidence an older read wrote stands beside the merge state",
 			start:   olderEvidence,
 			steps: []step{
-				{NewReport(200, reviewerReport()), lastEffect(completed(olderEvidence, "reviewer", 200), 2), []Effect{roundWaiting(1, "a", 4), mergeStateRead(2)}},
+				{NewReport(200, reviewerReport()), lastEffect(completed(olderEvidence, "reviewer", 200), 2), []Effect{roundAsked(1, "a", 4), mergeStateRead(2)}},
 			},
 		},
 		{
@@ -503,7 +495,7 @@ func reviewSequences() []sequence {
 			control: "the deferred notice is not read",
 			start:   deferred,
 			steps: []step{
-				{NewReport(200, reviewerReport()), lastEffect(completed(deferred, "reviewer", 200), 2), []Effect{roundWaiting(1, "a", 4), mergeStateRead(2)}},
+				{NewReport(200, reviewerReport()), lastEffect(completed(deferred, "reviewer", 200), 2), []Effect{roundAsked(1, "a", 4), mergeStateRead(2)}},
 			},
 		},
 		{

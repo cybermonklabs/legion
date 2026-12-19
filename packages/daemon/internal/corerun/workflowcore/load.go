@@ -670,7 +670,8 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 // branch, the working copy a task names for it, whether it merged into another issue's branch, its
 // merge forward, its pushes, GitHub's last reads of its merge state with the evidence beside them,
 // the check runs on its head, the review decision it holds of its own, and since S3 its base, the
-// newest deciding review it consumed (record.PullRequest.ReviewSeen) and its approval.
+// newest deciding review it consumed (record.PullRequest.ReviewSeen) and its approval, with why it
+// last reset and the merger's mark (R13 v117).
 func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
 	read := workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Draft: pr.Draft, Repo: pr.Repo, Number: int64(pr.Number),
 		Task: pr.Task, Branch: pr.Branch, MergedIntoIssueBase: pr.MergedIntoIssueBase, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
@@ -678,7 +679,8 @@ func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),
 		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision),
-		Base: pr.Base, SeenAt: TimeOf(pr.ReviewSeen.SubmittedAt), SeenID: pr.ReviewSeen.ID, Approval: approvalOf(pr.Approval)}
+		Base: pr.Base, SeenAt: TimeOf(pr.ReviewSeen.SubmittedAt), SeenID: pr.ReviewSeen.ID}
+	read.Approval, read.ResetWhy, read.MergerTold = approvalOf(pr.Approval)
 	for _, push := range pr.Pushes {
 		read.Pushes = append(read.Pushes, workflow.Push{Before: push.Before, SHA: push.SHA})
 	}
@@ -721,14 +723,13 @@ func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {
 	return read
 }
 
-// approvalOf is a as the core reads the approval of a task's own pull request, the zero approval
-// for none.
-func approvalOf(a *record.Approval) workflow.Approval {
+// approvalOf is a as the core reads the approval of a task's own pull request (R13 v117): yes or no,
+// why it last reset and the merger's mark; the zero approval for none.
+func approvalOf(a *record.Approval) (approval workflow.Approval, resetWhy, mergerTold string) {
 	if a == nil {
-		return workflow.Approval{}
+		return workflow.Approval{}, "", ""
 	}
-	return workflow.Approval{Head: a.Head, Base: a.Base, Review: a.Review, Approver: a.Approver, Person: a.Person, Entry: a.Entry,
-		State: a.State, At: a.At, Why: a.Why, Asked: a.Asked, Told: a.Told}
+	return workflow.Approval{Yes: a.Yes}, a.ResetWhy, a.MergerTold
 }
 
 // reviewsOf is each claim's review read of a phases row, by claim; nil for none.
