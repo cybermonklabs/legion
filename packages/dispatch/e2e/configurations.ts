@@ -213,41 +213,11 @@ export function duplicateRows<Row extends ListedRow>(
   return [...seen.values()].filter((duplicate) => duplicate.projects.length > 1);
 }
 
-/** A project of the stubbed layer: the engine it launches, the Playwright device it emulates
- *  (`devices[device]` in e2e/playwright.config.ts), and the real-stack projects whose rows it
- *  takes when a row moves to the stubbed layer, which are the projects of that engine and device.
- *  `e2e/tools/row-diff.ts` refuses a move to a stub project that does not take the row's project,
- *  so a moved row keeps its engine and its viewport. */
-export interface StubProject {
-  readonly device: "Desktop Chrome" | "Desktop Firefox" | "Desktop Safari" | "iPhone 13";
-  readonly engine: "chromium" | "firefox" | "webkit";
-  readonly takes: readonly string[];
-}
-
 /** The projects of the stubbed layer, which run a real browser against a recording of the API
  *  (`e2e/stub/`). They are named here rather than in the config so that the config, a bun test
- *  and a tool all read one table: a project added to the layer and missed in the budget test
- *  would leave that test measuring a lane the shard job does not run. `stub-webkit`,
- *  `stub-webkit-iphone` and `stub-firefox` are the twins of `webkit`, `webkit-iphone` and
- *  `firefox`; like the Chromium projects, each records and replays its own rows. */
-export const stubProjects: Readonly<Record<string, StubProject>> = {
-  stub: { device: "Desktop Chrome", engine: "chromium", takes: ["chromium"] },
-  "stub-phone": { device: "iPhone 13", engine: "chromium", takes: ["iphone"] },
-  "stub-layout": { device: "Desktop Chrome", engine: "chromium", takes: ["chromium"] },
-  "stub-webkit": { device: "Desktop Safari", engine: "webkit", takes: ["webkit"] },
-  "stub-webkit-iphone": { device: "iPhone 13", engine: "webkit", takes: ["webkit-iphone"] },
-  "stub-firefox": {
-    device: "Desktop Firefox",
-    engine: "firefox",
-    takes: ["firefox", "firefox-download-navigation"],
-  },
-};
-
-export const stubProjectNames: readonly string[] = Object.keys(stubProjects);
-
-export const chromiumStubProjectNames: readonly string[] = stubProjectNames.filter(
-  (name) => stubProjects[name]?.engine === "chromium"
-);
+ *  and a tool all read one list: a project added to the layer and missed in the budget test
+ *  would leave that test measuring a lane the shard job does not run. */
+export const stubProjectNames: readonly string[] = ["stub", "stub-phone", "stub-layout"];
 
 /** The project that takes the ask card's 25 pictures (`ask-card-pictures.e2e.ts`,
  *  check e9277b51), and the variable the config writes for every worker where the command
@@ -294,12 +264,12 @@ export const verifiedGithubSpecs = new RegExp(
 
 /** The projects the pull-request lane runs, which is what
  *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
- *  lane is these five, all of them Chromium, and the `@pr` tag; every other project, and every row
- *  without the tag, runs on the full lane at the merge queue and on the nightly. */
+ *  lane is these five and the `@pr` tag; every other project, and every row without the tag,
+ *  runs on the full lane at the merge queue and on the nightly. */
 export const pullRequestLaneProjects: readonly string[] = [
   "chromium",
   "iphone",
-  ...chromiumStubProjectNames,
+  ...stubProjectNames,
 ];
 
 /** A title tag as this suite selects one: `@phone`, `@webkit`, `@firefox`, `@pr`. The pattern is

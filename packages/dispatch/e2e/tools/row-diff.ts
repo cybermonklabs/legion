@@ -21,7 +21,7 @@
  *    stubbed layer passes only where the head runs its new row.
  *  - a moved row that still has a real-stack result at the head: a row `e2e/row-moves.ts` moves
  *    or deletes, or a row of the row map's moved table, that the head ran in a project that is
- *    not a stubbed one (`stubProjects`, e2e/configurations.ts).
+ *    not a stubbed one (`stubProjectNames`, e2e/configurations.ts).
  *
  *  A key of `e2e/row-moves.ts` is read as the row identity it names, so a hand-written key that
  *  lost the space after an empty case matches its row; a key that is no identity exits 2. A key
@@ -40,7 +40,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { type StubProject, stubProjects } from "../configurations";
+import { stubProjectNames } from "../configurations";
 import { type RowMove, rowMoves } from "../row-moves";
 import {
   IDENTITY_SEPARATOR,
@@ -158,22 +158,9 @@ export function diffRows(input: {
    *  older than both runs. Without it no key is checked so. */
   readonly baseMoves?: Readonly<Record<string, RowMove>>;
   readonly movedTable: readonly MovedTableRow[];
-  readonly stubProjects: Readonly<Record<string, Pick<StubProject, "takes">>>;
+  readonly stubProjects: readonly string[];
 }): RowDiff {
   const moves = normalMoves(input.moves);
-  for (const [id, move] of moves) {
-    if (move.kind !== "stub") continue;
-    const from = parseRowIdentity(id).project;
-    if (!input.stubProjects[move.project]?.takes.includes(from)) {
-      const twins = Object.entries(input.stubProjects)
-        .filter(([, project]) => project.takes.includes(from))
-        .map(([name]) => name);
-      throw new Error(
-        `e2e/row-moves.ts moves ${id}, a ${from} row, to ${move.project}, which runs another ` +
-          `engine or device: move it to ${twins.join(" or ") || "no stub project, and keep it on the real stack"}`
-      );
-    }
-  }
   const base = byIdentity(input.base);
   const head = byIdentity(input.head);
   if (input.baseMoves !== undefined) {
@@ -220,7 +207,7 @@ export function diffRows(input: {
   const stillReal: Finding[] = [];
   for (const [id, rows] of head) {
     const project = rows[0].parts.project;
-    if (Object.hasOwn(input.stubProjects, project) || !ran(rows)) continue;
+    if (input.stubProjects.includes(project) || !ran(rows)) continue;
     const move = moves.get(id);
     if (move !== undefined) {
       stillReal.push({
@@ -388,7 +375,7 @@ if (import.meta.main) {
       head,
       movedTable,
       moves: rowMoves,
-      stubProjects,
+      stubProjects: stubProjectNames,
     });
   } catch (error) {
     console.error((error as Error).message);

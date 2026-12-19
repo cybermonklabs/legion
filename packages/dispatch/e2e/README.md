@@ -2438,13 +2438,12 @@ runs the same engine at the same viewport, and the origin is what tells the two 
 Each names a `testIgnore` of its own because `e2e/playwright.config.ts`'s own `testIgnore` holds
 `stubSpecs`, to keep a project that names neither selector from picking these rows up; a
 project's `testIgnore` replaces this one's, so an array without `stubSpecs` is what lets these
-rows reach the projects that exist for them: `[]` for `stub-phone`, `stub-layout` and
-`stub-webkit-iphone`, and for `stub`, `stub-webkit` and `stub-firefox` the layout spec alone
-(`layoutRuleSpecs`), whose rows `stub-layout` runs.
+rows reach the projects that exist for them: `[]` for `stub-phone` and `stub-layout`, and for
+`stub` the layout spec alone (`layoutRuleSpecs`), whose rows `stub-layout` runs.
 Recording (`DISPATCH_E2E_STUB_RECORD=1`) is the one run where these rows meet the real stack:
 the project takes the harness's base URL, the static server is not started, and each row writes
 what it fetched (e2e/stub/stub-test.ts).
-`retries: 0` on all six, for two reasons of this layer's own. On replay a stubbed row reaches
+`retries: 0` on all three, for two reasons of this layer's own. On replay a stubbed row reaches
 no server, no database and no fake: its answers come from a committed file, so a row that
 fails once and passes once is not a flake to be retried past but a defect of the recording,
 the page or the row, and the lane should say so. A recording run does reach the real
@@ -2482,26 +2481,6 @@ of `aloneProjects` says, and the run's own `workers` stays what it was given. Th
 project's one remedy: a row's time budget is `layoutRowTimeoutMs`'s, `retries: 0` is `stub`'s,
 and no row skips. The rows' recordings are under `e2e/__recordings__/stub-layout/`, since a
 recording's directory is named for its project (e2e/stub/recordings.ts).
-
-`stub-webkit`, `stub-webkit-iphone` and `stub-firefox`:
-The stubbed layer in the engines that are not Chromium, each the twin of a real-stack project
-and selecting its rows by that project's own `grep`: `stub-webkit` is Desktop Safari with
-`webkit`'s `@webkit`, `stub-firefox` Desktop Firefox with `firefox`'s `@firefox`, and
-`stub-webkit-iphone` WebKit on an iPhone 13 with `webkit-iphone`'s titles, `webkitPhoneRows`,
-the one list both projects read. `stubProjects` (e2e/configurations.ts) gives every stub
-project its engine and device, which the config launches, and the real-stack projects whose
-rows it takes: `e2e/tools/row-diff.ts` refuses an `e2e/row-moves.ts` entry that moves a row to
-a stub project that does not take the row's project, so a moved row keeps its engine and its
-viewport. Each twin records and replays its own rows, under its own directory of
-`e2e/__recordings__/` (e2e/stub/recordings.ts), so its recording holds what its own engine
-asked and serves a row its Chromium project skips or does not select. A row only the twins run
-carries ` @engine-only`, which `stub` and `stub-phone` invert as `stub` inverts `@phone-only`:
-that keeps it out of the pull-request lane, which runs neither `webkit` nor `firefox` and
-none of the three. In a twin's replay a request its recording holds no answer for fails the row
-at teardown, naming the request (e2e/stub/stub-test.ts). `e2e/stub-engines.stub.e2e.ts` holds
-the layer's own rows, which read the engine the page runs in against the one `stubProjects`
-names; `nav.stub.e2e.ts`'s phone badge row also runs in `stub-webkit-iphone`; and
-`e2e/__tests__/stub-engines.test.ts` holds each project to the rows it lists.
 
 `testIgnore`:
 The projects in `e2e/playwright.config.ts` that name no `testIgnore` of their own inherit this one. `stubSpecs` is

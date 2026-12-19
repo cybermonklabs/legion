@@ -9,7 +9,6 @@ import { describe, expect, test } from "bun:test";
 
 import { stubProjectNames } from "../configurations";
 import { stubOnlyVariable, stubRecordVariable, stubSelection } from "../stub/selection";
-import { projectArguments } from "./playwright-listing";
 
 /** The selection for `argv`, read with the stub projects the config passes (`stubProjectNames`),
  *  so a project added to the stubbed layer is read here as the config reads it. */
@@ -46,8 +45,10 @@ describe("which runs hold a stubbed row", () => {
 describe("which runs are the stubbed layer alone", () => {
   test("a run of the stub projects and nothing else, which starts no stack", () => {
     expect(selectionOf(["--project=stub", "--project=stub-phone"]).onlyStub).toBe(true);
-    // `bun run e2e:stub`'s own line, which names every stub project.
-    expect(selectionOf(projectArguments(stubProjectNames)).onlyStub).toBe(true);
+    // `bun run e2e:stub`'s own line, which names the three.
+    expect(
+      selectionOf(["--project=stub", "--project=stub-phone", "--project=stub-layout"]).onlyStub
+    ).toBe(true);
     expect(selectionOf(["--project=stub", "--project=chromium"]).onlyStub).toBe(false);
     expect(selectionOf([]).onlyStub).toBe(false);
   });

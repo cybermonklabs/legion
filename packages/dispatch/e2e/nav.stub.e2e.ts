@@ -5,8 +5,7 @@
  *
  *  Every row reads only what the page draws over fixed answers, so each runs against a
  *  recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
- *  layer"). The phone row runs under `stub-phone`, which emulates the phone, and under
- *  `stub-webkit-iphone`, its twin in WebKit, from that project's own recording; its ` @phone-only`
+ *  layer"). The phone row runs under `stub-phone`, which emulates the phone; its ` @phone-only`
  *  tag is what keeps it out of `stub`, which runs at a desktop width. The sidebar row of
  *  `nav.e2e.ts` stayed there: its badges are counts the server computes over the twenty issues
  *  and three asks it seeds, and it asserts the exact set of requests the page makes of that

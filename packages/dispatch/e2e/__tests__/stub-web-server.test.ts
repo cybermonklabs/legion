@@ -23,9 +23,7 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
-import { stubProjectNames } from "../configurations";
 import { rowLimit, runBounded } from "./bounded-subprocess";
-import { projectArguments } from "./playwright-listing";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -72,7 +70,7 @@ test(
     // row replays its API from a recording and loads the build under test from this server. The
     // line is `bun run e2e:stub`'s, which names every project of the stubbed layer.
     expect(
-      await webServerCommand(projectArguments(stubProjectNames)),
+      await webServerCommand(["--project=stub", "--project=stub-phone", "--project=stub-layout"]),
       "A stub row has no page without `e2e/stub/static-server.ts`: the recording answers " +
         "/api/v1/** and /auth/whoami and nothing else."
     ).toBe("bun e2e/stub/static-server.ts");

@@ -4,7 +4,7 @@ name: Dispatch browser nightly
 run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # Two jobs on a schedule: the full browser lane, and the re-record of the stubbed layer's
-# recordings. The full lane - all eight parallel projects, the three `-alone` ones, the six stub
+# recordings. The full lane - all eight parallel projects, the three `-alone` ones, the three stub
 # ones, the nesting-layout project and the two-process job - runs on main's tip through
 # .github/workflows/dispatch-browser.yaml, which holds every step, and this workflow is that
 # file's one caller. ci.yaml runs the browser suite's tests as Bazel targets in its test-browser
@@ -164,18 +164,17 @@ jobs:
   # 7.8 s without them); the other pages' 20 readings 32 s at 1.6 s a reading. That is 242 s in
   # the pod and 436 s on the runner, so the step's maximum is 683 + 436 = 1119 s, and
   # 1119 x 1.15 = 1287 s -> 22 min. This edit carries all three, so none of the others edits
-  # this line. The install of the three engines, with the libraries WebKit and Firefox need, has
-  # no measurement yet: it takes the 4 minutes the multiprocess job's Chromium install has, and
-  # 3 more for each other engine, until a run measures it. 22 + 10 = 32, and 200 s of
-  # unbudgeted steps round it to 36.
+  # this line. The Chromium install keeps the 4 minutes the multiprocess job's own gives it.
+  # 22 + 4 = 26, and 200 s of unbudgeted steps round it to 30.
   re-record:
     # The 13:41 cron alone, and every dispatch: the 02:17 cron is the full lane's.
     if: github.event_name != 'schedule' || github.event.schedule == '41 13 * * *'
     runs-on: ubuntu-24.04
-    timeout-minutes: 36
+    timeout-minutes: 30
     # This job stays on the runner rather than in the browser image the shard and alone jobs
-    # moved into, for the reason the multiprocess job stays: it runs `go` through the harness,
-    # which a `container:` job may not
+    # moved into, for the reason the multiprocess job stays: nothing can make it launch an
+    # engine other than Chromium, so it keeps that one download, and it runs `go` through the
+    # harness, which a `container:` job may not
     # (.github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget says why).
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -216,12 +215,10 @@ jobs:
       - name: Build dispatch dashboard
         run: bun run build:web
         working-directory: packages/dispatch
-      # Every engine a stub project launches: each twin in WebKit and Firefox records its own rows
-      # (packages/dispatch/e2e/stub/recordings.ts), and the runner's image holds none of their
-      # libraries, which `--with-deps` installs.
-      - name: Install Playwright's three engines
-        timeout-minutes: 10
-        run: bunx playwright install --with-deps chromium webkit firefox
+      # Chromium alone: every stub project launches it (`stub-phone` is an iPhone 13 on Chromium).
+      - name: Install Playwright Chromium
+        timeout-minutes: 4
+        run: bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Re-record every stubbed row against the real harness
         timeout-minutes: 22
@@ -235,8 +232,7 @@ jobs:
           export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
           export DISPATCH_E2E_STUB_RECORDINGS="$RUNNER_TEMP/fresh"
           DISPATCH_E2E_STUB_RECORD=1 bunx playwright test \
-            --config e2e/playwright.config.ts --project=stub --project=stub-phone --project=stub-layout \
-            --project=stub-webkit --project=stub-webkit-iphone --project=stub-firefox
+            --config e2e/playwright.config.ts --project=stub --project=stub-phone --project=stub-layout
         working-directory: packages/dispatch
       # Uploaded whether or not it matches, so whoever reads a red run applies the new set by
       # replacing the committed directory with it rather than standing a harness up themselves.

@@ -38,8 +38,7 @@ _IDENTITY_TAGS = [
 # The projects each lane runs, by stack, as .github/scripts/dispatch-browser-shard-suite.sh
 # selects them: its `case $lane` lists, split by the rule that a `--project=stub*` is the stub
 # stack's and every other project the real stack's. e2e/__tests__/population.test.ts holds this
-# table to that script, so the two cannot drift. A target that passes the script `--projects`
-# runs that list in the lane's place, split by the same rule.
+# table to that script, so the two cannot drift.
 _LANE_PROJECTS = {
     "full": {
         "real": [
@@ -56,9 +55,6 @@ _LANE_PROJECTS = {
             "stub",
             "stub-phone",
             "stub-layout",
-            "stub-webkit",
-            "stub-webkit-iphone",
-            "stub-firefox",
         ],
     },
     "pull-request": {
@@ -140,22 +136,14 @@ _index_file = rule(
 
 def _projects_of(name, tags, words):
     """The Playwright projects the target's command selects: its identity project, the lane and
-    stack its suite runner takes (or the runner's `--projects` list, in the lane's place), the
-    `--project=` words of its own command, or its entry in _STEP_PROJECTS. A target whose projects
-    none of these gives fails loading, since an index that guessed them would be read as measured."""
+    stack its suite runner takes, the `--project=` words of its own command, or its entry in
+    _STEP_PROJECTS. A target whose projects none of these gives fails loading, since an index that
+    guessed them would be read as measured."""
     for tag in tags:
         if tag.startswith("e2e-project:"):
             return [tag[len("e2e-project:"):]]
     lanes = [word for word in words if word in _LANE_PROJECTS]
     stacks = [word for word in words if word in ["real", "stub"]]
-    listed = [words[index + 1] for index, word in enumerate(words[:-1]) if word == "--projects"]
-    if lanes and stacks and listed:
-        stub = stacks[0] == "stub"
-        return [
-            project
-            for project in listed[0].split(",")
-            if project.startswith("stub") == stub
-        ]
     if lanes and stacks:
         return _LANE_PROJECTS[lanes[0]][stacks[0]]
     named = [word[len("--project="):] for word in words if word.startswith("--project=")]

@@ -30,12 +30,7 @@ const read = (name: string): unknown => JSON.parse(readFileSync(join(fixtures, n
 const base = reportRows(read("base.json"));
 const head = reportRows(read("head.json"));
 const rowMap = readFileSync(join(fixtures, "row-map.md"), "utf8");
-const stubProjects = {
-  stub: { takes: ["chromium"] },
-  "stub-phone": { takes: ["iphone"] },
-  "stub-layout": { takes: ["chromium"] },
-  "stub-webkit": { takes: ["webkit"] },
-};
+const stubProjects = ["stub", "stub-phone", "stub-layout"];
 
 const pipeline = (title: string, project = "chromium"): string =>
   rowIdentity({ spec: "e2e/pipeline.e2e.ts", titlePath: [title], project });
@@ -334,34 +329,6 @@ describe("the row diff", () => {
         stubProjects,
       })
     ).toThrow(/stub-phone/);
-  });
-
-  test("a stubbed move to a project of another engine is refused, naming the row's twin", () => {
-    const webkitRow = pipeline("the stage list scrolls under the pointer @webkit", "webkit");
-    const toStub = rowIdentity({
-      spec: "e2e/pipeline.stub.e2e.ts",
-      titlePath: ["the stage list scrolls under the pointer @webkit @pr"],
-      project: "stub",
-    });
-    expect(() =>
-      diffRows({
-        base,
-        head,
-        moves: { [webkitRow]: { kind: "stub", to: toStub, project: "stub" } },
-        movedTable,
-        stubProjects,
-      })
-    ).toThrow(/a webkit row, to stub, which runs another engine or device: move it to stub-webkit/);
-    const toTwin = rowIdentity({ ...parseRowIdentity(toStub), project: "stub-webkit" });
-    expect(() =>
-      diffRows({
-        base,
-        head,
-        moves: { [webkitRow]: { kind: "stub", to: toTwin, project: "stub-webkit" } },
-        movedTable,
-        stubProjects,
-      })
-    ).not.toThrow();
   });
 
   test("a row of the moved table that the head runs on the real stack is named", () => {

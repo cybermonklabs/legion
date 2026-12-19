@@ -7,8 +7,7 @@ In this file, a path is from `packages/dispatch` where that directory holds it a
 `bun run e2e:stub` runs the stubbed layer: the rows of the `*.stub.e2e.ts` files, in a real
 browser against the answers `bun run e2e:stub:record` recorded under `e2e/__recordings__/`, with
 no Go server, Postgres or fake in the run. Each such file declares its `test` with
-`stubbed(seed)` (`e2e/stub/stub-test.ts`). Its projects launch Chromium, WebKit and Firefox, so
-both commands need all three engines installed: `bun run e2e:install`.
+`stubbed(seed)` (`e2e/stub/stub-test.ts`).
 
 A stubbed row asserts what the browser does with a fixed answer. Four kinds of claim stay on the
 real stack: what the server decides, a read of the row's own write, a frame the server sends, and
@@ -33,11 +32,9 @@ stand before the tag:
 ```
 
 The name still routes the file: a `*.stub.e2e.ts` file runs in the `stub` and `stub-phone`
-projects, and in their twins in WebKit and Firefox (`stub-webkit`, `stub-webkit-iphone`,
-`stub-firefox`) for the rows those select, or in `stub-layout` for `layout-rule.stub.e2e.ts`,
-whose layout rows run one at a time (`e2e/README.md`, "The Playwright configuration"), and
-declares `@stack stub`; every other spec file, each `*.multiprocess.e2e.ts` file among them,
-declares `@stack real`.
+projects, or in `stub-layout` for `layout-rule.stub.e2e.ts`, whose layout rows run one at a time
+(`e2e/README.md`, "The Playwright configuration"), and declares `@stack stub`; every other spec
+file, each `*.multiprocess.e2e.ts` file among them, declares `@stack real`.
 `e2e/stub/stack-declaration.ts` is the one reader of the tag.
 The row map's generation reads every spec file's declaration before it lists a row, and refuses a
 file with no declaration, a declaration with no text, two declarations, or a choice its name does
