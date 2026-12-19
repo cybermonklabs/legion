@@ -76,17 +76,14 @@ Only `refill-superseded`, `envoy-infra-superseded`, `dispatch-builds-superseded`
 
 ## The Go families, their readers and their runners
 
-Four Go families are keyed on the runner's OS and architecture and the Go version the family's
-module installs; go-envoy-infra also keys on the hash of its module files. Their readers are:
-
-- go-daemon: ci.yaml's test-x86_64 legs, for targets that run host Go, and release.yaml's
-  `legion_build`.
-- go-envoy: ci.yaml's pull-request quality report, the browser embedder and nightly re-record jobs,
-  and release-envoy-listener.yaml's build, docker and dispatch_grant jobs.
-- go-envoy-test: ci.yaml's test-x86_64 legs, for targets that run host Go, and its test-arm64 leg
-  whose part holds readme_guard.
-- go-envoy-infra: the release-envoy-infra build, and ci.yaml's test-x86_64 legs that need the infra
-  module's host-Go provider build (host_pulumilive_test).
+The Go families are keyed on the runner's OS and architecture and the Go version the family's
+module installs; go-envoy-infra also keys on the hash of its module files. A family's readers are
+the jobs that restore it. This command prints each `actions/cache/restore` step of go-envoy-test,
+and the fill's save, whose key ends in `${{ github.sha }}`:
+`git grep -n 'key: go-envoy-test-${{ runner.os' -- .github/workflows .github/actions`.
+The step's name or the comment above it says what of its job reads the entry, and a YAML alias of
+such a step (`*restore-go-envoy-test`) restores it in another job of the same file. This note
+keeps no list of them.
 
 A job restores a family only where its own host go reads one: a run step's go build, run, test or
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), as
@@ -103,17 +100,12 @@ targets hold no go_test, and those whose harness names go put a stand-in go on P
 
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
-objects. So a family is filled on the architectures its readers run on: go-daemon and
-go-envoy-infra on ubuntu-24.04 alone, and go-envoy and go-envoy-test on each runner of their fill
-job's matrix. A leg builds what that runner's readers
-build: go-daemon builds the daemon module's test binaries (#what-the-go-daemon-fill-builds);
-go-envoy-test's arm64 leg builds only its one reader's command and no test binary
-(#what-the-arm64-go-envoy-test-fill-builds-for-its-one-reader);
-and go-envoy-infra builds the release's vet and test binaries
-(#the-go-envoy-infra-fill-and-the-hash-in-its-key).
+objects. So a family is filled on the architectures its readers run on, which the `runs-on` of its
+fill job in ci-caches.yaml names, and a leg builds what that runner's readers build, which the
+family's own section below says.
 
-One Go setup per leg: the daemon's go.mod for go-daemon; the envoy module's for go-envoy
-and go-envoy-test; the infra module's for go-envoy-infra.
+One Go setup per leg: the fill job's setup-go reads the go.mod of the module its family keys on
+(`go-version-file`).
 
 A fill's restore asks for the readers' key, with that key and a `-` as its restore-keys. GitHub
 matches the key itself as a prefix too, so an entry of another Go version is restored only when
@@ -157,11 +149,11 @@ says) and builds from nothing.
 
 ## What the go-daemon fill builds
 
-go-daemon keys on packages/daemon/go.mod's Go, which its readers set Go up from: the test-x86_64
-legs of .github/workflows/ci.yaml, for the targets that build Go with the host go, and the
-legion_build job of .github/workflows/release.yaml, both on ubuntu-24.04. The fill runs on that
-runner alone, because the key carries the runner's architecture. Each push fills it again from its
-newest entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
+go-daemon keys on packages/daemon/go.mod's Go, the module every job that restores it sets Go up
+from ([its readers](#the-go-families-their-readers-and-their-runners)). Its readers run on
+ubuntu-24.04 alone, so the fill runs on that runner alone, because the key carries the runner's
+architecture. Each push fills it again from its newest
+entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
 
 It builds the test binary of every package (`go test -c -o /dev/null ./...`), the build of the
 daemon-go job, which the graph-only CI deleted: the daemon's tests are Bazel targets now, whose
@@ -184,11 +176,10 @@ It built more for readers that read no family now:
 
 ## What the go-envoy fill builds, and why it runs no vet
 
-go-envoy keys on packages/envoy/go.mod's Go, the module every job that restores it sets Go up from.
-Each push fills it again from its newest entry
-(.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family). One leg per
-runner: its readers are ci.yaml's quality job, for the quality report, on ubuntu-24.04-arm, and
-dispatch-browser.yaml's embedder job and dispatch-browser-nightly.yaml's re-record job, on ubuntu-24.04.
+go-envoy keys on packages/envoy/go.mod's Go, the module every job that restores it sets Go up from
+([its readers](#the-go-families-their-readers-and-their-runners)). Each push fills it again from
+its newest entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
+One leg per runner its readers run on.
 
 The envoy job builds the three binaries scripts/e2e-local.sh builds when it is run by hand: the
 listener, the in-process NATS server's natsd and fixturebuckets, which provisions that server with
@@ -254,9 +245,20 @@ The fill makes no natslive build: the natslive targets are `go_tagged_test` targ
 
 Who reads what.
 The test legs read this fill's package objects and modules through the targets that run the host go in the checkout, with the `GOCACHE` and `GOMODCACHE` that `bazel/rc/ci-test-env.bazelrc`'s `test:ci --test_env` passes them.
-In test-x86_64 they are the builds of the pi-legion suite, docs/site's build, smoke_test and the two-build wrappers ([test-x86_64](ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon)).
+In test-x86_64 they are, one a line ([test-x86_64](ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon)):
+
+- docs/site's build
+- smoke_test
+- the builds of the pi-legion suite
+- the two-build wrappers
 The moved suites run as Bazel targets, whose test binaries Bazel's own caches hold; a target that invokes the host go still needs the package objects and modules of that nested build.
-A target that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh) reads none of this entry, since its caches are its own under `$TEST_TMPDIR`: the counted coverage builds of internal/dispatch/api, specform and pmdoc, cmd/cipher's agent-secrets builds (cipher_modules_test), the envoy module's textcheck targets, gofmt targets and pack_envoy_binaries are such targets, so the fill builds none of them.
+A target that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh) reads none of this entry, since its caches are its own under `$TEST_TMPDIR`, so the fill builds none of these, one a line:
+
+- cmd/cipher's agent-secrets builds (cipher_modules_test)
+- the counted coverage builds of internal/dispatch/api, specform and pmdoc
+- the envoy module's gofmt targets
+- the envoy module's textcheck targets
+- pack_envoy_binaries
 
 Why the fill stays this broad.
 A fill of only what the readers above are known to read, a `go build -buildvcs=false -o /dev/null` of the 1,364 packages with Go files that `go list -deps -test ./...` names, test variants and test mains left out (290 of the standard library, 1,043 outside it and 31 `main`), then `go test -count=1 -run '^$'` of the five packages the database skip counter's harness ran then (internal/cipher/api, cmd/cipherd, internal/dispatch/api, internal/fold and internal/holdrecord; that harness is gone), was run in a 2-CPU pod from an empty cache as a trial, and is not what the fill runs: the build took 303 s and the five test binaries 147 s, and left 1,793 MiB of build cache, where the fill's own `go list -deps -test ./...` names 1,988 packages (375 test variants and 246 test mains among them).
@@ -296,9 +298,9 @@ holds none (cmd/go/internal/modcmd/download.go calls DownloadZip), so on an entr
 would have fetched that zip on every run. The script reads the tree's directory from
 `go list -m -json`, which fetches nothing, and keeps `go mod download` for a version no cache holds
 (its -server 2.10.29 runs). So every fill that saves a module cache deletes its
-zips before the save: the end command of .github/scripts/go-cache-working-set.sh does it
-for go-daemon, go-envoy and go-envoy-test, and its zips command alone for
-go-envoy-infra, which builds from nothing and runs no begin.
+zips before the save: a fill that runs the begin command of .github/scripts/go-cache-working-set.sh
+runs its end command, which does it, and the go-envoy-infra fill, which builds from nothing and
+runs no begin, runs its zips command alone.
 A job that does need a zip downloads it again, as it downloads a module the entry never held.
 
 go-envoy-test's were measured first, in its scratch runs above: 160 zips and 272 MB of the arm64
@@ -373,7 +375,7 @@ check-workflow-files.sh rule 14 refuses a save whose restore no job makes.
 
 ## What the refill-superseded job deletes, and why it is a job of its own
 
-The entries of go-daemon, go-envoy and go-envoy-test that the fills replaced are
+The entries of each Go family the refill-superseded job's matrix names, that the fills replaced, are
 deleted once each fill has saved its new one. Each fill saves a new entry, over a
 gigabyte for most families, so without this the entries would pile up: GitHub drops an entry only
 after seven days unread, and over the repository's cache limit it evicts the least recently used
