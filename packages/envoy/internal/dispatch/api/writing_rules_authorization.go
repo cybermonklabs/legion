@@ -126,80 +126,31 @@ const (
 	rulesRebuild       rulesTargetKind = "rebuild"
 )
 
+// rulesTargetCheck is the rules computation's access decision for a route that names a reader
+// (writingRoute.Access): the checks inside its handler that the shared gates do not make. A
+// gates-only decision gives the reason no other check applies.
 type rulesTargetCheck struct {
 	kind   rulesTargetKind
 	reason string
 }
 
-// writingRulesTargetChecks is the rules computation's decision for every route that names a
-// reader: the checks inside its handler that the shared gates do not make. A route missing here is
-// refused, so a new prose route gets no reader or rules until its checks are decided.
-var writingRulesTargetChecks = map[string]rulesTargetCheck{
-	"POST /api/v1/agents/{session_id}/artifacts":            {rulesGatesOnly, "the session gate decides who may upload; reader visibility is checked separately"},
-	"POST /api/v2/agents/{session_id}/artifacts":            {rulesGatesOnly, "the session gate decides who may upload; reader visibility is checked separately"},
-	"POST /api/v1/agents/{session_id}/messages":             {rulesGatesOnly, "the person scope authorizes a send to another session"},
-	"POST /api/v2/agents/{session_id}/messages":             {rulesGatesOnly, "the person scope authorizes a send to another session"},
-	"POST /api/v1/broadcasts":                               {rulesGatesOnly, "the person and deployment gates authorize a broadcast"},
-	"POST /api/v2/broadcasts":                               {rulesGatesOnly, "the person and deployment gates authorize a broadcast"},
-	"POST /api/v1/artifacts/{id}/approval-requests":         {rulesOpenDocument, ""},
-	"POST /api/v2/artifacts/{id}/approval-requests":         {rulesOpenDocument, ""},
-	"POST /api/v1/artifacts/{id}/asks":                      {rulesNewAsk, ""},
-	"POST /api/v2/artifacts/{id}/asks":                      {rulesNewAsk, ""},
-	"POST /api/v1/artifacts/{id}/comments":                  {rulesComment, ""},
-	"POST /api/v2/artifacts/{id}/comments":                  {rulesComment, ""},
-	"POST /api/v1/artifacts/{id}/edits":                     {rulesDocumentWrite, ""},
-	"POST /api/v2/artifacts/{id}/edits":                     {rulesDocumentWrite, ""},
-	"POST /api/v1/artifacts/{id}/versions":                  {rulesDocumentWrite, ""},
-	"POST /api/v2/artifacts/{id}/versions":                  {rulesDocumentWrite, ""},
-	"POST /api/v1/artifacts/{id}/rebuild":                   {rulesRebuild, ""},
-	"POST /api/v2/artifacts/{id}/rebuilds":                  {rulesRebuild, ""},
-	"POST /api/v1/artifacts/{id}/reviews":                   {rulesOpenDocument, ""},
-	"POST /api/v2/artifacts/{id}/reviews":                   {rulesOpenDocument, ""},
-	"POST /api/v1/artifacts/{id}/versions/{number}/reviews": {rulesOpenDocument, ""},
-	"PATCH /api/v1/asks/{id}":                               {rulesAsk, ""},
-	"PATCH /api/v2/asks/{id}":                               {rulesAsk, ""},
-	"POST /api/v1/asks/{id}/answer":                         {rulesAskReply, ""},
-	"POST /api/v1/asks/{id}/decline":                        {rulesAskReply, ""},
-	"POST /api/v1/asks/{id}/resolve":                        {rulesAskReply, ""},
-	"PUT /api/v2/asks/{id}/state":                           {rulesAskReply, ""},
-	"PATCH /api/v1/comments/{id}":                           {rulesCommentEdit, ""},
-	"PATCH /api/v2/comments/{id}":                           {rulesCommentEdit, ""},
-	"PUT /api/v2/comments/{id}/body":                        {rulesCommentEdit, ""},
-	"POST /api/v1/comments/{id}/reply":                      {rulesCommentReply, ""},
-	"POST /api/v2/comments/{id}/replies":                    {rulesCommentReply, ""},
-	"POST /api/v1/issues":                                   {rulesNewIssue, ""},
-	"POST /api/v2/issues":                                   {rulesNewIssue, ""},
-	"PATCH /api/v1/issues/{key}":                            {rulesIssuePatch, ""},
-	"PATCH /api/v2/issues/{key}":                            {rulesIssuePatch, ""},
-	"POST /api/v1/issues/{key}/artifacts":                   {rulesGatesOnly, "the closed-owner gate decides an upload to an issue; no other writer check applies"},
-	"POST /api/v2/issues/{key}/artifacts":                   {rulesGatesOnly, "the closed-owner gate decides an upload to an issue; no other writer check applies"},
-	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":      {rulesDocumentWrite, ""},
-	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":   {rulesDocumentWrite, ""},
-	"POST /api/v1/issues/{key}/asks":                        {rulesNewAsk, ""},
-	"POST /api/v2/issues/{key}/asks":                        {rulesNewAsk, ""},
-	"POST /api/v1/issues/{key}/comments":                    {rulesComment, ""},
-	"POST /api/v2/issues/{key}/comments":                    {rulesComment, ""},
-	"POST /api/v1/issues/{key}/messages":                    {rulesMessage, ""},
-	"POST /api/v2/issues/{key}/messages":                    {rulesMessage, ""},
-	"POST /api/v1/issues/{key}/results":                     {rulesCheckResult, ""},
-	"POST /api/v2/issues/{key}/results":                     {rulesCheckResult, ""},
-	"PATCH /api/v1/messages/{id}":                           {rulesMessageEdit, ""},
-	"PATCH /api/v2/messages/{id}":                           {rulesMessageEdit, ""},
-	"POST /api/v1/messages/{id}/reply":                      {rulesMessageReply, ""},
-	"POST /api/v2/messages/{id}/replies":                    {rulesMessageReply, ""},
-	"POST /api/v1/projects/{key}/artifacts":                 {rulesGatesOnly, "project documents have no closed-owner check"},
-	"POST /api/v2/projects/{key}/artifacts":                 {rulesGatesOnly, "project documents have no closed-owner check"},
-	"POST /api/v1/projects/{key}/artifacts/{slug}/edits":    {rulesDocumentWrite, ""},
-	"POST /api/v1/projects/{key}/artifacts/{slug}/versions": {rulesDocumentWrite, ""},
-	"POST /api/v1/results/{id}/retract":                     {rulesResult, ""},
-	"PUT /api/v2/results/{id}/state":                        {rulesResult, ""},
-}
+// The gates-only decisions the route rows name, each with its reason, one for both versions of a
+// write.
+var (
+	accessSessionUpload = rulesTargetCheck{rulesGatesOnly, "the session gate decides who may upload; reader visibility is checked separately"}
+	accessPersonSend    = rulesTargetCheck{rulesGatesOnly, "the person scope authorizes a send to another session"}
+	accessBroadcast     = rulesTargetCheck{rulesGatesOnly, "the person and deployment gates authorize a broadcast"}
+	accessIssueUpload   = rulesTargetCheck{rulesGatesOnly, "the closed-owner gate decides an upload to an issue; no other writer check applies"}
+	accessProjectUpload = rulesTargetCheck{rulesGatesOnly, "project documents have no closed-owner check"}
+)
 
 // writingRulesAuthorization performs the target's remaining read-only access checks. It never
-// calls a target handler, a document edit, a delivery acknowledgement or a write transaction.
+// calls a target handler, a document edit, a delivery acknowledgement or a write transaction. A
+// route whose row names no access decision (writingRoute.Access) is refused, so a new prose route
+// gets no reader or rules until its checks are decided.
 func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, actor model.Actor, body json.RawMessage, fields any, operation string) error {
-	decision, found := writingRulesTargetChecks[route.Method+" "+route.Pattern]
-	if !found {
+	decision := route.Writing.Access
+	if decision.kind == "" {
 		return errorf(apicode.InvalidBody, "route %q has no writing-rules access decision", route.Method+" "+route.Pattern)
 	}
 	if decision.kind == rulesGatesOnly {

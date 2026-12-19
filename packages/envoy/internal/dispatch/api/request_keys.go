@@ -1823,6 +1823,12 @@ func (s *server) releaseRequestKey(ctx context.Context, claim requestKeyClaim) {
 // running ends when the handler returns: a delivery the handler detached commits after its
 // answer, and is no write of the request's.
 //
+// The first transaction that wrote also commits the writing check's rows of the write
+// (writingCheckRowsFrom), in the same statement: the record of the write commits with it, with no
+// statement or round trip of its own. A transaction that wrote nothing, or that fails, leaves
+// them kept for the next one, and the route's layer drops whatever the handler's answer leaves
+// (recordTakenWrites).
+//
 // Only a transaction the pool opens takes the step: a write a handler makes as a bare pool
 // statement commits on its own and marks nothing, so a keyed route writes inside s.begin, which
 // TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks holds every POST and PATCH route to.
@@ -1830,6 +1836,13 @@ func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if !running.Load() {
 			return nil
+		}
+		kept := writingCheckRowsFrom(ctx)
+		checked := kept.take()
+		rows, err := store.WritingCheckEventsJSON(checked)
+		if err != nil {
+			kept.giveBack(checked)
+			return fmt.Errorf("mark an idempotency key committed: %w", err)
 		}
 		// One statement: an update whose condition holds only for a transaction that wrote, and
 		// the same question asked beside it, so a read-only transaction writes and asks nothing
@@ -1848,13 +1861,20 @@ func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.
 				update request_keys set committed_at = coalesce(committed_at, now())
 				where login = $1 and idempotency_key = $2 and attempt = $3 and (select yes from wrote)
 				returning 1
+			), checked as (
+				`+store.WritingCheckEventsInsert("$4", "(select yes from wrote)")+`
 			)
 			select (select yes from wrote), exists (select 1 from marked)
-		`, claim.login, claim.key, claim.attempt).Scan(&wrote, &marked); err != nil {
+		`, claim.login, claim.key, claim.attempt, rows).Scan(&wrote, &marked); err != nil {
+			kept.giveBack(checked)
 			return fmt.Errorf("mark an idempotency key committed: %w", err)
 		}
 		if wrote && !marked {
+			kept.giveBack(checked)
 			return errRequestKeyTakenOver
+		}
+		if !wrote {
+			kept.giveBack(checked)
 		}
 		return nil
 	}

@@ -774,19 +774,18 @@ func TestTheWritingRulesKeepUploadOwnerRefusalsAtBothVersions(t *testing.T) {
 	}
 }
 
-// readerRoutesWithNoAccessDecision is every route of routes that names a reader rule and has no
-// entry in checks, or a gates-only entry that gives no reason: the routes
+// readerRoutesWithNoAccessDecision is every route of routes that names a reader rule and no access
+// decision (writingRoute.Access), or a gates-only decision that gives no reason: the routes
 // TestEveryWritingRulesTargetHasAnAccessDecision fails on.
-func readerRoutesWithNoAccessDecision(routes []apiRoute, checks map[string]rulesTargetCheck) []string {
+func readerRoutesWithNoAccessDecision(routes []apiRoute) []string {
 	var missing []string
 	for _, route := range routes {
 		if route.Writing.Reader == "" {
 			continue
 		}
-		name := route.Method + " " + route.Pattern
-		check, found := checks[name]
-		if !found || check.kind == "" || check.kind == rulesGatesOnly && check.reason == "" {
-			missing = append(missing, name)
+		check := route.Writing.Access
+		if check.kind == "" || check.kind == rulesGatesOnly && check.reason == "" {
+			missing = append(missing, route.Method+" "+route.Pattern)
 		}
 	}
 	slices.Sort(missing)
@@ -794,35 +793,31 @@ func readerRoutesWithNoAccessDecision(routes []apiRoute, checks map[string]rules
 }
 
 // TestEveryWritingRulesTargetHasAnAccessDecision holds every route of either version that names a
-// reader rule to an entry of writingRulesTargetChecks, and a gates-only entry to its reason.
+// reader rule to an access decision on its row, and a gates-only decision to its reason.
 func TestEveryWritingRulesTargetHasAnAccessDecision(t *testing.T) {
 	t.Parallel()
 	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
-	for _, name := range readerRoutesWithNoAccessDecision(routes, writingRulesTargetChecks) {
+	for _, name := range readerRoutesWithNoAccessDecision(routes) {
 		t.Errorf("%s names a reader rule but has no writing-rules access decision with its reason", name)
 	}
 }
 
 // TestTheAccessDecisionGuardFindsAReaderRouteWithNoEntry is the guard's negative control: a route
-// with a reader and no entry, and one whose gates-only entry gives no reason, are found; a route
-// with an entry and one with no reader are not.
+// with a reader and no decision, and one whose gates-only decision gives no reason, are found; a
+// route with a decision and one with no reader are not.
 func TestTheAccessDecisionGuardFindsAReaderRouteWithNoEntry(t *testing.T) {
 	t.Parallel()
-	route := func(pattern string, reader readerRule) apiRoute {
-		return apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: pattern, Writing: writingRoute{Reader: reader}}}
+	route := func(pattern string, policy writingRoute) apiRoute {
+		return apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: pattern, Writing: policy}}
 	}
 	routes := []apiRoute{
-		route("/api/v1/undecided/comments", readerIssue),
-		route("/api/v1/unreasoned/comments", readerIssue),
-		route("/api/v1/decided/comments", readerIssue),
-		route("/api/v1/plain/labels", ""),
-	}
-	checks := map[string]rulesTargetCheck{
-		"POST /api/v1/unreasoned/comments": {kind: rulesGatesOnly},
-		"POST /api/v1/decided/comments":    {kind: rulesComment},
+		route("/api/v1/undecided/comments", writingRoute{Reader: readerIssue}),
+		route("/api/v1/unreasoned/comments", writingRoute{Reader: readerIssue, Access: rulesTargetCheck{kind: rulesGatesOnly}}),
+		route("/api/v1/decided/comments", writingRoute{Reader: readerIssue, Access: rulesTargetCheck{kind: rulesComment}}),
+		route("/api/v1/plain/labels", writingRoute{}),
 	}
 	want := []string{"POST /api/v1/undecided/comments", "POST /api/v1/unreasoned/comments"}
-	if got := readerRoutesWithNoAccessDecision(routes, checks); !slices.Equal(got, want) {
+	if got := readerRoutesWithNoAccessDecision(routes); !slices.Equal(got, want) {
 		t.Errorf("routes with no access decision = %q, want %q", got, want)
 	}
 }

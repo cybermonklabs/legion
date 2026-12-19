@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,9 +23,10 @@ import (
 // reads the record to decide the write's reader, and no database transaction waits on it. The
 // check refuses no write: every write it reads goes on. Every decision the check makes for a write
 // that took place is one row of writing_check_events. The check keeps the row on the request, and
-// the route's layer (recordTakenWrites) inserts it once the handler answered the write 2xx,
-// outside the write's transaction, which has ended by then, and before the request ends. A write
-// the route refused after the check records nothing, as it writes nothing else.
+// a keyed write's first writing transaction commits it in the statement that marks the write's key
+// committed (markRequestKeyCommitted); the route's layer (recordTakenWrites) inserts the rows of an
+// unkeyed write once its handler answered it 2xx. A write the route refused after the check
+// records nothing, as it writes nothing else.
 
 // generatedText reports whether r is a plugin's generated text: a write on a route whose policy
 // accepts the mark (writingRoute.Generated, the two /api/v1 delivery replies alone) whose
@@ -96,9 +98,15 @@ type previousVersionCarrier interface{ previousUnread() error }
 // (writingCheckExemption) records that exemption; a write no person reads (writingCheckReader) is
 // exempt_no_reader; any other write is read by the structure rules, and is check_fault where the
 // checker fails on it. Every row names the person who reads the write. A write that carries no
-// prose and no unread upload records nothing. Call it once input is decoded and actor resolved,
-// and before any transaction, lock or write.
+// prose and no unread upload records nothing, and so does a request served outside the layer that
+// records the rows (writingCheckRowsFrom answers nil: a handler a test calls directly), which has
+// no route to name and nowhere to keep a decision. Call it once input is decoded and actor
+// resolved, and before any transaction, lock or write.
 func (s *server) writingCheck(r *http.Request, actor model.Actor, input any) {
+	kept := writingCheckRowsFrom(r.Context())
+	if kept == nil {
+		return
+	}
 	fields := proseFieldsOf(input)
 	unread := ""
 	if carrier, ok := input.(unreadUploadCarrier); ok {
@@ -109,7 +117,6 @@ func (s *server) writingCheck(r *http.Request, actor model.Actor, input any) {
 		// to read and nothing to record.
 		return
 	}
-	kept := writingCheckRowsFrom(r.Context())
 	route := kept.route.Method + " " + kept.route.Pattern
 	var fault error
 	if carrier, ok := input.(previousVersionCarrier); ok {
@@ -163,7 +170,8 @@ func (s *server) writingCheck(r *http.Request, actor model.Actor, input any) {
 		event.Outcome = store.WritingCheckFault
 		event.Detail = strings.TrimSpace(event.Detail + " the checker panicked: " + panicked.value)
 	}
-	kept.events = append(kept.events, event)
+	event.At = s.clock().Now()
+	kept.add(event)
 }
 
 // checkFault is a panic of the writing check's checker: its value, and the stack it was raised on.
@@ -229,14 +237,47 @@ func writingCheckTokenID(r *http.Request, actor model.Actor) string {
 }
 
 // writingCheckRowsKey carries a write's writingCheckRows from the route's layer that records them
-// (recordTakenWrites) to the check that decides them (writingCheck).
+// (recordTakenWrites) to the check that decides them (writingCheck) and the keyed commit step that
+// writes them (markRequestKeyCommitted).
 type writingCheckRowsKey struct{}
 
-// writingCheckRows are the rows the writing check decided for one write, kept until its handler
-// has answered it, and the route the write was mounted at, as its rows name it.
+// writingCheckRows are the rows the writing check decided for one write and has not yet written,
+// and the route the write was mounted at, as its rows name it. The lock is for a commit step of
+// the request's own background work, which may commit beside the handler.
 type writingCheckRows struct {
 	route  *apiRoute
+	mu     sync.Mutex
 	events []store.WritingCheckEvent
+}
+
+// add keeps event to be written.
+func (kept *writingCheckRows) add(event store.WritingCheckEvent) {
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	kept.events = append(kept.events, event)
+}
+
+// take answers every row kept and keeps none: its caller writes them, or puts them back
+// (giveBack) where its write did not take place.
+func (kept *writingCheckRows) take() []store.WritingCheckEvent {
+	if kept == nil {
+		return nil
+	}
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	events := kept.events
+	kept.events = nil
+	return events
+}
+
+// giveBack keeps again the rows a caller took and did not write, before any kept since.
+func (kept *writingCheckRows) giveBack(events []store.WritingCheckEvent) {
+	if kept == nil || len(events) == 0 {
+		return
+	}
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	kept.events = append(events, kept.events...)
 }
 
 // writingCheckRowsFrom is the rows ctx keeps for its write (recordTakenWrites), nil for a request
@@ -247,33 +288,35 @@ func writingCheckRowsFrom(ctx context.Context) *writingCheckRows {
 }
 
 // dropWritingCheck drops the rows the writing check kept for r, for a route that answers 2xx for a
-// call that writes none of the words the check read.
+// call that writes none of the words the check read. Call it before the transaction that would
+// commit them (markRequestKeyCommitted).
 func dropWritingCheck(r *http.Request) {
-	if kept := writingCheckRowsFrom(r.Context()); kept != nil {
-		kept.events = nil
-	}
+	writingCheckRowsFrom(r.Context()).take()
 }
 
-// recordTakenWrites is a write route's layer for the writing check's rows: it records the rows
-// the check kept for the write (writingCheck) once handler answered it 2xx. routeHandler puts it
-// inside the keyed-write layer, so a replay of a keyed write, which runs no handler, records no
-// row a second time. A write the handler refused leaves no row, as it leaves no other: a refusal
-// leaves every table as it found it. Every transaction of the handler has ended when it returns,
-// so the insert takes a connection of its own. It runs on a context the client's going away does
-// not cancel (outlivingTheClient), since the write it records has committed whatever the client
-// does next: on a keyed write that is the keyed run's own context, which this layer runs inside
-// and which is still live here, so the insert keeps the run's bound.
+// recordTakenWrites is a write route's layer for the writing check's rows. Inside it, the first
+// transaction of a keyed write that writes commits the rows the check kept for the write
+// (writingCheck), in the statement that marks the write's key committed (markRequestKeyCommitted):
+// the record commits with the write and costs it no statement or round trip. The layer writes the
+// rows no such transaction took, an unkeyed write's, in one statement of their own once handler
+// answered 2xx, and drops them on any other answer: a write the handler refused leaves no row, as it
+// leaves no other. routeHandler puts it inside the keyed-write layer, so a replay of a keyed write,
+// which runs no handler, records no row a second time. The insert runs on a context the client's
+// going away does not cancel (outlivingTheClient), since the write it records has committed
+// whatever the client does next: on a keyed write that is the keyed run's own context, which this
+// layer runs inside and which is still live here, so the insert keeps the run's bound.
 func (s *server) recordTakenWrites(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		route, _ := mountedRoute(r.Context())
 		kept := &writingCheckRows{route: route}
 		answer := &statusWriter{ResponseWriter: w}
 		handler(answer, r.WithContext(context.WithValue(r.Context(), writingCheckRowsKey{}, kept)))
-		if status := answer.answered(); len(kept.events) == 0 || status < 200 || status >= 300 {
+		events := kept.take()
+		if status := answer.answered(); len(events) == 0 || status < 200 || status >= 300 {
 			return
 		}
 		ctx := outlivingTheClient(r)
-		for _, event := range kept.events {
+		for _, event := range events {
 			s.recordWritingCheck(ctx, event)
 		}
 	}

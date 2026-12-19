@@ -302,10 +302,12 @@ func pendingWriteRequest(original *http.Request, route string, body json.RawMess
 	if err != nil || parsed.IsAbs() || parsed.Host != "" || !strings.HasPrefix(parsed.Path, "/") {
 		return nil, apiRoute{}
 	}
-	parsed.RawQuery = ""
+	// The target is matched by its path alone: the request keeps no query of the target's, so the
+	// target route reads none.
+	pathOnly := &url.URL{Path: parsed.Path, RawPath: parsed.RawPath}
 	match := &pendingWriteMatch{}
 	request := original.Clone(context.WithValue(original.Context(), pendingWriteKey{}, match))
-	request.Method, request.URL, request.RequestURI = method, parsed, parsed.String()
+	request.Method, request.URL, request.RequestURI = method, pathOnly, pathOnly.String()
 	request.Body, request.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 	request.Header.Set("Content-Type", "application/json")
 	// The computation's own key is no key of the target's: a target gate that defers to the keyed

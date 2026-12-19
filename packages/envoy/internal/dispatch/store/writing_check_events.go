@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -80,41 +81,79 @@ type WritingCheckEvent struct {
 	At time.Time
 }
 
-// InsertWritingCheckEvent records one decision of the writing check. It runs in a transaction of
-// its own, never inside the write's own transaction, so the caller logs a failure and lets the
-// write go on.
-//
-// The row is the check's record of a write, and no part of the request's own write, so its
-// transaction takes no commit step a keyed request's context carries (WithoutBeforeCommit): that
-// step marks the request's Idempotency-Key committed, which only the request's own write does.
+// writingCheckEventRecord is one row of WritingCheckEventsJSON, named as WritingCheckEventsInsert
+// reads it (jsonb_to_recordset).
+type writingCheckEventRecord struct {
+	Route      string     `json:"route"`
+	Method     string     `json:"method"`
+	ActorKind  string     `json:"actor_kind"`
+	ActorID    string     `json:"actor_id"`
+	ActSession string     `json:"act_session"`
+	TokenID    string     `json:"token_id"`
+	Outcome    string     `json:"outcome"`
+	Rules      []string   `json:"rules"`
+	Fields     []string   `json:"fields"`
+	Detail     string     `json:"detail"`
+	Reader     string     `json:"reader"`
+	Project    string     `json:"project"`
+	WriteID    string     `json:"write_id"`
+	At         *time.Time `json:"created_at"`
+}
+
+// WritingCheckEventsJSON is events as the one jsonb array WritingCheckEventsInsert writes, "[]" for
+// none.
+func WritingCheckEventsJSON(events []WritingCheckEvent) ([]byte, error) {
+	records := make([]writingCheckEventRecord, len(events))
+	for i, event := range events {
+		records[i] = writingCheckEventRecord{
+			Route: event.Route, Method: event.Method, ActorKind: event.ActorKind, ActorID: event.ActorID,
+			ActSession: event.ActSession, TokenID: event.TokenID, Outcome: event.Outcome,
+			Rules: event.Rules, Fields: event.Fields,
+			Detail: event.Detail, Reader: event.Reader, Project: event.Project, WriteID: event.WriteID,
+		}
+		// An empty list is the column's '{}', which a JSON null would not give.
+		if records[i].Rules == nil {
+			records[i].Rules = []string{}
+		}
+		if records[i].Fields == nil {
+			records[i].Fields = []string{}
+		}
+		if !event.At.IsZero() {
+			records[i].At = &event.At
+		}
+	}
+	return json.Marshal(records)
+}
+
+// WritingCheckEventsInsert is the one statement that writes the rows of the jsonb array the
+// placeholder rows names (WritingCheckEventsJSON) where condition, a SQL boolean, holds. A keyed
+// write's commit step runs it as a data-modifying CTE of the statement it already sends
+// (api's markRequestKeyCommitted), so the rows commit with the write they record.
+func WritingCheckEventsInsert(rows, condition string) string {
+	return `insert into writing_check_events (
+			route, method, actor_kind, actor_id, act_session, token_id, outcome,
+			rules, fields, detail, reader, project, write_id, created_at
+		)
+		select r.route, r.method, r.actor_kind, r.actor_id, nullif(r.act_session, ''), nullif(r.token_id, ''), r.outcome,
+			r.rules, r.fields, nullif(r.detail, ''), nullif(r.reader, ''), nullif(r.project, ''), nullif(r.write_id, ''),
+			coalesce(r.created_at, now())
+		from jsonb_to_recordset(` + rows + `::jsonb) as r(
+			route text, method text, actor_kind text, actor_id text, act_session text, token_id text, outcome text,
+			rules text[], fields text[], detail text, reader text, project text, write_id text, created_at timestamptz
+		)
+		where ` + condition
+}
+
+// InsertWritingCheckEvent records one decision of the writing check, or a Rewrite a person asked
+// for, in one statement of its own, outside any transaction: a write's own rows commit with it
+// (WritingCheckEventsInsert), and this is the record of a row no write's transaction carried. It
+// opens no transaction, so it takes no commit step a keyed request's context carries.
 func (s *Store) InsertWritingCheckEvent(ctx context.Context, event WritingCheckEvent) error {
-	rules, fields := event.Rules, event.Fields
-	if rules == nil {
-		rules = []string{}
-	}
-	if fields == nil {
-		fields = []string{}
-	}
-	tx, err := s.Pool.Begin(WithoutBeforeCommit(ctx))
+	rows, err := WritingCheckEventsJSON([]WritingCheckEvent{event})
 	if err != nil {
 		return fmt.Errorf("record writing check event: %w", err)
 	}
-	defer tx.Rollback(ctx)
-	var at *time.Time
-	if !event.At.IsZero() {
-		at = &event.At
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into writing_check_events (
-			route, method, actor_kind, actor_id, act_session, token_id, outcome,
-			rules, fields, detail, reader, project, write_id, created_at
-		) values ($1, $2, $3, $4, nullif($5, ''), nullif($6, ''), $7, $8, $9, nullif($10, ''), nullif($11, ''), nullif($12, ''), nullif($13, ''),
-			coalesce($14::timestamptz, now()))
-	`, event.Route, event.Method, event.ActorKind, event.ActorID, event.ActSession, event.TokenID, event.Outcome,
-		rules, fields, event.Detail, event.Reader, event.Project, event.WriteID, at); err != nil {
-		return fmt.Errorf("record writing check event: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
+	if _, err := s.Pool.Exec(ctx, WritingCheckEventsInsert("$1", "true"), rows); err != nil {
 		return fmt.Errorf("record writing check event: %w", err)
 	}
 	return nil

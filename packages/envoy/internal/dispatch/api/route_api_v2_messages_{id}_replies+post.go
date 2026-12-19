@@ -30,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler: s.replyMessageV2,
 		// No Generated: the generated-text header is a mark on the two /api/v1 delivery replies
 		// alone, and a reply here records as it would without it.
-		Writing:  writingRoute{Reader: readerMessageReply},
+		Writing:  writingRoute{Reader: readerMessageReply, Access: rulesTargetCheck{kind: rulesMessageReply}},
 		Resource: "replies", Kind: kindCollection, Key: "{id}",
 		Query: messageRepliesV2Query{},
 		Body:  requestBody{Kind: bodyJSON, Type: messageReplyInput{}},

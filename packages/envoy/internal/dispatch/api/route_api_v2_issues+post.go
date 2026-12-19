@@ -63,7 +63,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
 		// A new child is checked against its parent's status under the same lock as /api/v1.
 		Handler:  s.createIssueV2,
-		Writing:  writingRoute{Reader: readerNewIssue},
+		Writing:  writingRoute{Reader: readerNewIssue, Access: rulesTargetCheck{kind: rulesNewIssue}},
 		Resource: "issues", Kind: kindCollection, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: createIssueInput{}},
 		Shape: routeShape{

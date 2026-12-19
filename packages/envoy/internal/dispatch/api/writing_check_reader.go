@@ -25,6 +25,10 @@ type writingRoute struct {
 	// route whose request carries no prose. readerNone is a rule too: the text goes to agent
 	// sessions alone. TestEveryProseRouteNamesItsReaderRule holds every prose row to one.
 	Reader readerRule
+	// Access is the written-rules computation's access decision for a route that names a Reader
+	// (writingRulesAuthorization): the checks inside its handler that the shared gates do not
+	// make. TestEveryWritingRulesTargetHasAnAccessDecision holds every such row to one.
+	Access rulesTargetCheck
 	// DryRun is why the route takes prose that the check does not read, for a route that stores
 	// none of it; "" for every other route.
 	DryRun string
@@ -111,6 +115,11 @@ func (s *server) writingCheckReader(ctx context.Context, r *http.Request, rule r
 	q, err := s.readyPool()
 	if err != nil {
 		return "", err
+	}
+	if id, ok := postgresUUID(r.PathValue("id")); ok && hidesDocument(ctx, id) {
+		// The path names a document whose project the caller does not read (markDocumentHidden):
+		// the handler answers it as missing, so the check reads nothing of it either.
+		return "", nil
 	}
 	switch rule {
 	case readerNewIssue:
