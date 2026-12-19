@@ -714,7 +714,9 @@ func TestExecNonTransactionalRebuildsAUniqueIndexAfterAnInterruptedBuild(t *test
 // fails cancels the retry's context, so the retry returns in its pause rather than try again, and
 // the error that comes back is the first attempt's. The rows run in parallel, each on a database of
 // its own, since a build waits for the older snapshots of its own database alone. Both run on the
-// wall clock: the control's lock watch reads every 200 ms, a 25th of 5 s, and sees the wait.
+// wall clock: the control's lock watch reads every 200 ms, a 25th of 5 s, on connections opened
+// before the build, and the control requires its error to name the virtualxid wait exactly where a
+// reading returned it (lockWaitReadings), since a loaded database can outlast those 5 s.
 func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -770,13 +772,22 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 				return *xmin, true
 			})
 			migration := indexMigration()
+			// The control row's watch must read the build's wait inside its 5 s, which Postgres
+			// ends on the wall clock: its connections are opened before the build, so no dial
+			// falls inside that window, and each is traced (lockWaitReadings), so the row requires
+			// the error to name the wait exactly where a reading returned it.
+			locking := row.locking
+			readings := &lockWaitReadings{}
+			if row.givesUp {
+				locking.WatchConn = preOpenedWatchConn(t, ctx, url, 3, readings)
+			}
 			var attempts []error
 			started := time.Now()
 			done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
 				retryCtx, endRetry := context.WithCancel(ctx)
 				defer endRetry()
-				return row.locking.RetryLockTimeouts(retryCtx, migration.Name, func(ctx context.Context) error {
-					err := row.locking.ExecNonTransactional(ctx, conn, migration, nil)
+				return locking.RetryLockTimeouts(retryCtx, migration.Name, func(ctx context.Context) error {
+					err := locking.ExecNonTransactional(ctx, conn, migration, nil)
 					attempts = append(attempts, err)
 					if err != nil {
 						endRetry()
@@ -796,8 +807,9 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 					var past bool
 					err := observer.QueryRow(ctx, `select coalesce(w::text, 'not waiting'), coalesce(w > $2 * interval '1 millisecond', false)
 						from (select (select clock_timestamp() - waitstart from pg_locks
-							where pid = $1 and not granted and locktype = 'virtualxid' limit 1) as w) as build`,
-						buildPID, LockTimeout.Milliseconds()).Scan(&waited, &past)
+							where pid = $1 and not granted and locktype = 'virtualxid'
+							and virtualxid = (select virtualxid from pg_locks where pid = $3 and granted and locktype = 'virtualxid')) as w) as build`,
+						buildPID, LockTimeout.Milliseconds(), holderPID).Scan(&waited, &past)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -817,7 +829,7 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 					t.Fatalf("%d attempts ran, want 1: %v", len(attempts), attempts)
 				}
 				if err != nil {
-					t.Fatalf("RetryLockTimeouts = %v, want nil: a build under %v outwaits a snapshot held past LockTimeout", err, row.locking.indexBuildTimeout())
+					t.Fatalf("RetryLockTimeouts = %v, want nil: a build under %v outwaits a snapshot held past LockTimeout", err, locking.indexBuildTimeout())
 				}
 				got := indexState(t, ctx, conn, "things_kind")
 				if want := (relation{OID: got.OID, Index: true, Valid: true, Table: "things"}); got != want {
@@ -834,19 +846,35 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 			got := indexState(t, ctx, conn, "things_kind")
 			var timedOut *LockTimeoutError
 			if !errors.As(err, &timedOut) {
-				t.Fatalf("RetryLockTimeouts = %v, want a *LockTimeoutError: a build under %v gives up on a snapshot held until after it", err, row.locking.IndexBuildTimeout)
+				t.Fatalf("RetryLockTimeouts = %v, want a *LockTimeoutError: a build under %v gives up on a snapshot held until after it", err, locking.IndexBuildTimeout)
 			}
-			if timedOut.Timeout != row.locking.IndexBuildTimeout || !timedOut.NonTransactional || timedOut.FirstLock {
-				t.Errorf("the error's Timeout is %v, NonTransactional %v and FirstLock %v, want %v, true and false", timedOut.Timeout, timedOut.NonTransactional, timedOut.FirstLock, row.locking.IndexBuildTimeout)
+			if timedOut.Timeout != locking.IndexBuildTimeout || !timedOut.NonTransactional || timedOut.FirstLock {
+				t.Errorf("the error's Timeout is %v, NonTransactional %v and FirstLock %v, want %v, true and false", timedOut.Timeout, timedOut.NonTransactional, timedOut.FirstLock, locking.IndexBuildTimeout)
 			}
-			if wait := timedOut.Wait; wait == nil || wait.LockType != "virtualxid" || !slices.ContainsFunc(wait.Holders, func(s Session) bool { return s.PID == holderPID }) {
-				t.Errorf("the error's wait is %+v (watch error %v), want a virtualxid wait queued behind the holder, pid %d", wait, timedOut.WatchErr, holderPID)
+			if readings.returned.Load() == 0 {
+				// No reading returned the wait before the build gave up at its 5 s on the wall
+				// clock, which a loaded database can outlast: the error then names no wait, as
+				// LockTimeoutError documents, and its watch's error may only be one of time.
+				if timedOut.Wait != nil {
+					t.Errorf("the error's wait is %+v, which no reading of the watch's connections returned", timedOut.Wait)
+				}
+				if !ranOutOrNone(timedOut.WatchErr) {
+					t.Errorf("the error names no wait, with watch error %v: a watch on connections opened before the build fails only by running out of its time", timedOut.WatchErr)
+				}
+				t.Logf("no reading of the watch's connections returned the wait before the build gave up at its %v on the wall clock (watch error %v)", locking.IndexBuildTimeout, timedOut.WatchErr)
+			} else if dequeuedReading(timedOut.Wait, readings.returned.Load()) {
+				if timedOut.Wait.LockType != "virtualxid" {
+					t.Errorf("the error's wait is %+v, want a virtualxid wait", timedOut.Wait)
+				}
+				t.Logf("the one reading of the watch's connections that returned the wait named no holder, as one taken as Postgres dequeued the build does")
+			} else if wait := timedOut.Wait; wait == nil || wait.LockType != "virtualxid" || !slices.ContainsFunc(wait.Holders, func(s Session) bool { return s.PID == holderPID }) {
+				t.Errorf("the error's wait is %+v (watch error %v), want a virtualxid wait queued behind the holder, pid %d, which a reading of the watch's connections returned", wait, timedOut.WatchErr, holderPID)
 			}
 			if want := "(the index build's 5s)"; !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q does not name the build's bound as %q", err, want)
 			}
-			if waited < row.locking.IndexBuildTimeout {
-				t.Errorf("the build gave up after %s, want at least its %v", waited, row.locking.IndexBuildTimeout)
+			if waited < locking.IndexBuildTimeout {
+				t.Errorf("the build gave up after %s, want at least its %v", waited, locking.IndexBuildTimeout)
 			}
 			if want := (relation{OID: got.OID, Index: true, Table: "things"}); got.OID == 0 || got != want {
 				t.Errorf("things_kind = %+v, want the INVALID index the timed-out build left", got)
@@ -976,7 +1004,17 @@ func TestAWatchConnIsWhereTheLockWatchReads(t *testing.T) {
 				if timedOut.Wait != nil || timedOut.Diagnoses != nil {
 					t.Errorf("the error's wait is %+v and its diagnoses %q, which no reading on WatchConn's connections returned", timedOut.Wait, timedOut.Diagnoses)
 				}
+				if !ranOutOrNone(timedOut.WatchErr) {
+					t.Errorf("the error names no wait, with watch error %v: a watch on connections opened before the build fails only by running out of its time", timedOut.WatchErr)
+				}
 				t.Logf("no reading on WatchConn's connections returned the wait before the build gave up at its %v on the wall clock (watch error %v)", locking.IndexBuildTimeout, timedOut.WatchErr)
+				return
+			}
+			if dequeuedReading(timedOut.Wait, readings.returned.Load()) {
+				if timedOut.Wait.LockType != "virtualxid" {
+					t.Errorf("the error's wait is %+v, want a virtualxid wait", timedOut.Wait)
+				}
+				t.Logf("the one reading on WatchConn's connections that returned the wait named no holder, as one taken as Postgres dequeued the build does")
 				return
 			}
 			if wait := timedOut.Wait; wait == nil || wait.LockType != "virtualxid" || !slices.ContainsFunc(wait.Holders, func(s Session) bool { return s.PID == writerPID }) {
