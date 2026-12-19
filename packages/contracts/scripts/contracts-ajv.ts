@@ -79,9 +79,16 @@ export function componentRef(resource: string, name: string): string {
 
 /** The command's Ajv for the OpenAPI document `document` of the entry `id`, which it holds as two
  * resources: `urn:contracts:<id>`, the document as emitted, and `urn:contracts:<id>:answers`, the
- * document opened. A compile refuses a schema strict mode refuses, naming the keyword. */
+ * document opened. A compile refuses a schema strict mode refuses, naming the keyword. A `type`
+ * that lists several types is JSON Schema 2020-12, as OpenAPI 3.1 writes it (a block attribute's
+ * value is a string or an integer), so strict mode takes it (allowUnionTypes). */
 export function readerAjv(id: string, document: object): { ajv: Ajv2020; resources: Resources } {
-  const ajv = new Ajv2020({ strict: true, discriminator: true, code: { source: true, esm: true } });
+  const ajv = new Ajv2020({
+    strict: true,
+    allowUnionTypes: true,
+    discriminator: true,
+    code: { source: true, esm: true },
+  });
   addFormats(ajv);
   for (const format of ANY_VALUE_FORMATS) ajv.addFormat(format, true);
   ajv.addVocabulary([...OPENAPI_KEYS, ...ANNOTATIONS, ...[...extensionKeys(document)].sort()]);
