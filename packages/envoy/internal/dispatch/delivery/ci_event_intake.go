@@ -52,8 +52,8 @@ func ReserveCIIntakeLeases(callers *store.LeaseCallers) (DurableLeases, error) {
 
 // StartCIIntake runs the CI intake until ctx ends, on a NATS client of its own that connect opens
 // under ciIntakeConnectionName, applying by the build's registry (cievents.Default) and counting on
-// registry. Its stop, called once ctx has ended, waits for the intake to release its hold and
-// closes its client.
+// registry. Its stop, called once ctx has ended, waits for the intake to wait for its held work (up to
+// its stop budget) and release its hold, and closes its client.
 func StartCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, registry *metrics.Registry) (stop func(), err error) {
 	client, err := connect(ciIntakeConnectionName)
 	if err != nil {
@@ -92,6 +92,8 @@ type CIIntake struct {
 	replaying bool
 	// backoff is the wait after the last batch handed back whole, 0 after a batch that committed.
 	backoff time.Duration
+	// working counts the held work the intake started and that has not returned (awaitHeldWork).
+	working sync.WaitGroup
 
 	heldMu sync.Mutex
 	// held are the stream sequences of the messages a handler holds; pending the work of the holds
@@ -115,14 +117,19 @@ func newCIIntake(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, l
 
 // Run binds the durable and delivers from it while this process holds its hold, until ctx ends: it
 // tries every bindEvery, waiting for a durable the hub does not hold yet, and stands by while
-// another process holds the hold.
+// another process holds the hold. Once ctx ends it waits, up to the stop's budget, for the held
+// work it started, under the hold, before it releases it (awaitHeldWork).
 func (c *CIIntake) Run(ctx context.Context) {
 	for {
 		hold := c.bind(ctx)
 		if hold == nil {
+			c.awaitHeldWork()
 			return
 		}
 		c.deliver(ctx, hold)
+		if ctx.Err() != nil {
+			c.awaitHeldWork()
+		}
 		releaseCtx, cancel := context.WithTimeout(context.Background(), intakeHoldRenew)
 		if err := hold.Release(releaseCtx); err != nil {
 			c.tuning.log.Error("dispatch ci intake: release the hold", "error", err)
@@ -131,6 +138,27 @@ func (c *CIIntake) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+	}
+}
+
+// ciHeldWorkOutlived is the WARN of a stop whose held work still runs at its budget.
+const ciHeldWorkOutlived = "dispatch ci intake: held work still runs at the stop's budget; the stop goes on without it"
+
+// awaitHeldWork waits for every held work the intake started to return, up to the stop's budget
+// (stopBudget), so the work a stop finds running finishes before the process closes the pool it
+// writes through; work that outlives the budget is left to run, and said at WARN.
+func (c *CIIntake) awaitHeldWork() {
+	done := make(chan struct{})
+	go func() {
+		c.working.Wait()
+		close(done)
+	}()
+	budget := time.NewTimer(c.tuning.stopBudget)
+	defer budget.Stop()
+	select {
+	case <-done:
+	case <-budget.C:
+		c.tuning.log.Warn(ciHeldWorkOutlived, "held", c.heldCount(), "budget", c.tuning.stopBudget)
 	}
 }
 
@@ -190,8 +218,8 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 		c.releaseNow(hold)
 		return nil
 	}
-	if err := c.replayer.Seed(ctx, c.pool); err != nil {
-		c.tuning.log.Error("dispatch ci intake: read the parked rows' attempts", "error", err)
+	if _, err := c.replayer.Due(ctx, c.pool, c.tuning.now()); err != nil {
+		c.tuning.log.Error("dispatch ci intake: read whether a parked row is due", "error", err)
 	}
 	c.replaying = true
 	return hold
@@ -406,7 +434,9 @@ func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result) {
 	if result.Parked != "" {
 		c.metrics.parked.Inc([2]string{"kind", result.Kind}, [2]string{"reason", result.Parked})
 	}
-	if result.Replay && result.Parked == "" && result.Outcome != cievents.HandBackLater {
+	// A replay message counts once a handler applied it: a copy whose claims were all taken before
+	// applied nothing.
+	if result.Replay && len(result.Applied) > 0 {
 		c.metrics.replayed.Inc([2]string{"kind", result.Kind})
 	}
 	switch result.Outcome {
@@ -460,7 +490,7 @@ func (c *CIIntake) startHold(msg bus.CIMessage) {
 		StreamTime:   msg.Published,
 	}
 	for _, work := range works {
-		go work(handle)
+		c.working.Go(func() { work(handle) })
 	}
 }
 

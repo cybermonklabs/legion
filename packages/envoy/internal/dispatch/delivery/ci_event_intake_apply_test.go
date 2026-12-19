@@ -212,7 +212,11 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyError(t *testing.
 		if msg.ID != "delivery-7" {
 			return nil
 		}
-		_, err := tx.Exec(ctx, `select set_config('statement_timeout', '1', true), pg_sleep(1)`)
+		// The timeout applies from the statement after the one that sets it.
+		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '1', true)`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `select pg_sleep(1)`)
 		return err
 	}), ciRigOptions{})
 	r.rowsTable()

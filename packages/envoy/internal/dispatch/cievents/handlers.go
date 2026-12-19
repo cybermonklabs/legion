@@ -166,15 +166,14 @@ func replayBackoff(attempts int) time.Duration {
 // held: a handler finishes it inline and the row is deleted, or answers RetryLater, which leaves
 // it parked with attempts + 1 and not_before its backoff on, or NeedsMessage, which publishes the
 // row again as a replay message (contracts.RepairReplay) and deletes it once the stream
-// acknowledged that. Its gauge of attempts per kind (Attempts) is the most attempts of any row of
-// the kind that waits, from the rows its own replays retried and the rows it read at its bind
-// (Seed), never from a periodic query.
+// acknowledged that. Its gauge of attempts per kind (Attempts) is set by each due check (Due), from
+// the same index-only read, never by a periodic query.
 type Replayer struct {
 	registry *Registry
 	publish  func(ctx context.Context, item contracts.Envelope) error
 
-	mu      sync.Mutex
-	waiting map[string]map[parkedKey]int
+	mu       sync.Mutex
+	attempts map[string]int
 }
 
 // parkedKey is a parked row's key, its pair.
@@ -186,68 +185,49 @@ type parkedKey struct {
 // NewReplayer is a replayer of registry's kinds that publishes a replay message through publish,
 // which returns once the stream acknowledged it (a duplicate the stream holds already included).
 func NewReplayer(registry *Registry, publish func(ctx context.Context, item contracts.Envelope) error) *Replayer {
-	return &Replayer{registry: registry, publish: publish, waiting: map[string]map[parkedKey]int{}}
+	return &Replayer{registry: registry, publish: publish, attempts: map[string]int{}}
 }
 
-// Due reports whether a no_handler row of a kind the registry handles is parked and due at now:
-// one exists query the partial index (kind, not_before, stream_epoch, stream_seq) where reason =
-// 'no_handler' answers alone.
+// Due reports whether a no_handler row of a kind the registry handles is parked and due at now, and
+// sets the gauge of attempts (Attempts) to the most attempts of a waiting row of each such kind: one
+// read the partial index (kind, not_before, stream_epoch, stream_seq) include (attempts) where
+// reason = 'no_handler' answers alone.
 func (r *Replayer) Due(ctx context.Context, q store.Queryer, now time.Time) (bool, error) {
 	kinds := r.registry.Kinds()
-	if len(kinds) == 0 {
-		return false, nil
-	}
-	var due bool
-	err := q.QueryRow(ctx, `select exists (select 1 from ci_event_parked
-		where reason = 'no_handler' and kind = any($1) and not_before <= $2)`, kinds, now).Scan(&due)
-	return due, err
-}
-
-// Seed reads, once at a bind, the attempts of every parked no_handler row that has waited through a
-// RetryLater, for the gauge (Attempts).
-func (r *Replayer) Seed(ctx context.Context, q store.Queryer) error {
-	rows, err := q.Query(ctx, `select kind, stream_epoch, stream_seq, attempts from ci_event_parked
-		where reason = 'no_handler' and attempts > 0`)
-	if err != nil {
-		return err
-	}
-	waiting := map[string]map[parkedKey]int{}
-	for rows.Next() {
-		var kind string
-		var key parkedKey
-		var seq int64
-		var attempts int
-		if err := rows.Scan(&kind, &key.epoch, &seq, &attempts); err != nil {
-			rows.Close()
-			return err
+	most := map[string]int{}
+	due := false
+	if len(kinds) > 0 {
+		rows, err := q.Query(ctx, `select kind, bool_or(not_before <= $2), max(attempts) from ci_event_parked
+			where reason = 'no_handler' and kind = any($1) group by kind`, kinds, now)
+		if err != nil {
+			return false, err
 		}
-		key.seq = uint64(seq)
-		if waiting[kind] == nil {
-			waiting[kind] = map[parkedKey]int{}
+		for rows.Next() {
+			var kind string
+			var kindDue bool
+			var attempts int
+			if err := rows.Scan(&kind, &kindDue, &attempts); err != nil {
+				rows.Close()
+				return false, err
+			}
+			due, most[kind] = due || kindDue, attempts
 		}
-		waiting[kind][key] = attempts
-	}
-	if err := rows.Err(); err != nil {
-		return err
+		if err := rows.Err(); err != nil {
+			return false, err
+		}
 	}
 	r.mu.Lock()
-	r.waiting = waiting
+	r.attempts = most
 	r.mu.Unlock()
-	return nil
+	return due, nil
 }
 
-// Attempts is the gauge envoy_dispatch_ci_parked_retry_attempts{kind}: for each kind with a waiting
-// row, the most attempts of any.
+// Attempts is the gauge envoy_dispatch_ci_parked_retry_attempts{kind} as the last due check (Due)
+// read it: for each handled kind with a waiting row, the most attempts of any.
 func (r *Replayer) Attempts() map[string]int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	most := map[string]int{}
-	for kind, rows := range r.waiting {
-		for _, attempts := range rows {
-			most[kind] = max(most[kind], attempts)
-		}
-	}
-	return most
+	return maps.Clone(r.attempts)
 }
 
 // ReplayOutcome is what one replay batch did: the rows it took, the rows applied and deleted by
@@ -289,35 +269,12 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (
 		return outcome, err
 	}
 	outcome.Rows = len(parked)
-	waits := map[parkedKey]int{}
-	gone := map[parkedKey]bool{}
 	for _, row := range parked {
-		waiting, err := r.replayRow(ctx, tx, row, now, &outcome)
-		if err != nil {
+		if _, err := r.replayRow(ctx, tx, row, now, &outcome); err != nil {
 			return outcome, err
 		}
-		if waiting {
-			waits[row.key] = row.attempts + 1
-		} else {
-			gone[row.key] = true
-		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return outcome, err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, row := range parked {
-		if attempts, ok := waits[row.key]; ok {
-			if r.waiting[row.kind] == nil {
-				r.waiting[row.kind] = map[parkedKey]int{}
-			}
-			r.waiting[row.kind][row.key] = attempts
-		} else if gone[row.key] {
-			delete(r.waiting[row.kind], row.key)
-		}
-	}
-	return outcome, nil
+	return outcome, tx.Commit(ctx)
 }
 
 // dueRows takes, for update, the due no_handler rows of kinds at now, oldest pair first.

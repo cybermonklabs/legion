@@ -1312,6 +1312,7 @@ A process that starts before the listener created it logs WARN `dispatch ci inta
   `ci_event_projections` holds each kind's projection version; a handler whose version is above it runs its `Rederive` once at the bind, and the replay never depends on the version.
 - **Held messages.** A handler may hold a message: it writes its claim in the batch, registers its work, and the intake starts that work once the batch commits, neither acknowledging nor handing the message back, and skipping a redelivered copy while it is held.
   At most 500 messages are held at once; past that the handler answers `RetryLater` and the intake hands the message back with a delay of a minute.
+  When the process stops, the intake waits up to its stop budget (15 seconds) for the held work it started before it releases its hold, so that work writes before the pool closes; work still running then is left, with a WARN.
 - **Gaps and lag.** Every 30 seconds and at each bind the intake compares the stream's first and last sequence and its epoch (its `created` time in microseconds) with the stored `fetched_seq` and epoch.
   A first sequence above `fetched_seq + 1` is a gap of the sequences between; an epoch that differs, or a last sequence below `fetched_seq`, is a stream created again, a gap counted as 1, after which the position starts from the new stream's last sequence.
   A gap logs ERROR `dispatch ci intake: messages left the stream before Dispatch read them`, counts its messages, and writes a `ci_event_gaps` row with the publish time of the last message applied before it and of the stream's first message after it.
@@ -1325,7 +1326,7 @@ A process that starts before the listener created it logs WARN `dispatch ci inta
   `envoy_dispatch_ci_intake_parked_total{kind,reason}`,
   `envoy_dispatch_ci_intake_held_messages`,
   `envoy_dispatch_ci_intake_replayed_total{kind}` (replay messages applied, never counted as repair answers),
-  and `envoy_dispatch_ci_parked_retry_attempts{kind}` (the most `RetryLater` attempts of a waiting parked row of each kind, from the rows the replay retried and the rows read at the bind).
+  and `envoy_dispatch_ci_parked_retry_attempts{kind}` (the most `RetryLater` attempts of a waiting parked row of each kind, set by the check after each fetch and at each bind, from the same read of the parked rows' index that asks whether a row is due).
 
 ## CI reconcile
 

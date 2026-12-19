@@ -96,12 +96,16 @@ func newCIRig(t *testing.T, registry *cievents.Registry, options ciRigOptions) *
 }
 
 // makeStream makes the stream copy: CIEventsSubjects, one copy on file storage, the row's
-// two-minute duplicate window, and options.maxAge.
+// two-minute duplicate window, and options.maxAge, which NATS holds the window to.
 func (r *ciRig) makeStream() {
 	r.t.Helper()
+	duplicates := 2 * time.Minute
+	if r.options.maxAge > 0 {
+		duplicates = min(duplicates, r.options.maxAge)
+	}
 	if _, err := r.js.AddStream(&natsgo.StreamConfig{
 		Name: topology.CIEventsStream, Subjects: []string{topology.CIEventsSubjects}, Storage: natsgo.FileStorage,
-		Replicas: 1, Duplicates: 2 * time.Minute, MaxAge: r.options.maxAge,
+		Replicas: 1, Duplicates: duplicates, MaxAge: r.options.maxAge,
 	}); err != nil {
 		r.t.Fatalf("make %s: %v", topology.CIEventsStream, err)
 	}

@@ -141,8 +141,11 @@ create table ci_event_parked (
     primary key (stream_epoch, stream_seq)
 );
 
+-- The intake's check after each fetch reads this index alone: whether a row of a handled kind is
+-- due, and the most attempts of a waiting row of each kind (its retry gauge), so attempts rides in
+-- it as an included column.
 create index ci_event_parked_due on ci_event_parked (kind, not_before, stream_epoch, stream_seq)
-    where reason = 'no_handler';
+    include (attempts) where reason = 'no_handler';
 
 create table ci_event_gaps (
     stream_epoch bigint not null,

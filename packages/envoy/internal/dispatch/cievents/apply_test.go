@@ -408,8 +408,11 @@ func TestARowRetriedPast24AttemptsIsParkedPoisonWithItsLastError(t *testing.T) {
 			t.Fatalf("after try %d the row is %+v (held %t), want no_handler with attempts %d and not_before %s on",
 				attempt, row, ok, attempt, wantWait)
 		}
+		if due, err := replayer.Due(t.Context(), pool, now); err != nil || due {
+			t.Fatalf("the check after try %d = %t, %v; want the row not due within its backoff", attempt, due, err)
+		}
 		if gauge := replayer.Attempts()[fakeKind]; gauge != attempt {
-			t.Fatalf("after try %d the gauge reads %d, want %d", attempt, gauge, attempt)
+			t.Fatalf("after try %d the check set the gauge to %d, want %d", attempt, gauge, attempt)
 		}
 		if early, err := replayer.Batch(t.Context(), pool, now.Add(wantWait-time.Second)); err != nil || early.Rows != 0 {
 			t.Fatalf("a replay a second before try %d's backoff ends = %+v, %v; want no row taken", attempt, early, err)
@@ -424,8 +427,11 @@ func TestARowRetriedPast24AttemptsIsParkedPoisonWithItsLastError(t *testing.T) {
 	if row.reason != ParkedPoison || !strings.Contains(row.errText, "waiting for the attempt row") {
 		t.Errorf("after the 25th try the row is %+v, want poison with its last error", row)
 	}
+	if _, err := replayer.Due(t.Context(), pool, now); err != nil {
+		t.Fatal(err)
+	}
 	if gauge, waiting := replayer.Attempts()[fakeKind]; waiting {
-		t.Errorf("the gauge still reads %d for the row parked poison", gauge)
+		t.Errorf("the check after the 25th try still sets the gauge to %d for the row parked poison", gauge)
 	}
 	if len(calls.all()) != MaxReplayAttempts+1 {
 		t.Errorf("the handler was called %d times, want %d", len(calls.all()), MaxReplayAttempts+1)

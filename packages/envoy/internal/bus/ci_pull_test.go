@@ -104,14 +104,25 @@ func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheF
 	if err := first[1].Nak(); err != nil {
 		t.Fatalf("nak: %v", err)
 	}
-	second, err := client.FetchCI(rowWait(t), ciPullTestDurable, 10, time.Second)
-	if err != nil || len(second) != 2 || second[0].StreamSeq != 2 || second[0].NumDelivered != 2 || second[1].StreamSeq != 3 {
-		t.Fatalf("the pull after a nak = %+v, %v; want sequence 2 delivered twice, then sequence 3", second, err)
-	}
-	for _, msg := range second {
-		if err := msg.Ack(); err != nil {
-			t.Fatalf("ack: %v", err)
+	// The server may deliver sequence 3 before the redelivery of 2, and in pulls of their own.
+	delivered := map[uint64]uint64{}
+	for range 5 {
+		if len(delivered) == 2 {
+			break
 		}
+		second, err := client.FetchCI(rowWait(t), ciPullTestDurable, 10, time.Second)
+		if err != nil {
+			t.Fatalf("the pull after a nak: %v", err)
+		}
+		for _, msg := range second {
+			delivered[msg.StreamSeq] = msg.NumDelivered
+			if err := msg.Ack(); err != nil {
+				t.Fatalf("ack: %v", err)
+			}
+		}
+	}
+	if len(delivered) != 2 || delivered[2] != 2 || delivered[3] != 1 {
+		t.Fatalf("the pulls after a nak delivered %v (sequence to delivery count), want sequence 2 delivered twice and 3 once", delivered)
 	}
 	// An acknowledgement is a publish the server takes in order with the next request on the same
 	// connection, so the info after a flush reads every one of them.

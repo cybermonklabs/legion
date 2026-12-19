@@ -134,8 +134,9 @@ func (r *ciRig) insertRunAt(id int64, conclusion string, epoch int64, seq uint64
 			app_id, app_slug, check_suite_id, status, conclusion, started_at, completed_at, html_url, output_title, output_summary,
 			first_stored_at, first_delivery_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
 		values ($1, 1, 'octo-org/octo-repo', 'abc123', 'build', 15368, 'github-actions', 77, 'completed', $2,
-			'2026-12-19T05:00:00Z', '2026-12-19T05:01:00Z', 'https://github.com/octo-org/octo-repo/runs/' || $1, 'done', 'all good',
-			$3, $3, $3, $3, $4, $5, 'delivery-earlier-stream')`, id, conclusion, at, int64(seq), epoch); err != nil {
+			'2026-12-19T05:00:00Z', '2026-12-19T05:01:00Z', $6, 'done', 'all good',
+			$3, $3, $3, $3, $4, $5, 'delivery-earlier-stream')`, id, conclusion, at, int64(seq), epoch,
+		fmt.Sprintf("https://github.com/octo-org/octo-repo/runs/%d", id)); err != nil {
 		r.t.Fatalf("store check run %d: %v", id, err)
 	}
 }

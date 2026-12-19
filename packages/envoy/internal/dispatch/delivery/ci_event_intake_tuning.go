@@ -39,7 +39,7 @@ const (
 // it starts the intake; the hooks and the clock's offset are atomic.
 type ciIntakeTuning struct {
 	fetchWait, watchEvery, bindEvery, absentLogEvery time.Duration
-	retryLaterDelay, failureBackoff                  time.Duration
+	retryLaterDelay, failureBackoff, stopBudget      time.Duration
 	maxHeld                                          int
 	log                                              *slog.Logger
 	// offset is added to the wall clock where the intake reads now for the parked rows' due times
@@ -64,7 +64,8 @@ type ciIntakeTuning struct {
 func newCIIntakeTuning() *ciIntakeTuning {
 	return &ciIntakeTuning{
 		fetchWait: ciFetchWait, watchEvery: ciWatchEvery, bindEvery: durableBindInterval, absentLogEvery: ciAbsentLogEvery,
-		retryLaterDelay: ciRetryLaterDelay, failureBackoff: ciFailureBackoff, maxHeld: cievents.MaxHeld, log: slog.Default(),
+		retryLaterDelay: ciRetryLaterDelay, failureBackoff: ciFailureBackoff, stopBudget: intakeStopBudget,
+		maxHeld: cievents.MaxHeld, log: slog.Default(),
 	}
 }
 

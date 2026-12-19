@@ -103,17 +103,27 @@ func TestAHeldMessageIsNeitherAckedNorNakedAndItsCopyIsSkipped(t *testing.T) {
 					t.Errorf("before its holder acknowledged it, the floor passed the held message: %d", info.AckFloor.Stream)
 				}
 			}
+			if !row.progress {
+				// The control: the server does deliver a copy while the message is held, which the loop
+				// must skip; NumRedelivered counts only messages still pending, so it is read now.
+				testwait.Until(t, "a copy of the held message delivered again while it is held", func() (int, bool) {
+					info := r.consumer()
+					return info.NumRedelivered, info.NumRedelivered >= 1 && counts.acked.Load() == 0
+				})
+			}
 			r.awaitAckFloor(last)
 			if took := time.Since(began); took < 5*time.Second {
 				t.Errorf("the floor passed the held message after %s, before its holder's 5 s", took)
 			}
-			if counts.calls.Load() != 1 || counts.started.Load() != 1 {
-				t.Errorf("the held message's handler ran %d times and its work started %d times, want once each", counts.calls.Load(), counts.started.Load())
+			// A batch rolled back calls the handler in it, and again on the redelivery; the work starts
+			// only for the batch that committed.
+			wantCalls := int64(1)
+			if row.failCommit {
+				wantCalls = 2
 			}
-			if !row.progress {
-				if info := r.consumer(); info.NumRedelivered == 0 {
-					t.Errorf("the server delivered no copy of the held message, so the row shows no skip")
-				}
+			if counts.calls.Load() != wantCalls || counts.started.Load() != 1 {
+				t.Errorf("the held message's handler ran %d times and its work started %d times, want %d and once",
+					counts.calls.Load(), counts.started.Load(), wantCalls)
 			}
 		})
 	}
@@ -197,4 +207,56 @@ func TestHeldMessagesNeverStopTheDurable(t *testing.T) {
 	if !strings.Contains(r.metric("envoy_dispatch_ci_intake_held_messages"), "envoy_dispatch_ci_intake_held_messages 10") {
 		t.Errorf("after the swap the held gauge reads %q, want 10", r.metric("envoy_dispatch_ci_intake_held_messages"))
 	}
+}
+
+// The intake's stop waits for the held work it started, up to its stop budget, so work a stop finds
+// running finishes before the process closes the pool it writes through: (a) work that ends within
+// the budget has written by the time the stop returns; (b) work that outlives the budget leaves the
+// stop to return at the budget, said at WARN. Mutant: no wait (the stop returns before the work's
+// write; fails on a).
+func TestTheStopWaitsForHeldWorkWithinItsBudget(t *testing.T) {
+	t.Parallel()
+	t.Run("work that ends within the budget", func(t *testing.T) {
+		t.Parallel()
+		counts := &heldCalls{}
+		var r *ciRig
+		r = newCIRig(t, holdingRegistry("held-1", counts, func(h cievents.HeldMessage) {
+			time.Sleep(500 * time.Millisecond)
+			if _, err := r.pool.Exec(context.Background(), `insert into ci_rig_rows (delivery, stream_epoch, stream_seq, published_at)
+				values ('held-1', 0, $1, now())`, int64(h.StreamSeq)); err != nil {
+				t.Errorf("the held work's write: %v", err)
+			}
+			_ = h.Ack()
+		}), ciRigOptions{})
+		r.rowsTable()
+		r.publishDelivery(ciTestKind, "held-1", `{}`)
+		_, stop := r.start()
+		testwait.Until(t, "the held work to start", func() (int64, bool) { return counts.started.Load(), counts.started.Load() == 1 })
+		stop()
+		if rows := r.rows(); len(rows) != 1 || rows[0].delivery != "held-1" {
+			t.Errorf("when the stop returned the held work had written %+v, want its one row", rows)
+		}
+	})
+	t.Run("work that outlives the budget", func(t *testing.T) {
+		t.Parallel()
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		counts := &heldCalls{}
+		r := newCIRig(t, holdingRegistry("held-1", counts, func(h cievents.HeldMessage) {
+			<-release
+			_ = h.Ack()
+		}), ciRigOptions{})
+		r.tuning.stopBudget = 300 * time.Millisecond
+		r.publishDelivery(ciTestKind, "held-1", `{}`)
+		_, stop := r.start()
+		testwait.Until(t, "the held work to start", func() (int64, bool) { return counts.started.Load(), counts.started.Load() == 1 })
+		began := time.Now()
+		stop()
+		if took := time.Since(began); took < 300*time.Millisecond || took > 5*time.Second {
+			t.Errorf("the stop with work past its budget took %s, want its 300 ms budget and little more", took)
+		}
+		if len(r.logged(ciHeldWorkOutlived)) != 1 {
+			t.Errorf("the stop logged %d WARN lines for the work it left running, want 1", len(r.logged(ciHeldWorkOutlived)))
+		}
+	})
 }
