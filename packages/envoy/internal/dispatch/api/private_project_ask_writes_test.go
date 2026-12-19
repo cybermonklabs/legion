@@ -8,6 +8,8 @@
 // batch of marks on it and its thread, and the Inbox's dismissal of its thread. One row reads an
 // ask on a file of an agent's conversation, which no project owns, by a caller the access rule of
 // an ask (access.ItemOwnerClause) holds it from: that conversation's party, its session, reads it.
+// A request with no credential, of each route the hidden-target layer holds, is refused as one
+// that did not authenticate, 401 NO_IDENTITY, and never 500.
 package api
 
 import (
@@ -455,4 +457,94 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		rig.settleRewrite(t, c.hidden)
 		rig.settleRewrite(t, c.control)
 	}
+}
+
+// TestARequestWithNoCredentialForAPrivateProjectsAskIsRefusedAsOneThatDidNotAuthenticate: each
+// request of a route the hidden-target layer holds (seenTargetOf), for an ask of the private
+// project or for its issue, sent with no credential - no Authorization header and no sign-in - is
+// refused 401 NO_IDENTITY, the refusal of a caller who did not authenticate, and never 500. The
+// layer sits outside every check that refuses such a caller (routeLayers), so the request reaches
+// it, and it passes a caller whose credential does not resolve on without reading its viewer
+// (withinSeenTarget): the refusal is the one behind it, as on a route the layer does not hold. The
+// answer is the one the same request gets for an ask, or an issue, that does not exist
+// (answerDifferences), and the request changes nothing of the ask (askWritten). Every route the
+// layer holds has a request in the walk, by the ask's id and, where askWrites sends one, by its
+// short id, which the prefix layer outside resolves first.
+func TestARequestWithNoCredentialForAPrivateProjectsAskIsRefusedAsOneThatDidNotAuthenticate(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateAskRig(t)
+	s := &server{}
+	held := map[string]bool{}
+	for _, route := range s.routes() {
+		if resolve, _ := s.seenTargetOf(route, route.Handler); resolve != nil {
+			held[route.Method+" "+route.Pattern] = true
+		}
+	}
+	type sent struct {
+		write      askWrite
+		issue, ask string
+		event      int64
+	}
+	var cases []sent
+	walked := map[string]bool{}
+	for _, write := range askWrites() {
+		if !held[write.route] {
+			continue
+		}
+		walked[write.route] = true
+		switch {
+		case write.twin:
+			cases = append(cases, sent{write: write, ask: rig.fileTwins(t)})
+		case write.onFile:
+			cases = append(cases, sent{write: write, ask: rig.fileAsk(t, "")})
+		default:
+			issue := rig.issue(t, privateTestProject, "The asks of "+write.path+" with no credential", nil)
+			ask := rig.openAsk(t, issue)
+			cases = append(cases, sent{write: write, issue: issue, ask: ask, event: rig.prepare(t, write, issue, ask, listedPerson)})
+		}
+	}
+	for route := range held {
+		if !walked[route] {
+			t.Errorf("the hidden-target layer holds %s and askWrites holds no request of it", route)
+		}
+	}
+	if len(cases) == 0 {
+		t.Fatalf("walked no request of a route the hidden-target layer holds (%d routes held)", len(held))
+	}
+	rig.makePrivate(t)
+	noCredential := func(*http.Request) {}
+	for index, c := range cases {
+		name := c.write.name() + ", with no credential"
+		method, _, _ := strings.Cut(c.write.route, " ")
+		soon := time.Now().Add(30 * time.Second).UTC().Format(time.RFC3339)
+		hiddenKey, missingKey := "", ""
+		if method != http.MethodGet {
+			hiddenKey, missingKey = fmt.Sprintf("no-credential-%d-hidden", index), fmt.Sprintf("no-credential-%d-missing", index)
+		}
+		hiddenID, missingID := c.ask, missingAsk
+		if c.write.short {
+			hiddenID, missingID = c.ask[:8], missingAsk[:8]
+		}
+		before := rig.askWritten(t, c.issue, c.ask)
+		hidden := rig.sendWrite(c.write, c.issue, hiddenID, c.event, soon, noCredential, hiddenKey)
+		after := rig.askWritten(t, c.issue, c.ask)
+		missing := rig.sendWrite(c.write, missingIssue, missingID, c.event, soon, noCredential, missingKey)
+		read := []string{missingID, hiddenID, missingIssue, c.issue}
+		if hiddenKey != "" {
+			read = append(read, missingKey, hiddenKey)
+		}
+		t.Logf("ROW %s | private: %d %s | missing: %d %s", name,
+			hidden.Code, strings.TrimSpace(hidden.Body.String()), missing.Code, strings.TrimSpace(missing.Body.String()))
+		if hidden.Code != http.StatusUnauthorized || !answersCode(t, hidden, apicode.NoIdentity) {
+			t.Errorf("%s: answered %d %s, want 401 %s", name, hidden.Code, strings.TrimSpace(hidden.Body.String()), apicode.NoIdentity.Name())
+		}
+		if differences := answerDifferences(hidden, missing, strings.NewReplacer(read...)); len(differences) > 0 {
+			t.Errorf("%s: the private project's ask %s", name, strings.Join(differences, "; "))
+		}
+		if after != before {
+			t.Errorf("%s: the request changed %s to %s, want nothing written", name, before, after)
+		}
+		rig.settleRewrite(t, c.ask)
+	}
+	t.Logf("sent %d requests with no credential, of the %d routes the hidden-target layer holds", len(cases), len(held))
 }
