@@ -5,7 +5,7 @@ import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
 import { getAskThread as readAskThread } from "../ask-body/ask-writes";
 import { useReadsTogether } from "../refs/reference-reads-together";
-import { askQuery, readTogetherOptions } from "../refs/reference-target";
+import { answeredMissing, askQuery, readTogetherOptions } from "../refs/reference-target";
 import type { AskThreadQuery } from "./AskThread";
 import {
   clearPendingAskThreadInvalidation,
@@ -105,5 +105,20 @@ export function useAskThreadRead({
       clearPendingAskThreadInvalidation(queryClient, ask.id);
     }
   }, [ask.id, queryClient, refreshInitialThread, threadQuery.data]);
-  return threadQuery;
+  // The Inbox lists every open ask to every person, but the ask's own read answers only the
+  // reader who may read it, and any other as an ask that does not exist: a private project's
+  // document ask to a reader who is no party to it. Such a reader sees the thread as the host's
+  // list row holds it now, as the row itself shows it, and no failure.
+  if (initialThread === undefined || !answeredMissing(threadQuery.error)) return threadQuery;
+  return {
+    ...threadQuery,
+    data: initialThread,
+    error: null,
+    isError: false,
+    isLoadingError: false,
+    isPending: false,
+    isRefetchError: false,
+    isSuccess: true,
+    status: "success",
+  } as AskThreadQuery;
 }

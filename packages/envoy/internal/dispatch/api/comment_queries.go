@@ -345,16 +345,16 @@ type commentReadQuery struct {
 // are held to: a row of a document to the document's project, through readsDocumentProjectOf as the
 // document's own routes are held, and a row of an issue to none. It takes the document from the
 // row the handler already read, so a row of an issue costs no statement and a row of a document
-// only the reads of its project and the caller's access; a caller who does not read the project
-// gets the answer of an id no row holds (writeNoRow), the same bytes as a missing row.
-func (s *server) readsOwningDocument(w http.ResponseWriter, r *http.Request, document *string) bool {
+// only the reads of its project and the caller's access. Where the caller does not read the
+// project, it hands the request to hidden: a comment answers it as an id no row holds (writeNoRow),
+// the same bytes as a missing row, and an ask answers its parties first (readsAskOwningDocument).
+func (s *server) readsOwningDocument(w http.ResponseWriter, r *http.Request, document *string, hidden http.HandlerFunc) (*http.Request, bool) {
 	if document == nil {
-		return true
+		return r, true
 	}
-	_, ok := s.readsDocumentProjectOf(w, r, func(ctx context.Context, q queryer, _ *http.Request) (string, bool, error) {
+	return s.readsDocumentProjectOf(w, r, func(ctx context.Context, q queryer, _ *http.Request) (string, bool, error) {
 		return artifactProject(ctx, q, *document)
-	}, s.writeNoRow)
-	return ok
+	}, hidden)
 }
 
 // writeNoRow writes what a read by id answers an id no row holds, so a row of a document the
@@ -377,7 +377,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !s.readsOwningDocument(w, r, comment.ArtifactID) {
+	if _, ok := s.readsOwningDocument(w, r, comment.ArtifactID, s.writeNoRow); !ok {
 		return
 	}
 	comment, replies, err := s.readCommentThreadAround(r.Context(), s.deps.Store.Pool, who, comment)
