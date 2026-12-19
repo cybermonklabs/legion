@@ -4,6 +4,7 @@ package forcedorder_test
 
 import (
 	"context"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -71,29 +72,49 @@ func atFirstRequest(hooks *testnats.Hooks, subject string) <-chan struct{} {
 	return sent
 }
 
-// atFirstMiss answers a channel closed at the first read of the recorded store.loaded events of
-// consumer on srv that finds none (testnats.SetOnRead): the first read by Stores, called next, of
-// a store srv has not loaded. The hooks see a read through Hooks.Events and each poll of
-// Hooks.Await. A Stores that read the events some other way would never start the release, and
-// would fail at the shared wait's give-up, naming its wait.
-func atFirstMiss(hooks *testnats.Hooks, srv *testnats.Server, consumer string) <-chan struct{} {
+// atFirstMiss answers a channel closed at the first read of the recorded store.loaded events that
+// selects late's store of consumer on stream and finds none (testnats.SetOnRead): the first read by
+// Stores, called next, of a store late has not loaded. A read selects late's store when every one
+// of its matches accepts a store.loaded event of consumer under late's store directory, and some
+// match refuses the same event under each other member's, whatever the matches are called. The
+// hooks see a read through Hooks.Events and each poll of Hooks.Await. A Stores that read the events
+// some other way would never start the release, and would fail at the shared wait's give-up,
+// naming its wait.
+func atFirstMiss(servers *forcedorder.Servers, late *testnats.Server, stream, consumer string) <-chan struct{} {
+	storeOn := func(srv *testnats.Server) testnats.Event {
+		return testnats.Event{Point: "store.loaded", Consumer: consumer, Store: filepath.Join(srv.StoreDir(), "jetstream", "$G", "streams", stream)}
+	}
+	lateStore := storeOn(late)
+	var others []testnats.Event
+	for _, srv := range servers.Servers {
+		if srv != late {
+			others = append(others, storeOn(srv))
+		}
+	}
 	missed := make(chan struct{})
 	var once sync.Once
-	onServer, named := testnats.OnServer(srv).String(), testnats.Consumer(consumer).String()
-	testnats.SetOnRead(hooks, func(point testnats.Point, match []testnats.Match, found int) {
-		if point != "store.loaded" || found != 0 {
+	testnats.SetOnRead(servers.Hooks, func(point testnats.Point, match []testnats.Match, found int) {
+		if point != lateStore.Point || found != 0 || !acceptAll(match, lateStore) {
 			return
 		}
-		var ofServer, ofConsumer bool
-		for _, m := range match {
-			ofServer = ofServer || m.String() == onServer
-			ofConsumer = ofConsumer || m.String() == named
+		for _, other := range others {
+			if acceptAll(match, other) {
+				return
+			}
 		}
-		if ofServer && ofConsumer {
-			once.Do(func() { close(missed) })
-		}
+		once.Do(func() { close(missed) })
 	})
 	return missed
+}
+
+// acceptAll reports whether every match accepts e.
+func acceptAll(match []testnats.Match, e testnats.Event) bool {
+	for _, m := range match {
+		if !m.Accepts(e) {
+			return false
+		}
+	}
+	return true
 }
 
 // createConsumer creates consumer on stream through js on a goroutine of its own, and answers its
@@ -247,7 +268,7 @@ func TestForcedOrderStoresWaitsForAFollowerThatLoadsItsStoreLate(t *testing.T) {
 	// The clock starts at Stores's first read that misses the late member's store, not at the call:
 	// Stores calls Hosts first, which sends its read again while no member answers it, for as long
 	// as that takes. The row's own reads above come before the seam is set.
-	releaseLate(t, atFirstMiss(servers.Hooks, late, consumer), hold)
+	releaseLate(t, atFirstMiss(servers, late, stream, consumer), hold)
 	stores := servers.Stores(t, conn, stream, consumer)
 	if len(stores) != 3 {
 		t.Fatalf("Stores answered %d stores of %s, want 3: %+v", len(stores), consumer, stores)
