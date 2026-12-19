@@ -1,5 +1,5 @@
 kind: Added
-body: Open six audited reads read-only, and log each calling stack that commits a read-write transaction without writing.
+body: Open six audited reads read-only.
 time: 2026-12-19T05:47:32Z
 custom:
     Issue: INFRA-9298

@@ -33,6 +33,10 @@ const (
 	unlockClaimIndexBuild = `select pg_advisory_unlock(4849322681856246872)`
 )
 
+// takeLeaderShared is the leader key in shared mode, which each write's opening batch takes on a
+// gated pool (beginOn), and the take (TakeEpoch) waits for, holding it exclusively (takeLeader).
+const takeLeaderShared = `select pg_advisory_xact_lock_shared(1208002, hashtext($1::text))`
+
 // errFactLockClass refuses the fact lock (KeyApplyFact) on a transaction whose connection does not
 // count in facts, before anything is sent. TakeLock and a typed transaction's Lock statement return
 // it alike.

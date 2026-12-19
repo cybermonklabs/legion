@@ -273,17 +273,34 @@ func TestAStoreThatDoesNotPublishQueuesNothing(t *testing.T) {
 }
 
 // transactionsBegun counts the transactions a pool's connections begin: each `begin` statement
-// pgx sends, which is the first statement of every transaction the store's Tx opens.
+// pgx sends, which is the first statement of every transaction the store's Tx opens, alone
+// (pgx.QueryTracer) for a read-only transaction and as the first statement of a write's opening
+// batch (pgx.BatchTracer).
 type transactionsBegun struct{ begun atomic.Int64 }
 
-func (c *transactionsBegun) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(data.SQL)), "begin") {
+func (c *transactionsBegun) count(sql string) {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(sql)), "begin") {
 		c.begun.Add(1)
 	}
+}
+
+func (c *transactionsBegun) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	c.count(data.SQL)
 	return ctx
 }
 
 func (c *transactionsBegun) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *transactionsBegun) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		c.count(query.SQL)
+	}
+	return ctx
+}
+
+func (c *transactionsBegun) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (c *transactionsBegun) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // tracedStore is a store on s's database whose pool counts the transactions it begins, with the
 // role-holder publication on when publishes is.

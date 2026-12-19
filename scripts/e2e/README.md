@@ -25,6 +25,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [pane-user-hostile.sh](docs/pane-user-hostile.md)
 
+## [epoch-gate-two-daemons.sh](docs/epoch-gate-two-daemons.md)
+
+## [lib/daemon-rig.sh](docs/lib/daemon-rig.md)
+
 ## [leak-guard-image-job.sh](docs/leak-guard-image-job.md)
 
 ## [pack-memory-job.sh](docs/pack-memory-job.md)
