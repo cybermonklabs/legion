@@ -168,13 +168,7 @@ release_history() {
   local tool common lock attempt start shallow fetched='' remote_refs='' remote_read='' oid ref main_seen='' tags_seen='' first_tag='' error_file error_status last_error=''
   local refspecs=() fetch=() query=('refs/tags/legion-envoy-v*')
   local -A remote_tags=()
-  if [[ -n "${LEGION_BASE_SHA:-}" ]]; then
-    release_base=$(git_read rev-parse --verify --quiet "${LEGION_BASE_SHA}^{commit}") ||
-      fail "the checkout does not hold the CI change base LEGION_BASE_SHA."
-    git_read merge-base --is-ancestor "$release_base" HEAD ||
-      fail "the CI change base LEGION_BASE_SHA is not an ancestor of HEAD."
-  else
-    release_base=refs/dispatch-build/main
+  if [[ -z "${LEGION_BASE_SHA:-}" ]]; then
     query=(refs/heads/main "${query[@]}")
   fi
   for tool in flock timeout; do
@@ -254,7 +248,13 @@ release_history() {
     [[ "$shallow" == false && ${#refspecs[@]} -eq 0 ]] ||
       fail "the checkout still lacks the origin refs or complete history after the fetch: shallow=$shallow; differing refspecs: $(words "${refspecs[@]}")."
   fi
-  if [[ -z "${LEGION_BASE_SHA:-}" ]]; then
+  if [[ -n "${LEGION_BASE_SHA:-}" ]]; then
+    # A shallow cut can hide the pinned ancestor, so validate only after unshallowing.
+    release_base=$(git_read rev-parse --verify --quiet "${LEGION_BASE_SHA}^{commit}") ||
+      fail "the checkout does not hold the CI change base LEGION_BASE_SHA."
+    git_read merge-base --is-ancestor "$release_base" HEAD ||
+      fail "the CI change base LEGION_BASE_SHA is not an ancestor of HEAD."
+  else
     release_base=$(git_read rev-parse --verify --quiet 'refs/dispatch-build/main^{commit}') ||
       fail "the private release base is not a commit."
     [[ "$release_base" == "$main_seen" ]] ||

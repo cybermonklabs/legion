@@ -182,6 +182,22 @@ resolved ci-base-disagrees "$first_rollout" ||
   fail "the prepare step changed the independently pinned origin/main" ci-base-disagrees
 printf 'PASS: LEGION_BASE_SHA, not origin/main, selects the CI release base\n'
 
+# A pinned commit below a shallow cut cannot be validated until the tag-only unshallow fetch.
+agent_clone ci-shallow
+ci_shallow_main=$(git -C "$work/ci-shallow" rev-parse refs/remotes/origin/main)
+! git -C "$work/ci-shallow" merge-base --is-ancestor "$first_rollout" HEAD ||
+  fail "the pinned commit is visible above the shallow cut; this control is not valid"
+LEGION_BASE_SHA="$first_rollout" resolve ci-shallow ci-shallow previous
+resolved ci-shallow "$first_rollout" ||
+  fail "a pinned base below the shallow cut did not resolve after unshallowing" ci-shallow
+[[ "$(git -C "$work/ci-shallow" rev-parse --is-shallow-repository)" == false ]] ||
+  fail "the tag-only unshallow left the checkout shallow" ci-shallow
+[[ "$(git -C "$work/ci-shallow" rev-parse refs/remotes/origin/main)" == "$ci_shallow_main" ]] ||
+  fail "the tag-only unshallow changed origin/main" ci-shallow
+! grep -Fq -- '+refs/heads/main:' "$work/ci-shallow.err" ||
+  fail "the pinned shallow case fetched main" ci-shallow
+printf 'PASS: a pinned base below the shallow cut resolves after a tag-only unshallow\n'
+
 # A complete checkout can still have an out-of-date tracking ref or tag set. Each case starts
 # with a real discrepancy against origin and checks both the selected release and the repaired ref.
 whole_clone stale-main yes yes
