@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runCapturedCli } from "../../test/kind-at-cut/cli-test";
-import { loadCapture, outputOf, READER_CASES, replay } from "../../test/kind-at-cut/recordings";
+import {
+  loadCapture,
+  outputOf,
+  READER_CASES,
+  type ReaderCase,
+  replay,
+} from "../../test/kind-at-cut/recordings";
 import { bearerCredential } from "../bearer";
 import { ReadCut } from "../dispatch-commands/as-of";
 import { DispatchClient } from "../dispatch-http";
@@ -64,7 +70,7 @@ describe("a document whose kind Dispatch left out at the cut", () => {
  *  that does, and the plugins move to it only once production serves that read
  *  (dispatch://INFRA-1152/artifact/plan-md, t-records step 3). Its output against the base
  *  server's answers is therefore no promise; `dispatch-as-of.test.ts` holds its output at a cut. */
-const BASE_SERVED_CASES = READER_CASES.filter((name) => name !== "inbox");
+const BASE_SERVED_CASES: readonly ReaderCase[] = READER_CASES.filter((name) => name !== "inbox");
 
 describe("the current server's answers keep the base reader's output", () => {
   test("the base server's answers hold no GET /api/v2/me/inbox, the read dispatch inbox sends", () => {
