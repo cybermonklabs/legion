@@ -72,10 +72,22 @@ async function caretInANewParagraph(page: Page): Promise<void> {
   await page.keyboard.press("Enter");
 }
 
-/** Sets the window flags `flags` on `page` in one script: the editor's page hooks
- *  (`__dispatchHoldSocketSends`, `__dispatchUnloadFallbackOff`, `__dispatchAbortPagehideWrite`),
- *  which the editor's package declares and this package's types do not see, and this file's own. */
-async function setPageHooks(page: Page, flags: Readonly<Record<string, true>>): Promise<void> {
+/** The window flags a row of this file sets with `setPageHooks`: the editor's page hooks, which
+ *  the editor's package declares and this package's types do not see, and this file's own. A flag
+ *  name is checked here, since a misspelt one would set a flag no page reads. */
+type PageHook =
+  | "__dispatchAbortPagehideWrite"
+  | "__dispatchHoldSocketSends"
+  | "__dispatchUnloadFallbackOff"
+  | "__holdEditWrites"
+  | "__refuseEditWrites"
+  | "__watchSavedClaims";
+
+/** A set of `PageHook` flags, each set to true. */
+type PageHooks = Readonly<Partial<Record<PageHook, true>>>;
+
+/** Sets the window flags `flags` on `page` in one script (`PageHook`). */
+async function setPageHooks(page: Page, flags: PageHooks): Promise<void> {
   await page.evaluate((set) => {
     Object.assign(window, set);
   }, flags);
@@ -779,8 +791,8 @@ const COPIED = "Ю";
 /** The page hooks of the unload-commit row's two reloads: the first reads whether the IndexedDB
  *  write a page starts in `pagehide` commits, with the `localStorage` copy off; the second, as the
  *  build ships, whether the page writes that copy. */
-const MEASURED_WRITE_HOOKS: Readonly<Record<string, true>> = { __dispatchUnloadFallbackOff: true };
-const SHIPPED_HOOKS: Readonly<Record<string, true>> = {};
+const MEASURED_WRITE_HOOKS: PageHooks = { __dispatchUnloadFallbackOff: true };
+const SHIPPED_HOOKS: PageHooks = {};
 
 /** The `localStorage` key that counts each write of a saved edit a page starts once its
  *  `pagehide` has begun. */
