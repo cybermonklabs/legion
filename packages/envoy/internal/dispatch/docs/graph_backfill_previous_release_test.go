@@ -30,10 +30,10 @@ import (
 // the marked document, and clears the mark. The release before this one reads and drains a
 // different mark, the null version (its docs.blockIndex reads document_block_versions where
 // version is null), and writes the rows, but it knows no store, so it states no part_of tuple.
-// It never reads or clears store_owed_at, so a pod of it that drains a null version first -
-// during a roll, or after a rollback, which the README names as a time the backfill is safe to
-// run - leaves the backfill's mark where it was, and this build's reconciliation still reaches
-// the document.
+// It never reads or clears store_owed_at. If an older process drains a null version during a
+// roll or after a rollback, the mark remains and this build's reconciliation still reaches the
+// document. See docs/site/src/content/docs/dispatch/server/backfills.md,
+// "Backfilling the node and tuple store", for when the backfill is safe to run.
 //
 // The defect this holds: the backfill used to mark the document by that null version itself.
 // The tester drove it on 2026-11-16 at 5fd216378e30: legion-envoy-v30.35.1 and this build
