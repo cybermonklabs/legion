@@ -903,8 +903,12 @@ func requireUpkeepItemsMatchSource(t *testing.T, db *store.Store, shape upkeepSh
 	ownerProject := map[upkeepItem]string{}
 	var window upkeepItem
 	var project string
-	rows, err = tx.Query(t.Context(), `select kind, id, coalesce(public.embeddings_owner_project_key(kind, id), '')
-		from (select kind, id from embeddings where kind <> 'issue' union select kind, id from embedding_queue where kind <> 'issue') w`)
+	// The release before's shape is embeddings alone, and its schema may hold no embedding_queue.
+	windowIDs := `select kind, id from embeddings where kind <> 'issue'`
+	if shape == headShape {
+		windowIDs += ` union select kind, id from embedding_queue where kind <> 'issue'`
+	}
+	rows, err = tx.Query(t.Context(), `select kind, id, coalesce(public.embeddings_owner_project_key(kind, id), '') from (`+windowIDs+`) w`)
 	upkeepRequire(t, err)
 	_, err = pgx.ForEachRow(rows, []any{&window.kind, &window.id, &project}, func() error {
 		ownerProject[window] = project
