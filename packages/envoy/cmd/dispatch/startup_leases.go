@@ -79,10 +79,12 @@ func (startup *startupState) openLeasePool() {
 	//     and the HNSW freeze (hnswfreeze.Worker.Run, hourly from a tick at start, independent
 	//     of NATS and the embedder), each recording its passes in duty_passes. The search items
 	//     worker (api.RunSearchItemsWorker, every second, at once again while a batch is full)
-	//     is the ninth, and the one not leased: it runs in every process and records no pass, because
-	//     each of its batches takes the one transaction-scoped advisory lock the search items
-	//     fill's batches take too, so two processes' workers and the fill write search_items one
-	//     batch at a time. The task progress reconciliation
+	//     is the ninth, and the one with no lease of this pool: it runs in every process and
+	//     records no pass. Each of its batches holds the lease search-items-worker for its own
+	//     transaction alone (duty.TryTransactionLease), so a process whose tick finds another's
+	//     batch running skips the tick rather than queue behind it, and then takes, blocking, the
+	//     one transaction-scoped advisory lock the search items fill's batches take too, so the
+	//     worker and the fill write search_items one batch at a time. The task progress reconciliation
 	//     (docs.Service.RunTaskProgressReconciliation) runs beside these, in every process with
 	//     no lease and no record of its passes: at start alone, on no tick and no event, since
 	//     each round reads every issue.
@@ -207,8 +209,8 @@ func (startup *startupState) reserveLeases() {
 	// The search items fill (api.RunSearchItemsFill) under the lease search-items-fill: leased
 	// like the embeddings fill above, it holds the connection for the whole of its one pass, so it
 	// reserves a caller of its own here, which goes back for good once its record reads done. The
-	// search items worker beside it takes no lease and so no caller: it writes through the shared
-	// pool, its batches serialised by their own transaction lock.
+	// search items worker beside it reserves no caller: it writes through the shared pool, and
+	// each batch holds its lease, search-items-worker, for that batch's transaction alone.
 	leases.searchItemsFill = reserve("search items fill")
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.

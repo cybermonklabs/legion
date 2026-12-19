@@ -2491,7 +2491,7 @@ What the two processes share, and what each keeps to itself:
   The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below).
   The task progress reconciliation claims its own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below).
   The [embedding queue package](../../internal/dispatch/embedqueue/) defines how embedding and coverage workers coordinate across processes.
-  The search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below).
+  The search items worker runs in every process with no lease of the lease pool: each of its batches holds the lease `search-items-worker` for its own transaction alone, so a tick that finds another process's batch running skips rather than waits (Background loops, below).
   The comment on `openLeasePool` (`cmd/dispatch/startup_leases.go`) says which loop is which and why.
 
 - The parent status fix runs once per database, at boot, before the server listens.
@@ -3452,9 +3452,14 @@ It runs as the server's detached work, so shutdown waits for the build in flight
 A list it could not build is logged at WARN and left to its first read.
 
 **The search table's worker and fill** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, Search below) keep `search_items`, and neither has one of the three shapes above.
-The worker runs in every process with no lease: every second it drains `search_items_queue`, at once again while a batch of 500 queue rows (`store.SearchItemsQueueBatch`) comes back full.
+The worker runs in every process with no lease of the lease pool: every second it drains `search_items_queue`, at once again while a batch of 500 queue rows (`store.SearchItemsQueueBatch`) comes back full, and once more after its first batch that took rows and was not full.
+That one batch more takes the rows people committed while the batch before it ran, which the other process's refused tick leaves; only one, because each batch costs its statements whatever it takes, and a pass that drained on while any batch took a row would not end under a steady stream of writes.
 It polls because nothing notifies: inside a person's transaction a trigger writes at most one queue row and nothing else.
-Each batch is one transaction that first takes one advisory lock, `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`, and only then reads the live tables, so two processes' workers and the fill write the table one batch at a time, and no row read earlier lands over a row read later.
+Each batch is one transaction that first tries for the lease `search-items-worker` for that transaction alone (`pg_try_advisory_xact_lock` in the loop leases' namespace, `duty.TryTransactionLease`).
+Where another process's batch holds it, the tick ends at once: that batch is draining the queue's head, and the rows it leaves go to the next tick of either process, so two processes' workers never wait on each other.
+Holding the lease, the batch takes one advisory lock, `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`, blocking, and only then reads the live tables, so the worker and the fill write the table one batch at a time, and no row read earlier lands over a row read later.
+A worker batch can still wait behind a fill batch, which takes that lock alone; a build without the worker's lease takes the lock alone too, so during a roll its batches and the new build's still wait on each other.
+Before it tries for the lease, a worker batch sets `idle_in_transaction_session_timeout` to 30 s for its own transaction (`store.SearchItemsWorkerIdleTimeout`), so no moment of it holds the lease without that timeout, and a process that freezes between two statements of a batch, stopped or cut off without its socket closing, has its session ended by Postgres and gives the lease and the lock back, rather than stopping every process's worker until it returns; the timeout covers only those idle gaps, and a batch that waits on a lock is not idle, so a batch behind a fill batch is not ended.
 A batch that fails is logged at ERROR and its queue rows wait for the next tick, since they go only with the batch's commit.
 The fill is leased as the embeddings `project_key` fill is (Running more than one process, above): one pass in the background, started at boot, that one process of a roll makes under the lease `search-items-fill` while the other tries for the lease again every five minutes until the record reads done.
 It walks the five kinds in key order, each batch one transaction under the same lock, and keeps its place in the one row of `search_items_fill`, so a process stopped mid-pass leaves the next pass its cursor.
