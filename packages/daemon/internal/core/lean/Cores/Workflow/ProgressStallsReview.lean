@@ -146,7 +146,7 @@ theorem rvBefore_progressing (reaches : Notice → Prop) : Progressing reaches r
 loader's contract, holds no hold and keeps the running steps; the hand-off is the start of `a`'s step. -/
 theorem rvFact1_ok : FactActs step 210 [] [] rvBefore [] rvFact1 := by
   refine ⟨trivial, [], [], .reviewWrite _ _, by contract_dec rvRank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- Every open task of `rvAfter1` has a next move: `a` its owed start (M1); `m` waits on its need `a` (M6). -/
 theorem rvAfter1_progressing (reaches : Notice → Prop) : Progressing reaches rvAfter1 := by
@@ -159,7 +159,7 @@ theorem rvAfter1_progressing (reaches : Notice → Prop) : Progressing reaches r
 theorem rvFact2_ok : FactActs step 300 [] [] rvAfter1 [] (rvFact2 rvAfter1) := by
   refine ⟨trivial, [], [(rvRun.task, rvRun.place)], .startRun rvAfter1 rvRun (by decide +kernel) (by decide +kernel),
     by contract_dec rvRank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- **Stall: the review handler's write** (`EngineWrite.reviewWrite`; the classification's row "Review handler:
 HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)"; after-cutover PR: the review handler as an engine

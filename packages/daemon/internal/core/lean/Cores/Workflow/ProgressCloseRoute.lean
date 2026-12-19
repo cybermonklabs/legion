@@ -166,7 +166,7 @@ theorem r0_progressing (reaches : Notice → Prop) : Progressing reaches r0 := b
 /-! ## Fact 1: the reviewer's report -/
 
 theorem acts1_ok : FactActs step 210 [] [] r0 [] acts1 := by
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, trivial⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, trivial⟩ <;> decide +kernel
 
 /-- Fact 1 as the copy takes it: the report owes `a`'s start (its return to its implementation step), opens its
 obligation and ends `c`'s step failed; `c`'s evidence holds a fail of `a` at `a1`, read at `c1`; `a` runs again at its
@@ -198,7 +198,7 @@ theorem r1_progressing (reaches : Notice → Prop) : Progressing reaches r1 := b
 theorem acts2_ok : FactActs step 300 [] [] r1 [] (acts2 r1) := by
   refine ⟨trivial, [], [(aRun.task, aRun.place)], .startRun r1 aRun (by decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, trivial⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, trivial⟩ <;> decide +kernel
 
 /-- **Fact 2's close leaves `c` at its gate.** `a` passed at `a1`; `c`'s evidence still fails `a` at `a1`, its current
 passed head; #10082's settle does not rejoin `c` (its row neither failed nor requested changes, its join current) and

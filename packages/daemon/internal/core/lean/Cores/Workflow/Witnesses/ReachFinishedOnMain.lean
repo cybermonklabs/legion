@@ -233,7 +233,7 @@ def acts1 : List Act := [.event (NewReport 200 cFail)]
 def r1 : State := factOf step r0 acts1 210 [] []
 
 theorem acts1_ok : FactActs step 210 [] [] r0 [] acts1 := by
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- `c`'s fail of `a` at `h0`, at its second join attempt. -/
 def cFailA : Attestation :=
@@ -315,7 +315,7 @@ def r3 : State := factOf step r2 (acts3 r2) 420 [] []
 theorem acts3_ok : FactActs step 420 [] [] r2 [] (acts3 r2) := by
   refine ⟨trivial, [], [(aRun.task, aRun.place)], .startRun r2 aRun (by decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- Fact 3 as the copy takes it: `a` passed at `h1`, its read due; the close rejoined `c` (its row failed) and passed
 over `b`, which is done. -/
@@ -383,7 +383,7 @@ theorem acts5_ok : FactActs step 610 [] [] r4 [] (acts5 r4) := by
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, [], [(cRun.task, cRun.place)], .startRun _ cRun (by decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- `c`'s pass of `a` at `h1`, at its third join attempt. -/
 def cPassA : Attestation :=
@@ -426,7 +426,7 @@ def r5o : State := factOf step r4o (acts5 r4o) 610 [] []
 theorem acts3o_ok : FactActs step 420 [] [] r1 [] (acts3 r1) := by
   refine ⟨trivial, [], [(aRun.task, aRun.place)], .startRun r1 aRun (by decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 theorem acts4o_ok : FactActs step 500 [] [] r3o [] (acts4 r3o) := by
   refine ⟨trivial, [], [], .readAnswer r3o 0 answer "d-a" (by decide +kernel) (by decide +kernel) (by decide +kernel)
@@ -438,7 +438,7 @@ theorem acts5o_ok : FactActs step 610 [] [] r4o [] (acts5 r4o) := by
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, [], [(cRun.task, cRun.place)], .startRun _ cRun (by decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- **Restated from b66's `control_not_on_main`** (there, without fact 2, fact 3's close reran `b`: M5). #10082 has no
 done-attester rerun (the SHARED fix of the classification's row "Stale-evidence rerun", `infra-6532/reach-rules`

@@ -169,7 +169,9 @@ var progressModProgressCloseActs = leanlink.NewTheorems("../../lean", "Cores.Wor
 	"Workflow.Progress.Close.ActsControl.acts_held_move",
 	"Workflow.Progress.Close.ActsControl.acts_progress",
 	"Workflow.Progress.Close.ActsControl.regression_ok",
-	"Workflow.Progress.Close.ActsControl.regression_hold")
+	"Workflow.Progress.Close.ActsControl.regression_hold",
+	"Workflow.Progress.Close.ActsControl.regression_refused",
+	"Workflow.Progress.Close.ActsControl.preFix_refuted")
 
 func TestLean_Progress_Close_ActsControl_midU_acts(t *testing.T) {
 	progressModProgressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.midU_acts")
@@ -217,6 +219,14 @@ func TestLean_Progress_Close_ActsControl_regression_ok(t *testing.T) {
 
 func TestLean_Progress_Close_ActsControl_regression_hold(t *testing.T) {
 	progressModProgressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.regression_hold")
+}
+
+func TestLean_Progress_Close_ActsControl_regression_refused(t *testing.T) {
+	progressModProgressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.regression_refused")
+}
+
+func TestLean_Progress_Close_ActsControl_preFix_refuted(t *testing.T) {
+	progressModProgressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.preFix_refuted")
 }
 
 var progressModProgressCloseAvail = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseAvail",
@@ -408,7 +418,9 @@ func TestLean_Progress_Close_attestSettled_of_rel(t *testing.T) {
 var progressModProgressCloseWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseWhole",
 	"Workflow.Progress.Close.close_progress",
 	"Workflow.Progress.Close.closeRel",
-	"Workflow.Progress.Close.fixRel")
+	"Workflow.Progress.Close.fixRel",
+	"Workflow.Progress.Close.close_heldBlocked",
+	"Workflow.Progress.Close.post_heldBlocked")
 
 func TestLean_Progress_Close_close_progress(t *testing.T) {
 	progressModProgressCloseWhole.Check(t, "Workflow.Progress.Close.close_progress")
@@ -420,6 +432,58 @@ func TestLean_Progress_Close_closeRel(t *testing.T) {
 
 func TestLean_Progress_Close_fixRel(t *testing.T) {
 	progressModProgressCloseWhole.Check(t, "Workflow.Progress.Close.fixRel")
+}
+
+func TestLean_Progress_Close_close_heldBlocked(t *testing.T) {
+	progressModProgressCloseWhole.Check(t, "Workflow.Progress.Close.close_heldBlocked")
+}
+
+func TestLean_Progress_Close_post_heldBlocked(t *testing.T) {
+	progressModProgressCloseWhole.Check(t, "Workflow.Progress.Close.post_heldBlocked")
+}
+
+var progressModProgressHeldBlocked = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeldBlocked",
+	"Workflow.Progress.agentAvailable_blocked")
+
+func TestLean_Progress_agentAvailable_blocked(t *testing.T) {
+	progressModProgressHeldBlocked.Check(t, "Workflow.Progress.agentAvailable_blocked")
+}
+
+var progressModProgressHeldChain = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeldChain",
+	"Workflow.Progress.HeldChain.earlier_wf",
+	"Workflow.Progress.HeldChain.no_self_block",
+	"Workflow.Progress.HeldChain.occupant_not_held",
+	"Workflow.Progress.HeldChain.chain_ends",
+	"Workflow.Progress.HeldChain.EH.route",
+	"Workflow.Progress.HeldChain.EH.t_moves_only_held",
+	"Workflow.Progress.HeldChain.EH.blocker_moves")
+
+func TestLean_Progress_HeldChain_earlier_wf(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.earlier_wf")
+}
+
+func TestLean_Progress_HeldChain_no_self_block(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.no_self_block")
+}
+
+func TestLean_Progress_HeldChain_occupant_not_held(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.occupant_not_held")
+}
+
+func TestLean_Progress_HeldChain_chain_ends(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.chain_ends")
+}
+
+func TestLean_Progress_HeldChain_EH_route(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.EH.route")
+}
+
+func TestLean_Progress_HeldChain_EH_t_moves_only_held(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.EH.t_moves_only_held")
+}
+
+func TestLean_Progress_HeldChain_EH_blocker_moves(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.EH.blocker_moves")
 }
 
 var progressModProgressEntry = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressEntry",
@@ -883,7 +947,8 @@ var progressModProgressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflo
 	"Workflow.Progress.Holds.held_control",
 	"Workflow.Progress.Holds.held_cx",
 	"Workflow.Progress.Holds.agent_free_control",
-	"Workflow.Progress.Holds.agent_held_moves",
+	"Workflow.Progress.Holds.agent_held_cx",
+	"Workflow.Progress.Holds.held_free_no_move",
 	"Workflow.Progress.Holds.readmit_ends_waits",
 	"Workflow.Progress.Holds.stale_free_control",
 	"Workflow.Progress.Holds.stale_children_excluded",
@@ -934,8 +999,12 @@ func TestLean_Progress_Holds_agent_free_control(t *testing.T) {
 	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.agent_free_control")
 }
 
-func TestLean_Progress_Holds_agent_held_moves(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.agent_held_moves")
+func TestLean_Progress_Holds_agent_held_cx(t *testing.T) {
+	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.agent_held_cx")
+}
+
+func TestLean_Progress_Holds_held_free_no_move(t *testing.T) {
+	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.held_free_no_move")
 }
 
 func TestLean_Progress_Holds_readmit_ends_waits(t *testing.T) {
@@ -1376,8 +1445,6 @@ var progressModProgressStated = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.inv_of_L",
 	"Workflow.Progress.actsOK_of_actsL",
 	"Workflow.Progress.actsL_of_actsOK",
-	"Workflow.Progress.actsThen_of_actsThenL",
-	"Workflow.Progress.actsThenL_of_actsThen",
 	"Workflow.Progress.factActs_of_L",
 	"Workflow.Progress.factActsL_of",
 	"Workflow.Progress.factsOKL_of")
@@ -1404,14 +1471,6 @@ func TestLean_Progress_actsOK_of_actsL(t *testing.T) {
 
 func TestLean_Progress_actsL_of_actsOK(t *testing.T) {
 	progressModProgressStated.Check(t, "Workflow.Progress.actsL_of_actsOK")
-}
-
-func TestLean_Progress_actsThen_of_actsThenL(t *testing.T) {
-	progressModProgressStated.Check(t, "Workflow.Progress.actsThen_of_actsThenL")
-}
-
-func TestLean_Progress_actsThenL_of_actsThen(t *testing.T) {
-	progressModProgressStated.Check(t, "Workflow.Progress.actsThenL_of_actsThen")
 }
 
 func TestLean_Progress_factActs_of_L(t *testing.T) {

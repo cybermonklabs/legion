@@ -107,24 +107,35 @@ writes (ProgressReport*, ProgressWrites), `Kept` ([ProgressPassHead.lean](Progre
 ([ProgressStalls.lean](ProgressStalls.lean), [ProgressStallsReview.lean](ProgressStallsReview.lean), ProgressCloseCx*,
 Faults/Progress*, Witnesses/Reach*).
 
-A fact's close is Go's (`closeFact`, [Fact.lean](Fact.lean); Main's ruling of 2026-12-19), in the order of LEGION's fix
-of the held start (HeldReleaseFix on `infra-6532/g2-on-head`: the engine's `agent_available` after the fact's
+A fact's close is Go's (`closeFact`, [Fact.lean](Fact.lean); Main's rulings of 2026-12-19), in the order of LEGION's
+fix of the held start (HeldReleaseFix on `infra-6532/g2-on-head`: the engine's `agent_available` after the fact's
 hand-offs, main's order; #10082's head 0d2156a2 gave them after it, the REGRESSION of
 `origin/infra-6532/held-release-test-10082` 31b64a10 against main's 29a37362): the core's `Settle`; the engine's acts at
-the end of its apply and the hand-offs they queued (`mid`: the run ends and starts its effects queued, each start a
-`SettleStart` then the run's start; `startReady`'s start of each ready task; then each queued hand-off, a `SettleStart`
-then `AwaitAgent`, a free agent's start then a `SettleStart` and the run's start); `AgentAvailable` at the issue's
-generation; then the engine's acts after it (`post`: that apply's own end, and the hand-offs it queues). Each act that
-writes a task, a run or other state the core loads is a `CloseAct` case citing its Go (with the engine writes
-`readyJoin`, `moved`, `clearHandoff`, `stopTask`, `childrenHold`); `CloseAct`'s docstring names the frame. `CloseAct`
-admits each act before and after the `AgentAvailable`, so the guarantee covers both orders. The starts the fact owes
-the core run from `mid` through the `AgentAvailable` into `post` (`CloseOK`, over `ActsThen`), so between two acts a
-ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent until its hand-off.
-`ProgressCloseActs.lean` reaches that state and checks the close's contract in both orders: with the fix the release
-starts the held start the ready task queued behind (`ActsControl.closeU_ok`, `between_acts`, `acts_hold`,
-`acts_release`); before it both wait with no running step (`regression_ok`, `regression_hold`). The stop of a lost role
-and the hold of a start on the issue's children are holds, which `AtWrites NoHolds` takes at every write of the fact,
-its acts', `mid`'s and `post`'s.
+the end of its apply and every hand-off they queued (`mid`, each a `CloseAct`: the run ends and starts its effects
+queued, each start a `SettleStart` then the run's start; `startReady`'s start of each ready task; then each queued
+hand-off, a `SettleStart` then `AwaitAgent`, a free agent's start then a `SettleStart` and the run's start);
+`AgentAvailable` at the issue's generation, with no start owed (`CloseOK`: `ActsOK` over `mid`); then that apply's own
+end (`post`, each an `AvailAct`: the start of each held start it released, a `SettleStart` then the run's start;
+`AvailAct`'s docstring states the assumption, until HeldReleaseFix's head lands, that the apply queues no hand-off).
+Each act that writes a task, a run or other state the core loads is a `CloseAct` case citing its Go (with the engine
+writes `readyJoin`, `moved`, `clearHandoff`, `stopTask`, `childrenHold`); `CloseAct`'s docstring names the frame.
+Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
+until its hand-off. The stop of a lost role and the hold of a start on the issue's children are holds, which
+`AtWrites NoHolds` takes at every write of the fact, its acts', `mid`'s and `post`'s.
+
+M2 (a task waiting for its agent on a held start) needs a blocker (`Blocked`: a running step, or an earlier held start,
+holds the agent; Main, 2026-12-19): a held start whose agent is free is no move. The close's `AgentAvailable` leaves
+every held start blocked (`agentAvailable_blocked`, [ProgressHeldBlocked.lean](ProgressHeldBlocked.lean)) and its own
+acts keep that (`Close.close_heldBlocked`). The blockers are well founded: an earlier held start stands at a lower
+index, and every chain ends in a running step ([ProgressHeldChain.lean](ProgressHeldChain.lean): `earlier_wf`,
+`no_self_block`, `chain_ends`). A form that needed a running step would be false in a state `Inv` admits (`EH.route`,
+`EH.t_moves_only_held`; `agentsMatch` is not transitive), and the blocker form gives every task there its move
+(`EH.blocker_moves`). `ProgressCloseActs.lean` is the control of the order and the plant of the order before the fix:
+with the fix the release starts the held start the ready task queued behind (`ActsControl.closeU_ok`, `between_acts`,
+`acts_hold`, `acts_release`, `acts_progress`); the close's contract refuses the order before the fix
+(`regression_refused`), under which nothing blocks the held start at the close's end and guarantee 1 is false
+(`regression_ok`, `regression_hold`, `preFix_refuted`). An agent held by children leaves its held start with no
+blocker, a hold `AtWrites NoHolds` takes (`Holds.agent_held_cx`).
 
 The premises are the loader's contract `InvL` (`ContractL`, every part of the proof's `Contract` but `OwesApart`, its
 part `NoMergeWaits` among them: no held start is a merge's, which every core event keeps (`waitAgent_keeps`), every
