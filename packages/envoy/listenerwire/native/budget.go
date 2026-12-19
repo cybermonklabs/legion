@@ -204,18 +204,14 @@ func StoredReadItemBytes(item StoredReadItem) (int64, error) {
 }
 
 // StoredReadItemMaxBytes is the most bytes one item of a page takes for a stored envelope of
-// envelopeBytes bytes, computed from the codec: seq at JSONSequenceMax's digits; subject at
-// SubjectMaxBytes with every byte at its longest JSON escape, six bytes (\u00xx); stored_at at 30
-// characters; and the envelope's base64, four characters for every three bytes or part of three.
-// An envelope size whose bound passes JSONSequenceMax is refused (checkBudget).
+// envelopeBytes bytes: StoredReadItemFixedMaxBytes and the envelope's base64, four characters for
+// every three bytes or part of three. An envelope size whose bound passes JSONSequenceMax is
+// refused (checkBudget).
 func StoredReadItemMaxBytes(envelopeBytes int64) (int64, error) {
 	if envelopeBytes < 0 || envelopeBytes > JSONSequenceMax {
 		return 0, fmt.Errorf("native: %d is not a byte count", envelopeBytes)
 	}
-	const shape = `{"seq":,"subject":"","stored_at":"","envelope":""}`
-	digits := len(strconv.FormatInt(JSONSequenceMax, 10))
-	stamp := len("2006-01-02T15:04:05.999999999Z")
-	return checkBudget(int64(len(shape)+digits+6*SubjectMaxBytes+stamp)+4*((envelopeBytes+2)/3), "envelope size", envelopeBytes)
+	return checkBudget(StoredReadItemFixedMaxBytes+4*((envelopeBytes+2)/3), "envelope size", envelopeBytes)
 }
 
 // StoredReadPageBudgetBytes is the page budget for the source limit: page metadata at

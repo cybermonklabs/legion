@@ -1,5 +1,6 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
-import { isWholeNumber, readNativeJson, wholeNumberText } from "./envoy-native-text";
+import { RecordReader } from "./envoy-native-record-reader";
+import { wholeNumberText } from "./envoy-native-text";
 
 /**
  * The canonical answer the role service gives a role receipt, and its decoder. The Go twin is in
@@ -42,20 +43,6 @@ const OUTCOME_FIELDS = {
   refused: "reason",
 } as const satisfies Record<RoleReceiptOutcome, string>;
 
-/** The fields of an answer as its JSON holds them, before any is read. */
-interface AnswerFields {
-  readonly protocol?: unknown;
-  readonly outcome?: unknown;
-  readonly receipt_seq?: unknown;
-  readonly position?: unknown;
-  readonly retry_after_ms?: unknown;
-  readonly reason?: unknown;
-}
-
-function isOutcome(value: unknown): value is RoleReceiptOutcome {
-  return typeof value === "string" && (ROLE_RECEIPT_OUTCOMES as readonly string[]).includes(value);
-}
-
 function jsonNumber(value: bigint | number): string {
   return wholeNumberText(value, JSON_SEQUENCE_MAX);
 }
@@ -80,54 +67,46 @@ export function encodeRoleReceiptAnswer(answer: RoleReceiptAnswer): string {
   }
 }
 
-function wholeNumber(value: unknown): bigint | undefined {
-  return isWholeNumber(value, JSON_SEQUENCE_MAX) ? BigInt(value) : undefined;
+/** The answer `reader` holds, refusing one the library must not act on. */
+function readAnswer(reader: RecordReader): RoleReceiptAnswer {
+  reader.protocol(ROLE_RECEIPT_PROTOCOL);
+  const outcome = reader.oneOf("outcome", ROLE_RECEIPT_OUTCOMES);
+  for (const [other, field] of Object.entries(OUTCOME_FIELDS)) {
+    if (other !== outcome && reader.has(field)) reader.fail(`a ${outcome} carries ${field}`);
+  }
+  const receiptSeq = BigInt(reader.integer("receipt_seq"));
+  switch (outcome) {
+    case "success": {
+      const position = BigInt(reader.integer("position"));
+      if (position < receiptSeq) reader.fail("position is below receipt_seq");
+      return { outcome, receipt_seq: receiptSeq, position };
+    }
+    case "retry":
+      return {
+        outcome,
+        receipt_seq: receiptSeq,
+        retry_after_ms: reader.integer("retry_after_ms", JSON_SEQUENCE_MAX, 1),
+      };
+    case "refused":
+      return {
+        outcome,
+        receipt_seq: receiptSeq,
+        reason: reader.oneOf("reason", ROLE_RECEIPT_REFUSALS),
+      };
+  }
 }
 
 /**
- * The answer `text` holds, or undefined for one the library must not act on: not a JSON object,
- * another protocol, an unknown outcome, a missing or malformed field, a field of another outcome,
- * a success whose position is below its receipt, a retry interval of 0, or a refusal of another
- * reason. A number is a whole number from 0 to JSON_SEQUENCE_MAX, read as `readNativeJson` reads
- * one.
+ * The answer `body` holds, from its bytes or its text, or undefined for one the library must not
+ * act on: not UTF-8, not a JSON object, another protocol, an unknown outcome, a missing or malformed
+ * field, a field of another outcome, a success whose position is below its receipt, a retry
+ * interval of 0, or a refusal of another reason. A field no outcome names is not read. A number is
+ * a whole number from 0 to JSON_SEQUENCE_MAX, read as `readNativeJson` reads one.
  */
-export function decodeRoleReceiptAnswer(text: string): RoleReceiptAnswer | undefined {
-  let value: unknown;
+export function decodeRoleReceiptAnswer(body: string | Uint8Array): RoleReceiptAnswer | undefined {
   try {
-    value = readNativeJson(text);
+    return readAnswer(RecordReader.parse("role receipt answer", body));
   } catch {
     return undefined;
-  }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const fields = value as AnswerFields;
-  if (fields.protocol !== ROLE_RECEIPT_PROTOCOL) return undefined;
-  const outcome = fields.outcome;
-  if (!isOutcome(outcome)) return undefined;
-  for (const [other, field] of Object.entries(OUTCOME_FIELDS)) {
-    if (other !== outcome && field in fields) return undefined;
-  }
-  const receiptSeq = wholeNumber(fields.receipt_seq);
-  if (receiptSeq === undefined) return undefined;
-  switch (outcome) {
-    case "success": {
-      const position = wholeNumber(fields.position);
-      if (position === undefined || position < receiptSeq) return undefined;
-      return { outcome, receipt_seq: receiptSeq, position };
-    }
-    case "retry": {
-      const interval = wholeNumber(fields.retry_after_ms);
-      if (interval === undefined || interval < 1n) return undefined;
-      return { outcome, receipt_seq: receiptSeq, retry_after_ms: Number(interval) };
-    }
-    case "refused": {
-      const reason = fields.reason;
-      if (
-        typeof reason !== "string" ||
-        !(ROLE_RECEIPT_REFUSALS as readonly string[]).includes(reason)
-      ) {
-        return undefined;
-      }
-      return { outcome, receipt_seq: receiptSeq, reason: reason as RoleReceiptRefusal };
-    }
   }
 }

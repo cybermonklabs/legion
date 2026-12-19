@@ -1,9 +1,9 @@
 import { TMUX_LAYOUT_MAX } from "./dispatch-api-constants";
-import { hasControlCharacter } from "./dispatch-href";
 import { utf8Bytes } from "./dispatch-text-rules";
-import { envoyTopicDigest } from "./envoy-native-context-records";
+import { ENVOY_CONTEXT_MAX_TOPICS, envoyTopicDigest } from "./envoy-native-context-records";
 import { textDigest } from "./envoy-native-digest";
-import { isStreamId, JSON_SEQUENCE_MAX, parseCanonicalTime } from "./envoy-native-frames";
+import { isStreamId } from "./envoy-native-frames";
+import { bodyText, encodeRecord, RecordReader } from "./envoy-native-record-reader";
 import {
   ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
   ENVOY_POSITIONS_BUCKET,
@@ -22,9 +22,6 @@ import {
   GO_SPACE_CLASS,
   isDigestHex,
   isRandomId,
-  isWellFormedText,
-  isWholeNumber,
-  readNativeJson,
   textBytes,
 } from "./envoy-native-text";
 import { sha256Hex } from "./sha256";
@@ -35,15 +32,16 @@ import { SUBJECT_MAX_BYTES } from "./subject";
  * libraries share: a client instance's presence in `envoy_presence`, a session's positions in
  * `envoy_session_positions` and a session's transfer state and its topic keys in `envoy_transfers`,
  * with their keys and the predecessor-progress key of `envoy_session_positions`. Each is a JSON
- * object with snake_case names. A decoder here refuses an unknown protocol version, a missing
- * field, a field it does not know and a value past its bound; the Go twins in
- * `packages/envoy/listenerwire/native` (`presence.go`, `position.go`, `transfer.go`) encode the
- * same objects in one fixed field order, and the presence, native position and transfer encoders
- * here write the same bytes. A transfer state is JSON in the rules of the context records (`v`
- * first, no white space, digests of 64 lowercase hexadecimal characters, ids of 32, whole numbers
- * in decimal, times as their canonical RFC 3339 text in UTC, and every other string a word of this
- * module). `fixtures/envoy-native/presence.json`, `position.json` and `transfer.json` hold both
- * languages to the same bytes. Every constant here is written into Go by
+ * object with snake_case names. A decoder here takes a record's bytes or its text and reads it with
+ * `RecordReader` (`envoy-native-record-reader.ts`), refusing a body that is not UTF-8, an unknown
+ * protocol version, a missing field, a field it does not know and a value past its bound; the Go
+ * twins in `packages/envoy/listenerwire/native` (`presence.go`, `position.go`, `transfer.go`)
+ * encode the same objects in one fixed field order, and the presence, native position and transfer
+ * encoders here write the same bytes. A transfer state is JSON in the rules of the context records
+ * (`v` first, no white space, digests of 64 lowercase hexadecimal characters, ids of 32, whole
+ * numbers in decimal, times as their canonical RFC 3339 text in UTC, and every other string a word
+ * of this module). `fixtures/envoy-native/presence.json`, `position.json` and `transfer.json` hold
+ * both languages to the same bytes. Every constant here is written into Go by
  * `scripts/gen-go-envoy-native-records.ts`.
  */
 
@@ -128,7 +126,7 @@ export const ENVOY_TRANSFER_TOPIC_KEY_TOKEN = "t" as const;
 /** The domain tag of a transfer's tkey (`textDigest`) over the session id and the transfer id. */
 export const ENVOY_TRANSFER_KEY_TAG = "envoy-transfer-key-v1" as const;
 /** The most followed subjects a committed transfer names: a context's topic limit. */
-export const ENVOY_TRANSFER_MAX_TOPICS = 256;
+export const ENVOY_TRANSFER_MAX_TOPICS = ENVOY_CONTEXT_MAX_TOPICS;
 /** The longest role-side cut's identity, in bytes of visible ASCII. */
 export const ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES = 256;
 
@@ -198,171 +196,9 @@ export const ENVOY_TRANSFER_MAX_BYTES = ENVOY_TRANSFER_ACTIVATED_MAX_BYTES;
 export const ENVOY_VISIBLE_ASCII_PATTERN = /^[\x21-\x7e]+$/;
 /** One capability word a session advertises (`aside`, `btw`, `steer`, `shell-input`). */
 export const ENVOY_CAPABILITY_PATTERN = /^[a-z][a-z0-9-]*$/;
-/** Go's zero time, which a Go record writes for no time at all. */
-const GO_ZERO_TIME = "0001-01-01T00:00:00Z";
 /** A character no followed subject holds: a control character as Go's `unicode.IsControl` reads
  *  one, or white space as its `unicode.IsSpace` does. */
 const BLANK_OR_CONTROL = new RegExp(`[\\p{Cc}${GO_SPACE_CLASS}]`, "u");
-/** The field a presence or position names its protocol version in, and the one a record in the
- *  context records' JSON rules, a transfer state, names its version in. */
-const PROTOCOL_FIELD = "protocol";
-const VERSION_FIELD = "v";
-
-type Fields = Record<string, unknown>;
-
-/** U+2028 and U+2029, which Go's encoding/json escapes in every string and JSON.stringify writes
- *  as they are. */
-const LINE_SEPARATORS = /[\u2028\u2029]/g;
-
-/**
- * `wire`, a record's fields in its Go wire struct's order, as Go's `encodeRecord` (`records.go`)
- * writes it: encoding/json with HTML escaping off and no trailing newline. JSON.stringify writes
- * the same text for every value a record holds (the fields in the order they were set, an
- * undefined one left out, whole numbers in decimal, and each string with `\"`, `\\`, `\b`, `\f`,
- * `\n`, `\r`, `\t`, every other code point below U+0020 as `\u00xx` in lowercase hexadecimal, and
- * `<`, `>` and `&` as they are), but for U+2028 and U+2029, which only a string can hold and Go
- * escapes. A lone surrogate, which has no UTF-8 encoding and which Go refuses, comes out as its
- * escape, which every decoder here refuses.
- */
-function encodeRecord(wire: Fields): string {
-  return JSON.stringify(wire).replace(LINE_SEPARATORS, (separator) =>
-    separator === "\u2028" ? "\\u2028" : "\\u2029"
-  );
-}
-
-class RecordReader {
-  private constructor(
-    readonly what: string,
-    private readonly fields: Fields
-  ) {}
-
-  static parse(what: string, text: string, maxBytes?: number): RecordReader {
-    if (maxBytes !== undefined && utf8Bytes(text) > maxBytes) {
-      throw new Error(`${what}: an encoding longer than ${maxBytes} bytes`);
-    }
-    let value: unknown;
-    try {
-      value = readNativeJson(text);
-    } catch (error) {
-      throw new Error(`${what}: not JSON: ${(error as Error).message}`);
-    }
-    return RecordReader.of(what, value);
-  }
-
-  static of(what: string, value: unknown): RecordReader {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
-      throw new Error(`${what}: not a JSON object`);
-    }
-    return new RecordReader(what, value as Fields);
-  }
-
-  fail(reason: string): never {
-    throw new Error(`${this.what}: ${reason}`);
-  }
-
-  /** Refuses a field outside required and optional, and a missing required one. */
-  keys(required: readonly string[], optional: readonly string[] = []): this {
-    for (const key of Object.keys(this.fields)) {
-      if (!required.includes(key) && !optional.includes(key)) this.fail(`unknown field ${key}`);
-    }
-    for (const key of required) {
-      if (!(key in this.fields)) this.fail(`missing field ${key}`);
-    }
-    return this;
-  }
-
-  has(key: string): boolean {
-    return key in this.fields;
-  }
-
-  protocol(version: number): void {
-    const value = this.fields[PROTOCOL_FIELD];
-    if (value !== version) this.fail(`unknown protocol version ${JSON.stringify(value)}`);
-  }
-
-  /** Refuses a record in the context records' JSON rules whose `v` is not `version`. */
-  version(version: number): void {
-    const value = this.fields[VERSION_FIELD];
-    if (value !== version) this.fail(`unknown version ${JSON.stringify(value)}`);
-  }
-
-  /** A text field: well-formed, with no control character, of at most max bytes. */
-  text(key: string, max: number, nonEmpty = false): string {
-    const value = this.fields[key];
-    if (typeof value !== "string") this.fail(`${key} is not a string`);
-    if (!isWellFormedText(value) || hasControlCharacter(value)) {
-      this.fail(`${key} holds a control character or no UTF-8 encoding`);
-    }
-    if (utf8Bytes(value) > max) this.fail(`${key} is longer than ${max} bytes`);
-    if (nonEmpty && value === "") this.fail(`${key} is empty`);
-    return value;
-  }
-
-  matching(key: string, valid: (value: string) => boolean, what: string): string {
-    const value = this.fields[key];
-    if (typeof value !== "string" || !valid(value)) this.fail(`${key} is not ${what}`);
-    return value;
-  }
-
-  /** One word of `values`. */
-  oneOf<T extends string>(key: string, values: readonly T[]): T {
-    const value = this.fields[key];
-    if (!(values as readonly unknown[]).includes(value)) {
-      this.fail(`${key} ${JSON.stringify(value)} is none of ${values.join(", ")}`);
-    }
-    return value as T;
-  }
-
-  /** A field of visible ASCII alone, of at most max bytes. */
-  visibleText(key: string, max: number, what: string): string {
-    return this.matching(
-      key,
-      (value) => value.length <= max && ENVOY_VISIBLE_ASCII_PATTERN.test(value),
-      what
-    );
-  }
-
-  streamIdentity(key: string): string {
-    return this.matching(key, isStreamId, "a stream identity");
-  }
-
-  /** A session id of the native path, which presence and a transfer name. */
-  session(key: string): string {
-    return this.matching(key, isNativeSessionId, "a session id of the native path");
-  }
-
-  /** A whole number from 0 to max. */
-  integer(key: string, max = JSON_SEQUENCE_MAX): number {
-    const value = this.fields[key];
-    if (!isWholeNumber(value, max)) this.fail(`${key} is not a whole number from 0 to ${max}`);
-    return value;
-  }
-
-  boolean(key: string): boolean {
-    const value = this.fields[key];
-    if (typeof value !== "boolean") this.fail(`${key} is not true or false`);
-    return value;
-  }
-
-  /** A time's canonical text (`parseCanonicalTime`) other than Go's zero time. */
-  time(key: string): string {
-    return this.matching(
-      key,
-      (value) => value !== GO_ZERO_TIME && parseCanonicalTime(value) !== undefined,
-      "a canonical RFC 3339 time in UTC"
-    );
-  }
-
-  array(key: string): readonly unknown[] {
-    const value = this.fields[key];
-    if (!Array.isArray(value)) this.fail(`${key} is not a list`);
-    return value;
-  }
-
-  object(key: string): RecordReader {
-    return RecordReader.of(`${this.what} ${key}`, this.fields[key]);
-  }
-}
 
 /** `sid`, refused unless it is a session id of the native path. */
 function sessionId(sid: string): string {
@@ -465,8 +301,8 @@ function decodeTmuxPlace(reader: RecordReader): EnvoyTmuxPlace {
   };
 }
 
-export function decodeEnvoyPresence(text: string): EnvoyPresence {
-  const reader = RecordReader.parse("presence", text).keys(
+export function decodeEnvoyPresence(body: string | Uint8Array): EnvoyPresence {
+  const reader = RecordReader.parse("presence", body).keys(
     [
       "protocol",
       "session_id",
@@ -677,8 +513,8 @@ export function registrationStream(identity: string): string {
   return sha256Hex(textBytes(identity));
 }
 
-export function decodeEnvoyLegacyPosition(text: string): EnvoyLegacyPosition {
-  const reader = RecordReader.parse("legacy position", text).keys([
+export function decodeEnvoyLegacyPosition(body: string | Uint8Array): EnvoyLegacyPosition {
+  const reader = RecordReader.parse("legacy position", body).keys([
     "protocol",
     "source_stream_id",
     "source_seq",
@@ -691,8 +527,8 @@ export function decodeEnvoyLegacyPosition(text: string): EnvoyLegacyPosition {
   };
 }
 
-export function decodeEnvoyNativePosition(text: string): EnvoyNativePosition {
-  const reader: RecordReader = RecordReader.parse("native position", text).keys(
+export function decodeEnvoyNativePosition(body: string | Uint8Array): EnvoyNativePosition {
+  const reader: RecordReader = RecordReader.parse("native position", body).keys(
     [
       "protocol",
       "mailbox_stream_id",
@@ -896,7 +732,7 @@ export function parseEnvoyTransitionReason(reason: string): string | undefined {
  *  (`BLANK_OR_CONTROL`). */
 function isFollowedSubject(subject: string): boolean {
   if (!subject.startsWith("notifications.") || utf8Bytes(subject) > SUBJECT_MAX_BYTES) return false;
-  if (!isWellFormedText(subject) || BLANK_OR_CONTROL.test(subject)) return false;
+  if (BLANK_OR_CONTROL.test(subject)) return false;
   const tokens = subject.split(".");
   return tokens.every(
     (token, i) =>
@@ -906,19 +742,20 @@ function isFollowedSubject(subject: string): boolean {
   );
 }
 
-/** The followed subject a transfer's topic key of `topic` holds, its value: refused unless it is a
- *  followed subject, at most SUBJECT_MAX_BYTES, whose topic digest is `topic`. The Go twin is
- *  `native.DecodeTransferTopic`. */
-export function decodeEnvoyTransferTopic(value: string, topic: string): string {
-  if (!isFollowedSubject(value)) {
+/** The followed subject a transfer's topic key of `topic` holds, its value, from its bytes or its
+ *  text: refused unless it is UTF-8 and a followed subject, at most SUBJECT_MAX_BYTES, whose topic
+ *  digest is `topic`. The Go twin is `native.DecodeTransferTopic`. */
+export function decodeEnvoyTransferTopic(value: string | Uint8Array, topic: string): string {
+  const subject = bodyText("transfer topic", value);
+  if (!isFollowedSubject(subject)) {
     throw new Error(
-      `transfer topic: ${JSON.stringify(value)} is not a subject under notifications.`
+      `transfer topic: ${JSON.stringify(subject)} is not a subject under notifications.`
     );
   }
-  if (envoyTopicDigest(value) !== topic) {
+  if (envoyTopicDigest(subject) !== topic) {
     throw new Error(`transfer topic: the subject's topic digest is not ${JSON.stringify(topic)}`);
   }
-  return value;
+  return subject;
 }
 
 function decodeProfile(reader: RecordReader): EnvoyTransferProfile {
@@ -964,8 +801,8 @@ const TRANSFER_COMMIT_FIELDS = ["start", "floor_unknown", "topics", "transition"
  * cut; an `open` or `activated` state carries all three; `floor_unknown` carries its `reason`, and
  * a reason comes with nothing else. An encoding past ENVOY_TRANSFER_MAX_BYTES is refused.
  */
-export function decodeEnvoyTransfer(text: string): EnvoyTransfer {
-  const reader = RecordReader.parse("transfer", text, ENVOY_TRANSFER_MAX_BYTES);
+export function decodeEnvoyTransfer(body: string | Uint8Array): EnvoyTransfer {
+  const reader = RecordReader.parse("transfer", body, ENVOY_TRANSFER_MAX_BYTES);
   reader.version(ENVOY_TRANSFER_VERSION);
   const state = reader.oneOf("state", ENVOY_TRANSFER_STATES);
   const committed = state !== "prepared" && state !== "aborted";
@@ -1008,9 +845,10 @@ export function decodeEnvoyTransfer(text: string): EnvoyTransfer {
     transition: decodeTransition(reader.object("transition")),
   };
   if (!opened) return { v, state: "committed", ...commit };
-  const cut = reader.visibleText(
+  const cut = reader.matching(
     "role_cut",
-    ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES,
+    (value) =>
+      value.length <= ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES && ENVOY_VISIBLE_ASCII_PATTERN.test(value),
     "a role-side cut's identity"
   );
   return { v, state, ...commit, role_cut: cut };

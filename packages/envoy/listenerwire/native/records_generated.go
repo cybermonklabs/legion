@@ -11,6 +11,9 @@ const (
 	DeadLetterFormInherited = "inherited"
 )
 
+// deadLetterForms is every form, in DEAD_LETTER_FORMS's order.
+var deadLetterForms = []string{DeadLetterFormSession, DeadLetterFormRole, DeadLetterFormInherited}
+
 type DeadLetter struct {
 	Form            string                  `json:"form"`
 	Identity        DeadLetterCopyIdentity  `json:"identity"`

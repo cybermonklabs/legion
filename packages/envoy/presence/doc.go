@@ -1,7 +1,6 @@
 // Package presence holds the operations on the envoy_presence bucket: the one write of a client
-// instance's presence (Write), and the Legion daemon's read of a session's presence (ReadSession)
-// and conditional stop of an ended process's presence (StopIf), which replace its calls to the
-// listener's registry read and conditional session delete.
+// instance's presence (Write), and, for the Legion daemon, the read of a session's presence
+// (ReadSession) and the conditional stop of an ended process's presence (StopIf).
 //
 // Every key and value is listenerwire/native's: PresenceKey names an instance's key and
 // EncodePresence writes its value, so the bridge, the client libraries and the daemon read and
@@ -15,5 +14,6 @@
 // (internal/kvpublish), so a native session's account, which has no JetStream, can write its own
 // presence; it carries no Nats-Msg-Id, since a key-value write takes no publication id, so writing
 // a record the key held before is stored again rather than answered as a duplicate. ReadSession
-// and StopIf take the caller's JetStream client.
+// and StopIf take the caller's JetStream client, and StopIf's delete publishes to its key's subject
+// on that client's connection as Write does.
 package presence

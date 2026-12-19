@@ -308,7 +308,7 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 	}
 	fields := reflect.ValueOf(want)
 	for i := range fields.NumField() {
-		if fields.Field(i).IsZero() {
+		if fields.Field(i).IsZero() && fields.Field(i).Type().Size() != 0 {
 			t.Fatalf("the envelope's field %s is not set; set it, so the copy is held to carry it", fields.Type().Field(i).Name)
 		}
 	}

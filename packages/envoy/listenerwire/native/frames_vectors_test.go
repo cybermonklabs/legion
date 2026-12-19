@@ -89,6 +89,18 @@ type frameVectors struct {
 		} `json:"decoded"`
 		Refused bool `json:"refused"`
 	} `json:"catchup_gaps"`
+	GapMarkerHeaders []struct {
+		Name   string `json:"name"`
+		Header string `json:"header"`
+		Value  string `json:"value"`
+		OK     bool   `json:"ok"`
+	} `json:"gap_marker_headers"`
+	GapLossRecordKeys []struct {
+		Name    string `json:"name"`
+		Loss    string `json:"loss"`
+		Key     string `json:"key"`
+		Refused bool   `json:"refused"`
+	} `json:"gap_loss_record_keys"`
 	SessionServiceFrameHeaderBaseBytes int `json:"session_service_frame_header_base_bytes"`
 	RoleServiceFrameHeaderMaxBytes     int `json:"role_service_frame_header_max_bytes"`
 	ServiceFrameHeaderBounds           []struct {
@@ -161,13 +173,14 @@ func contextIDsOf(headers native.Headers) int {
 // session catch-up frame carrying the read's retention gap, which it gives before its copy, with
 // a refusal of each header alone and of a first sequence other than its own. Each output is
 // byte-equal to the TypeScript twin's, in its field order, and each built frame keeps the bound of
-// the cap its copy's contexts were written under; the largest session frame with no contexts,
-// which carries the retention gap, is exactly SessionServiceFrameHeaderBaseBytes.
+// the cap its copy's contexts were written under; the largest session frame but its
+// Envoy-Session-Contexts line, which carries the retention gap, is exactly
+// SessionServiceFrameHeaderBaseBytes.
 func TestFrameVectors(t *testing.T) {
 	var vectors frameVectors
 	readVectors(t, "frames", &vectors)
-	atLeast(t, "builds", len(vectors.Builds), 23)
-	atLeast(t, "decodes", len(vectors.Decodes), 90)
+	atLeast(t, "builds", len(vectors.Builds), 24)
+	atLeast(t, "decodes", len(vectors.Decodes), 105)
 	atLeast(t, "catch-up gaps", len(vectors.CatchupGaps), 17)
 	atLeast(t, "service frame header bounds", len(vectors.ServiceFrameHeaderBounds), 4)
 	largestRole, largestSession, largestSessionBase := 0, 0, 0
@@ -208,11 +221,12 @@ func TestFrameVectors(t *testing.T) {
 			switch ids {
 			case 0:
 				largestRole = max(largestRole, size)
-				if strings.HasPrefix(in.Stored.Subject, native.SessionMailboxPrefix) {
-					largestSessionBase = max(largestSessionBase, size)
-				}
 			case 64:
 				largestSession = max(largestSession, size)
+			}
+			if ids > 0 {
+				base := slices.DeleteFunc(slices.Clone(headers), func(field native.HeaderField) bool { return field.Name == native.HeaderSessionContexts })
+				largestSessionBase = max(largestSessionBase, encodedSize(t, base))
 			}
 			frame, err := native.DecodeFrame(headers.Map())
 			if err != nil {
@@ -242,7 +256,7 @@ func TestFrameVectors(t *testing.T) {
 	}
 	formula := native.SessionServiceFrameHeaderBaseBytes + len(native.HeaderSessionContexts) + len(": ") + 65*64 - 1 + len("\r\n")
 	if largestSessionBase != native.SessionServiceFrameHeaderBaseBytes {
-		t.Errorf("the largest built session frame of no contexts is %d bytes, want SessionServiceFrameHeaderBaseBytes %d", largestSessionBase, native.SessionServiceFrameHeaderBaseBytes)
+		t.Errorf("the largest built session frame but its %s line is %d bytes, want SessionServiceFrameHeaderBaseBytes %d", native.HeaderSessionContexts, largestSessionBase, native.SessionServiceFrameHeaderBaseBytes)
 	}
 	if bound, err := native.ServiceFrameHeaderMaxBytes(64); err != nil || largestSession != formula || bound != formula || native.SessionServiceFrameHeaderBaseBytes != vectors.SessionServiceFrameHeaderBaseBytes {
 		t.Errorf("the largest built frame of 64 contexts is %d bytes, its bound %d (%v); want both %d", largestSession, bound, err, formula)
@@ -400,5 +414,76 @@ func TestGapDigestVectors(t *testing.T) {
 				t.Fatalf("digest %s (%v), want %s", digest, err, vector.Digest)
 			}
 		})
+	}
+}
+
+// TestGapMarkerHeaderVectors runs the committed values of the two headers a context_unknown marker
+// alone carries: each is exactly 64 lowercase hexadecimal characters, and upper case, another
+// length, a leading space, a prefix, an empty value and a character past f are refused.
+func TestGapMarkerHeaderVectors(t *testing.T) {
+	var vectors frameVectors
+	readVectors(t, "frames", &vectors)
+	atLeast(t, "gap marker headers", len(vectors.GapMarkerHeaders), 14)
+	taken := map[string]map[bool]bool{native.HeaderGapContext: {}, native.HeaderGapLoss: {}}
+	for _, vector := range vectors.GapMarkerHeaders {
+		t.Run(vector.Header+": "+vector.Name, func(t *testing.T) {
+			valid := native.ValidGapLossHeader
+			if vector.Header == native.HeaderGapContext {
+				valid = native.ValidGapContextHeader
+			}
+			if got := valid(vector.Value); got != vector.OK {
+				t.Fatalf("%s %q taken = %v, want %v", vector.Header, vector.Value, got, vector.OK)
+			}
+		})
+		taken[vector.Header][vector.OK] = true
+	}
+	for header, oks := range taken {
+		if !oks[true] || !oks[false] {
+			t.Errorf("%s has no taken or no refused vector", header)
+		}
+	}
+}
+
+// TestGapLossRecordKeyVectors runs the committed record keys of the loss form: each loss identity
+// has its key, a later loss of the same context another, a loss identity that is not 64 lowercase
+// hexadecimal characters is refused, and the context_unknown markers of one loss in two mailboxes,
+// whose ids differ, decode to one key.
+func TestGapLossRecordKeyVectors(t *testing.T) {
+	var vectors frameVectors
+	readVectors(t, "frames", &vectors)
+	atLeast(t, "gap loss record keys", len(vectors.GapLossRecordKeys), 5)
+	for _, vector := range vectors.GapLossRecordKeys {
+		t.Run(vector.Name, func(t *testing.T) {
+			key, err := native.GapLossRecordKey(vector.Loss)
+			if vector.Refused {
+				if err == nil {
+					t.Fatalf("GapLossRecordKey(%q) = %s, want a refusal", vector.Loss, key)
+				}
+				return
+			}
+			if err != nil || key != vector.Key {
+				t.Fatalf("GapLossRecordKey(%q) = %s (%v), want %s", vector.Loss, key, err, vector.Key)
+			}
+		})
+	}
+	var markers fanoutMarkerVectors
+	readVectors(t, "frames", &markers)
+	keys, ids := map[string]bool{}, map[string]bool{}
+	for _, vector := range markers.FanoutMarkers {
+		if vector.Input.Kind != native.GapKindContextUnknown {
+			continue
+		}
+		frame, err := native.DecodeFrame(headersOf(append(slices.Clone(vector.Headers), vector.Republish...)).Map())
+		if err != nil || frame.Item.Gap == nil {
+			t.Fatalf("%s: decodes to %+v (%v), want a context_unknown gap", vector.Name, frame.Item, err)
+		}
+		key, err := native.GapLossRecordKey(frame.Item.Gap.Loss)
+		if err != nil {
+			t.Fatalf("%s: %v", vector.Name, err)
+		}
+		keys[key], ids[vector.ID] = true, true
+	}
+	if len(ids) < 2 || len(keys) != 1 {
+		t.Errorf("the context_unknown markers of one loss have %d ids and %d keys, want at least 2 ids and 1 key", len(ids), len(keys))
 	}
 }

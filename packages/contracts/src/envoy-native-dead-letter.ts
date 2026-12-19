@@ -1,106 +1,139 @@
-import { z } from "zod";
-import { isStreamId, JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { utf8Bytes } from "./dispatch-text-rules";
+import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { encodeRecord, RecordReader } from "./envoy-native-record-reader";
 import {
   AGENT_INPUT_REFUSAL_CASES,
   AGENT_INPUT_REFUSED,
+  type AgentInputRefusalCase,
   deadLetterSubject,
   isContextId,
-  isNativeSessionId,
   isSubjectToken,
   parseSessionMailboxSubject,
   roleMailboxSubject,
-  sessionMailboxSubject,
 } from "./envoy-native-subjects";
-import { isWellFormedText, readNativeJson, textBytes } from "./envoy-native-text";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 export const DEAD_LETTER_FORMS = ["session", "role", "inherited"] as const;
 
-const text = z.string().min(1).refine(isWellFormedText);
-const context = text.refine(isContextId);
-const session = text.refine(isNativeSessionId);
-const subject = text.refine(
-  (value) => textBytes(value).length <= SUBJECT_MAX_BYTES && value.split(".").every(isSubjectToken)
-);
-const identity = z.strictObject({
-  context: context.optional(),
-  mailbox_subject: subject,
-  mailbox_seq: z.number().int().min(1).max(JSON_SEQUENCE_MAX),
-});
-const reason = z
-  .strictObject({
-    kind: text,
-    case: z.literal(AGENT_INPUT_REFUSAL_CASES).optional(),
-  })
-  .refine((value) =>
-    value.kind === AGENT_INPUT_REFUSED ? value.case !== undefined : value.case === undefined
-  );
-const senderRouting = z.strictObject({ session_id: text, subject });
-const common = {
-  identity,
-  mailbox_stream_id: text.refine(isStreamId),
-  reason,
-  sender_routing: senderRouting,
-};
-const schema = z
-  .discriminatedUnion("form", [
-    z.strictObject({
-      form: z.literal(DEAD_LETTER_FORMS[0]),
-      ...common,
-      recipient: z.strictObject({ session_id: session, context }),
-    }),
-    z.strictObject({
-      form: z.literal(DEAD_LETTER_FORMS[1]),
-      ...common,
-      recipient: z.strictObject({ project: text, role: text }),
-    }),
-    z.strictObject({
-      form: z.literal(DEAD_LETTER_FORMS[2]),
-      ...common,
-      recipient: z.strictObject({ session_id: session, context }),
-    }),
-  ])
-  .superRefine((value, ctx) => {
-    if (value.form === "role") {
-      if (
-        value.identity.context !== undefined ||
-        value.identity.mailbox_subject !==
-          roleMailboxSubject(value.recipient.project, value.recipient.role)
-      ) {
-        ctx.addIssue({
-          code: "custom",
-          message: "role identity does not name its recipient's mailbox",
-        });
-      }
-    } else {
-      deadLetterSubject(value.recipient.session_id, value.recipient.context);
-      if (value.identity.context !== value.recipient.context) {
-        ctx.addIssue({ code: "custom", message: "identity does not name the refusing context" });
-      }
-      const mailbox = parseSessionMailboxSubject(value.identity.mailbox_subject);
-      const ownMailbox = sessionMailboxSubject(value.recipient.session_id, value.recipient.context);
-      if (
-        value.form === "session"
-          ? value.identity.mailbox_subject !== ownMailbox
-          : mailbox === undefined || mailbox.sid === value.recipient.session_id
-      ) {
-        ctx.addIssue({
-          code: "custom",
-          message: "copy mailbox does not match the dead-letter form",
-        });
-      }
-    }
-  });
-
-export type DeadLetter = z.infer<typeof schema>;
-
-export function decodeDeadLetter(body: string): DeadLetter {
-  return schema.parse(readNativeJson(body));
+interface DeadLetterFields {
+  identity: { context?: string; mailbox_subject: string; mailbox_seq: number };
+  mailbox_stream_id: string;
+  reason: { kind: string; case?: AgentInputRefusalCase };
+  sender_routing: { session_id: string; subject: string };
 }
 
-/** Rebuilds the wire object so an extra host field cannot retain the refused payload. */
+export type DeadLetter =
+  | (DeadLetterFields & {
+      form: "session" | "inherited";
+      recipient: { session_id: string; context: string };
+    })
+  | (DeadLetterFields & { form: "role"; recipient: { project: string; role: string } });
+
+const DEAD_LETTER = "dead letter";
+
+function isNonEmpty(value: string): boolean {
+  return value !== "";
+}
+
+/** Whether `value` is a subject a copy came from or a sender is told on: tokens of
+ *  `isSubjectToken`, of at most SUBJECT_MAX_BYTES. */
+function isOriginSubject(value: string): boolean {
+  return utf8Bytes(value) <= SUBJECT_MAX_BYTES && value.split(".").every(isSubjectToken);
+}
+
+/** Decodes a dead letter from its bytes or its text, refusing an incomplete routing or copy
+ *  identity before a position may advance. */
+export function decodeDeadLetter(body: string | Uint8Array): DeadLetter {
+  const reader = RecordReader.parse(DEAD_LETTER, body).keys([
+    "form",
+    "identity",
+    "recipient",
+    "mailbox_stream_id",
+    "reason",
+    "sender_routing",
+  ]);
+  const form = reader.oneOf("form", DEAD_LETTER_FORMS);
+  const identityReader = reader.object("identity");
+  if (form === "role") identityReader.keys(["mailbox_subject", "mailbox_seq"]);
+  else identityReader.keys(["context", "mailbox_subject", "mailbox_seq"]);
+  const identity = {
+    ...(form === "role"
+      ? {}
+      : { context: identityReader.matching("context", isContextId, "a context id") }),
+    mailbox_subject: identityReader.matching(
+      "mailbox_subject",
+      isOriginSubject,
+      "a mailbox subject"
+    ),
+    mailbox_seq: identityReader.integer("mailbox_seq", JSON_SEQUENCE_MAX, 1),
+  };
+  const recipientReader = reader.object("recipient");
+  const reasonReader = reader.object("reason").keys(["kind"], ["case"]);
+  const reason = {
+    kind: reasonReader.matching("kind", isNonEmpty, "a refusal reason"),
+    ...(reasonReader.has("case")
+      ? { case: reasonReader.oneOf("case", AGENT_INPUT_REFUSAL_CASES) }
+      : {}),
+  };
+  if ((reason.kind === AGENT_INPUT_REFUSED) !== (reason.case !== undefined)) {
+    reader.fail("agent_input_refused requires its case, and other reasons carry none");
+  }
+  const routingReader = reader.object("sender_routing").keys(["session_id", "subject"]);
+  const fields = {
+    identity,
+    mailbox_stream_id: reader.streamIdentity("mailbox_stream_id"),
+    reason,
+    sender_routing: {
+      session_id: routingReader.matching("session_id", isNonEmpty, "a sender session id"),
+      subject: routingReader.matching("subject", isOriginSubject, "a sender routing subject"),
+    },
+  };
+  if (form === "role") {
+    recipientReader.keys(["project", "role"]);
+    const recipient = {
+      project: recipientReader.matching("project", isNonEmpty, "a project"),
+      role: recipientReader.matching("role", isNonEmpty, "a role"),
+    };
+    let mailbox: string | undefined;
+    try {
+      mailbox = roleMailboxSubject(recipient.project, recipient.role);
+    } catch {
+      // A project or a role that names no role mailbox leaves none to match.
+    }
+    if (mailbox !== identity.mailbox_subject) {
+      reader.fail("role identity does not name its recipient's mailbox");
+    }
+    return { form, ...fields, recipient };
+  }
+  recipientReader.keys(["session_id", "context"]);
+  const recipient = {
+    session_id: recipientReader.session("session_id"),
+    context: recipientReader.matching("context", isContextId, "a context id"),
+  };
+  try {
+    deadLetterSubject(recipient.session_id, recipient.context);
+  } catch (error) {
+    reader.fail((error as Error).message);
+  }
+  if (identity.context !== recipient.context) {
+    reader.fail("identity does not name the refusing context");
+  }
+  const mailbox = parseSessionMailboxSubject(identity.mailbox_subject);
+  if (
+    mailbox === undefined ||
+    (form === "session"
+      ? mailbox.sid !== recipient.session_id
+      : mailbox.sid === recipient.session_id)
+  ) {
+    reader.fail("copy mailbox does not match the dead-letter form");
+  }
+  return { form, ...fields, recipient };
+}
+
+/** Rebuilds the wire object so an extra host field cannot retain the refused payload, and refuses
+ *  what decodeDeadLetter refuses. */
 export function encodeDeadLetter(value: DeadLetter): string {
-  const wire = {
+  const text = encodeRecord({
     form: value.form,
     identity: {
       ...(value.identity.context === undefined ? {} : { context: value.identity.context }),
@@ -120,11 +153,9 @@ export function encodeDeadLetter(value: DeadLetter): string {
       session_id: value.sender_routing.session_id,
       subject: value.sender_routing.subject,
     },
-  };
-  schema.parse(wire);
-  return JSON.stringify(wire).replace(/[\u2028\u2029]/g, (value) =>
-    value === "\u2028" ? "\\u2028" : "\\u2029"
-  );
+  });
+  decodeDeadLetter(text);
+  return text;
 }
 
 /** The refusing context and source mailbox position make a repeated inherited report idempotent. */

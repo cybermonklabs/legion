@@ -94,4 +94,17 @@ test("source publication id preserves valid ids and distinguishes absent ids", (
     msgIdRefused: false,
   });
   expect(sourcePublicationId("\ud800", "stream", 1n).msgIdRefused).toBe(true);
+  expect(sourcePublicationId(textBytes("id"), "stream", 1n)).toEqual({
+    publicationId: { kind: "msg_id", text: "id" },
+    msgIdRefused: false,
+  });
+  for (const empty of ["", new Uint8Array()]) {
+    expect(sourcePublicationId(empty, "stream", 1n)).toEqual({
+      publicationId: { kind: "position", text: "stream:1" },
+      msgIdRefused: false,
+    });
+  }
+  expect(publicationDigest("ses_a", { kind: "msg_id", text: textBytes("id") }, "subject")).toBe(
+    publicationDigest("ses_a", { kind: "msg_id", text: "id" }, "subject")
+  );
 });

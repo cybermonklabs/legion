@@ -23,8 +23,9 @@ import (
 // account without JetStream that imports the bucket's key subjects as a service, a native
 // session's, as it runs on one of the account that holds the bucket. A put conn's grant does not
 // cover draws no reply: the server drops it and tells conn alone, by a permissions violation, so
-// Write ends as ctx does and answers *Refused naming that violation. A put no stream answered, or
-// no answer before ctx ended with no such violation, is an *Outage.
+// Write ends as ctx does, or at nats.go's JetStream default timeout where ctx carries no deadline,
+// and answers *Refused naming that violation. A put no stream answered, or no answer before that
+// end with no such violation, is an *Outage.
 func Write(ctx context.Context, conn *nats.Conn, sid string, record native.Presence) (uint64, error) {
 	op := "write the presence of " + sid
 	if record.SessionID != sid {
@@ -71,9 +72,9 @@ func (e PresenceEntry) Age(now time.Time) time.Duration {
 
 // ReadSession reads session sid's presence on js from the presence bucket's stream leader
 // (readSession): the last entry of each of its keys, $KV.envoy_presence.<sid>.*, within the reads
-// natsgrant.KVRead("envoy_presence") grants. A key whose last entry is a delete or purge marker
-// holds no entry. A key that is no presence key of sid, which no writer through Write makes, is
-// refused rather than read as some instance's.
+// natsgrant.KVRead("envoy_presence") grants. A key whose last entry is a delete, purge or subject
+// delete marker holds no entry. A key that is no presence key of sid, which no writer through
+// Write makes, is none of its instances, and the read passes over it.
 func ReadSession(ctx context.Context, js jetstream.JetStream, sid string) (SessionPresence, error) {
 	entries, err := readSession(ctx, js, sid, "read the presence of "+sid)
 	if err != nil {

@@ -116,6 +116,7 @@
       "reason": "token_count"
     },
     { "subject": "notifications.legion.infra.state", "class": "outside" },
+    { "subject": "notifications.legion.infra.state.v1.ses_a.instruction", "class": "outside" },
     { "subject": "notifications.legion.infra.wake", "class": "outside" },
     { "subject": "notifications.legion.infra.controller", "class": "outside" },
     { "subject": "notifications.legion.infra.input", "class": "outside" },
