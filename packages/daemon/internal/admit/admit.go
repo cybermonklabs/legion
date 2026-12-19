@@ -1756,6 +1756,22 @@ func (a *Admission) declaredAssignments() []record.DeclaredExperiment {
 // listing shows behind Dispatch's event log (Reconcile says why) applies nothing either, and
 // applySummary answers summaryHeld for it, for the caller to defer. A stale summary is answered
 // so before it could be held, since no fact the stream still delivers makes it any less stale.
+//
+// A summary that leaves its recorded issue level (summaryLevel) and carries the links of the row
+// it was read from (intake.DispatchIssue.LinksKnown, the issue reconcile's row reads) is applied at
+// once and still answered held. It carries no move whose author a later event must decide, so the
+// record takes its sequence, title, rank and priority now, and TakeRead below takes what that
+// sequence then fences: held unapplied, it would leave the record at its old sequence, and an older
+// event of the issue the stream still delivers, or a replay of one, would move the record back to a
+// status Dispatch has left. The key stays held all the same, so what waits for the consumer to
+// reach the listing's position — its promotion, a re-admitted root's members, a queued root's
+// adoption, a replay of its give-ups — still waits, and the release applies the summary again,
+// which finds the record level.
+//
+// Every other summary is held unapplied, the boot's and a recovery's listing among them: their
+// facts carry no links, so a record moved to the listing's sequence would fence the events the
+// stream still holds and lose the links those events carry. Such a listing's replay window is
+// closed by the replay's own hold check (intake.ReplayHeldError), so it loses nothing by waiting.
 func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, live map[string]struct{}, hold bool) (summaryOutcome, error) {
 	stored, err := a.store.Issue(ctx, tx, summary.Key)
 	if err != nil {
@@ -1770,10 +1786,31 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 			return summaryStale, nil
 		}
 	}
+	outcome := summaryApplied
 	if hold && (stored == nil && summary.Seq > 0 || stored != nil && stored.Behind(summary.Seq)) {
-		return summaryHeld, nil
+		if stored == nil || !summary.LinksKnown || !summaryLevel(*stored, summary) {
+			return summaryHeld, nil
+		}
+		outcome = summaryHeld
 	}
-	return summaryApplied, a.applyListed(ctx, tx, summary, stored, live)
+	if err := a.applyListed(ctx, tx, summary, stored, live); err != nil {
+		return summaryApplied, err
+	}
+	if summary.LinksKnown {
+		if err := a.engine.TakeRead(ctx, tx, summary); err != nil {
+			return summaryApplied, fmt.Errorf("take the links of the read of %s: %w", summary.Key, err)
+		}
+	}
+	return outcome, nil
+}
+
+// summaryLevel says whether summary leaves stored, admission's record of its issue, level: it shows
+// the status the record last saw Dispatch show, the record's own status is that status, and it
+// shows the record's legion label and parent. Such a summary moves nothing an event would move:
+// what it can change is the title, the rank, the priority and the sequence.
+func summaryLevel(stored record.Issue, summary intake.DispatchIssue) bool {
+	return summary.Status == stored.DispatchStatus && stored.Status == stored.DispatchStatus &&
+		summary.HandedOver == stored.HandedOver && storetext.Text(summary.Parent) == intake.ParentKey(stored.Parent)
 }
 
 // summaryOutcome is what applySummary did with a summary.
@@ -1920,19 +1957,26 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if summary.Status == "todo" && handed && stored.Readmittable() && !stored.Outdates(record.EventSeq, summary.Seq) {
 		return a.readmitRequest(ctx, tx, *stored, o, workflow.RequestOf(summary))
 	}
-	// A todo echo of an issue the record shows running is the boot listing catching a status the
-	// daemon itself wrote and Dispatch had not shown yet. Its status is taken only while the
-	// issue's tree is not live: a running tree's member keeps the status the record says, because
-	// the tree is the thing that says the work is under way, and the row the member holds, or does
-	// not hold, says nothing about it: it keeps that row through every phase that keeps one, worked
-	// or not (record.KeepsSlot), holds none in accepting, retro or merging, and gives it back while
-	// it waits on another issue (releaseSlotsForWaits). Its priorities are Dispatch's alone, though,
-	// and the listing can be the one read that carries them: the first boot after Dispatch resolves
-	// priorities lists a member's inherited P0 at the member's own sequence, with no event of the
-	// member's (C1 of dispatch://INFRA-5636). So the echo writes the own and the resolved priority it
-	// shows, and nothing else of the record.
+	// A todo listed for an issue the record shows running, while the issue's tree is live, keeps the
+	// status the record says: the boot listing catching a status the daemon itself wrote and Dispatch
+	// had not shown yet, or a todo whose event the daemon lost, which the engine, run first above,
+	// took no move from. The tree is the thing that says the work is under way, and the row the
+	// member holds, or does not hold, says nothing about it: it keeps that row through every phase
+	// that keeps one, worked or not (record.KeepsSlot), holds none in accepting, retro or merging,
+	// and gives it back while it waits on another issue (releaseSlotsForWaits). A listing newer than
+	// the record carries everything else Dispatch shows, so the record takes it with the status kept:
+	// Dispatch's status, the sequence, the label, the parent and the priorities. Taking the sequence
+	// is what lets the daemon's issue reconcile find the record level with the listing, rather than
+	// reading the issue's log again at every pass. A listing at the record's own sequence takes the
+	// priorities alone, which the listing can be the one read to carry: the first boot after Dispatch
+	// resolves priorities lists a member's inherited P0 at the member's own sequence, with no event of
+	// the member's (C1 of dispatch://INFRA-5636).
 	if summary.Status == "todo" && stored.Status == "in_progress" {
 		if _, running := live[stored.Tree]; running {
+			if stored.Behind(summary.Seq) {
+				o.Status = stored.Status
+				return a.recordObservation(ctx, tx, *stored, o)
+			}
 			if stored.Priority == o.Priority && stored.Resolved == o.Resolved {
 				return nil
 			}
@@ -4192,6 +4236,17 @@ func (a *Admission) Held() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return len(a.pending) > 0
+}
+
+// HoldsIssue reports whether a summary of key waits on the Dispatch consumer: a row of the issue
+// newer than its record that admission applies at the release. The give-up replay asks it, and a
+// replay of an event of such an issue waits for the release (intake.ReplayHeldError), since that
+// event comes from outside the stream order the hold waits for.
+func (a *Admission) HoldsIssue(key string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, held := a.pending[key]
+	return held
 }
 
 // Target is the notification stream position Held's hold is waiting for: the highest target any

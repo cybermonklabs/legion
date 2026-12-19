@@ -1041,3 +1041,97 @@ test.each(["new", "states", "full"] as const)(
     }
   }
 );
+
+// A page draws an agent's name wherever the agent wrote - two hundred of them under one long
+// thread - and each name is a reader of its own session. A states read that moves one session's
+// state draws that session's names again and no other name, since drawing every name at each
+// answer holds the page at every poll.
+test("a states read that changes one session's state draws that session's readers again and no other", async () => {
+  let listed = [session("s-1"), session("s-2")];
+  const view = page(() => listed);
+  const drawn: string[] = [];
+  function Name({ id }: { readonly id: string }): ReactNode {
+    const registry = useAgentRegistry({ sessions: [id] });
+    drawn.push(`${id}:${registry.state(id)}`);
+    return null;
+  }
+  try {
+    await view.show(
+      <>
+        <Name id="s-1" />
+        <Name id="s-2" />
+      </>
+    );
+    await tick(0);
+    expect(drawn).toContain("s-2:running");
+    drawn.length = 0;
+    listed = [session("s-1"), session("s-2", { state: "unresponsive" })];
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect([...new Set(drawn)]).toEqual(["s-2:unresponsive"]);
+  } finally {
+    view.end();
+  }
+});
+
+// Every body cites sessions by their titles (`useCachedAgentText`, `useAgentText`), and a page
+// draws hundreds of bodies: a states read that moves only a state leaves every title as it was
+// and draws none of them again, while one that renames a session draws them with its new title.
+test("a titles reader is drawn again when a title changes, never when only a state does", async () => {
+  let listed = [session("s-1"), session("s-2")];
+  const view = page(() => listed);
+  const drawn: string[] = [];
+  function Titles(): ReactNode {
+    drawn.push(useCachedAgentText().sessionText("s-1", undefined));
+    return null;
+  }
+  try {
+    await view.show(
+      <>
+        <Reader name="names" sessions={["s-1", "s-2"]} />
+        <Titles />
+      </>
+    );
+    await tick(0);
+    expect(drawn.at(-1)).toBe("Title of s-1");
+    drawn.length = 0;
+    listed = [session("s-1"), session("s-2", { state: "unresponsive" })];
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(text("names")).toMatch(/^s-1:running:- s-2:unresponsive:/);
+    expect(drawn).toEqual([]);
+    listed = [session("s-1", { title: "Renamed" }), session("s-2", { state: "unresponsive" })];
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(drawn).toEqual(["Renamed"]);
+  } finally {
+    view.end();
+  }
+});
+
+// Every body on a page reads agent titles, each for the agents it cites. Renaming one agent, or the
+// first states answer for an agent the page names now, draws again the bodies that cite that agent
+// and no other, since every body drawn at once holds a long page while it draws.
+test("a title change of one session draws again only the titles readers that look that session up", async () => {
+  let listed = [session("s-1"), session("s-2")];
+  const view = page(() => listed);
+  const drawn: string[] = [];
+  function Cites({ id }: { readonly id: string }): ReactNode {
+    drawn.push(useCachedAgentText().sessionText(id, undefined));
+    return null;
+  }
+  try {
+    await view.show(
+      <>
+        <Reader name="names" sessions={["s-1", "s-2"]} />
+        <Cites id="s-1" />
+        <Cites id="s-2" />
+      </>
+    );
+    await tick(0);
+    expect(drawn).toContain("Title of s-2");
+    drawn.length = 0;
+    listed = [session("s-1"), session("s-2", { title: "Renamed" })];
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect([...new Set(drawn)]).toEqual(["Renamed"]);
+  } finally {
+    view.end();
+  }
+});

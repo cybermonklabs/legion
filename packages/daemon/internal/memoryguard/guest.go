@@ -144,12 +144,13 @@ import (
 // Each killed process has the guard's own endedLine, with its resident size at the last scan whose
 // snapshot came before the pass that showed its kill and the pod's memory at the burst's first
 // rise, the kernel as its rule and its sizes (ruleKernel, sizesKernel: the kernel chose it, by
-// sizes of its own), no parent's size taken off (less_parent=0) and no read at the mark
-// (new_read=-), and a Kill to the sink with its role, "" for a process of no role, the watch's id
-// and its own sequence from 1, as the guard's kills have (writeKill), and Cause
-// shimwire.MemoryKillCauseKernel, or shimwire.MemoryKillCauseKernelProtected for a process the
-// classifier protected: one of the processes that run the role's session, whose end the role is
-// told of in its own words.
+// sizes of its own), no parent's size taken off (less_parent=0), no read at the mark (new_read=-),
+// and no warm-up set and no first kill (warm_up=- first=-), since no decision of the guard's chose
+// it and the watch ignores Class.WarmUp, and a Kill to the sink with its role, ""
+// for a process of no role, the watch's id and its own sequence from 1, as the guard's kills have
+// (writeKill), and Cause shimwire.MemoryKillCauseKernel, or shimwire.MemoryKillCauseKernelProtected
+// for a process the classifier protected: one of the processes that run the role's session, whose
+// end the role is told of in its own words.
 //
 // The hour. Each hour from its start, one line gives the cgroup's usage, its working set (the usage
 // less the inactive file pages, cAdvisor's figure), each with its high and when, memory.stat's
@@ -927,7 +928,7 @@ func (g *Guest) report(w *watched) {
 			ReadingBytes: m.reading, CounterBytes: m.counter, LimitBytes: m.limit, At: g.riseAt, Cause: cause,
 		},
 		Role: w.class.Role, Rule: ruleKernel, Sizes: sizesKernel,
-	}, m.shmem)
+	}, m.shmem, true)
 	g.owed++
 }
 

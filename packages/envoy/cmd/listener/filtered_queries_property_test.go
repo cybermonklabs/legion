@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -74,12 +75,16 @@ var (
 // walk wrote that a scan finds following the subject, each narrowed to the topics the scan finds,
 // in their stored spelling and order: a topic follows when one of its forms (contracts.TopicForms)
 // matches the subject as given under routing.Match, which is the rule the route narrows by
-// (store.MatchingTopics) restated, not called. Each row's last_seen is the whole list's for that
-// row, and the whole list (GET /v1/interests/) holds exactly the rows the walk wrote. Then GET
+// (store.MatchingTopics) restated, not called. Each row's last_seen is the session's last
+// registration stamp, which the walk records as it registers (filteredQueryWalk.register), and the
+// whole list (GET /v1/interests/) holds exactly the rows the walk wrote, each with that last_seen.
+// Both are compared as the bytes the route sends against the walk's rows as a route encodes them
+// (jsonAnswer), so a case decodes neither interests answer unless it fails. Then GET
 // /v1/sessions?ids= for the sessions that answer names, at most listenerwire.MaxSessionQueryIDs of
-// them (an answer that names more has its ids drawn from it), with include=unresponsive or
-// without, answers the rows of the whole list (GET /v1/sessions, with the same include) whose ids
-// it names, in that list's order.
+// them (an answer that names more has its ids drawn from it), with include=unresponsive or without,
+// answers the rows of the whole list (GET /v1/sessions, with the same include) whose ids it names,
+// in that list's order, each row the same bytes: both sessions answers are read as their rows as
+// sent (listedSessionRows), never into a row's fields unless the case fails.
 //
 // Every write the walk makes is held by the listener's copy before the case reads a route, with no
 // wait on its watcher: a row is written to the bucket and read back through
@@ -89,6 +94,13 @@ var (
 // 12), a fixed seed. The test fails when fewer than 10,000 cases ran, and when no case drew its ids
 // at the bound. Control: an interests route that matches with no regard to a subject's project
 // token finds a counterexample.
+//
+// A case costs its walk's writes and four route reads: neither interests answer is decoded where it
+// matches, each sessions answer is read as its rows and no further, and a removal reads the key
+// back with one request (store.Registry.reconcileDeleted) rather than through a consumer. Before
+// that, under -race on a loaded dev box, 10,000 cases took 214 s: 94 s of writes (53 s of them
+// removals, 9.3 ms each), 84 s reading and decoding the two whole lists, 22 s the two filtered
+// answers and 8 s the scan (INFRA-7852).
 func TestTheFilteredRoutesEqualTheListenersSubjectMatchOverTenThousandCases(t *testing.T) {
 	t.Parallel()
 	d, sessionClock := stalledSessionsRig(t)
@@ -114,7 +126,7 @@ func TestTheFilteredRoutesEqualTheListenersSubjectMatchOverTenThousandCases(t *t
 	}
 	walk := &filteredQueryWalk{
 		t: t, rng: rand.New(rand.NewPCG(seed, 12)), d: d, bucket: bucket, clock: sessionClock,
-		writeCtx: writeCtx, rows: map[string]listenerwire.Interest{}, stamp: time.Now().UnixMilli(),
+		writeCtx: writeCtx, rows: map[string]listenerwire.Interest{}, lastSeen: map[string]int64{}, stamp: time.Now().UnixMilli(),
 	}
 	crowdFrom := filteredQueryCases / 5
 	crowdUntil := crowdFrom + filteredQueryCrowdCases
@@ -130,17 +142,19 @@ func TestTheFilteredRoutesEqualTheListenersSubjectMatchOverTenThousandCases(t *t
 		subject := walk.subject(c >= crowdFrom && c < crowdUntil)
 
 		path := "/v1/interests/?subject=" + url.QueryEscape(subject)
-		answered := readFilteredQuery[[]listenerwire.InterestRow](t, serveGet(interests, path), path, http.StatusOK)
-		whole := readFilteredQuery[[]listenerwire.InterestRow](t, serveGet(interests, "/v1/interests/"), "/v1/interests/", http.StatusOK)
-		if want := walk.scan(c, subject, whole); !reflect.DeepEqual(answered, want) {
-			t.Fatalf("case %d: GET %s answers %d rows, want the scan's %d: %s", c, path, len(answered), len(want), firstRowApart(answered, want))
+		want := walk.scan(subject)
+		if answered := routeBody(t, interests, path); !bytes.Equal(answered, jsonAnswer(want)) {
+			t.Fatalf("case %d: %s", c, rowsApart(t, path, answered, want))
+		}
+		if whole, held := routeBody(t, interests, "/v1/interests/"), walk.held(); !bytes.Equal(whole, jsonAnswer(held)) {
+			t.Fatalf("case %d: the whole list is not the rows the walk wrote: %s", c, rowsApart(t, "/v1/interests/", whole, held))
 		}
 
-		if len(answered) > 0 {
+		if len(want) > 0 {
 			matched++
 		}
-		ids := make([]string, 0, len(answered))
-		for _, row := range answered {
+		ids := make([]string, 0, len(want))
+		for _, row := range want {
 			ids = append(ids, row.SessionID)
 		}
 		if len(ids) > listenerwire.MaxSessionQueryIDs {
@@ -157,11 +171,21 @@ func TestTheFilteredRoutesEqualTheListenersSubjectMatchOverTenThousandCases(t *t
 			path += "&" + include
 			listPath += "?" + include
 		}
-		answer := readFilteredQuery[[]listenerwire.SessionInfo](t, serveGet(sessions, path), path, http.StatusOK)
-		listed := readFilteredQuery[[]listenerwire.SessionInfo](t, serveGet(sessions, listPath), listPath, http.StatusOK)
-		want := slices.DeleteFunc(listed, func(row listenerwire.SessionInfo) bool { return !slices.Contains(ids, row.SessionID) })
-		if !reflect.DeepEqual(answer, want) {
-			t.Fatalf("case %d: GET %s answers %d rows, want the %d rows of GET %s it names: %s", c, path, len(answer), len(want), listPath, firstRowApart(answer, want))
+		_, answer := listedSessionRows(t, path, routeBody(t, sessions, path))
+		listedIDs, listed := listedSessionRows(t, listPath, routeBody(t, sessions, listPath))
+		chosen := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			chosen[id] = true
+		}
+		wantRows := []json.RawMessage{}
+		for i, id := range listedIDs {
+			if chosen[id] {
+				wantRows = append(wantRows, listed[i])
+			}
+		}
+		if !slices.EqualFunc(answer, wantRows, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
+			t.Fatalf("case %d: GET %s answers %d rows, want the %d rows of GET %s it names: %s", c, path, len(answer), len(wantRows), listPath,
+				firstRowApart(decodeSessionRows(t, answer), decodeSessionRows(t, wantRows)))
 		}
 		if len(answer) > 0 {
 			named++
@@ -185,6 +209,74 @@ func serveGet(handler http.Handler, path string) *http.Response {
 	return recorder.Result()
 }
 
+// decodeSessionRows decodes rows the sessions route sent (listedSessionRows), for a case's failure.
+func decodeSessionRows(t *testing.T, rows []json.RawMessage) []listenerwire.SessionInfo {
+	t.Helper()
+	decoded := make([]listenerwire.SessionInfo, len(rows))
+	for i, row := range rows {
+		if err := json.Unmarshal(row, &decoded[i]); err != nil {
+			t.Fatalf("decode a sessions row: %v\n%s", err, row)
+		}
+	}
+	return decoded
+}
+
+// routeBody is the body handler answers a GET of path with, failing t unless it answers 200.
+func routeBody(t *testing.T, handler http.Handler, path string) []byte {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("GET %s: status %d, want %d; body %s", path, recorder.Code, http.StatusOK, recorder.Body.Bytes())
+	}
+	return recorder.Body.Bytes()
+}
+
+// jsonAnswer is the body a route that answers value 200 sends (writeJSON), so a route's body equals
+// it exactly when the route answered value.
+func jsonAnswer(value any) []byte {
+	recorder := httptest.NewRecorder()
+	writeJSON(recorder, http.StatusOK, value)
+	return recorder.Body.Bytes()
+}
+
+// rowsApart decodes body, the answer of GET path, and names how it differs from want, for a case's
+// failure.
+func rowsApart[T any](t *testing.T, path string, body []byte, want []T) string {
+	t.Helper()
+	var got []T
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("decode GET %s: %v\n%s", path, err, body)
+	}
+	return fmt.Sprintf("GET %s answers %d rows, want %d: %s", path, len(got), len(want), firstRowApart(got, want))
+}
+
+// listedSessionRows splits body, the answer of GET path from the sessions route, into its rows as
+// sent and the session id each names, read from the row's first field, session_id
+// (listenerwire.SessionInfo): two rows are the same row exactly when their bytes are, as one encoder
+// wrote both. A route that answers `null` where it holds no row answers no list at all, which every
+// client reading its length would trip over, so it is refused here rather than read as an empty one.
+func listedSessionRows(t *testing.T, path string, body []byte) ([]string, []json.RawMessage) {
+	t.Helper()
+	var rows []json.RawMessage
+	if err := json.Unmarshal(body, &rows); err != nil {
+		t.Fatalf("decode GET %s: %v\n%s", path, err, body)
+	}
+	if rows == nil {
+		t.Fatalf("GET %s answers null, want a list of rows: %s", path, body)
+	}
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		rest, ok := bytes.CutPrefix(row, []byte(`{"session_id":"`))
+		end := bytes.IndexByte(rest, '"')
+		if !ok || end < 0 {
+			t.Fatalf("GET %s answers row %d with no session_id first: %s", path, i, row)
+		}
+		ids[i] = string(rest[:end])
+	}
+	return ids, rows
+}
+
 // firstRowApart names the first row at which got and want differ, for a case's failure.
 func firstRowApart[T any](got, want []T) string {
 	for i := range max(len(got), len(want)) {
@@ -203,9 +295,10 @@ func firstRowApart[T any](got, want []T) string {
 }
 
 // filteredQueryWalk is the registry the property's cases run over, as a seeded walk changes it: the
-// interest rows it has written, by session id, as the routes answer them; the listener it writes
-// them through, and that listener's interest bucket; and the session registry's clock, which it
-// moves. stamp numbers each row's updated_at. Every choice it makes reads rng, in an order no map
+// interest rows it has written, by session id, as the routes answer them, and each session's last
+// registration stamp, which the routes answer as its last_seen; the listener it writes them
+// through, and that listener's interest bucket; and the session registry's clock, which it moves.
+// stamp numbers each row's updated_at. Every choice it makes reads rng, in an order no map
 // iteration decides, so one seed makes one walk.
 type filteredQueryWalk struct {
 	t        *testing.T
@@ -216,6 +309,7 @@ type filteredQueryWalk struct {
 	writeCtx context.Context
 	advanced time.Duration
 	rows     map[string]listenerwire.Interest
+	lastSeen map[string]int64
 	stamp    int64
 }
 
@@ -317,13 +411,18 @@ func (w *filteredQueryWalk) remove(sessionID string) {
 	delete(w.rows, sessionID)
 }
 
-// register writes sessionID's registration, stamped by the session registry's clock.
+// register writes sessionID's registration, stamped by the session registry's clock, and records
+// that stamp as the session's last_seen (lastSeen): the registry stamps a registration with its
+// clock's millisecond (session.SessionRegistry.PutWithin), and after a removal it keeps the
+// session's final stamp for one TTL (session.SessionRegistry.LastSeen), longer than the walk's
+// clock moves (filteredQueryClockLimit), so a removal leaves the record as it is.
 func (w *filteredQueryWalk) register(sessionID string) {
 	w.t.Helper()
 	entry := session.SessionEntry{MachineID: "test-machine", Dir: "/fq/" + sessionID, Title: w.pick([]string{"writer", "reviewer"})}
 	if _, err := w.d.sessions.PutWithin(w.writeCtx, sessionID, entry); err != nil {
 		w.t.Fatalf("register %s: %v", sessionID, err)
 	}
+	w.lastSeen[sessionID] = w.clock.Now().UnixMilli()
 }
 
 // step moves the walk on: one to three of the pool's rows written afresh or removed, a
@@ -432,22 +531,23 @@ func (w *filteredQueryWalk) subject(crowded bool) string {
 	}
 }
 
-// scan is what GET /v1/interests/?subject= answers for subject in case c, by a scan of every row
-// the walk wrote: the rows with a topic one of whose forms (contracts.TopicForms) matches subject
-// under routing.Match, each with only those topics, in their stored order, and with the last_seen
-// whole, the route's unfiltered list, answers for it. It fails the test unless whole is exactly the
-// rows the walk wrote, in session id order.
-func (w *filteredQueryWalk) scan(c int, subject string, whole []listenerwire.InterestRow) []listenerwire.InterestRow {
-	w.t.Helper()
-	held := slices.Sorted(maps.Keys(w.rows))
-	if len(whole) != len(held) {
-		w.t.Fatalf("case %d: GET /v1/interests/ answers %d rows, want the %d the walk wrote", c, len(whole), len(held))
+// held is GET /v1/interests/'s answer as the walk holds it: every row the walk wrote, in session id
+// order, each with the last registration the session registry stamped for its session as its
+// last_seen (lastSeen), as the route reports it (lastSeenOf).
+func (w *filteredQueryWalk) held() []listenerwire.InterestRow {
+	rows := make([]listenerwire.InterestRow, 0, len(w.rows))
+	for _, sessionID := range slices.Sorted(maps.Keys(w.rows)) {
+		rows = append(rows, listenerwire.InterestRow{Interest: w.rows[sessionID], LastSeen: w.lastSeen[sessionID]})
 	}
+	return rows
+}
+
+// scan is what GET /v1/interests/?subject= answers for subject, by a scan of every row the walk
+// holds (held): the rows with a topic one of whose forms (contracts.TopicForms) matches subject
+// under routing.Match, each with only those topics, in their stored order.
+func (w *filteredQueryWalk) scan(subject string) []listenerwire.InterestRow {
 	want := []listenerwire.InterestRow{}
-	for i, row := range whole {
-		if written := w.rows[held[i]]; !reflect.DeepEqual(row.Interest, written) {
-			w.t.Fatalf("case %d: GET /v1/interests/ answers %+v at row %d, want the row the walk wrote %+v", c, row.Interest, i, written)
-		}
+	for _, row := range w.held() {
 		topics := []string{}
 		for _, topic := range row.Topics {
 			if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) }) {

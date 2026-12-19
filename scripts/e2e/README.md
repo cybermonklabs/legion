@@ -121,11 +121,17 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
+## [dispatch-historical-search-two-builds.sh](docs/dispatch-historical-search-two-builds.md)
+
 ## [dispatch-doc-links.sh](docs/dispatch-doc-links.md)
 
 ## [dispatch-task-form-rows.sh](docs/dispatch-task-form-rows.md)
 
 ## [dispatch-witness-classes.sh](docs/dispatch-witness-classes.md)
+
+## [hnsw-freeze-scenarios.sh](docs/hnsw-freeze-scenarios.md)
+
+## [hnsw-freeze-seed.sh](docs/hnsw-freeze-seed.md)
 
 ## [whole-text-input-production.sh](docs/whole-text-input-production.md)
 
@@ -253,8 +259,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ### [Part two](docs/approved-version-news.md#part-two)
 
-## [merger-queued-conflict.sh](docs/merger-queued-conflict.md)
-
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
 
 ## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)
@@ -262,6 +266,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [issue-create-receiver.sh](docs/issue-create-receiver.md)
 
 ## [issue-create-clients.sh](docs/issue-create-clients.md)
+
+## [Control patches](docs/control-patches.md)
 
 ## [step-records.sh](docs/step-records.md)
 
@@ -392,6 +398,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/process-tree.sh](docs/lib/process-tree.md)
 
 ## [lib/two-builds.sh](docs/lib/two-builds.md)
+
+## [lib/hnsw-freeze.sh](docs/lib/hnsw-freeze.md)
 
 ## [lib/nats-image.sh](docs/lib/nats-image.md)
 

@@ -723,12 +723,12 @@ func newGatedPrompt() *gatedPrompt {
 	return &gatedPrompt{Conn: fake.NewConn(), entered: make(chan string, 4), release: make(chan struct{})}
 }
 
-func (g *gatedPrompt) Prompt(ctx context.Context, deliveryID, message string) error {
+func (g *gatedPrompt) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
 	g.entered <- deliveryID
 	select {
 	case <-g.release:
 	case <-ctx.Done():
-		return ctx.Err()
+		return "", ctx.Err()
 	}
 	return g.Conn.Prompt(ctx, deliveryID, message)
 }

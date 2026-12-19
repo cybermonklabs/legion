@@ -15,13 +15,15 @@ LEGION_TEST_PG_DSN='<loopback PostgreSQL with pgvector>' bash scripts/e2e/delive
 This proof drives Dispatch and the whole daemon through real API calls and JetStream events.
 Each step uses fresh projects and isolated databases.
 The daemon runs with a fake claim runtime, or with the OMP stand-in when the proof starts the archived `legion` executable.
+The archived `legion` executable starts on an empty database of its own, which its boot migrates to its release's schema, since every daemon of one database moves to a release together.
+A step that starts the current build on that database after the archived one stops upgrades it, as a deployment's roll does.
 The compatibility steps start a local Envoy listener so Dispatch receives the actual state messages on JetStream.
 No agent, Docker, live GitHub App or deployed Dispatch is required.
 
 Run it on Linux with Go, git, jj, tmux, jq, awk, tar, Python 3 and libpq.
 The PostgreSQL role must be able to create and drop databases.
 The harness starts its own `nats-server` with JetStream.
-Set `LEGION_E2E_NATS_BIN` to use an installed server instead of building the pinned version.
+Set `LEGION_E2E_NATS_BIN` to use an existing server instead of building the pinned version.
 
 `--base-commit` selects a commit before the reader release.
 It defaults to the merge base with `origin/main`.

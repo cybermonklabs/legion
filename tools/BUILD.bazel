@@ -37,6 +37,52 @@ exports_files(
     ],
 )
 
+# The module of each Go tool under pinned/ that a script, a test or an image builds from that
+# module's own go.mod and go.sum (each go.mod names what builds it), for the targets that do.
+# keep
+filegroup(
+    name = "pinned_golangci_lint",
+    srcs = [
+        "pinned/golangci-lint/go.mod",
+        "pinned/golangci-lint/go.sum",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "pinned_go_licenses",
+    srcs = [
+        "pinned/go-licenses/go.mod",
+        "pinned/go-licenses/go.sum",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
+    name = "pinned_gopls",
+    srcs = [
+        "pinned/gopls/go.mod",
+        "pinned/gopls/go.sum",
+    ],
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "pinned_nats_server_config_reloader",
+    srcs = [
+        "pinned/nats-server-config-reloader/go.mod",
+        "pinned/nats-server-config-reloader/go.sum",
+    ],
+    visibility = ["//packages/envoy/infra/gcp:__pkg__"],
+)
+
 # The captured runs, shapes and GitHub answers under bazelci/testdata that the tests of
 # //tools/bazelci's packages read beside their own directory (`../testdata` or
 # `../../testdata`), each named in the data of that test. The glob leaves out capture-ws and

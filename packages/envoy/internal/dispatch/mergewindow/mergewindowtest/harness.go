@@ -59,7 +59,8 @@ type PullStack struct {
 // Pull is one pull request as the fake GitHub answers the reconcile's reads of it. Cross is whether
 // its head branch is a fork's, Stack its GitHub stack (nil for none), Approvals its reviewers'
 // latest opinions, one per reviewer, and Mergeable GitHub's mergeable answer (MERGEABLE,
-// CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one).
+// CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one). MoreReviewPages leaves
+// the reviews incomplete by answering no pull request for their next page.
 type Pull struct {
 	Number                        int
 	Head, HeadRef, BaseRef, Title string
@@ -67,6 +68,7 @@ type Pull struct {
 	Cross, Queued                 bool
 	Stack                         *PullStack
 	Approvals                     []Review
+	MoreReviewPages               bool
 	Mergeable                     string
 }
 
@@ -755,6 +757,15 @@ func (h *Harness) Retitle(n int, title string, labels ...string) {
 // alone makes the approval count.
 func (h *Harness) Approve(n int, commit string) {
 	h.t.Helper()
+	h.ApproveUnread(n, commit)
+	h.refresh()
+}
+
+// ApproveUnread is Approve with no refresh: the fake GitHub holds the approval and its event is
+// delivered, and the approval counts only once a refresh reads the writers' reviews (Refresh), as
+// before the reconcile reads the reviews the event wakes it for.
+func (h *Harness) ApproveUnread(n int, commit string) {
+	h.t.Helper()
 	h.mu.Lock()
 	h.reviews++
 	id := h.reviews
@@ -767,6 +778,14 @@ func (h *Harness) Approve(n int, commit string) {
 	})
 	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": strconv.Itoa(n), "author": "alice", "review_id": strconv.Itoa(id),
 		"state": "approved", "commit_id": commit, "head_sha": commit, "submitted_at": at.Format(time.RFC3339Nano)})
+}
+
+// Refresh is the reconcile's refresh (refresh) for a test that delivered events with no refresh
+// (ApproveUnread, PushUnread, MoveUnread): one refresh reads what they all left due, as the
+// reconcile's runner, which refreshes at most once each wake gap and keeps a wake that arrives
+// during a refresh, reads together every approval the wakes before it left due.
+func (h *Harness) Refresh() {
+	h.t.Helper()
 	h.refresh()
 }
 
@@ -825,8 +844,9 @@ func (h *Harness) MergeGroup(head string) {
 	h.Deliver(map[string]any{"kind": "merge_group", "action": "checks_requested", "head_sha": head, "head_ref": "gh-readonly-queue/main/pr-1", "base_sha": h.Origin.SHA("main")})
 }
 
-// Work answers the harness's worktree of the origin, a clone with every named fixture commit, in
-// which Commit commits. It clones the worktree once on first use under h.mu.
+// Work answers the harness's worktree of the origin, a clone with every named fixture commit and
+// every commit Commit made before it, which Commit wrote into the origin alone; Commit makes each
+// later commit in it too. It clones the worktree once on first use under h.mu.
 func (h *Harness) Work() string {
 	h.t.Helper()
 	h.mu.Lock()
@@ -838,9 +858,18 @@ func (h *Harness) Work() string {
 }
 
 // Commit commits files, each path with its content, on parent in the origin, and answers its SHA.
-// It uses Work's worktree, so a harness that calls neither Work nor Commit clones nothing.
+// While the harness has no worktree, Commit writes the commit into the origin alone
+// (commitOnOrigin), with no clone, under h.mu; a worktree Work makes, under h.mu too, clones the
+// origin, so it holds every commit Commit made before it. Once a worktree exists, Commit also
+// makes each commit in it (Origin.Commit).
 func (h *Harness) Commit(parent, message string, files map[string]string) string {
 	h.t.Helper()
+	h.mu.Lock()
+	if h.work == "" {
+		defer h.mu.Unlock()
+		return h.Origin.commitOnOrigin(h.t, parent, message, files)
+	}
+	h.mu.Unlock()
 	return h.Origin.Commit(h.t, h.Work(), parent, message, files)
 }
 
@@ -1229,7 +1258,7 @@ func (g *GitHub) node(p Pull, query string) map[string]any {
 		node["mergeable"] = p.Mergeable
 	}
 	if strings.Contains(query, "latestOpinionatedReviews(") {
-		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false},
+		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": p.MoreReviewPages, "endCursor": "page-1"},
 			"nodes": project(p.Approvals, strings.Contains(query, "writersOnly:true"))}
 	}
 	return node

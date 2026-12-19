@@ -7,8 +7,10 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,9 +28,10 @@ var (
 // TestAHeadOfASHA256RepositoryIsStored: ACME-1 has the open pull requests #70 at a SHA-256
 // repository's commit and #71 at H1, and an issue with no Verification document has #80 at
 // another SHA-256 commit. One settle stores each check's state and each head's set of checks at
-// every head, the 64-digit ones as the 40-digit one, and leaves no mark. It fails at main, whose
-// check_states and check_state_sets refuse every head that is not 40 hex digits, so each settle of
-// either issue rolls back and keeps its marks.
+// every head, the 64-digit ones as the 40-digit one, appends an event naming each head, and leaves
+// no mark. It fails at main before INFRA-9171, whose check_states and check_state_sets refuse
+// every head that is not 40 hex digits, so each settle of either issue rolls back and keeps its
+// marks.
 func TestAHeadOfASHA256RepositoryIsStored(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -36,12 +39,34 @@ func TestAHeadOfASHA256RepositoryIsStored(t *testing.T) {
 	writeHead(t, rig.database, ciJobRepository, 70, sha256Head, "open", rig.issue)
 	writeHead(t, rig.database, ciJobRepository, 71, eachHeadH1, "open", rig.issue)
 	writeHead(t, rig.database, ciJobRepository, 80, sha256HeadOther, "open", bare)
-	settleOwed(t, rig)
-	noResult := map[string]string{"k1": "no/no_result", "k2": "no/no_result"}
-	wantStoredWithNoEvent(t, "the SHA-256 head", rig, rig.issue, sha256Head, noResult, []string{"k1", "k2"})
-	wantStoredWithNoEvent(t, "the SHA-1 head beside it", rig, rig.issue, eachHeadH1, noResult, []string{"k1", "k2"})
-	wantStoredWithNoEvent(t, "the SHA-256 head of the issue with no Verification document", rig, bare, sha256HeadOther,
-		map[string]string{}, []string{})
+	events := settleOwed(t, rig)
+	named := map[string]bool{}
+	for _, event := range events {
+		named[wantOf(event).head] = true
+	}
+	for _, at := range []struct {
+		what, issue, head string
+		checks            []string
+	}{
+		{"the SHA-256 head", rig.issue, sha256Head, []string{"k1", "k2"}},
+		{"the SHA-1 head beside it", rig.issue, eachHeadH1, []string{"k1", "k2"}},
+		{"the SHA-256 head of the issue with no Verification document", bare, sha256HeadOther, nil},
+	} {
+		for _, check := range at.checks {
+			if row, held := publishedRow(t, rig.database, at.issue, ciJobRepository, at.head, check); !held || row.state != "no" || row.reason != "no_result" {
+				t.Errorf("%s: the stored state of %s is %+v (held %v), want no/no_result", at.what, check, row, held)
+			}
+		}
+		if !holdsPublishedSet(t, rig.database, at.issue, ciJobRepository, at.head) {
+			t.Errorf("%s: no set of checks is stored", at.what)
+		}
+		if !named[at.head] {
+			t.Errorf("%s: no check.state_changed event names %s", at.what, at.head)
+		}
+		if left := marksOf(t, rig.database, at.issue); left != 0 {
+			t.Errorf("%s: %d marks of %s are left", at.what, left, at.issue)
+		}
+	}
 }
 
 // TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo: ACME-1's pull request #70 is at a head no
@@ -158,6 +183,111 @@ func TestOnlyARefusalForGoodDropsTheMarks(t *testing.T) {
 				t.Fatal("the refused settle stored a set of checks, want nothing stored")
 			}
 		})
+	}
+}
+
+// TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce: ACME-1's states are stored at H1 and then
+// read as a release that withheld the event stored them (event_seq 0), so a pass settles the issue
+// with no mark (owedIssues, holdsUnpublishedStates). A trigger refuses every write of check_states
+// for good (23514) and counts each refusal on a sequence, which no rollback undoes. Three passes try
+// the write once: the refused settle holds the issue (refusedIssues), a round with no due mark
+// leaves it alone, and owedIssues no longer names it. A mark, a real change, settles it again. It
+// fails where the unmarked round and owedIssues read no refused set, whose passes are refused on
+// every pass, each an ERROR line in Postgres's log, as a settle refused for good was before
+// INFRA-9171.
+func TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce(t *testing.T) {
+	t.Parallel()
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	settleOwed(t, rig)
+	rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.issue)
+	rig.exec(t, `create sequence refused_check_state_writes`)
+	rig.exec(t, `
+		create function refuse_check_states() returns trigger language plpgsql as $$
+		begin
+			perform nextval('refused_check_state_writes');
+			raise exception 'refused by the test' using errcode = '23514';
+		end $$`)
+	rig.exec(t, `create trigger refuse_check_states before insert or update on check_states
+		for each row execute function refuse_check_states()`)
+	refusals := func() int64 {
+		t.Helper()
+		var n int64
+		if err := rig.database.Pool.QueryRow(context.Background(),
+			`select case when is_called then last_value else 0 end from refused_check_state_writes`).Scan(&n); err != nil {
+			t.Fatalf("read the refusals: %v", err)
+		}
+		return n
+	}
+
+	for range 3 {
+		rig.settler.pass(ctx)
+	}
+	if got := refusals(); got != 1 {
+		t.Fatalf("three passes over an issue whose unpublished states Postgres refuses made %d refused writes, want 1", got)
+	}
+	owed, err := rig.settler.owedIssues(ctx)
+	if err != nil {
+		t.Fatalf("read the owed issues: %v", err)
+	}
+	if slices.Contains(owed, rig.issue) {
+		t.Fatalf("owedIssues names the refused %s with no mark of it (%v), want it left out", rig.issue, owed)
+	}
+
+	rig.owe(t, rig.issue)
+	rig.settler.pass(ctx)
+	if got := refusals(); got != 2 {
+		t.Fatalf("a pass after a new mark of %s made %d refused writes in all, want 2: a mark settles a refused issue again", rig.issue, got)
+	}
+}
+
+// TestASettleThatStoresReleasesARefusedIssue: ACME-1's settle is refused for good while its states
+// are unpublished (event_seq 0), so the process holds it (refusedIssues). Once Postgres takes the
+// rows again, a mark settles it and the settle stores, which releases it: so when a release that
+// withholds the event stores its rows with event_seq 0 again, as one rolling beside this release
+// or a rollback to it does, the next pass settles them with no mark. It fails where a settle that
+// stores leaves the issue held, whose unpublished rows no pass settles until a new mark or a
+// restart.
+func TestASettleThatStoresReleasesARefusedIssue(t *testing.T) {
+	t.Parallel()
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	settleOwed(t, rig)
+	unpublished := func() int64 {
+		t.Helper()
+		var n int64
+		if err := rig.database.Pool.QueryRow(context.Background(),
+			`select count(*) from check_states where issue_key = $1 and event_seq = 0`, rig.issue).Scan(&n); err != nil {
+			t.Fatalf("count the unpublished states: %v", err)
+		}
+		return n
+	}
+	rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.issue)
+	rig.exec(t, `
+		create function refuse_check_states() returns trigger language plpgsql as $$
+		begin
+			raise exception 'refused by the test' using errcode = '23514';
+		end $$`)
+	rig.exec(t, `create trigger refuse_check_states before insert or update on check_states
+		for each row execute function refuse_check_states()`)
+	rig.settler.pass(ctx)
+	if !rig.settler.refused.holds(rig.issue) {
+		t.Fatalf("a settle refused for good left %s unheld, want it held as refused", rig.issue)
+	}
+
+	rig.exec(t, `drop trigger refuse_check_states on check_states`)
+	rig.owe(t, rig.issue)
+	rig.settler.pass(ctx)
+	if n := unpublished(); n != 0 {
+		t.Fatalf("a marked settle once Postgres takes the rows left %d unpublished states of %s, want 0", n, rig.issue)
+	}
+
+	rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.issue)
+	rig.settler.pass(ctx)
+	if n := unpublished(); n != 0 {
+		t.Fatalf("a pass with no mark after %s's settle stored left %d unpublished states, want 0: the store did not release it", rig.issue, n)
 	}
 }
 

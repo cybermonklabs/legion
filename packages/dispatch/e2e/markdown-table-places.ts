@@ -52,7 +52,7 @@ import {
 } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { setModelRules } from "./fake-model-helpers";
-import { askCard, inboxPane, selectRow } from "./inbox-pane";
+import { answerEntries, askCard, inboxPane, openAnswered, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { openDetails } from "./issue-page";
@@ -220,21 +220,21 @@ const READING_MOUNTS: Partial<
     "features/ask-body/AskCompletionCard.tsx AnsweredAsk #2": body("answered-ask (Other answer)"),
     "features/ask-body/AskCompletionCard.tsx AnsweredAsk #3": body("answered-ask (answer text)"),
   },
-  "answers-answer": { "features/answers/AnswersPage.tsx AnswerRow": body("answers-answer") },
+  "answers-answer": { "features/inbox/DonePane.tsx RecordEntry": body("answers-answer") },
   "answers-chosen-options": {
-    "features/answers/AnswersPage.tsx AnswerRow": inline("AnswerRow's chosen option, in its pill"),
+    "features/inbox/DonePane.tsx RecordEntry": inline("RecordEntry's chosen option, in its pill"),
     "features/issue-page/NodeRow.tsx AnswerChoices": inline(
       "AnswerChoices' chosen option in an outline row"
     ),
   },
   "answers-reply": {
-    "features/answers/AnswersPage.tsx AnswerRow": preview(
-      "AnswerRow's reply, clamped to three lines"
+    "features/inbox/DonePane.tsx RecordEntry": preview(
+      "RecordEntry's reply, clamped to three lines"
     ),
   },
   "answers-subject": {
-    "features/answers/AnswersPage.tsx AnswerRow": preview(
-      "AnswerRow's question, clamped to two lines"
+    "features/inbox/Inbox.tsx AnsweredShortRow": preview(
+      "AnsweredShortRow's question in Done's list, one or two lines"
     ),
   },
   "approval-ask-question": {
@@ -803,8 +803,8 @@ export async function visitBlockPlaces(
       "answers-answer": inbox(async () => {
         const asked = await ask();
         await answer(asked.id, markdown);
-        await page.goto("/answers");
-        return page.locator(`[data-answer-row="${asked.id}"]`);
+        await openAnswered(page, asked.id);
+        return answerEntries(page, asked.id, "answer");
       }),
       "approval-ask-question": inbox(async () => {
         const { artifact } = await createIssueArtifact(

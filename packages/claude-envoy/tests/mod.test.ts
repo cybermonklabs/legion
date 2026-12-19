@@ -7,7 +7,7 @@
  * The module holds one link per load, as a mod loaded into a session does, so the whole file
  * shares one session: it is started once and every test drives steps through it.
  */
-import { afterAll, beforeAll, expect, jest, test } from "bun:test"
+import { afterAll, beforeAll, expect, jest, onTestFinished, test } from "bun:test"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { randomUUID } from "node:crypto"
 import { rm } from "node:fs/promises"
@@ -1550,7 +1550,7 @@ async function commandDelivery(
   })
   const file = join(commandStateRoot, `${fixtureSecret("router")}.json`)
   const router = createUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     session,
     state: userTurnState(file, await readUserTurnState(file)),
     sessionId: () => SESSION_ID,
@@ -2038,9 +2038,15 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
     session: claude,
     sessionId: () => SESSION_ID,
     state,
-    taken: () => undefined,
+    taken: async () => undefined,
     warn: (text) => void warned.push(text),
   })
+  // The router records each row it recognises without waiting for the write (`record`,
+  // `../src/user-turn-router.ts`). The test waits for those writes as a stop does (`idle`), pass
+  // or fail, so none is still running when `temporaryDirectory`'s afterAll removes
+  // `commandStateRoot`: a later write's `mkdir -p` (`writeAtomicStateFile`) would make the
+  // directory again.
+  onTestFinished(() => router.idle())
   const delivery = createChannelDelivery({
     identity: new SessionIdentity(SESSION_ID, "/tmp"),
     notifier: terminalNotifier(claude),

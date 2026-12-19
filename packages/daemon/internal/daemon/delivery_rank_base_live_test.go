@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -123,10 +124,16 @@ func (p *deliveryRankProof) oldBoard() *rankBoardRig {
 	}))
 }
 
-// startBase runs the archived executable with the same daemon database the new build can open
-// after it stops. An isolated tmux server runs the repository's OMP stand-in, not a model.
+// startBase runs the archived executable on an empty database of r's own, which its boot migrates
+// to its release's schema, as a daemon of that release does. The clone the project began with holds
+// this build's schema, which the archived statements need not read: every daemon of one database
+// moves to a release together (docs/rollbacks/20261207052831_step_runs.md), and that release drops
+// plan_tasks columns the archived build reads. A step that boots this build on r after the archived
+// one stops upgrades that database, as a deployment's roll does. An isolated tmux server runs the
+// repository's OMP stand-in, not a model.
 func (p *deliveryRankProof) startBase(r *rankProject) func() {
 	t := p.t
+	r.useDatabase(testdb.Database(t, "legion_rank_base"))
 	home := shortTempDir(t)
 	wrapper, standinLog := standinOMP(t, home, p.baseContract, p.baseStandin)
 
@@ -416,8 +423,18 @@ func (p *deliveryRankProof) upgrade() {
 	p.note("branch daemon uses the same durable, with ack floor %+v and project subject", after.AckFloor)
 }
 
+// legionState runs this checkout's `legion state` with args against r's daemon, as an operator's
+// shell runs it, and answers what it printed; a run that fails fails the step. It presents the
+// daemon's operator bearer (--operator-token-file), which every state read needs (contract entry
+// 20261130025255).
+func (p *deliveryRankProof) legionState(r *rankProject, args ...string) string {
+	p.t.Helper()
+	argv := []string{"env", "LEGION_DAEMON_URL=" + r.d.base, p.legion, "state", "--operator-token-file", r.d.cfg.OperatorTokenFile}
+	return rankRun(p.t, p.root, append(argv, args...)...)
+}
+
 func (p *deliveryRankProof) cliRank(r *rankProject) json.RawMessage {
-	out := rankRun(p.t, p.root, "env", "LEGION_DAEMON_URL="+r.d.base, p.legion, "state", "--json")
+	out := p.legionState(r, "--json")
 	var s struct {
 		Admission struct {
 			Rank json.RawMessage `json:"rank"`
