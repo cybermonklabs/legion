@@ -28,10 +28,11 @@ body: |-
   a text field with no label by its name, as Oh My Pi's own form does.
   A call that started work, such as a `task` whose subagents run on after it returns, has no end
   while that work runs and then ends when the work ends, where it ended at its own result. A call
-  whose process ended before its result reads incomplete once the session is taken up, through a
-  later move to another branch, and on a subagent's page and card once the subagent has ended; a
-  message added to a running turn ends no call. A viewer watching the session sees each call in
-  progress with its start time while it runs, and its status as it ends.
+  left with no result reads incomplete once Oh My Pi ends its turn, also where its process ended
+  first, once the session is taken up, through a later move to another branch, and on a
+  subagent's page and card once the subagent has ended; a message added to a running turn ends no
+  call. A viewer watching the session sees each call in progress with its start time while it
+  runs, and its status as it ends.
 time: 2026-12-18T21:54:08Z
 custom:
     Issue: LINUX-2501
