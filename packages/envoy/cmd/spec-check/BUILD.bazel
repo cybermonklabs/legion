@@ -190,9 +190,12 @@ go_test(
 # OTHER_GROUP, outside the sandbox: each test needs one of the process's groups other than its own,
 # and linux-sandbox maps the runner's own group alone into its user namespace, where every other
 # group reads as the overflow group 65534, whose chown the kernel refuses (EINVAL). So they run on
-# the runner's groups, which no input of a key holds, and the part is external. They call print
-# and writeDir in the process and read only temporary directories, so it names no tool and no
-# built command (env).
+# the runner's user and groups, which LEGION_ID_USER holds (the real and effective uid and gid and
+# the groups, .github/scripts/platform-identity.sh), so they are in its key, and as root and as
+# another user the rows differ (TestSameOwnerAsksForWhatTheProcessMayGive). They call print and
+# writeDir in the process and read only temporary directories, so it names no tool and no built
+# command (env), and it runs in the cgroup whose egress CI closes (closed-egress), so its result is
+# cached (cacheable).
 # keep
 go_test_part(
     name = "spec-check_groups_test",
@@ -201,8 +204,11 @@ go_test_part(
         "-test.run",
         anchored(OTHER_GROUP),
     ],
+    cacheable = True,
     env = {},
+    env_inherit = ["LEGION_ID_USER"],
     tags = [
+        "closed-egress",
         "no-sandbox",
         "x86_64",
     ],

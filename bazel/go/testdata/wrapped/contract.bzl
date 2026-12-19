@@ -437,13 +437,13 @@ def docker_contract():
         _require(refused in reason if refused else reason == "", "%s: docker_refusal says %r, want %s" % (what, reason, repr(refused) if refused else "no refusal"))
 
 def closed_egress_contract():
-    """closed-egress (bazel/sh/defs.bzl): a no-sandbox, cacheable with_tools_test or bun_test with no
-    tools and no images runs under with-tools.sh, which joins the closed cgroup, inherits
-    LEGION_TEST_NET_CGROUP, so the cgroup is in its key, and stays cacheable; a no-sandbox bun_test
-    with cacheable and no closed-egress carries no external and runs no with-tools.sh; and
-    closed_egress_refusal refuses each declaration the macros fail on. Each runs: the with_tools_test
-    runs plain_test's binary on a case that reads only its env, and each bun_test runs `bun test`
-    over no test file, which --pass-with-no-tests passes."""
+    """closed-egress (bazel/sh/defs.bzl): a no-sandbox, cacheable with_tools_test, bun_test or Go
+    test (a go_test, a part and a shared part) with no tools and no images runs under with-tools.sh,
+    which joins the closed cgroup, inherits LEGION_TEST_NET_CGROUP, so the cgroup is in its key, and
+    stays cacheable; a no-sandbox bun_test with cacheable and no closed-egress carries no external
+    and runs no with-tools.sh; and closed_egress_refusal refuses each declaration the macros fail on.
+    Each runs: the with_tools_test and the Go tests run a case that reads only their env, and each
+    bun_test runs `bun test` over no test file, which --pass-with-no-tests passes."""
     with_tools_test(
         name = "closed_egress_test",
         test = ":plain_test",
@@ -479,6 +479,51 @@ def closed_egress_contract():
     _require("external" not in plain_bun["tags"], "a no-sandbox bun_test with cacheable = True is external, got %r" % (plain_bun["tags"],))
     _require(str(plain_bun["srcs"][0]).endswith("//bazel/bun:runner.sh"), "a bun_test with no tools, images or closed-egress runs under %s" % plain_bun["srcs"][0])
     _require("LEGION_TEST_NET_CGROUP" not in plain_bun["env_inherit"], "a bun_test without closed-egress inherits LEGION_TEST_NET_CGROUP")
+
+    # The Go tests take it too (bazel/go/defs.bzl): a go_test with no tools and no images, a part of
+    # its own and a shared part, each run under with-tools.sh, inside the deadline wrapper, on a
+    # case that reads only its env.
+    closed_go_env = {
+        "LEGION_TEST_NATS_URL": "private-fixture",
+        "LEGION_TEST_NATS_MONITOR_URL": "",
+    }
+    go_test(
+        name = "closed_egress_go_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestFixedServiceVariables$$"],
+        deadline = 65,
+        env = closed_go_env,
+        shared_inner = True,
+        tags = ["no-sandbox", CLOSED_EGRESS],
+        cacheable = True,
+    )
+    go_test_part(
+        name = "closed_egress_go_part_test",
+        of = "closed_egress_go_test",
+        args = ["-test.run", "^TestFixedServiceVariables$$"],
+        cacheable = True,
+    )
+    go_test_part(
+        name = "closed_egress_go_shared_part_test",
+        of = "closed_egress_go_test",
+        args = ["-test.run", "^TestFixedServiceVariables$$"],
+        cacheable = True,
+        shared = True,
+    )
+    for name, inner in [
+        ("closed_egress_go_test", "closed_egress_go_test_inner"),
+        ("closed_egress_go_part_test", "closed_egress_go_part_test_inner"),
+        ("closed_egress_go_shared_part_test", "closed_egress_go_test_inner"),
+    ]:
+        public = native.existing_rule(name)
+        tags = public["tags"]
+        _require(str(public["srcs"][0]).endswith("//bazel/sh:deadline.sh"), name + " lost its outer deadline")
+        _require([label for label in public["data"] if str(label).endswith("//bazel/tools:with-tools.sh")], name + " does not run under with-tools.sh, which joins the closed cgroup")
+        _require(public["env"].get("LEGION_WRAPPED_TEST") == "$(rlocationpath :%s)" % inner, "%s does not run %s under with-tools.sh, got %r" % (name, inner, public["env"].get("LEGION_WRAPPED_TEST")))
+        _require(public["env"].get("LEGION_TEST_CLOSED_EGRESS") == "true", name + " does not ask with-tools.sh to join the closed cgroup")
+        _require("LEGION_TEST_NET_CGROUP" in public["env_inherit"], "%s does not inherit LEGION_TEST_NET_CGROUP, so the cgroup it joins is in no key of it, got %r" % (name, public["env_inherit"]))
+        _require(CLOSED_EGRESS in tags and "no-sandbox" in tags and "external" not in tags, "%s lost closed-egress or no-sandbox, or is external though cacheable, got %r" % (name, tags))
+    _require(not native.existing_rule("closed_egress_go_shared_part_test_inner"), "closed_egress_go_shared_part_test compiled a binary of its own")
 
     for what, tags, cacheable, joins, refused in [
         ("a no-sandbox cacheable test whose runner joins", ["no-sandbox", CLOSED_EGRESS], True, True, ""),

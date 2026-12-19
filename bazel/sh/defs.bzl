@@ -56,8 +56,8 @@ loader's label.
 closed-egress: the tag of a no-sandbox test that drops external with cacheable and reaches no
 address outside its inputs. with-tools.sh joins it to the cgroup whose egress CI's runner closes,
 the one a requires-docker test joins (LEGION_TEST_NET_CGROUP), so a with_tools_test, a
-tool_harness_test or a bun_test takes it, and every other macro, whose runner does not join, is
-refused it (closed_egress_refusal).
+tool_harness_test, a bun_test or a Go test (bazel/go/defs.bzl) takes it, and every other macro,
+whose runner does not join, is refused it (closed_egress_refusal).
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -119,7 +119,7 @@ def closed_egress_refusal(tags, cacheable, joins):
     if not cacheable:
         return "%s is for a cacheable test: the closed cgroup is what lets a no-sandbox test drop external, so a test that keeps external takes none" % CLOSED_EGRESS
     if not joins:
-        return "%s takes a runner that joins the closed cgroup, bazel/tools/with-tools.sh: declare the test with with_tools_test, tool_harness_test (in place of harness_test) or bun_test" % CLOSED_EGRESS
+        return "%s takes a runner that joins the closed cgroup, bazel/tools/with-tools.sh: declare the test with with_tools_test, tool_harness_test (in place of harness_test), bun_test or a Go test of bazel/go/defs.bzl" % CLOSED_EGRESS
     return ""
 
 def _docker_tags_refusal(tags):

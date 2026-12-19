@@ -89,7 +89,7 @@ load(
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_inherit", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "test_tags", "without_docker")
+load("//bazel/sh:defs.bzl", "CLOSED_EGRESS", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 load(":vet.bzl", "vet_twin")
 
@@ -246,15 +246,16 @@ _PANIC_ON_EXIT0 = ["-test.paniconexit0"]
 def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], job_services = [], images = [], shared_inner = False, **kwargs):
     """A Go test with its package's test_files and //:bazel_pins in data.
 
-    A deadline, a check, a tag, tools or images gives it one public shell test and one ci-inner Go
-    test. tools, images and cacheable belong to this target. The public test runs the inner with
-    args, env and env_inherit, and carries the class and execution tags. Every Go test binary takes
-    -test.paniconexit0 first, as go test passes it. shared_inner leaves the args off the inner, on
-    the public test alone, so a go_test_part with shared runs the same binary with its own args
-    (bazel/test-inventory.sh holds an inner's args to every test that runs it). images, with the
+    A deadline, a check, a tag, tools, images or closed-egress gives it one public shell test and
+    one ci-inner Go test. tools, images and cacheable belong to this target. The public test runs the
+    inner with args, env and env_inherit, and carries the class and execution tags. Every Go test
+    binary takes -test.paniconexit0 first, as go test passes it. shared_inner leaves the args off the
+    inner, on the public test alone, so a go_test_part with shared runs the same binary with its own
+    args (bazel/test-inventory.sh holds an inner's args to every test that runs it). images, with the
     tag requires-docker, are the oci_load targets (bazel/images) of the containers the test
     starts, loaded into its Docker before it runs (bazel/sh/defs.bzl says what the tag gives a
-    test)."""
+    test). A no-sandbox, cacheable test tagged closed-egress runs under with-tools.sh, which joins
+    the cgroup whose egress CI closes (bazel/sh/defs.bzl), a part or a shared part as well."""
     all_files()
     vet_twin(_go_test, name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
@@ -300,7 +301,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         if given.error:
             fail(given.error)
         env, env_inherit = given.env, given.env_inherit
-    elif not services and "external" in test_tags(tags, cacheable = cacheable):
+    elif not services and "external" in test_tags(tags, cacheable = cacheable, joins = CLOSED_EGRESS in tags):
         # A target's fixed value wins over a job URL, including an empty value that selects a
         # private fixture instead of a partially configured job service.
         env_inherit = with_job_urls(
@@ -309,7 +310,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         )
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
-    if deadline == None and check == None and tagged == None and not tools and not services and not images:
+    if deadline == None and check == None and tagged == None and not tools and not services and not images and CLOSED_EGRESS not in tags:
         if not keep_inner_args:
             fail("%s: shared_inner keeps the args off a wrapper's inner, and this go_test has no wrapper: give it a deadline" % name)
         _go_test(name = name, data = data, tags = test_tags(tags, cacheable = cacheable), **attrs)
@@ -359,7 +360,9 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         target_compatible_with = attrs.get("target_compatible_with"),
         **public
     )
-    if tools or images:
+    if tools or images or CLOSED_EGRESS in tags:
+        # with-tools.sh also joins the closed cgroup of a closed-egress test (bazel/sh/defs.bzl),
+        # which with_tools_test asks of it, so such a test is wrapped with no tool and no image.
         with_tools_test(test = src, tools = tools, images = images, **run)
     else:
         deadline_test(src = src, **run)
@@ -581,7 +584,7 @@ def _shared_part(name, of, public, build, args, data, deadline, tools, cacheable
     of_services, of_job_services = _service_inheritance(public)
     given_services = part_services(services, tags, of_services)
     given_job_services = (of_job_services if job_services == None else job_services) if given_services else (job_services or [])
-    if not given_services and "external" in test_tags(tags, cacheable = cacheable):
+    if not given_services and "external" in test_tags(tags, cacheable = cacheable, joins = CLOSED_EGRESS in tags):
         env_inherit = with_job_urls(
             [key for key in env_inherit if key not in env],
             [key for key in EXTERNAL_INHERIT if key not in env],
@@ -599,7 +602,7 @@ def _shared_part(name, of, public, build, args, data, deadline, tools, cacheable
         job_services = given_job_services,
         **attrs
     )
-    if tools:
+    if tools or CLOSED_EGRESS in tags:
         with_tools_test(test = ":" + build["name"], tools = tools, **run)
     else:
         deadline_test(src = ":" + build["name"], **run)
