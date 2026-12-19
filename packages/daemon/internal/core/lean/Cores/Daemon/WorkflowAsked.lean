@@ -246,7 +246,10 @@ def roundLinked : PullRequest :=
 
 /-- Row8Check's counterexample (ii), `Silent.iiState` (`scratch/Silent.lean`, workspace
 `infra-6532-progress`): integration task `c` at its reviewer's place, its own pull request open at
-`c1`, a linked pull request requesting changes while the own reviewer row holds no decision. -/
+`c1`, a linked pull request requesting changes while the own reviewer row holds no decision. Task `a`'s
+read of its own head stands: it compared what `a` needs now, nothing (`readComparedKnown`, the digest
+`read:a` of main's #9982 that `readStands` reads, `Attest.lean:813-814`; f6144e3b gave the fixtures
+whose reads stand their compared inputs). -/
 def roundIssue : State :=
   { (default : State) with
     issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", attests := true, movedAt := 100,
@@ -256,7 +259,8 @@ def roundIssue : State :=
     tasks := [
       { (default : Task) with
         id := "a", line := [roundImplStep], «at» := 1, state := TaskPassed, passedHead := "a1", joinedHead := "a1",
-        joinedInputs := [{ key := "head:a", head := "a1" }], pullState := PullRequestOpen, pullHead := "a1" },
+        joinedInputs := [{ key := "head:a", head := "a1" }], pullState := PullRequestOpen, pullHead := "a1",
+        readComparedKnown := true },
       { (default : Task) with
         id := "c", line := [roundReviewStep, roundMergeStep], «at» := 1, state := TaskRunning, needs := ["a"],
         joinedHead := "c1", joinedInputs := [{ key := "a", head := "a1" }], joinAttempt := 1,
