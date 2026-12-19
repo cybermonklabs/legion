@@ -25,17 +25,21 @@ import (
 // sent through GET /api/v2/search-results: a search of issues by meaning, the same search by
 // keywords alone, and a search of documents, a kind whose meaning arm the present leaves out
 // (searchMeaningUnindexedKinds), which still sends its meaning statement while a meaning slot is
-// free; then the same search of documents once a pass has read PLAN's partition, so the search
-// walks its graph in the vector forms, which bind the walked projects after the BM25 read's
-// arrays. For each, the statement ExplainSearch answers is the one the search's transaction ran
-// last, the settings it answers are the ones that transaction opened with, its shape is the one the
-// search's record names, and its plan is an executed one. Its arguments are the ones the search
-// bound, the BM25 read's answer, the capped count's and the walked projects among them, but for
+// free, in the vector forms, which bind what the arms reach after the BM25 read's arrays; then the
+// same search of documents once a pass has read PLAN's partition, which still reads PLAN exactly,
+// since PLAN holds fewer copies than store.MeaningVectorExactWindows. For each, the statement
+// ExplainSearch answers is the one the search's transaction ran last, the settings it answers are
+// the ones that transaction opened with, its shape is the one the search's record names, and its
+// plan is an executed one. Its arguments are the ones the search bound, the BM25 read's answer,
+// the capped count's and what the arms reach among them, but for
 // the credential and the viewer: the search's caller is a person, alice, and ExplainSearch reads
 // as a caller who sees every project. The server runs its vector arms inline
 // (server.meaningArmsInline), as a search with no second connection does: ExplainSearch explains
 // that one statement, and a search whose arms run beside its keyword read sends it cut in two, with
 // the same rows (TestTheVectorArmsBesideTheKeywordReadAnswerTheOneStatementsRows).
+// Last, the same search of documents explained for a server with the arms off
+// (SearchPlanRequest.MeaningVectorArms false) answers the set's own form, and the request with
+// MeaningVectorArms set, the control, a vector form.
 func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 	t.Parallel()
 	const title, spec, words = "Celestial navigation device maintenance", "Celestial navigation upkeep notes.", "celestial navigation"
@@ -65,13 +69,13 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 		warm, vectors bool
 	}{
 		{"issues by meaning", url.Values{"q": {words}, "kind": {"issue"}},
-			SearchPlanRequest{Words: words, Kind: "issue", Vector: queryVector(), Embedder: embedder.Identity()}, searchMeaningSeenParam, false, false},
+			SearchPlanRequest{Words: words, Kind: "issue", Vector: queryVector(), Embedder: embedder.Identity(), MeaningVectorArms: true}, searchMeaningSeenParam, false, false},
 		{"issues by keywords alone", url.Values{"q": {words}, "kind": {"issue"}, "keywords_only": {"true"}},
-			SearchPlanRequest{Words: words, Kind: "issue", KeywordsOnly: true}, searchSeenParam, false, false},
+			SearchPlanRequest{Words: words, Kind: "issue", KeywordsOnly: true, MeaningVectorArms: true}, searchSeenParam, false, false},
 		{"documents by meaning", url.Values{"q": {words}, "kind": {"document"}},
-			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity()}, searchMeaningSeenParam, false, true},
+			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity(), MeaningVectorArms: true}, searchMeaningSeenParam, false, true},
 		{"documents by meaning, PLAN's graph warm", url.Values{"q": {words}, "kind": {"document"}},
-			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity()}, searchMeaningSeenParam, true, true},
+			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity(), MeaningVectorArms: true}, searchMeaningSeenParam, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if row.warm {
@@ -104,13 +108,13 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 			// binds four empty arrays, which would hold neither read to the other.
 			answer := plan.Arguments
 			if row.vectors {
-				const reached = 5
+				reached := len(meaningVectorReach{noProject: true}.arguments())
 				if len(answer) < reached {
 					t.Fatalf("ExplainSearch binds %d arguments, fewer than what the vector arms reach", len(answer))
 				}
-				reach := answer[len(answer)-reached:]
-				if exact, _ := reach[1].([]string); !slices.Contains(exact, "PLAN") {
-					t.Fatalf("ExplainSearch binds the document arm's exact projects %s, without PLAN", searchPlanValue(reach[1]))
+				reach, p := answer[len(answer)-reached:], meaningVectorParams{first: 1}
+				if exact, _ := reach[p.exact(&meaningVectorDocumentArm)-1].([]string); !slices.Contains(exact, "PLAN") {
+					t.Fatalf("ExplainSearch binds the document arm's exact projects %s, without PLAN", searchPlanValue(reach[p.exact(&meaningVectorDocumentArm)-1]))
 				}
 				answer = answer[:len(answer)-reached]
 			}
@@ -140,6 +144,32 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 			}
 		})
 	}
+	// A server with the arms off (DISPATCH_MEANING_VECTOR_ARMS off) sends the set's own forms for a
+	// search of documents, so ExplainSearch asked for such a server explains them, on the same
+	// database where the rows above explained the vector forms: the same request with
+	// MeaningVectorArms set is the control.
+	t.Run("documents by meaning, the arms off", func(t *testing.T) {
+		request := SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity()}
+		off, err := ExplainSearch(t.Context(), database.Pool, request)
+		if err != nil {
+			t.Fatalf("ExplainSearch with the arms off: %v", err)
+		}
+		request.MeaningVectorArms = true
+		on, err := ExplainSearch(t.Context(), database.Pool, request)
+		if err != nil {
+			t.Fatalf("ExplainSearch with the arms on: %v", err)
+		}
+		documents, _ := parseSearchKinds([]string{"document"})
+		own, _ := meaningStatementFor(&documents.statements().searchMeaningForms, "", false, false)
+		if off.Shape != searchShapeMeaningEvery || off.Statement != own {
+			t.Errorf("with the arms off ExplainSearch answers the shape %q and the set's own form %t, want %q and the own form",
+				off.Shape, off.Statement == own, searchShapeMeaningEvery)
+		}
+		if on.Shape != searchShapeMeaningEvery+searchShapeVectors || on.Statement == own {
+			t.Errorf("control: with the arms on ExplainSearch answers the shape %q and the set's own form %t, want %q and a vector form",
+				on.Shape, on.Statement == own, searchShapeMeaningEvery+searchShapeVectors)
+		}
+	})
 }
 
 // TestExplainSearchRefusesARequestNoSearchTakes holds ExplainSearch to refusing, before it opens a
