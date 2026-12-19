@@ -2475,27 +2475,37 @@ What the two processes share, and what each keeps to itself:
   A process with no GitHub App key runs the watch alone under a hold of its own, `dispatch-ci-record-watch`, taken on the delivery intake's reservation of the lease pool, so it adds no connection and never keeps a process with the key from the durable's hold.
 
 - A delivery a process left behind is sent by another.
-  A direct message's first attempt is written in the transaction that stores it, and a request's own send outlives a cut connection.
-  An attempt a process left pending - killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike - is sent by whichever process runs the delivery sweep next (`api/delivery_sweep.go`, `resumeOwedDeliveries`, a pass of the maintenance loop below, once a minute), once its claim is a minute old, under its own attempt number and idempotency key, so the session is handed it once.
-  An attempt older than `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours), past which a resend is no longer recognised as a repeat, is left for a person's Retry, and a mention attempt nothing can send - its mention gone, its document gone - is settled `failed` with that cause instead.
-  A Define's side question that a process left unsent, which has no attempt, is the sweep's too: it is sent once under the definition's key within its 60-second wait.
+  No request of this build sends a delivery itself:
+  every delivery writer commits its attempt row `pending` and claimed beside one `delivery_intents` row, in its own transaction — the four that post something with the post and its event, the two Retries with the attempt they claim and no event — and the outbox's relay sends that intent after the commit (`api/relay_intent.go`, migration `20261218032553_delivery_intents` below).
+  A broadcast's copies leave from the relay too, not from work behind the request.
+  So an attempt a process left pending — killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike — is relayed by whichever process takes the publisher hold next, within six seconds of the killed process's last renewal, under its own attempt number and idempotency key, so the session is handed it once.
+  No mention, direct message, broadcast copy or Retry is sent while no process holds the publisher hold: the relay and its claim renewal run only beside a held hold, a standby takes the hold only while its NATS client reads connected (`outbox/lease.go`, `standby`), and a holder gives it up 3 seconds after its NATS client loses its connection (`natsLossGrace`), although the relay itself sends over the listener's HTTP API.
+  So while every Dispatch process's NATS client is disconnected, a message's create and a Retry answer `pending`, nothing is lost, and the intents are sent once a process reconnects and takes the hold, inside the relay's 24-hour bound (`model.IntentMaxRetryAge`).
+  An attempt that a build from before the delivery intents left with no intent of its own is adopted by that relay's intent pass once its claim lapses, which writes the intent it owes under the attempt's claim and sends it with the attempt's own idempotency key (`adoptOldBuildAttempts`, `internal/dispatch/outbox`), not by the delivery sweep.
+  The delivery sweep (`api/delivery_sweep.go`, `settleOwedDeliveries`, a pass of the maintenance loop below, once a minute) sends no delivery attempt:
+  it settles `failed` the owed attempts whose mention is gone and those whose document is gone, and settles superseded the pending attempts that no sender holds and that a later attempt of their mention has already delivered the comment in the place of.
+  An attempt it reads is one created between a claim lease and `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours) ago, past which a resend is no longer recognised as a repeat;
+  an older one is left for a person's Retry.
+  A Define's side question that a process left unsent, which has no attempt and no intent, is the one thing the sweep still sends: it is sent once under the definition's key within its 60-second wait.
   The first delivery sweep pass after that wait clears a question still owed with no answer ("Rewrite and Define", below).
   When the listener refuses a role-marked message or comment mention with `404 role_not_kept`, it kept nothing.
-  Dispatch releases the claim and leaves the attempt pending (`awaitRoleHolder`, `awaitMentionRoleHolder`).
-  The delivery sweep retries the original attempt.
-  Later copies on the role's kept lane can reach the new holder first.
-  Separate retries can also arrive out of order.
-  If the listener still refuses after an hour from the attempt's creation, Dispatch records it as `failed` with the listener's reason.
+  The relay leaves the attempt pending and tries its intent again on the outbox's back-off while that attempt is less than an hour old (`roleHolderWait`, `intentShouldRetry`), and records it `failed` with the listener's reason past that hour.
+  Later copies on the role's kept lane can reach the new holder first, and separate retries can also arrive out of order.
 
 - A send waits out a listener take-over.
-  While the active Envoy listener pod is replaced, its successor refuses connections, answers 502, 503 or 504, or does not hold the session yet;
-  a send that meets one of those (or a receipt timeout, a 503 coded `maybe_stored`, whose publish the stream never acknowledged, or any other outage status: a 408 from a proxy in front of the listener, a 429, a 5xx but the listener's own 500, which it answers for a record it cannot decode) can be retried under the attempt it holds and the same idempotency key, renewing its claim before each try; `takeoverRetry` in [`envoy_resolve.go`](../../internal/dispatch/api/envoy_resolve.go) governs the configured retry-window budget (`listenerTakeoverWindow`).
-  That window controls retry eligibility, not total request or settlement latency; a mention of a session that is really gone reads `failed: no live session` when the retry loop reaches settlement.
+  While the active Envoy listener pod is replaced, its successor refuses connections, answers 502, 503 or 504, or does not hold the session yet.
+  A send the listener answered "no live session" for is tried again by the relay, under the attempt it holds and the same idempotency key and renewing its claim before each try, while the next try still starts within 12 seconds of the relay's first try of that intent, and only then settles `failed` (`api/relay_intent.go`, `intentShouldRetry`, `listenerTakeoverWindow`).
+  A transport failure — the listener unreachable (a connection refused, reset or timed out, a 408, a 429, a 5xx but the listener's own 500), a receipt timeout, a 503 coded `maybe_stored`, whose publish the stream never acknowledged, or an account token Dispatch could not present — is tried again the same way, but for 24 hours from the intent's own commit (`model.IntentMaxRetryAge`), inside the stream's 72-hour duplicate window.
+  Every other failure — no listener configured, a 403 the mode was refused with, a session that does not advertise it, a 409 for a stopped session, a 400 — settles at once.
+  The 24-hour bound also settles an intent the relay never tried: one still pending 24 hours after its commit settles `failed` with no send, and the later deliveries to the same addressee that waited behind it go on (`loadDuePassIntents`, `settlePastBoundIntent`).
+  The request waits none of that out:
+  a message's create and a Retry wait at most a second on the server's clock for the relay to settle the attempt they opened, and answer it `pending` when it has not settled by then (`awaitRelayOutcome`, R5 of dispatch://INFRA-7343), while a comment's create and a broadcast's create wait for nothing and answer their attempts pending.
+  A mention of a session that is really gone therefore reads `failed: no live session` about twelve seconds after the write, whenever its reader next reads it.
   A targeted message to such a session is queued instead at that moment:
-  when neither the listener's registry nor its known-session store holds the session, Dispatch publishes the message on the session's own subject, `notifications.agent.<session>`, under the dedupe key the listener's send would have used, and records the attempt `queued` (`api/message_queue_publish.go`).
+  when neither the listener's registry nor its known-session store holds the session, the relay publishes the message on the session's own subject, `notifications.agent.<session>`, under the dedupe key the listener's send would have used, and records the attempt `queued` (`api/message_queue_publish.go`).
   The listener finds no record of the session, waits once for its agent wait (`ENVOY_UNPLACEABLE_RETRY_WINDOW`) and then reports the agent wake, and the session reads the copy when it registers again under its id within the stream's 72 hours.
   When they settle, a process with no NATS (`DISPATCH_NATS_DISABLED=1` without test hooks), a failed publish, a role target, a send whose request set `connected_only`, and a model or thinking switch, which is sent `connected_only` whatever its request says, settle `failed`.
-  An attempt left unsettled (for example, when a process is killed during the wait) is resumed by the delivery sweep; see [`messages.go`](../../internal/dispatch/api/messages.go) and [`envoy_resolve.go`](../../internal/dispatch/api/envoy_resolve.go) for send and settlement continuation.
+  A process killed with a relay in flight leaves its intent to the next holder of the publisher hold, which takes it over once the claim that process left lapses.
 
 - Times that one process writes and another compares come from the database's clock, never a host's:
   an issue's `claimed_at`, an ask's answer time (the answer route's and a carried approval's, the `created_at` of the `ask.answered` event beside it) and the "snooze must be in the future" check, as the delivery claims' lease, the route roster's age and the GitHub rate limits are.
@@ -4901,7 +4911,7 @@ It drops `comment_deliveries_state_check` (`0039`) and `message_deliveries_state
 no row can fail a check wider than the one it was written under.
 It adds `message_deliveries.connected_only`, a nullable `text` column with no default whose one other value is `connected_only` (its own check, also `not valid`), set on every attempt of a message whose request asked the listener for a session that is running now:
 attempt 1 records the request's `connected_only`, and every later attempt of the message inherits attempt 1's value.
-The switch rule is checked at every send, not stored on a row (`internal/dispatch/api/message_delivery.go`).
+The switch rule is checked at every send, not stored on a row (`internal/dispatch/api/message_delivery.go`, which the relay asks in `messageRelay.prepare`).
 It requires a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
 The entire body must be one `/model <value>` or `/effort <value>` line.
 That shape requests `connected_only` whatever the row holds.
@@ -4911,6 +4921,20 @@ The release before this one writes only `pending`, `sent` and `failed` and never
 Each statement drops or adds a constraint without reading a stored row, and each takes `ACCESS EXCLUSIVE` on its table for its catalog write alone.
 It refuses and rewrites no row.
 Rolling back past it is an image rollback alone while no row carries `queued`; once one does, the checks have to be widened again by hand before an earlier set is restored.
+
+Migration `20261218032553_delivery_intents` creates `delivery_intents`, one row per delivery of a post to an addressee, written in the write's own transaction beside its attempt row and relayed by the outbox after the commit (dispatch://INFRA-7343): a comment's mentions, a mention an edit adds, a message to a session or a role, each copy of a broadcast — each of those beside the post's event — and a Retry of a mention or of a message, beside the attempt it claims.
+`post_kind`, `post_id`, `target` and `attempt` name the attempt row the intent settles, under the unique `delivery_intents_attempt`, so an attempt has at most one intent; `dedupe_id` holds the idempotency key the send carries and is not unique, since a Retry repeats its mention's or its message-and-mode's key.
+`event_id`, `event_owner` and `event_seq` carry the ordering key of the post's event, null only for an attempt an older build left whose event the relay does not find, and `delivery_intents_event_id` is how a batch reads the intents of the events it holds.
+`claimed_at` mirrors the attempt row's claim while the relay holds it, which keeps the senders of an older build off that attempt while the release rolls, and `first_tried_at` dates the relay's first try of the intent, which the listener take-over window is counted from.
+`receipt_event_id` is the `comment.delivery` or `message.delivery` event the relay's settle appended for the attempt, null where it appended none; a message's create or a Retry that waited for that settle names it among the events its write reached its audience through (`write_recipients`), as the request that sent the attempt itself named the receipt it wrote before this release.
+`delivery_intents_pending` on `next_attempt_at` where `state` is `pending` is what the intent pass reads its due intents through.
+A statement trigger after insert sends `pg_notify('dispatch_delivery_intents', '')` once for each insert statement, whatever it inserted; what the notice is there for is an intent committed with no new event — a Retry's, and an adoption's — which no event's batch would wake the outbox's holder for, as `0107` wakes it for events.
+The migration also adds `comment_mentions.added_at`, nullable with no default, which dates a mention an edit added and is null for a mention written with its comment, so a read at a past time keeps the mentions that existed at the cut.
+It also adds `comment_deliveries.requested_by`, nullable with no default, which records whose Retry opened or resumed the attempt, as `message_deliveries.requested_by` does for a message (`0054`): the relay names it as the actor of the attempt's `comment.delivery` receipt and of its graph write, and names the comment's author where it is null, for an attempt the comment's create or edit opened.
+Expand only: a new table with its indexes and trigger, and two nullable columns with no default.
+The two `ALTER`s take `ACCESS EXCLUSIVE` on `comment_mentions` and then on `comment_deliveries` in one transaction, so it runs under `set local lock_timeout = '500ms'`, as `0066` does: shorter than `deadlock_timeout`, it gives up first with 55P03, applying nothing, and the next boot applies it.
+The release before this one reads and writes none of the three, so the two builds run against the widened schema at once.
+Its census answers `0`: it refuses and rewrites no row.
 
 Migration `20261114081435_message_deliveries_session_taken` creates `message_deliveries_session_taken` on `message_deliveries (session_id, created_at desc) include (message_id, state)` where `state` is `sent` or `queued`, and `20261114081436_drop_message_deliveries_session_created` drops `0147`'s index behind it.
 The answers route reads a session's queued message deliveries beside its sent ones, so its read names two states and `0147`'s `sent`-only index cannot serve it at all.
