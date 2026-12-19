@@ -109,6 +109,9 @@
 # setup records pg_bindir and postgres_version in stack.json. Later commands use that installation
 # with the override unset and refuse a conflicting override. It must supply the server, clients,
 # vector, btree_gin and pg_textsearch 1.5.1. The stack installs none of those files.
+# LOADTEST_PG_PRELOAD names more libraries, comma-separated, that every start of Postgres preloads
+# beside pg_textsearch (a load run's pg_stat_statements), and that start finds a running Postgres
+# preloading.
 # LOADTEST_PG_DIRECT=1 starts Dispatch on Postgres without the proxy;
 # LOADTEST_ENVOY_RTT=<duration> starts Dispatch with ENVOY_URL through a latency proxy
 # (envoy_proxy) in front of the listener;
@@ -594,11 +597,16 @@ ports_of() {
 }
 
 start_postgres() {
+  local preload=pg_textsearch${LOADTEST_PG_PRELOAD:+,$LOADTEST_PG_PRELOAD} library
+  [[ $preload =~ ^[a-z_]+(,[a-z_]+)*$ ]] ||
+    die "LOADTEST_PG_PRELOAD='${LOADTEST_PG_PRELOAD:-}' is no comma-separated list of library names"
   if running postgres; then
     local preloads compression
     preloads=$(sql postgres 'show shared_preload_libraries') || return 1
-    [[ $preloads =~ (^|,)[[:space:]]*(pg_textsearch|\"pg_textsearch\")[[:space:]]*(,|$) ]] ||
-      die "the running Postgres does not preload pg_textsearch. Run stack.sh stop, then stack.sh start."
+    for library in ${preload//,/ }; do
+      [[ $preloads =~ (^|,)[[:space:]]*($library|\"$library\")[[:space:]]*(,|$) ]] ||
+        die "the running Postgres does not preload $library. Run stack.sh stop, then stack.sh start."
+    done
     compression=$(sql postgres 'show pg_textsearch.compress_segments') || return 1
     [[ $compression == off ]] ||
       die "the running Postgres runs with pg_textsearch.compress_segments '$compression', not off. Run stack.sh stop, then stack.sh start."
@@ -612,7 +620,7 @@ start_postgres() {
   # read a compressed posting block near a segment's end (timescale/pg_textsearch#584, fixed in
   # 1.6.0), and an index holding one refuses every read until REINDEX.
   spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" \
-    -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off
+    -c shared_preload_libraries="$preload" -c pg_textsearch.compress_segments=off
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'
   set_pid postgres "$(pid_of postgres)"
   note "postgres pid $(pid_of postgres) on 127.0.0.1:$(port postgres)"

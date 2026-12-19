@@ -47,6 +47,17 @@ import (
 //   - each variant's requests: an achieved rate more than 5% under the offered one fails, as does a
 //     sent request with no access line, and a variant with a rate that received no request.
 //
+// At a head that carries the backlink count, the step's log also says what the count's fill did
+// (reportFill): the definition the process holds, the passes its fill runs at once and the time
+// that definition's fill ended. With -fill the step is the fill window, from the server's start
+// with no stored counts until the fill ended: its lines are judged as every window's, the report
+// gives the passes and the time the fill ended, and the fill verdict fails where that end does not
+// lie inside the window. The fill window's length is the fill's, which no run chooses, so it asks
+// no cohort issue for 30 reads and fails no variant that its rate expected less than one request
+// of in it; each such verdict passes and still gives the count, the minimum or the expected
+// requests. Without -fill, a step whose log holds the fill's end is a window after the fill, and
+// the fill verdict fails where that window started before the fill ended.
+//
 // The exit status is non-zero on any limit missed.
 
 // The limits the report holds the run to.
@@ -269,6 +280,71 @@ type issueReadsReportFile struct {
 	Missed      int             `json:"missed"`
 	FileStore   string          `json:"file_store"`
 	Skipped     int             `json:"unreadable_log_lines"`
+	Fill        *reportFill     `json:"fill,omitempty"`
+}
+
+// The backlink count's lines of a step's dispatch.log the report reads: the definition the process
+// registers (refs.BacklinkIdentity.Refresh) or drops as unverifiable, the passes its fill runs at
+// once (cmd/dispatch's backlinkFillPasses) and the end of a definition's fill (refs.RunBacklinkFill).
+const (
+	backlinkLinePrefix          = "dispatch: backlink count "
+	backlinkRegisteredMessage   = "dispatch: backlink count definition registered"
+	backlinkUnverifiableMessage = "dispatch: backlink count definition unverifiable"
+	backlinkFillPassesMessage   = "dispatch: backlink count fill passes"
+	backlinkFillEndedMessage    = "dispatch: backlink count fill ended"
+	fillSubject                 = "backlink count fill"
+)
+
+// reportFill is what a step's log says of the backlink count's fill: the definition the process
+// holds by its last identity line ("" after an unverifiable one), the passes its fill runs at once
+// (0 where no line says), and when that definition's fill ended ("" where it has not). Window is
+// "fill" for the fill window and "after" for a window after the fill.
+type reportFill struct {
+	Window     string `json:"window"`
+	Definition string `json:"definition"`
+	Passes     int    `json:"passes,omitempty"`
+	EndedAt    string `json:"ended_at,omitempty"`
+}
+
+// fillLog follows a log's backlink count lines in their order.
+type fillLog struct {
+	held   string
+	passes int
+	ended  map[string]time.Time
+}
+
+func (f *fillLog) read(l accessLine) error {
+	switch l.get("msg") {
+	case backlinkRegisteredMessage:
+		f.held = l.get("definition")
+	case backlinkUnverifiableMessage:
+		f.held = ""
+	case backlinkFillPassesMessage:
+		passes, err := l.intField("passes")
+		if err != nil {
+			return err
+		}
+		f.passes = passes
+	case backlinkFillEndedMessage:
+		at, err := time.Parse(time.RFC3339Nano, l.get("time"))
+		if err != nil {
+			return fmt.Errorf("field time: %w", err)
+		}
+		if f.ended == nil {
+			f.ended = map[string]time.Time{}
+		}
+		f.ended[l.get("definition")] = at
+	}
+	return nil
+}
+
+// endOfHeld is when the fill of the definition the process holds ended, the zero time where it
+// has not or the process holds none: another definition's end never counts.
+func (f *fillLog) endOfHeld() time.Time {
+	if f.held == "" {
+		return time.Time{}
+	}
+	return f.ended[f.held]
 }
 
 // reportInputs is a step directory read.
@@ -317,18 +393,28 @@ func readReportInputs(step, workloadFile, targetsFile, formsFile string) (report
 }
 
 // readReportLines reads dispatch.log: every request line of a driver's user agent inside the
-// window. A line of the log that is no access line (a panic's trace, a line of another writer) is
-// counted and passed over.
-func readReportLines(file string, in reportInputs) (lines []reportLine, skipped int, err error) {
+// window, and the backlink count's lines. A line of the log that is no access line (a panic's
+// trace, a line of another writer) is counted and passed over.
+func readReportLines(file string, in reportInputs) (lines []reportLine, fill fillLog, skipped int, err error) {
 	f, err := os.Open(file)
 	if err != nil {
-		return nil, 0, err
+		return nil, fill, 0, err
 	}
 	defer func() { _ = f.Close() }()
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<24)
 	for n := 1; sc.Scan(); n++ {
 		text := sc.Text()
+		if strings.Contains(text, backlinkLinePrefix) {
+			l, perr := parseAccessLine(text)
+			if perr != nil {
+				return nil, fill, skipped, fmt.Errorf("%s line %d: %w", file, n, perr)
+			}
+			if rerr := fill.read(l); rerr != nil {
+				return nil, fill, skipped, fmt.Errorf("%s line %d: %w", file, n, rerr)
+			}
+			continue
+		}
 		if !strings.Contains(text, accesslog.Message) {
 			continue
 		}
@@ -342,14 +428,14 @@ func readReportLines(file string, in reportInputs) (lines []reportLine, skipped 
 		}
 		r, rerr := reportLineOf(l)
 		if rerr != nil {
-			return nil, skipped, fmt.Errorf("%s line %d: %w", file, n, rerr)
+			return nil, fill, skipped, fmt.Errorf("%s line %d: %w", file, n, rerr)
 		}
 		if r.at.Before(in.from) || r.at.After(in.until) {
 			continue
 		}
 		lines = append(lines, r)
 	}
-	return lines, skipped, sc.Err()
+	return lines, fill, skipped, sc.Err()
 }
 
 // reportIndex resolves a line's path to what it read: the artifact (by id, or by owner and
@@ -463,8 +549,9 @@ func countWindow(v workloadVariant, w issueReadsWorkload) string {
 	return text
 }
 
-// buildIssueReadsReport judges the lines of a step.
-func buildIssueReadsReport(in reportInputs, lines []reportLine) (issueReadsReportFile, error) {
+// buildIssueReadsReport judges the lines of a step, the fill window where fillWindow is set (-fill),
+// and the fill its log records.
+func buildIssueReadsReport(in reportInputs, lines []reportLine, fill fillLog, fillWindow bool) (issueReadsReportFile, error) {
 	out := issueReadsReportFile{WindowStart: in.from.UTC().Format(time.RFC3339Nano), WindowEnd: in.to.UTC().Format(time.RFC3339Nano),
 		LinesUntil: in.until.UTC().Format(time.RFC3339Nano), FileStore: fileStoreNote, Rows: []reportRow{}, Rates: []rateRow{}, Verdicts: []reportVerdict{}}
 	x, err := newReportIndex(in)
@@ -652,6 +739,9 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine) (issueReadsRepor
 			Transport: d.TransportFailed, Lines: lineCount[d.Name], Window: window}
 		out.Rates = append(out.Rates, rr)
 		switch {
+		case fillWindow && d.RatePerSecond > 0 && d.Offered == 0 && d.RatePerSecond*in.to.Sub(in.from).Seconds() < 1:
+			verdict(true, "rate", subject, "a rate of %g/s expects %.2f requests in the fill window's %s, and none was offered",
+				d.RatePerSecond, d.RatePerSecond*in.to.Sub(in.from).Seconds(), in.to.Sub(in.from).Round(time.Millisecond))
 		case d.RatePerSecond > 0 && d.Offered == 0:
 			verdict(false, "rate", subject, "a rate of %g/s and no request offered in the window", d.RatePerSecond)
 		case d.Offered > 0:
@@ -672,13 +762,42 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine) (issueReadsRepor
 		v1, all := newReportRow("cohort-v1", key, cohortV1[key]), newReportRow("cohort-all", key, cohortAll[key])
 		out.Rows = append(out.Rows, v1, all)
 		subject := "cohort " + key
-		verdict(v1.Count >= cohortMinReads, "cohort-reads", subject, "%d v1 issue reads, at least %d", v1.Count, cohortMinReads)
+		if fillWindow {
+			verdict(true, "cohort-reads", subject, "%d v1 issue reads; the fill window's length is the fill's, so it asks no minimum of %d", v1.Count, cohortMinReads)
+		} else {
+			verdict(v1.Count >= cohortMinReads, "cohort-reads", subject, "%d v1 issue reads, at least %d", v1.Count, cohortMinReads)
+		}
 		if v1.Count > 0 {
 			verdict(v1.P99 <= limitP99Ms, "cohort-p99", subject, "v1 issue reads p99 %d ms over %d, limit %d ms", v1.P99, v1.Count, limitP99Ms)
 		}
 		if all.Count > 0 {
 			verdict(all.P99 <= limitP99Ms, "cohort-p99", subject, "all its reads p99 %d ms over %d, limit %d ms", all.P99, all.Count, limitP99Ms)
 		}
+	}
+	ended := fill.endOfHeld()
+	switch {
+	case fillWindow:
+		out.Fill = &reportFill{Window: "fill", Definition: fill.held, Passes: fill.passes}
+		switch {
+		case fill.held == "":
+			verdict(false, "fill", fillSubject, "the log names no backlink count definition the process holds, so the window holds no fill")
+		case ended.IsZero():
+			verdict(false, "fill", fillSubject, "the fill of definition %s did not end by the window's last line, at %s", fill.held, out.LinesUntil)
+		case ended.Before(in.from):
+			verdict(false, "fill", fillSubject, "the fill of definition %s ended at %s, before the window's start at %s: no read of the window ran while it did",
+				fill.held, ended.UTC().Format(time.RFC3339Nano), out.WindowStart)
+		case ended.After(in.until):
+			verdict(false, "fill", fillSubject, "the fill of definition %s ended at %s, after the window's last line, at %s", fill.held, ended.UTC().Format(time.RFC3339Nano), out.LinesUntil)
+		default:
+			verdict(true, "fill", fillSubject, "the fill of definition %s ended at %s, %s after the window's start", fill.held, ended.UTC().Format(time.RFC3339Nano), ended.Sub(in.from).Round(time.Millisecond))
+		}
+	case !ended.IsZero():
+		out.Fill = &reportFill{Window: "after", Definition: fill.held, Passes: fill.passes}
+		verdict(!ended.After(in.from), "fill", fillSubject, "the fill of definition %s ended at %s, and the window starts at %s: the window starts after the fill ends",
+			fill.held, ended.UTC().Format(time.RFC3339Nano), out.WindowStart)
+	}
+	if out.Fill != nil && !ended.IsZero() {
+		out.Fill.EndedAt = ended.UTC().Format(time.RFC3339Nano)
 	}
 	return out, nil
 }
@@ -691,6 +810,9 @@ func issueReadsMarkdown(rep issueReadsReportFile) string {
 		format = "head (each line of a multi-form route names its read_shape)"
 	}
 	fmt.Fprintf(&b, "# The issue-read run's report\n\nWindow %s to %s (lines until %s); the lines' form: %s.\n\n", rep.WindowStart, rep.WindowEnd, rep.LinesUntil, format)
+	if rep.Fill != nil {
+		b.WriteString(rep.Fill.sentence() + "\n\n")
+	}
 	if rep.Missed == 0 {
 		b.WriteString("Every limit holds.\n\n")
 	} else {
@@ -751,17 +873,36 @@ func issueReadsMarkdown(rep issueReadsReportFile) string {
 	return b.String()
 }
 
+// sentence says what the fill record holds: the fill window's definition, passes and end, or the
+// end of the fill a window after it follows.
+func (f reportFill) sentence() string {
+	passes := "its passes unlogged"
+	if f.Passes > 0 {
+		passes = fmt.Sprintf("%d passes at once", f.Passes)
+	}
+	switch {
+	case f.Window == "after":
+		return fmt.Sprintf("The backlink count's fill of definition %s, %s, ended at %s, before this window.", f.Definition, passes, f.EndedAt)
+	case f.Definition == "":
+		return "This is the fill window: the log names no backlink count definition the process holds."
+	case f.EndedAt == "":
+		return fmt.Sprintf("This is the fill window: the backlink count's fill of definition %s, %s, did not end in it.", f.Definition, passes)
+	}
+	return fmt.Sprintf("This is the fill window: the backlink count's fill of definition %s, %s, ended at %s.", f.Definition, passes, f.EndedAt)
+}
+
 // issueReadsReport is loadgen issue-reads-report, its verdict lines to out.
 func issueReadsReport(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("issue-reads-report", flag.ContinueOnError)
 	workloadFile := fs.String("workload", "", "the workload the driver sent (default <step dir>/workload.json)")
 	targetsFile := fs.String("targets", "", "targets.json the driver sent (default <step dir>/targets.json)")
 	formsFile := fs.String("forms", "", "forms.json the driver sent (default <step dir>/forms.json)")
+	fillWindow := fs.Bool("fill", false, "the step is the fill window, from the server's start with no stored counts until the backlink count's fill ended: the report gives the passes and the time the fill ended, which must lie inside the window")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("usage: loadgen issue-reads-report [-workload f] [-targets f] [-forms f] <step dir>")
+		return errors.New("usage: loadgen issue-reads-report [-workload f] [-targets f] [-forms f] [-fill] <step dir>")
 	}
 	step := fs.Arg(0)
 	in, err := readReportInputs(step, cmp.Or(*workloadFile, filepath.Join(step, "workload.json")),
@@ -769,11 +910,11 @@ func issueReadsReport(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	lines, skipped, err := readReportLines(filepath.Join(step, "dispatch.log"), in)
+	lines, fill, skipped, err := readReportLines(filepath.Join(step, "dispatch.log"), in)
 	if err != nil {
 		return err
 	}
-	rep, err := buildIssueReadsReport(in, lines)
+	rep, err := buildIssueReadsReport(in, lines, fill, *fillWindow)
 	if err != nil {
 		return err
 	}
@@ -793,6 +934,11 @@ func issueReadsReport(args []string, out io.Writer) error {
 	}
 	if _, err := fmt.Fprintf(out, "issue-reads-report: %d lines of %d variants in the window, %d verdicts, %d missed; %s\n", len(lines), len(in.driver.Variants), len(rep.Verdicts), rep.Missed, fileStoreNote); err != nil {
 		return err
+	}
+	if rep.Fill != nil {
+		if _, err := fmt.Fprintf(out, "issue-reads-report: %s\n", rep.Fill.sentence()); err != nil {
+			return err
+		}
 	}
 	if skipped > 0 {
 		if _, err := fmt.Fprintf(out, "issue-reads-report: %d lines of dispatch.log that name a request are no access line, and were passed over\n", skipped); err != nil {
