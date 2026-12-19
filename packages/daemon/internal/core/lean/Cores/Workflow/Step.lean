@@ -24,6 +24,20 @@ def agentOfStep (step : LineStep) (claim : String) : AgentIdentity :=
 def agentsMatch (a b : AgentIdentity) : Bool :=
   a.planned != "" && a.planned == b.planned || a.claim != "" && a.claim == b.claim
 
+/-- Whether another unreported member of this task holds the start's agent. -/
+def groupAgentRunning (s : State) (t : Task) (place : Int64) (identity : AgentIdentity) : Bool :=
+  if s.runningAgentsKnown then
+    s.runningAgents.any fun running =>
+      running.task == t.id && running.place != place && !running.childrenHeld &&
+        !(t.groupReports.any fun report => report.place == running.place) &&
+        agentsMatch identity { planned := running.agent, claim := running.claimAgent }
+  else
+    (groupOf t).any fun other =>
+      other != place && !(t.groupReports.any fun report => report.place == other) &&
+        (s.openRuns.any (fun run => run.task == t.id && run.place == other && run.generation == s.generation) ||
+          s.owed.any (fun owed => owed.task == t.id && owed.place == other)) &&
+        agentsMatch identity (agentOfStep (stepAt t other).1 (claimOf s t other))
+
 /-- The agent a start of `t`'s step at `t`'s place runs under (the engine's `agentBusyFor`,
 `workflow/effects.go:951-958`): the plan's names, but the claim agent of the task's own running step at that place
 where the record holds one. A run admitted before the upgrade that moved a cross-role step onto its own role's claim

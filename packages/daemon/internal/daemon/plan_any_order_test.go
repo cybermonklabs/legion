@@ -101,6 +101,106 @@ func TestOwnerStepsWalkWaitsForBothJoinedReports(t *testing.T) {
 	}
 }
 
+// The default's tester and reviewer both take their turns before either reports. A failed test
+// waits for the review and sends the task back once, with both steps having read the same head.
+func TestDefaultJoinedStepsOverlapAndReturnOnceOnTestFailure(t *testing.T) {
+	t.Parallel()
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
+	r.openGate(phase.Planning)
+	r.runStep("planner", answerPass, phase.Implementing)
+	r.runStep("implementer", answerPass, phase.Testing)
+
+	tester := r.worker(claim.RoleTester)
+	testPrompt := tester.take()
+	reviewer := r.worker(claim.RoleReviewer)
+	reviewPrompt := reviewer.take()
+	for role, prompt := range map[string]string{"tester": testPrompt.Message, "reviewer": reviewPrompt.Message} {
+		if !strings.Contains(prompt, stepRecordsHead) {
+			t.Fatalf("%s's joined task %q does not name head %s", role, prompt, stepRecordsHead)
+		}
+	}
+	r.finish(tester, "test", api.HandoffCompleteRequest{Summary: "failed", Verdict: "fail", Commit: stepRecordsHead}, phase.Testing)
+	reviewer.endTurn()
+	r.approve(reviewer, r.number)
+	r.waitPhase(phase.Implementing)
+
+	var returns int
+	if err := r.st.Pool().QueryRow(t.Context(), `select pass from plan_tasks
+		where issue = $1 and generation = 1 and task = 'default'`, r.key).Scan(&returns); err != nil {
+		t.Fatalf("read the returned task: %v", err)
+	}
+	if returns != 1 {
+		t.Fatalf("task returned %d times, want once", returns)
+	}
+}
+
+// A join is not limited to the tester and reviewer: the planner and tester read one head, and
+// the tester's failure waits for the planner before returning to the implementer once.
+func TestPlannerAndTesterJoinOnOneHeadAndReturnOnce(t *testing.T) {
+	t.Parallel()
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
+	r.givePlan("implementer", "planner+tester", "acceptance:owner")
+	r.openGate(phase.Implementing)
+	r.runStep("implementer", answerPass, phase.Planning)
+	planner := r.worker(claim.RolePlanner)
+	plannerTask := planner.take()
+	tester := r.worker(claim.RoleTester)
+	testerTask := tester.take()
+	for role, prompt := range map[string]string{"planner": plannerTask.Message, "tester": testerTask.Message} {
+		if !strings.Contains(prompt, stepRecordsHead) {
+			t.Fatalf("%s's joined task %q does not name head %s", role, prompt, stepRecordsHead)
+		}
+	}
+	r.finish(tester, "test", api.HandoffCompleteRequest{Summary: "failed", Verdict: "fail", Commit: stepRecordsHead}, phase.Planning)
+	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned", Commit: stepRecordsHead}, phase.Implementing)
+	var returns int
+	if err := r.st.Pool().QueryRow(t.Context(), `select pass from plan_tasks
+		where issue = $1 and generation = 1 and task = 'a'`, r.key).Scan(&returns); err != nil {
+		t.Fatalf("read the returned task: %v", err)
+	}
+	if returns != 1 {
+		t.Fatalf("task returned %d times, want once", returns)
+	}
+}
+
+// Two joined steps of one key use one logical agent and start in turn, not together.
+func TestJoinedStepsOfOneKeyRunInTurn(t *testing.T) {
+	t.Parallel()
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
+	r.givePlan("implementer", "tester:a+reviewer:a", "acceptance:owner")
+	r.openGate(phase.Implementing)
+	r.runStep("implementer", answerPass, phase.Testing)
+	tester := r.worker(claim.RoleTester)
+	testerTask := tester.take()
+	if !strings.Contains(testerTask.Message, stepRecordsHead) {
+		t.Fatalf("tester's joined task %q does not name head %s", testerTask.Message, stepRecordsHead)
+	}
+	var agents, started int
+	if err := r.st.Pool().QueryRow(t.Context(), `select count(distinct agent) from plan_steps
+		where issue = $1 and generation = 1 and task = 'a' and position in (2, 3)`, r.key).Scan(&agents); err != nil {
+		t.Fatalf("read the joined steps' agents: %v", err)
+	}
+	if agents != 1 {
+		t.Fatalf("joined steps name %d agents, want one", agents)
+	}
+	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from step_starts
+		where issue = $1 and generation = 1 and task = 'a' and place = 3 and run = 'open'`, r.key).Scan(&started); err != nil {
+		t.Fatalf("read the reviewer's runs: %v", err)
+	}
+	if started != 0 {
+		t.Fatalf("reviewer has %d open runs while the tester works on the same agent", started)
+	}
+	r.finish(tester, "test", api.HandoffCompleteRequest{Summary: "passed", Verdict: "pass", Commit: stepRecordsHead}, phase.Testing)
+	reviewer := r.worker(claim.RoleReviewer)
+	reviewTask := reviewer.take()
+	if !strings.Contains(reviewTask.Message, stepRecordsHead) {
+		t.Fatalf("reviewer's joined task %q does not name head %s", reviewTask.Message, stepRecordsHead)
+	}
+	reviewer.endTurn()
+	r.approve(reviewer, r.number)
+	r.waitPhase(phase.Accepting)
+}
+
 // implementAfterTheTestersFail is the walk's implementer taking the task the tester's failed
 // verdict returned to it: the claim that implemented the task takes it in the session it
 // registered, with no launch after its first, and its task names the tester's handoff record the
