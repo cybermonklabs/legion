@@ -697,7 +697,11 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           ? { id: task.id, unlistedSince: at }
           : task,
       ),
-      ...(backgroundWork ? { retainedSince: before.retainedSince ?? at } : {}),
+      // A tool call since the last reading may have started work of its own, so its bound starts
+      // here; a failure that follows another with no tool between keeps the first's moment.
+      ...(backgroundWork
+        ? { retainedSince: before.toolSince ? at : (before.retainedSince ?? at) }
+        : {}),
     }
     keepReading(claim, next)
     armOwedBound()
