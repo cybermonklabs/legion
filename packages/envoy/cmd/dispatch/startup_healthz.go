@@ -43,7 +43,7 @@ type natsHealth struct {
 // or fail with Postgres, NATS or the file store. /metrics is unauthenticated like the other two,
 // so whoever reaches Dispatch's HTTP port can read it, and registry serves it.
 //
-// health is the health probe's pool /healthz reads through (processes.HealthPurpose); nil is a
+// health is the health probe's pool /healthz reads through (healthPurpose); nil is a
 // process with no database, whose probe answers 503. d is the end of the /healthz database probe's
 // bound, armed on clock.Real (store.HealthyOnBy): main passes the zero value, which keeps
 // store.HealthProbeTimeout, and so do the tests of that bound; the other tests that probe a

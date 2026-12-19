@@ -25,7 +25,7 @@ const deregisterTimeout = 5 * time.Second
 // times that.
 //
 // This probe is also the read that pays that cold dial. The health probe's pool
-// (processes.HealthPurpose) opens on its first read (store.PurposePool.Open, MinConns 0), so
+// (healthPurpose) opens on its first read (store.PurposePool.Open, MinConns 0), so
 // whichever read comes first dials, and at boot that read is this one, under the thirty seconds
 // below. Without the probe the cold read is the first /healthz a prober makes instead, which pays
 // the dial inside those two seconds and answers 503 whenever the dial outlasts them, as a loaded

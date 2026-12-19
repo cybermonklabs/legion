@@ -259,12 +259,11 @@ const HealthProbeTimeout = healthProbeTimeout
 var ErrPoolClosed = errors.New("connection pool is closed")
 
 // Purpose declares a purpose pool: a pool of its own beside the shared pool, for work that must
-// not wait for the shared pool's connections, or must not hold one of them for long. A package
-// outside store declares each, mostly the package that uses it (docs.RoomsPurpose,
-// events.HorizonPurpose and the others; processes.HealthPurpose for the probes cmd/dispatch
-// sends), the package that sets each number argues it, and the pool opens through a PurposePool,
-// the one way store opens one. SharedPurpose, store's own, names no purpose pool but the shared
-// pool, which Open opens.
+// not wait for the shared pool's connections, or must not hold one of them for long. The package
+// that uses it declares it outside store (docs.RoomsPurpose, events.HorizonPurpose and the others;
+// cmd/dispatch's for the health probe, the leases and the listeners), the package that sets each
+// number argues it, and the pool opens through a PurposePool, the one way store opens one.
+// SharedPurpose, store's own, names no purpose pool but the shared pool, which Open opens.
 type Purpose struct {
 	// Name names the pool in the error of an open that failed, and in a Budget.
 	Name string
@@ -466,13 +465,13 @@ func NewBudget(budget, fixed int, pools ...Purpose) (Budget, error) {
 }
 
 // Healthy reports the highest schema migration Postgres has applied, read within
-// healthProbeTimeout on a connection of health, a pool nothing else uses (processes.HealthPurpose);
-// the read is the reachability probe too, so an error means the database did not answer. /healthz
-// makes this read through HealthyOnBy on clock.Real, under the end its handler is given (the zero
-// value, healthProbeTimeout, in a deployment), and it must never queue behind a writer: proving the
-// shared pool has a free connection is the wrong question, because during a busy period it
-// legitimately has none. Like every purpose pool the health pool is outside the nested-acquire
-// guard, because a separate pool cannot close the cycle the guard prevents.
+// healthProbeTimeout on a connection of health, a pool nothing else uses (cmd/dispatch's
+// healthPurpose); the read is the reachability probe too, so an error means the database did not
+// answer. /healthz makes this read through HealthyOnBy on clock.Real, under the end its handler is
+// given (the zero value, healthProbeTimeout, in a deployment), and it must never queue behind a
+// writer: proving the shared pool has a free connection is the wrong question, because during a
+// busy period it legitimately has none. Like every purpose pool the health pool is outside the
+// nested-acquire guard, because a separate pool cannot close the cycle the guard prevents.
 //
 // The version is read from schema_migrations on every call rather than remembered from this
 // process's own Migrate, so it reports what the database holds: a deploy check compares it with

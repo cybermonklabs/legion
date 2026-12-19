@@ -101,20 +101,6 @@ const pruneLease = "server-processes"
 // Deregister.
 const RegistryPoolSize = 1
 
-// HealthPoolSize bounds the connections the health probe uses (HealthPurpose). The probe answers
-// one question - is Postgres reachable, and at which schema - and asks it on a connection nothing
-// else can take, so one is not a ration but the whole design.
-const HealthPoolSize = 1
-
-// HealthPurpose is the health probe's pool, which /healthz reads (store.Healthy), the boot's one
-// probe before this process joins the registry reads (store.ReadSchemaVersion, cmd/dispatch's
-// joinRegistry), and cmd/dispatch's shutdown asks whether the database still answers through. The
-// server declares one per process and closes it last, once the shared pool has closed, so the
-// probe answers for as long as that close waits. Its connections name themselves dispatch-health
-// in pg_stat_activity, so a reader of the database's sessions, and a test's proxy that holds the
-// probe by name, tells the probe from a request.
-var HealthPurpose = store.Purpose{Name: "health probe", Size: HealthPoolSize, ApplicationName: "dispatch-health"}
-
 // ErrKeySetMismatch is Register refusing to start a process beside a live process whose signing
 // key set does not share this process's both ways, or a heartbeat refusing to count a process that
 // had dropped out of Live as live again beside one (Registration.Lost). The error wraps it and

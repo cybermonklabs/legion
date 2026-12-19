@@ -42,6 +42,20 @@ var leasePurpose = store.Purpose{Name: duty.LeasePoolName, Size: duty.LeasePoolS
 // dialled from (store.Hijack, store.Dedicated).
 var listenPurpose = store.Purpose{Name: pglisten.DialPoolName, Size: pglisten.DialPoolSize}
 
+// healthPoolSize bounds the connections the health probe uses (healthPurpose). The probe answers
+// one question - is Postgres reachable, and at which schema - and asks it on a connection nothing
+// else can take, so one is not a ration but the whole design.
+const healthPoolSize = 1
+
+// healthPurpose is the health probe's pool, which /healthz reads (store.HealthyOnBy), the boot's
+// one probe before this process joins the registry reads (store.ReadSchemaVersion, joinRegistry),
+// and shutdown asks whether the database still answers through (store.HealthyOn). The server
+// declares one per process and closes it last, once the shared pool has closed, so the probe
+// answers for as long as that close waits. Its connections name themselves dispatch-health in
+// pg_stat_activity, so a reader of the database's sessions, and a test's proxy that holds the
+// probe by name, tells the probe from a request.
+var healthPurpose = store.Purpose{Name: "health probe", Size: healthPoolSize, ApplicationName: "dispatch-health"}
+
 // budgetedPools are the pools of a serving process that a test process's connection budget scales
 // (store.NewBudget), at production's sizes: the shared pool and every purpose pool but the health
 // probe's and the listener pool, whose connections no budget scales (budgetFixed).
@@ -54,7 +68,7 @@ var budgetedPools = []store.Purpose{
 // budget: the health probe's pool, the registry's, the HNSW freeze's direct connection
 // (hnswfreeze.Connections) and one connection per listener it may hold at once, the test hooks'
 // included.
-const budgetFixed = processes.HealthPoolSize + processes.RegistryPoolSize + hnswfreeze.Connections +
+const budgetFixed = healthPoolSize + processes.RegistryPoolSize + hnswfreeze.Connections +
 	pglisten.ListenerConnections + pglisten.TestHooksListenerConnections
 
 // minBudget is the fewest connections DISPATCH_TEST_POOL_BUDGET may give a test process: every
@@ -71,7 +85,7 @@ func minBudget() int { return store.MinBudget(budgetFixed, budgetedPools...) }
 // the two equal. During a roll, every pod that holds connections times this must fit in the
 // database's max_connections less its reserve (store.SharedPoolSize says how to check it).
 func connectionsPerProcess() int {
-	total := processes.HealthPoolSize + processes.RegistryPoolSize + hnswfreeze.Connections + pglisten.ListenerConnections
+	total := healthPoolSize + processes.RegistryPoolSize + hnswfreeze.Connections + pglisten.ListenerConnections
 	for _, pool := range budgetedPools {
 		total += int(pool.Size)
 	}
@@ -129,7 +143,7 @@ func (startup *startupState) openDatabase() {
 		os.Exit(1)
 	}
 	// The purpose pools this process opens beside the shared pool, each at its first use: the
-	// health probe's (processes.HealthPurpose; /healthz, the boot's probe and shutdown's probes),
+	// health probe's (healthPurpose; /healthz, the boot's probe and shutdown's probes),
 	// the listener pool every LISTEN and dedicated connection is dialled from (listenPurpose, over
 	// pglisten's name and size), both at their declared sizes, which no budget scales; and, at the
 	// sizes the budget gives them, the event horizon's (events.HorizonPurpose), which the API's and
@@ -140,7 +154,7 @@ func (startup *startupState) openDatabase() {
 	// which closes it. Shutdown closes the others (closePool): the health pool last, once the
 	// shared pool has closed.
 	startup.budget = budget
-	startup.health = store.NewPurposePool(database.Pool, processes.HealthPurpose)
+	startup.health = store.NewPurposePool(database.Pool, healthPurpose)
 	startup.listen = store.NewPurposePool(database.Pool, listenPurpose)
 	startup.horizon = store.NewPurposePool(database.Pool, budget.Of(events.HorizonPurpose))
 	startup.leasePool = store.NewPurposePool(database.Pool, budget.Of(leasePurpose))

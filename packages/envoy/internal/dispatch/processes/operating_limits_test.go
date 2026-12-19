@@ -10,7 +10,6 @@ import (
 func TestOperatingLimitsMatchesEachOwningConstant(t *testing.T) {
 	t.Parallel()
 	want := map[string]string{
-		"HealthPoolSize":                 strconv.Itoa(HealthPoolSize),
 		"RegistryPoolSize":               strconv.Itoa(RegistryPoolSize),
 		"HeartbeatInterval":              HeartbeatInterval.String(),
 		"LiveWindow":                     LiveWindow.String(),

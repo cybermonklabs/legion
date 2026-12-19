@@ -50,7 +50,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -865,18 +864,18 @@ func intakeLeasesOf(t *testing.T, pool *store.Pool) delivery.IntakeLeases {
 }
 
 // testProcessPools are the pools a test hands shutdown as main builds them: database's shared pool,
-// documentService's own, and a health pool beside the shared pool (processes.HealthPurpose), closed
+// documentService's own, and a health pool beside the shared pool (healthPurpose), closed
 // after t ends where shutdown has not closed it.
 func testProcessPools(t *testing.T, database *store.Store, documentService *docs.Service) processPools {
 	t.Helper()
 	return processPools{shared: database.Pool, documents: documentService, health: healthPoolOf(t, database)}
 }
 
-// healthPoolOf is a health probe's pool beside database's (processes.HealthPurpose), as main
+// healthPoolOf is a health probe's pool beside database's (healthPurpose), as main
 // declares one, closed after t ends.
 func healthPoolOf(t testing.TB, database *store.Store) *store.PurposePool {
 	t.Helper()
-	health := store.NewPurposePool(database.Pool, processes.HealthPurpose)
+	health := store.NewPurposePool(database.Pool, healthPurpose)
 	t.Cleanup(health.Close)
 	return health
 }
@@ -1409,7 +1408,7 @@ func requireSaysTheDatabaseStoppedAnswering(t *testing.T, logged, didNotSay stri
 }
 
 // relayedPool opens a test database and a store.Pool on it through a databaseRelay, with a health
-// pool beside it (processes.HealthPurpose) as the shared pool and health pool of processPools, and
+// pool beside it (healthPurpose) as the shared pool and health pool of processPools, and
 // answers a health probe through the relay before it returns, so the health pool holds one
 // connection open
 // and a probe's failure once the relay freezes is the freeze's. That probe is the health pool's
@@ -1451,7 +1450,7 @@ func relayedPool(t *testing.T) (processPools, *databaseRelay) {
 	}
 	// The health pool through the relay, as main declares one beside its shared pool.
 	pools.shared = store.NewPool(opened)
-	pools.health = store.NewPurposePool(pools.shared, processes.HealthPurpose)
+	pools.health = store.NewPurposePool(pools.shared, healthPurpose)
 	if _, err := store.HealthyOnBy(context.Background(), pools.health, clock.Real(), clock.DeadlineAt(testwait.GiveUpAt(t))); err != nil {
 		t.Fatalf("health probe through the relay: %v", err)
 	}

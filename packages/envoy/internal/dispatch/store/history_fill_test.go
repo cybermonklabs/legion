@@ -252,8 +252,9 @@ func (h *historyRanges) all() []historyRange {
 // write is logged by its id while the fill stays owed and its entity stays out of the gate, and
 // the next fill then runs; the next fill's first range starts no sooner than the rest_until the
 // last range of the fill before it set; a process writes no range of a fill another process passed
-// over after it read the rows; the fill waits for the transactions older than its migration; and a
-// range that loses its connection runs again whole.
+// over after it read the rows; the fill waits for the transactions older than its migration; a
+// range that loses its connection runs again whole; and so does a range whose socket closes under
+// its write, which pgx answers with a closed connection and no Postgres error.
 func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), whose lines it reads, and so
 	// does each of its subtests.
@@ -931,6 +932,48 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 			t.Fatalf("the fill ran %+v, want [1, 4] losing its connection, then [1, 4] again, written", ranges)
 		}
 		oneLine(t, records, historyFillLine(entity, "lost its connection in a range, which runs again"))
+		if held := historyRowsOf(t, database, entity, ids); !slices.Equal(held, ids) || !readHistoryFillRecord(t, database, entity).done {
+			t.Errorf("the history holds the rows of %v, want %v, done", held, ids)
+		}
+	})
+
+	t.Run("a range whose socket closes under its write runs again whole", func(t *testing.T) {
+		const entity = "issue_links"
+		events := repeatedHistoryEvent(historySelected[entity], 4)
+		database, ids := historyFillFixture(t, events)
+		migrateHistoryFills(t, database)
+		records := &logtest.Recorder{}
+		logtest.SetDefault(t, records)
+
+		// The first write closes the range's socket before it sends, so pgx fails the write on the
+		// socket, closes the connection, and no Postgres error exists: only the closed connection
+		// says the range lost it.
+		closedOnce := false
+		write := func(ctx context.Context, tx pgx.Tx, sql string, from, to int64) (pgconn.CommandTag, error) {
+			if !closedOnce {
+				closedOnce = true
+				if err := tx.Conn().PgConn().Conn().Close(); err != nil {
+					t.Fatalf("close the range's socket: %v", err)
+				}
+			}
+			return tx.Exec(ctx, sql, from, to)
+		}
+		seen := &historyRanges{}
+		if err := database.FillHistory(ctx, entity, NewHistoryGate(), HistoryFillOptions{Width: 4, write: write, ranged: seen.add}); err != nil {
+			t.Fatalf("fill: %v", err)
+		}
+		ranges := seen.all()
+		var postgres *pgconn.PgError
+		if len(ranges) < 1 || ranges[0].from != 1 || ranges[0].to != 4 || ranges[0].err == nil || errors.As(ranges[0].err, &postgres) {
+			t.Fatalf("the fill ran %+v, want a first range [1, 4] whose write failed on its closed socket with no Postgres error", ranges)
+		}
+		if len(ranges) != 2 || ranges[1].from != 1 || ranges[1].to != 4 || ranges[1].err != nil {
+			t.Fatalf("after the socket of [1, 4] closed under its write (%v) the fill ran %+v, want [1, 4] again, written: a range whose connection pgx closed runs again whole", ranges[0].err, ranges[1:])
+		}
+		oneLine(t, records, historyFillLine(entity, "lost its connection in a range, which runs again"))
+		if halved := loggedLines(records, historyFillLine(entity, "failed a range, which runs again at half its width")); len(halved) != 0 {
+			t.Errorf("the fill logged %d halving lines for a range whose connection pgx closed", len(halved))
+		}
 		if held := historyRowsOf(t, database, entity, ids); !slices.Equal(held, ids) || !readHistoryFillRecord(t, database, entity).done {
 			t.Errorf("the history holds the rows of %v, want %v, done", held, ids)
 		}

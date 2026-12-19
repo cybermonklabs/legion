@@ -58,14 +58,14 @@ func TestOperatingLimitsPrintsEveryDeclaredLimit(t *testing.T) {
 		durations bool
 		names     []string
 	}{
-		{"cmd/dispatch", false, []string{"connectionsPerProcess", "2 * connectionsPerProcess"}},
+		{"cmd/dispatch", false, []string{"healthPoolSize", "connectionsPerProcess", "2 * connectionsPerProcess"}},
 		{"internal/dispatch/store", false, []string{"SharedPoolSize"}},
 		{"internal/dispatch/docs", false, []string{"RoomsPoolSize", "RoomAppendsPoolSize", "CompactionPoolSize"}},
 		{"internal/dispatch/duty", false, []string{"LeasePoolSize"}},
 		{"internal/dispatch/outbox", false, []string{"PoolSize"}},
 		{"internal/dispatch/texttreefill", false, []string{"PoolSize"}},
 		{"internal/dispatch/events", false, []string{"HorizonPoolSize"}},
-		{"internal/dispatch/processes", false, []string{"HealthPoolSize", "RegistryPoolSize"}},
+		{"internal/dispatch/processes", false, []string{"RegistryPoolSize"}},
 		{"internal/dispatch/hnswfreeze", false, []string{"Connections"}},
 		{"internal/pglisten", false, []string{"ListenerConnections", "ListenerConnections - 1"}},
 		{"internal/dispatch/delivery", false, []string{"attributionCandidateBound"}},
@@ -123,7 +123,7 @@ func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {
 		{"internal/dispatch/outbox", "PoolSize", outbox.PoolSize},
 		{"internal/dispatch/texttreefill", "PoolSize", texttreefill.PoolSize},
 		{"internal/dispatch/events", "HorizonPoolSize", events.HorizonPoolSize},
-		{"internal/dispatch/processes", "HealthPoolSize", processes.HealthPoolSize},
+		{"cmd/dispatch", "healthPoolSize", healthPoolSize},
 		{"internal/dispatch/processes", "RegistryPoolSize", processes.RegistryPoolSize},
 		{"internal/dispatch/hnswfreeze", "Connections", hnswfreeze.Connections},
 		{"internal/pglisten", "ListenerConnections", pglisten.ListenerConnections},
