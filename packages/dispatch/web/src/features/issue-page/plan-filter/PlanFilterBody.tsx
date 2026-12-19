@@ -36,7 +36,7 @@ import { lineOrKindWord, useNodeLine } from "../node-line";
 import type { OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
-import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
+import { FailedLineLeaves, NamedFailedReadLines } from "../slots/failed-read-line";
 import type { FailedRead } from "../tree-read-state";
 import { GanttChart, type GanttChartProps } from "./GanttChart";
 import { useMinute } from "./gantt-clock";
@@ -376,16 +376,11 @@ export function PlanFilterBody({
           is drawn in keeps the focus in the view when a line leaves with the focus in it, and
           hands a focus on the empty tree to a Retry or to the rows once they come
           (`slots/stage.tsx`). */}
-      {failedLines.map((line) => (
-        <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
-          <FailedReadLine
-            failure={line.failure}
-            message={line.message}
-            onRetry={line.retry}
-            retrying={line.retrying}
-          />
-        </div>
-      ))}
+      <NamedFailedReadLines
+        attribute="data-plan-unreadable"
+        className="mb-2.5"
+        lines={failedLines}
+      />
       {/* The one control: the chart of time, or the ordered steps. A plan with no row has
           nothing to switch between. The box is 22 px under the view row, and 10 px at 760 px
           and below, as the prototype's `.plan` is: the issue's column already stands 10 px
