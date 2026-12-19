@@ -74,11 +74,14 @@ on:
   schedule:
     - cron: "37 16 * * *"
 
-# A pull request's runs group by head (gate cancels older heads' runs); a newer dispatch of the same
-# ref, job and release cancels the one before; groups, the bot, schedule and main never cancel.
+# A pull request's runs group by head (gate cancels older heads' runs), and a draft's run, which
+# tests nothing, in a group of its own, so neither it nor a re-run of it cancels the head's ready
+# run (#10405: a re-run of the draft's run cancelled the ready run before its gate decided); a newer
+# dispatch of the same ref, job and release cancels the one before; groups, the bot, schedule and
+# main never cancel.
 # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.label.name && (github.event.label.name == 'merge-window:held' && format('{0}-held', github.event.pull_request.head.sha) || format('label-{0}', github.run_id)) || github.event.pull_request.head.sha) || (inputs.merge-bot-staging || inputs.merge-bot-intent) && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.label.name && (github.event.label.name == 'merge-window:held' && format('{0}-held', github.event.pull_request.head.sha) || format('label-{0}', github.run_id)) || github.event.pull_request.draft && format('{0}-draft', github.event.pull_request.head.sha) || github.event.pull_request.head.sha) || (inputs.merge-bot-staging || inputs.merge-bot-intent) && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != 'merge-window:held') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.merge-bot-staging && !inputs.merge-bot-intent }}
 
 permissions:

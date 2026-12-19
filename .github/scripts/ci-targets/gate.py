@@ -55,6 +55,25 @@ NOT_A_TEST = ("held", "stale", "tested-before")
 RERUN = ("unapproved", "held")
 
 
+def reruns(run):
+    """Whether an approval re-runs this run of the head: its new attempt's gate decides again, from
+    the pull request as it is then, and tests the head. A run whose gate tested nothing for want of
+    an approval or for a hold (RERUN); and a run that ended with no record that tested nothing, as
+    its jobs show (pr-state.sh reads them for a run that ended, not skipped, with no record): its
+    gate job ended `cancelled` or `failure` (cancelled before it decided, cut at its timeout, failed
+    before its record, or its record's upload failed) and no test job started, so it tested nothing
+    (a gate cut or failed lets the tests run as with no gate, so the test jobs are counted); and its
+    targets job did not skip, so its event is no draft's and no other label's, whose new attempt
+    would test nothing again (on #10405, the ready run that a re-run of the draft's run cancelled in
+    their concurrency group). Never a run that decided `test`, a draft's run, or a run with no
+    record whose jobs do not show that it tested nothing."""
+    if run["decision"] is None:
+        jobs = run["jobs"] or {}
+        return (run["status"] == "completed" and jobs.get("gate") in ("cancelled", "failure")
+                and jobs.get("tests_started") == 0 and jobs.get("targets") not in (None, "skipped"))
+    return run["decision"] in RERUN
+
+
 class Refusal(Exception):
     pass
 
@@ -120,10 +139,14 @@ NO_RUNS = {"verdicts": [], "runs": []}
 def read_head_runs(path):
     """pr-state.sh's read of the head's other runs: each plain ci-ok verdict at the head, one for
     each run of this pull request's ci.yaml (the newest attempt's: GitHub's `filter=latest`), with
-    its conclusion (`verdicts`); and each other run of ci.yaml at the head with its status and its
-    gate decision, null where its current attempt's ci-gate-<attempt> artifact holds none (`runs`).
-    Unread, it holds nothing and says so (`unread`): the gate then counts no pass and no run, and
-    a hold fails the plain ci-ok, since a pass it could not read may stand at the head."""
+    its conclusion (`verdicts`); and each other run of ci.yaml at the head with its status, its gate
+    decision, null where the gate job its current attempt carries recorded none, for a run that
+    ended, not skipped, with no record how its gate and targets jobs ended and how many test jobs
+    started, else null, and `read`, false where that record or those jobs could not be read: such
+    a run may test, so an approval waits for it or starts nothing, and a hold's end that would test
+    counts it as testing while it runs (`unread_going`) (`runs`). Unread as a whole,
+    it holds nothing and says so (`unread`): the gate then counts no pass and no run, and a hold
+    fails the plain ci-ok, since a pass it could not read may stand at the head."""
     runs = read_json(path, "the head's other runs")
     if isinstance(runs, dict) and runs.get("unread") is True:
         print(f"gate: the head's other runs could not be read ({runs.get('why')}), so none is counted", file=sys.stderr)
@@ -133,9 +156,15 @@ def read_head_runs(path):
                     for verdict in runs["verdicts"])
             and isinstance(runs.get("runs"), list)
             and all(isinstance(run, dict) and is_run_id(run.get("id")) and isinstance(run.get("status"), str)
-                    and (run.get("decision") is None or run.get("decision") in DECISIONS) for run in runs["runs"])):
-        raise Refusal(f"the head's other runs ({path}) are neither unread nor verdicts and runs with their status "
-                      f"and decision: {one_line(json.dumps(runs))}")
+                    and (run.get("decision") is None or run.get("decision") in DECISIONS)
+                    and isinstance(run.get("read"), bool)
+                    and "jobs" in run and (run["jobs"] is None or (
+                        isinstance(run["jobs"], dict) and set(run["jobs"]) == {"gate", "targets", "tests_started"}
+                        and all(run["jobs"][job] is None or isinstance(run["jobs"][job], str) for job in ("gate", "targets"))
+                        and isinstance(run["jobs"]["tests_started"], int) and not isinstance(run["jobs"]["tests_started"], bool)))
+                    for run in runs["runs"])):
+        raise Refusal(f"the head's other runs ({path}) are neither unread nor verdicts and runs with their status, "
+                      f"decision, jobs and read flag: {one_line(json.dumps(runs))}")
     return runs
 
 
@@ -150,14 +179,27 @@ def standing_pass(head_runs):
     return None
 
 
+def held_cutoff(head_runs):
+    """The id of the head's newest run that decided `held`, 0 where none did. That run cancelled
+    each older run of its head (cancel-runs.sh), and a cancelled run reads in_progress for minutes
+    while its ci-ok waits for a runner, so an older run tests nothing more and its verdict will fail."""
+    return max((run["id"] for run in head_runs["runs"] if run["decision"] == "held"), default=0)
+
+
 def live_tests(head_runs):
-    """The head's other runs that decided `test` and that no later hold cancelled, newest first. A
-    run that decided `held` cancels each older run of its head (cancel-runs.sh), and a cancelled
-    run reads in_progress for minutes while its ci-ok waits for a runner, so a test run older than
-    the head's newest held run tests nothing more and its verdict will fail."""
-    held = max((run["id"] for run in head_runs["runs"] if run["decision"] == "held"), default=0)
+    """The head's other runs that decided `test` and that no later hold cancelled (held_cutoff),
+    newest first."""
+    held = held_cutoff(head_runs)
     return sorted((run for run in head_runs["runs"] if run["decision"] == "test" and run["id"] > held),
                   key=lambda run: run["id"], reverse=True)
+
+
+def unread_going(head_runs):
+    """The ids of the head's other runs that have not ended, whose record could not be read, and
+    that no later hold cancelled (held_cutoff), newest first: each may test the head now."""
+    held = held_cutoff(head_runs)
+    return sorted((run["id"] for run in head_runs["runs"]
+                   if not run["read"] and run["status"] != "completed" and run["id"] > held), reverse=True)
 
 
 # The decisions of a run whose plain ci-ok can still pass: it tests, or it re-posts the head's
@@ -224,6 +266,14 @@ def decide_run(kind, event_head, draft, state, head_runs):
         return ("unapproved", NOT_TESTED["unapproved"], head, None, f"not tested: {head} needs an approving review. A "
                 "pull request's CI runs its test jobs once an approving review stands on it (GitHub's review decision "
                 f"reads {state['review_decision'] or 'none'} now); the approval re-runs this run, which then tests the head")
+    # At the hold's end, a run of the head that has not ended and whose record could not be read
+    # may test it now: this run starts no second test.
+    going = unread_going(head_runs) if kind == "held-label" else []
+    if going:
+        return ("testing-now", f"ci-ok (run {going[0]} may test this head)", head, going[0],
+                f"run {going[0]} of {head} has not ended and its record could not be read, so it may test {head} "
+                f"now, and this run starts no second test of it; where run {going[0]} tests nothing, re-run this run "
+                "once it ends")
     return ("test", CHECK, head, None, f"{head} is the pull request's head, an approving review stands, and no hold does")
 
 
@@ -259,10 +309,10 @@ def decide(args):
 
 def approved(args):
     """What an approval's run (ci-approved.yaml) does for the pull request's current head, printed
-    as one JSON object: `rerun` the head's newest run whose gate tested nothing, `cancel-rerun`
-    that run where it has not ended (it tests nothing, so its cancel loses nothing), `wait` for a
-    run of the head that has not decided (its gate reads the approval), `fail` where the state or
-    the runs could not be read, or `none`, each with why."""
+    as one JSON object: `rerun` the head's newest run that an approval re-runs (`reruns`),
+    `cancel-rerun` that run where it has not ended (it tests nothing, so its cancel loses nothing),
+    `wait` for a run of the head that has not decided (its gate reads the approval), `fail` where
+    the state or the runs could not be read, or `none`, each with why."""
     state = read_state(args.state)
     raw = read_json(args.head_runs, "the head's other runs")
     head_runs = read_head_runs(args.head_runs)
@@ -295,15 +345,19 @@ def approved(args):
     if pending:
         return answer("wait", f"run {pending[0]['id']} of {head} has not decided yet; its gate reads the approval",
                       pending[0]["id"])
-    gated = [run for run in runs if run["decision"] in RERUN]
+    unread = [run for run in runs if not run["read"]]
+    if unread:
+        return answer("fail", f"the record of run {unread[0]['id']} of {head} could not be read, and that run may have "
+                      "tested it")
+    gated = [run for run in runs if reruns(run)]
     if not gated:
-        return answer("none", f"no run of {head} decided anything to re-run: GitHub starts no pull_request run for a head "
-                      "that conflicts with its base, and a draft's run is no ready run; a push starts the head's run")
+        return answer("none", f"no run of {head} can test it on a re-run: GitHub starts no pull_request run for a head "
+                      "that conflicts with its base, a draft's run tests nothing on a re-run, and another label's run "
+                      "skips every job; a push starts the head's run")
+    what = f"decided {gated[0]['decision']}" if gated[0]["decision"] else "ended with no gate record and no test job started"
     if gated[0]["status"] != "completed":
-        return answer("cancel-rerun", f"run {gated[0]['id']} decided {gated[0]['decision']} at {head} and has not ended",
-                      gated[0]["id"])
-    return answer("rerun", f"run {gated[0]['id']} decided {gated[0]['decision']} at {head}, before the approval",
-                  gated[0]["id"])
+        return answer("cancel-rerun", f"run {gated[0]['id']} {what} at {head} and has not ended", gated[0]["id"])
+    return answer("rerun", f"run {gated[0]['id']} {what} at {head}, before the approval", gated[0]["id"])
 
 
 RECORD_PREFIX = "gate-record: "

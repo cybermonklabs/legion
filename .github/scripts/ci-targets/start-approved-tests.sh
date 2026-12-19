@@ -11,12 +11,14 @@
 #
 # Each round reads the pull request (pr-state.sh --head-runs) and asks gate.py approved what to do:
 # nothing (no approval, a hold, a draft, a head tested or under test); re-run the head's newest run
-# whose gate tested nothing; cancel that run first where it has not ended (it tests nothing, so the
-# cancel loses nothing, and a run that has not ended cannot be re-run), wait for it to end, then
-# re-run it; or wait for a run of the head that has not decided, whose gate reads the approval, and
-# read again, up to WAIT_MINUTES. Its writes are POST actions/runs/<id>/cancel and /rerun, for that
-# one run, this job's only use of actions: write. A failed job of this workflow starts no test: a
-# re-run of that failed job does.
+# that tested nothing and whose new attempt tests the head (gate.py reruns: its gate tested nothing
+# for want of an approval or for a hold, or it ended with no record and its jobs show no test);
+# cancel that run first where it has not ended (it tests nothing, so the cancel loses nothing, and
+# a run that has not ended cannot be re-run), wait for it to end, then re-run it; or wait for a run
+# of the head that has not decided, whose gate reads the approval, and read again, up to
+# WAIT_MINUTES. Its writes are POST actions/runs/<id>/cancel and /rerun, for that one run, this
+# job's only use of actions: write. A failed job of this workflow starts no test: a re-run of that
+# failed job does.
 #
 # Inputs, from the environment: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_EVENT_PATH, GITHUB_RUN_ID,
 # RUNNER_TEMP, JOB_TIMEOUT_MINUTES (gh-read.sh's wait), WAIT_MINUTES (default 60), WAIT_SECONDS

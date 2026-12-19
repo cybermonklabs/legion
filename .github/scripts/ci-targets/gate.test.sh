@@ -55,9 +55,14 @@ def state(head=EVENT_HEAD, labels=(), review="APPROVED", draft=False, open_state
 
 
 def head_runs(verdicts=(), *runs):
-    """The head's verdicts, (run, conclusion) each, and its other runs, (id, status, decision) each."""
+    """The head's verdicts, (run, conclusion) each, and its other runs, (id, status, decision), or
+    with (gate job's end, targets job's end, test jobs started), the jobs pr-state.sh reads for a
+    run that ended, not skipped, with no gate record (else null), and then whether its record was read."""
     return {"verdicts": [{"run": run, "conclusion": conclusion} for run, conclusion in verdicts],
-            "runs": [{"id": run_id, "status": status, "decision": decision} for run_id, status, decision in runs]}
+            "runs": [{"id": run_id, "status": status, "decision": decision,
+                      "jobs": dict(zip(("gate", "targets", "tests_started"), rest[0])) if rest and rest[0] else None,
+                      "read": rest[1] if len(rest) > 1 else True}
+                     for run_id, status, decision, *rest in runs]}
 
 
 UNREAD = {"unread": True, "why": "GitHub did not answer"}
@@ -150,6 +155,20 @@ class Decide(unittest.TestCase):
          "unapproved", NOT_TESTED["unapproved"], None),
         ("the hold's end where the head's runs could not be read", event("unlabeled", HELD), state(), UNREAD,
          "test", "ci-ok", None),
+        # A run whose record could not be read: an ended one is read by its verdict, so one failed
+        # read does not make the hold's end test a head another run tested.
+        ("the hold's end where one run's record could not be read", event("unlabeled", HELD), state(),
+         head_runs([(7, "success")], (7, "completed", None, None, False)), "tested-before", "ci-ok", 7),
+        # One that has not ended may test the head now, so the hold's end starts no second test run.
+        ("the hold's end beside a running run whose record could not be read", event("unlabeled", HELD), state(),
+         head_runs((), (8, "in_progress", None, None, False)), "testing-now", "ci-ok (run 8 may test this head)", 8),
+        ("the hold's end beside an ended run whose record could not be read", event("unlabeled", HELD), state(),
+         head_runs((), (8, "completed", None, None, False)), "test", "ci-ok", None),
+        ("the hold's end beside a running run it could not read, older than the hold", event("unlabeled", HELD),
+         state(), head_runs((), (8, "in_progress", None, None, False), (9, "completed", "held")), "test", "ci-ok", None),
+        ("the hold's end beside a running run it could not read, with no approval", event("unlabeled", HELD),
+         state(review="REVIEW_REQUIRED"), head_runs((), (8, "in_progress", None, None, False)), "unapproved",
+         NOT_TESTED["unapproved"], None),
         ("the hold's end at an older head", event("unlabeled", HELD), state(head=NEW_HEAD),
          head_runs([(7, "success")]), "stale", "ci-ok", None),
     ]
@@ -315,6 +334,16 @@ class Decide(unittest.TestCase):
                  "the hold's end beside a run that tests nothing"),
                 ('if run["decision"] == "test" and run["id"] > held)', 'if run["decision"] == "test")',
                  "the hold's end at a head whose test run the hold cancelled"),
+                # The rule before #10635: a running run whose record could not be read is undecided.
+                ('    going = unread_going(head_runs) if kind == "held-label" else []', "    going = []",
+                 "the hold's end beside a running run whose record could not be read"),
+                ('if not run["read"] and run["status"] != "completed" and run["id"] > held)',
+                 'if not run["read"] and run["id"] > held)', "the hold's end beside an ended run whose record could not be read"),
+                ('if not run["read"] and run["status"] != "completed" and run["id"] > held)',
+                 'if not run["read"] and run["status"] != "completed")',
+                 "the hold's end beside a running run it could not read, older than the hold"),
+                ('if not run["read"] and run["status"] != "completed" and run["id"] > held)',
+                 'if run["status"] != "completed" and run["id"] > held)', "the hold's end beside a run that tests nothing"),
                 ('        return ("test", CHECK, event_head, None, f"the pull request\'s state could not be read',
                  '        return ("held", CHECK, event_head, None, f"the pull request\'s state could not be read',
                  "a state that could not be read")):
@@ -343,7 +372,40 @@ class Approved(unittest.TestCase):
         ("the newest gated run", state(),
          head_runs((), (5, "completed", "unapproved"), (6, "completed", "held"), (7, "completed", None)), "rerun", 6),
         ("a draft's run alone", state(), head_runs((), (5, "completed", "draft")), "none", None),
-        ("no run that decided", state(), head_runs((), (5, "completed", None)), "none", None),
+        # #10405: the draft's run decided `draft`, and a re-run of it cancelled the ready run in their
+        # concurrency group before the ready run's gate decided: its gate job ended cancelled with no
+        # test job started, and its targets job did not skip, so its event is a ready one and its
+        # new attempt tests.
+        ("a ready run cancelled before its gate decided, after a draft's run", state(),
+         head_runs((), (5, "completed", "draft"), (6, "completed", None, ("cancelled", "cancelled", 0))), "rerun", 6),
+        # A draft's run cancelled before its gate decided: targets skipped on its draft event, and its
+        # new attempt would decide `draft` again.
+        ("a draft's run cancelled before its gate decided", state(),
+         head_runs((), (5, "completed", None, ("cancelled", "skipped", 0))), "none", None),
+        # A gate cut at its timeout ends cancelled too, while its run goes on and its tests run as with
+        # no gate; that run, cancelled later, tested.
+        ("a run whose gate timed out and whose tests started", state(),
+         head_runs((), (5, "completed", None, ("cancelled", "success", 2))), "none", None),
+        # A gate that failed before its record lets the tests run as with no gate: where none
+        # started, the run tested nothing and is re-run; where they ran, it tested.
+        ("a run whose gate failed before its record, with no test started", state(),
+         head_runs((), (5, "completed", None, ("failure", "success", 0))), "rerun", 5),
+        ("a run whose gate failed before its record and whose tests ran", state(),
+         head_runs((), (5, "completed", None, ("failure", "success", 3))), "none", None),
+        # A gate that succeeded wrote its record; a run read with none (its record expired) is not
+        # read as one that tested nothing.
+        ("a run whose gate succeeded and whose record is gone", state(),
+         head_runs((), (5, "completed", None, ("success", "success", 0))), "none", None),
+        ("a run cancelled with no targets job listed", state(),
+         head_runs((), (5, "completed", None, ("cancelled", None, 0))), "none", None),
+        # No record and no jobs read: another label's run, which skipped every job.
+        ("another label's run, its jobs not read", state(), head_runs((), (5, "completed", None)), "none", None),
+        # A run whose record or jobs could not be read may have tested: the job fails, to be re-run.
+        ("a run whose record could not be read", state(),
+         head_runs((), (5, "completed", "unapproved"), (6, "completed", None, None, False)), "fail", None),
+        # One that has not ended may test now: the approval waits for it.
+        ("a running run whose record could not be read", state(),
+         head_runs((), (5, "completed", "unapproved"), (6, "in_progress", None, None, False)), "wait", 6),
     ]
 
     def answers(self, program=GATE):
@@ -370,7 +432,21 @@ class Approved(unittest.TestCase):
                 ("    if pending:\n", "    if False:\n", "a run of the head that has not decided"),
                 ('    if HELD_LABEL in state["labels"]:\n        return answer', '    if False:\n        return answer', "a hold"),
                 ('    if gated[0]["status"] != "completed":\n', "    if False:\n", "a gated run that has not ended"),
-                ('RERUN = ("unapproved", "held")', 'RERUN = ("unapproved", "held", "draft")', "a draft's run alone")):
+                ('RERUN = ("unapproved", "held")', 'RERUN = ("unapproved", "held", "draft")', "a draft's run alone"),
+                # main's rule before #10405: a run with no decision is never re-run.
+                ('        return (run["status"] == "completed" and', '        return False and (run["status"] == "completed" and',
+                 "a ready run cancelled before its gate decided, after a draft's run"),
+                ('jobs.get("gate") in ("cancelled", "failure")', 'jobs.get("gate") == "cancelled"',
+                 "a run whose gate failed before its record, with no test started"),
+                ('jobs.get("gate") in ("cancelled", "failure")', "True", "a run whose gate succeeded and whose record is gone"),
+                (' and jobs.get("tests_started") == 0', "", "a run whose gate timed out and whose tests started"),
+                (' and jobs.get("tests_started") == 0', "", "a run whose gate failed before its record and whose tests ran"),
+                ('jobs.get("targets") not in (None, "skipped")', "True", "a draft's run cancelled before its gate decided"),
+                ('jobs.get("targets") not in (None, "skipped")', 'jobs.get("targets") != "skipped"',
+                 "a run cancelled with no targets job listed"),
+                ('        jobs = run["jobs"] or {}\n', '        return run["status"] == "completed"\n',
+                 "another label's run, its jobs not read"),
+                ("    if unread:\n", "    if False:\n", "a run whose record could not be read")):
             with self.subTest(row=row):
                 self.assertNotEqual(self.answers(planted(old, new))[row], want[row], row)
 
@@ -392,11 +468,11 @@ class Scripts(unittest.TestCase):
                 "labels": {"totalCount": len(labels), "nodes": [{"name": name} for name in labels]}}
         (self.fake / "state.json").write_text(json.dumps({"data": {"repository": {"pullRequest": pull}}}))
         runs = runs if runs is not None else [
-            {"id": int(RUN_ID), "head_sha": EVENT_HEAD, "status": "in_progress", "run_attempt": 1},
-            {"id": 7, "head_sha": EVENT_HEAD, "status": "completed", "run_attempt": 1},
-            {"id": 8, "head_sha": EVENT_HEAD, "status": "in_progress", "run_attempt": 2},
-            {"id": 5, "head_sha": "a" * 40, "status": "in_progress", "run_attempt": 1},
-            {"id": 46000000009, "head_sha": NEW_HEAD, "status": "queued", "run_attempt": 1}]
+            {"id": int(RUN_ID), "head_sha": EVENT_HEAD, "status": "in_progress", "conclusion": None, "run_attempt": 1},
+            {"id": 7, "head_sha": EVENT_HEAD, "status": "completed", "conclusion": "success", "run_attempt": 1},
+            {"id": 8, "head_sha": EVENT_HEAD, "status": "in_progress", "conclusion": None, "run_attempt": 2},
+            {"id": 5, "head_sha": "a" * 40, "status": "in_progress", "conclusion": None, "run_attempt": 1},
+            {"id": 46000000009, "head_sha": NEW_HEAD, "status": "queued", "conclusion": None, "run_attempt": 1}]
         mine = {"head_repository": {"full_name": "o/r"}, "pull_requests": [{"number": 42}]}
         (self.fake / "runs.json").write_text(json.dumps({"workflow_runs": [{**run, **mine} for run in runs] + [
             {"id": 99, "head_sha": "b" * 40, "status": "in_progress", "run_attempt": 1, **mine,
@@ -463,8 +539,8 @@ class Scripts(unittest.TestCase):
                 # App and completed: run 7's; not run 6 (not this pull request's) nor run 8's.
                 self.assertEqual(json.loads((self.out / "head-runs.json").read_text()), {
                     "verdicts": [{"run": 7, "conclusion": "success"}],
-                    "runs": [{"id": 7, "status": "completed", "decision": "test"},
-                             {"id": 8, "status": "in_progress", "decision": None}]})
+                    "runs": [{"id": 7, "status": "completed", "decision": "test", "jobs": None, "read": True},
+                             {"id": 8, "status": "in_progress", "decision": None, "jobs": None, "read": True}]})
                 checks = [call for call in self.made() if "check-runs" in call]
                 self.assertEqual(len(checks), 1)
                 self.assertIn("filter=latest", checks[0])
@@ -473,24 +549,81 @@ class Scripts(unittest.TestCase):
         self.script("pr-state.sh", "--head-runs", str(self.out))
         self.assertEqual([call.split()[2] for call in self.made() if call.startswith("run download")], ["8"])
 
-    def test_a_re_run_reads_its_current_attempts_record(self):
-        # The approval's re-run is a second attempt of the same run, whose gate uploads ci-gate-2:
-        # the head's runs read the current attempt's record alone, never attempt 1's.
-        for status, records, want in (("completed", [(1, "unapproved"), (2, "test")], "test"),
-                                      ("in_progress", [(1, "unapproved")], None)):
-            with self.subTest(status=status):
+    def test_a_run_reads_the_record_of_the_gate_its_attempt_carries(self):
+        # The approval's re-run is a second attempt of the same run, whose gate uploads ci-gate-2;
+        # GitHub deletes a re-run job's artifacts of the attempt before, so the newest ci-gate-<n> a
+        # run that ended holds is its current attempt's gate's. An attempt that re-ran only failed
+        # jobs keeps the earlier attempt's gate job and its ci-gate-<n> (#10525: run 50378409354's
+        # attempt 2 re-ran only ci-ok and kept attempt 1's gate, which decided unapproved). A run
+        # that has not ended reads its current attempt's record alone: its gate may upload it yet.
+        for name, status, conclusion, records, want in (
+                ("a re-run whose gate decided", "completed", "success", [(1, "unapproved"), (2, "test")], "test"),
+                ("a re-run of failed jobs that kept the gate", "completed", "success", [(1, "unapproved")], "unapproved"),
+                ("a re-run that has not ended", "in_progress", None, [(1, "unapproved")], None)):
+            with self.subTest(case=name):
                 shutil.rmtree(self.out, ignore_errors=True)
                 shutil.rmtree(self.fake / "artifacts", ignore_errors=True)
                 self.answers(runs=[{"id": int(RUN_ID), "head_sha": EVENT_HEAD, "status": "in_progress", "run_attempt": 1},
-                                   {"id": 7, "head_sha": EVENT_HEAD, "status": status, "run_attempt": 2}], checks=[])
+                                   {"id": 7, "head_sha": EVENT_HEAD, "status": status, "conclusion": conclusion,
+                                    "run_attempt": 2}], checks=[])
                 for attempt, decision in records:
                     self.gate_artifact(7, attempt, decision)
                 result = self.script("pr-state.sh", "--head-runs", str(self.out))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads((self.out / "head-runs.json").read_text())["runs"],
-                                 [{"id": 7, "status": status, "decision": want}])
-                self.assertEqual([call.split()[call.split().index("--name") + 1] for call in self.made()
-                                  if call.startswith("run download")], ["ci-gate-2"])
+                                 [{"id": 7, "status": status, "decision": want, "jobs": None, "read": True}])
+                self.assertEqual([call.split()[call.split().index("--pattern") + 1] for call in self.made()
+                                  if call.startswith("run download")], ["ci-gate-*"])
+
+    def test_an_ended_run_with_no_record_reads_its_jobs_and_a_failed_read_is_unread(self):
+        # A run that ended with no gate record and did not skip (cancelled, failed): one read of its
+        # current attempt's jobs, which tells a run that tested nothing from one that may have
+        # tested: a test job that took a runner or ran a step started. Another label's run
+        # (skipped) reads none.
+        runs = [{"id": int(RUN_ID), "head_sha": EVENT_HEAD, "status": "in_progress", "run_attempt": 1},
+                {"id": 7, "head_sha": EVENT_HEAD, "status": "completed", "conclusion": "cancelled", "run_attempt": 2},
+                {"id": 8, "head_sha": EVENT_HEAD, "status": "completed", "conclusion": "skipped", "run_attempt": 1},
+                {"id": 9, "head_sha": EVENT_HEAD, "status": "completed", "conclusion": "failure", "run_attempt": 1}]
+        self.answers(runs=runs, checks=[])
+        (self.fake / "jobs-9-1.json").write_text(json.dumps({"jobs": [
+            {"name": "gate", "conclusion": "failure", "steps": [{"name": "x"}]},
+            {"name": "targets", "conclusion": "success", "steps": [{"name": "x"}]}]}))
+        failed = {"id": 9, "status": "completed", "decision": None, "read": True,
+                  "jobs": {"gate": "failure", "targets": "success", "tests_started": 0}}
+        for name, tests, started in (
+                ("no test job started", [{"name": "test-arm64", "conclusion": "cancelled", "steps": [], "runner_name": ""}], 0),
+                ("test jobs started", [{"name": "test-arm64 (1)", "conclusion": "cancelled", "steps": [{"name": "x"}]},
+                                       {"name": "test-x86_64 (1)", "conclusion": "cancelled", "steps": [],
+                                        "runner_name": "GitHub Actions 3"},
+                                       {"name": "test-browser", "conclusion": "skipped", "steps": [], "runner_name": ""}], 2)):
+            with self.subTest(case=name):
+                shutil.rmtree(self.out, ignore_errors=True)
+                (self.fake / "jobs-7-2.json").write_text(json.dumps({"jobs": [
+                    {"name": "gate", "conclusion": "cancelled", "steps": []},
+                    {"name": "targets", "conclusion": "cancelled", "steps": []}, *tests]}))
+                result = self.script("pr-state.sh", "--head-runs", str(self.out))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads((self.out / "head-runs.json").read_text())["runs"], [
+                    {"id": 7, "status": "completed", "decision": None, "read": True,
+                     "jobs": {"gate": "cancelled", "targets": "cancelled", "tests_started": started}},
+                    {"id": 8, "status": "completed", "decision": None, "jobs": None, "read": True}, failed])
+                self.assertEqual([call for call in self.made() if "/jobs?" in call],
+                                 ["api repos/o/r/actions/runs/7/attempts/2/jobs?per_page=100",
+                                  "api repos/o/r/actions/runs/9/attempts/1/jobs?per_page=100"])
+        # A download that fails other than for want of an artifact, and a jobs read that fails, mark
+        # that run unread, never a run with no record, since it may have tested; the head's other
+        # runs stay read for the gate.
+        for name, fault in (("download", "fail-download-7"), ("jobs", "fail-jobs-7-2.json")):
+            with self.subTest(read=name):
+                shutil.rmtree(self.out, ignore_errors=True)
+                (self.fake / fault).write_text("gh: HTTP 502: Bad Gateway\n")
+                result = self.script("pr-state.sh", "--head-runs", str(self.out))
+                (self.fake / fault).unlink()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads((self.out / "head-runs.json").read_text())["runs"], [
+                    {"id": 7, "status": "completed", "decision": None, "jobs": None, "read": False},
+                    {"id": 8, "status": "completed", "decision": None, "jobs": None, "read": True}, failed])
+                self.assertIn("::warning::pr-state.sh: head-runs.json: GitHub did not answer", result.stderr)
 
     def test_a_read_that_fails_or_answers_less_is_unread(self):
         self.answers()
@@ -631,6 +764,21 @@ class Scripts(unittest.TestCase):
                                                      action="labeled", label=HELD, checks=[(305, "success")])
         self.assertEqual((decision, record["check"], record["run"], cancelled), ("held", "ci-ok", 305, [306]))
 
+    def test_the_hold_end_counts_a_running_run_it_cannot_read_as_testing(self):
+        # The hold's end (run 302, unlabeled) beside run 301 of the same head, which has not ended:
+        # where the download of 301's record fails, 301 may test the head now, so 302 decides
+        # testing-now and starts no second test run; it cancels nothing.
+        runs = [(301, EVENT_HEAD, "in_progress"), (302, EVENT_HEAD, "in_progress")]
+        (self.fake / "fail-download-301").write_text("gh: HTTP 502: Bad Gateway\n")
+        decision, record, cancelled = self.gate_step(302, EVENT_HEAD, EVENT_HEAD, runs, action="unlabeled", label=HELD)
+        self.assertEqual((decision, record["check"], record["run"], cancelled),
+                         ("testing-now", "ci-ok (run 301 may test this head)", 301, []))
+        lines = dict(line.split("=", 1) for line in (self.dir / "output").read_text().splitlines())
+        self.assertEqual(lines["tests"], "none")
+        # The control: run 301 read, with no record yet, is undecided as before, and the hold's end tests.
+        (self.fake / "fail-download-301").unlink()
+        self.assertEqual(self.gate_step(302, EVENT_HEAD, EVENT_HEAD, runs, action="unlabeled", label=HELD)[0], "test")
+
     def test_a_graphql_failure_tests_in_full_and_cancels_nothing(self):
         runs = [(101, self.H1, "in_progress"), (102, EVENT_HEAD, "in_progress")]
         self.gate_step(102, EVENT_HEAD, EVENT_HEAD, runs)
@@ -662,12 +810,16 @@ class Scripts(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([call for call in self.made() if call.startswith("api -X POST")], [])
 
-    def approve(self, *, runs, checks=(), artifacts=(), **extra):
+    def approve(self, *, runs, checks=(), artifacts=(), others=(), **extra):
+        """start-approved-tests.sh over runs, their gate records (run, attempt, decision) and other
+        artifacts (run, name), which hold no gate record."""
         self.answers(runs=runs, checks=list(checks))
         shutil.rmtree(self.fake / "artifacts")
         (self.fake / "artifacts").mkdir()
         for run, attempt, decision in artifacts:
             self.gate_artifact(run, attempt, decision)
+        for run, name in others:
+            (self.fake / "artifacts" / str(run) / name).mkdir(parents=True)
         result = self.script("start-approved-tests.sh", payload={
             "action": "submitted", "review": {"state": "approved"},
             "pull_request": {"number": 42, "head": {"sha": EVENT_HEAD, "ref": "feature/x"}}},
@@ -675,13 +827,54 @@ class Scripts(unittest.TestCase):
         writes = [tuple(call.split()[3].split("/")[-2:]) for call in self.made() if call.startswith("api -X POST")]
         return result, writes
 
+    def test_a_run_holding_other_artifacts_and_no_gate_record_has_no_record(self):
+        # gh says "no artifact matches any of the names or patterns provided" for a run that holds
+        # other artifacts and no ci-gate-* (its gate failed or was cut before its upload, after
+        # targets uploaded ci-targets): no record, as for a run with no artifact, never unread, so
+        # the approval reads it by its jobs and re-runs the newer run that decided unapproved,
+        # rather than failing its job. Here run 7's gate failed before its record and its tests ran
+        # as with no gate, so run 7 tested, under no plain ci-ok.
+        failed = {"id": 7, "head_sha": EVENT_HEAD, "status": "completed", "conclusion": "failure", "run_attempt": 1}
+        gated = {"id": 8, "head_sha": EVENT_HEAD, "status": "completed", "conclusion": "success", "run_attempt": 1}
+        jobs = self.fake / "jobs-7-1.json"
+        ran = {"name": "test-arm64 (1)", "conclusion": "failure", "steps": [{"name": "x"}], "runner_name": "GitHub Actions 3"}
+        jobs.write_text(json.dumps({"jobs": [
+            {"name": "gate", "conclusion": "failure", "steps": [{"name": "x"}], "runner_name": "GitHub Actions 1"},
+            {"name": "targets", "conclusion": "success", "steps": [{"name": "x"}], "runner_name": "GitHub Actions 2"}, ran]}))
+        result, writes = self.approve(runs=[failed, gated], artifacts=[(8, 1, "unapproved")], others=[(7, "ci-targets")])
+        self.assertEqual((result.returncode, writes), (0, [("8", "rerun")]), result.stdout + result.stderr)
+        self.assertEqual(len([call for call in self.made() if call.startswith("run download 7 ")]), 1)
+        # #10405 with a longer wait: a ready run cancelled before its gate decided, after targets
+        # uploaded ci-targets, tested nothing and is re-run.
+        cut = {**failed, "conclusion": "cancelled"}
+        unstarted = {"name": "test-arm64", "conclusion": "cancelled", "steps": [], "runner_name": ""}
+        jobs.write_text(json.dumps({"jobs": [
+            {"name": "gate", "conclusion": "cancelled", "steps": [], "runner_name": ""},
+            {"name": "targets", "conclusion": "success", "steps": [{"name": "x"}], "runner_name": "GitHub Actions 2"},
+            unstarted]}))
+        result, writes = self.approve(runs=[cut], others=[(7, "ci-targets")])
+        self.assertEqual((result.returncode, writes), (0, [("7", "rerun")]), result.stdout + result.stderr)
+        # The control: that run cancelled after its gate was cut at its timeout, with its tests
+        # started, tested: nothing is re-run.
+        jobs.write_text(json.dumps({"jobs": [
+            {"name": "gate", "conclusion": "cancelled", "steps": [{"name": "x"}], "runner_name": "GitHub Actions 1"},
+            {"name": "targets", "conclusion": "success", "steps": [{"name": "x"}], "runner_name": "GitHub Actions 2"},
+            {**ran, "conclusion": "cancelled"}]}))
+        result, writes = self.approve(runs=[cut], others=[(7, "ci-targets")])
+        self.assertEqual((result.returncode, writes), (0, []), result.stdout + result.stderr)
+        self.assertIn("nothing to start", result.stdout)
+        # The fake answers gh's own line for that run (read from gh 2.106.0 on run 50404337824).
+        made = subprocess.run([str(self.dir / "bin/gh"), "run", "download", "7", "--repo", "o/r", "--pattern", "ci-gate-*",
+                               "--dir", str(self.dir / "probe")], env=self.env(), capture_output=True, text=True)
+        self.assertEqual((made.returncode, made.stderr), (1, "no artifact matches any of the names or patterns provided\n"))
+
     def test_an_approval_re_runs_the_heads_run_that_tested_nothing(self):
-        done = {"id": 7, "head_sha": EVENT_HEAD, "status": "completed", "run_attempt": 1}
+        done = {"id": 7, "head_sha": EVENT_HEAD, "status": "completed", "conclusion": "success", "run_attempt": 1}
         result, writes = self.approve(runs=[done], artifacts=[(7, 1, "unapproved")])
         self.assertEqual((result.returncode, writes), (0, [("7", "rerun")]), result.stdout + result.stderr)
         self.assertIn("re-ran run 7", result.stdout)
         # A gated run that has not ended is cancelled, read until it ends, then re-run.
-        going = {**done, "status": "in_progress"}
+        going = {**done, "status": "in_progress", "conclusion": None}
         (self.fake / "status-7").write_text("in_progress completed")
         self.answers(runs=[going], checks=[])
         self.gate_artifact(7, 1, "unapproved")
@@ -694,7 +887,7 @@ class Scripts(unittest.TestCase):
         result, writes = self.approve(runs=[done], artifacts=[(7, 1, "test")])
         self.assertEqual((result.returncode, writes), (0, []))
         # A run that has not decided is waited for, then the job fails and says to re-run it.
-        result, writes = self.approve(runs=[{**done, "status": "queued"}])
+        result, writes = self.approve(runs=[{**done, "status": "queued", "conclusion": None}])
         self.assertEqual((result.returncode, writes), (1, []))
         self.assertIn("still waiting after 0 minutes", result.stdout)
         self.assertIn("re-run this job", result.stdout)
@@ -703,6 +896,60 @@ class Scripts(unittest.TestCase):
         result, writes = self.approve(runs=[done], artifacts=[(7, 1, "unapproved")])
         self.assertEqual(result.returncode, 1)
         self.assertIn("was not sent rerun", result.stdout)
+
+    def test_an_approval_re_runs_a_ready_run_cancelled_before_its_gate_decided(self):
+        # #10405 at 9e1c3b91: the ready run 50396545481 started at 21:55:51Z; a re-run of the draft's
+        # run 50387876538 (attempt 2, 21:59:17Z) joined their concurrency group and cancelled it
+        # ("a higher priority waiting request ... exists") while its gate job waited for a runner,
+        # so it holds no ci-gate record, and its jobs read gate `cancelled`, targets `cancelled`.
+        # The draft's run decided `draft`. The approval re-runs the ready run, whose new attempt
+        # reads the ready event and the approval; never the draft's run, whose new attempt reads the
+        # same draft event and tests nothing again.
+        draft = {"id": 50387876538, "head_sha": EVENT_HEAD, "status": "completed", "conclusion": "success",
+                 "run_attempt": 2}
+        ready = {"id": 50396545481, "head_sha": EVENT_HEAD, "status": "completed", "conclusion": "cancelled",
+                 "run_attempt": 1}
+        jobs = self.fake / "jobs-50396545481-1.json"
+        unstarted = [{"name": name, "conclusion": "cancelled", "steps": [], "runner_name": ""}
+                     for name in ("test-browser", "test-arm64", "test-x86_64")]
+        jobs.write_text(json.dumps({"jobs": [{"name": "gate", "conclusion": "cancelled", "steps": [], "runner_name": ""},
+                                             {"name": "targets", "conclusion": "cancelled", "steps": [], "runner_name": ""},
+                                             *unstarted]}))
+        result, writes = self.approve(runs=[ready, draft], artifacts=[(50387876538, 2, "draft")])
+        self.assertEqual((result.returncode, writes), (0, [("50396545481", "rerun")]), result.stdout + result.stderr)
+        self.assertIn("re-ran run 50396545481", result.stdout)
+        self.assertIn("ended with no gate record and no test job started", result.stdout)
+        # The controls: in the ready run's place, a draft's run cancelled before its gate decided
+        # (targets skipped on its draft event), or another label's run (skipped, no jobs read): the
+        # new attempt of either would test nothing, so nothing is re-run.
+        jobs.write_text(json.dumps({"jobs": [{"name": "gate", "conclusion": "cancelled", "steps": [], "runner_name": ""},
+                                             {"name": "targets", "conclusion": "skipped", "steps": [], "runner_name": ""},
+                                             *unstarted]}))
+        for name, run in (("a draft's run", ready), ("another label's run", {**ready, "conclusion": "skipped"})):
+            with self.subTest(control=name):
+                result, writes = self.approve(runs=[run, draft], artifacts=[(50387876538, 2, "draft")])
+                self.assertEqual((result.returncode, writes), (0, []), result.stdout + result.stderr)
+                self.assertIn("nothing to start", result.stdout)
+        # A failed read of the ready run's jobs starts nothing and fails the job, to be re-run.
+        (self.fake / "fail-jobs-50396545481-1.json").write_text("gh: HTTP 502: Bad Gateway\n")
+        result, writes = self.approve(runs=[ready, draft], artifacts=[(50387876538, 2, "draft")])
+        self.assertEqual((result.returncode, writes), (1, []), result.stdout + result.stderr)
+        self.assertIn("re-run this job", result.stdout)
+
+    def test_an_approval_re_runs_a_run_whose_re_run_of_failed_jobs_kept_its_gate(self):
+        # #10525 at fb3df9f8: run 50378409354's attempt 1 decided `unapproved` and was cancelled in
+        # its ci-ok job; attempt 2 re-ran only the failed jobs, so it kept attempt 1's gate job and
+        # its ci-gate-1, uploaded no ci-gate-2, and passed `ci-ok (not tested: needs an approving
+        # review at this head)`. The approval re-runs it.
+        run = {"id": 50378409354, "head_sha": EVENT_HEAD, "status": "completed", "conclusion": "success",
+               "run_attempt": 2}
+        result, writes = self.approve(runs=[run], artifacts=[(50378409354, 1, "unapproved")])
+        self.assertEqual((result.returncode, writes), (0, [("50378409354", "rerun")]), result.stdout + result.stderr)
+        self.assertIn("run 50378409354 decided unapproved", result.stdout)
+        # The control: where that kept gate decided `test`, the head was tested and nothing is re-run.
+        result, writes = self.approve(runs=[run], artifacts=[(50378409354, 1, "test")])
+        self.assertEqual((result.returncode, writes), (0, []), result.stdout + result.stderr)
+        self.assertIn("nothing to start: run 50378409354 tested", result.stdout)
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

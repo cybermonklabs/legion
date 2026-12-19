@@ -13,6 +13,7 @@ name: CI (closed pull request)
 # `skipped`, and a skipped check run is a pass.
 # No `paths:` trigger, because ci.yaml has none. A run of the held label's event has a group of its
 # own (ci-<number>-<head>-held) and runs on after the close; it tests only where the label came off.
+# So does a draft's run (ci-<number>-<head>-draft), which tests nothing.
 # A run of an older head is cancelled by the run of the newer head (ci.yaml's targets) already.
 #
 # The group is set at workflow level, and this workflow's one job is always skipped. A run whose
