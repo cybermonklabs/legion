@@ -170,20 +170,18 @@ test(
 );
 
 test(
-  "CN5: a tracked file that names the old package name is a hit; packages/envoy/docker/Dockerfile is printed apart and is no hit",
+  "CN5: a tracked file that names the old package name is a hit",
   async () => {
     const tree = {
       ...clean,
       "bun.lock": `{\n  "workspaces": {\n    "packages/dispatch": {\n      "name": "${oldName}",\n`,
       "packages/dispatch/package.json": json({ name: oldName }),
-      "packages/envoy/docker/Dockerfile": `FROM scratch\n# the packages are named ${oldName}\n`,
     };
     expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",
-        "apart, as INFRA-6469's: packages/envoy/docker/Dockerfile names the old package name",
-        "files read: 6",
+        "files read: 5",
         `hit bun.lock: names the old package name, line 4: "name": "${oldName}",`,
         `hit packages/dispatch/package.json: names the old package name, line 2: "name": "${oldName}"`,
         ...counts({ oldName: 2 }),

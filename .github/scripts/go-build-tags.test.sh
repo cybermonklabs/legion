@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Tests for go_build_tags.py's cross-platform tag sets and the Darwin vet command of
-# bazel/go/defs.bzl's go_vet_darwin, which runs a vet for each tag set the helper prints.
+# Tests for go_build_tags.py's cross-platform tag sets, which each go_vet's tag-set check
+# (bazel/go/vet.bzl) holds its darwin variant to.
 #
-# Each case builds a miniature module under a temporary directory and runs the real helper, or
-# the macro's real command, over it.
+# Each case builds a miniature module under a temporary directory and runs the real helper over it.
 #
 # Run from anywhere: .github/scripts/go-build-tags.test.sh
 # CI runs it as //.github/scripts:go_build_tags_test, in a test leg of ci.yaml.
@@ -249,59 +248,5 @@ PY
 )
 check "six required sets need no more listings than the 32 possible tag choices" \
   "$(is "$cost" '6 True')"
-
-# vet_fixture <root>: a module at <root>/deep/module beside the two scripts the darwin vet runs, and
-# <root>/step.sh, the script of the go_vet_darwin step of bazel/go/defs.bzl for that directory.
-vet_fixture() {
-  local root=$1
-  mkdir -p "$root/.github/scripts" "$root/deep/module"
-  cp "$script_dir/go_build_tags.py" "$script_dir/go-vet-tool.sh" "$root/.github/scripts/"
-  PYTHONDONTWRITEBYTECODE=1 python3 - "$repo_root/bazel/go/defs.bzl" "$root/step.sh" <<'PY'
-import ast
-import sys
-from pathlib import Path
-from types import SimpleNamespace
-source = ast.parse(Path(sys.argv[1]).read_text())
-function = next(node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == "go_vet_darwin")
-steps = []
-scope = {"native": SimpleNamespace(package_name=lambda: "deep/module"), "step_test": lambda **step: steps.append(step)}
-exec(compile(ast.Module(body=[function], type_ignores=[]), sys.argv[1], "exec"), scope)
-scope["go_vet_darwin"]("fixture")
-command = steps[0]["command"]
-Path(sys.argv[2]).write_text(command[-1].replace("$$", "$"))
-PY
-}
-
-echo "case: the replacement Darwin vet command vets the file under a negated tag"
-root=$(fixture vet-negated)
-vet_fixture "$root"
-printf 'module example.com/negated\n\ngo 1.21\n' > "$root/deep/module/go.mod"
-printf '//go:build feature\n\npackage module\n\nvar On = 1\n' > "$root/deep/module/on.go"
-printf '//go:build !feature\n\npackage module\n\nvar _ = notDefined\n' > "$root/deep/module/off.go"
-status=0
-loop=$(cd "$root/deep/module" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' bash -eo pipefail "$root/step.sh" 2>&1) || status=$?
-check "the actual vet command fails on the negated file" "$(is "$status" 1)"
-check "both tag sets are vetted" "$(is "$(grep -c '^Vetting for darwin with -tags=' <<<"$loop")" 2)"
-check "the error names the file only the empty tag set compiles" "$(contains "$loop" 'off.go:5:9: undefined: notDefined')"
-
-# go vet put the tag set into the cache key of every package's vet (.github/scripts/go-vet-tool.sh
-# says how), so each set vetted every package again. -x prints each run of the vet tool after the
-# `cd` into the package's directory; the build cache is the case's own, so the first set finds none.
-echo "case: the Darwin vet command vets a package that both tag sets build alike once"
-root=$(fixture vet-shared)
-vet_fixture "$root"
-mkdir -p "$root/deep/module/plain"
-printf 'module example.com/shared\n\ngo 1.21\n' > "$root/deep/module/go.mod"
-printf '//go:build feature\n\npackage module\n\nvar On = 1\n' > "$root/deep/module/on.go"
-printf '//go:build !feature\n\npackage module\n\nvar Off = 1\n' > "$root/deep/module/off.go"
-printf 'package plain\n\nfunc Plain() {}\n' > "$root/deep/module/plain/plain.go"
-mkdir "$root/gocache"
-status=0
-loop=$(cd "$root/deep/module" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-x GOCACHE="$root/gocache" bash -eo pipefail "$root/step.sh" 2>&1) || status=$?
-vets() { grep -A1 -x -F "cd $1" <<<"$loop" | grep -c 'vet\.cfg$' || true; }
-check "the vet command passes" "$(is "$status" 0)"
-check "both tag sets are vetted" "$(is "$(grep -c '^Vetting for darwin with -tags=' <<<"$loop")" 2)"
-check "the package whose files the tag chooses is vetted under each set" "$(is "$(vets "$root/deep/module")" 2)"
-check "the package both sets build alike is vetted once" "$(is "$(vets "$root/deep/module/plain")" 1)"
 
 summary "go_build_tags.py"

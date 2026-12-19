@@ -84,8 +84,8 @@ import (
 )
 
 // buildCommit is the legion commit this binary was built from. The image build stamps it
-// (packages/envoy/docker/Dockerfile passes its LEGION_COMMIT build argument through -ldflags -X,
-// and refuses anything but a full commit sha), as it stamps cmd/dispatch's.
+// (packages/envoy/image sets it from STABLE_LEGION_COMMIT, which bazel/image/status-release.sh
+// refuses unless it is a full commit sha), as it stamps cmd/dispatch's.
 var buildCommit string
 
 // buildRelease is the build the broker's Dispatch reads name themselves by (judge.Dispatch,

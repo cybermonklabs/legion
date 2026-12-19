@@ -405,8 +405,8 @@ the container, its anonymous data volume and every database in it.
 
 ## Acceptance run against the deployed image
 
-The `dispatch.acceptance.compose.yml` Compose file builds a Dispatch image from this tree and runs
-it for Playwright with its own Postgres volume and database. It signs `alice` and `bob` in through
+The `dispatch.acceptance.compose.yml` Compose file runs this tree's Envoy image, which the recipe below builds with Bazel and tags as the file names it, for Playwright, with its own Postgres volume and database.
+It signs `alice` and `bob` in through
 the dev sign-in route, as the local harness does. It also uses an acceptance-only agent token,
 disabled NATS, and a private loopback fake Envoy with no token. `FAKE_ENVOY_PORT` and
 `ENVOY_IMAGE_TAG` are its only required inputs: the acceptance service derives its `ENVOY_URL`
@@ -430,7 +430,8 @@ acceptance_pg_port=55660
 acceptance_image_tag=dispatch-acceptance-local
 acceptance_compose_project=dispatch-acceptance
 compose=(env FAKE_ENVOY_PORT="$acceptance_envoy_port" DISPATCH_ACCEPTANCE_PORT="$acceptance_dispatch_port" DISPATCH_ACCEPTANCE_PG_PORT="$acceptance_pg_port" ENVOY_IMAGE_TAG="$acceptance_image_tag" docker compose -p "$acceptance_compose_project" -f dispatch.acceptance.compose.yml)
-"${compose[@]}" build dispatch-acceptance
+bazel run //packages/envoy/image:listener_built_load
+docker tag legion-built/packages/envoy/image:listener "ghcr.io/cybermonklabs/legion/envoy:${acceptance_image_tag}"
 "${compose[@]}" up -d dispatch-acceptance
 cd ../../../dispatch
 FAKE_ENVOY_PORT="$acceptance_envoy_port" \

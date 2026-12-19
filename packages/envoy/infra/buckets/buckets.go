@@ -566,7 +566,7 @@ func (f fence) writerContainers() []string {
 
 // writerProcesses are the names a writer's process runs as on a machine (its /proc/<pid>/comm, the
 // executable's name cut to 15 bytes), as shell case patterns: every name this repository builds or
-// runs the listener as - envoy-listener (docker/Dockerfile, the plugins, every e2e script),
+// runs the listener as - envoy-listener (the Envoy image, the plugins, every e2e script),
 // listener (`go run ./cmd/listener`, scripts/dev-stack.sh, scripts/e2e-refill.sh) and the held-port
 // wrapper's envoy-listener-heldport, whose comm is cut to envoy-listener- - and, when the CI state
 // bucket is among the buckets, every name it runs Dispatch as: envoy-dispatch, dispatch, and the

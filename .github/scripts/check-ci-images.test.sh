@@ -136,9 +136,8 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
     "$root/.github/pgvector-textsearch" "$root/.github/tar-build" \
-    "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
+    "$root/packages/envoy/docker" \
     "$root/packages/daemon/docker" \
-    "$root/packages/daemon/internal/ompsessions" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
@@ -185,10 +184,13 @@ runs:
   using: composite
   steps:
     - shell: bash
-      run: |
-        image=$(sed -n "s/^const Image = \"\(.*\)\"$/\1/p" "$file")
-        docker pull "$image"
+      run: bash "$GITHUB_ACTION_PATH/pull.sh"
 YAML
+  cat > "$root/.github/actions/pull-test-images/pull.sh" <<'SH'
+#!/usr/bin/env bash
+image=$(sed -n "s/^const Image = \"\(.*\)\"$/\1/p" "$file")
+docker pull "$image"
+SH
   # A Dockerfile a `built:` row names. Every fixture holds it, because CI's reach names it
   # and the check fails on a reach file that is gone; the row itself is the business of the
   # cases that call browser_row below.
@@ -208,7 +210,11 @@ jobs:
     steps:
       - run: echo the build no fixture runs
 YAML
+  # A Go build stage on the golang row, which the rule 6 and rule 7 cases move, and the image's
+  # own stage.
   cat > "$root/$PGVECTOR_DOCKERFILE" <<YAML
+FROM $REGISTRY@$GOLANG AS build
+RUN go build ./...
 FROM $REGISTRY@$NATS
 RUN echo the pgvector textsearch image
 YAML
@@ -216,20 +222,11 @@ YAML
 FROM $REGISTRY@$NATS
 RUN echo the tar builder packages
 YAML
-  cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
-FROM $REGISTRY@$GOLANG AS build
-RUN go build ./...
-FROM build
-YAML
   # The merge window worker's image: a Go build stage on the golang row and a runtime stage.
   cat > "$root/packages/envoy/docker/merge-window.Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
 RUN go build ./...
 FROM $REGISTRY@$NATS
-YAML
-  cat > "$root/packages/envoy/infra/host/heldportwrapper/Dockerfile" <<'YAML'
-ARG BASE
-FROM ${BASE} AS base
 YAML
   cat > "$root/packages/daemon/docker/worker.Dockerfile" <<YAML
 ARG GO_VERSION=1.25.0
@@ -237,8 +234,7 @@ FROM $REGISTRY@$BUN_SLIM AS plugin
 RUN bun install
 YAML
   local go_file
-  for go_file in packages/daemon/internal/ompsessions/searchpath_test.go \
-    packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
+  for go_file in packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
     packages/envoy/internal/tests3/seaweedfs.go \
     tools/quality/internal/tools/shellcheck.go tools/quality/internal/tools/sqruff.go; do
     cat > "$root/$go_file" <<YAML
@@ -1006,12 +1002,12 @@ echo "case: rule 6 — a FROM whose digest no row holds"
 # row. A FROM on a digest no row holds says no release, so it would build with one no check read:
 # the package still serves the Go 1.27.1 copy whose row #2811 deleted.
 root=$(fixture from-digest-unknown)
-sed -i "s|$GOLANG|$UNKNOWN|" "$root/packages/envoy/docker/Dockerfile"
+sed -i "s|$GOLANG|$UNKNOWN|" "$root/$PGVECTOR_DOCKERFILE"
 run_check tree "$root"
 check "a FROM on a digest no row holds fails" "$(is "$status" 1)"
 check "says which checks read the row" \
   "$(contains "$out" "this FROM names a digest no row of .github/ci-images.yaml holds")"
-check "and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile:1:")"
+check "and the line of the FROM" "$(contains "$out" "$PGVECTOR_DOCKERFILE:1:")"
 
 echo "case: the merge window worker's Dockerfile is in CI's reach"
 # //packages/envoy:merge_window_image builds it in a test-x86_64 leg of ci.yaml and
@@ -1038,7 +1034,7 @@ for variant in moved-early left-behind moved-together; do
     left-behind) from=$GOLANG arg=1.26.3 copies=1.25.0 ;;
     moved-together) from=$GOLANG_NEXT arg=1.26.3 copies= ;;
   esac
-  sed -i "s|$GOLANG|$from|" "$root/packages/envoy/docker/Dockerfile"
+  sed -i "s|$GOLANG|$from|" "$root/$PGVECTOR_DOCKERFILE"
   if [ "$variant" = moved-together ]; then
     sed -i "s|$GOLANG|$from|" "$root/packages/envoy/docker/merge-window.Dockerfile"
   fi
@@ -1052,7 +1048,7 @@ for variant in moved-early left-behind moved-together; do
   check "$variant: names the row and the Go it copies" \
     "$(contains "$out" "the row for docker.io/library/golang:$copies-alpine on line .*, which copies Go $copies-alpine")"
   check "$variant: and the ARG it disagrees with" "$(contains "$out" "pins ARG GO_VERSION=$arg")"
-  check "$variant: and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile:1:")"
+  check "$variant: and the line of the FROM" "$(contains "$out" "$PGVECTOR_DOCKERFILE:1:")"
 done
 
 # Rule 7 reads a FROM alone: a stage builds with its row's Go. A job's container outside a
@@ -1062,13 +1058,13 @@ done
 for variant in container-on-kept-row from-on-kept-row; do
   root=$(fixture "golang-$variant")
   golang_next_row "$root"
-  sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/packages/envoy/docker/Dockerfile" \
+  sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/$PGVECTOR_DOCKERFILE" \
     "$root/packages/envoy/docker/merge-window.Dockerfile"
   sed -i "s|ARG GO_VERSION=1.25.0|ARG GO_VERSION=1.26.3|" "$root/packages/daemon/docker/worker.Dockerfile"
   if [ "$variant" = container-on-kept-row ]; then
     browser_job "$root" "$GOLANG"
   else
-    sed -i "1s|$GOLANG_NEXT|$GOLANG|" "$root/packages/envoy/docker/Dockerfile"
+    sed -i "1s|$GOLANG_NEXT|$GOLANG|" "$root/$PGVECTOR_DOCKERFILE"
   fi
   run_check tree "$root"
   case "$variant" in
@@ -1079,7 +1075,7 @@ for variant in container-on-kept-row from-on-kept-row; do
     from-on-kept-row)
       check "a FROM on the golang row the ARG left fails" "$(is "$status" 1)"
       check "naming the row and the ARG" \
-        "$(contains "$out" "packages/envoy/docker/Dockerfile:1: .*which copies Go 1.25.0-alpine, and .* pins ARG GO_VERSION=1.26.3")"
+        "$(contains "$out" "$PGVECTOR_DOCKERFILE:1: .*which copies Go 1.25.0-alpine, and .* pins ARG GO_VERSION=1.26.3")"
       ;;
   esac
 done
@@ -1097,7 +1093,7 @@ cat >> "$root/.github/ci-images.yaml" <<YAML
     tag: golang-1.26.3-alpine-5f607182
     digest: $GOLANG_NEXT
 YAML
-sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/packages/envoy/docker/Dockerfile"
+sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/$PGVECTOR_DOCKERFILE"
 run_check tree "$root"
 check "a FROM on the short-spelled other golang row fails" "$(is "$status" 1)"
 check "names that row and the Go it copies" \
@@ -1186,6 +1182,97 @@ run_check tree "$root"
 check "fails" "$(is "$status" 1)"
 check "names the pull and the table that has no entry for it" \
   "$(contains "$out" "MODULE.bazel:15: the oci.pull ci_bun has no entry in bazel/images/tags.bzl's IMAGE_TAGS")"
+
+echo "case: rule 11 — an oci.pull of the base form, which an oci_image's base alone reads"
+# A test starts the image built on a base, through that image's own loader, never the base, so a
+# pull named base_<name> needs no IMAGE_TAGS entry. It is held to its row as every pull is.
+# base_pull <name>: a fixture whose MODULE.bazel also pulls base_bun at the bun row's digest, and
+# whose packages/image builds an oci_image on it. Echoes the fixture root.
+base_pull() {
+  local root
+  root=$(fixture "$1")
+  cat >> "$root/MODULE.bazel" <<YAML
+
+oci.pull(
+    name = "base_bun",
+    digest = "$BUN",
+    image = "$REGISTRY",
+    platforms = ["linux/amd64"],
+)
+YAML
+  mkdir -p "$root/packages/image"
+  cat > "$root/packages/image/BUILD.bazel" <<'YAML'
+load("@rules_oci//oci:defs.bzl", "oci_image")
+
+oci_image(
+    name = "image",
+    base = "@base_bun",
+)
+YAML
+  echo "$root"
+}
+root=$(base_pull base-pull)
+run_check tree "$root"
+check "a base pull that an oci_image's base alone reads passes" "$(is "$status" 0)"
+
+root=$(base_pull base-pull-digest-unknown)
+sed -i "s|digest = \"$BUN\"|digest = \"$UNKNOWN\"|" "$root/MODULE.bazel"
+run_check tree "$root"
+check "a base pull on a digest no row holds fails" "$(is "$status" 1)"
+check "names the pull and its line" \
+  "$(contains "$out" 'MODULE.bazel:15: the oci.pull base_bun names a digest no row of .github/ci-images.yaml holds')"
+
+root=$(base_pull base-pull-other-registry)
+sed -i "15,20s|image = \"$REGISTRY\"|image = \"docker.io/oven/bun\"|" "$root/MODULE.bazel"
+run_check tree "$root"
+check "a base pull from another registry fails" "$(is "$status" 1)"
+check "names the pull and the registry it found" \
+  "$(contains "$out" 'MODULE.bazel:15: the oci.pull base_bun names docker.io/oven/bun')"
+
+echo "case: rule 11 — a base pull that a loader of //bazel/images loads"
+root=$(base_pull base-pull-tagged)
+cat > "$root/bazel/images/tags.bzl" <<YAML
+IMAGE_TAGS = {
+    "//bazel/images:ci_nats": "$REGISTRY:nats-2.10-0a1b2c3d",
+    "//bazel/images:base_bun": "$REGISTRY:bun-1.3.14-1b2c3d4e",
+}
+YAML
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "names the entry and the base it loads" \
+  "$(contains "$out" 'bazel/images/tags.bzl:3: //bazel/images:base_bun loads the oci.pull base_bun of MODULE.bazel, a base')"
+
+echo "case: rule 11 — a base pull that a test's images or a loader of its own reads"
+root=$(base_pull base-pull-test-images)
+mkdir -p "$root/packages/probe"
+cat > "$root/packages/probe/BUILD.bazel" <<'YAML'
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+tool_harness_test(
+    name = "probe_test",
+    src = "probe.test.sh",
+    images = ["@base_bun"],
+)
+YAML
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file, the line and the base" \
+  "$(contains "$out" 'packages/probe/BUILD.bazel:6: this reads @base_bun, the oci.pull base_bun of MODULE.bazel, a base')"
+check "and leaves the oci_image's base alone" "$(is "$(contains "$out" 'packages/image/BUILD.bazel')" false)"
+
+root=$(base_pull base-pull-loader)
+cat >> "$root/packages/image/BUILD.bazel" <<'YAML'
+
+oci_load(
+    name = "base_load",
+    image = "@base_bun_linux_amd64",
+    repo_tags = ["base:latest"],
+)
+YAML
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "names the loader's line and the platform repository it reads" \
+  "$(contains "$out" 'packages/image/BUILD.bazel:10: this reads @base_bun_linux_amd64, the oci.pull base_bun of MODULE.bazel, a base')"
 
 echo "case: rule 11 — a tree holding no bazel/images/tags.bzl"
 root=$(fixture loader-tags-missing)
@@ -1501,7 +1588,7 @@ check "rejects the expression as an unreadable image" \
 
 echo "case: a FROM that is neither a stage nor an ARG"
 root=$(fixture from-undeclared)
-cat > "$root/packages/envoy/docker/Dockerfile" <<'YAML'
+cat > "$root/$PGVECTOR_DOCKERFILE" <<'YAML'
 FROM ${NOT_AN_ARG} AS build
 YAML
 run_check tree "$root"
@@ -1515,13 +1602,38 @@ echo "case: a FROM on an ARG whose default is a third-party image"
 # (`ARG BUN_VERSION=1.4.4` with `FROM oven/bun:${BUN_VERSION}`), so it is the shape a return to a
 # third-party registry takes.
 root=$(fixture from-arg-default)
-cat > "$root/packages/envoy/docker/Dockerfile" <<'YAML'
+cat > "$root/$PGVECTOR_DOCKERFILE" <<'YAML'
 ARG BASE_IMAGE=docker.io/library/debian:trixie-slim
 FROM ${BASE_IMAGE} AS build
 YAML
 run_check tree "$root"
 check "a third-party default fails" "$(is "$status" 1)"
 check "names the image the build fetches" "$(contains "$out" 'docker.io/library/debian:trixie-slim')"
+
+echo "case: FROM scratch, the empty base, which pulls nothing"
+# Docker reserves the name scratch for an empty base: a stage FROM it fetches no image, so it is no
+# reference. merge-window.Dockerfile starts such a stage, which a build replaces with a named
+# context of the stage's name.
+root=$(fixture from-scratch)
+cat > "$root/$PGVECTOR_DOCKERFILE" <<YAML
+FROM scratch AS empty
+FROM $REGISTRY@$GOLANG AS build
+RUN go build ./...
+FROM build
+YAML
+run_check tree "$root"
+check "passes" "$(is "$status" 0)"
+
+echo "case: a FROM on an ARG with no default, which the build passes"
+# A FROM whose variable the Dockerfile declares with no default names no image this check can
+# read: whoever runs the build passes it with --build-arg.
+root=$(fixture from-arg-no-default)
+cat > "$root/$PGVECTOR_DOCKERFILE" <<'YAML'
+ARG BASE
+FROM ${BASE} AS base
+YAML
+run_check tree "$root"
+check "passes" "$(is "$status" 0)"
 
 echo "case: a file of the \`no CI job runs it\` ground, moved into CI's reach"
 # A file with no CI job may name mirror.gcr.io. The same line in stage1-skeleton.sh, which

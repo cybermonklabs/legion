@@ -106,25 +106,25 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
   page ("Running Envoy on one machine") walks through it.
 - `compose/dispatch.compose.yml` — the production Dispatch server against an external database
   (`DATABASE_URL`).
-- `compose/dispatch.acceptance.compose.yml` — isolated Postgres and Dispatch services for a
-  deployed-image acceptance run, building the image itself; it is separate so production Compose
+- `compose/dispatch.acceptance.compose.yml` — isolated Postgres and Dispatch services for an
+  acceptance run of the checkout's image; it is separate so production Compose
   commands need no acceptance-only harness variables, and the acceptance recipe none of
   production's.
-- `scripts/up-listener.sh` — starts the listener with `docker compose`.
-- `scripts/up-dispatch.sh` — starts Dispatch with `docker compose`.
+- `scripts/up-listener.sh` — starts the listener on the checkout's image with `docker compose`.
+- `scripts/up-dispatch.sh` — starts Dispatch on the checkout's image with `docker compose`.
 - `scripts/sync-host.sh` — rsyncs `deploy/` to a remote host.
 - `scripts/install-docker-debian.sh` — Docker install helper for fresh hosts.
 - `scripts/read-secret.sh` — reads a secret from local SOPS-encrypted state.
 
 ## Image
 
-The listener and Dispatch share the image built by `../docker/Dockerfile`. Its
-build context is the repository root: a Bun stage builds the SPA and generates
-the Go contracts, then a Go stage builds `envoy-listener` and `envoy-dispatch`.
+The listener and Dispatch share the Envoy image, `//packages/envoy/image:listener`, which Bazel builds from the checkout: the servers, `agent-secrets` and the web app's build.
+`scripts/up-listener.sh` and `scripts/up-dispatch.sh` load it with `bazel run //packages/envoy/image:listener_built_load`, tag it as the compose file names it, and start Compose, which builds nothing.
+An image is published only by `.github/workflows/release-envoy-listener.yaml`'s attested release of `main`; nothing here pushes one.
 
-`ENVOY_IMAGE_TAG` has no Compose default. `scripts/up-listener.sh` and
-`scripts/up-dispatch.sh` set it to `local` for a checkout build. A host synced
-without the Dockerfile must set a published image tag and pull it:
+`ENVOY_IMAGE_TAG` has no Compose default.
+`scripts/up-listener.sh` and `scripts/up-dispatch.sh` set it to `local` for the checkout's image.
+A host synced without the checkout must set a published image tag and pull it:
 
 ```bash
 export ENVOY_IMAGE_TAG=<sha-or-release-tag>
@@ -141,24 +141,24 @@ defaults target the devbox; set `REPO`, `COMPOSE_PROJECT`, or `BACKUPS` to run
 against another checkout, Compose project, or dump directory.
 
 It needs, on the host it runs on, a running Docker daemon, Docker with the Compose plugin (`docker
-compose version` must succeed), and `python3`, as does `scripts/up-dispatch.sh`. The tests need the
-same daemon and an anonymous pull from `ghcr.io/cybermonklabs/legion/ci`, where they take Compose
-2.12.2 from the repository's digest-pinned copy. `deploy/scripts/autodeploy_test.sh` runs one group
+compose version` must succeed), and `python3`, as does `scripts/up-dispatch.sh`. The tests need no
+daemon: they resolve the compose file with two Compose plugin binaries, the one `DOCKER_COMPOSE`
+names and Compose 2.12.2, which `DOCKER_COMPOSE_2_12_2` names. Their Bazel targets
+(`//packages/envoy/deploy/scripts:autodeploy_test` and `:up_dispatch_test`) set both to the
+release binaries `.github/ci-tools.yaml` pins (the `docker_compose` and `docker_compose_2_12_2`
+tools of `bazel/tools/defs.bzl`); a run outside Bazel sets them to those releases' binaries.
+`deploy/scripts/autodeploy_test.sh` runs one group
 of its cases per run, `autodeploy_test.sh <group>`, and `--groups` lists the groups; each group runs
 from a fresh fixture, as CI runs each in a process of its own (bazel/sh/harness.sh). Every group runs, from
 `packages/envoy`, with `bash -c 'gs=$(bash deploy/scripts/autodeploy_test.sh --groups) || exit 1; for g in $gs; do bash deploy/scripts/autodeploy_test.sh "$g" || exit 1; done'`,
 which runs the loop under bash whatever shell reads it, and exits 1 at the first group that fails
 or when `--groups` fails.
-`autodeploy_test.sh` runs its Compose reads on the Compose plugin straight, with `DOCKER_HOST` on a
-socket nothing listens on, while the scripts themselves call `docker compose`. It takes the first
-`docker-compose` in the docker CLI's default plugin directories (its config directory's
-`cli-plugins`, then the four system directories), which must answer the version `docker compose`
-answers, or the fixture fails by name. Both scripts read `compose/.env` only through
+Both tests run their Compose reads on the Compose plugin straight, with `DOCKER_HOST` on a socket
+nothing listens on, while the scripts themselves call `docker compose`. Both scripts read
+`compose/.env` only through
 Compose's own resolution, and only through `docker compose config --format json`, so a setting
 counts as Compose gives it to the container, quotes, `${...}` and an `export` prefix included; they
-run on Compose 2.12.2, the oldest release their tests run (`autodeploy_test.sh` and
-`up-dispatch_test.sh` take that release's binary by digest out of this repository's copy of the
-`docker:20.10.20-cli` image, a row of `.github/ci-images.yaml`), and later ones, where
+run on Compose 2.12.2, the oldest release their tests run, and later ones, where
 `config --environment`, which they do not use, needs 2.28. A configuration Compose refuses is
 refused with no text of Compose's, which can quote a setting's value: the log names a required
 variable missing a value, or else gives Compose's exit status and the `docker compose config`

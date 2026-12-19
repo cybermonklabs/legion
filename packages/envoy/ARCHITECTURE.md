@@ -83,7 +83,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 ## Build and deploy
 
-- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, the web app) and `docker/merge-window.Dockerfile` the conflict worker; `.github/workflows/release-envoy-listener.yaml` publishes both from main.
+- Bazel builds the Envoy image, `//packages/envoy/image:listener` (the servers, `agent-secrets`, the web app), one per platform, the same target CI's container tests load; `docker/merge-window.Dockerfile` builds the conflict worker.
+  `.github/workflows/release-envoy-listener.yaml` publishes both from main, and nothing else pushes an image.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 

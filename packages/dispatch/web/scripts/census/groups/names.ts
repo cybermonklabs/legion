@@ -10,8 +10,7 @@
  *    file once, read both ways below;
  *  - relative imports into `packages/cipher-client/src` from `packages/dispatch/e2e`, one per
  *    import;
- *  - tracked files that name the package's old name, other than `packages/envoy/docker/Dockerfile`,
- *    which is printed on a line of its own and counted nowhere;
+ *  - tracked files that name the package's old name;
  *  - `package.json` files under `packages/dispatch` other than the package's own,
  *    `e2e/package.json` and `web/src/fonts/inter/package.json`.
  *
@@ -38,7 +37,6 @@ const webSource = "packages/dispatch/web/src/";
 const harness = "packages/dispatch/e2e";
 const brokerClient = "packages/cipher-client/src";
 const oldName = ["@sjawhar", "dispatch"].join("/");
-const dockerfile = "packages/envoy/docker/Dockerfile";
 
 /** The manifests `packages/dispatch` may hold. */
 const allowedManifests = [
@@ -188,10 +186,6 @@ const names: CensusGroup = {
 
     let oldNameFiles = 0;
     for (const path of grep.split("\0").filter((file) => file !== "")) {
-      if (path === dockerfile) {
-        console.log(`apart, as INFRA-6469's: ${dockerfile} names the old package name`);
-        continue;
-      }
       oldNameFiles++;
       const lines = readFileSync(join(root, path), "utf8").split("\n");
       const at = lines.findIndex((line) => line.includes(oldName));

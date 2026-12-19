@@ -6,9 +6,6 @@ services:
   # "waiting" and the health check below failing, until the bucket exists.
   listener:
     image: ghcr.io/cybermonklabs/legion/envoy:${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG (see deploy/README.md)}
-    build:
-      context: ../../../..
-      dockerfile: packages/envoy/docker/Dockerfile
     network_mode: host
     command: ["/usr/local/bin/envoy-listener"]
     restart: unless-stopped

@@ -164,15 +164,11 @@ func startSmokeStack(t *testing.T) (*tcnats.NATSContainer, string) {
 	if image == "" {
 		t.Fatal("ENVOY_SMOKE_IMAGE is unset, and this test never builds the image itself.\n" +
 			"From the repository root:\n" +
-			"  img=$(docker buildx build --load -q " +
-			"-f packages/envoy/docker/Dockerfile .)\n" +
-			"then, in packages/envoy:\n" +
-			"  ENVOY_SMOKE_IMAGE=$img go test -tags smoke -v ./internal/smoke/\n" +
-			"`-q` prints the image id, and go's test cache keys on the value of this variable, " +
-			"so rebuilding re-runs the test. A fixed tag would replay a cached PASS against an " +
-			"image that had since changed. In CI the build is a step of its own: in ci.yaml's " +
-			"test-x86_64 job, .github/scripts/ci-leg.sh builds //packages/envoy:smoke_image in " +
-			"the image leg, before it runs //packages/envoy/internal/smoke:smoke_test.")
+			"  bazel run //packages/envoy/image:listener_built_load\n" +
+			"loads it as legion-built/packages/envoy/image:listener; then, in packages/envoy:\n" +
+			"  ENVOY_SMOKE_IMAGE=legion-built/packages/envoy/image:listener go test -count=1 -tags smoke -v ./internal/smoke/\n" +
+			"-count=1 because go's test cache cannot see the image behind a fixed tag. Under Bazel, " +
+			"//packages/envoy/internal/smoke:smoke_test loads the image itself and names its tag.")
 	}
 
 	ctx := context.Background()
@@ -186,7 +182,7 @@ func startSmokeStack(t *testing.T) (*tcnats.NATSContainer, string) {
 
 	// Start NATS using the same module the rest of the project uses, on the server the hub runs:
 	// the listener refuses to start on nats:2.10 (natsversion.Refusal).
-	natsC, err := tcnats.Run(ctx, testnats.HubImage,
+	natsC, err := tcnats.Run(ctx, hubImage(),
 		network.WithNetwork([]string{"nats"}, net),
 		capped(1, 512),
 	)
@@ -268,4 +264,14 @@ func apiRequest(method, url, body string) (*http.Response, error) {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	return http.DefaultClient.Do(req)
+}
+
+// hubImage is the reference the NATS container starts from: the tag a requires-docker target
+// loaded testnats.HubImage under (LEGION_TEST_TESTNATS_HUB_IMAGE, bazel/images/tags.bzl), since
+// that target's Docker pulls nothing, or testnats.HubImage itself, which a run outside Bazel pulls.
+func hubImage() string {
+	if loaded := os.Getenv("LEGION_TEST_TESTNATS_HUB_IMAGE"); loaded != "" {
+		return loaded
+	}
+	return testnats.HubImage
 }

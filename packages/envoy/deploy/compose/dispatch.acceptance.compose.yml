@@ -6,8 +6,9 @@ services:
   # set, so this server reaches only the fake listener Playwright starts. It presents the suite's
   # stand-in identity token (packages/dispatch/e2e/fake-listener-account-token) to that listener,
   # which checks no bearer: a Dispatch with no identity refuses every send, to a session: route and
-  # to a role: route alike. The acceptance service builds its own image, so the recipe needs none
-  # of the production service's variables.
+  # to a role: route alike. The acceptance service runs the checkout's image, which the recipe in
+  # packages/dispatch/README.md loads and tags, so the recipe needs none of the production
+  # service's variables.
   postgres-acceptance:
     image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
     network_mode: host
@@ -32,9 +33,6 @@ services:
 
   dispatch-acceptance:
     image: ghcr.io/cybermonklabs/legion/envoy:${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG (see deploy/README.md)}
-    build:
-      context: ../../../..
-      dockerfile: packages/envoy/docker/Dockerfile
     network_mode: host
     entrypoint: ["/usr/local/bin/envoy-dispatch"]
     depends_on:

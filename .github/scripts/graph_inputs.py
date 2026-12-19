@@ -23,14 +23,20 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
                                  change to it starts no test, whatever reads it. An entry is a glob
                                  over directories, where ** matches any number of them.
   pin-inputs                     .bazelversion is an input of every test target, and .bun-version
-                                 of every Bun test target; .bazelrc's option lines enter the runtime
-                                 identity and widen pull-request selection when changed. Each shell-only pin
+                                 of every Bun test target; .bazelrc's option lines, those of the
+                                 bazel/rc/ files it imports among them, widen pull-request
+                                 selection when changed. Each shell-only pin
                                  named by an executed file is an input of some test target; bazel-diff's
                                  answer for a change to go.work's go
                                  line (bazel/testdata/f1/go-work-go-line.txt) names the tests its
                                  expect lines list.
   every-test-target-placed       some CI unit runs each test target: the full route as targets.py
                                  selects it, or what that route leaves the test to instead.
+  image-loaders-built            each oci_load outside //bazel/images is one built_image_loader
+                                 (bazel/images/defs.bzl) made, called in its package's BUILD file
+                                 (its generator_function): its tag is then derived from its own
+                                 label, which docker_refusal (bazel/sh/defs.bzl) holds a test's env
+                                 to, so no test starts an image under a tag another loader gives.
   tree-aggregates-complete       bazel/tree_aggregates.py's nested() gives each row of NESTED, and
                                  bazel/tree-aggregates.sh --check passes: each tree aggregate lists
                                  the packages under its directory.
@@ -60,6 +66,10 @@ BUN_RUNNER = "//bazel/bun:runner.sh"
 # Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
 # runner, deadline.sh before it, or with-tools.sh.
 BUN_TAG = "bun-runner"
+# The package whose loaders bazel/images/defs.bzl's ci_image_loaders makes, each of an oci.pull,
+# and the macro that makes every other loader, deriving its tag from its own label.
+PULLED_LOADERS = "//bazel/images:"
+BUILT_IMAGE_LOADER = "built_image_loader"
 F1 = Path("bazel/testdata/f1")
 TEST_FILE = re.compile(r"(\.test\.(sh|ts|tsx)|_test\.(go|py))$|(^|/)test_[^/]*\.py$")
 # The tests that read a directory whole, which steps of deleted jobs read before the cut, and the
@@ -80,10 +90,6 @@ NESTED = [
     ("d/n", True, "a package that holds a go.mod of its own"),
     ("d/n/p", True, "a package below a go.mod under the directory"),
 ]
-CI_LEG = Path(".github/scripts/ci-leg.sh")
-IMAGE_TARGET = re.compile(r"^([A-Z_]+_IMAGE_TARGET)=(//\S+)$", re.M)
-# ci-leg.sh prepare builds an image only for a test of its part that inherits the image's variable.
-BUILD_IMAGE = re.compile(r'^\s*build_image (\w+) (?:[^\n]*\\\n)*[^\n]*"\$(\w+_IMAGE_TARGET)"', re.M)
 GRAPH_CHECKS = Path(".github/scripts/graph-checks.sh")
 GRAPH_CHECK = re.compile(r'^check "[^"]*" [0-9]+ (.+)$', re.M)
 CHECK_PROGRAM = re.compile(r"(?:^|python3\s+|bash\s+)([\w./-]+)")
@@ -285,30 +291,6 @@ class Instead:
         self.rules = rules
 
     @functools.cached_property
-    def images(self):
-        text = text_of(CI_LEG)
-        labels = dict(IMAGE_TARGET.findall(text))
-        return {labels[target]: variable for variable, target in BUILD_IMAGE.findall(text)
-                if target in labels and labels[target] in self.rules.rules}
-
-    def built_images(self, placed):
-        """ci-leg.sh also builds an image that an image it builds holds in its data."""
-        built = {name for name, variable in self.images.items()
-                 if any(variable in self.rules.values(test, "env_inherit") for test in placed)}
-        while more := {label for name in built for label in self.rules.values(name, "data") if label in self.images} - built:
-            built |= more
-        return built
-
-    def image_unrun(self, name, built):
-        variable = self.images.get(name)
-        if variable is None:
-            return f"no build_image call of {CI_LEG} builds it"
-        if name in built:
-            return None
-        return (f"{CI_LEG} builds it only for a test that inherits {variable} or under an image it builds that "
-                "holds it, and the full route needs neither")
-
-    @functools.cached_property
     def audit_programs(self):
         return {word for command in GRAPH_CHECK.findall(text_of(GRAPH_CHECKS))
                 for word in CHECK_PROGRAM.findall(command) if word in tracked}
@@ -334,7 +316,7 @@ class Instead:
         return f"its program {program} is none that a check line there runs"
 
 
-LEFT_TO = {targets.SHARED_IMAGE_TAG: "the image leg's prepare", targets.AUDIT_TAG: str(GRAPH_CHECKS)}
+LEFT_TO = {targets.AUDIT_TAG: str(GRAPH_CHECKS)}
 
 
 def every_test_target_placed():
@@ -355,26 +337,18 @@ def every_test_target_placed():
                 if label in tests:
                     collectors[label].add(name)
     instead = Instead(rules)
-    # A graph check and an image build run no Bazel test, so no test they hold runs.
-    run, unrun, images = set(), {}, []
+    # A graph check runs no Bazel test, so no test it holds runs.
+    run, unrun = set(), {}
     for name in tests - held - set(collectors):
         reason = targets.left_out(rules.values(name, "tags"), "full", event="schedule")
         if reason is None:
             run.add(name)
-        elif reason == targets.SHARED_IMAGE_TAG:
-            images.append(name)
         elif reason == targets.AUDIT_TAG:
             why = instead.audit_unrun(name)
             if why is not None:
                 unrun[name] = f"tagged {reason}, which every route leaves to {LEFT_TO[reason]}, and {why}"
         else:
             unrun[name] = f"the full route leaves it out ({reason}), and nothing here says what runs it instead"
-    built = instead.built_images(run)
-    for name in images:
-        why = instead.image_unrun(name, built)
-        if why is not None:
-            unrun[name] = (f"tagged {targets.SHARED_IMAGE_TAG}, which every route leaves to "
-                           f"{LEFT_TO[targets.SHARED_IMAGE_TAG]}, and {why}")
     holders = defaultdict(set)
     for name in tests:
         for attribute in HOLDING:
@@ -399,6 +373,19 @@ def every_test_target_placed():
                        + (f" (only {', '.join(by)} hold{'s' if len(by) == 1 else ''} it)" if by else ""))
     for name in sorted(unrun):
         problems.append(f"{name}: {unrun[name]}, so no CI unit runs it")
+
+
+def image_loaders_built():
+    rules = graph()
+    if rules is None:
+        return
+    for name, rule in sorted(rules.rules.items()):
+        if rule.kind != "oci_load" or name.startswith(PULLED_LOADERS):
+            continue
+        if rules.values(name, "generator_function") != (BUILT_IMAGE_LOADER,):
+            problems.append(f"{name}: an oci_load outside //bazel/images that {BUILT_IMAGE_LOADER} (bazel/images/defs.bzl) "
+                            "did not make, so its tag is none derived from its label and a test may start its image "
+                            f"under a tag another loader gives: call {BUILT_IMAGE_LOADER} in its package's BUILD file")
 
 
 def tree_aggregates_complete():
@@ -435,6 +422,7 @@ def main(argv):
         ("ignored-directories-untracked", ignored_directories_untracked),
         ("pin-inputs", lambda: pin_inputs(execution)),
         ("every-test-target-placed", every_test_target_placed),
+        ("image-loaders-built", image_loaders_built),
         ("tree-aggregates-complete", tree_aggregates_complete),
     ]
     failed = False

@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  The Envoy listener image is the Bazel target `//packages/envoy/image:listener`, one image per
+  platform, and holds what the Dockerfile image held: the same bookworm base, the four programs
+  (pure Go, stamped with the release's commit), the third-party notices, the web app, the RDS
+  bundle, the `envoy` user and group (999:999) and the same configuration. Its `ca-certificates` and
+  `curl` come from a dated, signed Debian snapshot that a weekly relock moves, the security suite
+  included. The image no longer carries a Docker `HEALTHCHECK`: each reader of the container's
+  health gives its own check, as the compose files, `host.Listener` and the ECS task definitions
+  already do. Its web app reports the build `bazel`, so the entry chunk changes only when the app's
+  sources do.
+  Each `docker` leg of release-envoy-listener.yaml builds the image stamped with the run's commit
+  and no remote cache, smoke-tests the image it hands over, and `docker_push` copies its OCI archive
+  as before. `packages/envoy/docker/Dockerfile` and `scripts/build-push-images.sh` are removed.
+  `deploy/scripts/up-listener.sh` and `up-dispatch.sh` load the checkout's image through Bazel
+  (`bazel run //packages/envoy/image:listener_built_load`), tag it as the Compose file names it, and
+  start Compose, which builds nothing; the Compose files hold no `build:`.
+  CI no longer builds the listener and held-port images in an image leg: the tests that run them,
+  the envoy-infra live tests among them, load the Bazel-built images (the held-port image
+  `//packages/envoy/image:heldport` is built on the listener image), so a cached result is served
+  as any other.
+time: 2026-12-19T05:15:00Z
+custom:
+  Issue: INFRA-8857

@@ -1,8 +1,8 @@
 //go:build linux
 
 // Command envoy-listener-heldport is the entrypoint of the image the envoy-infra live tests run
-// (legion-envoy-smoke-heldport, which this directory's Dockerfile builds on top of the smoke
-// image). It serves envoy-listener on the listening socket the test holds for the container's
+// (//packages/envoy/image:heldport, the listener image with this program as its envoy-listener).
+// It serves envoy-listener on the listening socket the test holds for the container's
 // port, so the port the kernel chose for the test stays held from the moment the test opened it
 // until the listener serves on it, through every start and restart Docker makes. Docker cannot pass
 // a host descriptor into a container, so the wrapper fetches it.

@@ -55,22 +55,6 @@ CLAUDE_ENVOY_BUILDS = [
     ("reported", "packages/claude-envoy", "scripts/build.ts", ["buildBundles", "buildLegionPlugin"]),
 ]
 
-# The listener image's web stage: the contracts' Go code generator, then Vite's build of the
-# dashboard. Vite resolves `@legion/contracts` and the proof editor to their sources through each
-# package's own exports (`packages/contracts/package.json#browser` for the first), and the `bun`
-# condition gives Bun the same sources. Each Web
-# Worker the page starts with `new Worker(new URL(...))` is a bundle of its own that Bun does not
-# follow from the page, so each is a row; so is the config, which Vite loads, with its packages
-# left out since `bun install` puts them in place.
-WEB_BUILDS = [
-    ("bundle", "packages/dispatch", "web/src/main.tsx", ["--target", "browser", "--conditions", "bun"]),
-    ("bundle", "packages/dispatch", "web/src/features/refs/markdown-parse.worker.ts",
-     ["--target", "browser", "--conditions", "bun"]),
-    ("bundle", "packages/dispatch", "web/src/features/refs/mermaid-render.worker.ts",
-     ["--target", "browser", "--conditions", "bun"]),
-    ("bundle", "packages/dispatch", "web/vite.config.ts", ["--target", "bun", "--packages", "external"]),
-]
-
 # gen-api's bundle follows imports; buildApi runs the generator into scratch and reports the
 # committed OpenAPI entries it opens while assembling both versions.
 STAGES = [
@@ -80,7 +64,4 @@ STAGES = [
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/envoy.js", PI_ENVOY_BUILDS),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/legion.js", PI_LEGION_BUILDS),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "scripts/build.ts --out", CLAUDE_ENVOY_BUILDS),
-    ("packages/envoy/docker/Dockerfile", "web", "/repo", "bun run gen:go",
-     [("bundle", "packages/contracts", "scripts/gen-go.ts", ["--target", "bun"])]),
-    ("packages/envoy/docker/Dockerfile", "web", "/repo", "bun run build:web", WEB_BUILDS),
 ]

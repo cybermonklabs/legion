@@ -49,13 +49,21 @@ job's requires-docker tests is, and, on loopback, to TCP ports of the local port
 Docker publishes them and where any other loopback listener of that range answers too
 (test-docker.sh names them). A Go test (bazel/go/defs.bzl), a bun_test (bazel/bun/defs.bzl) and a
 tool_harness_test (bazel/tools/defs.bzl) take images; docker_refusal says what such a test cannot
-also be.
+also be. An image this repository builds is loaded by the loader bazel/images/defs.bzl's
+built_image_loader makes in the image's package, under the tag built_image_tag derives from that
+loader's label.
+
+closed-egress: the tag of a no-sandbox test that drops external with cacheable and reaches no
+address outside its inputs. with-tools.sh joins it to the cgroup whose egress CI's runner closes,
+the one a requires-docker test joins (LEGION_TEST_NET_CGROUP), so a with_tools_test, a
+tool_harness_test or a bun_test takes it, and every other macro, whose runner does not join, is
+refused it (closed_egress_refusal).
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "job_service_urls", "job_services_error", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
+load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "SERVICES", "job_service_inherit", "job_services_error", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # How long and how a test runs, which the service_test takes from the inner test.
@@ -63,16 +71,56 @@ _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 
 # The tag of a test that starts containers (the module docstring), the tags it cannot take beside
 # it, and the variables it inherits: DOCKER_HOST where a developer's Docker is not the default, and
-# the two CI's runner sets (.github/actions/setup-bazel/test-docker.sh), LEGION_TEST_DOCKER_HOST,
-# the address of the Docker it gives such tests, which with-tools.sh makes DOCKER_HOST, and
-# LEGION_TEST_NET_CGROUP, the cgroup whose egress the runner closes, which with-tools.sh joins.
-# Being inherited, both values are in the test's key; each is the same on every runner of one
-# image. IMAGE_TAG + <label> names each image such a test loads, as job-service= names a service
-# owner's job services, so a part of it starts the same images (bazel/go/defs.bzl).
+# the three CI's runner sets (.github/actions/setup-bazel/test-docker.sh): LEGION_TEST_DOCKER_HOST,
+# the address of the Docker it gives such tests, which with-tools.sh makes DOCKER_HOST;
+# LEGION_TEST_NET_CGROUP, the cgroup whose egress the runner closes, which with-tools.sh joins; and
+# LEGION_TEST_DOCKER_SERVER, the digest of that Docker's engine, API, containerd and runc versions,
+# storage driver, cgroup driver and image store. Being inherited, each value is in the test's key:
+# the first two are the same on every runner of one image, and the third moves with the engine the
+# test runs on. IMAGE_TAG + <label> names each image such a test loads, as job-service= names a
+# service owner's job services, so a part of it starts the same images (bazel/go/defs.bzl).
 REQUIRES_DOCKER = "requires-docker"
 _DOCKER_REFUSED = ["block-network", "local", "no-sandbox"]
-DOCKER_ENV = ["DOCKER_HOST", "LEGION_TEST_DOCKER_HOST", "LEGION_TEST_NET_CGROUP"]
+DOCKER_ENV = ["DOCKER_HOST", "LEGION_TEST_DOCKER_HOST", "LEGION_TEST_NET_CGROUP", "LEGION_TEST_DOCKER_SERVER"]
 IMAGE_TAG = "image="
+
+# The name every loader built_image_loader (bazel/images/defs.bzl) makes ends in, and the
+# repository of the tag it loads its image under, which no pulled image's tag (bazel/images/tags.bzl)
+# shares.
+BUILT_IMAGE_LOADER_SUFFIX = "_built_load"
+BUILT_IMAGE_REPOSITORY = "legion-built/"
+
+def built_image_tag(loader):
+    """The tag the loader `loader`, a label <package>:<name>_built_load that built_image_loader
+    makes, loads its image under: legion-built/<package>:<name>. It is derived from the loader's own
+    label, so no table holds it and no two loaders share it."""
+    loader = loader if type(loader) == "Label" else Label(loader)
+    if not loader.name.endswith(BUILT_IMAGE_LOADER_SUFFIX):
+        fail("%s is no loader built_image_loader makes: its name ends in %s" % (loader, BUILT_IMAGE_LOADER_SUFFIX))
+    return "%s%s:%s" % (BUILT_IMAGE_REPOSITORY, loader.package, loader.name[:-len(BUILT_IMAGE_LOADER_SUFFIX)])
+
+# The tag of a no-sandbox test whose network with-tools.sh closes (the module docstring), and the
+# variable with_tools_test sets so that with-tools.sh joins it.
+CLOSED_EGRESS = "closed-egress"
+CLOSED_EGRESS_ENV = "LEGION_TEST_CLOSED_EGRESS"
+_WITH_TOOLS = "//bazel/tools:with-tools.sh"
+
+def closed_egress_refusal(tags, cacheable, joins):
+    """Why a test with these tags, cacheable or not, whose runner joins the closed cgroup or not,
+    may not carry closed-egress, or "" where it may or carries none. The closed cgroup is what lets
+    a no-sandbox test's result be cached, so the tag is a no-sandbox test's that is cacheable, and
+    only with-tools.sh joins the cgroup. The macros fail with this reason, and
+    bazel/go/testdata/wrapped/contract.bzl holds each refusal to it."""
+    tags = tags or []
+    if CLOSED_EGRESS not in tags:
+        return ""
+    if "no-sandbox" not in tags:
+        return "%s is for a no-sandbox test, which leaves the sandbox: a test in the sandbox closes its network with block-network" % CLOSED_EGRESS
+    if not cacheable:
+        return "%s is for a cacheable test: the closed cgroup is what lets a no-sandbox test drop external, so a test that keeps external takes none" % CLOSED_EGRESS
+    if not joins:
+        return "%s takes a runner that joins the closed cgroup, bazel/tools/with-tools.sh: declare the test with with_tools_test, tool_harness_test (in place of harness_test) or bun_test" % CLOSED_EGRESS
+    return ""
 
 def _docker_tags_refusal(tags):
     """Why a requires-docker test may not carry these other tags, or "" where it may."""
@@ -89,10 +137,11 @@ def docker_refusal(tags, images = [], services = [], env = {}):
     no-sandbox; it is no service owner, which runs under block-network, in a network namespace of
     its own, where Docker and the ports it publishes do not answer; each of its images is a loader
     of bazel/images/tags.bzl, which ties the loader to an oci.pull and the tag of its
-    .github/ci-images.yaml row; and no value of its env is the tag of a loader its images do not
-    name, since the requires-docker tests of a job share one image store. images are absolute
-    labels. The macros fail with this reason, and bazel/go/testdata/wrapped/contract.bzl holds each
-    refusal to it."""
+    .github/ci-images.yaml row, or one built_image_loader makes, whose tag built_image_tag derives
+    from its label; and no value of its env is the tag of a loader its images do not name, or a
+    tag of the built form that no loader of its images derives, since the requires-docker tests of
+    a job share one image store. images are absolute labels. The macros fail with this reason, and
+    bazel/go/testdata/wrapped/contract.bzl holds each refusal to it."""
     tags = tags or []
     docker = REQUIRES_DOCKER in tags
     if docker and services:
@@ -106,13 +155,18 @@ def docker_refusal(tags, images = [], services = [], env = {}):
         return refused
     loaders = [str(Label(loader)) for loader in IMAGE_TAGS]
     loaded = [str(Label(image)) for image in images]
+    built = []
     for image in loaded:
-        if image not in loaders:
-            return "images names %s, which is no loader of bazel/images/tags.bzl: a requires-docker test starts only an image that table ties to an oci.pull and the tag of its .github/ci-images.yaml row" % image
+        if Label(image).name.endswith(BUILT_IMAGE_LOADER_SUFFIX):
+            built.append(built_image_tag(Label(image)))
+        elif image not in loaders:
+            return "images names %s, which is no loader of bazel/images/tags.bzl, nor one bazel/images/defs.bzl's built_image_loader makes: a requires-docker test starts only an image that table ties to an oci.pull and the tag of its .github/ci-images.yaml row, or one this repository builds, under the tag derived from its loader's label" % image
     for variable, value in sorted((env or {}).items()):
         for loader, tag in IMAGE_TAGS.items():
             if value == tag and str(Label(loader)) not in loaded:
                 return "env %s is the tag %s loads, and images do not name %s: every requires-docker test of a job shares one image store, so the test would start an image in none of its inputs" % (variable, loader, loader)
+        if value.startswith(BUILT_IMAGE_REPOSITORY) and value not in built:
+            return "env %s is %s, a tag of the built form %s<package>:<name>, and no loader its images name derives it: every requires-docker test of a job shares one image store, so the test would start an image in none of its inputs" % (variable, value, BUILT_IMAGE_REPOSITORY)
     return ""
 
 def docker_images_check(target, tags, images, services = [], env = {}):
@@ -130,15 +184,20 @@ def without_docker(tags):
         return tags
     return without(tags, [REQUIRES_DOCKER, "requires-network"])
 
-def test_tags(tags, cacheable = False):
+def test_tags(tags, cacheable = False, joins = False):
     """tags, with external added to a target that reads the network or runs outside the sandbox.
 
     requires-docker becomes requires-network and is never made external: the images it starts are
     inputs of its key, and CI's runner closes every other route (the module docstring). Any other
     requires-network always remains external: the network is not a keyed input. cacheable lifts
     only the external added for no-sandbox or local, not an explicitly supplied external tag.
+    closed-egress is refused but on a no-sandbox, cacheable test whose runner joins the closed
+    cgroup (joins: with-tools.sh; closed_egress_refusal).
     """
     tags = list(tags or [])
+    reason = closed_egress_refusal(tags, cacheable, joins)
+    if reason:
+        fail("tags %r: %s" % (tags, reason))
     if REQUIRES_DOCKER in tags:
         reason = _docker_tags_refusal(tags)
         if reason:
@@ -162,7 +221,7 @@ def deadline_timeout(deadline, timeout = None, size = None):
 
     The category the test gives (its timeout, or else the one its size implies) when its seconds
     cover the deadline, and otherwise the shortest category whose seconds do. A deadline above
-    3,600 s takes eternal, whose seconds .bazelrc's --test_timeout raises to cover it.
+    3,600 s takes eternal, whose seconds bazel/rc/ci.bazelrc's --test_timeout raises to cover it.
 
     Args:
       deadline: the deadline, in whole seconds above 0.
@@ -226,7 +285,9 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
     if services or job_services:
         _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, job_services, kwargs)
         return
-    tags = test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable)
+    # Only with-tools.sh joins the closed cgroup, where with_tools_test asks it to.
+    joins = src == _WITH_TOOLS and (kwargs.get("env") or {}).get(CLOSED_EGRESS_ENV) == "true"
+    tags = test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable, joins = joins)
     if deadline == None:
         sh_test(name = name, srcs = [src], data = data, args = args, tags = tags, timeout = timeout, size = size, **kwargs)
         return
@@ -257,7 +318,7 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
     given = service_env(target, services, env)
     service_env(target, job_services, env)
     data = {native.package_relative_label(label): label for label in [src] + service_data(services, list(data))}.values()
-    env_inherit = with_job_urls(kwargs.pop("env_inherit", []), job_service_urls(job_services))
+    env_inherit = with_job_urls(kwargs.pop("env_inherit", []), job_service_inherit(job_services))
     run_attrs = {attr: kwargs.pop(attr) for attr in ["shard_count", "flaky", "visibility", "target_compatible_with"] if attr in kwargs}
     sh_test(
         name = name + "_run",
@@ -297,8 +358,8 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         )
 
 def job_url_inherit(env_inherit, tags):
-    """External tests alone inherit the job's service URLs."""
-    return with_job_urls(env_inherit or [], JOB_URLS) if "external" in tags else env_inherit or []
+    """External tests alone inherit the job's service URLs and its PATH (EXTERNAL_INHERIT)."""
+    return with_job_urls(env_inherit or [], EXTERNAL_INHERIT) if "external" in tags else env_inherit or []
 
 def _timed_service_impl(ctx):
     ctx.actions.symlink(output = ctx.outputs.executable, target_file = ctx.executable._deadline)
@@ -418,7 +479,8 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
 
 def service_runner_test(name, runner, args, data, env, tags, deadline, services, caller, cacheable = False, inner_tags = [], **kwargs):
     """The shell script runner, with args, under a rules_itest service_test that starts services
-    (bazel/go/services.bzl): harness_test's service owners and bazel/bun/defs.bzl's bun_test's.
+    (bazel/go/services.bzl): harness_test's service owners, bazel/bun/defs.bzl's bun_test's and
+    packages/envoy/scripts/defs.bzl's dispatch_build_test's.
 
     The manual `<name>_inner` sh_test, tagged ci-service-inner and inner_tags (a tag a graph check
     reads off every test whose src is runner), holds the runner and data. The

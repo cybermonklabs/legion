@@ -6,32 +6,62 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 on:
   push:
     branches: [main]
-    # Every file the image and the binaries build from; check-image-trigger-paths.sh fails the build
-    # when this list misses a file the image build reads.
+    # Every file the images and the binaries build from: the source files `bazel query` lists for
+    # //packages/envoy/image:listener, and what decides how Bazel resolves and runs its build.
+    # check-image-trigger-paths.sh fails the build when this list misses a file the merge window
+    # image's Dockerfile build reads.
     # why: .github/ci-notes/release-envoy-listener.md#what-the-push-paths-list-and-why
     paths:
       - "packages/envoy/**"
       - "!packages/envoy/infra/**"
+      - "packages/envoy/infra/BUILD.bazel"
+      - "packages/envoy/infra/go.mod"
+      - "packages/envoy/infra/go.sum"
       - "packages/contracts/**"
       - "packages/design/**"
       - "packages/dispatch/**"
       - "packages/proof-editor/**"
+      - "packages/envoy-client/**"
+      - "packages/cipher-client/**"
+      - "packages/test-fixtures/**"
+      - "packages/pi-envoy/package.json"
+      - "packages/pi-envoy/BUILD.bazel"
+      - "packages/pi-legion/package.json"
+      - "packages/pi-legion/BUILD.bazel"
+      - "packages/pi-legion/scripts/skill-scenarios/*.bzl"
+      - "packages/pi-shared/package.json"
+      - "packages/pi-shared/BUILD.bazel"
+      - "packages/claude-envoy/package.json"
+      - "packages/claude-envoy/BUILD.bazel"
+      - "packages/daemon/go.mod"
+      - "packages/daemon/go.sum"
+      - "packages/daemon/BUILD.bazel"
+      - "packages/daemon/rig_binaries.bzl"
+      - "docs/site/package.json"
+      - "docs/site/BUILD.bazel"
       - "package.json"
       - "bun.lock"
       - "patches/**"
-      - "packages/envoy-client/package.json"
-      - "packages/cipher-client/package.json"
-      - "packages/pi-envoy/package.json"
-      - "packages/pi-legion/package.json"
-      - "packages/pi-shared/package.json"
-      - "packages/claude-envoy/package.json"
-      - "packages/test-fixtures/package.json"
-      - "docs/site/package.json"
-      - ".dockerignore"
       - ".bun-version"
+      - ".dockerignore"
+      - "go.work"
+      - "go.work.sum"
+      - "tools/go.mod"
+      - "tools/go.sum"
+      - "tools/BUILD.bazel"
+      - "MODULE.bazel"
+      - "MODULE.bazel.lock"
+      - "BUILD.bazel"
+      - "REPO.bazel"
+      - ".bazelversion"
+      - ".bazelrc"
+      - "bazel/**"
+      - ".github/ci-tools.yaml"
+      - ".github/actions/setup-bazel/**"
       - ".github/workflows/release-envoy-listener.yaml"
       # The image's and the binaries' third-party notices, the module the Go notices build
       # go-licenses from, and the archives' target list.
+      - "scripts/BUILD.bazel"
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
       - "tools/pinned/go-licenses/go.mod"
@@ -191,8 +221,8 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # One leg per platform, on a runner of its architecture; each builds and smoke-tests its image and
-  # hands it over as an OCI archive, which docker_push pushes on main.
+  # One leg per platform, on a runner of its architecture; each builds its image with Bazel,
+  # smoke-tests it and hands it over as an OCI archive, which docker_push pushes on main.
   # why: .github/ci-notes/release-envoy-listener.md#why-the-image-is-built-one-leg-per-platform
   docker:
     name: docker (${{ matrix.arch }})
@@ -214,7 +244,9 @@ jobs:
       OCI_ARCHIVE: envoy
       OCI_ARTIFACT: envoy-image-oci
       IMAGE_ARTIFACT: envoy-image-digest
-      ENVOY_SMOKE_IMAGE: legion-envoy-smoke:${{ github.sha }}
+      # The tag the listener image's loader gives it (built_image_tag, bazel/sh/defs.bzl), which the
+      # smoke test runs.
+      ENVOY_SMOKE_IMAGE: legion-built/packages/envoy/image:listener
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
       # clean up, and its image (testcontainers/ryuk, on Docker Hub) would be one more registry
       # pull the smoke test could fail on.
@@ -224,75 +256,32 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - &image_buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          # why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
-          cleanup: false
-          # provenance-add-gha=false keeps the GitHub event out of every build's provenance; image=
-          # is the driver's default BuildKit image, as copied into ghcr (.github/ci-images.yaml).
-          # why: .github/ci-notes/release-envoy-listener.md#why-the-builder-sets-provenance-add-gha-to-false-and-its-image
-          driver-opts: |
-            provenance-add-gha=false
-            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
-      # go-envoy, as in build, for the smoke test's build: go-envoy-test holds more of it, and
-      # restored slower than the build it saved.
-      # why: .github/ci-notes/release-envoy-listener.md#why-build-docker-and-dispatch_grant-restore-go-envoy-and-save-nothing
-      - *setup_go_envoy
-      - *restore_go_envoy
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
-      - name: Generate Go contracts
-        run: bun run gen:go
-        working-directory: packages/contracts
-      # A step of its own, so a slow build fails nothing TestSmoke asserts; the publish step reuses
-      # its layers.
-      # why: .github/ci-notes/release-envoy-listener.md#why-the-smoke-image-is-built-in-a-step-of-its-own
-      - name: Build the listener image the smoke test runs against
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      # No remote-cache input, so the build reads and writes no remote cache, and no entry a pull
+      # request's run wrote reaches a release.
+      # why: .github/ci-notes/release-envoy-listener.md#why-the-image-is-built-with-bazel-and-no-remote-cache
+      - uses: ./.github/actions/setup-bazel
+      # The platform's listener image, stamped with this run's commit, which its binaries report
+      # and its revision label names (bazel/image/status-release.sh), written as an OCI archive of
+      # the oci_image's own layout, which the push job pushes as it is. Its loader then puts the
+      # same image in the runner's Docker for the smoke test, which must hold the archive's image.
+      # why: .github/ci-notes/release-envoy-listener.md#why-the-leg-smoke-tests-the-image-it-hands-over
+      - name: Build the listener image
         env:
-          # This build never pushes, so it publishes no attestation; the metadata-file's copy of the
-          # predicate is suppressed anyway, as in the publish step, should a change push from here.
-          BUILDX_METADATA_PROVENANCE: disabled
-          DOCKER_BUILD_SUMMARY: "false"
-        with:
-          context: .
-          file: packages/envoy/docker/Dockerfile
-          load: true
-          provenance: false
-          build-args: |
-            LEGION_COMMIT=${{ github.sha }}
-          tags: ${{ env.ENVOY_SMOKE_IMAGE }}
-      # 5m bounds the containers' start, the asserts and an unretried NATS pull; it is no build
-      # budget.
-      # why: .github/ci-notes/release-envoy-listener.md#what-the-smoke-tests-5-minute-bound-covers
-      - name: Container smoke test (testcontainers)
-        run: go test -tags smoke -v -timeout 5m ./internal/smoke/
-        working-directory: packages/envoy
-      - id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          # mode=min attaches the SLSA provenance the deployment reads to map a digest to its
-          # commit.
-          # why: .github/ci-notes/release-envoy-listener.md#what-modemin-provenance-attaches-and-what-the-two-env-settings-drop
-          BUILDX_METADATA_PROVENANCE: disabled
-          DOCKER_BUILD_SUMMARY: "false"
-        # No BuildKit layer cache across runs: each commit rebuilds the build stage, and a registry
-        # cache could feed main's attested build (GHSA-f2v9-hprr-32q3).
-        # why: .github/ci-notes/release-envoy-listener.md#why-the-image-build-keeps-no-layer-cache
-        with:
-          context: .
-          file: packages/envoy/docker/Dockerfile
-          platforms: linux/${{ matrix.arch }}
-          provenance: mode=min
-          # An OCI archive on the runner, provenance and all, which the push job pushes as it is.
-          # `outputs` replaces `push` and `tags`; a `push` beside it would request a second
-          # exporter.
-          outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
-          # envoy-dispatch's /healthz reports this as the commit it was built from; the
-          # Dockerfile refuses anything but a full sha.
-          build-args: |
-            LEGION_COMMIT=${{ github.sha }}
+          ARCHIVE: ${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
+        run: |
+          stamp=(--config=ci --stamp --workspace_status_command=bazel/image/status-release.sh)
+          bazel build "${stamp[@]}" //packages/envoy/image:listener
+          layout=$(bazel cquery "${stamp[@]}" --output=files //packages/envoy/image:listener)
+          root=$(bazel info "${stamp[@]}" execution_root)
+          tar --create --dereference --file "$ARCHIVE" --directory "$root/$layout" oci-layout index.json blobs
+          bazel run "${stamp[@]}" //packages/envoy/image:listener_built_load
+          manifest=$(tar -xOf "$ARCHIVE" index.json | jq -r '.manifests[0].digest')
+          config=$(tar -xOf "$ARCHIVE" "blobs/sha256/${manifest#sha256:}" | jq -r .config.digest)
+          loaded=$(docker image inspect --format '{{.Id}}' "$ENVOY_SMOKE_IMAGE")
+          if [ "$loaded" != "$config" ]; then
+            echo "::error::the runner's Docker holds $loaded at $ENVOY_SMOKE_IMAGE, not $config, the image of $ARCHIVE"
+            exit 1
+          fi
       # why: .github/ci-notes/release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main
       - &record_archive_digest
         name: Record the archive's digest
@@ -306,6 +295,22 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/digests"
           touch "$RUNNER_TEMP/digests/${digest#sha256:}"
+      # go-envoy, as in build, for the smoke test's build: go-envoy-test holds more of it, and
+      # restored slower than the build it saved.
+      # why: .github/ci-notes/release-envoy-listener.md#why-build-docker-and-dispatch_grant-restore-go-envoy-and-save-nothing
+      - *setup_go_envoy
+      - *restore_go_envoy
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Generate Go contracts
+        run: bun run gen:go
+        working-directory: packages/contracts
+      # 5m bounds the containers' start, the asserts and an unretried NATS pull; it is no build
+      # budget.
+      # why: .github/ci-notes/release-envoy-listener.md#what-the-smoke-tests-5-minute-bound-covers
+      - name: Container smoke test (testcontainers)
+        run: go test -tags smoke -v -timeout 5m ./internal/smoke/
+        working-directory: packages/envoy
       # Neither artifact is named legion-envoy-*, which release_publish downloads into the release's
       # assets.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-digest-artifact-is-not-named-legion-envoy
@@ -417,12 +422,25 @@ jobs:
       IMAGE_ARTIFACT: merge-window-image-digest
     steps:
       - *image_checkout
-      - *image_buildx
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
+          cleanup: false
+          # provenance-add-gha=false keeps the GitHub event out of every build's provenance; image=
+          # is the driver's default BuildKit image, as copied into ghcr (.github/ci-images.yaml).
+          # why: .github/ci-notes/release-envoy-listener.md#why-the-builder-sets-provenance-add-gha-to-false-and-its-image
+          driver-opts: |
+            provenance-add-gha=false
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
       - name: Build the merge window worker
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
+          # why: .github/ci-notes/release-envoy-listener.md#what-modemin-provenance-attaches-and-what-the-two-env-settings-drop
           BUILDX_METADATA_PROVENANCE: disabled
           DOCKER_BUILD_SUMMARY: "false"
+        # No BuildKit layer cache across runs: a registry cache could feed main's attested build
+        # (GHSA-f2v9-hprr-32q3).
+        # why: .github/ci-notes/release-envoy-listener.md#why-the-image-build-keeps-no-layer-cache
         with:
           context: .
           file: packages/envoy/docker/merge-window.Dockerfile
@@ -635,7 +653,7 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-agent-secrets-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum', 'scripts/go-third-party-notices.sh', '.github/go-release-targets.json', '.github/agent-secrets-client-targets.json') }}
+          key: go-agent-secrets-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum', 'scripts/go-third-party-notices.sh', 'tools/pinned/go-licenses/go.mod', 'tools/pinned/go-licenses/go.sum', '.github/go-release-targets.json', '.github/agent-secrets-client-targets.json') }}
       # CGO_ENABLED=0 for a static binary; each archive is wrapped in one agent-secrets directory,
       # which mise strips.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-agent-secrets-archives-are-static-and-wrapped-in-one-directory
@@ -1021,7 +1039,12 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       # The only step that holds the deploy key. release-push.sh push-tag writes it to a directory
       # of its own, pushes the tag over SSH to GitHub's pinned host keys, and removes the key again.
-      # A lightweight tag has no tagger, so no git user is configured.
+      # A lightweight tag has no tagger, so no git user is configured. push-pin then force-moves
+      # the branch release-pin, which moves the cacheable two-build tests' previous release to this
+      # release, with the same key, and reads the branch back; INFRA's controller opens or updates
+      # the one pull request from it. A failed move only warns: the pin chooses which release one
+      # test pairs with, so it never stops the release after its tag is pushed.
+      # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-pushes-the-release-pin-branch
       - name: Tag release
         if: steps.confirm.outputs.release == 'true'
         env:
@@ -1031,6 +1054,7 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" tag "$VERSION" "$TAG"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG" || echo "::warning::release-pin was not moved to $TAG; re-run this job to move it"
       # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-dispatch-builds-of-ci-cachesyaml
       - name: Fill the cache of the earlier Dispatch builds with this release
         if: steps.confirm.outputs.release == 'true'

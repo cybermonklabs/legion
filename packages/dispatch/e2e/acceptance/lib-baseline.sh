@@ -75,8 +75,8 @@
 #       Without BASELINE_BINARY, it takes the commit's tree with `git archive` into a directory of
 #       its own under TMPDIR — a read of the repository: no worktree, no checkout, no write of any
 #       kind — and builds `./cmd/dispatch` from that tree's packages/envoy, stamped with that
-#       commit through the flag the image build uses (`-ldflags "-X main.buildCommit=<commit>"`,
-#       packages/envoy/docker/Dockerfile). The stamp is the commit the server registers in
+#       commit through the key the image build stamps (`-ldflags "-X main.buildCommit=<commit>"`,
+#       packages/envoy/image's x_defs). The stamp is the commit the server registers in
 #       server_processes as the one it serves, and a plain `go build` leaves it empty. Dispatch
 #       takes a fleet as agreeing on a commit only when every live process serves the same
 #       non-empty one (servedByEvery, packages/envoy/internal/dispatch/startup/started.go), so

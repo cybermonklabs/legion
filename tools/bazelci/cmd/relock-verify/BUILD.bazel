@@ -1,0 +1,58 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "relock-verify_lib",
+    srcs = [
+        "entry.go",
+        "lockfile.go",
+        "main.go",
+        "module.go",
+        "release.go",
+        "relock.go",
+        "rows.go",
+        "snapshot.go",
+        "version.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/relock-verify",
+    visibility = ["//visibility:private"],
+    deps = [
+        "@com_github_protonmail_go_crypto//openpgp",
+        "@com_github_protonmail_go_crypto//openpgp/clearsign",
+        "@com_github_ulikunitz_xz//:xz",
+    ],
+)
+
+go_binary(
+    name = "relock-verify",
+    embed = [":relock-verify_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "relock-verify_test",
+    srcs = [
+        "entry_test.go",
+        "relock_test.go",
+        "rows_test.go",
+        "shared_test.go",
+        "version_test.go",
+        "world_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":relock-verify_lib"],
+    deps = [
+        "@com_github_protonmail_go_crypto//openpgp",
+        "@com_github_protonmail_go_crypto//openpgp/armor",
+        "@com_github_protonmail_go_crypto//openpgp/clearsign",
+        "@com_github_protonmail_go_crypto//openpgp/packet",
+        "@com_github_ulikunitz_xz//:xz",
+    ],
+)
+
+# The fixture relock-verify's writer and `.github/scripts/release-push.sh relock-tree` must both
+# turn into the same bytes (shared_test.go; release-push.test.sh runs relock-tree over it).
+filegroup(
+    name = "shared_fixture",
+    srcs = glob(["testdata/shared/**"]),
+    visibility = ["//.github/scripts:__pkg__"],
+)
