@@ -45,7 +45,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // sweepKinds are the kinds of object a route's path can name first, each as the path's first
@@ -297,7 +297,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 		}
 		byKind[kind] = append(byKind[kind], route)
 	}
-	storetest.SkipWithoutDatabase(t)
+	testdb.SkipWithoutServer(t)
 	// written counts whole tables, so no two routes of one server may write at once: each kind of
 	// object has a server of its own, whose routes run one after another, and the kinds run beside
 	// each other. The counts are read once the group has returned, when every kind has.

@@ -21,7 +21,8 @@ import (
 
 // storetestImport is the package under internal/dispatch that reads the process environment for
 // itself, test support that only test files may import: the Postgres fixture of Dispatch's tests
-// (DISPATCH_TEST_DATABASE_URL).
+// (DISPATCH_XID_REQUIRE_GAP_JUDGMENT and its rows' child variables; its server it reads through
+// internal/testpg/testdb).
 const storetestImport = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 
 // testSupport is the tree of each such package, by its import path.
