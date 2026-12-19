@@ -342,7 +342,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 	}{
 		{name: "generation 1 stored launching: restore's rewrite records it", seeded: supervise.StateLaunching, first: rewrite},
 		{name: "generation 1 stored queued after a release: restore's rewrite records it", seeded: supervise.StateQueued, first: rewrite},
-		{name: "generation 1 stored launch_uncertain: its release records it", seeded: supervise.StateLaunching, first: release},
+		{name: "generation 1 stored launching with no process: its release records it", seeded: supervise.StateLaunching, first: release},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &relaunchingStore{}
