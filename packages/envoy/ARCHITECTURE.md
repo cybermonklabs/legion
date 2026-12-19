@@ -75,6 +75,10 @@ The three share one module, which pins their dependency versions, and one image;
   CI's lint refuses a new break, in an excluded file as in any other; to change the order, change a note and run `go run ./cmd/dispatch-modules write`.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
+- Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
+  The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
+  A route states its policy on its declaration, so no layer of the request chain compares a route's name.
+
 ## Decisions
 
 - Envoy holds no Legion workflow policy: the daemon decides what to do, and Envoy moves events to the right session.
@@ -92,7 +96,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `docs/architecture.md`, then `cmd/listener/main.go`.
 
-- `cmd/dispatch/main.go` and `internal/dispatch/api/routes_table.go`.
+- `cmd/dispatch/main.go`, `internal/dispatch/app/compose.go` and `internal/dispatch/api/routes_table.go`.
 
 - `infra/README.md`.
 
