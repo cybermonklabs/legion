@@ -419,6 +419,46 @@ test("a card drawn from its Inbox row shows the row's thread when a refresh of i
   }
 });
 
+// The row stands in for the card's own read only where that read answered that the ask does not
+// exist: any other failure shows as it always has, in a collapsed thread its retry control.
+for (const [status, code, fails] of [
+  [404, "NOT_FOUND", false],
+  [500, "INTERNAL", true],
+] as const) {
+  test(`a collapsed card drawn from its Inbox row ${fails ? "shows" : "shows no"} failure when a refresh of its own read answers ${status}`, async () => {
+    const open = answeredAsk({ answer: null, state: "open" });
+    const getAsk = spyOn(api, "getAsk").mockRejectedValue(
+      new ApiError(status, { code, error: "refused" })
+    );
+    const { queryClient, view } = renderCard(
+      <AskCard
+        ask={open}
+        initialThread={{ ...thread(open), replies: [askReply("reply-1", "2026-10-08T03:00:00Z")] }}
+        initialThreadUpdatedAt={Date.now()}
+        thread="collapsed"
+      />,
+      new DispatchQueryClient({
+        defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+      })
+    );
+    const retry = { name: "Replies unavailable — retry" };
+    try {
+      await act(async () => refreshQueries(queryClient, [{ queryKey: ["ask-thread", open.id] }]));
+      await waitFor(() => expect(getAsk).toHaveBeenCalled());
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      if (fails) {
+        expect(await view.findByRole("button", retry)).toBeTruthy();
+      } else {
+        expect(view.queryByRole("button", retry)).toBeNull();
+        expect(view.getByText("Which release path?")).toBeTruthy();
+      }
+    } finally {
+      view.unmount();
+      getAsk.mockRestore();
+    }
+  });
+}
+
 test("Change answer is offered only to the person who gave a non-approval answer", async () => {
   const bob = renderCard(
     <AskCard
