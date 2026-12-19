@@ -16,10 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -403,43 +401,6 @@ func TestAStartReadThatFailsHandsTheHeadToItsBase(t *testing.T) {
 	}
 }
 
-// A base's read whose token the implement App cannot mint stops before GitHub answers, and a
-// failure that repeats would stop every turn. Each pull request's round is asked again all the
-// same (readFailed), so a head whose `mergeable` GitHub answered null on a read the bound has
-// outlived is told though no read answers; nothing injects the fact.
-func TestABaseReadWhoseMintFailsStillTellsAPersistentNull(t *testing.T) {
-	t.Parallel()
-	rig := newReadRig(t, approvedOnMain, func(int32) pullAnswer { return cleanPull })
-	concludedOnCode(t, rig.pool)
-	// The record a null read wrote an hour ago: GitHub has not computed whether head code merges.
-	if _, err := rig.pool.Exec(context.Background(), `update pull_requests set merge_state = 'blocked', mergeability = 'UNKNOWN',
-		null_mergeable_reads = 1, null_mergeable_since = now() - interval '1 hour', state_read_at = now() - interval '1 hour',
-		evidence_read_at = now() - interval '1 hour' where issue = 'CAPTURE-1'`); err != nil {
-		t.Fatalf("record the null read: %v", err)
-	}
-	rig.w.tokens = neverMints{}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go rig.w.readMergeStates(ctx)
-	rig.w.queueBaseReads(ghrepo.MustParse("acme/widgets"), "main", []baseRequest{{pull: ownWork("CAPTURE-1"), head: "code"}}, false)
-	testwait.Eventually(t, "the review-stuck notice of the null mergeable", func() bool {
-		return len(noticeReasons(t, rig.pool, "review-stuck")) > 0
-	})
-	if told := noticeReasons(t, rig.pool, "review-stuck"); len(told) != 1 || !strings.Contains(told[0], "GitHub has answered `mergeable` null for it on 1 read(s) in a row") {
-		t.Fatalf("review-stuck notices %q, want one naming the null read the bound has outlived", told)
-	}
-	if got := rig.reads.Load(); got != 0 {
-		t.Fatalf("GitHub was read %d times, want none: no token could be minted", got)
-	}
-}
-
-// neverMints is a token source whose every mint fails, as an implement App that cannot mint does.
-type neverMints struct{ appauth.Tokens }
-
-func (neverMints) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
-	return appauth.Lease{}, mintTimedOut(role, owner)
-}
-
 // concludedOnCode records head code's own checks concluded, as a settlement before a restart left
 // them, straight into the row: a settlement applied as a fact would ask a read of its own, whose
 // climb would read the head and hide the path a test holds.
@@ -530,39 +491,6 @@ func TestARateLimitedStartReadHandsEveryHeadLeftToItsBase(t *testing.T) {
 	limited := loggedLines(t, logs.String(), "read an issue's pull request as the daemon starts: GitHub's rate limit")
 	if len(limited) != 1 || limited[0]["left"] != float64(2) {
 		t.Fatalf("the start read logged %v, want one rate limit with both issues left", limited)
-	}
-}
-
-// A base query the rate limit refuses sends each pull request in it back along its ladder and asks
-// its round again once (readStopped): a head whose null `mergeable` run stands gets one
-// PullRequestMergeStateUnread for the refused query, not one from the query and one from the stop.
-func TestARateLimitedBaseQueryAsksEachRoundOnce(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	seedOnMain(t, pool, "CAPTURE-1", 86, phase.Testing, "testing", "U")
-	if _, err := pool.Exec(context.Background(), `update pull_requests set merge_state = 'blocked', mergeability = 'UNKNOWN',
-		null_mergeable_reads = 1, null_mergeable_since = now(), state_read_at = now(), evidence_read_at = now()
-		where issue = 'CAPTURE-1'`); err != nil {
-		t.Fatalf("record the null read: %v", err)
-	}
-	rig := newBatchRig(t, pool, func(query int32, asked []int, header http.Header) (int, string) {
-		if query == 1 {
-			header.Set("Retry-After", "1")
-			return http.StatusForbidden, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
-		}
-		return http.StatusOK, batchAnswer(t, asked, batchNode(86, "head-86", "MERGEABLE", "BLOCKED"))
-	})
-	pushOntoMain(t, pool, rig.w, "main-2")
-	testwait.Eventually(t, "86 answered after the limit and the batch ended", func() bool {
-		return recordedPull(t, pool, "CAPTURE-1").Mergeability == record.MergeabilityMergeable && rig.ended()
-	})
-	var asked int
-	if err := pool.QueryRow(context.Background(),
-		`select count(*) from processed_events where source = 'github' and event_id like 'merge-state-unread:%'`).Scan(&asked); err != nil {
-		t.Fatalf("count the rounds asked again: %v", err)
-	}
-	if asked != 1 {
-		t.Fatalf("the refused query asked the round again %d times, want once", asked)
 	}
 }
 

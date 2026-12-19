@@ -108,8 +108,10 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 // its state wrote, so an older read's evidence - a rollback's leftover - is no evidence. GitHub's
 // `mergeable` null is told once a null read of the run comes at least NullMergeableFloor after the
 // run's first, read to read - so the climb's second read 30 seconds after a push to the base, and
-// a read that failed at 90 s, tell nothing - or once the first is NullMergeableTellAfter old by the
-// clock, beside `blocked` and `unknown` alike.
+// a read that failed at 90 s, which recorded no null read, tell nothing - beside `blocked` and
+// `unknown` alike. The rule takes no clock, so a first null read however old tells nothing: no
+// time passing tells a round that waits on GitHub
+// (dispatch://INFRA-3570/ask/d5dc55fd-17f2-4dea-82fb-7a42afd35a1e).
 func TestAMergeOutcomeTellsOnlyWhatNothingOnItsWayWillClear(t *testing.T) {
 	const head = "h2"
 	none, one := 0, 1
@@ -136,45 +138,39 @@ func TestAMergeOutcomeTellsOnlyWhatNothingOnItsWayWillClear(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		pr   record.PullRequest
-		at   time.Time
 		want MergeOutcome
 	}{
-		{"blocked, MERGEABLE, nothing running, no review asked for", base(func(*record.PullRequest) {}), read, MergeEndsRound},
-		{"clean", base(func(pr *record.PullRequest) { pr.MergeState = record.MergeStateClean }), read, MergeEndsRound},
-		{"unknown and MERGEABLE", base(func(pr *record.PullRequest) { pr.MergeState = record.MergeStateUnknown }), read, MergeWaitsQuietly},
-		{"blocked with a check of the head running", base(func(pr *record.PullRequest) { pr.HeadChecks = record.HeadChecksRunning }), read, MergeWaitsQuietly},
-		{"blocked with no rollup read", base(func(pr *record.PullRequest) { pr.HeadChecks = record.HeadChecksUnread }), read, MergeWaitsQuietly},
-		{"blocked with no count read", base(func(pr *record.PullRequest) { pr.ReviewsRequested = nil }), read, MergeWaitsQuietly},
-		{"blocked with no settlement of the head", base(func(pr *record.PullRequest) { pr.CheckRuns = nil }), read, MergeWaitsQuietly},
+		{"blocked, MERGEABLE, nothing running, no review asked for", base(func(*record.PullRequest) {}), MergeEndsRound},
+		{"clean", base(func(pr *record.PullRequest) { pr.MergeState = record.MergeStateClean }), MergeEndsRound},
+		{"unknown and MERGEABLE", base(func(pr *record.PullRequest) { pr.MergeState = record.MergeStateUnknown }), MergeWaitsQuietly},
+		{"blocked with a check of the head running", base(func(pr *record.PullRequest) { pr.HeadChecks = record.HeadChecksRunning }), MergeWaitsQuietly},
+		{"blocked with no rollup read", base(func(pr *record.PullRequest) { pr.HeadChecks = record.HeadChecksUnread }), MergeWaitsQuietly},
+		{"blocked with no count read", base(func(pr *record.PullRequest) { pr.ReviewsRequested = nil }), MergeWaitsQuietly},
+		{"blocked with no settlement of the head", base(func(pr *record.PullRequest) { pr.CheckRuns = nil }), MergeWaitsQuietly},
 		// Evidence a release before 20261124130001 left beside a read of its own, at a new head or
 		// the same one: none open and nothing running, of an older read. It is read as unread.
-		{"blocked with an older read's evidence", base(older), read, MergeWaitsQuietly},
-		{"blocked with an older read's review request", base(func(pr *record.PullRequest) { older(pr); pr.ReviewsRequested = &one }), read, MergeWaitsQuietly},
-		{"blocked with a first null read", base(null(1, 0)), read.Add(time.Minute), MergeWaitsQuietly},
+		{"blocked with an older read's evidence", base(older), MergeWaitsQuietly},
+		{"blocked with an older read's review request", base(func(pr *record.PullRequest) { older(pr); pr.ReviewsRequested = &one }), MergeWaitsQuietly},
+		{"blocked with a first null read", base(null(1, 0)), MergeWaitsQuietly},
 		// A second null read 30 seconds after the first is the climb after a push to the base,
 		// meeting GitHub's routine recompute: below the floor it tells nothing.
-		{"blocked with a second null read below the floor", base(null(2, 30*time.Second)), read.Add(30 * time.Second), MergeWaitsQuietly},
-		{"blocked with a second null read just below the floor", base(null(2, floor-time.Second)), read.Add(floor - time.Second), MergeWaitsQuietly},
-		{"blocked with a second null read at the floor", base(null(2, floor)), read.Add(floor), MergeWaitsToldNullMergeable},
-		// A read that failed at 90 s answered no null: the floor is measured between the reads.
-		{"blocked with null reads at 0 and 30 s and a fact at the floor", base(null(2, 30*time.Second)), read.Add(floor), MergeWaitsQuietly},
-		{"blocked with a first null read the bound old", base(null(1, 0)), read.Add(NullMergeableTellAfter), MergeWaitsToldNullMergeable},
-		{"blocked with a first null read just inside the bound", base(null(1, 0)), read.Add(NullMergeableTellAfter - time.Second), MergeWaitsQuietly},
-		{"blocked with mergeability not read", base(func(pr *record.PullRequest) { pr.Mergeability = "" }), read.Add(time.Hour), MergeWaitsQuietly},
-		{"blocked with an older read's null reads", base(func(pr *record.PullRequest) { null(3, 2*floor)(pr); older(pr) }), read.Add(time.Hour), MergeWaitsQuietly},
-		{"unknown with a first null read", base(unknownNull(1, 0)), read.Add(time.Minute), MergeWaitsQuietly},
-		{"unknown with a second null read below the floor", base(unknownNull(2, 30*time.Second)), read.Add(30 * time.Second), MergeWaitsQuietly},
-		{"unknown with a second null read at the floor", base(unknownNull(2, floor)), read.Add(floor), MergeWaitsToldNullMergeable},
-		{"unknown with a first null read the bound old", base(unknownNull(1, 0)), read.Add(NullMergeableTellAfter), MergeWaitsToldNullMergeable},
+		{"blocked with a second null read below the floor", base(null(2, 30*time.Second)), MergeWaitsQuietly},
+		{"blocked with a second null read just below the floor", base(null(2, floor-time.Second)), MergeWaitsQuietly},
+		{"blocked with a second null read at the floor", base(null(2, floor)), MergeWaitsToldNullMergeable},
+		{"blocked with mergeability not read", base(func(pr *record.PullRequest) { pr.Mergeability = "" }), MergeWaitsQuietly},
+		{"blocked with an older read's null reads", base(func(pr *record.PullRequest) { null(3, 2*floor)(pr); older(pr) }), MergeWaitsQuietly},
+		{"unknown with a first null read", base(unknownNull(1, 0)), MergeWaitsQuietly},
+		{"unknown with a second null read below the floor", base(unknownNull(2, 30*time.Second)), MergeWaitsQuietly},
+		{"unknown with a second null read at the floor", base(unknownNull(2, floor)), MergeWaitsToldNullMergeable},
 		{"unknown with a check of the head running and null reads", base(func(pr *record.PullRequest) {
 			unknownNull(2, floor)(pr)
 			pr.HeadChecks = record.HeadChecksRunning
-		}), read.Add(floor), MergeWaitsQuietly},
-		{"blocked with a review request open", base(func(pr *record.PullRequest) { pr.ReviewsRequested = &one }), read, MergeWaitsToldReviewRequested},
-		{"behind", base(func(pr *record.PullRequest) { pr.MergeState = record.MergeStateBehind }), read, MergeWaitsTold},
-		{"draft", base(func(pr *record.PullRequest) { pr.MergeState = record.MergeStateDraft }), read, MergeWaitsTold},
+		}), MergeWaitsQuietly},
+		{"blocked with a review request open", base(func(pr *record.PullRequest) { pr.ReviewsRequested = &one }), MergeWaitsToldReviewRequested},
+		{"behind", base(func(pr *record.PullRequest) { pr.MergeState = record.MergeStateBehind }), MergeWaitsTold},
+		{"draft", base(func(pr *record.PullRequest) { pr.MergeState = record.MergeStateDraft }), MergeWaitsTold},
 	} {
-		if got := MergeOutcomeOf(tc.pr, tc.at); got != tc.want {
+		if got := MergeOutcomeOf(tc.pr); got != tc.want {
 			t.Errorf("%s: MergeOutcomeOf = %d, want %d", tc.name, got, tc.want)
 		}
 	}

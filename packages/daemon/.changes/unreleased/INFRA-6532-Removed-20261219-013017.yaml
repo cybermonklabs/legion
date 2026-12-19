@@ -1,0 +1,17 @@
+kind: Removed
+body: >-
+  A review round that waits on GitHub's merge state no longer has a time limit in the daemon.
+  An approval whose head GitHub answered `mergeable` null is told to the architect and the reviewer
+  only once a later null read comes at least 90 seconds after the first, as before, and no longer
+  when the first null read is 30 minutes old; the daemon no longer applies a fact after a failed
+  merge-state read to ask the round again. A reviewer's completion with no decision at a conflicting
+  head keeps its undecided-round notice until a read of GitHub decides it; the entry sweep no
+  longer sends it as `the wait for a merge-state answer expired` 30 minutes after the completion,
+  and no longer runs for such a wait. Every read, its retries and the ladder that paces them are as
+  before, and GitHub's answer still decides the round. By the owner's decision
+  (dispatch://INFRA-3570/ask/d5dc55fd-17f2-4dea-82fb-7a42afd35a1e) such a wait is the controller's
+  to read from its hourly list. No migration: the record keeps the null reads and the deferred
+  notice it kept before, and a rollback reads them as it did.
+time: 2026-12-19T01:30:17Z
+custom:
+    Issue: INFRA-6532

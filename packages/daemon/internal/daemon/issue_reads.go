@@ -487,12 +487,10 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 // handed to the reads of its base (startReadFailed), under its own repository and number, so a
 // second pull request of the same issue whose read fails too is followed beside it: a follow of
 // its head (followOnBase), or for an issue in merging the one read the start read did not make
-// (classify.MergeStateReadOnce). A run of null `mergeable` reads the record holds asks the round
-// again (readFailed): a round that waits quietly on the head has no handoff coming that would read
-// it. GitHub's rate limit ends the start read there, because every read after it on the same
-// installation meets the same limit, and the panes share it; the hand-off makes no GitHub call, so
-// the limited read and every one after it are handed to the reads of their base all the same,
-// which wait out the limit.
+// (classify.MergeStateReadOnce). GitHub's rate limit ends the start read there, because every
+// read after it on the same installation meets the same limit, and the panes share it; the
+// hand-off makes no GitHub call, so the limited read and every one after it are handed to the
+// reads of their base all the same, which wait out the limit.
 //
 // A read that finds GitHub still computing the merge of an open pull request's head - `mergeable`
 // null, or an answer the readers read again (answerIncomplete: `unknown`, or `blocked` missing part
@@ -601,15 +599,13 @@ func (w *workflowRuntime) startReadPull(ctx context.Context, read startRead) (pu
 }
 
 // startReadFailed hands the open pull request the record holds for read to the reads of its base
-// after the start read of it failed, and asks its round again for a run of null `mergeable` reads
-// the record holds (readFailed), so the head is read, and a persistent null is told, though no
-// handoff is coming. The pull request is the one read names, or the own pull request of read's
-// task (issueRecord), so another task's pull request on the issue is not handed in its place. The
-// reads of its base follow the head (followOnBase), except for an issue that stands in merging
-// (classify.MergeStateReadOnce): its head sits in the merge queue, where GitHub answers `unknown`,
-// and the start read was to be its one read, so its base's batch makes that one read in its place
-// (readOnceOnBase). A read whose record cannot be read, or holds no open pull request, has nothing
-// to hand.
+// after the start read of it failed, so the head is read though no handoff is coming. The pull
+// request is the one read names, or the own pull request of read's task (issueRecord), so another
+// task's pull request on the issue is not handed in its place. The reads of its base follow the
+// head (followOnBase), except for an issue that stands in merging (classify.MergeStateReadOnce):
+// its head sits in the merge queue, where GitHub answers `unknown`, and the start read was to be
+// its one read, so its base's batch makes that one read in its place (readOnceOnBase). A read
+// whose record cannot be read, or holds no open pull request, has nothing to hand.
 func (w *workflowRuntime) startReadFailed(ctx context.Context, read startRead) {
 	var recorded *record.Issue
 	var pr *record.PullRequest
@@ -639,7 +635,6 @@ func (w *workflowRuntime) startReadFailed(ctx context.Context, read startRead) {
 	} else {
 		w.followOnBase(*pr)
 	}
-	w.readFailed(ctx, *pr)
 }
 
 // ladderAtStart queues the ladder of reads for pull of issue whose start read found GitHub still

@@ -329,21 +329,6 @@ func answerIncomplete(fact intake.PullRequestMergeability) bool {
 		ReviewsRequested: fact.ReviewsRequested, HeadChecks: fact.HeadChecks})
 }
 
-// readFailed rechecks the deadline of an approved review whose last mergeability read was null.
-// It does not supply an answer about a confirmed conflict.
-func (w *workflowRuntime) readFailed(ctx context.Context, pr record.PullRequest) {
-	if ctx.Err() != nil || !classify.NullMergeableStanding(pr) {
-		return
-	}
-	at := time.Now().UTC()
-	eventID := fmt.Sprintf("merge-state-unread:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, pr.Repo, pr.Number, at.UnixNano())
-	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID,
-		intake.PullRequestMergeStateUnread{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA}, w.handlers...); err != nil && ctx.Err() == nil {
-		w.log.Warn("github: ask the review round again after a failed merge-state read; the next failed read asks again",
-			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pr.HeadSHA, "error", err)
-	}
-}
-
 // mergeabilityEventID is the event id the per-issue read and the merge-state ladder apply a
 // mergeability under (applyMergeabilityAnswer): the Dispatch project, this boot, the pull request and
 // the moment GitHub's answer was in hand, so each read is a fact of its own, a confirming one

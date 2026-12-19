@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -87,11 +86,14 @@ func (e *Engine) clearDeferredReview(ctx context.Context, tx pgx.Tx, row record.
 	return e.store.PutPhase(ctx, tx, row)
 }
 
-// finishDeferredReview consumes the wait in the transaction that sends its notice. An open
-// merge request takes the notice's place. A lingering tree leaves the notice pending. s is the
-// scope of the task whose round the wait is of, the one pr's facts are read on (pullRequestScope),
-// and the phase its reviewer's step stands at is that task's standing (TaskScope.at).
-func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, by string) error {
+// finishDeferredReview consumes the wait in the transaction that sends its notice, on GitHub's
+// answer for the head that decides it (mergeability): no time passing finishes it, and by the
+// owner's decision the round's wait is the controller's to read from its hourly list
+// (dispatch://INFRA-3570/ask/d5dc55fd-17f2-4dea-82fb-7a42afd35a1e). An open merge request takes
+// the notice's place. A lingering tree leaves the notice pending. s is the scope of the task whose
+// round the wait is of, the one pr's facts are read on (pullRequestScope), and the phase its
+// reviewer's step stands at is that task's standing (TaskScope.at).
+func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest) error {
 	issue, at := s.issue, s.at()
 	if !record.InWorkflow(issue) {
 		return nil
@@ -109,7 +111,7 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err != nil {
 		return err
 	}
-	return e.tellStuckReview(ctx, tx, s, e.reviewRound(s.roundAt(), row, pulls), by)
+	return e.tellStuckReview(ctx, tx, s, e.reviewRound(s.roundAt(), row, pulls), byMergeState)
 }
 
 // tellStuckReview tells the architect about this task's stuck review round. Its topic names the
@@ -130,170 +132,4 @@ func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, s TaskScope, r 
 	}
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing,
 		Summary: by, Reason: r.reason, Topic: topic})
-}
-
-// HasDeferredReviewDue lets the daemon skip an entry sweep when no review needs it: it answers
-// whether the sweep acts on any due wait (dueWait.acts), and reads no further than the first one.
-// The sweep reads the waits again in its fact's own transaction, so the gate reads a wait's pull
-// request only where acts needs it, and the sweep's read of every other is the only one.
-func HasDeferredReviewDue(ctx context.Context, tx pgx.Tx, records record.Store, project string, at time.Time) (bool, error) {
-	waits, err := dueWaits(ctx, tx, records, project, at)
-	if err != nil {
-		return false, err
-	}
-	for i := range waits {
-		if acts, err := waits[i].acts(ctx, tx, records); err != nil || acts {
-			return acts, err
-		}
-	}
-	return false, nil
-}
-
-// dueWait is a reviewer's row whose wait for a merge-state answer is due (DeferredReviewRows),
-// with its issue, nil where the project holds none, and the scope of the task whose round the wait
-// is of: the row's own task (record.PhaseRow.StepTask, scopeOrNoPlan), or, for a row that names no
-// task, the task where the issue stands (standingScopeOn). found is false where the issue is gone
-// or out of the workflow, or its plan holds no such task. Once heldOn has read (read), pr is the
-// pull request the wait still holds on.
-type dueWait struct {
-	row   *record.PhaseRow
-	issue *record.Issue
-	scope TaskScope
-	found bool
-	pr    *record.PullRequest
-	read  bool
-}
-
-// dueWaits is the waits of project due at at, by issue, each with its task's scope, the plan of
-// each issue read once.
-func dueWaits(ctx context.Context, tx pgx.Tx, records record.Store, project string, at time.Time) ([]dueWait, error) {
-	due, err := records.DeferredReviewRows(ctx, tx, project, at.Add(-classify.NullMergeableTellAfter))
-	if err != nil || len(due) == 0 {
-		return nil, err
-	}
-	keys := make([]string, 0, len(due))
-	for i := range due {
-		keys = append(keys, due[i].Issue)
-	}
-	issues, err := records.IssuesOf(ctx, tx, project, keys)
-	if err != nil {
-		return nil, err
-	}
-	byKey := make(map[string]*record.Issue, len(issues))
-	for i := range issues {
-		byKey[issues[i].Key] = &issues[i]
-	}
-	plans := make(map[string]*record.StoredPlan)
-	waits := make([]dueWait, len(due))
-	for i := range due {
-		row := &due[i]
-		wait := dueWait{row: row, issue: byKey[row.Issue]}
-		if issue := wait.issue; issue != nil && record.InWorkflow(*issue) {
-			stored, seen := plans[row.Issue]
-			if !seen {
-				if stored, err = records.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-					return nil, err
-				}
-				plans[row.Issue] = stored
-			}
-			if row.StepTask == "" {
-				if wait.scope, err = standingScopeOn(*issue, stored); err != nil {
-					return nil, err
-				}
-				wait.found = true
-			} else {
-				wait.scope, wait.found = scopeOrNoPlan(*issue, stored, row.StepTask)
-			}
-		}
-		waits[i] = wait
-	}
-	return waits, nil
-}
-
-// heldForRound says whether w's task stands held from the round the wait is of: from reviewing,
-// or from a join that holds the reviewer's step (TaskScope.joinsReview). The release of the hold
-// puts the task back at its review, where the wait still stands for the round it held.
-func (w *dueWait) heldForRound() bool {
-	s := w.scope
-	return w.found && s.at() == phase.Held && (s.placedAt() == phase.Reviewing || s.joinsReview(s.placedAt()))
-}
-
-// acts reports whether the entry sweep acts on w, the one rule the gate and the sweep share: the
-// sweep leaves the wait of a task held from its round (heldForRound), whatever its pull request
-// holds, and a wait that still holds (heldOn) on a task whose review is not open
-// (TaskScope.reviewOpen), in serial testing, for the serial review that follows; it acts on every
-// other due wait, clearing a dead one even there, one whose issue or task is gone, and expiring
-// one that holds where the task's review is open. So acts reads w's pull request only where w's
-// review is not open.
-func (w *dueWait) acts(ctx context.Context, tx pgx.Tx, records record.Store) (bool, error) {
-	switch {
-	case !w.found:
-		return true, nil
-	case w.heldForRound():
-		return false, nil
-	case w.scope.reviewOpen():
-		return true, nil
-	}
-	pr, err := w.heldOn(ctx, tx, records)
-	return err == nil && pr == nil, err
-}
-
-// heldOn is the pull request w's wait still holds on (deferredReviewOf), one of w's issue, or nil
-// where the wait is dead: its issue is gone or out of the workflow, its task is gone, or its pull
-// request is gone, another issue's, or no longer open at the head and handoff the wait was written
-// for. The wait names the pull request whose merge state it waits for, the task's own or one the
-// issue links (record.DeferredReviewStuck's Repo and Number). It reads the pull request once for w.
-func (w *dueWait) heldOn(ctx context.Context, tx pgx.Tx, records record.Store) (*record.PullRequest, error) {
-	if w.read {
-		return w.pr, nil
-	}
-	if w.found && w.row.Decision != nil && w.row.Decision.DeferredStuck != nil {
-		waiting := w.row.Decision.DeferredStuck
-		pr, err := records.PullRequestRowByNumber(ctx, tx, waiting.Repo, waiting.Number)
-		if err != nil {
-			return nil, err
-		}
-		if pr != nil && pr.Issue == w.issue.Key && deferredReviewOf(*w.row, pr) != nil {
-			w.pr = pr
-		}
-	}
-	w.read = true
-	return w.pr, nil
-}
-
-// expireDeferredReviews runs on the entry sweep. GitHub need not give an answer, and
-// neither the wait nor its deadline is lost on restart. It reads each due wait it acts on
-// before it changes any: then it clears each dead wait and expires each that still holds, on the
-// scope of the task whose round it is of, so the notice names that task's own reviewer.
-func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
-	waits, err := dueWaits(ctx, tx, e.store, e.cfg.Project, e.now())
-	if err != nil {
-		return err
-	}
-	acted := waits[:0]
-	for i := range waits {
-		acts, err := waits[i].acts(ctx, tx, e.store)
-		if err == nil && acts {
-			_, err = waits[i].heldOn(ctx, tx, e.store)
-		}
-		if err != nil {
-			return err
-		}
-		if acts {
-			acted = append(acted, waits[i])
-		}
-	}
-	for i := range acted {
-		wait := &acted[i]
-		if wait.pr == nil {
-			if err := e.clearDeferredReview(ctx, tx, *wait.row); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := e.finishDeferredReview(ctx, tx, wait.scope, *wait.row, wait.pr, "the wait for a merge-state answer expired"); err != nil {
-			return err
-		}
-	}
-	return nil
 }

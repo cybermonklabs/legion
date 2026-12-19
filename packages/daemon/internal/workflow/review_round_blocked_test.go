@@ -308,29 +308,6 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		standsUntold(t, pool, phase.Accepting, "the recompute answered MERGEABLE")
 	})
 
-	// The bound is time, not a count: a first null read whose next reads all fail is told once
-	// classify.NullMergeableTellAfter has passed since it, by the fact the reader applies after a
-	// failed read (intake.PullRequestMergeStateUnread), and not a second before.
-	t.Run("a null mergeable whose next reads fail is told at the time bound", func(t *testing.T) {
-		pool, github := rig(t, record.MergeStateBlocked)
-		github.mergeable, github.checks = record.MergeabilityUnknown, record.HeadChecksUnread
-		github.apply("approve", approve)
-		first := github.at
-		unread := intake.PullRequestMergeStateUnread{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne}
-		clockReads(github.engine, first.Add(classify.NullMergeableTellAfter-time.Second))
-		github.apply("unread-inside", unread)
-		waits(t, pool, "a failed read inside the bound tells nobody")
-		clockReads(github.engine, first.Add(classify.NullMergeableTellAfter))
-		github.apply("unread-at-bound", unread)
-		told := reviewStuckNotices(t, pool)
-		if len(told) != 1 || !strings.Contains(told[0].Reason, "GitHub has answered `mergeable` null for it on 1 read(s) in a row since") {
-			t.Fatalf("review-stuck notices %+v, want one naming the one null read the bound has outlived", told)
-		}
-		if got := issuePhase(t, pool); got != phase.Reviewing {
-			t.Fatalf("LEGION-208 is in %s, want reviewing", got)
-		}
-	})
-
 	// Evidence the round must not decide on: a row an earlier release wrote holds `blocked` and
 	// MERGEABLE beside no count of review requests and no rollup (migration 20261124130001); a row a
 	// rollback left holds the count and rollup of an older read beside the read time an earlier

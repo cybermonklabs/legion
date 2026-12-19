@@ -565,7 +565,7 @@ func (w *workflowRuntime) readBase(ctx context.Context, key string) {
 		part := queries[0]
 		outcome := w.readChunk(ctx, key, repo, base, part)
 		if outcome.unminted || outcome.after > 0 {
-			w.readStopped(ctx, key, queries, outcome.after)
+			w.readStopped(key, queries, outcome.after)
 			return
 		}
 		queries = queries[1:]
@@ -579,35 +579,25 @@ func (w *workflowRuntime) readBase(ctx context.Context, key string) {
 			queries = append(singles, queries...)
 		default:
 			for _, r := range part {
-				w.sendBack(ctx, key, r, 0, len(part) == 1, true)
+				w.missed(key, r.pull, &r.pr, r.owed, 0, len(part) == 1, true)
 			}
 		}
 	}
 }
 
-// readStopped sends back each pull request of queries that key's batch still holds (sendBack)
+// readStopped sends back each pull request of queries that key's batch still holds (missed)
 // after the read stopped before a query answered it: a rate limit, due no sooner than after on,
 // or a token the implement App could not mint, after zero. No query read them, so one owed one
-// read keeps it (missed).
-func (w *workflowRuntime) readStopped(ctx context.Context, key string, queries [][]baseReading, after time.Duration) {
+// read keeps it. A read that answers nothing asks no round again: the round waits for GitHub's
+// answer, and no time passing tells it.
+func (w *workflowRuntime) readStopped(key string, queries [][]baseReading, after time.Duration) {
 	for _, part := range queries {
 		for _, r := range part {
 			if w.owns(key, r.pull) {
-				w.sendBack(ctx, key, r, after, r.owed.alone, true)
+				w.missed(key, r.pull, &r.pr, r.owed, after, r.owed.alone, true)
 			}
 		}
 	}
-}
-
-// sendBack is the one way a base's read sends back a pull request it read no answer for: it goes
-// on along its ladder, due no sooner than after on, read alone or in a batch as alone says, and its
-// round is asked again (readFailed), once, so a run of null `mergeable` reads is told at the time
-// bound though no read answers and a failure that repeats asks no round twice. unread is true
-// when no GitHub read of the pull request was made (readBase, readStopped). A successful query
-// that leaves out the pull request spends its one read (missed).
-func (w *workflowRuntime) sendBack(ctx context.Context, key string, r baseReading, after time.Duration, alone, unread bool) {
-	w.readFailed(ctx, r.pr)
-	w.missed(key, r.pull, &r.pr, r.owed, after, alone, unread)
 }
 
 // chunkOutcome is what one query of a batch came to when it answered nothing: failed, it failed;
@@ -665,7 +655,7 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 		if !ok {
 			w.log.Warn("github: GitHub answered nothing for a pull request owed a merge-state read",
 				"issue", r.pr.Issue, "repo", repo.String(), "pullRequest", r.pr.Number, "error", got.unanswered[r.pr.Number])
-			w.sendBack(ctx, key, r, 0, r.owed.alone, false)
+			w.missed(key, r.pull, &r.pr, r.owed, 0, r.owed.alone, false)
 			continue
 		}
 		answer := node.githubPullRequest()

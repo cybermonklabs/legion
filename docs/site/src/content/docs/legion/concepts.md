@@ -695,7 +695,7 @@ Legion uses GitHub's own review mechanisms rather than labels:
   After GitHub confirms that no check is running, the daemon requests the merge if it cannot read
   the base rules or a required check has no result at the head. It does not advance the issue.
   If a decisive read needs no merge, the daemon tells the architect that the round is undecided.
-  If no read decides, the first entry sweep at or after 30 minutes tells the architect once.
+  Until a read decides, the notice waits: no time limit sends it.
   When no merge is needed, the task goes on at that head. Approval ends the review round.
   If no merge request is open, the daemon tells the phase's worker or owning architect about
   the conflict once per credited launch. It can retry a first delivery with no named holder.

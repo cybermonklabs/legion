@@ -1290,11 +1290,8 @@ func RoundWaitsOnMergeState(at phase.Phase, joinedReview bool, reviewer record.P
 	if (at != phase.Reviewing && !joinedReview) || pr == nil || reviewer.Decision == nil {
 		return false
 	}
-	// The moment passed is the record's own read time, not a clock: only whether the round ends is
-	// read here, and the moment decides nothing but which of the two waits a null `mergeable` comes
-	// to (MergeOutcomeOf), so the stored read time answers this as the clock would.
 	return pr.State == record.PullRequestOpen && reviewer.Decision.State == "approved" &&
-		ApprovalStands(*pr, reviewer.Decision.Head) && MergeOutcomeOf(*pr, pr.StateReadAt) != MergeEndsRound && !ConflictRound(*pr)
+		ApprovalStands(*pr, reviewer.Decision.Head) && MergeOutcomeOf(*pr) != MergeEndsRound && !ConflictRound(*pr)
 }
 
 // MergeOutcome is what the merge state the record holds for a pull request's head comes to for
@@ -1317,8 +1314,7 @@ const (
 	MergeWaitsTold
 	// MergeWaitsToldNullMergeable: told as MergeWaitsTold, of a `blocked` or `unknown` head whose
 	// `mergeable` GitHub has answered null on a read at least NullMergeableFloor after the first
-	// null read of the run, or whose first null read is NullMergeableTellAfter old by the clock:
-	// its own computation has not finished (nullOutlived).
+	// null read of the run: its own computation has not finished (nullOutlived).
 	MergeWaitsToldNullMergeable
 	// MergeWaitsToldReviewRequested: told as MergeWaitsTold, of a `blocked`, MERGEABLE head on which
 	// GitHub holds a review request open: only the person, team or code owner asked can give it.
@@ -1354,8 +1350,7 @@ func EvidenceStands(pr record.PullRequest) bool {
 
 // NullMergeableStanding says whether the record holds a run of reads of its head that answered
 // `mergeable` null, written by the read that recorded the merge state (EvidenceStands): the run a
-// next null read counts on from (workflow's mergeability), and the record a failed read asks the
-// round again for, so the time bound fires when every read fails (daemon's readFailed).
+// next null read counts on from (workflow's mergeability).
 func NullMergeableStanding(pr record.PullRequest) bool {
 	return EvidenceStands(pr) && pr.NullMergeableReads > 0
 }
@@ -1372,20 +1367,13 @@ func NullMergeableStanding(pr record.PullRequest) bool {
 // computation. 90 s is six times that maximum. Measure again before changing it.
 const NullMergeableFloor = 90 * time.Second
 
-// NullMergeableTellAfter is how long a head may stand with GitHub answering `mergeable`
-// null before the architect and the reviewer are told, whatever the count of reads that answered
-// so: thirty minutes from the first such read. The base's follow reads read such a head again at
-// most ten minutes apart, so three of them fit in the bound, and a null that outlives it is no
-// computation still under way. The bound is wall-clock time, not a count, so reads that come far
-// apart - a REST budget spent, a restart - cannot stretch the silence (MergeOutcomeOf).
-const NullMergeableTellAfter = 30 * time.Minute
-
 // MergeOutcomeOf is the one rule of what the merge state the record holds for pr's head comes to
-// for an approved round, at the moment at of the fact that asks: RoundWaitsOnMergeState, which
-// the engine and the state build read, and workflow's reviewRound, which tells the waiting round
-// from the stuck one and names what holds the head from the outcome, both read it. at decides
-// nothing but the clock's null-mergeable bound below; the floor is measured between the record's
-// own reads.
+// for an approved round: RoundWaitsOnMergeState, which the engine and the state build read, and
+// workflow's reviewRound, which tells the waiting round from the stuck one and names what holds
+// the head from the outcome, both read it. It reads no clock: the floor below is measured between
+// the record's own reads, so only a read of GitHub changes what it answers, and no time passing
+// tells a round that waits on GitHub: by the owner's decision, such a wait is the controller's to
+// read from its hourly list (dispatch://INFRA-3570/ask/d5dc55fd-17f2-4dea-82fb-7a42afd35a1e).
 //
 //   - A state GitHub would merge from (record.MergeState.Mergeable) ends the round.
 //   - No state read, a first conflicting read waiting for its second (FirstConflictReadWaits),
@@ -1397,14 +1385,14 @@ const NullMergeableTellAfter = 30 * time.Minute
 //     the head merges (`mergeable` null, which it answers while a background job computes it,
 //     routinely on the first read after a push, beside `blocked` or `unknown` alike), either
 //     waits quietly until a null read of the run comes at least NullMergeableFloor after the
-//     run's first, or the first is NullMergeableTellAfter old at at, and is told then
-//     (MergeWaitsToldNullMergeable). Otherwise `unknown` waits quietly, and `blocked` waits
-//     quietly while no read has given the rollup or the count (record.HeadChecksUnread, a nil
-//     ReviewsRequested), waits and is told while GitHub holds a review request open
-//     (MergeWaitsToldReviewRequested), and else - MERGEABLE, nothing of the head running, every
-//     check run of the head concluded, no review asked for - ends the round. The readers read
-//     each answer that waits quietly again (MergeAnswerIncomplete): a climb of reads, then the
-//     base's follow reads, up to ten minutes apart, for as long as the head stands.
+//     run's first, and is told then (MergeWaitsToldNullMergeable). Otherwise `unknown` waits
+//     quietly, and `blocked` waits quietly while no read has given the rollup or the count
+//     (record.HeadChecksUnread, a nil ReviewsRequested), waits and is told while GitHub holds a
+//     review request open (MergeWaitsToldReviewRequested), and else - MERGEABLE, nothing of the
+//     head running, every check run of the head concluded, no review asked for - ends the round.
+//     The readers read each answer that waits quietly again (MergeAnswerIncomplete): a climb of
+//     reads, then the base's follow reads, up to ten minutes apart, for as long as the head
+//     stands.
 //   - Every other state GitHub would not merge from - `behind`, `draft`, a `dirty` no second read
 //     confirmed - waits and is told (MergeWaitsTold).
 //
@@ -1423,7 +1411,7 @@ const NullMergeableTellAfter = 30 * time.Minute
 // to report it, so waiting on it waits for good, and it is the merger's refusal to name. A
 // confirmed conflict is no outcome of this rule: RoundWaitsOnMergeState ends that round whatever
 // the merge state (ConflictRound).
-func MergeOutcomeOf(pr record.PullRequest, at time.Time) MergeOutcome {
+func MergeOutcomeOf(pr record.PullRequest) MergeOutcome {
 	switch {
 	case pr.MergeState.Mergeable():
 		return MergeEndsRound
@@ -1439,7 +1427,7 @@ func MergeOutcomeOf(pr record.PullRequest, at time.Time) MergeOutcome {
 	switch {
 	case checks == record.HeadChecksRunning:
 		return MergeWaitsQuietly
-	case pr.Mergeability == record.MergeabilityUnknown && nullOutlived(nulls, since, pr.StateReadAt, at):
+	case pr.Mergeability == record.MergeabilityUnknown && nullOutlived(nulls, since, pr.StateReadAt):
 		return MergeWaitsToldNullMergeable
 	case pr.MergeState == record.MergeStateUnknown, pr.Mergeability != record.MergeabilityMergeable,
 		checks == record.HeadChecksUnread, reviews == nil:
@@ -1452,16 +1440,14 @@ func MergeOutcomeOf(pr record.PullRequest, at time.Time) MergeOutcome {
 
 // nullOutlived says whether a run of nulls reads of a head's `mergeable`, the first read at since
 // and the latest at last, has outlived GitHub's computation: a null read of the run at least
-// NullMergeableFloor after the first, read to read, or the first NullMergeableTellAfter old at
-// the moment at. The floor is measured between reads, so a read that failed adds nothing to it;
-// the bound is measured by the clock, so reads that come far apart or fail cannot stretch it.
-// Neither alone will do: a count alone tells the routine recompute after every push to the base,
-// and a long bound alone keeps a head that is truly stuck untold for half an hour.
-func nullOutlived(nulls int, since, last, at time.Time) bool {
+// NullMergeableFloor after the first, read to read. The floor is measured between reads, so a
+// read that failed adds nothing to it, and a count alone would tell the routine recompute after
+// every push to the base.
+func nullOutlived(nulls int, since, last time.Time) bool {
 	if nulls < 1 || since.IsZero() {
 		return false
 	}
-	return nulls >= 2 && last.Sub(since) >= NullMergeableFloor || at.Sub(since) >= NullMergeableTellAfter
+	return nulls >= 2 && last.Sub(since) >= NullMergeableFloor
 }
 
 // MergeAnswerIncomplete says whether GitHub's answer about merging a head, as a read gives it, is

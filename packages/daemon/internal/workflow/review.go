@@ -425,7 +425,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	}
 	if fact.Mergeable == record.MergeabilityMergeable || decide && pr.HeadChecks == record.HeadChecksConcluded {
 		if deferredReviewOf(reviewer, pr) != nil {
-			return intake.Result{}, e.finishDeferredReview(ctx, tx, s, reviewer, pr, byMergeState)
+			return intake.Result{}, e.finishDeferredReview(ctx, tx, s, reviewer, pr)
 		}
 	}
 	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
@@ -1398,30 +1398,14 @@ func (e *Engine) reviewHead(review intake.PullRequestReview) string {
 
 // The fact that wrote a review-stuck notice, its summary.
 const (
-	byCompletion       = "the reviewer's completion"
-	byAnswer           = "the reviewer's review"
-	byOtherReview      = "a review that is not the reviewer's answer"
-	byPush             = "a push"
-	byDraft            = "GitHub's draft flag of the pull request"
-	byMergeState       = "GitHub's merge state for the head"
-	byMerge            = "the pull request's merge"
-	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
+	byCompletion  = "the reviewer's completion"
+	byAnswer      = "the reviewer's review"
+	byOtherReview = "a review that is not the reviewer's answer"
+	byPush        = "a push"
+	byDraft       = "GitHub's draft flag of the pull request"
+	byMergeState  = "GitHub's merge state for the head"
+	byMerge       = "the pull request's merge"
 )
-
-// mergeStateUnread rechecks an approved round's merge-state deadline after a failed GitHub
-// read. The failure gives no merge decision and does not release a technical handoff's
-// deferred notice. Ignore failed reads of a closed pull request or a different head.
-func (e *Engine) mergeStateUnread(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMergeStateUnread) (intake.Result, error) {
-	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
-	if err != nil || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != fact.HeadSHA {
-		return intake.Result{}, err
-	}
-	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
-	if err != nil || !ok {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.reaskRound(ctx, tx, s, pr, *pr, byMergeStateUnread)
-}
 
 // roundOutcome is what a review round comes to after a fact (reviewRound).
 type roundOutcome int
@@ -1460,7 +1444,7 @@ const (
 	// whose own checks have all concluded, with a merge state the round waits on and is told of
 	// (classify.MergeOutcome's told waits): behind its base, a draft, dirty with no second read
 	// confirming it, blocked while GitHub holds a review request open on it, or blocked or unknown
-	// while GitHub has answered its `mergeable` null past classify's floor or bound. Nothing the
+	// while GitHub has answered its `mergeable` null past classify's floor. Nothing the
 	// daemon does moves it: GitHub's answer is about the head on the branch, and only a push that
 	// earns the answer the base wants, the review GitHub asked for, or GitHub's own computation
 	// changes it. This cause alone does not wait for the reviewer's completion, save for a person's
@@ -1654,7 +1638,7 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 		if !classify.RoundWaitsOnMergeState(at, false, row, pr) {
 			return round{outcome: roundApproved}
 		}
-		outcome := classify.MergeOutcomeOf(*pr, e.now())
+		outcome := classify.MergeOutcomeOf(*pr)
 		if !outcome.Told() {
 			return round{waitsOnMergeState: true}
 		}
@@ -1835,7 +1819,7 @@ func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, s TaskS
 // moved the issue. An ended round moves on, its request for changes back to the first step of the
 // type implementation before the reviewer's; a stuck round is told to the architect, in a notice
 // whose summary is by, the fact that wrote it. A technical handoff can defer its notice to a decisive
-// read or the deadline (finishDeferredReview). Other undecided or mismatched reviews use the prior
+// read of GitHub's merge state (finishDeferredReview). Other undecided or mismatched reviews use the prior
 // round for deduplication (stuckAs).
 //
 // A round GitHub will not merge from (stuckMergeState) is the one cause the reviewer cannot
@@ -1897,7 +1881,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 				if deferredReviewOf(row, stuckPR) != nil {
 					return false, nil
 				}
-				// A different head cannot carry the earlier head's deadline back into this round.
+				// A different head cannot carry the earlier head's deferred notice into this round.
 				if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 					return false, err
 				}

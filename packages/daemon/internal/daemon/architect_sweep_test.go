@@ -327,7 +327,14 @@ func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheController
 	}
 }
 
-func TestEntrySweepExpiresTechnicalReviewWithoutOtherWork(t *testing.T) {
+// A technical review whose reviewer completed an hour ago at a conflicting head, its undecided-round
+// notice deferred to GitHub's answer (record.DeferredReviewStuck), is no work of the entry sweep:
+// time ends no wait on GitHub's merge state, which by the owner's decision is the controller's to
+// read from its hourly list (dispatch://INFRA-3570/ask/d5dc55fd-17f2-4dea-82fb-7a42afd35a1e).
+// Two idle sweeps send no notice and leave the deferred notice waiting for GitHub's answer. Its
+// control: main before the change, whose sweep gate read the overdue wait and whose sweep sent the
+// notice "the wait for a merge-state answer expired".
+func TestEntrySweepLeavesATechnicalReviewsNoticeToGitHubsAnswer(t *testing.T) {
 	t.Parallel()
 	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
 	pool := isolatedOutboxPool(t)
@@ -367,7 +374,15 @@ func TestEntrySweepExpiresTechnicalReviewWithoutOtherWork(t *testing.T) {
 		where issue = $1 and kind = 'notice' and payload->>'kind' = 'review-stuck'`, key).Scan(&notices); err != nil {
 		t.Fatal(err)
 	}
-	if notices != 1 {
-		t.Fatalf("review-stuck notices after two idle sweeps = %d, want one", notices)
+	if notices != 0 {
+		t.Fatalf("review-stuck notices after two idle sweeps = %d, want none: time ends no wait on GitHub", notices)
+	}
+	var deferred int
+	if err := pool.QueryRow(ctx, `select count(*) from phases
+		where issue = $1 and role = 'reviewer' and decision ? 'deferredStuck'`, key).Scan(&deferred); err != nil {
+		t.Fatal(err)
+	}
+	if deferred != 1 {
+		t.Fatalf("reviewer rows still deferring their notice after two idle sweeps = %d, want the one", deferred)
 	}
 }

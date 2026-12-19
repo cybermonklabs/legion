@@ -43,8 +43,8 @@ import (
 // into a phase makes of the role's row (workflow's clearHandoff) takes it with the decision, so
 // no round inherits the refusal of the round before it. The decision column is jsonb, so a row
 // an older daemon wrote simply has none.
-// DeferredStuck likewise belongs to a row with no decision. It waits for a decisive read
-// after a technical handoff, or for the entry sweep to reach its deadline.
+// DeferredStuck likewise belongs to a row with no decision. It waits for a decisive read of
+// GitHub's merge state after a technical handoff; no time passing ends it.
 type ReviewDecision struct {
 	State          string               `json:"state"`
 	Body           string               `json:"body,omitempty"`

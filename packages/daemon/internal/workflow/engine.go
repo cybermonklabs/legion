@@ -439,8 +439,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return intake.Result{}, nil
 	case intake.PullRequestDraft:
 		return e.pullRequestDraft(ctx, tx, fact)
-	case intake.PullRequestMergeStateUnread:
-		return e.mergeStateUnread(ctx, tx, fact)
 	case intake.MergeQueueReadDone:
 		return e.mergeQueueReadDone(ctx, tx, fact)
 	case intake.CloseChecksRead:
@@ -544,8 +542,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 			return intake.Result{}, err
 		}
 		return e.statusRepairTick(ctx, tx)
-	case intake.EntrySweep:
-		return intake.Result{}, e.expireDeferredReviews(ctx, tx)
 	default:
 		return intake.Result{}, nil
 	}
