@@ -364,8 +364,9 @@ export type EnvoyClientConfig = {
   readonly timeoutMs?: number;
   /** Whether a request that failed with a network error or a 5xx is sent once more, after a
    * uniform draw from 125 to 250 ms. Default true; false for a best-effort read that must not
-   * hold its caller past one timeout; with it off, the one attempt is the call's last, so a trade
-   * still unanswered then goes without the credential (`attemptOnce`). */
+   * hold its caller past one timeout; with it off, the one attempt is the call's last, and a trade
+   * still unanswered then goes without the credential unless the caller makes the call again
+   * itself (`RequestOptions.lastWord`). */
   readonly retry?: boolean;
   /** The retry wait's draw from 0 to 1, Math.random unless a test supplies its own. */
   readonly retryDraw?: () => number;
@@ -397,8 +398,8 @@ export type EnvoyClientConfig = {
   /**
    * Asked, as an attempt is about to go to the listener with no credential, for the notice of
    * that attempt, and told why: the credential could not be minted in the attempt's time (a broker
-   * trade that failed, a registration still pending when its share ended, or, on the call's last
-   * attempt, a trade still unanswered then), or there is none
+   * trade that failed, a registration still pending when its share ended, or, on its caller's
+   * last word, a trade still unanswered then), or there is none
    * (`noCredential`). It is given the session the call acts for where the call names one
    * (`RequestOptions.actingSession`), and fixes the session it counts the attempt to then, before
    * the request leaves. The notice it answers is given once the request may have reached the
@@ -1291,9 +1292,9 @@ type RequestOptions = {
    * Whether the call's last attempt is its caller's last word: `false` for a caller that makes
    * the call again itself while its own budget fits another round (`setRole`'s conditional
    * rounds), so a trade still unanswered holds that attempt back too (`attemptOnce`). Unset, the
-   * call's last attempt is the last.
+   * call's last attempt is the last word.
    */
-  readonly lastAttempt?: boolean;
+  readonly lastWord?: boolean;
 };
 
 /** One attempt's outcome: the listener's status and body; no answer, and why; nothing that
@@ -1364,7 +1365,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     deadlineMs: number,
     actingSession: string | undefined,
     refusedByStop: () => boolean,
-    lastAttempt: boolean
+    lastWord: boolean
   ): Promise<AttemptOutcome> => {
     // The stop gate, read before the attempt starts and again after its credential's wait, the
     // last wait before the request is sent. Both reads are synchronous, so the request still
@@ -1387,7 +1388,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // 1 s). A broker credential that hands over its live token when its wait ends leaves the
     // request that second to be sent and answered; one still waiting then stops. A pod's missing
     // registration goes without it in that second, as a credential that could not mint at all does;
-    // a trade the broker has not answered yet does so only on the call's last attempt (below).
+    // a trade the broker has not answered yet does so only on its caller's last word (below).
     const deadline = AbortSignal.timeout(deadlineMs);
     const waited = credentialDeadline(deadline, deadlineMs);
     try {
@@ -1410,9 +1411,11 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       // not one this machine lacks or the broker refused: a process's first trade, or the first
       // after its token lapsed, can take a little over a share (a person's trade renews their
       // identity token at the issuer before the broker answers). So the attempt sends nothing,
-      // and the next one waits on the same trade. The call's last attempt goes without it, so a
-      // broker that never answers still leaves a listener that asks for no credential its calls.
-      if (unminted instanceof TradeUnansweredError && !lastAttempt) return { notSent: unminted };
+      // and the next one waits on the same trade. The attempt that is its caller's last word (the
+      // call's last, unless the caller makes the call again itself: `RequestOptions.lastWord`)
+      // goes without it, so a broker that never answers still leaves a listener that asks for no
+      // credential its calls.
+      if (unminted instanceof TradeUnansweredError && !lastWord) return { notSent: unminted };
       sent.note(presented);
       for (const [name, value] of Object.entries(presented ?? {})) headers.set(name, value);
       if (presented === undefined) {
@@ -1500,7 +1503,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         options.timeoutMs ?? timeoutMs,
         options.actingSession,
         refusedByStop,
-        lastAttempt && options.lastAttempt !== false
+        lastAttempt && options.lastWord !== false
       );
       if ("stopping" in outcome) {
         // A retry the gate refused after an attempt was sent ends the call as its retries running
@@ -1859,6 +1862,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         } else {
           // Thirty seconds covers a short listener restart. Each attempt has at most five
           // seconds; the doubling wait is capped at two seconds and at the remaining budget.
+          const ROUND_MS = 5_000;
+          const ROUND_WAIT_MAX_MS = 2_000;
           const deadline = performance.now() + 30_000;
           let wait = 250;
           for (;;) {
@@ -1874,10 +1879,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
                   actingSession: input.sessionID,
                   retry: false,
                   afterUnanswered: conditioned,
-                  timeoutMs: Math.min(timeoutMs, remaining, 5_000),
+                  timeoutMs: Math.min(timeoutMs, remaining, ROUND_MS),
                   // A round held for a trade still unanswered is not sent and is made again, so
-                  // it is held while the budget fits two more 5 s rounds and their 2 s wait.
-                  lastAttempt: remaining <= 2 * 5_000 + 2_000,
+                  // it is held while the budget fits two more rounds and their longest wait.
+                  lastWord: remaining <= 2 * ROUND_MS + ROUND_WAIT_MAX_MS,
                   onUnanswered: () => {
                     unanswered = true;
                   },
@@ -1913,7 +1918,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
               if (left <= 0) throw error;
               await waitForRetry(Math.min(wait, left));
               if (performance.now() >= deadline) throw error;
-              wait = Math.min(wait * 2, 2_000);
+              wait = Math.min(wait * 2, ROUND_WAIT_MAX_MS);
             }
           }
         }
