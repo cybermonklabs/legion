@@ -798,6 +798,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		send    func(t *testing.T, target string) httpAnswer
 	}{
 		{"plain", url.Values{}, 25, false, readAsMember},
+		{"plain sort=status", url.Values{"sort": {"status"}}, 25, false, readAsMember},
 		{"plain sort=-status", url.Values{"sort": {"-status"}}, 25, false, readAsMember},
 		{"plain sort=rank", url.Values{"sort": {"rank"}}, 25, false, readAsMember},
 		{"plain sort=-rank", url.Values{"sort": {"-rank"}}, 25, false, readAsMember},
@@ -911,12 +912,17 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 				if slices.Contains(gotKeys, writer.created) {
 					t.Fatalf("walk %s answered %s, which was created after its first page", wc.name, writer.created)
 				}
-				if place := slices.Index(gotKeys, writer.closed); place < 0 || gotItems[place].Status != "done" {
+				switch place := slices.Index(gotKeys, writer.closed); {
+				case place < 0:
+					t.Fatalf("walk %s did not answer %s, which it kept and the writer closed between its pages", wc.name, writer.closed)
+				case gotItems[place].Status != "done":
 					t.Fatalf("walk %s: closed issue %s at place %d has status %q, want done", wc.name, writer.closed, place, gotItems[place].Status)
 				}
 				if q.Has("route_status") {
-					place := slices.Index(gotKeys, writer.aside)
-					if place < 0 || gotItems[place].RouteStatus != nil {
+					switch place := slices.Index(gotKeys, writer.aside); {
+					case place < 0:
+						t.Fatalf("walk %s did not answer %s, the issue the writer unrouted between its pages", wc.name, writer.aside)
+					case gotItems[place].RouteStatus != nil:
 						t.Fatalf("walk %s: unrouted issue %s at place %d has route_status %v, want nil", wc.name, writer.aside, place, gotItems[place].RouteStatus)
 					}
 				}
@@ -1175,12 +1181,11 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			requireRefusal(t, 10, "mismatched future expiry on "+route.name, member, continuationReplaceToken(t, list.target, list.token, later), http.StatusBadRequest, apicode.PageTokenInvalid)
 		}
 
-		// Row 11: another route's token, another project path's token, another route's token from another caller.
+		// Row 11: another route's token and another project path's token, from their own caller.
 		issuesTok, paTok := lists[issuesPath].token.Encode(), lists[paPath].token.Encode()
 		requireRefusal(t, 11, "issues token on project route", member, paPath+"?limit=40&page_token="+issuesTok, http.StatusBadRequest, apicode.PageTokenInvalid)
 		requireRefusal(t, 11, "project token on issues route", member, issuesPath+"?limit=40&page_token="+paTok, http.StatusBadRequest, apicode.PageTokenInvalid)
 		requireRefusal(t, 11, "PA token on PB route", member, pbPath+"?limit=40&page_token="+paTok, http.StatusBadRequest, apicode.PageTokenInvalid)
-		requireRefusal(t, 11, "issues token on project route from another caller", owner, paPath+"?limit=40&page_token="+issuesTok, http.StatusBadRequest, apicode.PageTokenInvalid)
 
 		// Row 12: place 0, place equal to total, place above total.
 		for _, route := range routes {
@@ -1193,12 +1198,21 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			}
 		}
 
-		// Row 13: another owner's token, and with changed filters.
+		// Row 13: another owner's token answers PAGE_TOKEN_CALLER before its row's other fields are
+		// compared: as sent, with changed filters, on another route, and with a place at or past the
+		// list's total, so another caller learns nothing of the list, its total included.
 		for _, route := range routes {
 			list := lists[route.path]
 			requireRefusal(t, 13, "other owner on "+route.name, owner, list.target, http.StatusBadRequest, apicode.PageTokenCaller)
 			requireRefusal(t, 13, "other owner with changed filter on "+route.name, owner, continuationTargetWith(t, list.target, "status", "todo"), http.StatusBadRequest, apicode.PageTokenCaller)
+			for _, place := range []uint32{uint32(list.total), uint32(list.total) + 1} {
+				past := list.token
+				past.Place = place
+				requireRefusal(t, 13, fmt.Sprintf("other owner at place %d of %d on %s", place, list.total, route.name), owner,
+					continuationReplaceToken(t, list.target, list.token, past), http.StatusBadRequest, apicode.PageTokenCaller)
+			}
 		}
+		requireRefusal(t, 13, "issues token on project route from another caller", owner, paPath+"?limit=40&page_token="+issuesTok, http.StatusBadRequest, apicode.PageTokenCaller)
 
 		// Row 14: another filter value, moved alone added, repeated key values in another order, and
 		// a sort the first page did not send.

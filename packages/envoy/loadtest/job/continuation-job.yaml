@@ -175,6 +175,9 @@ spec:
             - name: CONTINUATION_MEMORY_BYTES     # the memory limit in bytes, recorded likewise
               valueFrom:
                 resourceFieldRef: {resource: limits.memory}
+            - name: CONTINUATION_NODE             # the node the pod runs on, which run.txt and cost/summary.json name
+              valueFrom:
+                fieldRef: {fieldPath: spec.nodeName}
           command: ["/bin/bash", "-c"]
           # The clone: the head commit alone, whole (--depth 1, no history). This script names its
           # variables as $NAME, never with braces, so the render leaves it as it is.

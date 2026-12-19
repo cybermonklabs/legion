@@ -104,9 +104,7 @@ func Scale(n int) Profile { return Profile{name: "scale", issues: n} }
 
 // ProductionAt is Production's shape at n issues (productionAtLayout): its 25 projects P01 to P25,
 // each holding its production size scaled from 17,502 to n, the sizes summing to n, and its open
-// issues, trees and priority lists Production's scaled to n as Scale's are. The continuation cost
-// run of dispatch://INFRA-7641 seeds it at 178,440 issues, ten times the 17,844 production answered
-// on 2026-12-03, so its largest list holds 178,440 issues and P01 about 77,000. Its largest
+// issues, trees and priority lists Production's scaled to n as Scale's are. Its largest
 // project's ranks keep their numbers' order up to maxRankedNumber (147,763) issues, and Seed
 // refuses an n whose P01 would hold more.
 func ProductionAt(n int) Profile { return Profile{name: "production-at", issues: n} }

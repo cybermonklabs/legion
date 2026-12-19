@@ -28,18 +28,22 @@
 #                     active in pg_stat_activity at 30 reads in a row 1 s apart before the first
 #                     timed request, 5 before each later timed phase and each dirty group; all its
 #                     waits together within -quiet-wait, 45 minutes by default, past which it ends
-#                     with no verdict and the mode with 4), its timed phases at the head's
-#                     migrations with autovacuum on and no manual vacuum, each list's first
-#                     phase after a reading of relpages and relallvisible of public.issues, one
-#                     more first-page group a list (first-issues-dirty10, first-project-dirty10)
-#                     once a tenth of issues' heap pages are dirtied with autovacuum off on issues
-#                     alone (put back after each group, also when it failed; a share of pages not
-#                     all-visible outside 9% to 12% ends the run with 4), the wait of at most 10
-#                     minutes for one autovacuum of issues after the last group (its start, its
-#                     wait and the pages after it in summary.json; its elapsed time in the
-#                     PostgreSQL log, log_autovacuum_min_duration being 0 on issues meanwhile), its
-#                     measurements of the server's own executions and its judge over Dispatch's
-#                     access log, into cost/ (summary.json, report.md, table-counters.tsv,
+#                     with no verdict and the mode with 4). Then, for the largest list and then
+#                     P01's, its timed phases at the head's migrations with autovacuum on, each
+#                     list's first phase after a reading of relpages and relallvisible of
+#                     public.issues, the largest list's first pages in sort=rank
+#                     (first-issues-rank), and one more first-page group of the list
+#                     (first-issues-dirty10, first-project-dirty10) once a tenth of issues' heap
+#                     pages are dirtied with autovacuum off on issues alone (put back after each
+#                     group, also when it failed; a share of pages not all-visible outside 9% to
+#                     12% ends the run with 4); after the last group, the wait of at most 10
+#                     minutes for one autovacuum of issues (its start, its wait and the pages after
+#                     it in summary.json; its elapsed time in the PostgreSQL log,
+#                     log_autovacuum_min_duration being 0 on issues meanwhile). Only then its
+#                     measurements of the server's own executions, each window of which vacuums the
+#                     two continuation tables first, so no manual VACUUM of any table comes before a
+#                     timed phase or a dirty group; and its judge over Dispatch's access log. All of
+#                     it goes into cost/ (summary.json, report.md, table-counters.tsv,
 #                     pg-stat-wal.tsv, sizes.tsv), which reaches the bucket within a minute of
 #                     each write. Then the run's updates of issues on dispatch and how many of them
 #                     were heap-only, to issues-updates.tsv (issues_updates). With
@@ -56,8 +60,11 @@
 #                     carry it; the build record must name the head with a dirty tree. The run
 #                     writes the head it cloned and the patch's diff as applied (git diff of the
 #                     clone) to the bucket. Its expected end is `fail` (3): the judge's growth
-#                     verdict names the last page of the largest list reading 714 key rows where the
-#                     second page reads 2, while its latency groups are judged as any run's.
+#                     verdict of the largest list fails (summary.json's judge.growth), naming its
+#                     last page reading 714 key rows where the second page reads 2, while its
+#                     latency groups are judged as any run's. Any other verdict, a pass or a
+#                     failure of other groups alone, ends the mode with 4: the control then did not
+#                     show the growth it is there to show.
 #   tests             the internal/dispatch/api test binary and the cmd/dispatch test binary built at
 #                     the head, each run against the Job's own PostgreSQL 18 with the tests that
 #                     CONTINUATION_API_TESTS and CONTINUATION_CMD_TESTS name (space-separated names,
@@ -110,7 +117,8 @@
 # preflight that refused the data, a database that did not go quiet within continuation-cost's
 # -quiet-wait, a dirty group whose share of pages not all-visible lay outside 9% to 12% or whose
 # statement on issues failed, a window measured three times in vain, a named test that reported
-# SKIP or no verdict, a SQL hook's file the run could not copy or whose statement failed). The
+# SKIP or no verdict, a SQL hook's file the run could not copy or whose statement failed, a
+# negative control whose judge did not fail the largest list's growth verdict). The
 # manifest's podFailurePolicy ends the Job on 3 and 4; a reclaimed pod (any other status, a
 # signal's among them) runs again from the start. It writes each result to
 # CONTINUATION_BUCKET/CONTINUATION_RUN/ as it is made, with the pod's own Google identity (gcloud
@@ -133,6 +141,8 @@
 #   CONTINUATION_CPU_REQUESTED, CONTINUATION_MEMORY_BYTES  the CPU request and the memory limit, recorded
 #   CONTINUATION_WORK        default /scratch, the build scratch claim
 #   CONTINUATION_TEST_TIMEOUT  each test run's timeout, default 2h
+#   CONTINUATION_NODE        the node the pod runs on (the downward API's spec.nodeName), which
+#                            run.txt and cost/summary.json name
 #
 # The submitter renders the Job with yq (render reads the environment below and the mode's row of
 # render_mode, fills each ${NAME} string of continuation-job.yaml with yq's envsubst, and prints the
@@ -169,13 +179,15 @@
 set -Eeuo pipefail
 
 job_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=run-common.sh
+. "$job_dir/run-common.sh" continuation-run CONTINUATION
 hex40='^[0-9a-f]{40}$'
 # A gs:// URI of one object: the bucket, then the object's path of one part or more; no spaces.
 gs_object='^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)+$'
 pg_bin=/usr/lib/postgresql/18/bin
 # How long each start of Dispatch waits for its /healthz (setup_stack): the boot of the reset's
 # copy of the 178,440-issue seed states the rows SQL wrote before it listens, [placeholder] 30 min
-# at most, since no run has timed it (negative-control-4's waited out stack.sh's 120 s).
+# at most, past stack.sh's default of 120 s.
 continuation_healthz=1800
 built_test=TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer
 test_name='^Test[A-Za-z0-9_]+$'
@@ -183,7 +195,6 @@ api_rel=packages/envoy/internal/dispatch/api
 cmd_rel=packages/envoy/cmd/dispatch
 
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
-note() { printf 'continuation-run: %s\n' "$*" >&2; }
 
 # ---- render: the submitter's side ---------------------------------------------------------------
 
@@ -196,27 +207,24 @@ render_mode() {
     cost | negative-control)
       # class: the on-demand class: the run cannot resume, and one rerun from scratch would cost
       # its whole run (references/sizing.md, "Which class").
-      # deadline: about 4 h at most: the builds (envoy-dispatch, the listener, loadgen,
-      # nats-server; about 10 min in INFRA-7548's load runs); the seed of 178,440 issues by SQL with
-      # seed-finish's vacuum analyze, [measured] 4,372 s in run negative-control-1 and 6,288 s in
-      # negative-control-4, whose events also keep issue_last_event; for cost the base server's
-      # build and the built-server test (about 50 s once compiled in the issue pod); the reset's copy
-      # of the template and the boot of Dispatch on it, at most continuation_healthz (30 min);
-      # continuation-cost's waits for a quiet database, at most -quiet-wait (45 min) in all; the two
+      # deadline: 5 h, under the class's 43,200 s, for the builds (envoy-dispatch, the listener,
+      # loadgen, nats-server; about 10 min); the seed of 178,440 issues by SQL with seed-finish's
+      # vacuum analyze, up to about 105 min where its events also keep issue_last_event; for cost
+      # the base server's build and the built-server test; the reset's copy of the template and
+      # the boot of Dispatch on it, at most continuation_healthz (30 min); continuation-cost's
+      # waits for a quiet database, at most -quiet-wait (45 min) in all; the timed phases: 400
+      # first pages and the largest list's 200 in the one board order, each writing up to 714 key
+      # rows in up to about 2 s, 400 later pages and two walks of up to 714 pages per list; the two
       # dirty first-page groups (an update of a tenth of issues' pages, an analyze, a wait and 200
-      # first pages each) and the wait of at most 10 minutes for one autovacuum of issues; the
-      # timed phases: 400 first pages and the largest list's 200 in the one board order, each
-      # writing up to 714 key rows, [measured] at up to about 1.8 s in negative-control-1, 400 later
-      # pages and two walks of up to 714 pages per list; and
+      # first pages each) and the wait of at most 10 minutes for one autovacuum of issues; and
       # four windows of up to three tries, each up to a minute's wait for a pass and 22 s or more
-      # of settled readings. 5 h holds that, under the class's 43,200 s.
-      # cpu: a timed run, whose CPU request equals its limit (references/timing.md), as INFRA-7548's
-      # load mode, whose 16 it takes: Postgres, NATS, the listener, Dispatch and loadgen share the
-      # pod, and loadgen sends one request at a time. render also gives the pod template the label
-      # theorem.dev/cpu-qos "guaranteed" and deletes its runtimeClassName.
-      # memory: [placeholder] INFRA-7548's load mode's 32 GiB: Postgres's 1 GB of shared buffers,
-      # the seed's one transaction of 178,440 issues and their events, the page cache of the corpus
-      # and of the continuation tables, and the Go builds.
+      # of settled readings.
+      # cpu: a timed run, whose CPU request equals its limit (references/timing.md): Postgres,
+      # NATS, the listener, Dispatch and loadgen share the pod, and loadgen sends one request at a
+      # time.
+      # memory: [placeholder] 32 GiB: Postgres's 1 GB of shared buffers, the seed's one
+      # transaction of 178,440 issues and their events, the page cache of the corpus and of the
+      # continuation tables, and the Go builds.
       class=default deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi
       ;;
     copy)
@@ -333,34 +341,6 @@ render() {
 
 # ---- the Job's side: its end, its logs, its bucket ---------------------------------------------
 
-finished=false
-err_line="" err_cmd=""
-
-# copy_logs: every log the run has written so far (this script's, the stack's and the Job's
-# Postgres's) to the run's prefix as logs.tgz, so the run's own words outlive the pod, whose disk
-# goes with it. A copy that fails is said and changes nothing else.
-copy_logs() {
-  [ -n "${bucket:-}" ] && [ -d "${work:-}" ] || return 0
-  local dirs=() d
-  for d in out root/logs root/pg/log testpg; do [ ! -d "$work/$d" ] || dirs+=("$d"); done
-  ((${#dirs[@]} > 0)) || return 0
-  # The results already in the bucket (the archives, the gzipped access log) and the data
-  # directories stay out.
-  if tar -C "$work" --exclude='testpg/data' --exclude='*.tgz' --exclude='*.gz' -czf "$work/logs.tgz" "${dirs[@]}" 2>/dev/null &&
-    gcloud storage cp --quiet "$work/logs.tgz" "$bucket/logs.tgz" >/dev/null 2>&1; then
-    note "the logs are at $bucket/logs.tgz"
-  else
-    note "the logs could not be copied to $bucket/logs.tgz"
-  fi
-}
-
-# stop_test_pg: stops the Job's own Postgres, where the mode started one.
-stop_test_pg() {
-  [ -n "${test_pgdata:-}" ] || return 0
-  "$pg_bin/pg_ctl" -D "$test_pgdata" -m fast -w stop >/dev/null 2>&1 || true
-  test_pgdata=""
-}
-
 # stop_own_dispatch: stops the copy mode's own Dispatch, where it started one.
 stop_own_dispatch() {
   [ -n "${own_dispatch:-}" ] || return 0
@@ -377,53 +357,11 @@ stop_syncer() {
   syncer=""
 }
 
-# finish STATUS [WHY]: the run's end: stops what it started, copies the logs, and prints the last
-# line, `pass` with STATUS 0, or `fail: WHY` with STATUS 3 (the check ran and failed) or 4 (the
-# harness could not run it), and exits STATUS.
-finish() {
-  local status=$1 why=${2:-}
-  finished=true
+# stop_started: what the run started that its end stops (run-common.sh's finish and on_exit).
+stop_started() {
   stop_syncer
   stop_own_dispatch
   stop_test_pg
-  copy_logs
-  if ((status == 0)); then
-    printf 'continuation-run: %s pass\n' "$mode"
-  else
-    printf 'continuation-run: %s fail: %s\n' "$mode" "$why"
-  fi
-  exit "$status"
-}
-
-# fail WHY: the harness could not run the check.
-fail() {
-  note "FAILED: $*"
-  finish 4 "$*"
-}
-
-# on_exit: a run that stopped before its finish: a command that failed outside a test of its
-# status, or a signal. It says where, and keeps a signal's status, so a reclaimed pod still counts
-# against backoffLimit rather than ending the Job.
-on_exit() {
-  local rc=$?
-  [ "$finished" = false ] || return 0
-  finished=true
-  stop_syncer
-  stop_own_dispatch
-  stop_test_pg
-  copy_logs
-  printf 'continuation-run: %s fail: the run stopped at line %s (%s) with status %s\n' "$mode" "${err_line:-?}" "${err_cmd:-?}" "$rc"
-  ((rc >= 128)) || rc=4
-  exit "$rc"
-}
-
-# upload FILE...: each file to the run's prefix as it is made. A copy that fails ends the run: a run
-# whose results cannot leave the pod has failed (the bucket is where they outlive it).
-upload() {
-  local f
-  for f in "$@"; do
-    gcloud storage cp --quiet "$f" "$bucket/$(basename -- "$f")" >/dev/null || fail "could not copy $f to $bucket"
-  done
 }
 
 # sync_outputs DIR DEST: DIR to DEST (gcloud storage rsync) every minute until it is stopped, so each
@@ -439,84 +377,7 @@ sync_outputs() {
   done
 }
 
-# logged NAME CMD...: CMD with its output on this log and in $out/NAME.log; its status is the
-# caller's to read.
-logged() {
-  local name=$1
-  shift
-  "$@" 2>&1 | tee "$out/$name.log"
-  return "${PIPESTATUS[0]}"
-}
-
-# fetch_commit COMMIT: COMMIT in the clone, whole and alone (--depth 1), unless the clone holds it.
-fetch_commit() {
-  git -C "$src" cat-file -e "$1^{commit}" 2>/dev/null && return 0
-  local try
-  for try in 1 2 3 4 5; do
-    git -C "$src" fetch -q --depth 1 origin "$1" && return 0
-    sleep $((try * 10))
-  done
-  fail "could not fetch $1 from $(git -C "$src" remote get-url origin)"
-}
-
-# cgroup_reading: one line of the container's CPU quota and memory limit and peak as its cgroup
-# gives them (v2, else v1, which gVisor serves), beside what the manifest asked for.
-cgroup_reading() {
-  local cpu mem peak c=/sys/fs/cgroup
-  if [ -r "$c/cpu.max" ]; then
-    cpu=$(cat "$c/cpu.max")
-    mem=$(cat "$c/memory.max" 2>/dev/null || echo -)
-    peak=$(cat "$c/memory.peak" 2>/dev/null || echo -)
-  else
-    cpu="$(cat "$c/cpu/cpu.cfs_quota_us" 2>/dev/null || echo -) $(cat "$c/cpu/cpu.cfs_period_us" 2>/dev/null || echo -)"
-    mem=$(cat "$c/memory/memory.limit_in_bytes" 2>/dev/null || echo -)
-    peak=$(cat "$c/memory/memory.max_usage_in_bytes" 2>/dev/null || echo -)
-  fi
-  printf 'at=%s cpu_requested=%s cpu_limit=%s memory_limit_bytes=%s cgroup_cpu="%s" cgroup_memory_limit=%s cgroup_memory_peak=%s nproc=%s mem_total="%s"\n' \
-    "$(date -u +%FT%TZ)" "${CONTINUATION_CPU_REQUESTED:-?}" "$cpus" "${CONTINUATION_MEMORY_BYTES:-?}" "$cpu" "$mem" "$peak" \
-    "$(nproc)" "$(awk '/^MemTotal:/ { print $2, $3 }' /proc/meminfo)"
-}
-
 # ---- tests: the Job's own Postgres, the base server, test binaries, verdicts --------------------
-
-test_pg_port=5432
-
-# start_test_pg: the Job's own PostgreSQL 18, an initdb of its own on 127.0.0.1 alone, started with
-# the settings every CI Postgres service starts with: the command line that
-# .github/scripts/postgres-service-settings.sh --command prints, whose -c words reach the server
-# through pg_ctl -o. It sets test_db, the DISPATCH_TEST_DATABASE_URL of every test run, and records
-# the server's version, its extensions and its command line's settings. Dispatch's migrations
-# create vector, so a server without pgvector is refused.
-start_test_pg() {
-  local version extensions settings ci=$src/.github/scripts/postgres-service-settings.sh options
-  options=$(bash "$ci" --command) || fail "$ci --command printed no command line"
-  [[ $options == "postgres -c "* ]] || fail "$ci --command printed '$options', not a postgres command line"
-  options=${options#postgres }
-  test_pgdata=$work/testpg/data
-  mkdir -p -- "$work/testpg"
-  "$pg_bin/initdb" -D "$test_pgdata" -U postgres --auth=trust -E UTF8 --locale=C >"$work/testpg/initdb.log" 2>&1 ||
-    fail "initdb of the Job's Postgres failed (testpg/initdb.log)"
-  cat >>"$test_pgdata/postgresql.conf" <<EOF
-
-# continuation-run.sh: on 127.0.0.1 alone, no socket path; CI's settings are pg_ctl's -o.
-listen_addresses = '127.0.0.1'
-port = $test_pg_port
-unix_socket_directories = ''
-EOF
-  "$pg_bin/pg_ctl" -D "$test_pgdata" -o "$options" -l "$work/testpg/postgres.log" -w -t 120 start >/dev/null ||
-    fail "the Job's Postgres did not start (testpg/postgres.log)"
-  test_db="postgres://postgres@127.0.0.1:$test_pg_port/postgres?sslmode=disable"
-  version=$("$pg_bin/psql" -X -At -d "$test_db" -c 'select version()') || fail "the Job's Postgres answers no select version()"
-  [[ $version == "PostgreSQL 18"* ]] || fail "the Job's Postgres is '$version', not PostgreSQL 18"
-  extensions=$("$pg_bin/psql" -X -At -d "$test_db" -c "select name || ' ' || default_version from pg_available_extensions where name in ('vector', 'btree_gin', 'pg_stat_statements') order by name") ||
-    fail "the Job's Postgres lists no extensions"
-  grep -q '^vector ' <<<"$extensions" || fail "the Job's Postgres has no pgvector (vector), which Dispatch's migrations create"
-  settings=$("$pg_bin/psql" -X -At -d "$test_db" -c "select string_agg(name || '=' || setting, ' ' order by name) from pg_settings where source = 'command line'") ||
-    fail "the Job's Postgres lists no settings"
-  printf "version: %s\navailable extensions:\n%s\nstarted with: pg_ctl -o '%s' (.github/scripts/postgres-service-settings.sh --command)\nsettings from its command line: %s\n" \
-    "$version" "  ${extensions//$'\n'/$'\n  '}" "$options" "$settings" >"$out/testpg.txt"
-  upload "$out/testpg.txt"
-}
 
 # run_tests BIN DIR NAME TEST...: TEST... in one run of the test binary BIN, from the package
 # directory DIR, against the Job's Postgres; its -test.v output to $out/NAME.test.log and the
@@ -529,6 +390,7 @@ run_tests() {
     echo "$*"
   ))\$"
   note "$name: $*"
+  # shellcheck disable=SC2154 # start_test_pg (run-common.sh) sets test_db
   (cd -- "$dir" && DISPATCH_TEST_DATABASE_URL=$test_db \
     "$bin" -test.count=1 -test.v -test.timeout="$test_timeout" -test.run "$re") >"$out/$name.test.log" 2>&1 || rc=$?
   upload "$out/$name.test.log"
@@ -536,16 +398,6 @@ run_tests() {
     printf '%s\t%s\t%s\n' "$name" "$t" "$(test_verdict "$out/$name.test.log" "$t")" >>"$verdicts"
   done
   note "$name: the test binary exited $rc; $(awk -F '\t' -v n="$name" '$1 == n { printf "%s %s; ", $2, $3 }' "$verdicts")"
-}
-
-# test_verdict LOG TEST: TEST's verdict from its own top-level line of the -test.v output LOG: PASS,
-# FAIL or SKIP; SKIP too for a pass when a subtest of it skipped; none when the run printed no
-# verdict of it (a panic, a timeout, or no such test).
-test_verdict() {
-  awk -v t="$2" '
-    $1 == "---" && $2 == "SKIP:" && index($3, t "/") == 1 { sub_skip = 1 }
-    $1 == "---" && $3 == t { v = $2; sub(/:$/, "", v) }
-    END { if (v == "") v = "none"; else if (sub_skip && v == "PASS") v = "SKIP"; print v }' "$1"
 }
 
 # verdicts_of: the tests $verdicts holds sorted into failed (FAIL) and skipped (any other verdict
@@ -642,7 +494,7 @@ run_built_test() {
 # measure_cost URL PGFILE TOKENFILE CALLER LOG [ARG...]: loadgen continuation-cost against the
 # Dispatch at URL, the database PGFILE names, as the caller whose token TOKENFILE holds, judging the
 # access log LOG, into $out/cost, which reaches the bucket each minute while it runs and once at its
-# end; its output in $out/cost.log. It sets cost_rc to its status.
+# end, naming the node the pod runs on; its output in $out/cost.log. It sets cost_rc to its status.
 measure_cost() {
   local url=$1 pgfile=$2 tokenfile=$3 caller=$4 log=$5
   shift 5
@@ -651,7 +503,7 @@ measure_cost() {
   syncer=$!
   cost_rc=0
   logged cost "$lt/stack.sh" loadgen continuation-cost -url "$url" -pg-file "$pgfile" -token-file "$tokenfile" \
-    -caller "$caller" -log "$log" -out "$out/cost" "$@" || cost_rc=$?
+    -caller "$caller" -log "$log" -out "$out/cost" -node "$node" "$@" || cost_rc=$?
   stop_syncer
   gcloud storage rsync --quiet "$out/cost" "$bucket/cost" >/dev/null || fail "could not copy $out/cost to $bucket/cost"
   gzip -1 -c "$log" >"$out/dispatch.log.gz"
@@ -664,12 +516,17 @@ measure_cost() {
 
 # cost_verdict [WHY...]: the end of a mode that measured: 3 with the judge's failure, or with each
 # WHY (a failed test) beside a passing judge; 4 where continuation-cost gave no verdict, naming its
-# last words; else a pass.
+# last words; else a pass. The negative control ends with 3 only where the judge failed the growth
+# verdict of the largest list (cost/summary.json's judge.growth), and with 4 on any other verdict.
 cost_verdict() {
   local judge why
   judge=$(grep -E '^continuation-judge: (PASS|FAIL)' "$out/cost.log" | tail -n 1 || true)
   if [ -z "$judge" ]; then
     fail "loadgen continuation-cost exited $cost_rc and gave no verdict: $(grep -v '^[[:space:]]*$' "$out/cost.log" | tail -n 1) (cost.log)"
+  fi
+  if [ "$mode" = negative-control ] &&
+    ! jq -e '.judge.growth | any(.list == "issues" and (.failures | length) > 0)' "$out/cost/summary.json" >/dev/null 2>&1; then
+    fail "the negative control's judge did not fail the growth verdict of the largest list (cost/summary.json): ${judge#continuation-judge: }"
   fi
   why=$(printf '%s; ' "$@")
   why=${why%; }
@@ -774,7 +631,7 @@ issues_updates() {
 # tree. The build record goes to the bucket. Every start of Dispatch waits up to
 # continuation_healthz seconds for its /healthz (LOADTEST_DISPATCH_HEALTHZ_SECONDS): the reset's
 # copy of the seed holds 178,440 issues that SQL wrote, whose rows Dispatch's boot states before it
-# listens, and that took longer than stack.sh's default of 120 s in run negative-control-4.
+# listens, which takes longer than stack.sh's default of 120 s.
 setup_stack() {
   local built dirty want_dirty=false
   export LOADTEST_ROOT=$work/root LOADTEST_SRC=$src LOADTEST_PG_BINDIR=$pg_bin LOADTEST_GOMAXPROCS=$cpus
@@ -908,12 +765,7 @@ case $mode in
     ;;
 esac
 
-trap 'err_line=$LINENO err_cmd=$BASH_COMMAND' ERR
-trap on_exit EXIT
-# The script is the container's PID 1 (exec bash), which ignores a signal it has no handler for: a
-# Spot reclaim's SIGTERM ends it through on_exit, which copies logs.tgz, with 128 + 15, once the
-# command it is running returns (bash runs a trap between commands).
-trap 'exit 143' TERM INT
+set_end_traps
 
 head_commit=${CONTINUATION_COMMIT:-}
 run=${CONTINUATION_RUN:-}
@@ -924,6 +776,7 @@ sql_before=${CONTINUATION_SQL_BEFORE:-}
 sql_after=${CONTINUATION_SQL_AFTER:-}
 caller=${CONTINUATION_COPY_CALLER:-}
 cpus=${CONTINUATION_CPUS:-}
+node=${CONTINUATION_NODE:-}
 work=${CONTINUATION_WORK:-/scratch}
 test_timeout=${CONTINUATION_TEST_TIMEOUT:-2h}
 syncer="" own_dispatch="" built_verdict="" cost_rc=0 lt="" stack_json=""
@@ -941,6 +794,8 @@ umask 077
 bucket=$CONTINUATION_BUCKET/$run
 [[ $head_commit =~ $hex40 ]] || fail "CONTINUATION_COMMIT='$head_commit' is not a 40-hex commit"
 [[ $cpus =~ ^[1-9][0-9]*$ ]] || fail "CONTINUATION_CPUS='$cpus' is not a whole number of CPUs"
+[[ $node =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] ||
+  fail "CONTINUATION_NODE='$node' is not a node's name: the Job gives the container its node through the downward API (spec.nodeName)"
 case $mode in
   cost | negative-control)
     [[ $issues =~ ^[1-9][0-9]*$ ]] || fail "CONTINUATION_ISSUES='$issues' is not a positive count of issues, which $mode needs"
@@ -954,9 +809,9 @@ src=$(git -C "$job_dir" rev-parse --show-toplevel) || fail "this script's direct
 if [ ! -x "$pg_bin/postgres" ] || [ ! -x "$pg_bin/psql" ]; then fail "the image has no PostgreSQL 18 in $pg_bin"; fi
 command -v gcloud >/dev/null || fail "the image has no gcloud, which copies the results to $bucket"
 
-note "run $run: $mode at $head_commit, $cpus CPUs, results to $bucket"
-printf 'run=%s\nmode=%s\nhead_commit=%s\ncloned_head=%s\nissues=%s\napi_tests=%s\ncmd_tests=%s\ncopy_caller=%s\nstarted=%s\n%s\n' \
-  "$run" "$mode" "$head_commit" "$(git -C "$src" rev-parse HEAD)" "$issues" "$api_tests" "$cmd_tests" "$caller" "$(date -u +%FT%TZ)" "$(cgroup_reading)" >"$out/run.txt"
+note "run $run: $mode at $head_commit on the node $node, $cpus CPUs, results to $bucket"
+printf 'run=%s\nmode=%s\nhead_commit=%s\ncloned_head=%s\nnode=%s\nissues=%s\napi_tests=%s\ncmd_tests=%s\ncopy_caller=%s\nstarted=%s\n%s\n' \
+  "$run" "$mode" "$head_commit" "$(git -C "$src" rev-parse HEAD)" "$node" "$issues" "$api_tests" "$cmd_tests" "$caller" "$(date -u +%FT%TZ)" "$(cgroup_reading)" >"$out/run.txt"
 upload "$out/run.txt"
 
 case $mode in

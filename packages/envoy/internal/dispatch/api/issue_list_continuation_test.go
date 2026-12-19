@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -701,9 +702,15 @@ func requireKeyStatementTerms(t testing.TB, name, text string) {
 	}
 }
 
+// asynchronousCommitText is the statement a first page with continuation=true sends first in its
+// transaction, synchronous_commit off for that transaction alone. The tests hold its text rather
+// than the server's constant, so a server that turned the setting off otherwise, for the whole
+// session among others, fails them.
+const asynchronousCommitText = `select set_config('synchronous_commit', 'off', true)`
+
 // requireOneRead holds statements, those a first page with continuation=true sent, to reading the
 // list once (dispatch://INFRA-7641/spec, "The first page's statements"): between its BEGIN and its
-// COMMIT it sent issueContinuationAsyncCommitStatement, then want, in order, and nothing else; no
+// COMMIT it sent asynchronousCommitText, then want, in order, and nothing else; no
 // statement in the transaction writes but an insert into issue_continuations or
 // issue_continuation_keys, so the transaction its synchronous_commit off covers loses nothing else
 // to a crash; no statement before the BEGIN or after the COMMIT reads the issues or writes a
@@ -727,7 +734,7 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 			}
 		}
 	}
-	if want = append([]string{issueContinuationAsyncCommitStatement}, want...); !slices.Equal(between, want) {
+	if want = append([]string{asynchronousCommitText}, want...); !slices.Equal(between, want) {
 		t.Errorf("%s: between its BEGIN and its COMMIT the first page sent\n%s\nwant\n%s", label, abbreviatedAll(between), abbreviatedAll(want))
 	}
 	for index, statement := range statements {
@@ -1141,8 +1148,8 @@ func requireNothingKept(t testing.TB, label string, database *store.Store, opted
 // requireNoKeptList holds answer, a first page that keeps nothing, to the parts of that rule that
 // need no other request to compare with: no Link rel="next", no row in either continuation table,
 // no statement that names either continuation table, no key statement (keyStatements) and no
-// asynchronous commit (issueContinuationAsyncCommitStatement), which only a page with
-// continuation=true sends. It reports through Errorf alone.
+// asynchronous commit (asynchronousCommitText), which only a page with continuation=true sends. It
+// reports through Errorf alone.
 func requireNoKeptList(t testing.TB, label string, database *store.Store, answer continuationAnswer, keyStatements map[string]bool) {
 	t.Helper()
 	requireNoNextLink(t, label, answer.resp)
@@ -1157,7 +1164,7 @@ func requireNoKeptList(t testing.TB, label string, database *store.Store, answer
 			t.Errorf("%s: sent a statement of the continuation tables: …%s", label, abbreviatedStatement(statement.sent[at:]))
 		case keyStatements[statement.sent]:
 			t.Errorf("%s: sent a key statement: %s", label, abbreviatedStatement(statement.sent))
-		case statement.sent == issueContinuationAsyncCommitStatement:
+		case statement.sent == asynchronousCommitText:
 			t.Errorf("%s: turned synchronous_commit off", label)
 		}
 	}
@@ -1454,7 +1461,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 		}
 		proxy.ServeHTTP(w, r)
 	}))
-	t.Cleanup(held.Close)
+	testcleanup.Add(t, held.Close)
 
 	database := storetest.Open(t)
 	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
@@ -1487,7 +1494,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the write: %v", err)
 		}
-		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 		for _, write := range writes {
 			if err := write(tx); err != nil {
 				t.Fatalf("write: %v", err)
@@ -2657,8 +2664,10 @@ func TestTheNextLinkStandsBesideAnotherLinkValue(t *testing.T) {
 // maintenancePass, holds by SQL the row and its key rows gone, and sends the same token again; row
 // 9 moves the stored expires_at alone and sends the token its first page answered, whose own
 // expiry is still to come; row 10 re-encodes another expiry still to come, its row live. Rows 15,
-// 16 and 18 run last, as row 15 takes Member off PB's access list. Row 14 also sends a sort the
-// first page did not.
+// 16 and 18 run last, as row 15 takes Member off PB's access list. Row 13 also sends another
+// owner's token at a place at and past its list's total and on another route, each 400
+// PAGE_TOKEN_CALLER, since a row's owner is compared before its other fields. Row 14 also sends a
+// sort the first page did not.
 //
 // Base verdict: fails at the base commit (a request with page_token is answered as an offset page,
 // so every refusal of a token's row answers 200).
@@ -2853,7 +2862,6 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		refused(t, 11, "GET /api/v2/issues's token on the project route", member, routes[1].path+"?limit=40&page_token="+issues, http.StatusBadRequest, apicode.PageTokenInvalid)
 		refused(t, 11, "the project route's token on GET /api/v2/issues", member, issuesPath+"?limit=40&page_token="+project, http.StatusBadRequest, apicode.PageTokenInvalid)
 		refused(t, 11, "another project path's token", member, pbPath+"?limit=40&page_token="+project, http.StatusBadRequest, apicode.PageTokenInvalid)
-		refused(t, 11, "another route's token from another caller", owner, routes[1].path+"?limit=40&page_token="+issues, http.StatusBadRequest, apicode.PageTokenInvalid)
 	})
 
 	t.Run("row 12: a place outside the list", func(t *testing.T) {
@@ -2875,7 +2883,17 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 			list := lists[route.path]
 			refused(t, 13, "another owner's token on "+route.name, owner, list.target, http.StatusBadRequest, apicode.PageTokenCaller)
 			refused(t, 13, "another owner's token with changed filters on "+route.name, owner, targetWith(t, list.target, "status", "todo"), http.StatusBadRequest, apicode.PageTokenCaller)
+			for _, place := range []struct {
+				label string
+				place uint32
+			}{{"a place equal to total", uint32(list.total)}, {"a place above total", uint32(list.total) + 1}} {
+				at := list.token
+				at.Place = place.place
+				refused(t, 13, "another owner's token at "+place.label+" on "+route.name, owner, withToken(t, list.target, list.token, at), http.StatusBadRequest, apicode.PageTokenCaller)
+			}
 		}
+		refused(t, 13, "another owner's token of GET /api/v2/issues on the project route", owner,
+			routes[1].path+"?limit=40&page_token="+lists[routes[0].path].token.Encode(), http.StatusBadRequest, apicode.PageTokenCaller)
 	})
 
 	t.Run("row 14: another filter set", func(t *testing.T) {
@@ -3087,20 +3105,21 @@ func TestAContinuationBelongsToItsKeyOwner(t *testing.T) {
 }
 
 // TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously holds the transaction of a first
-// page with continuation=true, whose synchronous_commit it turns off
-// (issueContinuationAsyncCommitStatement), to writing nothing a crash may not lose
-// (dispatch://INFRA-7641/comment/e605c7d7-38d5-49f2-a154-df4b80056ad9): a caller by a cookie, by
-// a personal token, whose first use the request records in agent_tokens.last_used_at, and by a
-// broker token under DPoP, whose proof the request records in dpop_proofs, each reads the first
-// page of GET /api/v2/projects/{key}/issues?continuation=true. The caller's own write comes before
-// the transaction's BEGIN, and between its BEGIN and its COMMIT the first statement turns
-// synchronous_commit off and every write is an insert into issue_continuations or
-// issue_continuation_keys (requireOneRead).
+// page with continuation=true, whose synchronous_commit it turns off (asynchronousCommitText), to
+// writing nothing a crash may not lose (dispatch://INFRA-7641/spec, "The first page's
+// statements"): a caller by a cookie, by a personal token, whose first use the request records in
+// agent_tokens.last_used_at, and by a broker token under DPoP, whose proof the request records in
+// dpop_proofs, each reads the first page of GET /api/v2/projects/{key}/issues?continuation=true.
+// The caller's own write comes before the transaction's BEGIN, and between its BEGIN and its
+// COMMIT the first statement turns synchronous_commit off and every write is an insert into
+// issue_continuations or issue_continuation_keys (requireOneRead). Its negative control writes
+// agent_tokens on the page's own connection just before the key statement, inside the
+// transaction, and requires requireOneRead to fail naming that write.
 //
 // Base verdict: fails at the base commit (continuation=true is refused 400 QUERY_KEY_UNKNOWN).
 func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.T) {
 	t.Parallel()
-	trace := &speedTrace{}
+	trace := &continuationTrace{speedTrace: &speedTrace{}}
 	rig := newBrokerTokenRigOn(t, testServerOptions{clock: clocktest.Held(), tracer: trace})
 	corpus, err := issuelistseed.Seed(t.Context(), rig.database.Pool, issuelistseed.Scale(120))
 	if err != nil {
@@ -3150,6 +3169,40 @@ func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.
 			}
 		})
 	}
+
+	t.Run("negative control: a write of agent_tokens inside the transaction fails the check", func(t *testing.T) {
+		keyText := texts["plain_project_index_continued"]
+		ran := false
+		trace.setHook(func(hookCtx context.Context, connection *pgx.Conn, sql string, _ []any) {
+			if sql != keyText {
+				return
+			}
+			trace.setHook(nil)
+			if _, err := connection.Exec(hookCtx, `update agent_tokens set last_used_at = now()`); err != nil {
+				t.Errorf("control: write agent_tokens inside the first page's transaction: %v", err)
+				return
+			}
+			ran = true
+		})
+		trace.take()
+		request := newDispatchRequest(t, http.MethodGet, first, nil, person)
+		resp := rig.serve(request.WithContext(context.WithValue(request.Context(), countedRead{}, true)))
+		trace.setHook(nil)
+		statements, _ := trace.take()
+		if !ran {
+			t.Fatalf("the control's hook wrote nothing before the key statement")
+		}
+		if resp.Code != http.StatusOK || !hasNextLink(resp) {
+			t.Fatalf("the control's first page: status=%d next=%v body=%s, want 200 with rel=\"next\"", resp.Code, hasNextLink(resp), resp.Body.String())
+		}
+		failures := &collectedFailures{TB: t}
+		requireOneRead(failures, "the control", statements, want, false)
+		if !slices.ContainsFunc(failures.failures, func(failure string) bool { return strings.Contains(failure, "writes update agent_tokens") }) {
+			t.Errorf("requireOneRead passed a first page whose transaction wrote agent_tokens, or failed without naming the write: %q", failures.failures)
+		} else {
+			t.Logf("the check fails the control, as it must:\n  %s", strings.Join(failures.failures, "\n  "))
+		}
+	})
 }
 
 // TestAContinuedFirstPageKeepsItsAsynchronousCommitInsideItsTransaction holds the synchronous_commit
@@ -3157,8 +3210,10 @@ func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.
 // (dispatch://INFRA-7641/spec, "The first page's statements": for itself alone): on a database
 // whose own synchronous_commit is on, so a connection that sends no setting reads on, the pooled
 // connection that ran the page's transaction still reads synchronous_commit on once the page has
-// answered. A setting made for the whole session would stay on that connection for every later
-// statement of the server, and fails the read.
+// answered (requireOn). A setting made for the whole session would stay on that connection for
+// every later statement of the server, and fails the read: its negative control sets
+// synchronous_commit off for the session on the page's own connection, inside the page's
+// transaction, and requires requireOn to fail reading off.
 //
 // Base verdict: fails at the base commit (continuation=true is refused 400 QUERY_KEY_UNKNOWN).
 func TestAContinuedFirstPageKeepsItsAsynchronousCommitInsideItsTransaction(t *testing.T) {
@@ -3174,51 +3229,81 @@ func TestAContinuedFirstPageKeepsItsAsynchronousCommitInsideItsTransaction(t *te
 	}
 	rig := newContinuationRig(t, database, newFakeListenerServer(t, &fakeRoster{}))
 	pool := rig.served.deps.Store.Pool
-	setting := func(query func(ctx context.Context, sql string, args ...any) pgx.Row) string {
-		t.Helper()
+	setting := func(query func(ctx context.Context, sql string, args ...any) pgx.Row) (string, error) {
 		var value string
-		if err := query(ctx, `select current_setting('synchronous_commit')`).Scan(&value); err != nil {
-			t.Fatalf("read synchronous_commit: %v", err)
-		}
-		return value
+		err := query(ctx, `select current_setting('synchronous_commit')`).Scan(&value)
+		return value, err
 	}
-	if got := setting(pool.QueryRow); got != "on" {
-		t.Fatalf("control: a connection of the server's pool reads synchronous_commit %q before any page, want the database's on", got)
+	if got, err := setting(pool.QueryRow); err != nil || got != "on" {
+		t.Fatalf("control: a connection of the server's pool reads synchronous_commit %q (%v) before any page, want the database's on", got, err)
 	}
 
-	var served atomic.Uint32
-	rig.trace.setHook(func(_ context.Context, connection *pgx.Conn, sql string, _ []any) {
-		if namesContinuationTable(sql) {
+	// servePage serves the first page, running also, where set, on the connection of its
+	// transaction before the statement that keeps its list, and answers that connection's backend.
+	first := "/api/v2/projects/" + corpus.LargestProject + "/issues?limit=10&continuation=true"
+	servePage := func(t *testing.T, also func(connection *pgx.Conn)) uint32 {
+		t.Helper()
+		var served atomic.Uint32
+		rig.trace.setHook(func(_ context.Context, connection *pgx.Conn, sql string, _ []any) {
+			if !namesContinuationTable(sql) {
+				return
+			}
 			served.Store(connection.PgConn().PID())
+			if also != nil {
+				also(connection)
+			}
+		})
+		resp := rig.serve(t, issuelistseed.Login(1), first)
+		rig.trace.setHook(nil)
+		if resp.Code != http.StatusOK || !hasNextLink(resp) {
+			t.Fatalf("the first page: status=%d next=%v body=%s, want 200 with rel=\"next\"", resp.Code, hasNextLink(resp), resp.Body.String())
+		}
+		pid := served.Load()
+		if pid == 0 {
+			t.Fatal("no statement of the first page wrote the continuation tables, so no connection served its transaction")
+		}
+		return pid
+	}
+	// requireOn holds the connection of backend pid, idle in the server's pool, to reading
+	// synchronous_commit on. It reports through Errorf alone, so the control can hold it to failing.
+	requireOn := func(t testing.TB, pid uint32) {
+		t.Helper()
+		idle := pool.AcquireAllIdle(ctx)
+		defer func() {
+			for _, conn := range idle {
+				conn.Release()
+			}
+		}()
+		for _, conn := range idle {
+			if conn.Conn().PgConn().PID() != pid {
+				continue
+			}
+			if got, err := setting(conn.QueryRow); err != nil {
+				t.Errorf("read synchronous_commit on backend %d: %v", pid, err)
+			} else if got != "on" {
+				t.Errorf("the connection (backend %d) whose transaction kept the first page's list reads synchronous_commit %q after the page answered, want on: the page's setting outlived its transaction", pid, got)
+			}
+			return
+		}
+		t.Errorf("the connection (backend %d) whose transaction kept the first page's list is not idle in the server's pool among %d connections", pid, len(idle))
+	}
+
+	requireOn(t, servePage(t, nil))
+
+	t.Run("negative control: a setting made for the whole session fails the read", func(t *testing.T) {
+		pid := servePage(t, func(connection *pgx.Conn) {
+			if _, err := connection.Exec(ctx, `select set_config('synchronous_commit', 'off', false)`); err != nil {
+				t.Errorf("control: set synchronous_commit off for the session: %v", err)
+			}
+		})
+		failures := &collectedFailures{TB: t}
+		requireOn(failures, pid)
+		if !slices.ContainsFunc(failures.failures, func(failure string) bool { return strings.Contains(failure, `synchronous_commit "off"`) }) {
+			t.Errorf("requireOn passed a connection whose session holds synchronous_commit off, or failed without reading off: %q", failures.failures)
+		} else {
+			t.Logf("the check fails the control, as it must:\n  %s", strings.Join(failures.failures, "\n  "))
 		}
 	})
-	first := "/api/v2/projects/" + corpus.LargestProject + "/issues?limit=10&continuation=true"
-	resp := rig.serve(t, issuelistseed.Login(1), first)
-	rig.trace.setHook(nil)
-	if resp.Code != http.StatusOK || !hasNextLink(resp) {
-		t.Fatalf("the first page: status=%d next=%v body=%s, want 200 with rel=\"next\"", resp.Code, hasNextLink(resp), resp.Body.String())
-	}
-	pid := served.Load()
-	if pid == 0 {
-		t.Fatal("no statement of the first page wrote the continuation tables, so no connection served its transaction")
-	}
-
-	idle := pool.AcquireAllIdle(ctx)
-	defer func() {
-		for _, conn := range idle {
-			conn.Release()
-		}
-	}()
-	for _, conn := range idle {
-		if conn.Conn().PgConn().PID() != pid {
-			continue
-		}
-		if got := setting(conn.QueryRow); got != "on" {
-			t.Errorf("the connection (backend %d) whose transaction kept the first page's list reads synchronous_commit %q after the page answered, want on: the page's setting outlived its transaction", pid, got)
-		}
-		return
-	}
-	t.Fatalf("the connection (backend %d) whose transaction kept the first page's list is not idle in the server's pool among %d connections", pid, len(idle))
 }
 
 // planSettings are the three planner settings a plain continued first page pins off for its key
@@ -3259,7 +3344,7 @@ func readPlanSettings(t testing.TB, ctx context.Context, connection *pgx.Conn) p
 // it, and every other statement of the request ran with baseline, the settings the connection held
 // before the transaction; where wantPinned is false (ancestor= or key=), no statement sets a
 // planner setting and every statement ran with baseline. The asynchronous commit
-// (issueContinuationAsyncCommitStatement) sets no planner setting, so it is held to baseline as
+// (asynchronousCommitText) sets no planner setting, so it is held to baseline as
 // any other statement. It reports through Errorf alone so a negative control can hold it to failing
 // and naming the statement.
 func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings, keyText string, wantPinned bool, baseline planSettings) {
@@ -3284,7 +3369,7 @@ func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings
 			}
 			continue
 		}
-		if !wantPinned && strings.Contains(entry.sql, "set_config") && entry.sql != issueContinuationAsyncCommitStatement {
+		if !wantPinned && strings.Contains(entry.sql, "set_config") && entry.sql != asynchronousCommitText {
 			t.Errorf("%s: statement %d sent a settings statement (%s), want none for a non-plain key statement", label, index, abbreviatedStatement(entry.sql))
 		}
 		if entry.settings != baseline {

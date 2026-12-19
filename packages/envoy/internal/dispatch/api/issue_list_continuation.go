@@ -98,11 +98,12 @@ type continuedFirstPage struct {
 // resolved, by the route's handler. Every statement of the page then runs in one REPEATABLE READ
 // transaction (readContinuedFirstPage), so the page and the kept keys read one snapshot and agree,
 // and the transaction commits before the status and the body are written: a commit that fails
-// answers its error, with no Link. A page read without route_status reads its items' route reach
-// after the commit, as the same page without continuation reads it after its page. Where the
-// transaction kept a continuation, the answer adds (Header().Add, so a Link value another layer
-// set stays beside it) Link: <the next target>; rel="next", whose token names the continuation,
-// the place after the page's last item and the row's expires_at.
+// answers its error, with no Link. After the commit its items take their route reach: under
+// route_status the roster's, else read as the same page without continuation reads it after its
+// page (enrichIssueListV2). Where the transaction kept a continuation, the answer adds
+// (Header().Add, so a Link value another layer set stays beside it) Link: <the next target>;
+// rel="next", whose token names the continuation, the place after the page's last item and the
+// row's expires_at.
 func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, owner string) {
 	ctx := r.Context()
 	var roster routeRoster
@@ -129,6 +130,10 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 		if items, ok = s.enrichIssueListV2(w, r, items); !ok {
 			return
 		}
+	} else {
+		for i := range items {
+			items[i].IssueRouteReach = roster.reach(items[i].Route)
+		}
 	}
 	if page.expires != nil {
 		token := continuation.Token{ID: row.id, Place: uint32(len(items)), Expires: *page.expires}
@@ -137,16 +142,13 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	WriteJSON(w, http.StatusOK, newIssueListPageV2(items, page.total, read.page))
 }
 
-// The transaction-local planner-pin statements wrapped around a plain first page's key statement
-// (and its routes form under route_status) in readContinuedFirstPage. Measured in explain-3 at
-// 178,440 issues (dispatch://INFRA-7641/comment/687aec65-b490-4198-926d-311b6af76dcd) and decided
-// in dispatch://INFRA-7641/comment/c666a1fd-313c-4aae-ab6a-c69552c47290 and spec v9
-// (dispatch://INFRA-7641/comment/6270ee83-674b-4990-8c52-5c5414ccf58e): with enable_seqscan,
-// enable_bitmapscan and enable_sort off for the key statement alone, Postgres read
-// issues_list_order or issues_project_list_order by an index-only scan with no sort in every heap
-// visibility state measured (0%, 10%, 50% and 58% of the pages not all-visible; 145 to 265 ms on
-// the whole list), where without them it took a sequential scan and an external sort at 50% and
-// 58% (529 to 607 ms).
+// The transaction-local planner-pin statements that underPlanPins sends around a plain first
+// page's key statement (and its routes form under route_status). With enable_seqscan,
+// enable_bitmapscan and enable_sort off, Postgres reads issues_list_order or
+// issues_project_list_order by an index-only scan with no sort however many of the heap's pages
+// are not all-visible; without them, where many are not, it plans a sequential scan and an
+// external sort of the whole list, which is slower (dispatch://INFRA-7641/spec, "The key statement
+// reads through the list-order indexes, under plan pins").
 //
 // Both statements use set_config(name, value, true), the transaction-local function form of
 // SET LOCAL, rather than SET/SET LOCAL/RESET, so no session state is ever bound.
@@ -187,87 +189,57 @@ const issueContinuationAsyncCommitStatement = `select set_config('synchronous_co
 
 // keyStatementTakesPins reports whether read's key statement (or its routes form under
 // route_status) runs under issueContinuationPinPlanStatement and
-// issueContinuationRestorePlanStatement (spec v9,
-// dispatch://INFRA-7641/comment/6270ee83-674b-4990-8c52-5c5414ccf58e): true for a plain list
-// (neither ancestor= nor key=), whose key statement reads issues_list_order or
-// issues_project_list_order in order with no sort; false under ancestor= or key=, whose key
-// statement starts from the tree or the named keys and sorts that small set, where disabling sort
-// could push the planner onto a full walk of the list-order index instead.
+// issueContinuationRestorePlanStatement: true for a plain list (neither ancestor= nor key=), whose
+// key statement reads issues_list_order or issues_project_list_order in order with no sort; false
+// under ancestor= or key=, whose key statement starts from the tree or the named keys and sorts
+// that small set, where disabling sort could push the planner onto a full walk of the list-order
+// index instead.
 func keyStatementTakesPins(read v2IssueListRead) bool {
 	return !read.filters.Ancestor && !read.filters.Key
+}
+
+// underPlanPins runs keyStatement, which sends read's key statement on tx, between
+// issueContinuationPinPlanStatement and issueContinuationRestorePlanStatement where read's list
+// takes them (keyStatementTakesPins), so the planner reads the list-order index in order and no
+// other statement of the page runs under those pins, and alone where it does not.
+func underPlanPins(ctx context.Context, tx pgx.Tx, read v2IssueListRead, keyStatement func() error) error {
+	if !keyStatementTakesPins(read) {
+		return keyStatement()
+	}
+	var seqScan, bitmapScan, sort string
+	if err := tx.QueryRow(ctx, issueContinuationPinPlanStatement).Scan(&seqScan, &bitmapScan, &sort); err != nil {
+		return err
+	}
+	if err := keyStatement(); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, issueContinuationRestorePlanStatement, seqScan, bitmapScan, sort)
+	return err
 }
 
 // readContinuedFirstPage reads, on tx, the first page of read's list, reading the list once, and,
 // only where more keys stand than the page takes, keeps the list as row's continuation
 // (dispatch://INFRA-7641/spec, "The first page's statements"). It never runs the page statement of
 // the same list without continuation=true. Its first statement turns synchronous_commit off for the
-// transaction (issueContinuationAsyncCommitStatement). Where keyStatementTakesPins(read) holds (a
-// plain list), the key statement (or its routes form under route_status) runs bracketed by
-// issueContinuationPinPlanStatement and issueContinuationRestorePlanStatement so the planner reads
-// the list-order index in order and no other statement of the request runs under those pins.
-// Without route_status the key statement is continuedText(false) (the index form
-// issuePlainIndexContinuedV2Query when read.index holds, else issueContinuedListingV2Query): it
-// filters and orders the keys of the whole list into one array, reads no summary, keeps the list
-// where its count is above the page's limit, and answers the count, the page's keys and the
-// continuation's expires_at. With route_status it is the key statement's routes form, which answers
-// the candidates' keys and routes in the list's order and writes nothing; once any plan pins have
-// been restored, the roster read before the transaction keeps the keys whose route stands in
-// route_status (keptRouteCandidates), and where more of them stand than the page takes, the kept
-// keys go as one array to the statement that keeps them (issueRouteStatusContinuedV2Query). Its
-// last statement reads the page's items by their keys (readPageSummaries), which the page answers
-// in the kept order (inKeptOrder), each under route_status with the roster's reach; a page that
-// holds no key reads none.
+// transaction (issueContinuationAsyncCommitStatement). The key statement then keeps the list:
+// without route_status by itself (keepContinuedList), and with route_status through the roster
+// read before the transaction (keepRouteStatusList). Its last statement reads the page's items by
+// their keys (readPageSummaries), which the page answers in the kept order (inKeptOrder); a page
+// that holds no key reads none.
 func readContinuedFirstPage(ctx context.Context, tx pgx.Tx, read v2IssueListRead, roster routeRoster, row issueContinuationRow) (continuedFirstPage, error) {
-	var page continuedFirstPage
-	var pageKeys []string
-	var candidates []v2IssueRouteCandidate
 	if _, err := tx.Exec(ctx, issueContinuationAsyncCommitStatement); err != nil {
 		return continuedFirstPage{}, err
 	}
-	pin := keyStatementTakesPins(read)
-	var prevSeqScan, prevBitmapScan, prevSort string
-	if pin {
-		// Disable seqscan, bitmapscan and sort for this plain key statement alone so the planner
-		// stays on the list-order index regardless of heap visibility state
-		// (dispatch://INFRA-7641/comment/687aec65-b490-4198-926d-311b6af76dcd).
-		if err := tx.QueryRow(ctx, issueContinuationPinPlanStatement).Scan(&prevSeqScan, &prevBitmapScan, &prevSort); err != nil {
-			return continuedFirstPage{}, err
-		}
-	}
-	var keyErr error
+	var page continuedFirstPage
+	var pageKeys []string
+	var err error
 	if read.routeStatus == "" {
-		var arguments []any
-		if read.index {
-			arguments = read.indexContinuedArguments(row)
-		} else {
-			arguments = append(append(read.arguments(true, 0, 0), read.page.Limit), row.arguments()...)
-		}
-		keyErr = tx.QueryRow(ctx, read.continuedText(false), arguments...).Scan(&page.total, &pageKeys, &page.expires)
+		page, pageKeys, err = keepContinuedList(ctx, tx, read, row)
 	} else {
-		candidates, keyErr = scanIssueRouteCandidatesV2(ctx, tx, read.continuedText(true), read.arguments(true, 0, 0), false)
+		page, pageKeys, err = keepRouteStatusList(ctx, tx, read, roster, row)
 	}
-	if keyErr != nil {
-		return continuedFirstPage{}, keyErr
-	}
-	if pin {
-		// Restore the three planner settings immediately after the key statement so keepIssueList
-		// and readPageSummaries run under the connection's original settings
-		// (dispatch://INFRA-7641/comment/c666a1fd-313c-4aae-ab6a-c69552c47290).
-		if _, err := tx.Exec(ctx, issueContinuationRestorePlanStatement, prevSeqScan, prevBitmapScan, prevSort); err != nil {
-			return continuedFirstPage{}, err
-		}
-	}
-	if read.routeStatus != "" {
-		kept := routeCandidateKeys(keptRouteCandidates(candidates, roster, read.routeStatus, 0))
-		page.total, pageKeys = len(kept), pageOf(kept, read.page).Items
-		if len(kept) > len(pageKeys) {
-			var err error
-			page.expires, err = keepIssueList(ctx, tx, v2IssueListBuiltByKey[v2IssueListTextKey{continued: true, keptKeys: true}],
-				append([]any{kept, read.viewer}, row.arguments()...))
-			if err != nil {
-				return continuedFirstPage{}, err
-			}
-		}
+	if err != nil {
+		return continuedFirstPage{}, err
 	}
 	if len(pageKeys) == 0 {
 		return page, nil
@@ -280,13 +252,60 @@ func readContinuedFirstPage(ctx context.Context, tx pgx.Tx, read v2IssueListRead
 	if !ok {
 		return continuedFirstPage{}, errFirstPageKeysUnread
 	}
-	if read.routeStatus != "" {
-		for i := range items {
-			items[i].IssueRouteReach = roster.reach(items[i].Route)
-		}
-	}
 	page.items = items
 	return page, nil
+}
+
+// keepContinuedList runs, on tx, the key statement of read's list without route_status under the
+// pins it takes (underPlanPins): continuedText(false), the index form
+// issuePlainIndexContinuedV2Query where read.index holds, else issueContinuedListingV2Query. The
+// statement filters and orders the keys of the whole list into one array, reads no summary, keeps
+// the list as row's continuation where its count is above the page's limit, and answers the count,
+// the page's keys and the continuation's expires_at, nil where it kept none.
+func keepContinuedList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, row issueContinuationRow) (continuedFirstPage, []string, error) {
+	var arguments []any
+	if read.index {
+		arguments = read.indexContinuedArguments(row)
+	} else {
+		arguments = append(append(read.arguments(true, 0, 0), read.page.Limit), row.arguments()...)
+	}
+	var page continuedFirstPage
+	var pageKeys []string
+	if err := underPlanPins(ctx, tx, read, func() error {
+		return tx.QueryRow(ctx, read.continuedText(false), arguments...).Scan(&page.total, &pageKeys, &page.expires)
+	}); err != nil {
+		return continuedFirstPage{}, nil, err
+	}
+	return page, pageKeys, nil
+}
+
+// keepRouteStatusList keeps, on tx, the list of read's route_status filter. The key statement's
+// routes form, continuedText(true), runs under the pins it takes (underPlanPins), answers the
+// candidates' keys and routes in the list's order and writes nothing; roster, read before the
+// transaction, keeps the keys whose route stands in route_status (keptRouteCandidates); and where
+// more of them stand than the page takes, they go as one array to the statement that keeps them
+// as row's continuation (issueRouteStatusContinuedV2Query). It answers the count of kept keys, the
+// page's keys and the continuation's expires_at, nil where it kept none.
+func keepRouteStatusList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, roster routeRoster, row issueContinuationRow) (continuedFirstPage, []string, error) {
+	var candidates []v2IssueRouteCandidate
+	if err := underPlanPins(ctx, tx, read, func() error {
+		var err error
+		candidates, err = scanIssueRouteCandidatesV2(ctx, tx, read.continuedText(true), read.arguments(true, 0, 0), false)
+		return err
+	}); err != nil {
+		return continuedFirstPage{}, nil, err
+	}
+	kept := routeCandidateKeys(keptRouteCandidates(candidates, roster, read.routeStatus, 0))
+	page := continuedFirstPage{total: len(kept)}
+	pageKeys := pageOf(kept, read.page).Items
+	if len(kept) > len(pageKeys) {
+		var err error
+		if page.expires, err = keepIssueList(ctx, tx, v2IssueListBuiltByKey[v2IssueListTextKey{continued: true, keptKeys: true}],
+			append([]any{kept, read.viewer}, row.arguments()...)); err != nil {
+			return continuedFirstPage{}, nil, err
+		}
+	}
+	return page, pageKeys, nil
 }
 
 // errFirstPageKeysUnread is readContinuedFirstPage's answer where its read by key answers fewer
@@ -367,17 +386,7 @@ func issuePlainIndexContinuedV2Query(oneProject bool, order v2Order) string {
 // them; then, in the key statement alone, the page's limit and the row's id, owner, route, path
 // and filters (issueContinuationRow.arguments).
 func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2IssueFilterTerms, routes bool, order v2Order) string {
-	param := nextParameters(issueListFiltersV2WithAccessParameters)
-	anchorParam, keyParam, pinnedJoin := "", "", ""
-	if f.Ancestor {
-		anchorParam = param()
-	}
-	if f.Key {
-		keyParam = param()
-	}
-	if pinned {
-		pinnedJoin = issuePinnedJoin(param())
-	}
+	param, anchorParam, keyParam, pinnedJoin := issueFilteredParameters(f, pinned)
 	columns := issueContinuedColumns
 	if routes {
 		columns = issueFilteredRouteColumns
@@ -395,11 +404,7 @@ func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2Issue
 			`where `+issueFilteredRowFilter(true)+issuePriorityTypeGuard+issueAdvancesTypeGuard)
 	}
 	if routes {
-		return `with recursive ` + with + `
-	select i.key, i.route
-	from filtered i
-	order by ` + order.terms() + `
-`
+		return issueFilteredRoutesText(with, order)
 	}
 	limit := param()
 	return `with recursive ` + with + `, ` + issueContinuedKeyWrite(param, limit, order)
@@ -519,8 +524,7 @@ func issueRouteStatusContinuedV2Query() string {
 }
 
 // issueContinuationWrite writes the terms of a statement that keep its materialized `listed` array
-// of ordered keys (dispatch://INFRA-7641/spec, "The tables", form `c7p3` measured in
-// dispatch://INFRA-7641/comment/687aec65-b490-4198-926d-311b6af76dcd). `continuation` inserts the
+// of ordered keys (dispatch://INFRA-7641/spec, "The tables"). `continuation` inserts the
 // issue_continuations row, binding the next five parameters param names (the row's id, owner,
 // route, path and filters), with projects computed by the SQL expression projects, total the
 // cardinality of `listed.keys`, created_at the transaction's now() and expires_at that now() plus
@@ -530,10 +534,9 @@ func issueRouteStatusContinuedV2Query() string {
 //
 // The chunk rows (`chunks`) are cut from `listed.keys` in three levels of array slices — 80 times
 // continuation.ChunkSize (20,000), then 10 times continuation.ChunkSize (2,500), then
-// continuation.ChunkSize (250) — so chunk n holds places 250n to 250n+249. A slice of a
-// 178,440-key array copies the array, so taking 714 direct slices of `listed.keys` costs more than
-// slicing in three levels where no slice is taken of the whole array more than once a level
-// (measured in the profile of dispatch://INFRA-7641/comment/e0ade1e6-818f-4d35-96fd-9c46adf057b8).
+// continuation.ChunkSize (250) — so chunk n holds places 250n to 250n+249. A slice of the largest
+// list's array copies the array, so taking each chunk as a direct slice of `listed.keys` costs more
+// than slicing in three levels, where no slice is taken of the whole array more than once a level.
 func issueContinuationWrite(param func() string, more, projects string) string {
 	const (
 		chunkSize    = continuation.ChunkSize
@@ -614,12 +617,13 @@ func readIssueContinuationHeader(ctx context.Context, q queryer, id uuid.UUID) (
 // dispatch://INFRA-7641/spec ("The order of the refusals"), and false where they break none. The
 // token's own expiry is judged first, so a token whose row the sweep has deleted, and a forged one
 // with a past expiry, answer that the list expired; then that the token names a row; then the
-// row's own expiry; then that the row is the token's and the request's: its expires_at the
-// token's, its route and project path the request's, and the token's place inside the list, above
-// 0 (the first page's) and below its total; then its owner; then its filters, the digest of the
-// request's query; and last that the caller may still read each project the list keeps, which
-// access.ProjectClause decides by an issue's project alone, so no page counts or links past an
-// issue the caller may no longer read.
+// row's own expiry; then its owner, before any other field of the row is compared, so a caller that
+// holds another caller's token learns nothing of that list, its total included, by changing the
+// place; then that the row is the token's and the request's: its expires_at the token's, its route
+// and project path the request's, and the token's place inside the list, above 0 (the first page's)
+// and below its total; then its filters, the digest of the request's query; and last that the
+// caller may still read each project the list keeps, which access.ProjectClause decides by an
+// issue's project alone, so no page counts or links past an issue the caller may no longer read.
 func (header issueContinuationHeader) refusal(r *http.Request, token continuation.Token, owner string, viewer model.Viewer) (code apicode.Code, message string, refused bool) {
 	switch {
 	case !token.Expires.After(header.now):
@@ -628,11 +632,11 @@ func (header issueContinuationHeader) refusal(r *http.Request, token continuatio
 		return apicode.PageTokenInvalid, pageTokenInvalidMessage, true
 	case !header.expiresAt.After(header.now):
 		return apicode.PageTokenExpired, pageTokenExpiredMessage, true
+	case *header.owner != owner:
+		return apicode.PageTokenCaller, pageTokenCallerMessage, true
 	case !header.expiresAt.Equal(token.Expires) || *header.route != r.Pattern || *header.path != r.PathValue("key") ||
 		token.Place == 0 || int64(token.Place) >= int64(*header.total):
 		return apicode.PageTokenInvalid, pageTokenInvalidMessage, true
-	case *header.owner != owner:
-		return apicode.PageTokenCaller, pageTokenCallerMessage, true
 	case *header.filters != continuation.FilterDigest(v2QueryValues(r)):
 		return apicode.PageTokenFilters, pageTokenFiltersMessage, true
 	case !viewer.All && slices.ContainsFunc(header.projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) }):

@@ -53,6 +53,9 @@ create table issue_continuations (
   path text not null,
   filters text not null check (filters ~ '^[0-9a-f]{64}$'),
   projects text[] not null check (cardinality(projects) > 0),
+  -- total stays integer: it counts one list's issues, and it bounds a token's place, which the
+  -- token holds in 4 bytes.
+  -- squawk-ignore prefer-bigint-over-int
   total integer not null check (total > 0),
   created_at timestamptz not null,
   expires_at timestamptz not null,
@@ -64,6 +67,8 @@ create index issue_continuations_expires_at on issue_continuations (expires_at);
 
 create table issue_continuation_keys (
   continuation_id uuid not null references issue_continuations (id) on delete cascade,
+  -- chunk stays integer: it is a place in the list divided by 250, below total.
+  -- squawk-ignore prefer-bigint-over-int
   chunk integer not null check (chunk >= 0),
   keys text[] not null check (cardinality(keys) between 1 and 250),
   primary key (continuation_id, chunk)

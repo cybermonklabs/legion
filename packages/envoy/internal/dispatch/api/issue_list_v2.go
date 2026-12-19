@@ -145,17 +145,11 @@ type v2IssueFilterTerms struct {
 
 // v2IssueFilterTermsOf is the form of key statement whose terms a request needs, over a set of the
 // list's own filters with or without ancestor= or key= (filtered): the priority terms where it
-// names a level or none (priorities, unset); the advances terms where it names an `advances` id or
-// keyword (advances, none, some); and, over the plain list, the own= arm's in place of the other
-// where own is sent beside them. own= alone filters nothing (issueListAdvancesUnfiltered) and needs
-// no term.
-func v2IssueFilterTermsOf(filtered bool, priorities []int16, unset bool, advances []string, none, some, own bool) v2IssueFilterTerms {
-	terms := v2IssueFilterTerms{
-		Priority: len(priorities) > 0 || unset,
-		Advances: len(advances) > 0 || none || some,
-	}
-	terms.Own = terms.Advances && own && !filtered
-	return terms
+// names a level or none (namesPriority); the advances terms where it names an `advances` id or
+// keyword (namesAdvances); and, over the plain list, the own= arm's in place of the other where own
+// is sent beside them. own= alone filters nothing (issueListAdvancesUnfiltered) and needs no term.
+func v2IssueFilterTermsOf(filtered, namesPriority, namesAdvances, own bool) v2IssueFilterTerms {
+	return v2IssueFilterTerms{Priority: namesPriority, Advances: namesAdvances, Own: namesAdvances && own && !filtered}
 }
 
 // v2IssueFilterTermsForms are the forms of key statement the builder writes for a set: none, the
@@ -1321,28 +1315,13 @@ func issueFilteredSubjectsSeed(f v2IssueFilterSet) string {
 //	then in order: anchor text (if f.Ancestor), keys text[] (if f.Key),
 //	login text (if pinned), limit int and offset int (if !routes).
 func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool, order v2Order) string {
-	param := nextParameters(issueListFiltersV2WithAccessParameters)
-	anchorParam, keyParam := "", ""
-	if f.Ancestor {
-		anchorParam = param()
-	}
-	if f.Key {
-		keyParam = param()
-	}
-	pinnedJoin := ""
-	if pinned {
-		pinnedJoin = issuePinnedJoin(param())
-	}
+	param, anchorParam, keyParam, pinnedJoin := issueFilteredParameters(f, pinned)
 	startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, "$19", true)
 	terms := startTerms + `, ` +
 		issueFilteredMatchTerms("candidates i", pinnedJoin, chainTerm, routes, issueFilteredRouteColumns, "", true, true)
 
 	if routes {
-		return `with recursive ` + terms + `
-	select i.key, i.route
-	from filtered i
-	order by ` + order.terms() + `
-`
+		return issueFilteredRoutesText(terms, order)
 	}
 
 	const chain = "subjects_chain"
@@ -1365,6 +1344,35 @@ func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool, order 
 	select ` + columns + `
 	from listed join issues i on i.key = listed.key
 	` + issueKeyedSummaryJoins + `
+	order by ` + order.terms() + `
+`
+}
+
+// issueFilteredParameters names the parameters a filtered /api/v2 text binds after the viewer's
+// ($19), in the order the paged text binds them: the anchor (if f.Ancestor), the keys (if f.Key)
+// and the login of pinnedJoin, the join to the reader's pinned rows (if pinned, else ""). param
+// names each parameter after them.
+func issueFilteredParameters(f v2IssueFilterSet, pinned bool) (param func() string, anchorParam, keyParam, pinnedJoin string) {
+	param = nextParameters(issueListFiltersV2WithAccessParameters)
+	if f.Ancestor {
+		anchorParam = param()
+	}
+	if f.Key {
+		keyParam = param()
+	}
+	if pinned {
+		pinnedJoin = issuePinnedJoin(param())
+	}
+	return param, anchorParam, keyParam, pinnedJoin
+}
+
+// issueFilteredRoutesText is the routes text of a filtered /api/v2 read whose terms end in
+// `filtered`: the key and the route of each issue it keeps, in order, for a route_status read's
+// roster to choose from.
+func issueFilteredRoutesText(terms string, order v2Order) string {
+	return `with recursive ` + terms + `
+	select i.key, i.route
+	from filtered i
 	order by ` + order.terms() + `
 `
 }

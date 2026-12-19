@@ -863,7 +863,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	index := !filters.Pinned && !open && parent == "" && len(labels) == 0 && !namesPriority && !namesAdvances &&
 		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
 	read := v2IssueListRead{
-		filters: filterSet, order: order, terms: v2IssueFilterTermsOf(filterSet.hasFilter(), priorities, unsetPriority, advances, noAdvances, anyAdvances, filters.Own),
+		filters: filterSet, order: order, terms: v2IssueFilterTermsOf(filterSet.hasFilter(), namesPriority, namesAdvances, filters.Own),
 		common: common,
 		anchor: anchor, keys: keySet, projects: projects, statuses: statuses, viewer: viewerArg,
 		moved: filters.Moved, pinned: filters.Pinned, login: login,

@@ -4,15 +4,15 @@
 // in the tables issue_continuations and issue_continuation_keys, and each later page reads its own
 // part of that list by the page_token of the rel="next" link the page before it answered.
 //
-// The package holds the parts that more than the server reads: the page token's codec (Token,
-// DecodeToken), the statements a later page reads the tables with (HeaderStatement,
-// KeyRowsStatement), the link (NextTarget, NextLink) and the filter digest (FilterDigest), and the
-// chunk size and the life of a continuation. Beside them it holds CursorLink, the server's link of
-// a list that keeps a cursor of its own (changed_after), which leaves out the paging keys
-// NextTarget leaves out. The api package's handlers write and read them, the built-server test of
-// cmd/dispatch reads the tokens and links a server answers, and the load client of loadtest
-// follows those links and measures those statements, so it imports nothing of
-// internal/dispatch/api.
+// The package holds the page token's codec (Token, DecodeToken), the statements a later page
+// reads the tables with (HeaderStatement, KeyRowsStatement), and the chunk size and the life of a
+// continuation, which more than the server reads: the built-server test of cmd/dispatch decodes
+// the tokens a server answers and encodes changed ones, and the load client of loadtest pages at
+// the chunk size within a continuation's life and measures those statements, so neither imports
+// internal/dispatch/api. Beside them it holds what only the api package reads: the link of a later
+// page (NextTarget, NextLink), the filter digest (FilterDigest), which encodes the same query the
+// link does, and CursorLink, the link of a list that keeps a cursor of its own (changed_after),
+// which leaves out the paging keys NextTarget leaves out.
 package continuation
 
 import (

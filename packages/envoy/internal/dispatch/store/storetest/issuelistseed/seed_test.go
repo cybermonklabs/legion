@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -429,12 +430,12 @@ func TestTheProductionAtProfileScalesEveryProjectOfProduction(t *testing.T) {
 	}
 	checkCorpusReads(t, database, corpus, projects)
 
-	if _, err := Seed(ctx, database.Pool, ProductionAt(0)); err == nil {
-		t.Error("Seed wrote ProductionAt(0), a corpus of no issue")
+	if _, err := Seed(ctx, database.Pool, ProductionAt(0)); err == nil || !strings.Contains(err.Error(), "no profile") {
+		t.Errorf("Seed of ProductionAt(0), a corpus of no issue, ended with %v, want its refusal as no profile", err)
 	}
 	tooLarge := (maxRankedNumber+1)*productionIssues/productionSizes[0] + 2
-	if _, err := Seed(ctx, database.Pool, ProductionAt(tooLarge)); err == nil {
-		t.Errorf("Seed wrote ProductionAt(%d), whose largest project's ranks would not keep their numbers' order", tooLarge)
+	if _, err := Seed(ctx, database.Pool, ProductionAt(tooLarge)); err == nil || !strings.Contains(err.Error(), "the most whose ranks keep their numbers' order") {
+		t.Errorf("Seed of ProductionAt(%d) ended with %v, want its refusal of a largest project whose ranks would not keep their numbers' order", tooLarge, err)
 	}
 }
 

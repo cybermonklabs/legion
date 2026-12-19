@@ -19,6 +19,12 @@ go_library(
         "cloudsqlcpu.go",
         "codepaths.go",
         "continuation.go",
+        "continuation_client.go",
+        "continuation_cost.go",
+        "continuation_counters.go",
+        "continuation_db.go",
+        "continuation_judge.go",
+        "continuation_quiet.go",
         "copymeta.go",
         "curves.go",
         "curvetrend.go",
@@ -258,8 +264,9 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/listener",  # keep
-        # heaponly_test.go runs this script's heap-only-judge mode.
+        # heaponly_test.go runs this script's heap-only-judge mode, which sources run-common.sh.
         "job/issue-list-run.sh",  # keep
+        "job/run-common.sh",  # keep
     ],
     embed = [":loadtest_lib"],
     # Its optional database rows stay off (LEGION_TEST_PG_DSN empty): the target starts no server.
