@@ -20,7 +20,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -28,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/sjawhar/envoy/oauth2call"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/redirects"
@@ -348,13 +348,13 @@ func (r *Runtime) ensureCacheSandbox(ctx context.Context, name string, repo ghre
 	deadline := r.clock.Now().Add(r.bootTimeout)
 	for {
 		u, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 			manifest, err := encodeSandbox(r.cacheManifest(repo))
 			if err != nil {
 				return nil, err
 			}
 			created, err := r.sandboxClient().Create(ctx, manifest, metav1.CreateOptions{})
-			if apierrors.IsAlreadyExists(err) && r.clock.Now().Before(deadline) {
+			if fault.Kubernetes(fault.KubeSandboxCreate, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 				continue
 			}
 			if err != nil {
@@ -384,7 +384,7 @@ func (r *Runtime) ensureCacheSandbox(ctx context.Context, name string, repo ghre
 		uid := u.GetUID()
 		gone := func(ctx context.Context) (bool, error) {
 			current, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-			if apierrors.IsNotFound(err) {
+			if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 				return true, nil
 			}
 			return err == nil && current.GetUID() != uid, err
@@ -419,7 +419,7 @@ func (r *Runtime) writeCacheSecret(ctx context.Context, s *sandbox, repo ghrepo.
 		return fmt.Errorf("mint the token for %s: %w", repo, err)
 	}
 	existing, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, cacheSecretName(s.Name), metav1.GetOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
+	if err != nil && fault.Kubernetes(fault.KubeSecretGet, err).Class != fault.Gone {
 		return err
 	}
 	bearer := ""

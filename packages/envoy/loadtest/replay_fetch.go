@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // replay-fetch reads one project's issues, event logs, artifact listings and document texts from
@@ -547,12 +549,13 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 	return counts, writeFileAtomic(filepath.Join(out, bundleMetaFile), append(metaJSON, '\n'))
 }
 
-// issueNumber is the integer after the dash of a project's issue key. A key that is not one of the
-// project's issue keys (isIssueKey) is refused, so the bundle keeps none, and named only in an issue
-// key's shape (shownKey): it is Dispatch's listing's.
+// issueNumber is the integer after the dash of a project's issue key, and an error where key is
+// no issue key of project (text.IsIssueKey): INFRA-007, infra-1 and legion/INFRA-1 among them. A
+// refused key is kept out of the bundle and named only in an issue key's shape (shownKey): it is
+// Dispatch's listing's.
 func issueNumber(project, key string) (int, error) {
 	n, err := strconv.Atoi(strings.TrimPrefix(key, project+"-"))
-	if err != nil || !isIssueKey(key) || !strings.HasPrefix(key, project+"-") || n < 1 {
+	if err != nil || !strings.HasPrefix(key, project+"-") || !text.IsIssueKey(key) {
 		return 0, fmt.Errorf("issue key %s is not %s-<number>", shownKey(key), project)
 	}
 	return n, nil

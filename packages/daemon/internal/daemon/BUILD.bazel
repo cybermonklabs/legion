@@ -88,7 +88,6 @@ go_library(
         "//packages/envoy/dispatchblocks",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
-        "//packages/envoy/listenerwire",
         "//packages/envoy/natsconn",
         "//packages/envoy/oauth2call",
         "//packages/envoy/pgdsn",

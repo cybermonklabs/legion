@@ -267,14 +267,6 @@
         "test": "print-devrelay.cmdMachineApprove.lookup"
       },
       {
-        "holder": "github.com/sjawhar/envoy/going.chatWireError",
-        "test": "print-going.chatWireError"
-      },
-      {
-        "holder": "github.com/sjawhar/envoy/going.chatWireErrorBody",
-        "test": "print-going.chatWireErrorBody"
-      },
-      {
         "holder": "github.com/sjawhar/envoy/internal/dispatch/githubapp.answerMessage struct{Message redact.RemoteText \"json:\\\"message\\\"\"}",
         "test": "print-githubapp.answerMessage"
       },
@@ -347,7 +339,7 @@
         "test": "print-notify.ErrRefusedByHolder"
       },
       {
-        "holder": "github.com/sjawhar/legion/daemon/internal/notify.ErrPublishDenied",
+        "holder": "github.com/sjawhar/legion/daemon/internal/fault.EnvoyPublishDenied",
         "test": "print-notify.ErrPublishDenied"
       },
       {
@@ -443,7 +435,7 @@
         "test": "print-dispatch.StaleDocument"
       },
       {
-        "holder": "github.com/sjawhar/legion/daemon/internal/notify.ErrMessageRefused",
+        "holder": "github.com/sjawhar/legion/daemon/internal/fault.EnvoyMessageRefused",
         "test": "print-notify.ErrMessageRefused"
       },
       {
@@ -5948,20 +5940,6 @@
       "production": "github.com/sjawhar/envoy/cmd/cipher-devrelay.cmdMachineApprove struct{RecordID string \"json:\\\"record_id\\\"\"; State redact.RemoteText \"json:\\\"state\\\"\"}: every printer at every placement"
     },
     {
-      "id": "print-going.chatWireError",
-      "requirement": "r2-held",
-      "package": "./going",
-      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/going.chatWireError",
-      "production": "github.com/sjawhar/envoy/going.chatWireError: every printer at every placement"
-    },
-    {
-      "id": "print-going.chatWireErrorBody",
-      "requirement": "r2-held",
-      "package": "./going",
-      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/going.chatWireErrorBody",
-      "production": "github.com/sjawhar/envoy/going.chatWireErrorBody: every printer at every placement"
-    },
-    {
       "id": "print-githubapp.answerMessage",
       "requirement": "r2-held",
       "package": "./internal/dispatch/githubapp",
@@ -6008,7 +5986,7 @@
       "requirement": "r2-held",
       "package": "github.com/sjawhar/legion/daemon/internal/notify",
       "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/notify.ErrMessageRefused",
-      "production": "github.com/sjawhar/legion/daemon/internal/notify.ErrMessageRefused: every printer at every placement (oauth2calltest.PrintTest)"
+      "production": "github.com/sjawhar/legion/daemon/internal/notify.ErrMessageRefused (fault.EnvoyMessageRefused): every printer at every placement (oauth2calltest.PrintTest)"
     },
     {
       "id": "print-ghbranch.pullRefusal.refused",
@@ -6620,48 +6598,6 @@
       }
     },
     {
-      "id": "going-status-line-coded",
-      "requirement": "r3-each-site",
-      "package": "./going",
-      "test": "TestAChatAnswerNamesItsStatusWithNoPhraseItWrote/coded",
-      "production": "going chatStatusError: a coded refusal names the status by its code and standard phrase (redact.StatusLine)",
-      "function": "github.com/sjawhar/envoy/going.chatStatusError",
-      "capture": "going.status-line/coded",
-      "mutation": {
-        "file": "packages/envoy/going/chat.go",
-        "preimage": "redact.StatusLine(response.StatusCode), decoded.Error.Code)",
-        "replacement": "response.Status, decoded.Error.Code)"
-      }
-    },
-    {
-      "id": "going-status-line-uncoded",
-      "requirement": "r3-each-site",
-      "package": "./going",
-      "test": "TestAChatAnswerNamesItsStatusWithNoPhraseItWrote/uncoded",
-      "production": "going chatStatusError: an uncoded refusal names the status by its code and standard phrase (redact.StatusLine)",
-      "function": "github.com/sjawhar/envoy/going.chatStatusError",
-      "capture": "going.status-line/uncoded",
-      "mutation": {
-        "file": "packages/envoy/going/chat.go",
-        "preimage": "HTTP %s\", redact.StatusLine(response.StatusCode))",
-        "replacement": "HTTP %s\", response.Status)"
-      }
-    },
-    {
-      "id": "going-status-line-frame",
-      "requirement": "r3-each-site",
-      "package": "./going",
-      "test": "TestAChatAnswerNamesItsStatusWithNoPhraseItWrote/frame",
-      "production": "going readChatStream: a frame that is not JSON names the status by its code and standard phrase (redact.StatusLine)",
-      "function": "github.com/sjawhar/envoy/going.readChatStream",
-      "capture": "going.status-line/frame",
-      "mutation": {
-        "file": "packages/envoy/going/chat.go",
-        "preimage": "redact.StatusLine(response.StatusCode)",
-        "replacement": "response.Status"
-      }
-    },
-    {
       "id": "embed-status-line-azure-coded",
       "requirement": "r3-each-site",
       "package": "./internal/dispatch/embed",
@@ -6881,8 +6817,8 @@
       "capture": "notify.status-line/role-holder-unread-404",
       "mutation": {
         "file": "packages/daemon/internal/notify/notify.go",
-        "preimage": "if response.StatusCode == http.StatusNotFound {\n\t\tif readErr != nil {\n\t\t\treturn holder, \"\", unreadAnswer(\"look up the holder of role \"+role, oauth2call.StatusLine(response.StatusCode)",
-        "replacement": "if response.StatusCode == http.StatusNotFound {\n\t\tif readErr != nil {\n\t\t\treturn holder, \"\", unreadAnswer(\"look up the holder of role \"+role, response.Status"
+        "preimage": "if readErr != nil {\n\t\t\t\treturn holder, \"\", unreadAnswer(\"look up the holder of role \"+role, oauth2call.StatusLine(response.StatusCode)",
+        "replacement": "if readErr != nil {\n\t\t\t\treturn holder, \"\", unreadAnswer(\"look up the holder of role \"+role, response.Status"
       }
     },
     {
@@ -8661,7 +8597,7 @@
       "requirement": "r3-each-site",
       "package": "github.com/sjawhar/legion/daemon/internal/notify",
       "test": "TestAListenerRefusalIsReadFromItsWordsAsTheyCame",
-      "production": "notify publishRefusal and RoleHolder: the listener's refusals decided on the body as it came (Answer.Decode)"
+      "production": "notify publishRefusal and RoleHolder: the listener's refusals decided on the body as it came (fault.EnvoyPublishFailure through oauth2call.Holds, fault.EnvoyRoleRefusalBody through Answer.Decode)"
     },
     {
       "id": "supervise-role-holder-state-words",
@@ -8934,7 +8870,7 @@
       "requirement": "r2-held",
       "package": "github.com/sjawhar/legion/daemon/internal/notify",
       "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/notify.ErrPublishDenied",
-      "production": "github.com/sjawhar/legion/daemon/internal/notify.ErrPublishDenied: every printer at every placement (oauth2calltest.PrintTest)"
+      "production": "github.com/sjawhar/legion/daemon/internal/notify.ErrPublishDenied (fault.EnvoyPublishDenied): every printer at every placement (oauth2calltest.PrintTest)"
     },
     {
       "id": "print-notify.SessionDeleted",

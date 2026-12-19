@@ -191,9 +191,12 @@ func fetchPullRequestPayload(ctx context.Context, waits pageClock, client *githu
 		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w", owner, repo, number, err)
 	}
 	if status == http.StatusNotFound || status == http.StatusGone {
-		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w (status %d)", owner, repo, number, ErrPullRequestNotFound, status)
+		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w: %w", owner, repo, number, ErrPullRequestNotFound, githubapp.NewStatusError(status, body))
 	}
 	if err := githubapp.CheckRepositoryResponse(status, header, body, owner+"/"+repo, pullPath); err != nil {
+		if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+			err = fmt.Errorf("%w: %w", err, githubapp.NewStatusError(status, body))
+		}
 		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w", owner, repo, number, err)
 	}
 	var payload pullRequestPayload

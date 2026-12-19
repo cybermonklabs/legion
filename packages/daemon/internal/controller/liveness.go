@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/redirects"
@@ -151,32 +152,22 @@ func (p *Prober) Probe(ctx context.Context, session string) Liveness {
 	}
 	defer response.Body.Close()
 	read, readErr := oauth2call.ReadAnswer(response, 1<<20)
-	if response.StatusCode == http.StatusNotFound {
-		// A 404 whose body could not be read to its end may have named an unresponsive holder,
-		// which is not gone, so what it said is unknown: a reset mid-body is no answer that the
-		// controller is gone.
-		if readErr != nil {
-			p.log.Warn("controller liveness: the Envoy listener's 404 to the controller role lookup could not be read to its end",
-				"url", p.shown, "session", session, "error", p.errorShown(readErr, nil))
-			return Unknown
-		}
-		// Only a JSON object with a non-empty error (listenerwire.RoleRefusal) says the role has no
-		// live holder: every listener release writes its role refusal that way, the earliest with no
-		// reason at all. A 404 of anything else — a proxy's page, an empty body, JSON of another
-		// shape — says nothing of the role, so it reads as unknown, as a body this probe cannot read
-		// does (dispatch://INFRA-2045 R5). A path under /v1 that the listener does not serve is no
-		// such 404: the listener's catch-all (registerV1Routes, packages/envoy/cmd/listener/api.go)
-		// answers it `{"error":"not found"}`, which this reads as gone. That body is a JSON object
-		// with an error and no reason, which is all the earliest listener's refusal carries, so
-		// nothing in the body tells the two apart, and reading it as unknown would read every
-		// refusal of that listener as unknown too. The error, the reason, the state and the holder
-		// are the listener's words, so they are compared as they came and logged as the rule reads
-		// them (listenerwire.RoleRefusalAs), and so is the body of a 404 that is no refusal
-		// (oauth2call.Answer.Words).
-		var refusal listenerwire.RoleRefusalAs[oauth2call.RemoteText, oauth2call.RemoteText, oauth2call.RemoteText]
-		if err := read.Decode(&refusal); err != nil || refusal.Error.IsEmpty() {
-			p.log.Warn("controller liveness: the Envoy listener's 404 to the controller role lookup is not its role refusal; the controller is left as it is",
-				"url", p.shown, "session", session, "body", read.Words())
+	answerKind, _ := fault.EnvoyStatus(fault.EnvoyControllerProbe, response.StatusCode)
+	if answerKind == fault.EnvoyRoleRefusal {
+		// The Envoy failure policy reads the 404 (fault.EnvoyRoleRefusalBody): a body that could not
+		// be read to its end, or that is no role refusal, says nothing of the role. The error, the
+		// reason, the state and the holder are the listener's words, so they are compared as they
+		// came and logged as the rule reads them (listenerwire.RoleRefusalAs), and so is the body of
+		// a 404 that is no refusal (oauth2call.Answer.Words).
+		refusal, failure := fault.EnvoyRoleRefusalBody(fault.EnvoyControllerProbe, read, false, readErr)
+		if failure.Class == fault.Transient {
+			if readErr != nil {
+				p.log.Warn("controller liveness: the Envoy listener's 404 to the controller role lookup could not be read to its end",
+					"url", p.shown, "session", session, "error", p.errorShown(readErr, nil))
+			} else {
+				p.log.Warn("controller liveness: the Envoy listener's 404 to the controller role lookup is not its role refusal; the controller is left as it is",
+					"url", p.shown, "session", session, "body", read.Words())
+			}
 			return Unknown
 		}
 		if refusal.HolderState.Equal(string(notify.StateUnresponsive)) {
@@ -188,10 +179,9 @@ func (p *Prober) Probe(ctx context.Context, session string) Liveness {
 			"url", p.shown, "session", session, "reason", refusal.Reason, "holderState", refusal.HolderState)
 		return Gone
 	}
-	if response.StatusCode != http.StatusOK {
-		// A redirect is an answer the client does not follow (NewProber), never a refusal.
+	if answerKind != fault.EnvoyWithBody {
 		reason := "the Envoy listener refused the controller role lookup"
-		if response.StatusCode >= 300 && response.StatusCode < 400 {
+		if answerKind == fault.EnvoyRedirect {
 			reason = "the Envoy listener answered the controller role lookup with a redirect, which the probe does not follow"
 		}
 		if p.token == "" && p.client.Transport == nil {
