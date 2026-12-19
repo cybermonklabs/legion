@@ -205,6 +205,13 @@ mkdir -p "$dgv_evidence/logs" "$dgv_evidence/playwright"
 # The work directory holds the worktrees, the builds, the Go tests' PostgreSQL and the file
 # store's data; the teardown removes it whatever the run did, and the evidence directory stays.
 dgv_work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-github-verified.XXXXXXXX")
+# The Go tests' PostgreSQL makes its unix socket in a short directory of its own, which the teardown
+# removes too: a unix socket path holds at most 107 bytes, and a long TMPDIR puts $dgv_work past it
+# (`Unix-domain socket path ".../pg-socket/.s.PGSQL.19091" is too long`).
+dgv_pg_socket_dir=$(umask 077 && mktemp -d /tmp/dgv-pg.XXXXXXXX) || {
+  rm -rf "$dgv_work"
+  refuse "could not create a private PostgreSQL socket directory in /tmp"
+}
 dispatch_tree=$dgv_work/dispatch-tree
 listener_tree=$dgv_work/listener-tree
 [ "$listener_commit" != "$dispatch_commit" ] || listener_tree=$dispatch_tree
@@ -325,7 +332,7 @@ teardown() {
     for tree in "${trees[@]}"; do
       [ ! -d "$tree" ] || repo_git worktree remove --force "$tree" >/dev/null 2>&1
     done
-    rm -rf "$dgv_work"
+    rm -rf "$dgv_work" "$dgv_pg_socket_dir"
     repo_git worktree prune >/dev/null 2>&1
   ) &
   commands=$!
@@ -749,12 +756,12 @@ postgres_start() {
     settings='-c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10'
     echo "this commit holds no $script: the server's settings are the five that file holds at main 8d2eb382: $settings"
   fi
-  mkdir -p "$dgv_work/locale" "$dgv_work/pg-socket"
+  mkdir -p "$dgv_work/locale"
   localedef -i en_US -f UTF-8 "$dgv_work/locale/en_US.utf8" || [ -f "$dgv_work/locale/en_US.utf8/LC_COLLATE" ]
   export LOCPATH="$dgv_work/locale:/usr/lib/locale"
   "$dgv_pg_bin/initdb" -D "$dgv_work/pg" -U postgres --auth=trust -E UTF8
   "$dgv_pg_bin/pg_ctl" -D "$dgv_work/pg" -l "$dgv_evidence/logs/postgres-server.log" -w -t 60 start \
-    -o "-c listen_addresses=127.0.0.1 -c port=$dgv_pg_port -c unix_socket_directories='$dgv_work/pg-socket' $settings"
+    -o "-c listen_addresses=127.0.0.1 -c port=$dgv_pg_port -c unix_socket_directories='$dgv_pg_socket_dir' $settings"
   "$dgv_pg_bin/psql" -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$dgv_pg_port" -U postgres -d postgres -At \
     -c 'select version()' \
     -c "create database locale_probe encoding 'UTF8' locale 'en_US.utf8' template template0" \
@@ -939,7 +946,7 @@ pw_run() {
 # functions, from every process a step starts. The worktrees' paths reach a step as its directory
 # or its arguments.
 export dgv_root dgv_caller_home dgv_evidence dgv_work dgv_pg_bin dgv_pg_port dgv_verified_dir
-export dgv_static_dir dgv_listener_bin dgv_store_dir dgv_step_log
+export dgv_static_dir dgv_listener_bin dgv_store_dir dgv_step_log dgv_pg_socket_dir
 export dgv_s3_port dgv_s3_grpc_port dgv_master_port dgv_master_grpc_port dgv_filer_port
 export dgv_filer_grpc_port dgv_volume_port dgv_volume_grpc_port
 export -f unexported judge repo_git fetch_commits add_tree toolchain dashboard static_build

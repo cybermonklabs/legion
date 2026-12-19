@@ -94,6 +94,7 @@ The run reaches no production database, bus, listener or secret, and uses no cre
 - the worktrees, the builds, the Go tests' PostgreSQL and the file store's data are under a work directory of the run's own in `TMPDIR`, which the teardown removes with the worktrees, whatever the run did
 
 - the Go tests run on a PostgreSQL 18 the run starts with the image's `initdb` in its work directory, on `127.0.0.1` at `DISPATCH_GITHUB_VERIFIED_PG_PORT`, as `DISPATCH_TEST_DATABASE_URL`.
+  Its unix socket is in a short directory of its own under `/tmp` (`mktemp -d /tmp/dgv-pg.XXXXXXXX`, made with `umask 077`), which the teardown removes with the work directory: a unix socket's path holds at most 107 bytes, and a long `TMPDIR` puts the work directory past it.
   Its settings are the words after `postgres` in what `.github/scripts/postgres-service-settings.sh --command` prints at the Dispatch commit, the file every CI PostgreSQL service's command line is held to; at `main` 8d2eb382 it prints `postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10`.
   At a commit without that file the run uses those five settings, and its `postgres` step's log says so.
   The image holds no `en_US.utf8` locale, and `TestTheMigrationRefusesADatabaseItCannotRead` creates databases in it, as production's database uses it.

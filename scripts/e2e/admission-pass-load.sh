@@ -163,12 +163,17 @@ upload() {
 
 pids=()
 pg_data=''
+# PostgreSQL's unix socket goes in a short directory of its own, which cleanup removes: a unix
+# socket path holds at most 107 bytes, and a long LOAD_WORK puts $work/sock past it.
+pg_socket_dir=$(umask 077 && mktemp -d /tmp/apl-pg.XXXXXXXX) ||
+  fail "prerequisites: could not create a private PostgreSQL socket directory in /tmp"
 cleanup() {
   local pid
   for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
   if [ -n "$pg_data" ]; then
     "$PGBIN/pg_ctl" --pgdata "$pg_data" --wait --mode fast stop >/dev/null 2>&1 || true
   fi
+  rm -rf "$pg_socket_dir"
 }
 trap cleanup EXIT
 
@@ -306,11 +311,11 @@ run_arm() {
   local arm=$1 test_name=$2 dir=$3 port=$pg_port status=0 nats_port commit=$head
   [ "$arm" = head ] || commit=$base
   rm -rf "$dir" "$work/pg" "$work/nats-store"
-  mkdir -p "$dir" "$work/sock" "$work/nats-store"
+  mkdir -p "$dir" "$work/nats-store"
   pg_data=$work/pg
   "$PGBIN/initdb" --pgdata "$pg_data" --username postgres --auth=trust --encoding=UTF8 --no-sync >"$dir/initdb.log" ||
     fail "$arm: initdb failed; see $dir/initdb.log"
-  "$PGBIN/pg_ctl" --pgdata "$pg_data" --log "$dir/postgres.log" --wait --timeout 300 --options "-p $port -k $work/sock \
+  "$PGBIN/pg_ctl" --pgdata "$pg_data" --log "$dir/postgres.log" --wait --timeout 300 --options "-p $port -k $pg_socket_dir \
     -c listen_addresses=127.0.0.1 -c max_connections=300 -c shared_buffers=2GB -c shared_preload_libraries=pg_stat_statements \
     -c pg_stat_statements.max=10000 -c track_activity_query_size=65536 -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c jit=off" start ||
     fail "$arm: PostgreSQL did not start; see $dir/postgres.log"
