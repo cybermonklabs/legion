@@ -592,7 +592,7 @@ harness_test(
 )
 
 # The two-build scenarios: dispatch_test's tests of one build tag, each against the earlier builds
-# it prepares itself (dispatch_build_test, packages/envoy/scripts/defs.bzl). The three twobuild
+# it prepares itself (dispatch_build_test, packages/envoy/scripts/defs.bzl). The two twobuild
 # scenarios share one inner test, the basebuild one has its own; both inners are ci-inner and
 # manual, so only these public tests run them. Each inherits the job's Postgres at
 # DISPATCH_TEST_DATABASE_URL and builds with the host go in the checkout (testcheckout), so each
@@ -605,7 +605,7 @@ harness_test(
 # a miss) and the run. release-comparison: the release route's population (a two-builds-previous
 # dispatch runs these with the previous build that dispatch names, TWO_BUILDS_PREVIOUS); the
 # same-build scenario is not in it, since it ran only on a merge group or the schedule.
-# merge-group-placement: the four are the work the two dispatch-two-builds jobs ran, in the merge
+# merge-group-placement: the three are the work the two dispatch-two-builds jobs ran, in the merge
 # group and never on a pull request, before the graph chose CI's work, and they keep that placement,
 # which is no hold: a pull request leaves them out, and every other run that reaches them runs them.
 # keep
@@ -624,9 +624,10 @@ go_tagged_inner(
 
 # The previous release: every test the twobuild tag adds, this tree beside the newest
 # legion-envoy-v* release in main's history (or the commit a release dispatch names), with the
-# first-rollout build for the one row that reads it, the keyed-write rollback build
-# (RETRY_ROLLBACK_COMMIT) for the rollback rows of TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback
-# and the rank-first build (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go.
+# first-rollout build, at owner lock protocol 0, for the owner lock refusal rows
+# (twobuild_owner_lock_test.go), the keyed-write rollback build (RETRY_ROLLBACK_COMMIT) for the
+# rollback rows of TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback and the rank-first
+# build (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
@@ -648,27 +649,6 @@ dispatch_build_test(
         "requires-network",
         "x86_64",
     ],
-)
-
-# The owner lock gate's boot row beside the first-rollout build, protocol 0, as the previous
-# build: beside the newest release the row skips (skipGateRowBeside), so it runs here, and the
-# target fails unless that one test passed.
-# keep
-dispatch_build_test(
-    name = "dispatch_twobuild_first_rollout_gate_test",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "first-rollout"},
-    data = _TWO_BUILD_DATA,
-    deadline = 1800,
-    env_inherit = ["GITHUB_SHA"],
-    inner = ":dispatch_twobuild_inner",
-    tags = [
-        "merge-group-placement",
-        "no-sandbox",
-        "release-comparison",
-        "requires-network",
-        "x86_64",
-    ],
-    test = "TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept",
 )
 
 # The decisions document against the base release at BASE_COMMIT
@@ -693,9 +673,9 @@ dispatch_build_test(
 
 # The same-build pairing: the twobuild tests again, with this tree's own build as the previous
 # build, so an assertion that holds only across a version boundary fails in the change that breaks
-# it rather than once a release carries that change. The first-rollout row skips here, since
-# DISPATCH_FIRST_ROLLOUT_BUILD is unset, the rank-first rows too, since DISPATCH_RANK_FIRST_BUILD
-# is unset, and so do the two owner lock gate rows, by the protocol this tree's build registers.
+# it rather than once a release carries that change. The owner lock refusal rows skip here, since
+# DISPATCH_FIRST_ROLLOUT_BUILD is unset, and so do the rank-first rows, since
+# DISPATCH_RANK_FIRST_BUILD is unset.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_same_test",

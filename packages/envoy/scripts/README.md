@@ -2066,9 +2066,8 @@ runs the scenario's inner test binary (the package's `go_test` compiled with the
 tag) through `bazel/go/wrapper.sh`: over the tag's tests, or over one named test, which
 `require-one-go-test-pass.sh` (the target `:require_one_go_test_pass`, which holds the Go SDK's
 `test2json`, `//bazel/go:test2json`) then requires to have passed alone, from the test2json events it
-writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. `//packages/envoy/cmd/dispatch` holds four:
-`dispatch_twobuild_previous_test`, `dispatch_twobuild_first_rollout_gate_test`,
-`dispatch_basebuild_test` and `dispatch_twobuild_same_test`.
+writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. `//packages/envoy/cmd/dispatch` holds three:
+`dispatch_twobuild_previous_test`, `dispatch_basebuild_test` and `dispatch_twobuild_same_test`.
 
 The runner resolves the declared `.bazelversion` runfile to the checkout and verifies that it is
 the git root. The targets run outside the sandbox and are external: their git history is not a
