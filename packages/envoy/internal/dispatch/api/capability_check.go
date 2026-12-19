@@ -64,7 +64,7 @@ func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, fmt.Errorf("begin the capability check's transaction: %w", err))
 		return
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if caller, err = caller.withViewer(ctx, tx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

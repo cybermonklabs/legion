@@ -161,7 +161,7 @@ func fillCapabilityMatrixAsks(t *testing.T, fill capabilityMatrixFill) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(fill.ctx)
+	defer func() { _ = tx.Rollback(fill.ctx) }()
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixAsksPrivate, brokerTestPerson, by); err != nil {
 		return err

@@ -65,7 +65,7 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the check's transaction: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	callerOf := func(name string, request *http.Request) ruleCaller {
 		caller, err := rig.served.callerOf(request)
 		if err != nil {

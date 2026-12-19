@@ -105,7 +105,7 @@ func capabilityFixture(t *testing.T) storetest.Filled {
 		if err != nil {
 			return err
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		by := model.Actor{Kind: "user", ID: brokerTestPerson}
 		if _, _, err := access.SetOwner(ctx, tx, deps.Events, privateTestProject, brokerTestPerson, by); err != nil {
 			return err
@@ -422,7 +422,7 @@ func (rig capabilityRig) makeCall(t *testing.T, class credentialClass, command s
 	if err != nil {
 		t.Fatalf("%s's call of %s: %v", class.name, command, err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	read, err := io.ReadAll(response.Body)
 	if err != nil {
 		t.Fatalf("read %s's call of %s: %v", class.name, command, err)

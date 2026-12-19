@@ -53,9 +53,11 @@ package api
 //     the family, outside every stop, that the route's judge does not name in a ruleAtCallOf takes
 //     an entry: cases, each "<tool>/<state>" of a case whose state makes it refuse, the tool bound
 //     to that route; or noFixture, why no fixture can produce its refusal; or noInput, the binding
-//     whose fixed body no planned step's inputs reach it from. A reason holds on every route of the
-//     rule. A rule another family's routes run too takes an entry in each family's literal, which
-//     the test merges. routeLayers' rules need none: the classes are their states.
+//     whose fixed body no planned step's inputs reach it from. A reason keyed by the rule alone
+//     holds on every route of the rule; one keyed "<METHOD> <pattern> <rule>" holds on that route
+//     alone, and takes precedence there. A rule another family's routes run too takes an entry in
+//     each family's literal, which the test merges. routeLayers' rules need none: the classes are
+//     their states.
 
 import (
 	"context"

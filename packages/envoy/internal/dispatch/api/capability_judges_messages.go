@@ -187,7 +187,7 @@ func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCa
 // the message (messageCorrectionRefusal), then the index the new body is planned into.
 func (s *server) judgeMessageEdit(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(editMessageInput)
-	actor, err := messageCorrectionActorOf(caller, input.Actor, messageSessionSent(step))
+	actor, err := correctionActorOf(caller.actor, caller.human, input.Actor, messageSessionSent(step))
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +217,7 @@ func (s *server) judgeMessageEdit(ctx context.Context, q queryer, caller ruleCal
 // (messageCorrectionRefusal).
 func (s *server) judgeMessageDelete(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input, _ := step.decoded.body.(actorInput)
-	actor, err := messageCorrectionActorOf(caller, input.Actor, messageSessionSent(step))
+	actor, err := correctionActorOf(caller.actor, caller.human, input.Actor, messageSessionSent(step))
 	if err != nil {
 		return nil, err
 	}
@@ -226,21 +226,6 @@ func (s *server) judgeMessageDelete(ctx context.Context, q queryer, caller ruleC
 		return nil, err
 	}
 	return nil, messageCorrectionRefusal(message, actor, "delete", "deleted")
-}
-
-// messageCorrectionActorOf is the writer correctionActor resolves for caller, supplied, the actor
-// the body names, and sent, the session parameter as the step sends it: the person a credential
-// holding the person scope acts for where neither it nor the body names a session (actingPerson),
-// and otherwise the caller requireActor resolves, which is requestWriter's (issueWriterOf).
-func messageCorrectionActorOf(caller ruleCaller, supplied *model.Actor, sent string) (model.Actor, error) {
-	if !credentialProvesSession(caller.actor) && !actorNamesWriter(supplied) && caller.credential.Holds(model.ScopePerson) {
-		if err := personScopeRefusal(caller.credential); err != nil {
-			return model.Actor{}, err
-		}
-		return actingPersonOf(caller.actor, sent)
-	}
-	writer, err := issueWriterOf(caller, supplied)
-	return writer.actor, err
 }
 
 // messageIndexRefusal is the refusal of the index a message's new body is planned into, where its

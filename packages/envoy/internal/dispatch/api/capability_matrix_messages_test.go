@@ -187,7 +187,7 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(fill.ctx)
+	defer func() { _ = tx.Rollback(fill.ctx) }()
 	if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixMessagesPrivate, brokerTestPerson, person); err != nil {
 		return err
 	}

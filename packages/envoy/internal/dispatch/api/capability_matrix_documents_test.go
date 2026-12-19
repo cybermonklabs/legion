@@ -175,7 +175,7 @@ func fillCapabilityMatrixDocuments(t *testing.T, fill capabilityMatrixFill) erro
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(fill.ctx)
+	defer func() { _ = tx.Rollback(fill.ctx) }()
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixDocumentsPrivate, brokerTestPerson, by); err != nil {
 		return err

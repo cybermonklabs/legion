@@ -146,7 +146,7 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(fill.ctx)
+	defer func() { _ = tx.Rollback(fill.ctx) }()
 	for number, holder := range map[int]model.Actor{
 		matrixPersonClaim: matrixClaimPerson, matrixPersonRelease: matrixClaimPerson,
 		matrixSessionClaim: matrixClaimSession, matrixSessionRelease: matrixClaimSession,

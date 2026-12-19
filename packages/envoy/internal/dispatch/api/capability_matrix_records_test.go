@@ -181,7 +181,7 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(fill.ctx)
+	defer func() { _ = tx.Rollback(fill.ctx) }()
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixRecordsPrivate, brokerTestPerson, by); err != nil {
 		return err
@@ -211,7 +211,7 @@ func writeMatrixLenses(t *testing.T, fill capabilityMatrixFill) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(fill.ctx)
+	defer func() { _ = tx.Rollback(fill.ctx) }()
 	person, key := model.Actor{Kind: "user", ID: brokerTestPerson}, matrixRecord(matrixLenses)
 	_, on, err := findEndUnderIssue(fill.ctx, tx, person, key, matrixLensSpec)
 	if err != nil {
