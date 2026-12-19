@@ -1245,6 +1245,92 @@ test("an approval request reached by j reads its documents at the key, and one p
   }
 });
 
+/** An approval request `id` of issue `key` for the document `lead` and the documents `others`. */
+function requestOf(
+  id: string,
+  key: string,
+  lead: string,
+  others: readonly string[] = []
+): InboxRow {
+  return inboxIssue(id, key, `Approve ${[lead, ...others].join(" and ")}?`, {
+    approval: {
+      artifact_id: lead,
+      documents: [lead, ...others].map((artifact_id) => ({
+        artifact_id,
+        name: `${artifact_id}.md`,
+        requested_version: 1,
+        version: 1,
+      })),
+      name: `${lead}.md`,
+      requested_version: 1,
+      version: 1,
+    },
+    approval_artifact: { name: `${lead}.md`, primary: true, project: "CORE", slug: lead },
+    kind: "approval",
+  });
+}
+
+test("a run of arrow steps through approval requests reads each selected request's documents once, joins a read still out on the way back, and reads none for a hovered or merely listed request", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const reads = serveApproval([
+    inboxIssue("ask-first", "CORE-1", "First question?"),
+    requestOf("request-a", "CORE-2", "a-lead", ["a-other"]),
+    requestOf("request-b", "CORE-3", "b-lead"),
+    requestOf("request-c", "CORE-4", "c-lead"),
+    requestOf("request-hovered", "CORE-5", "hovered-lead"),
+    requestOf("request-listed", "CORE-6", "listed-lead"),
+  ]);
+  const { unmount, queryClient } = renderInbox("/?item=ask-first");
+  try {
+    await waitFor(() =>
+      expect(rowIds()).toEqual([
+        "ask-first",
+        "request-a",
+        "request-b",
+        "request-c",
+        "request-hovered",
+        "request-listed",
+      ])
+    );
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-first"]));
+    await userEvent.setup().hover(shortRow("request-hovered"));
+    act(() => shortRow("ask-first").focus());
+    jest.useFakeTimers();
+    try {
+      const user = userEvent.setup({ advanceTimers: (ms) => jest.advanceTimersByTime(ms) });
+      const census: string[][] = [];
+      for (const [key, selected] of [
+        ["{ArrowDown}", "request-a"],
+        ["{ArrowDown}", "request-b"],
+        ["{ArrowDown}", "request-c"],
+        ["{ArrowUp}", "request-b"],
+      ] as const) {
+        const before = reads.artifacts.length;
+        await user.keyboard(key);
+        await onRealTurns(() => selectedIds()[0] === selected, `${selected} selected`);
+        census.push(reads.artifacts.slice(before).map(({ id }) => id));
+      }
+      expect(census, "the document reads each step sent, one step to a row").toEqual([
+        ["a-lead", "a-other"],
+        ["b-lead"],
+        ["c-lead"],
+        [],
+      ]);
+      expect(
+        reads.artifacts.map(({ id }) => id),
+        "every document read of the run: the way back joins the read still out, and the hovered and the merely listed request are read by none"
+      ).toEqual(["a-lead", "a-other", "b-lead", "c-lead"]);
+      // No step has stood still for the column to settle, so no request read a version.
+      expect(reads.versions).toEqual([]);
+    } finally {
+      realClock();
+    }
+  } finally {
+    unmount();
+    queryClient.clear();
+  }
+});
+
 async function paintApprovalResult(
   pane: HTMLElement,
   paint: (entries: readonly Partial<ElementPaint>[]) => void

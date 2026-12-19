@@ -8,7 +8,7 @@
 import { spyOn } from "bun:test";
 import { act } from "@testing-library/react";
 
-import { elementTimingObserver, spyOnRum } from "../../__tests__/first-screen-timing";
+import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/first-screen-timing";
 import {
   beginNamedPress,
   drawInboxOpenResult,
@@ -293,9 +293,10 @@ const TIMED_RESULT = '#main-content [data-inbox-thread="thread-1"]';
 
 /**
  * Timed Inbox opens of the thread `thread-1` on a shown page whose main content is `main`, under
- * a stand-in for Chromium's Element Timing observer that delivers no entry, so an open waits for
- * its paint until `restore`. `open` presses and watches the result as the Inbox does, with the
- * selected result's identifier prefix. Call `restore` in a `finally`.
+ * a stand-in for Chromium's Element Timing observer that delivers only the entries `paint` gives,
+ * so an open waits for its paint until then or until `restore`. `open` presses and watches the
+ * result as the Inbox does, with the selected result's identifier prefix. Call `restore` in a
+ * `finally`.
  */
 export function timedInboxOpens(main: HTMLElement) {
   const rum = spyOnRum("changed");
@@ -304,6 +305,7 @@ export function timedInboxOpens(main: HTMLElement) {
   timing.observe(location.pathname, observeBrowserTimings);
   startBrowserVisit(location.pathname, "/", "inbox", undefined);
   const stops: (() => void)[] = [];
+  const painted = new WeakSet<Element>();
   return {
     open(prefix: string): void {
       const press = beginNamedPress("dispatch.inbox.open", {
@@ -316,6 +318,21 @@ export function timedInboxOpens(main: HTMLElement) {
       const stop = drawInboxOpenResult(press, TIMED_RESULT, () => true, false, prefix);
       if (stop === undefined) throw new Error("The open's result is not watched.");
       stops.push(stop);
+    },
+    /** Has Chromium paint, at `renderTime`, every element of the main content that carries an
+     *  `elementtiming` and was not painted here before. */
+    paint(renderTime: number): void {
+      const fresh = [...main.querySelectorAll("[elementtiming]")].filter(
+        (element) => !painted.has(element)
+      );
+      for (const element of fresh) painted.add(element);
+      timing.emit(fresh.map((element) => elementPaint(element, renderTime)));
+    },
+    /** The context of each open mark sent so far. */
+    marks(): unknown[] {
+      return rum.mark.mock.calls
+        .filter(([name]) => name === "dispatch.inbox.open")
+        .map(([, context]) => context);
     },
     restore(): void {
       for (const stop of stops) stop();

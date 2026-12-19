@@ -93,12 +93,17 @@ test("a snippet withdrawn puts back the paragraph it replaced, tagged as it was 
   try {
     const body = view.container.querySelector<HTMLElement>(".dispatch-markdown") as HTMLElement;
     const paragraph = body.querySelector("p");
-    const identifier = paragraph?.getAttribute("elementtiming");
+    const identifier = paragraph?.getAttribute("elementtiming") ?? null;
+    expect(identifier, "the paragraph's identifier as the painter built it").toStartWith(PREFIX);
     await drawnFigure(view.container);
+    const watch = watchPaint(body);
     act(() => invalidateGitHubSnippets());
+    watch.taskEnded();
     expect(body.querySelectorAll("figure[data-github-snippet]").length).toBe(0);
     expect(body.querySelector("p") === paragraph).toBe(true);
-    expect(paragraph?.getAttribute("elementtiming")).toBe(identifier as string);
+    expect(paragraph?.getAttribute("elementtiming") ?? null).toBe(identifier);
+    expect(watch.retagged(), "writes of elementtiming to an element on the page").toEqual([]);
+    watch.stop();
   } finally {
     view.unmount();
     route.mockRestore();
