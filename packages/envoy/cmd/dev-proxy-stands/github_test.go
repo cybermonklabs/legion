@@ -145,11 +145,10 @@ func TestStandTokenLifetimeIsTheFlag(t *testing.T) {
 }
 
 // TestAStandTokenIsRefusedPastItsLifetime: --github-token-lifetime is how long each installation
-// token the GitHub stand mints lasts (its usage text, packages/envoy/scripts/README.md and
-// INFRA-3663 W2-P0's "the lifetime of the installation tokens the stand mints"), so a token is
-// answered while its expires_at is ahead and refused 401 once it has passed, as GitHub refuses
-// an installation token past its hour with "Bad credentials". A stand that honors a token past
-// its expiry cannot show a proof that a broker kept serving a token GitHub would refuse.
+// token the GitHub stand mints lasts (its usage text and packages/envoy/scripts/README.md), so a
+// token is answered while its expires_at is ahead and refused 401 once it has passed, as GitHub
+// refuses an installation token past its hour with "Bad credentials". A stand that honors a token
+// past its expiry cannot show a proof that a broker kept serving a token GitHub would refuse.
 func TestAStandTokenIsRefusedPastItsLifetime(t *testing.T) {
 	t.Parallel()
 	out := startStands(t, "--dir", t.TempDir(), "--installation", "acme=7", "--github-token-lifetime", "3s")
