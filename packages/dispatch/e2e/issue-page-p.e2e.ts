@@ -4220,3 +4220,52 @@ test("Pending changes stands left of Details open beside the new issue page, at 
     await alice.close();
   }
 });
+
+// The navigation the icon rail's foot opens is a modal drawer, so with Details open beside the new
+// page the drawer's backdrop lies over Details: none of Details' controls - its Close, its resize
+// handle - is the element drawn at its own centre while the drawer is open, at five widths.
+// SLOW(>=2s): the new page read at five widths with Details and the navigation open.
+test("the navigation drawer and its backdrop lie over Details open beside the new issue page", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Details under the drawer" });
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await gotoIssue(page, `/issues/${issue.key}`);
+    const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
+    const problems: string[] = [];
+    for (const width of COLUMN_WIDTHS) {
+      await resizeTo(page, { height: 900, width });
+      await openDetails(page);
+      await page.getByRole("button", { exact: true, name: "Open navigation" }).first().click();
+      await expect(navigation).toBeVisible();
+      const above = await page.evaluate(() => {
+        const details = document.querySelector("aside[data-details]");
+        const controls = {
+          "Details' Close": '[data-testid="details-close"]',
+          "Details' resize handle": 'aside[data-details] hr[aria-label="Resize margin"]',
+        };
+        return Object.entries(controls).flatMap(([name, selector]) => {
+          const control = document.querySelector(selector);
+          if (details === null || control === null) return [`no ${name} drawn`];
+          const box = control.getBoundingClientRect();
+          const top = document.elementFromPoint(
+            (box.left + box.right) / 2,
+            (box.top + box.bottom) / 2
+          );
+          return top !== null && details.contains(top) ? [`${name} is drawn over the drawer`] : [];
+        });
+      });
+      problems.push(...above.map((problem) => `${width}x900: ${problem}`));
+      await page.keyboard.press("Escape");
+      await expect(navigation).toBeHidden();
+    }
+    expect(problems).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});

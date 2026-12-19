@@ -1188,19 +1188,20 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         ) : null}
         {(isCompactViewport || issueFrame) && navigationOpen ? (
           <>
-            {/* A modal dialog, in the layer every modal dialog of the app takes (`z-40`): the
-                drawer comes before `<main>` in the document, so in a lower layer, or the same one
-                as the page's floats - the selection bar, a table's pinned header (`z-30`) - those
-                floats would be drawn over the drawer and the backdrop. */}
+            {/* A modal drawer stands with its backdrop above every panel and float of the page
+                (`z-50`, the highest layer any takes): the drawer comes before `<main>` in the
+                document, so at an equal layer what the page holds - Details, the selection bar,
+                the status corner - would be drawn over the backdrop and the drawer, and could be
+                pressed while the drawer is open. */}
             <div
               aria-hidden="true"
-              className={`fixed inset-0 z-40 ${backdrop50}`}
+              className={`fixed inset-0 z-50 ${backdrop50}`}
               onClick={() => setNavigationOpen(false)}
             />
             <aside
               aria-label="Navigation"
               aria-modal="true"
-              className={`fixed inset-y-0 left-0 z-40 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
+              className={`fixed inset-y-0 left-0 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
               ref={drawer.containerRef}
               role="dialog"
             >
