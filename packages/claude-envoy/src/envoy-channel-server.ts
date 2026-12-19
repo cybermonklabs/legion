@@ -2659,7 +2659,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       // The old id's own registration first: one still on the wire writes the record back after
       // this DELETE, and the id Claude Code has left stays registered with nothing heartbeating
       // it.
-      await deregister(previous)
+      await deregister(previous, undefined, LISTENER_CALL_TIMEOUT_MS)
     } catch (error) {
       // The session stays on the old id until a later tick retries, so the new
       // subject leaves the topic list; otherwise the next registration would
