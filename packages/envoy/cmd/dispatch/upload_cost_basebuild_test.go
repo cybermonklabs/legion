@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,16 +21,18 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // costShape is a document and a whole-document upload over it whose pairing costs most where the
-// pairing is weakest: many blocks of one content, or of one text and different attributes.
+// pairing is weakest: many blocks of one content, or of one text and different attributes, or a
+// reversal, whose change is the whole document.
 type costShape struct {
 	name, live, upload string
 }
 
-func costShapes() []costShape {
+func costShapes(t *testing.T) []costShape {
 	var table strings.Builder
 	table.WriteString("| Item | Value |\n| --- | --- |\n")
 	for row := range 2_000 {
@@ -45,12 +48,30 @@ func costShapes() []costShape {
 	for index := range 6_000 {
 		fmt.Fprintf(&code, "```lang%d\nsame code\n```\n\n", index)
 	}
+	unique := numberedParagraphs(6_000, func(index int) string { return fmt.Sprintf("Paragraph %d with words of its own.", index) })
+	twice := numberedParagraphs(6_000, func(index int) string { return fmt.Sprintf("Paragraph %d written twice.", index/2) })
+	most := mostShortParagraphs(t)
+	short := numberedParagraphs(most, shortParagraph)
+	tbd := numberedParagraphs(most, func(index int) string {
+		if index%10 == 9 {
+			return "TBD."
+		}
+		return shortParagraph(index)
+	})
 	return []costShape{
 		{name: "an unchanged table of 2,000 rows", live: table.String(), upload: table.String()},
 		{name: "6,000 equal paragraphs, their unique ends swapped", live: paragraphs("Start unique.", "End unique."), upload: paragraphs("End unique.", "Start unique.")},
 		{name: "4,000 named callouts of one body, a paragraph inserted", live: callouts.String(), upload: "Inserted.\n\n" + callouts.String()},
 		{name: "6,000 code blocks of one text in distinct languages, a paragraph inserted", live: code.String(), upload: "Inserted.\n\n" + code.String()},
 		{name: "6,000 code blocks of one text in distinct languages, the first and the last swapped", live: code.String(), upload: swapEnds(code.String())},
+		{name: "6,000 unique paragraphs, reversed", live: joinParagraphs(unique), upload: joinParagraphs(reversedParagraphs(unique))},
+		{name: "6,000 paragraphs of 3,000 texts each written twice, reversed", live: joinParagraphs(twice), upload: joinParagraphs(reversedParagraphs(twice))},
+		{name: fmt.Sprintf("%d short unique paragraphs, as many as one upload may hold, reversed", most), live: joinParagraphs(short), upload: joinParagraphs(reversedParagraphs(short))},
+		{
+			name:   fmt.Sprintf("%d short paragraphs, every tenth TBD., the first half's unique ones reversed", most),
+			live:   joinParagraphs(tbd),
+			upload: joinParagraphs(firstHalfReversed(tbd, "TBD.")),
+		},
 	}
 }
 
@@ -59,6 +80,74 @@ func swapEnds(markdown string) string {
 	blocks := strings.Split(strings.TrimRight(markdown, "\n"), "\n\n")
 	blocks[0], blocks[len(blocks)-1] = blocks[len(blocks)-1], blocks[0]
 	return strings.Join(blocks, "\n\n") + "\n"
+}
+
+// shortParagraph is a short paragraph of its own text, each as long as the others up to the
+// 100,000th, so that one paragraph measures what each adds to a document (mostShortParagraphs).
+// Its text holds no space: a space parts a paragraph's text into two inline nodes, which weigh
+// it a quarter more, so a document would hold a fifth fewer such paragraphs.
+func shortParagraph(index int) string {
+	return fmt.Sprintf("Short-%05d.", index)
+}
+
+// mostShortParagraphs is how many short paragraphs (shortParagraph) one upload may hold: as many
+// as both caps of a document, pmdoc.MaxDocumentBytes of markdown and pmdoc.MaxDocumentElements,
+// accept, each paragraph's bytes and weight, and what the document adds beside them, measured as
+// an upload's parse counts them (pmdoc.MeasureDocument). That many measure within both caps, and
+// one more past one of them; each server's upload of them is then taken (uploadTimes).
+func mostShortParagraphs(t *testing.T) int {
+	t.Helper()
+	measure := func(count int) pmdoc.DocumentSize {
+		return pmdoc.MeasureDocument(joinParagraphs(numberedParagraphs(count, shortParagraph)))
+	}
+	one, two := measure(1), measure(2)
+	elements, bytes := two.Elements-one.Elements, two.Bytes-one.Bytes
+	most := min((pmdoc.MaxDocumentElements-(one.Elements-elements))/elements, (pmdoc.MaxDocumentBytes-(one.Bytes-bytes))/bytes)
+	if size := measure(most); size.TooLong() || size.TooHeavy() {
+		t.Fatalf("%d short paragraphs measure %+v, past what one upload may send", most, size)
+	}
+	if size := measure(most + 1); !size.TooLong() && !size.TooHeavy() {
+		t.Fatalf("%d short paragraphs measure %+v, within what one upload may send, so %d is not the most", most+1, size, most)
+	}
+	return most
+}
+
+// numberedParagraphs is the texts of count paragraphs, text(index) each.
+func numberedParagraphs(count int, text func(index int) string) []string {
+	texts := make([]string, count)
+	for index := range texts {
+		texts[index] = text(index)
+	}
+	return texts
+}
+
+// joinParagraphs is markdown of one paragraph of each text, parted by blank lines.
+func joinParagraphs(texts []string) string {
+	return strings.Join(texts, "\n\n") + "\n"
+}
+
+// reversedParagraphs is texts in reverse order.
+func reversedParagraphs(texts []string) []string {
+	reversed := slices.Clone(texts)
+	slices.Reverse(reversed)
+	return reversed
+}
+
+// firstHalfReversed is texts with the texts of the first half other than repeated in reverse
+// order among the places they hold, each repeated text and the second half left where they
+// stand.
+func firstHalfReversed(texts []string, repeated string) []string {
+	upload := slices.Clone(texts)
+	var places []int
+	for index, text := range texts[:len(texts)/2] {
+		if text != repeated {
+			places = append(places, index)
+		}
+	}
+	for at, place := range places {
+		upload[place] = texts[places[len(places)-1-at]]
+	}
+	return upload
 }
 
 // uploadTimes writes each shape's live text as a document under binary on a database of its own,
@@ -115,11 +204,12 @@ func uploadTimes(t *testing.T, binary string, shapes []costShape) []time.Duratio
 }
 
 // A whole-document upload over the documents its pairing finds hardest - many blocks of one
-// content, and many of one text that differ in an attribute alone - takes at most twice the time
-// it takes under the base release, each timed on a server of its own in this one run, the
-// shortest of three uploads on each side (c-upload-ids, the cost).
+// content, many of one text that differ in an attribute alone, and reversals of unique and of
+// repeated paragraphs, up to as many as one upload may hold, whose change is the whole document -
+// takes at most twice the time it takes under the base release, each timed on a server of its
+// own in this one run, the shortest of three uploads on each side (c-upload-ids, the cost).
 func TestAReuploadCostsAtMostTwiceTheBase(t *testing.T) {
-	shapes := costShapes()
+	shapes := costShapes(t)
 	base := baseRelease(t)
 	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
 	atBase := uploadTimes(t, base, shapes)

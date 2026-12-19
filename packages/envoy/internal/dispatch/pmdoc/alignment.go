@@ -36,12 +36,23 @@ type alignedPair struct {
 // blockAlignment is the one alignment of an upload with the live document that the id carry and
 // the stand-ins read (alignUpload). pairs is keyed by the block of the compared live tree. classes
 // is the content class of each node of both trees, one class for each content. reads counts the
-// equality reads the alignment made.
+// equality reads the alignment made, charged the work its walks were charged within the budget,
+// and fellBack whether a step took its path past the budget.
 type blockAlignment struct {
-	pairs   map[*Node]alignedPair
-	classes map[*Node]int
-	reads   int
+	pairs    map[*Node]alignedPair
+	classes  map[*Node]int
+	reads    int
+	charged  int
+	fellBack bool
 }
+
+// alignBudget is the work one upload's alignment may spend on its walks (walkCharge, summed), past
+// which each later step pairs without a walk. Walks charged up to it take about 30 ms on one core,
+// so an upload, which aligns twice (the carry and the stand-ins), spends at most about 60 ms more
+// than a pass over its blocks, where a reupload of a large document takes 0.2 to 2 s; and no
+// upload of a version over the one before it, over 2,620 such pairs of 35 documents at the mix of
+// sizes production holds open, was charged more than 78,234, under 0.5% of it.
+const alignBudget = 1 << 24
 
 // alignUpload aligns next, an upload's tree as parsed, with live, the live document as the upload
 // writes it (StripAnchorMarks); written is the id the upload's markdown names for each block, by
@@ -68,8 +79,19 @@ type blockAlignment struct {
 // subsequence of its keys (alignSubGap), and last by the run rules, which keep a changed block of
 // one kind at its place as updateChildren does and stand in a block changed in place where no
 // other could stand there (runRule).
+//
+// The cost. The walks share one budget (alignBudget). Past it, a step pairs without a walk: the
+// anchors of a child list and of a gap are the longest increasing subsequence of its unique pairs
+// (increasingPlaces), and a sub-gap pairs its common ends and passes its middle to the run rule
+// without the blocks of keys on both sides of it, which take fresh ids. Unique pairs need no walk.
 func alignUpload(live, next *Node, written map[string]string) *blockAlignment {
+	return alignUploadWithin(live, next, written, alignBudget)
+}
+
+// alignUploadWithin is alignUpload with budget in place of alignBudget.
+func alignUploadWithin(live, next *Node, written map[string]string, budget int) *blockAlignment {
 	a := &aligner{
+		budget:  budget,
 		named:   map[*Node]string{},
 		namerOf: map[string]*Node{},
 		namers:  map[string]int{},
@@ -94,7 +116,7 @@ func alignUpload(live, next *Node, written map[string]string) *blockAlignment {
 		a.queue = a.queue[1:]
 		a.alignChildren(pair.live, pair.next, pair.carries)
 	}
-	return &blockAlignment{pairs: a.pairs, classes: a.classes, reads: a.reads}
+	return &blockAlignment{pairs: a.pairs, classes: a.classes, reads: a.reads, charged: a.charged, fellBack: a.fellBack}
 }
 
 // aligner is one run of alignUpload.
@@ -121,6 +143,11 @@ type aligner struct {
 	queue  []queuedPair
 	// keyIDs numbers the keys, so a subsequence compares numbers.
 	keyIDs map[blockKey]int
+	// budget is the work left for the walks, charged what they were charged and fellBack whether
+	// a step went past the budget, which leaves none.
+	budget   int
+	charged  int
+	fellBack bool
 }
 
 // queuedPair is a pair whose children are still to align, and whether the pairs found among them
@@ -310,7 +337,7 @@ func (a *aligner) pair(live, next *Node, pair alignedPair) {
 
 // alignChildren aligns the block children of a live parent with those of the uploaded parent it
 // pairs with; carries says whether the pairs it finds carry ids. The anchors are the unique pairs
-// among them that the longest common subsequence of all their keys keeps (frontSubsequence); every
+// among them that the longest common subsequence of all their keys keeps (anchors); every
 // other unique pair is a move, paired already and in no gap. The children between two anchors,
 // without the blocks of unique pairs, form a gap (alignGap).
 func (a *aligner) alignChildren(liveParent, nextParent *Node, carries bool) {
@@ -331,16 +358,47 @@ func (a *aligner) unpaired(run []*Node) []*Node {
 	return slices.DeleteFunc(slices.Clone(run), func(block *Node) bool { return a.unique[block] != nil })
 }
 
-// anchors is the pairs of the longest common subsequence of the keys of two runs (frontSubsequence)
-// that anchor says stand for each other, in order.
+// anchors is the pairs of the longest common subsequence of the keys of two runs (subsequence)
+// that anchor says stand for each other, in order. Past the budget it is the longest increasing
+// subsequence of the pairs of keys that occur once in each run and that anchor accepts.
 func (a *aligner) anchors(liveRun, nextRun []*Node, anchor func(live, next *Node) bool) []anchorPlace {
+	liveKeys, nextKeys := a.keyNumbers(liveRun), a.keyNumbers(nextRun)
+	places, walked := a.subsequence(nextKeys, liveKeys)
+	if !walked {
+		return increasingPlaces(onceInEach(liveKeys, nextKeys, func(place anchorPlace) bool {
+			return anchor(liveRun[place.live], nextRun[place.next])
+		}))
+	}
 	var anchors []anchorPlace
-	for _, place := range frontSubsequence(a.keyNumbers(nextRun), a.keyNumbers(liveRun)) {
+	for _, place := range places {
 		if anchor(liveRun[place.live], nextRun[place.next]) {
 			anchors = append(anchors, place)
 		}
 	}
 	return anchors
+}
+
+// onceInEach is the pairs of places of each key that occurs once in live and once in next and that
+// accept takes, in live's order.
+func onceInEach(live, next []int, accept func(anchorPlace) bool) []anchorPlace {
+	type seen struct{ count, at int }
+	inNext := make(map[int]seen, len(next))
+	for index, key := range next {
+		inNext[key] = seen{count: inNext[key].count + 1, at: index}
+	}
+	inLive := make(map[int]int, len(live))
+	for _, key := range live {
+		inLive[key]++
+	}
+	var places []anchorPlace
+	for index, key := range live {
+		if found := inNext[key]; found.count == 1 && inLive[key] == 1 {
+			if place := (anchorPlace{next: found.at, live: index}); accept(place) {
+				places = append(places, place)
+			}
+		}
+	}
+	return places
 }
 
 // alignGap aligns one gap. The keys that occur once on each side of it and that the longest
@@ -378,10 +436,11 @@ func (a *aligner) alignGap(liveGap, nextGap []*Node, carries bool) {
 }
 
 // alignSubGap pairs the common prefix and the common suffix of a sub-gap's keys, then the longest
-// common subsequence of what lies between them (frontSubsequence), and passes each run between
-// two pairs to the run rule. A pair of one key stands in where the sub-gap holds as many blocks
-// of that key on one side as on the other: where it holds more on one, the text cannot tell
-// which of them is the live one.
+// common subsequence of what lies between them (subsequence), and passes each run between two
+// pairs to the run rule. A pair of one key stands in where the sub-gap holds as many blocks of
+// that key on one side as on the other: where it holds more on one, the text cannot tell which of
+// them is the live one. Past the budget the middle pairs nothing, and goes to the run rule without
+// the blocks of the keys it holds on both sides, which no rule may pair at their place.
 func (a *aligner) alignSubGap(liveRun, nextRun []*Node, carries bool) {
 	if len(liveRun) == 0 || len(nextRun) == 0 {
 		return
@@ -408,20 +467,42 @@ func (a *aligner) alignSubGap(liveRun, nextRun []*Node, carries bool) {
 	for index := range prefix {
 		pairs = append(pairs, anchorPlace{next: index, live: index})
 	}
-	for _, place := range frontSubsequence(nextKeys[prefix:len(nextKeys)-suffix], liveKeys[prefix:len(liveKeys)-suffix]) {
+	liveMiddle, nextMiddle := liveKeys[prefix:len(liveKeys)-suffix], nextKeys[prefix:len(nextKeys)-suffix]
+	middle, walked := a.subsequence(nextMiddle, liveMiddle)
+	for _, place := range middle {
 		pairs = append(pairs, anchorPlace{next: place.next + prefix, live: place.live + prefix})
 	}
 	for index := suffix; index > 0; index-- {
 		pairs = append(pairs, anchorPlace{next: len(nextKeys) - index, live: len(liveKeys) - index})
 	}
+	run := func(live, next []*Node) ([]*Node, []*Node) { return live, next }
+	if !walked {
+		onBoth := map[int]bool{}
+		for _, key := range liveMiddle {
+			onBoth[key] = true
+		}
+		inNext := map[int]bool{}
+		for _, key := range nextMiddle {
+			inNext[key] = true
+		}
+		for key := range onBoth {
+			onBoth[key] = inNext[key]
+		}
+		unshared := func(blocks []*Node) []*Node {
+			return slices.DeleteFunc(slices.Clone(blocks), func(block *Node) bool { return onBoth[a.keyIDs[a.keys[block]]] })
+		}
+		run = func(live, next []*Node) ([]*Node, []*Node) { return unshared(live), unshared(next) }
+	}
 	liveFrom, nextFrom := 0, 0
 	for _, place := range pairs {
-		a.runRule(liveRun[liveFrom:place.live], nextRun[nextFrom:place.next], carries)
+		live, next := run(liveRun[liveFrom:place.live], nextRun[nextFrom:place.next])
+		a.runRule(live, next, carries)
 		count := counts[liveKeys[place.live]]
 		a.pair(liveRun[place.live], nextRun[place.next], alignedPair{kind: pairRepeated, standsIn: count[0] == count[1], carries: carries})
 		liveFrom, nextFrom = place.live+1, place.next+1
 	}
-	a.runRule(liveRun[liveFrom:], nextRun[nextFrom:], carries)
+	live, next := run(liveRun[liveFrom:], nextRun[nextFrom:])
+	a.runRule(live, next, carries)
 }
 
 // keyNumbers is the number of each block's key, in order.
@@ -445,7 +526,7 @@ func (a *aligner) keyNumbers(blocks []*Node) []int {
 // child equality factor when both ends are, and a run of blocks neither end keeps is passed. The
 // second decides which blocks stand in, each for a block changed in place where no other block
 // could stand in the same place (standInPlace). No two blocks of one key meet here: the
-// subsequence took every such pair.
+// subsequence took every such pair, or past the budget alignSubGap left them out.
 func (a *aligner) runRule(liveRun, nextRun []*Node, carries bool) {
 	// An uploaded block whose markdown names an id is placed by that id alone, never in place of
 	// another block.
@@ -588,13 +669,15 @@ func (a *aligner) sameChild(next, live normalizedChild) bool {
 	return slices.EqualFunc(next.text, live.text, func(x, y *Node) bool { return a.classes[x] == a.classes[y] })
 }
 
-// frontSubsequence is one longest common subsequence of the uploaded keys next and the live keys
-// live, as pairs of indexes in order, with ties taken from the front, over the keys both runs
-// hold: a key one run lacks can pair with nothing, so both runs are first read without such keys,
-// which leaves a rewrite of a long run of blocks a short walk (frontWalk).
-func frontSubsequence(next, live []int) []anchorPlace {
+// subsequence is one longest common subsequence of the uploaded keys next and the live keys live,
+// as pairs of indexes in order, with ties taken from the front, over the keys both runs hold: a
+// key one run lacks can pair with nothing, so both runs are first read without such keys, which
+// leaves a rewrite of a long run of blocks a short walk (frontWalk). The walk is charged against
+// the budget; one that would pass it answers false and spends the budget, so each later step
+// takes its path past the budget too.
+func (a *aligner) subsequence(next, live []int) ([]anchorPlace, bool) {
 	if len(next) == 0 || len(live) == 0 {
-		return nil
+		return nil, true
 	}
 	inLive := map[int]bool{}
 	for _, key := range live {
@@ -614,12 +697,34 @@ func frontSubsequence(next, live []int) []anchorPlace {
 			liveKept, liveAt = append(liveKept, key), append(liveAt, index)
 		}
 	}
-	pairs := frontWalk(nextKept, liveKept)
+	if len(nextKept) == 0 || len(liveKept) == 0 {
+		return nil, true
+	}
+	pairs, charge, within := frontWalk(nextKept, liveKept, a.budget)
+	if !within {
+		a.budget, a.fellBack = 0, true
+		return nil, false
+	}
+	a.budget -= charge
+	a.charged += charge
 	for index, place := range pairs {
 		pairs[index] = anchorPlace{next: nextAt[place.next], live: liveAt[place.live]}
 	}
-	return pairs
+	return pairs, true
 }
+
+// walkCharge is the charge of a walk over n and m keys at an edit distance d: at least the cells
+// and the snake steps of Myers' greedy layers up to d, since layer e spans at most 2e+1 diagonals
+// and the layers slide at most min(n, m) steps along each of the 2d+1 diagonals they span. A
+// reference that knows only d charges the same.
+func walkCharge(n, m, d int) int {
+	return (d+1)*(d+1) + (2*d+1)*min(n, m)
+}
+
+// walkCheckpoint is how many layers frontWalk computes again from each layer it keeps: it holds
+// one layer in walkCheckpoint and the walkCheckpoint layers of one stretch at a time, and computes
+// each layer twice.
+const walkCheckpoint = 64
 
 // frontWalk is one longest common subsequence of next and live with ties taken from the front:
 // the path a walk of the table of suffix lengths takes from the start, pairing two equal keys,
@@ -629,20 +734,30 @@ func frontSubsequence(next, live []int) []anchorPlace {
 // keys say which cells lie within e edits of the end (http://www.xmailserver.org/diff2.pdf,
 // section 3: along one diagonal the distance does not fall, so the cells within e edits are those
 // up to the furthest point the layer reaches). The walk needs the layers from the last to the
-// first, which a halving recomputes from checkpoints (reversedLayers.deliver), so it costs
-// O((n+m)·d·log d) time and O(d·log d) memory for a distance d.
-func frontWalk(next, live []int) []anchorPlace {
+// first, so it keeps every walkCheckpoint-th layer and computes each stretch again from the one
+// before it. It answers the pairs and the walk's charge (walkCharge), or false where the charge
+// would pass limit: it stops before the first layer whose charge does, so its work stays within
+// twice limit and a pass over the keys.
+func frontWalk(next, live []int, limit int) ([]anchorPlace, int, bool) {
 	n, m := len(next), len(live)
-	if n == 0 || m == 0 {
-		return nil
+	if walkCharge(n, m, 0) > limit {
+		return nil, 0, false
 	}
 	layers := reversedLayers{next: next, live: live}
-	first := layers.start()
-	distance, last := 0, first
+	last := layers.start()
+	kept := []greedyLayer{last}
+	distance := 0
 	var scratch [2][]int
 	for last.at(n-m) != n {
+		if walkCharge(n, m, distance+1) > limit {
+			return nil, 0, false
+		}
 		distance++
-		last = layers.advance(last, distance-1, distance, &scratch, false)
+		keep := distance%walkCheckpoint == 0
+		last = layers.advance(last, distance-1, distance, &scratch, keep)
+		if keep {
+			kept = append(kept, last)
+		}
 	}
 	pairs := make([]anchorPlace, 0, min(n, m))
 	i, j := 0, 0
@@ -652,26 +767,81 @@ func frontWalk(next, live []int) []anchorPlace {
 			i, j = i+1, j+1
 		}
 	}
-	layers.deliver(0, first, distance, func(e int, layer greedyLayer) {
-		snake()
-		switch {
-		case i == n:
-			j++
-		case j == m:
-			i++
-		default:
-			// Past the uploaded key, the walk stands at (i+1, j), which is (n-i-1, m-j) of the
-			// reversed keys: it keeps the longest length where that cell lies within e edits.
-			reached, diagonal := n-i-1, (n-i-1)-(m-j)
-			if furthest := layer.at(diagonal); furthest >= 0 && reached <= furthest {
-				i++
-			} else {
+	var stretch [walkCheckpoint][]int
+	held := make([]greedyLayer, 0, walkCheckpoint)
+	for checkpoint := (distance - 1) / walkCheckpoint; distance > 0 && checkpoint >= 0; checkpoint-- {
+		from, to := checkpoint*walkCheckpoint, min((checkpoint+1)*walkCheckpoint, distance)
+		held = append(held[:0], kept[checkpoint])
+		for e := from + 1; e < to; e++ {
+			layer := layers.step(held[len(held)-1], e, stretch[e-from])
+			stretch[e-from] = layer.furthest
+			held = append(held, layer)
+		}
+		for e := to - 1; e >= from; e-- {
+			snake()
+			switch {
+			case i == n:
 				j++
+			case j == m:
+				i++
+			default:
+				// Past the uploaded key, the walk stands at (i+1, j), which is (n-i-1, m-j) of the
+				// reversed keys: it keeps the longest length where that cell lies within e edits.
+				reached, diagonal := n-i-1, (n-i-1)-(m-j)
+				if furthest := held[e-from].at(diagonal); furthest >= 0 && reached <= furthest {
+					i++
+				} else {
+					j++
+				}
 			}
 		}
-	})
+	}
 	snake()
-	return pairs
+	return pairs, walkCharge(n, m, distance), true
+}
+
+// increasingPlaces is the longest run of places, read in their order (the live order), whose
+// uploaded indexes increase, with ties taken from the front: with S(x) the length of the longest
+// such run that starts at place x, it starts at the first place of the largest S and takes each
+// time the first later place whose uploaded index is larger and whose S is one less. It costs
+// O(k log k) for k places, whose uploaded indexes differ.
+func increasingPlaces(places []anchorPlace) []anchorPlace {
+	if len(places) == 0 {
+		return nil
+	}
+	starts := make([]int, len(places))
+	// best[l] is the largest uploaded index that starts a run of length l+1 among the places read
+	// so far, from the back; it falls as l grows, since a longer run's second place starts a
+	// shorter one at a larger index.
+	var best []int
+	longest, first := 0, 0
+	for x := len(places) - 1; x >= 0; x-- {
+		at := places[x].next
+		length, _ := slices.BinarySearchFunc(best, at, func(held, at int) int {
+			if held > at {
+				return -1
+			}
+			return 1
+		})
+		if length == len(best) {
+			best = append(best, at)
+		} else {
+			best[length] = at
+		}
+		starts[x] = length + 1
+		if starts[x] >= longest {
+			longest, first = starts[x], x
+		}
+	}
+	run := make([]anchorPlace, 0, longest)
+	run = append(run, places[first])
+	for x, want := first+1, longest-1; want > 0; x++ {
+		if places[x].next > run[len(run)-1].next && starts[x] == want {
+			run = append(run, places[x])
+			want--
+		}
+	}
+	return run
 }
 
 // reversedLayers computes Myers' greedy layers over the reversed keys: layer e holds, for each
@@ -747,20 +917,6 @@ func (r reversedLayers) advance(from greedyLayer, at, to int, scratch *[2][]int,
 		layer.furthest = slices.Clone(layer.furthest)
 	}
 	return layer
-}
-
-// deliver hands layers high-1 down to low to use, in that order, given layer low: each half is
-// recomputed from the checkpoint before it, so log(high-low) layers are held at once.
-func (r reversedLayers) deliver(low int, lowLayer greedyLayer, high int, use func(e int, layer greedyLayer)) {
-	var scratch [2][]int
-	for high-low > 1 {
-		middle := (low + high) / 2
-		r.deliver(middle, r.advance(lowLayer, low, middle, &scratch, true), high, use)
-		high = middle
-	}
-	if high > low {
-		use(low, lowLayer)
-	}
 }
 
 // attrsHash is a hash of node's string, boolean, numeric and list attributes: its held core

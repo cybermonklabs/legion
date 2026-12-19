@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -302,7 +303,14 @@ func TestAnUploadThatReordersTypedBlocksKeepsTheIDsOfTheirUnchangedChildren(t *t
 // unique ends the upload swaps, and, with one paragraph inserted before them, 4,000 named callouts
 // of one body and 6,000 code blocks of one text in distinct languages, whose blocks differ in an
 // attribute alone; and those code blocks with the first and the last swapped, where a key blind
-// to the language would carry each end's id onto the other. Each reupload's time is logged,
+// to the language would carry each end's id onto the other. An upload that reverses unique
+// paragraphs, 6,000 of them or as many short ones as one upload may hold (mostShortParagraphs),
+// keeps each one's id past the alignment's bound on its work, where a unique block still pairs by
+// its key. Where every tenth of those short paragraphs is the same TBD. and the upload reverses
+// the unique ones of the first half alone, each unique paragraph keeps its id, and so does each
+// TBD. of the second half, the one TBD. on each side of a gap between two unique paragraphs that
+// kept their order. 6,000 paragraphs of 3,000 texts each written twice, reversed, are timed
+// alone: past the bound a repeated block may take a fresh id. Each reupload's time is logged,
 // before the ids are held; the head-against-base bound on it is
 // TestAReuploadCostsAtMostTwiceTheBase's (cmd/dispatch, tag basebuild).
 func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) {
@@ -322,28 +330,73 @@ func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) 
 	for index := range 6_000 {
 		fmt.Fprintf(&code, "```lang%d\nsame code\n```\n\n", index)
 	}
+	unique := numberedParagraphs(6_000, func(index int) string { return fmt.Sprintf("Paragraph %d with words of its own.", index) })
+	twice := numberedParagraphs(6_000, func(index int) string { return fmt.Sprintf("Paragraph %d written twice.", index/2) })
+	most := mostShortParagraphs(t)
+	short := numberedParagraphs(most, shortParagraph)
+	tbd := numberedParagraphs(most, func(index int) string {
+		if index%10 == 9 {
+			return "TBD."
+		}
+		return shortParagraph(index)
+	})
+	halfReversed, halfFrom := firstHalfReversed(tbd, "TBD.")
+	swapping := func(first, last int) func(int) int {
+		return func(index int) int {
+			switch index {
+			case first:
+				return last
+			case last:
+				return first
+			}
+			return index
+		}
+	}
+	reversing := func(count int) func(int) int {
+		return func(index int) int { return count - 1 - index }
+	}
 	for _, test := range []struct {
 		name, live, upload string
-		// swapped is the index of each top-level block of the upload by the live block it holds
-		// the content of, for the blocks whose place the upload changed, and inserted how many new
-		// blocks open the upload, before the live ones.
-		swapped  map[int]int
+		// from is the index of the live top-level block whose ids the upload's block at index
+		// holds, counting after the inserted ones, or -1 where the upload may give it fresh ids;
+		// nil holds each block at its own index. inserted is how many new blocks open the upload,
+		// before the live ones.
+		from     func(index int) int
 		inserted int
 	}{
 		{name: "an unchanged table of 2,000 rows", live: table.String(), upload: table.String()},
 		{
-			name:    "6,000 equal paragraphs, their unique ends swapped",
-			live:    paragraphs("Start unique.", "End unique."),
-			upload:  paragraphs("End unique.", "Start unique."),
-			swapped: map[int]int{0: 6_001, 6_001: 0},
+			name:   "6,000 equal paragraphs, their unique ends swapped",
+			live:   paragraphs("Start unique.", "End unique."),
+			upload: paragraphs("End unique.", "Start unique."),
+			from:   swapping(0, 6_001),
 		},
 		{name: "4,000 named callouts of one body", live: callouts.String(), upload: "Inserted.\n\n" + callouts.String(), inserted: 1},
 		{name: "6,000 code blocks of one text in distinct languages", live: code.String(), upload: "Inserted.\n\n" + code.String(), inserted: 1},
 		{
-			name:    "6,000 code blocks of one text in distinct languages, the first and the last swapped",
-			live:    code.String(),
-			upload:  swappedEnds(code.String()),
-			swapped: map[int]int{0: 5_999, 5_999: 0},
+			name:   "6,000 code blocks of one text in distinct languages, the first and the last swapped",
+			live:   code.String(),
+			upload: swappedEnds(code.String()),
+			from:   swapping(0, 5_999),
+		},
+		{name: "6,000 unique paragraphs, reversed", live: joinParagraphs(unique), upload: joinParagraphs(reversedParagraphs(unique)), from: reversing(6_000)},
+		{
+			name:   "6,000 paragraphs of 3,000 texts each written twice, reversed",
+			live:   joinParagraphs(twice),
+			upload: joinParagraphs(reversedParagraphs(twice)),
+			from:   func(int) int { return -1 },
+		},
+		{
+			name:   "short unique paragraphs, as many as one upload may hold, reversed",
+			live:   joinParagraphs(short),
+			upload: joinParagraphs(reversedParagraphs(short)),
+			from:   reversing(most),
+		},
+		{
+			name:   "short paragraphs, as many as one upload may hold, every tenth TBD., the first half's unique ones reversed",
+			live:   joinParagraphs(tbd),
+			upload: joinParagraphs(halfReversed),
+			from:   func(index int) int { return halfFrom[index] },
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -356,26 +409,107 @@ func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) 
 			if _, err := joinedReplaceText(service, artifactID, test.upload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
 				t.Fatalf("the reupload = %v, want it taken", err)
 			}
-			t.Logf("the reupload took %s", time.Since(started))
+			t.Logf("the reupload of %d top-level blocks took %s", len(live.Children), time.Since(started))
 			after := liveTree(t, service, artifactID)
 			if len(after.Children) != len(live.Children)+test.inserted {
 				t.Fatalf("the document holds %d top-level blocks after the reupload, want %d", len(after.Children), len(live.Children)+test.inserted)
 			}
-			changed := 0
+			changed, held := 0, 0
 			for index := range live.Children {
 				from := index
-				if moved, swapped := test.swapped[index]; swapped {
-					from = moved
+				if test.from != nil {
+					from = test.from(index)
 				}
+				if from < 0 {
+					continue
+				}
+				held++
 				if strings.Join(blockIDsOfTree(after.Children[index+test.inserted]), " ") != strings.Join(blockIDsOfTree(live.Children[from]), " ") {
 					changed++
 				}
 			}
 			if changed > 0 {
-				t.Errorf("%d of %d top-level blocks changed an id of their subtree in a reupload that leaves each unchanged", changed, len(live.Children))
+				t.Errorf("%d of %d top-level blocks changed an id of their subtree in a reupload that leaves each unchanged", changed, held)
 			}
 		})
 	}
+}
+
+// shortParagraph is a short paragraph of its own text, each as long as the others up to the
+// 100,000th, so that one paragraph measures what each adds to a document (mostShortParagraphs).
+// Its text holds no space: a space parts a paragraph's text into two inline nodes, which weigh
+// it a quarter more, so a document would hold a fifth fewer such paragraphs.
+func shortParagraph(index int) string {
+	return fmt.Sprintf("Short-%05d.", index)
+}
+
+// mostShortParagraphs is how many short paragraphs (shortParagraph) one upload may hold: as many
+// as both caps of a document, pmdoc.MaxDocumentBytes of markdown and pmdoc.MaxDocumentElements,
+// accept, each paragraph's bytes and weight, and what the document adds beside them, measured as
+// an upload's parse counts them (pmdoc.MeasureDocument). That many measure within both caps, and
+// one more past one of them.
+func mostShortParagraphs(t *testing.T) int {
+	t.Helper()
+	measure := func(count int) pmdoc.DocumentSize {
+		return pmdoc.MeasureDocument(joinParagraphs(numberedParagraphs(count, shortParagraph)))
+	}
+	one, two := measure(1), measure(2)
+	elements, bytes := two.Elements-one.Elements, two.Bytes-one.Bytes
+	most := min((pmdoc.MaxDocumentElements-(one.Elements-elements))/elements, (pmdoc.MaxDocumentBytes-(one.Bytes-bytes))/bytes)
+	if size := measure(most); size.TooLong() || size.TooHeavy() {
+		t.Fatalf("%d short paragraphs measure %+v, past what one upload may send", most, size)
+	}
+	if size := measure(most + 1); !size.TooLong() && !size.TooHeavy() {
+		t.Fatalf("%d short paragraphs measure %+v, within what one upload may send, so %d is not the most", most+1, size, most)
+	}
+	return most
+}
+
+// numberedParagraphs is the texts of count paragraphs, text(index) each.
+func numberedParagraphs(count int, text func(index int) string) []string {
+	texts := make([]string, count)
+	for index := range texts {
+		texts[index] = text(index)
+	}
+	return texts
+}
+
+// joinParagraphs is markdown of one paragraph of each text, parted by blank lines.
+func joinParagraphs(texts []string) string {
+	return strings.Join(texts, "\n\n") + "\n"
+}
+
+// reversedParagraphs is texts in reverse order.
+func reversedParagraphs(texts []string) []string {
+	reversed := slices.Clone(texts)
+	slices.Reverse(reversed)
+	return reversed
+}
+
+// firstHalfReversed is texts with the texts of the first half other than repeated in reverse
+// order among the places they hold, each repeated text and the second half left where they
+// stand; and, for each place of the upload, the place in texts its text comes from, or -1 for a
+// repeated text of the first half, which an upload may give a fresh id.
+func firstHalfReversed(texts []string, repeated string) ([]string, []int) {
+	upload := slices.Clone(texts)
+	from := make([]int, len(texts))
+	var places []int
+	for index, text := range texts {
+		from[index] = index
+		if index >= len(texts)/2 {
+			continue
+		}
+		if text == repeated {
+			from[index] = -1
+		} else {
+			places = append(places, index)
+		}
+	}
+	for at, place := range places {
+		source := places[len(places)-1-at]
+		upload[place], from[place] = texts[source], source
+	}
+	return upload, from
 }
 
 // blockIDsOfTree is the id of node and of each block under it, in document order.

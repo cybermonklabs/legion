@@ -6,8 +6,11 @@ body: |-
   when the upload moves another block past it or inserts blocks before it, the paragraphs of a
   typed block that keeps its id included, a block the upload moves keeps its id, under any
   parent, where no other block of either text holds the same content, and copies of one content
-  keep their own ids among the blocks they stood among. The alignment's time grows with the
-  document and the size of its change. The accept of a suggestion that splits a paragraph leaves
+  keep their own ids among the blocks they stood among. The alignment's work grows with the
+  document and the size of its change up to a fixed budget per upload; past it, as in a
+  reversal or a wholesale reorder, each block of unique content still keeps its id, a repeated
+  block keeps its id only where the blocks around it hold it in place, and the upload costs
+  about one pass. The accept of a suggestion that splits a paragraph leaves
   the paragraph's id on one half, as a `replace` does. Each block of a
   past version that the version routes serve carries an id derived from the artifact and the
   block's content, the same at every read, and an id the writer wrote is kept. At each refresh

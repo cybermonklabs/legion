@@ -10,9 +10,9 @@ import (
 	"testing"
 )
 
-// alignGenSeeds is how many documents the generated test draws, each uploaded twice: once as it
-// renders and once after one or two edits.
-const alignGenSeeds = 3_000
+// alignGenSeeds is how many documents the generated test draws, each uploaded twice - once as it
+// renders and once after one or two edits - and each upload checked at three budgets.
+const alignGenSeeds = 1_500
 
 // The upload's alignment (alignUpload) on drawn documents: each live document is drawn as
 // markdown, written as a room holds it (writeLiveDocument) with the marks and attributes no
@@ -908,25 +908,13 @@ type alignGenCheck struct {
 	tally        map[string]int
 }
 
-// upload checks one upload of the live document: the code's alignment against the reference's,
-// and the ids the parse carries and the stand-ins against the alignment's invariants. edits is
-// nil for the live document's own rendering.
+// upload checks one upload of the live document at three budgets: the code's own (alignBudget),
+// at which no drawn tree may fall back; zero, at which every walk falls back; and half of what the
+// code charged at its own, at which the first walks fit and a later one falls back, so the order
+// the walks are charged in is held too. edits is nil for the live document's own rendering.
 func (c alignGenCheck) upload(upload string, edits []alignGenEdit) {
 	t := c.t
 	t.Helper()
-	reported := map[string]bool{}
-	fail := func(check, format string, args ...any) {
-		t.Helper()
-		if reported[check] {
-			return
-		}
-		if len(reported) == 0 {
-			t.Logf("seed %d, edits %v\nlive markdown:\n%s\nuploaded markdown:\n%s", c.seed, edits, c.liveMarkdown, upload)
-		}
-		reported[check] = true
-		t.Errorf("seed %d: %s: %s", c.seed, check, fmt.Sprintf(format, args...))
-	}
-
 	compared := StripAnchorMarks(c.live)
 	next, err := parseUnstamped(upload, NewWriteBudget())
 	if err != nil {
@@ -934,10 +922,54 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit) {
 	}
 	written := writtenBlockIDs(next)
 	ref := newAlignRef(compared, next, written)
-	want := ref.align()
-	got := alignUpload(compared, next, written)
-	for _, paired := range want {
-		c.tally[fmt.Sprintf("pairs of rule %d, standsIn %t, carries %t", paired.kind, paired.standsIn, paired.carries)]++
+	full := alignUploadWithin(compared, next, written, alignBudget)
+	logged := false
+	for _, budget := range []struct {
+		name   string
+		amount int
+	}{{"the code's budget", alignBudget}, {"budget zero", 0}, {"half the code's charge", full.charged / 2}} {
+		reported := map[string]bool{}
+		fail := func(check, format string, args ...any) {
+			t.Helper()
+			if reported[check] {
+				return
+			}
+			if !logged {
+				t.Logf("seed %d, edits %v\nlive markdown:\n%s\nuploaded markdown:\n%s", c.seed, edits, c.liveMarkdown, upload)
+				logged = true
+			}
+			reported[check] = true
+			t.Errorf("seed %d, at %s (%d): %s: %s", c.seed, budget.name, budget.amount, check, fmt.Sprintf(format, args...))
+		}
+		got := full
+		if budget.amount == alignBudget {
+			c.classes(ref, got, fail)
+			if got.fellBack {
+				fail("budget", "the code fell back at its own budget, having charged %d", got.charged)
+			}
+		} else {
+			got = alignUploadWithin(compared, next, written, budget.amount)
+		}
+		if got.fellBack {
+			c.tally["uploads that fell back at "+budget.name]++
+			if got.charged > 0 {
+				c.tally["uploads that fell back at "+budget.name+" after walks within it"]++
+			}
+		}
+		c.atBudget(ref, got, budget.amount, upload, edits, written, fail)
+	}
+}
+
+// atBudget checks one upload at one budget: got, the code's alignment within it, against the
+// reference's within the same budget, and the ids the parse carries over it and the stand-ins
+// against the alignment's invariants. At the code's own budget the parse is the upload's own
+// (ParseForWrite, StandInBlocks); at another it takes the same steps within that budget.
+func (c alignGenCheck) atBudget(ref *alignRef, got *blockAlignment, budget int, upload string, edits []alignGenEdit, written map[string]string, fail func(check, format string, args ...any)) {
+	want := ref.align(budget)
+	if budget == alignBudget {
+		for _, paired := range want {
+			c.tally[fmt.Sprintf("pairs of rule %d, standsIn %t, carries %t", paired.kind, paired.standsIn, paired.carries)]++
+		}
 	}
 	describe := func(block *Node) string {
 		return fmt.Sprintf("%s %s %q", ref.path[block], block.Type, alignGenText(block))
@@ -949,7 +981,7 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit) {
 		return fmt.Sprintf("uploaded %s by rule %d, standsIn %t, carries %t", describe(paired.next), paired.kind, paired.standsIn, paired.carries)
 	}
 
-	// (a) The code's pairs are the reference's.
+	// (a) The code's pairs and its charge are the reference's.
 	for _, held := range ref.liveBlocks {
 		w, inWant := want[held]
 		g, inGot := got.pairs[held]
@@ -961,13 +993,28 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit) {
 	if len(got.pairs) != len(want) {
 		fail("pairs", "the code makes %d pairs, the reference %d", len(got.pairs), len(want))
 	}
-	c.classes(ref, got, fail)
+	if got.charged != ref.charged || got.fellBack != ref.fellBack {
+		fail("charge", "the code charged %d and fell back %t, the reference charged %d and fell back %t", got.charged, got.fellBack, ref.charged, ref.fellBack)
+	}
 
 	// (b) The parse that carries ids over the alignment.
-	result, err := ParseForWrite(upload, c.live)
-	if err != nil {
-		fail("parse", "ParseForWrite refused the upload: %v", err)
-		return
+	var result *Node
+	if budget == alignBudget {
+		parsed, err := ParseForWrite(upload, c.live)
+		if err != nil {
+			fail("parse", "ParseForWrite refused the upload: %v", err)
+			return
+		}
+		result = parsed
+	} else {
+		parsed, err := parseUnstamped(upload, NewWriteBudget())
+		if err != nil {
+			fail("parse", "parse the upload: %v", err)
+			return
+		}
+		carryBlockIDsWithin(parsed, c.live, writtenBlockIDs(parsed), budget)
+		EnsureBlockIDs(parsed)
+		result = parsed
 	}
 	resultPaths := blockPaths(result)
 	resultAt := make(map[string]*Node, len(resultPaths))
@@ -1123,7 +1170,9 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit) {
 	}
 	if len(edits) == 1 && edits[0].kind == "insertCopy" {
 		// An insert keeps every live id.
-		c.tally["uploads held to the insert rule"]++
+		if budget == alignBudget {
+			c.tally["uploads held to the insert rule"]++
+		}
 		kept := map[string]bool{}
 		for _, block := range resultAt {
 			kept[block.ID()] = true
@@ -1140,7 +1189,13 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit) {
 	// fresh id where it is a leaf, so it is not held to the live id here.
 	livePaths := blockPaths(c.live)
 	gotStands, wantStands := map[string]string{}, map[string]string{}
-	for held, stand := range StandInBlocks(c.live, result, written) {
+	var stands map[*Node]*Node
+	if budget == alignBudget {
+		stands = StandInBlocks(c.live, result, written)
+	} else {
+		stands = standInBlocksWithin(c.live, result, written, budget)
+	}
+	for held, stand := range stands {
 		gotStands[livePaths[held]] = resultPaths[stand]
 	}
 	for held, paired := range want {

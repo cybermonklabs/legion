@@ -17,12 +17,17 @@ import "strconv"
 // one id on two blocks until a settlement repairs it, and two marks in two such blocks must find
 // two blocks.
 func StandInBlocks(live, next *Node, written map[string]string) map[*Node]*Node {
+	return standInBlocksWithin(live, next, written, alignBudget)
+}
+
+// standInBlocksWithin is StandInBlocks with budget in place of alignBudget.
+func standInBlocksWithin(live, next *Node, written map[string]string, budget int) map[*Node]*Node {
 	if live == nil || next == nil {
 		return nil
 	}
 	compared := StripAnchorMarks(live)
 	pairs := map[*Node]*Node{}
-	for block, pair := range alignUpload(compared, next, written).pairs {
+	for block, pair := range alignUploadWithin(compared, next, written, budget).pairs {
 		if pair.standsIn {
 			pairs[block] = pair.next
 		}
@@ -56,11 +61,16 @@ func StandInBlocks(live, next *Node, written map[string]string) map[*Node]*Node 
 // block of next names, by path (writtenBlockIDs). A repeat live carries may be carried to both
 // holders, and EnsureBlockIDs keeps it for the first, as it would have.
 func carryBlockIDs(next, live *Node, written map[string]string) {
+	carryBlockIDsWithin(next, live, written, alignBudget)
+}
+
+// carryBlockIDsWithin is carryBlockIDs with budget in place of alignBudget.
+func carryBlockIDsWithin(next, live *Node, written map[string]string, budget int) {
 	if next == nil || live == nil {
 		return
 	}
 	named := blockIDCounts(next)
-	for block, pair := range alignUpload(StripAnchorMarks(live), next, written).pairs {
+	for block, pair := range alignUploadWithin(StripAnchorMarks(live), next, written, budget).pairs {
 		if !pair.carries || pair.kind == pairChanged && !isUntypedContainer(pair.next.Type) {
 			continue
 		}

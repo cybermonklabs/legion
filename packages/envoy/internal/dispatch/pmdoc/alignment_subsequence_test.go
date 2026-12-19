@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"math"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -52,7 +53,8 @@ func tableSubsequence(next, live []int) []anchorPlace {
 
 // The front walk over Myers' layers takes the very pairs the table walk takes, on runs drawn from
 // few keys, where ties are the rule, on long runs of two keys, where the distance is large and the
-// layers are recomputed from their checkpoints many times, and on runs that share few keys.
+// layers are recomputed from their checkpoints many times, and on runs that share few keys. The
+// walk runs with no limit on its work, so it never falls back here.
 func TestTheFrontSubsequenceTakesTheTableWalksPairs(t *testing.T) {
 	rng := rand.New(rand.NewPCG(7439, 3))
 	draw := func(length, keys int) []int {
@@ -64,8 +66,9 @@ func TestTheFrontSubsequenceTakesTheTableWalksPairs(t *testing.T) {
 	}
 	check := func(next, live []int) {
 		t.Helper()
-		if got, want := frontSubsequence(next, live), tableSubsequence(next, live); !slices.Equal(got, want) {
-			t.Fatalf("frontSubsequence(%v, %v) = %v, want the table walk's %v", next, live, got, want)
+		got, walked := (&aligner{budget: math.MaxInt}).subsequence(next, live)
+		if want := tableSubsequence(next, live); !walked || !slices.Equal(got, want) {
+			t.Fatalf("subsequence(%v, %v) = %v (walked %t), want the table walk's %v", next, live, got, walked, want)
 		}
 	}
 	for range 20_000 {
@@ -74,5 +77,55 @@ func TestTheFrontSubsequenceTakesTheTableWalksPairs(t *testing.T) {
 	for range 200 {
 		check(draw(150+rng.IntN(100), 2), draw(150+rng.IntN(100), 2))
 		check(draw(200, 40), draw(200, 40))
+	}
+}
+
+// The fallback's increasing run (increasingPlaces) takes the run the O(k²) table takes with the
+// same front tie rule (alignRefIncreasing): places in live order whose uploaded places are drawn
+// distinct, exhaustively for every order of up to six places, where ties are the rule, and at
+// random for longer runs, some nearly in order and some nearly reversed.
+func TestTheIncreasingRunTakesTheTablesPlaces(t *testing.T) {
+	check := func(next []int) {
+		t.Helper()
+		places := make([]anchorPlace, len(next))
+		reference := make([]alignRefPlace, len(next))
+		for at, uploaded := range next {
+			places[at] = anchorPlace{next: uploaded, live: at}
+			reference[at] = alignRefPlace{next: uploaded, live: at}
+		}
+		var want []anchorPlace
+		for _, place := range alignRefIncreasing(reference) {
+			want = append(want, anchorPlace{next: place.next, live: place.live})
+		}
+		if got := increasingPlaces(places); !slices.Equal(got, want) {
+			t.Fatalf("increasingPlaces of uploaded places %v = %v, want the table's %v", next, got, want)
+		}
+	}
+	var orders func(prefix, rest []int)
+	orders = func(prefix, rest []int) {
+		check(prefix)
+		for at := range rest {
+			orders(append(slices.Clone(prefix), rest[at]), slices.Delete(slices.Clone(rest), at, at+1))
+		}
+	}
+	orders(nil, []int{0, 1, 2, 3, 4, 5})
+	rng := rand.New(rand.NewPCG(7439, 4))
+	for range 3_000 {
+		length := rng.IntN(60)
+		next := rng.Perm(length + rng.IntN(20))[:length]
+		switch rng.IntN(3) {
+		case 0:
+			slices.Sort(next)
+		case 1:
+			slices.Sort(next)
+			slices.Reverse(next)
+		}
+		for range rng.IntN(4) {
+			if length > 1 {
+				a, b := rng.IntN(length), rng.IntN(length)
+				next[a], next[b] = next[b], next[a]
+			}
+		}
+		check(next)
 	}
 }
