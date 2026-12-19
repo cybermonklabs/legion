@@ -4153,10 +4153,20 @@ update numbers.
 The replacement transaction marks the target's block index owed as docs marks a document it owes
 one: a null version and the server's own mark at its marking rule (`refs.BlockIndexMarkingRule`),
 a mark already standing keeping its time and the higher rule (`refs.OwedRuleKept`).
-Before taking the template, run `seed-finish` while Dispatch runs: its document-index duty reads
-the live rendering and rewrites the target's blocks through the normal docs/refs index path.
-It keeps the target's graph addresses, version and marking-rule fences, and graph cause; no
-scratch document's block-index rows are copied.
+The server's document-index duty indexes a document only from text its latest version holds, so it
+leaves such a target owed; the writes then index the target themselves (`indexLive`): the text read's
+live rendering and blocks (`blocks=true`, held to the markdown the scratch document's upload stored)
+at the target's latest version, under the owner's lock, through `refs.IndexBlocks` with the version's
+record, mentions, block pointers and typed facts, the references reconciled with their excerpts,
+and what the index states caused by the event that recorded the version, as docs' pass of a live
+rendering writes them.
+Its revision fence clears the debt, and it keeps the target's graph addresses; no scratch document's
+block-index rows are copied.
+A typed block of the live state takes no author, as docs' pass names none for a block no write of the
+target introduced, and a live state holding a mention is refused, since only the server appends the
+`references.published` event for one.
+Before taking the template, run `seed-finish` while Dispatch runs: its block-index gate then finds
+no target owed.
 The writes then set what no upload can: each version they uploaded takes the authors its shape
 plans for it (`plannedAuthors`, the seed's rule), and each ask the settlement makes of an
 uploaded ask block takes the state `writes.json` captured of it (`asks`, beside each requirement's
@@ -4238,7 +4248,8 @@ holds the workload to the inventory of R1's routes, and
 query.
 
 `TestTheLiveStatesIndexTheRequirementsCoverageReads` drives real HTTP uploads, stored CRDT
-histories, the document-index duty and coverage reads for live states matching no version and
+histories, the writes' index of each live state, the document-index duty and coverage reads for
+live states matching no version and
 an older version.
 It requires 5, 10 and 44 live requirements with matching indexed IDs, unchanged version counts,
 relocated asks and target-owned graph addresses.

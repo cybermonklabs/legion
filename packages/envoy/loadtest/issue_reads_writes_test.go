@@ -1327,10 +1327,11 @@ func TestTheSeededItemsAreIndexedAndAsksAnswerTheirRevision(t *testing.T) {
 	}
 }
 
-// TestTheLiveStatesIndexTheRequirementsCoverageReads runs the real upload, live-copy, document
-// index duty and coverage API. LOADTEST_LIVE_WRITES may name the captured writes.json: only the
-// three named documents are used, retaining their exact structures, sizes, asks and version counts.
-// The ordinary fixture keeps the same live sizes and requirement counts without that private input.
+// TestTheLiveStatesIndexTheRequirementsCoverageReads runs the real upload, live-copy, the writes'
+// index of each live state, document index duty and coverage API. LOADTEST_LIVE_WRITES may name
+// the captured writes.json: only the three named documents are used, retaining their exact
+// structures, sizes, asks and version counts. The ordinary fixture keeps the same live sizes and
+// requirement counts without that private input.
 // A fourth document exercises an older live version. The read-back's actual exit decision is
 // exercised before and after removing an indexed requirement while coverage still lists it.
 func TestTheLiveStatesIndexTheRequirementsCoverageReads(t *testing.T) {
@@ -1473,10 +1474,12 @@ func TestTheLiveStatesIndexTheRequirementsCoverageReads(t *testing.T) {
 			t.Fatalf("warm %s: %d %s", d.Owner, res.status, res.body)
 		}
 	}
-	if err := w.writeLive(ctx); err != nil {
-		t.Fatal(err)
+	for _, step := range []func(context.Context) error{w.writeLive, w.indexLive} {
+		if err := step(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// Drive the same duty seed-finish waits for; unlike a stub this reads and indexes the CRDT.
+	// Drive the same duty seed-finish waits for: it must find no live state still owed or live ahead.
 	cursors := docs.BlockIndexCursors{}
 	for {
 		tick, err := documents.ReconcileBlockIndex(ctx, cursors, nil)
