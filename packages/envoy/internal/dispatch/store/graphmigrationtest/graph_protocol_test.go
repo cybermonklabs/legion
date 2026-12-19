@@ -705,6 +705,7 @@ end $$;
 `
 	const quietTrigger = `create trigger graph_tuples_quiet before insert or update on graph_tuples for each row execute function graph_tuples_quiet();`
 	const afterTrigger = `create trigger graph_tuples_quiet after insert on graph_tuples for each row execute function graph_tuples_quiet();`
+	const enableAlways = "\nalter table graph_tuples enable always trigger graph_tuples_quiet;"
 	const tokenDomain = `create domain graph_token as uuid default gen_random_uuid();
 `
 	const flagDomain = `create domain graph_flag as integer check (value >= 0);
@@ -803,6 +804,22 @@ create trigger backlink_mark_graph_nodes_truncate before truncate on public.grap
 create function graph_tuples_quiet() returns trigger language plpgsql as $$ declare filled text; begin filled := 'deployment'; new.rowless_owner := filled; return new; end $$;
 ` + quietTrigger, true, []GraphSchemaForm{form("graph_tuples", GraphSchemaColumn), form("graph_tuples", GraphSchemaTrigger)}},
 		{"an AFTER trigger on a function the file defines", quiet + afterTrigger, true, []GraphSchemaForm{form("graph_tuples", GraphSchemaTrigger)}},
+		{"ENABLE ALWAYS of an AFTER trigger the file creates", quiet + afterTrigger + enableAlways, true, []GraphSchemaForm{form("graph_tuples", GraphSchemaTrigger), form("graph_tuples", GraphSchemaTrigger)}},
+		{"deferred constraint triggers enabled always, as #7584 writes them", `create function public.graph_nodes_scope_marks() returns trigger language plpgsql as $$ begin insert into public.backlink_marks (relation) values (tg_table_name); return null; end $$;
+create constraint trigger graph_nodes_scope_marks_insert after insert on graph_nodes
+  deferrable initially deferred for each row when (new.visibility <> 'project') execute function public.graph_nodes_scope_marks();
+create constraint trigger graph_nodes_scope_marks_update after update on graph_nodes
+  deferrable initially deferred for each row when (old.visibility is distinct from new.visibility) execute function public.graph_nodes_scope_marks();
+alter table graph_nodes enable always trigger graph_nodes_scope_marks_insert;
+alter table graph_nodes enable always trigger graph_nodes_scope_marks_update;`, true, []GraphSchemaForm{
+			form("graph_nodes", GraphSchemaTrigger), form("graph_nodes", GraphSchemaTrigger), form("graph_nodes", GraphSchemaTrigger), form("graph_nodes", GraphSchemaTrigger),
+		}},
+		{"ENABLE ALWAYS of a trigger the file does not create", strings.TrimPrefix(enableAlways, "\n"), false, nil},
+		{"ENABLE ALWAYS of a trigger created only in a DO branch", quiet + "do $$ begin if false then " + afterTrigger + " end if; end $$;" + enableAlways, false, []GraphSchemaForm{form("graph_tuples", GraphSchemaTrigger)}},
+		{"ENABLE ALWAYS of a trigger the file creates on the other table", quiet + afterTrigger + strings.Replace(enableAlways, "graph_tuples enable", "graph_nodes enable", 1), false, []GraphSchemaForm{form("graph_tuples", GraphSchemaTrigger)}},
+		{"ENABLE ALWAYS of a BEFORE trigger that returns null", quiet + quietTrigger + enableAlways, false, nil},
+		{"ENABLE ALWAYS of a trigger the file creates, in a file that also writes graph rows", quiet + afterTrigger + enableAlways + "\ninsert into graph_tuples (from_kind) values ('person');", false, []GraphSchemaForm{form("graph_tuples", GraphSchemaTrigger), form("graph_tuples", GraphSchemaTrigger)}},
+		{"ENABLE REPLICA of a trigger the file creates", quiet + afterTrigger + strings.Replace(enableAlways, "always", "replica", 1), false, []GraphSchemaForm{form("graph_tuples", GraphSchemaTrigger)}},
 		{"CREATE OR REPLACE TRIGGER", quiet + strings.Replace(afterTrigger, "create trigger", "create or replace trigger", 1), false, nil},
 		{"CREATE TRIGGER on a function writing graph data", writer + keysTrigger, false, nil},
 		{"CREATE TRIGGER on a function the file does not define", keysTrigger, false, nil},

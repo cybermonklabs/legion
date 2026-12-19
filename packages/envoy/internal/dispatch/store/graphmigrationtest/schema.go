@@ -39,7 +39,7 @@ func GraphSchemaForms(m pgmigrate.Migration) []GraphSchemaForm {
 	}
 	definitions := graphDefinitions(statements, true)
 	added := graphAddedColumns(statements)
-	schema := graphSchemaOf(definitions, hiddenGraphWriters(definitions, added, true), added)
+	schema := graphSchemaOf(definitions, hiddenGraphWriters(definitions, added, true), added).withTriggers(statements)
 	var forms []GraphSchemaForm
 	readBodies(statements, func(s sqlStatement) {
 		forms = append(forms, graphSchemaForms(s, schema)...)
@@ -62,11 +62,17 @@ func readBodies(statements []sqlStatement, read func(sqlStatement)) {
 
 // graphSchema is what a file's own statements say about its schema forms: the functions it
 // defines outside its hidden writers, by their whole names (qualifiedFunction), which a trigger
-// on a graph data table may execute, and the columns it adds (graphColumns).
+// on a graph data table may execute, the columns it adds (graphColumns), and the triggers it
+// creates as schema (withTriggers).
 type graphSchema struct {
 	functions map[string]sqlStatement
+	triggers  map[graphTrigger]bool
 	graphColumns
 }
+
+// graphTrigger is a trigger by its table and its name, as ALTER TABLE … ENABLE ALWAYS TRIGGER
+// names it.
+type graphTrigger struct{ table, name string }
 
 // graphColumns is what a file's own statements say about the columns it adds to the graph data
 // tables: each table's columns added with a rowless ADD COLUMN (graphAddedColumns), the only
@@ -97,6 +103,24 @@ func graphSchemaOf(definitions []graphDefinition, hidden map[string]bool, column
 		}
 	}
 	return graphSchema{functions: functions, graphColumns: columns}
+}
+
+// withTriggers adds to schema each trigger the file's top-level statements create on graph_nodes
+// or graph_tuples that graphSchemaForms reads as schema: whether such a trigger also fires under
+// session_replication_role = replica (ENABLE ALWAYS) changes which sessions run a function that
+// writes no graph data, and no row. Only a top-level CREATE TRIGGER counts, since every one of
+// those runs: a trigger created in a DO block's branch or a function's body may never exist, and
+// the ENABLE ALWAYS would then act on another trigger of that name.
+func (schema graphSchema) withTriggers(statements []sqlStatement) graphSchema {
+	schema.triggers = map[graphTrigger]bool{}
+	for _, s := range statements {
+		if s.node != "CreateTrigStmt" || graphSchemaForms(s, schema) == nil {
+			continue
+		}
+		trigger := s.tree.GetCreateTrigStmt()
+		schema.triggers[graphTrigger{trigger.GetRelation().GetRelname(), trigger.GetTrigname()}] = true
+	}
+	return schema
 }
 
 // graphAddedColumns reads the columns statements add to graph_nodes and graph_tuples with a
@@ -165,9 +189,10 @@ func qualifiedFunction(parts []string) string {
 // one form for each statement or command of an ALTER TABLE: ENABLE or FORCE ROW LEVEL SECURITY;
 // CREATE, ALTER (its RENAME included) or DROP POLICY; ADD COLUMN of a column that writes no value
 // (rowlessColumn); CREATE TRIGGER, not OR REPLACE, that executes a function of schema, where a
-// BEFORE trigger's function also keeps every row (beforeTriggerKeepsRows); CREATE INDEX,
-// concurrent or not. It is nil for any other statement, for another table, and for an ALTER TABLE
-// with any other command, such as one that rewrites the table.
+// BEFORE trigger's function also keeps every row (beforeTriggerKeepsRows), and ENABLE ALWAYS
+// TRIGGER of such a trigger the same file creates (withTriggers); CREATE INDEX, concurrent or not.
+// It is nil for any other statement, for another table, and for an ALTER TABLE with any other
+// command, such as one that rewrites the table.
 func graphSchemaForms(s sqlStatement, schema graphSchema) []GraphSchemaForm {
 	var table string
 	var kinds []GraphSchemaKind
@@ -185,6 +210,11 @@ func graphSchemaForms(s sqlStatement, schema graphSchema) []GraphSchemaForm {
 					return nil
 				}
 				kinds = append(kinds, GraphSchemaColumn)
+			case pg_query.AlterTableType_AT_EnableAlwaysTrig:
+				if !schema.triggers[graphTrigger{table, command.GetName()}] {
+					return nil
+				}
+				kinds = append(kinds, GraphSchemaTrigger)
 			default:
 				return nil
 			}

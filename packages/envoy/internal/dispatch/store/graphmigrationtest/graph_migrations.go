@@ -21,10 +21,9 @@ import (
 // historical maps each approved pre-foundation file name to the SHA256 of its whole text; a
 // listed file that the receipt no longer admits (ReceiptAdmits) is refused before its SQL is read.
 // legacy is true only for one of the pinned historical graph writers, whose receipt must still
-// admit it. A file below the
-// foundation with no receipt is read as a file above it, and refused only for a graph or protocol
-// write, which takes a version after foundation; DDL on a graph data table that writes no row is
-// none (graphSchemaForms). Every other graph writer must follow the
+// admit it. A file below the foundation with no receipt is read as a file above it, and refused
+// only for a graph or protocol write, which takes a version after foundation; DDL on a graph data
+// table that writes no row is none (graphSchemaForms). Every other graph writer must follow the
 // direct-literal open/append/seal/close protocol after foundation. A later migration cannot
 // hide a writer in executable code, branch around one, compute a protocol argument, modify the
 // marker helper or its schema, read or write the migration file setting elsewhere, or create a
@@ -64,7 +63,7 @@ func GraphMigrationRefusals(m pgmigrate.Migration, foundation int, legacy bool, 
 	definitions := graphDefinitions(statements, later)
 	added := graphAddedColumns(statements)
 	hidden := hiddenGraphWriters(definitions, added, later)
-	schema := graphSchemaOf(definitions, hidden, added)
+	schema := graphSchemaOf(definitions, hidden, added).withTriggers(statements)
 	graph := writesGraph(statements, hidden, schema, later)
 	var refusals []string
 	refuse := func(format string, args ...any) { refusals = append(refusals, fmt.Sprintf(format, args...)) }
