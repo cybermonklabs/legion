@@ -1289,6 +1289,11 @@ MODULES = {
     "Cores.Workflow.ProgressHeldBlocked": [
         "Cores.Workflow.ProgressRelease2",
     ],
+    "Cores.Workflow.ProgressHeldBridge": [
+        "Cores.Workflow.HeldRelease",
+        "Cores.Workflow.ProgressCloseWhole",
+        "Cores.Workflow.ProgressHeldChain",
+    ],
     "Cores.Workflow.ProgressHeldChain": [
         "Cores.Workflow.ProgressClose",
         "Cores.Workflow.ProgressStalls",
@@ -1779,6 +1784,7 @@ ENTRIES = {
             "Cores.Workflow.ProgressFact",
             "Cores.Workflow.ProgressFinal",
             "Cores.Workflow.ProgressHeldBlocked",
+            "Cores.Workflow.ProgressHeldBridge",
             "Cores.Workflow.ProgressHeldChain",
             "Cores.Workflow.ProgressHolds",
             "Cores.Workflow.ProgressKept",

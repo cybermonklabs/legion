@@ -75,7 +75,7 @@ def CloseOKL (stepFn : State → Event → State × List Effect) («at» : Core.
   IdsPositive (stepFn s (NewSettle «at»)).2 ∧
     ActsL stepFn CloseAct
       (fun x => IdsPositive (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).2 ∧
-        ActsL stepFn AvailAct (fun _ => True)
+        ActsL stepFn AvailAct (fun _ => HandOrder «at» mid)
           (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).1 [] post)
       (stepFn s (NewSettle «at»)).1 [] mid
 

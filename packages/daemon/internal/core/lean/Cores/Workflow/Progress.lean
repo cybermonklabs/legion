@@ -501,7 +501,8 @@ def ActsOK (stepFn : State → Event → State × List Effect) (guard : State �
 LEGION's fix of the held start (Main's decision of 2026-12-19): the `Settle` mints ids above 0; the engine's acts `mid`
 (the end of its apply and every hand-off it queued) are `CloseAct`s meeting the contract on acts, which gives every start
 they owe before the `AgentAvailable` (`ActsOK`: none owed at its end); the `AgentAvailable` mints ids above 0; and the
-engine's acts `post` after it (that apply's own end) are `AvailAct`s meeting the contract on acts.
+engine's acts `post` after it (that apply's own end) are `AvailAct`s meeting the contract on acts; and `mid` is in Go's
+order, the engine's writes, then the hand-offs, none interleaved (`HandOrder`, `HeldRelease.closeFact`).
 
 Between two acts of the close a part of `Inv` may be false, and `InvAt P` (`Ledger P`) holds in its place: a task whose
 start the fact owes (`P`) carries nothing yet. These states are the close's own, as Go's: after the engine moves a ready
@@ -516,7 +517,7 @@ def CloseOK (stepFn : State → Event → State × List Effect) («at» : Core.T
   IdsPositive (stepFn s (NewSettle «at»)).2 ∧
     ActsOK stepFn CloseAct
       (fun x => IdsPositive (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).2 ∧
-        ActsOK stepFn AvailAct (fun _ => True)
+        ActsOK stepFn AvailAct (fun _ => HandOrder «at» mid)
           (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).1 [] post)
       (stepFn s (NewSettle «at»)).1 [] mid
 

@@ -898,6 +898,23 @@ func TestLean_Progress_agentAvailable_blocked(t *testing.T) {
 	progressModProgressHeldBlocked.Check(t, "Workflow.Progress.agentAvailable_blocked")
 }
 
+var progressModProgressHeldBridge = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeldBridge",
+	"Workflow.Progress.HeldBridge.close_eq_heldRelease",
+	"Workflow.Progress.HeldBridge.waitersRunNothing_of_inv",
+	"Workflow.Progress.HeldBridge.Twin.inv_two_held_starts")
+
+func TestLean_Progress_HeldBridge_close_eq_heldRelease(t *testing.T) {
+	progressModProgressHeldBridge.Check(t, "Workflow.Progress.HeldBridge.close_eq_heldRelease")
+}
+
+func TestLean_Progress_HeldBridge_waitersRunNothing_of_inv(t *testing.T) {
+	progressModProgressHeldBridge.Check(t, "Workflow.Progress.HeldBridge.waitersRunNothing_of_inv")
+}
+
+func TestLean_Progress_HeldBridge_Twin_inv_two_held_starts(t *testing.T) {
+	progressModProgressHeldBridge.Check(t, "Workflow.Progress.HeldBridge.Twin.inv_two_held_starts")
+}
+
 var progressModProgressHeldChain = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeldChain",
 	"Workflow.Progress.HeldChain.earlier_wf",
 	"Workflow.Progress.HeldChain.no_self_block",
