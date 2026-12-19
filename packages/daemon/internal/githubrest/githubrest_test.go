@@ -463,7 +463,7 @@ func TestWindowLimit(t *testing.T) {
 					w.Header().Set(name, value)
 				}
 				w.WriteHeader(http.StatusForbidden)
-				w.Write([]byte(tc.body))
+				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer server.Close()
 			err := Client{Token: "token", API: server.URL + "/repos/acme/widgets"}.Get(context.Background(), "/issues/7", nil)

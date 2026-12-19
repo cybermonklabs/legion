@@ -130,7 +130,7 @@ func (f *limitGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method == http.MethodPost && r.URL.Path == "/graphql" && query == nil {
-			fmt.Fprint(w, `{"data":{"viewer":{"login":"acme-bot"}}}`)
+			_, _ = fmt.Fprint(w, `{"data":{"viewer":{"login":"acme-bot"}}}`)
 			return
 		}
 	}
