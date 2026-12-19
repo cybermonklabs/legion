@@ -64,7 +64,7 @@ The rebuild mode runs it before the cases, and it refuses a run whose unchanged 
 
 ## The wrong builds
 
-`dispatch-upkeep-test --mode mutants --root <checkout> --output <dir>` writes Verification's twenty-five wrong builds of `cf-rebuild` (`cmd/dispatch-upkeep-test/mutants.go`), each a set of text substitutions whose every site must match exactly once, as a `go build -overlay` of the files it changes.
+`dispatch-upkeep-test --mode mutants --root <checkout> --output <dir>` writes the wrong builds of `cf-rebuild` (`cmd/dispatch-upkeep-test/mutants.go`): the twenty-five Verification's negative control names and `cleanup-without-index-cleanup`, each a set of text substitutions whose every site must match exactly once, as a `go build -overlay` of the files it changes.
 It checks every site before it writes anything, and records each file's SHA-256 before and after in `identities.json`.
 The helper builds the server from each overlay, and the driver too where the table says so, and runs its case against it on a database of its own; the case must exit 1 and its `verdict.json` must name the predicate below, and a build, a boot or a prerequisite failure counts as no control.
 A run of every case also requires each wrong build the driver writes to have a control.
@@ -91,6 +91,7 @@ A wrong build counts as caught only where its test fails with a `--- FAIL` line 
 | `cleanup-after-due-only` | counts every graph rebuilt once one is | (l): `all_rebuilt_first` |
 | `never-restart-stale` | starts no stale cycle again | (l): `stale_restarts` |
 | `rebuilds-btree` | takes every valid index of the table into the cycle | (l): `btree_untouched` |
+| `cleanup-without-index-cleanup` | runs the cleanup vacuum without `INDEX_CLEANUP ON`, so the table's option, which the upkeep set off, skips every index and leaves each dead tuple an `LP_DEAD` line pointer, which `n_dead_tup` does not count | (l): `dead_entries_gone` |
 | `warning-age-from-process-start` | measures both warnings from the process's start | (n): `ages_survive_restart` |
 | `forgets-hold-reason` | clears what held each cycle when a process starts | (n): `hold_survives_restart` |
 | `cancels-past-deadline` | cancels the running statement at each overdue warning | (p): `runs_past_deadline` |

@@ -173,6 +173,7 @@ case "$mode" in
       "cleanup-after-due-only l all_rebuilt_first"
       "never-restart-stale l stale_restarts"
       "rebuilds-btree l btree_untouched"
+      "cleanup-without-index-cleanup l dead_entries_gone"
       "warning-age-from-process-start n ages_survive_restart"
       "forgets-hold-reason n hold_survives_restart"
       "no-leftover-check o leftover_dropped"
