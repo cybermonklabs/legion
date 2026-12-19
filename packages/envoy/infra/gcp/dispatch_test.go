@@ -991,6 +991,9 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed inside a site that may frame the conversation page", "conversationFrameOrigins[1]", func(a *gcp.DispatchArgs) {
 			a.ConversationFrameOrigins = []string{"https://evals.example", "https://" + lower + ".example.com"}
 		}},
+		{"a seed inside an index upkeep table", "indexUpkeepTables[1]", func(a *gcp.DispatchArgs) {
+			a.IndexUpkeepTables = []string{"public.embeddings", "public." + lower}
+		}},
 		{"a seed in the database version", "databaseVersion", func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef(seed) }},
 		{"a seed in the database tier", "databaseTier", func(a *gcp.DispatchArgs) { a.DatabaseTier = pulumi.StringRef(seed) }},
 		{"a seed as the database availability type", "databaseAvailabilityType", func(a *gcp.DispatchArgs) { a.DatabaseAvailabilityType = pulumi.StringRef(seed) }},

@@ -1,0 +1,13 @@
+{
+  "releases": [
+    {
+      "commit": "b2c3d4e5f60718293a4b5c6d7e8f9012345678a1",
+      "applied_at": "2026-12-23T02:40:00Z",
+      "outcome": "applied",
+      "waits": [],
+      "lines": [
+        "time=2026-12-23T02:40:00.512Z level=INFO msg=\"dispatch: listening\" addr=:8080 commit=b2c3d4e5f60718293a4b5c6d7e8f9012345678a1"
+      ]
+    }
+  ]
+}

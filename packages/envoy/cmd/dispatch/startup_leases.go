@@ -21,7 +21,7 @@ func (startup *startupState) openLeasePool() {
 	// here.
 	//
 	// The loops come in these shapes, so that a database nobody writes costs them nothing except
-	// where GitHub gives them nothing to wake on, and the nine timers of the last shape:
+	// where GitHub gives them nothing to wake on, and the ten timers of the last shape:
 	//   - woken loops, which run a pass at start and then only when a Postgres notification on the
 	//     shared listener (configureWakes) says their work may have changed, or when a due time
 	//     their last pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the
@@ -75,11 +75,13 @@ func (startup *startupState) openLeasePool() {
 	//     (api.RunMaintenanceSweep, every minute), the document compaction sweep
 	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS),
 	//     the display tree fill (texttreefill.Run, every hour from a tick at start, whose
-	//     first pass of a display parser version runs until every stored text has a tree at it)
-	//     and the HNSW freeze (hnswfreeze.Worker.Run, hourly from a tick at start, independent
-	//     of NATS and the embedder), each recording its passes in duty_passes. The search items
+	//     first pass of a display parser version runs until every stored text has a tree at it),
+	//     the HNSW freeze (hnswfreeze.Worker.Run, hourly from a tick at start, independent
+	//     of NATS and the embedder) and the index upkeep (indexupkeep.Upkeep.Run, every minute from
+	//     a tick at start, whose statements run on its own direct connection past the pass that
+	//     started them), each recording its passes in duty_passes. The search items
 	//     worker (api.RunSearchItemsWorker, every second, at once again while a batch is full)
-	//     is the ninth, and the one not leased: it runs in every process and records no pass, because
+	//     is the tenth, and the one not leased: it runs in every process and records no pass, because
 	//     each of its batches takes the one transaction-scoped advisory lock the search items
 	//     fill's batches take too, so two processes' workers and the fill write search_items one
 	//     batch at a time. The task progress reconciliation
@@ -171,6 +173,10 @@ func (startup *startupState) reserveLeases() {
 	leases.documentCompaction = reserve("document compaction")
 	leases.editNotices = reserve("edit notices")
 	leases.hnswFreeze = reserve("HNSW freeze")
+	// The index upkeep's (indexupkeep.Upkeep.Run): a leased loop like the rest, reserved here so
+	// that this process's count is the same whatever its settings name. Its statements run on its
+	// own direct connection (store.IndexUpkeepConnections), not this one.
+	leases.indexUpkeep = reserve("index upkeep")
 	leases.blockIndex = reserve("block index")
 	// The reference forms drain's, a caller of its own beside the block index's: the two passes
 	// run on their own goroutines under their own leases, so each can hold a connection while the

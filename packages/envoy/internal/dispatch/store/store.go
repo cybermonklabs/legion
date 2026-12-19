@@ -53,8 +53,10 @@ type Store struct {
 	// pauses. Deadline bounds holder diagnosis and the restore of build or drop session settings.
 	// Clock drives the runner's timers, watch, diagnosis and build settings restore, the
 	// advisory-key polling, the search index watch's pool wait and the fill timers. closeAndDrop
-	// instead uses the wall clock. A store returned by Open uses pgmigrate's zero Locking:
-	// LockTimeout, IndexBuildLockTimeout, retries within LockTimeoutRetryBudget and the real clock.
+	// instead uses the wall clock. GiveWay, which WithGiveWay sets, has the watch cancel a
+	// maintenance backend that holds a migration or one of the store's own builds or drops up. A
+	// store returned by Open uses pgmigrate's zero Locking but for that GiveWay: LockTimeout,
+	// IndexBuildLockTimeout, retries within LockTimeoutRetryBudget and the real clock.
 	// Only a test changes the bounds or runs the
 	// timers on a clocktest.Fake that it moves past the timer it waits out, so how long the machine
 	// takes decides nothing.
@@ -115,6 +117,7 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+	giveWay            *pgmigrate.GiveWay
 }
 
 // WithPoolBudget scales the pools Open creates so a test process opens no more than budget
@@ -138,6 +141,17 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.maxConnIdleTime = idle
 		options.hasMaxConnIdleTime = true
+	}
+}
+
+// WithGiveWay has the lock watch of the store's migration runner and of its own index builds and
+// drops cancel a maintenance backend that holds one of them up (pgmigrate.GiveWay), so a release
+// and the server's own builds never wait for a rebuild or a cleanup vacuum. Each of those copies
+// the store's lock discipline (locking): Migrate's run, BuildSearchIndexes, BuildMeaningVectorIndexes
+// and IndexBuildLocking. A store opened without it cancels no blocker.
+func WithGiveWay(g pgmigrate.GiveWay) OpenOption {
+	return func(options *openOptions) {
+		options.giveWay = &g
 	}
 }
 
@@ -172,7 +186,12 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	s, err := open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	if err != nil {
+		return nil, err
+	}
+	s.locking.GiveWay = options.giveWay
+	return s, nil
 }
 
 // open is Open with each pool PoolSizes names at sizes and, when maxConnIdleTime is positive,

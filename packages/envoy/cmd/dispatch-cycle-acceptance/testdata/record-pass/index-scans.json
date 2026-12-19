@@ -1,0 +1,76 @@
+{
+  "readings": [
+    {
+      "read_at": "2026-12-23T02:01:30Z",
+      "index": "public.embeddings_cosine_ask_part",
+      "oid": 16501,
+      "idx_scan": 52000
+    },
+    {
+      "read_at": "2026-12-23T02:01:30Z",
+      "index": "public.embeddings_cosine_issue",
+      "oid": 16502,
+      "idx_scan": 81000
+    },
+    {
+      "read_at": "2026-12-23T02:01:30Z",
+      "index": "public.embeddings_cosine_message_block",
+      "oid": 16503,
+      "idx_scan": 40000
+    },
+    {
+      "read_at": "2026-12-23T03:00:00Z",
+      "index": "public.embeddings_cosine_ask_part",
+      "oid": 17001,
+      "idx_scan": 52900
+    },
+    {
+      "read_at": "2026-12-23T03:00:00Z",
+      "index": "public.embeddings_cosine_issue",
+      "oid": 17002,
+      "idx_scan": 82100
+    },
+    {
+      "read_at": "2026-12-23T03:00:00Z",
+      "index": "public.embeddings_cosine_message_block",
+      "oid": 17003,
+      "idx_scan": 41000
+    },
+    {
+      "read_at": "2026-12-23T04:00:00Z",
+      "index": "public.embeddings_cosine_ask_part",
+      "oid": 17001,
+      "idx_scan": 53700
+    },
+    {
+      "read_at": "2026-12-23T04:00:00Z",
+      "index": "public.embeddings_cosine_issue",
+      "oid": 17002,
+      "idx_scan": 83000
+    },
+    {
+      "read_at": "2026-12-23T04:00:00Z",
+      "index": "public.embeddings_cosine_message_block",
+      "oid": 17003,
+      "idx_scan": 41800
+    },
+    {
+      "read_at": "2026-12-23T04:30:00Z",
+      "index": "public.embeddings_cosine_ask_part",
+      "oid": 17001,
+      "idx_scan": 54100
+    },
+    {
+      "read_at": "2026-12-23T04:30:00Z",
+      "index": "public.embeddings_cosine_issue",
+      "oid": 17002,
+      "idx_scan": 83500
+    },
+    {
+      "read_at": "2026-12-23T04:30:00Z",
+      "index": "public.embeddings_cosine_message_block",
+      "oid": 17003,
+      "idx_scan": 42200
+    }
+  ]
+}
