@@ -79,6 +79,11 @@ type overrides struct {
 	// whole-daemon test sends one to run one real tick when it chooses, and none runs otherwise.
 	// nil, in production, is the timers.
 	controllerTicks <-chan time.Time
+	// keeperTicks, when not nil, is the moments the controller keeper looks at its controller's
+	// claim after its first look, in place of its interval's ticker (controllerKeeper.run): a test
+	// sends on it to have the keeper make one more pass and, sending once more, to know that pass
+	// has returned. nil, in production, is the ticker.
+	keeperTicks <-chan time.Time
 	// keptSweepTicks, when not nil, is the moments the intake's deletion pass of kept facts runs at
 	// (intake.ConsumerSpec.KeptSweepTicks), one pass per moment and none else, in place of its
 	// minute's ticker: a whole-daemon test sends one to run a pass on the daemon's clock (clock).
@@ -602,6 +607,8 @@ type plan struct {
 	podLoadSettle time.Duration
 	// controllerRetry is the controller keeper's first wait before it retries a failed controller.
 	controllerRetry time.Duration
+	// keeperTicks is overrides.keeperTicks: the keeper's passes after its first, nil for its ticker.
+	keeperTicks <-chan time.Time
 	// claimIndexRetry is overrides.claimIndexRetry, or claimIndexPause where it is nil.
 	claimIndexRetry func(attempt int) time.Duration
 	// stopBudget is how long the stop waits for the daemon's own work once it begins (stopBudget).
@@ -773,7 +780,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
-		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
+		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop,
 		bootCall: o.bootCall, bootCallBegan: o.bootCallBegan,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		strandedReportContext: o.strandedReportContext,
