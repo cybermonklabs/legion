@@ -1516,6 +1516,10 @@ once, naming the session, again every 30 minutes while it lasts and once when it
 failure at each wait, saying when it trades again. Each Dispatch and Envoy call hands the
 credential its own deadline (`RequestCredential.headers`), so a call still waiting on a pending
 registration at that deadline fails with `RegistrationPendingError`, which names the session.
+An Envoy call whose first trade (or the first since its token lapsed) is still out when an
+attempt's share of the deadline ends sends nothing on that attempt and waits on the same trade in
+the next; only its last attempt goes without the credential (`TradeUnansweredError`). A trade that
+failed, and a machine with no broker route, send without it at once.
 Once a renewal has failed, a call made while the token in hand is live goes on with that token.
 
 The identity the client trades depends on the sign-ins on the machine (`brokerTokenClient`). With

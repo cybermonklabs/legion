@@ -1,3 +1,4 @@
+import { TradeUnansweredError } from "@legion/cipher-client/token-errors";
 import {
   BUS_UNANSWERED_PREFIX,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
@@ -1353,7 +1354,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     init: RequestInit,
     deadlineMs: number,
     actingSession: string | undefined,
-    refusedByStop: () => boolean
+    refusedByStop: () => boolean,
+    lastAttempt: boolean
   ): Promise<AttemptOutcome> => {
     // The stop gate, read before the attempt starts and again after its credential's wait, the
     // last wait before the request is sent. Both reads are synchronous, so the request still
@@ -1391,10 +1393,17 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       } catch (error) {
         unminted = error;
       }
-      // Only the attempt's own deadline leaves nothing to send: the attempt sent nothing, and
-      // fails in the credential's own words (a pending registration names its session).
+      // The attempt's own deadline leaves nothing to send: the attempt sent nothing, and fails in
+      // the credential's own words (a pending registration names its session).
       if (unminted !== undefined && deadline.aborted) return { notSent: unminted };
       if (refusedByStop()) return { stopping: true };
+      // A trade still under way when the credential's share ended is a credential on its way,
+      // not one this machine lacks or the broker refused: a process's first trade, or the first
+      // after its token lapsed, can take a little over a share (a person's trade renews their
+      // identity token at the issuer before the broker answers). So the attempt sends nothing,
+      // and the next one waits on the same trade. The call's last attempt goes without it, so a
+      // broker that never answers still leaves a listener that asks for no credential its calls.
+      if (unminted instanceof TradeUnansweredError && !lastAttempt) return { notSent: unminted };
       sent.note(presented);
       for (const [name, value] of Object.entries(presented ?? {})) headers.set(name, value);
       if (presented === undefined) {
@@ -1475,12 +1484,14 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     let lastEnd: (() => unknown) | undefined;
     for (let attempt = 0; attempt < tries; attempt += 1) {
       options.onAttempt?.();
+      const lastAttempt = attempt + 1 >= tries;
       const outcome = await attemptOnce(
         url,
         init,
         options.timeoutMs ?? timeoutMs,
         options.actingSession,
-        refusedByStop
+        refusedByStop,
+        lastAttempt
       );
       if ("stopping" in outcome) {
         // A retry the gate refused after an attempt was sent ends the call as its retries running
@@ -1542,7 +1553,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         end = () => (error.reason === undefined ? (busUnanswered ?? error) : error);
       }
       lastEnd = end;
-      if (attempt + 1 < tries) {
+      if (!lastAttempt) {
         await waitForRetry(Math.round(retryDelayMs / 2 + (retryDraw() * retryDelayMs) / 2));
         continue;
       }
