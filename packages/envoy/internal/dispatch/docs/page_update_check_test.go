@@ -10,6 +10,7 @@ import (
 	"math"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,6 +45,15 @@ func copyPageDocument(t *testing.T, state []byte, client crdt.ClientID) *crdt.Do
 
 func elementOfType(t *testing.T, fragment *crdt.YXmlFragment, typ string) *crdt.YXmlElement {
 	t.Helper()
+	element := findElement(fragment, typ)
+	if element == nil {
+		t.Fatalf("fixture has no %s", typ)
+	}
+	return element
+}
+
+// findElement is a live element of type typ at any depth of fragment, nil where it holds none.
+func findElement(fragment *crdt.YXmlFragment, typ string) *crdt.YXmlElement {
 	var pending []*crdt.YXmlFragment
 	pending = append(pending, fragment)
 	for len(pending) > 0 {
@@ -58,7 +68,6 @@ func elementOfType(t *testing.T, fragment *crdt.YXmlFragment, typ string) *crdt.
 			}
 		}
 	}
-	t.Fatalf("fixture has no %s", typ)
 	return nil
 }
 
@@ -918,7 +927,6 @@ func TestEveryRemoteApplyOfARoomIsJudgedOrNot(t *testing.T) {
 			writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 813)
 			u := pageChild("requirement", "bullet_list")(t, writer)
 			want := path == "page Update" || path == "page SyncStep2" || path == "guarded landing"
-			var loaded *crdt.Doc
 			switch path {
 			case "page Update", "page SyncStep2":
 				message := ygsync.EncodeUpdate(u)
@@ -947,34 +955,22 @@ func TestEveryRemoteApplyOfARoomIsJudgedOrNot(t *testing.T) {
 					t.Fatal(e)
 				}
 			case "load":
-				// The room's load decodes the stored state before the check is installed
-				// (installPageUpdateCheck), and must pass unjudged even where the check meets it: the
-				// stored document here holds what the check refuses, and its load is decoded into a
-				// document that already carries the check. The room closes through Evict, which stops
-				// the document's armed settlement first, so no settlement loads the room again.
+				// The room's own load (onLoadDocument) decodes the stored history before it installs
+				// the check, so a stored document that holds what the check refuses loads unjudged.
+				// Evict stops the room's armed settlement before it closes the room, so no settlement
+				// loads the room again before this row's load.
 				if e := s.Evict(context.Background(), room); e != nil {
 					t.Fatal(e)
 				}
 				appendUpdates(t, s.persistence.pgVersioned(), room, u)
-				adapter := &servicePersistenceAdapter{store: s.persistence, service: s}
-				if _, e := adapter.LoadDoc(room); e != nil {
-					t.Fatal(e)
-				}
-				loaded = newDocumentCopy()
-				testcleanup.Add(t, loaded.Destroy)
-				s.installPageUpdateCheck(room, loaded)
-				if e := s.bootstrapLoadedState(room, loaded, s.takeLoadedState(room)); e != nil {
+				if e := s.warmLiveDocument(context.Background(), room); e != nil {
 					t.Fatalf("load the stored document: %v", e)
 				}
 			}
 			if (judged.Load() > 0) != want {
 				t.Fatalf("%s judged %d inserted items, want judged=%t", path, judged.Load(), want)
 			}
-			target := s.srv.GetDoc(room)
-			if loaded != nil {
-				target = loaded
-			}
-			if !want && !pageHolds(t, target, u) {
+			if !want && !pageHolds(t, s.srv.GetDoc(room), u) {
 				t.Fatalf("%s did not apply to the room", path)
 			}
 		})
@@ -1029,26 +1025,190 @@ func TestEveryOutsideSchemaTreeIsJudgedAsAPageUpdate(t *testing.T) {
 	}
 }
 
+// pageCheckPair is an order-dependent pair of page updates written from base, a state of
+// pageCheckSeed: deletion, client 815's, deletes the requirement, and list, client 816's, inserts a
+// bullet_list into it. The check refuses list where it judges it before deletion applies, and
+// judges nothing of it after, since it skips what lands under a deleted parent
+// (membershipLocations).
+func pageCheckPair(t *testing.T, base []byte) (deletion, list []byte) {
+	t.Helper()
+	deleter := copyPageDocument(t, base, 815)
+	fragment := deleter.GetXmlFragment(fragmentName)
+	requirement := elementOfType(t, fragment, "requirement")
+	index := 0
+	for i, node := range fragment.Children() {
+		if node == requirement {
+			index = i
+		}
+	}
+	deletion = docspeer.Transact(deleter, func(tx *crdt.Transaction) { fragment.Delete(tx, index, 1) })
+	return deletion, pageChild("requirement", "bullet_list")(t, copyPageDocument(t, base, 816))
+}
+
+// requireNoRequirementOrList fails t unless the room, a fresh load of its stored history and page,
+// a page's copy of the document, each hold neither a live requirement nor a live list.
+func requireNoRequirementOrList(t *testing.T, s *Service, room string, page *crdt.Doc) {
+	t.Helper()
+	waitForLandedAppends(t, s, room)
+	loaded, err := s.persistence.Load(context.Background(), room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, held := range []struct {
+		name string
+		doc  *crdt.Doc
+	}{
+		{"the room", copyPageDocument(t, crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil), 952)},
+		{"a fresh load of the stored history", copyPageDocument(t, loaded.Update, 953)},
+		{"page a's document", page},
+	} {
+		for _, typ := range []string{"requirement", "bullet_list"} {
+			if findElement(held.doc.GetXmlFragment(fragmentName), typ) != nil {
+				t.Fatalf("%s holds a live %s", held.name, typ)
+			}
+		}
+	}
+}
+
+// pageFrame is one read of a page's socket: the room's message, or the error that ended the reads.
+type pageFrame struct {
+	message []byte
+	err     error
+}
+
+// readPageFrames hands each read of connection to the channel it returns, from a goroutine that
+// owns the socket's reads from now on. A test that waits a span for no answer needs it:
+// statusFramePage's reads fail the test at their deadline, and gorilla/websocket reads nothing
+// after a read that timed out. The goroutine stops at the socket's end, which the page's cleanup
+// brings, and sends nothing once t has ended.
+func readPageFrames(t *testing.T, connection *gws.Conn) <-chan pageFrame {
+	frames, done := make(chan pageFrame), make(chan struct{})
+	testcleanup.Add(t, func() { close(done) })
+	go func() {
+		for {
+			_, message, err := connection.ReadMessage()
+			select {
+			case frames <- pageFrame{message: message, err: err}:
+			case <-done:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return frames
+}
+
+// pageFrameStatus takes one read of readPageFrames as statusFramePage takes its own: a sync message
+// is applied to doc, and a SyncStatus answers its flag and true. A read that ended the socket fails
+// t.
+func pageFrameStatus(t *testing.T, doc *crdt.Doc, frame pageFrame) (uint64, bool) {
+	t.Helper()
+	if frame.err != nil {
+		t.Fatalf("the page's socket ended: %v", frame.err)
+	}
+	_, kind, read, named := documentMessageKind(frame.message)
+	if !named {
+		t.Fatalf("read the document name and type of the room's message %x", frame.message)
+	}
+	switch kind {
+	case hocuspocusSyncType:
+		if _, err := ygsync.ApplySyncMessage(doc, frame.message[read:], nil); err != nil {
+			t.Fatalf("apply the room's sync message %x: %v", frame.message, err)
+		}
+	case hocuspocusSyncStatusType:
+		flag, err := encoding.NewDecoder(frame.message[read:]).ReadVarUint()
+		if err != nil {
+			t.Fatalf("read the flag of the room's SyncStatus %x: %v", frame.message, err)
+		}
+		return flag, true
+	}
+	return 0, false
+}
+
+// A page's update is judged under the room's apply lock, so two pages' updates are judged in the
+// order the room applies them. Page b's list (pageCheckPair) is refused where it is judged before
+// page a's deletion, and applies unjudged after it, so each subtest forces one order through the
+// check's seam. A page's own update reaches it from the room only where the apply drained
+// something, so page a applies its deletion to its own document, as a browser holds its own edit.
 func TestConcurrentPageUpdatesAreEachJudgedUnderTheLock(t *testing.T) {
 	t.Parallel()
-	s, room, a, b, _ := pageCheckRoom(t, "")
-	base := crdt.EncodeStateAsUpdateV1(a.doc, nil)
-	bad := pageChild("requirement", "bullet_list")(t, copyPageDocument(t, base, 815))
-	goodDoc := copyPageDocument(t, base, 816)
-	text := firstPageText(t, elementOfType(t, goodDoc.GetXmlFragment(fragmentName), "requirement"))
-	good := docspeer.Transact(goodDoc, func(tx *crdt.Transaction) { text.Insert(tx, 0, "valid ", nil) })
-	// Each socket runs on its own server goroutine, so both frames race for the room lock.
-	a.sendSync(ygsync.EncodeUpdate(bad))
-	b.sendSync(ygsync.EncodeUpdate(good))
-	a.readToTheEnd("invalid concurrent page's refusal")
-	b.readUntil("valid concurrent page's answer", func() bool { return len(b.statuses) == 2 })
-	if b.statuses[1] != 1 {
-		t.Fatal("valid concurrent page refused")
-	}
-	waitForLandedAppends(t, s, room)
-	if got := currentLiveMarkdown(t, s, room); !strings.Contains(got, "valid Required.") {
-		t.Fatalf("room = %q", got)
-	}
+	t.Run("judged while the deletion waits", func(t *testing.T) {
+		held, release := make(chan struct{}), make(chan struct{})
+		hold, releaseJudgement := sync.OnceFunc(func() { close(held) }), sync.OnceFunc(func() { close(release) })
+		s, room, a, b, _ := pageCheckRoomJudged(t, "", func(item crdt.InsertedItem) {
+			if element, ok := item.Type.(*crdt.YXmlElement); ok && item.ID.Client == 816 && element.NodeName == "bullet_list" {
+				hold()
+				<-release
+			}
+		})
+		// Registered after the room's service, so it runs before the service shuts down, and a
+		// failure leaves no apply of the room blocked in the seam.
+		testcleanup.Add(t, releaseJudgement)
+		deletion, list := pageCheckPair(t, crdt.EncodeStateAsUpdateV1(a.doc, nil))
+		b.refusing(list)
+		b.sendSync(ygsync.EncodeUpdate(list))
+		testwait.Receive(t, "the room's judgement of page b's list", held)
+		frames := readPageFrames(t, a.connection)
+		a.sendSync(ygsync.EncodeUpdate(deletion))
+		if err := crdt.ApplyUpdateV1(a.doc, deletion, nil); err != nil {
+			t.Fatal(err)
+		}
+		window := time.After(time.Second)
+	waiting:
+		for {
+			select {
+			case frame := <-frames:
+				if flag, status := pageFrameStatus(t, a.doc, frame); status {
+					t.Fatalf("the room answered page a's deletion %d while it judged page b's list", flag)
+				}
+			case <-window:
+				break waiting
+			}
+		}
+		releaseJudgement()
+		b.readToTheEnd("the refusal of page b's list")
+		b.requireRefusal()
+		if b.statuses[len(b.statuses)-1] != 0 {
+			t.Fatalf("page b's list was answered %v", b.statuses)
+		}
+		for {
+			flag, status := pageFrameStatus(t, a.doc, testwait.Receive(t, "the room's answer to page a's deletion", frames))
+			if !status {
+				continue
+			}
+			if flag != 1 {
+				t.Fatalf("page a's deletion was answered %d", flag)
+			}
+			break
+		}
+		requireNoRequirementOrList(t, s, room, a.doc)
+	})
+	t.Run("deletion first", func(t *testing.T) {
+		var judgedList atomic.Int64
+		s, room, a, b, _ := pageCheckRoomJudged(t, "", func(item crdt.InsertedItem) {
+			if item.ID.Client == 816 {
+				judgedList.Add(1)
+			}
+		})
+		deletion, list := pageCheckPair(t, crdt.EncodeStateAsUpdateV1(a.doc, nil))
+		a.sendSync(ygsync.EncodeUpdate(deletion))
+		if err := crdt.ApplyUpdateV1(a.doc, deletion, nil); err != nil {
+			t.Fatal(err)
+		}
+		a.readUntil("the room's answer to page a's deletion", func() bool { return len(a.statuses) == 2 })
+		if a.statuses[1] != 1 {
+			t.Fatalf("page a's deletion was answered %v", a.statuses)
+		}
+		b.sendSync(ygsync.EncodeUpdate(list))
+		b.readUntil("the room's answer to page b's list", func() bool { return len(b.statuses) == 2 })
+		if b.statuses[1] != 1 || b.ended != nil || judgedList.Load() != 0 {
+			t.Fatalf("page b's list inside the deleted requirement was answered %v, its socket ended (%v), and the room judged %d of its items",
+				b.statuses, b.ended, judgedList.Load())
+		}
+		requireNoRequirementOrList(t, s, room, a.doc)
+	})
 }
 
 func TestTwoConcurrentRowDeletionsBothApply(t *testing.T) {
