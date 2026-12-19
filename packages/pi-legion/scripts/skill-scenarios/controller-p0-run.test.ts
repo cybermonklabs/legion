@@ -11,6 +11,7 @@ import {
 import path from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
+import { bunBinLine } from "@legion/test-fixtures/bun-child-environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
@@ -579,6 +580,7 @@ test.skipIf(skip)(
   case $name in DISPATCH_* | ENVOY_* | NATS_* | PLAYWRIGHT_BASE_URL | E2E_AGENT_TOKEN | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;; esac
 done`,
         "here=$1",
+        bunBinLine(),
         assignment("root"),
         // As rig.sh's run and batch commands do, the capture runs as a child subreaper:
         // scripts/e2e/lib/subreaper.sh runs this script again under subreaper.py, so every process

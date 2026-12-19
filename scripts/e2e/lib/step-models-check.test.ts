@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { IssueSteps, StepRecord } from "@legion/contracts";
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { bearerCredential } from "../../../packages/envoy-client/src/bearer";
 import { executeDispatchTool } from "../../../packages/envoy-client/src/dispatch-execute";
@@ -105,7 +106,7 @@ beforeAll(() => {
 
 const readOf = fakeDispatchRead(script, dir, []);
 // The run needs bun on its PATH beside the fake, for lib/step-models-check.ts.
-const path = `${dir}:${dirname(process.execPath)}:/usr/bin:/bin`;
+const path = `${dir}:${runningBunFirst("/usr/bin:/bin")}`;
 
 function check(
   records: Readonly<Record<string, string[]>>,

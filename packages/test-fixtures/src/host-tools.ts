@@ -1,6 +1,7 @@
-import { beforeEach, describe as bunDescribe, test as bunTest } from "bun:test";
-import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
-import { basename, delimiter, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { beforeAll, beforeEach, describe as bunDescribe, test as bunTest } from "bun:test";
+import { accessSync, constants, existsSync, realpathSync, statSync, symlinkSync } from "node:fs";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { temporaryDirectory } from "./temporary-directories";
 
 /**
  * The program `name` itself, never a mise shim of it, or null when this host has neither: the
@@ -68,6 +69,45 @@ function programAt(candidate: string, name: string, outside: string | undefined)
   if (named.exitCode !== 0 || answer === "") return null;
   const path = resolve(answer);
   return existsSync(path) && beyond(outside, path) ? path : null;
+}
+
+/**
+ * A directory of a link to each of `tools` this host has, by its name, for a test to put first on
+ * each child's PATH; each tool is read with hostTool at the test file's module scope, before any
+ * directory of a row's own goes first on a child's PATH. Call it where temporaryDirectory is
+ * called, at a test file's module scope or in a `describe` body: it reserves the directory there
+ * under `prefix`, and registers the `beforeAll` that makes the links below the one that makes the
+ * directory.
+ */
+export function hostToolsBin(
+  prefix: string,
+  tools: Readonly<Record<string, string | null>>
+): string {
+  const bin = temporaryDirectory(prefix);
+  beforeAll(() => {
+    for (const [name, tool] of Object.entries(tools))
+      if (tool !== null) symlinkSync(tool, join(bin, name));
+  });
+  return bin;
+}
+
+/**
+ * The interpreter `python3` names in this process's own environment (`sys.executable`), by its
+ * absolute path, for a test that starts Python under an environment of its own
+ * (docs/testing/bun-tests.md). Call it once, where the test starts: it runs python3, and it throws,
+ * naming what python3 answered, when that is no absolute path.
+ */
+export function pythonInterpreter(): string {
+  const answer = Bun.spawnSync(["python3", "-I", "-c", "import sys; print(sys.executable)"], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const executable = answer.stdout.toString().trim();
+  if (answer.exitCode !== 0 || !isAbsolute(executable))
+    throw new Error(
+      `python3 named no interpreter of its own (status ${answer.exitCode}, ${JSON.stringify(executable)}): ${answer.stderr.toString()}`
+    );
+  return executable;
 }
 
 /**

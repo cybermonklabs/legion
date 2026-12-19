@@ -17,9 +17,9 @@ import {
 import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { bunBinLine, bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { hostTool, hostToolsBin, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
@@ -88,7 +88,7 @@ function systemMountSources() {
 
 // The file's work directory, the operator's home its probes must not reach, and the environment
 // and cwd its children run with (rig-test-fixtures.ts says why each is as it is).
-const { workRoot, work, operatorHome, callerPath, miseData, developerHome, childEnv, childSpawn } =
+const { workRoot, work, operatorHome, callerPath, childEnv, mise, childSpawn } =
   useRigChildren("rig.test.ts");
 
 let profiles = 0;
@@ -113,7 +113,7 @@ function route(dir: string, env: Record<string, string>, model = "") {
     [
       "bash",
       "-c",
-      `route_model_id=claude-opus-4-8\n${fn("install_model_route")}\n${fn("install_provider_route")}\n${fn("route_config")}\ninstall_model_route "$1" skills-test "$2" "$3"`,
+      `route_model_id=claude-opus-4-8\n${bunBinLine()}\n${fn("install_model_route")}\n${fn("install_provider_route")}\n${fn("route_config")}\ninstall_model_route "$1" skills-test "$2" "$3"`,
       "-",
       root,
       dir,
@@ -306,11 +306,12 @@ describe("a setup that fails after install_model_route", () => {
 });
 
 /** Runs SCRIPT (rig.sh functions and a call of them) under bash with ARGS as $1..., through
- * childSpawn. */
+ * childSpawn, after the line that binds `bun_bin` to the running Bun (bunBinLine), which a SCRIPT
+ * that names another sets again. */
 function bash(script: string, args: string[] = [], env: Record<string, string> = {}) {
   const result = childSpawn(
     { ...RIG_STEP, part: `rig.sh ${script.split("\n").at(-1)}` },
-    ["bash", "-c", script, "-", ...args],
+    ["bash", "-c", `${bunBinLine()}\n${script}`, "-", ...args],
     env
   );
   return {
@@ -1145,6 +1146,7 @@ describe("judge-omp without Docker", () => {
       "head",
       "jq",
       "mkdir",
+      "mktemp",
       "readlink",
       "realpath",
       "rm",
@@ -1154,12 +1156,15 @@ describe("judge-omp without Docker", () => {
       "sort",
       "timeout",
       "touch",
+      "tr",
       "xargs",
     ]) {
       const executable = Bun.which(tool, { PATH: "/usr/bin:/bin" }) ?? Bun.which(tool);
       if (executable === null) throw new Error(`judge fixture needs ${tool}`);
       symlinkSync(executable, path.join(bin, tool));
     }
+    // rig.sh's top asks the first bun on PATH for its release and binary (pinned_bun).
+    symlinkSync(process.execPath, path.join(bin, "bun"));
     standInCgroupRmdir(bin, parent);
     writeFileSync(path.join(bin, "jj"), "#!/bin/sh\nprintf '%040d parents=%040d\\n' 1 2\n", {
       mode: 0o755,
@@ -1538,7 +1543,6 @@ describe("launch", () => {
       { mode: 0o755 }
     );
     writeFileSync(path.join(bin, "bun-real"), "", { mode: 0o755 });
-    writeFileSync(path.join(bin, "bun"), `#!/bin/sh\necho "${bin}/bun-real"\n`, { mode: 0o755 });
     writeFileSync(path.join(bin, "systemctl"), SYSTEMCTL_USER_MANAGER, { mode: 0o755 });
     writeFileSync(path.join(bin, "id"), "#!/bin/sh\necho 1000\n", { mode: 0o755 });
     writeFileSync(
@@ -1593,13 +1597,11 @@ sleep() { open_gate; command sleep 0.05; }`;
       "memory_cap_remove",
       "launch",
     ];
+    // The stand-in for the Bun rig.sh's commands start as `$bun_bin`, which the view binds.
     const result = bash(
-      `${defs(...functions)}\n${standIns}\nR=$1 P=$2 work=$3 maps=$3/maps tag=t pin=$4 pin_sha256=$5 profile=skills\nmkfifo "$R/pane-gate"\nlaunch${args} || exit $?\ncp "$R/out.txt" "$R/seen"\nopen_gate`,
+      `${defs(...functions)}\n${standIns}\n${bunBinLine(path.join(bin, "bun-real"))}\nR=$1 P=$2 work=$3 maps=$3/maps tag=t pin=$4 pin_sha256=$5 profile=skills\nmkfifo "$R/pane-gate"\nlaunch${args} || exit $?\ncp "$R/out.txt" "$R/seen"\nopen_gate`,
       [run, profile, work, "omp@pin", "5".repeat(64)],
-      {
-        PATH: `${bin}:${callerPath}`,
-        ...env,
-      }
+      { PATH: `${bin}:${callerPath}`, ...env }
     );
     const read = (name: string) => readFileSync(path.join(run, name), "utf8");
     return { ...result, run, bin, read, work, profile, checkout, tools, data };
@@ -2593,6 +2595,8 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
       'nats_ready() { echo "nats_ready $*" >>"$calls"; }',
       "listener_up() { envoy_port=1; }",
       'start_dispatch() { echo "start_dispatch $1 | $2" >>"$calls"; dispatch_port=1; }',
+      // own_dispatch's seed.ts runs this row's stand-in.
+      bunBinLine(path.join(bin, "bun")),
       "root=$3 here=$3/packages/pi-legion/scripts/skill-scenarios S=$4/services calls=$4/calls tag=t",
       'mkdir -p "$S"',
       "services_env=$S/env services_postgres=$S/postgres-url",
@@ -3508,6 +3512,8 @@ scored_attempt forward-only head retro-defect 1`,
           "controller_plugin_inventory",
           "controller_session"
         ),
+        // controller_session's world checks start `$bun_bin`.
+        bunBinLine(),
         String.raw`
 work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps here=$SCENARIOS co=$SCENARIOS
 R=$(map_run "$2-$SKILL_SCENARIOS_FAMILY-$3-$4")
@@ -3690,7 +3696,8 @@ controller_session "$3" "$R/fixed"
       const env = {
         ...process.env,
         HOME: operatorHome,
-        MISE_DATA_DIR: miseData ?? path.join(developerHome, ".local/share/mise"),
+        // rig.sh's pinned_bun starts the first `bun` on PATH under this HOME.
+        ...mise,
         BASH_ENV: undefined,
         ENV: undefined,
         OMP_CONFIG_ROOT: undefined,
@@ -3891,10 +3898,14 @@ interface FakeOmpPlan {
  * bin/omp of this archive, at the archive's digest. */
 let fakeOmpRelease: FakeRelease | undefined;
 
+/** A link to jq itself (hostTool), first on the pane's PATH: FAKE_OMP runs jq under the pane's HOME
+ * and its lines alone. */
+const paneTools = hostToolsBin("rig-pane-tools", { jq: hostTool("jq") });
+
 /** launch_rpc on the fake Oh My Pi with PLAN, in a run directory of its own, START's texts as its
  * start files and THEN's as its THEN files, and, with CHECK, rpc_part_done that command, each turn
  * bound to BOUND seconds (30 unless given) and rpc_poll at POLL seconds. PANE's lines go after the
- * run's own, and its bin goes first on the pane's PATH and on the rig's. */
+ * run's own, and its bin goes first on the rig's PATH and on the pane's, behind only paneTools. */
 function rpcRun(
   name: string,
   plan: FakeOmpPlan,
@@ -3922,7 +3933,7 @@ function rpcRun(
     path.join(R, "pane.env"),
     [
       `HOME=${R}`,
-      `PATH=${panePath}`,
+      `PATH=${paneTools}:${panePath}`,
       `SKILL_SCENARIO_RUN=${R}`,
       `FAKE_OMP_PLAN=${path.join(R, "plan.json")}`,
       `FAKE_OMP_EVIDENCE=${evidence}`,
@@ -4280,10 +4291,13 @@ describe("scored-job.sh", () => {
     const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
     mkdirSync(here, { recursive: true });
     cpSync(path.join(scenarios, "scored-job.sh"), path.join(here, "scored-job.sh"));
+    const bin = freshDir("job-bin");
     writeFileSync(
       path.join(here, "rig.sh"),
       String.raw`#!/usr/bin/env bash
 ${defs("fail", "map_run", "run_logs_dir", "scored_scenario")}
+# scored_scenario starts $bun_bin: here the planted bun.
+${bunBinLine(path.join(bin, "bun"))}
 work=$SKILL_SCENARIOS_WORK
 maps=$work/maps
 printf '%s\n' "$*" >>"$work/rig-calls"
@@ -4323,7 +4337,6 @@ esac
     git(repo, "init", "-q");
     git(repo, "add", "-A");
     git(repo, "commit", "-qm", "the job");
-    const bin = freshDir("job-bin");
     writeFileSync(
       path.join(bin, "bun"),
       String.raw`#!/bin/sh

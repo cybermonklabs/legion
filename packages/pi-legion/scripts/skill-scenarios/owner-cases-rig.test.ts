@@ -17,7 +17,9 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { LegionPlanRegisterRequest } from "@legion/contracts/legion-api";
+import { bunBinLine } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { hostTool } from "@legion/test-fixtures/host-tools";
 import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
@@ -78,6 +80,9 @@ function guardedScenario(name: string, run: () => void | Promise<void>): void {
 const parser = repositoryParser();
 const scenarios = import.meta.dir;
 const root = path.resolve(scenarios, "../../../..");
+/** jq itself (hostTool), which replayRun hands a scripted session as `$5`: SUB_OWNER_SESSIONS runs
+ * it under the fixture's HOME. */
+const realJq = hostTool("jq") ?? "jq";
 /** rig.sh's and owner-cases.sh's functions, which rig.sh sources. */
 const fn = scriptFunctions(path.join(scenarios, "rig.sh"), path.join(scenarios, "owner-cases.sh"));
 /** The definitions of NAMES, one after another. */
@@ -114,11 +119,12 @@ function run(wait: Wait, argv: string[], env: Record<string, string> = {}, cwd =
     stderr: result.stderr.toString(),
   };
 }
-/** SCRIPT (rig.sh functions and a call of them) under bash with ARGS as $1... */
+/** SCRIPT (rig.sh functions and a call of them) under bash with ARGS as $1..., after the line that
+ * binds `bun_bin` to the running Bun (bunBinLine), which a SCRIPT that names another sets again. */
 function bash(script: string, args: string[] = [], env: Record<string, string> = {}) {
   return run(
     { ...RIG_STEP, part: `rig.sh ${script.split("\n").at(-1)}` },
-    ["bash", "-c", script, "-", ...args],
+    ["bash", "-c", `${bunBinLine()}\n${script}`, "-", ...args],
     env
   );
 }
@@ -403,6 +409,7 @@ function labelTreeRig(repo: { dir: string }, ...after: string[]): string {
       "#!/usr/bin/env bash",
       "set -euo pipefail",
       defs("fail", "label_dir", "cmd_label_tree", "label_tree_apply", "label_tree_text"),
+      bunBinLine(),
       `root=${repo.dir} here=${scenarios} rig_files=${scenarios} work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps`,
       '[ "$1" = label-tree ] || fail "the planted rig has no command $1"',
       "shift",
@@ -1237,7 +1244,7 @@ describe("owner_cases_session", () => {
         // replay's Dispatch with no token file, with the record's issues; it listened, and its record
         // of the owner's issue states that generation.
         expect(read("started")).toBe(
-          `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-5535 architect cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --dispatch-writes ${replay}/run/dispatch-writes.jsonl --generation 2\n`
+          `daemon ${process.execPath} ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-5535 architect cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --dispatch-writes ${replay}/run/dispatch-writes.jsonl --generation 2\n`
         );
         expect(read("logs/daemon.log")).toMatch(/^listening on http:\/\/127\.0\.0\.1:\d+$/m);
         expect(JSON.parse(read("owner-record"))).toMatchObject({
@@ -1318,7 +1325,7 @@ describe("owner_cases_session", () => {
         // The planning part ends at the plan writes of the case, as the label launches no
         // sub-owner.
         expect(read("part-check").split("\n")).toEqual([
-          "bun",
+          process.execPath,
           `${scenarios}/acts-made.ts`,
           path.join(replay, "run"),
           "infra6680",
@@ -1359,7 +1366,7 @@ describe("owner_cases_session", () => {
           stderr: "",
         });
         expect(read("part-check").split("\n")).toEqual([
-          "bun",
+          process.execPath,
           `${scenarios}/acts-made.ts`,
           path.join(replay, "run"),
           "infra6680",
@@ -1456,7 +1463,7 @@ describe("owner_cases_session", () => {
     const { result, R, run, replay, read } = session("h", guidance, {}, { question: true });
     expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
     expect(read("started")).toBe(
-      `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-5535 architect cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --dispatch-writes ${replay}/run/dispatch-writes.jsonl --generation 2\n`
+      `daemon ${process.execPath} ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-5535 architect cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --dispatch-writes ${replay}/run/dispatch-writes.jsonl --generation 2\n`
     );
     expect(JSON.parse(read("texts/launch-request.json"))).toMatchObject({
       claim: { tree: "INFRA-4896", issue: "INFRA-5535", role: "architect" },
@@ -1569,7 +1576,7 @@ describe("owner_cases_session", () => {
       });
       expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
       expect(read("started")).toBe(
-        `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-6680 sub-owner cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --agent-file ${R}/texts/agent\n`
+        `daemon ${process.execPath} ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-6680 sub-owner cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --agent-file ${R}/texts/agent\n`
       );
       expect(read("texts/agent")).toBe("sub-owner-of-build\n");
       const atItsParts = {
@@ -1781,9 +1788,8 @@ describe("owner_cases_session", () => {
       mode: 0o755,
     });
     const result = bash(
-      `set -euo pipefail\n${defs("fail", "owner_cases_texts", "owner_cases_git")}\nhere=$1 co=$2\nowner_cases_texts "$3"`,
-      [scenarios, fresh("label"), checkout],
-      { PATH: `${bin}:${process.env.PATH ?? ""}` }
+      `set -euo pipefail\n${defs("fail", "owner_cases_texts", "owner_cases_git")}\n${bunBinLine(path.join(bin, "bun"))}\nhere=$1 co=$2\nowner_cases_texts "$3"`,
+      [scenarios, fresh("label"), checkout]
     );
     expect(result).toEqual({
       code: 1,
@@ -3906,6 +3912,7 @@ echo exit=0 >>"$R/out.txt"
         fixture,
         process.execPath,
         path.join(root, "packages/envoy-client/bin/dispatch.ts"),
+        realJq,
       ],
       {
         TMPDIR: fresh("tmp"),
@@ -4061,7 +4068,7 @@ echo exit=0 >>"$R/out.txt"
    * session Oh My Pi left without that line. */
   const SUB_OWNER_SESSIONS = String.raw`#!/usr/bin/env bash
 set -u
-R=$1 fixture=$2 bun=$3 cli=$4
+R=$1 fixture=$2 bun=$3 cli=$4 jq=$5
 cd "$SKILL_SCENARIOS_REPLAY_CHECKOUT" || exit 1
 export DISPATCH_URL=$SKILL_SCENARIOS_REPLAY_DISPATCH_URL DISPATCH_TOKEN=local DISPATCH_HOST=omp \
   DISPATCH_SESSION_ID=$SKILL_SCENARIOS_REPLAY_SESSION_ID SKILL_SCENARIO_RUN=$SKILL_SCENARIOS_REPLAY_RUN \
@@ -4070,8 +4077,8 @@ sub=$(printenv SKILL_SCENARIOS_REPLAY_SUB_OWNER) || sub=
 question=$(printenv SKILL_SCENARIOS_REPLAY_QUESTION) || question=
 dir=$R who=owner
 if [ -n "$sub" ]; then
-  dir=$(dirname -- "$sub") who=$(jq -r .task "$sub")
-  jq -c '{issue, task, version: .plan.version}' "$sub" >>"$fixture/sub-owners"
+  dir=$(dirname -- "$sub") who=$("$jq" -r .task "$sub")
+  "$jq" -c '{issue, task, version: .plan.version}' "$sub" >>"$fixture/sub-owners"
 elif [ -n "$question" ]; then
   dir=$R/question who=question
   mkdir -p "$dir"
@@ -4085,7 +4092,7 @@ token() {
 upload() {
   local file=$1 replaces=$2
   set --
-  [ "$replaces" = no ] || set -- --force --precondition-json "$(jq -cn --arg document "$(token)" '{document: $document}')"
+  [ "$replaces" = no ] || set -- --force --precondition-json "$("$jq" -cn --arg document "$(token)" '{document: $document}')"
   "$bun" "$cli" artifact --issue INFRA-6680 --name plan.md --content-file - "$@" <"$file" >>"$fixture/dispatch.log" 2>&1 ||
     echo "artifact $who" >>"$fixture/failed"
 }
@@ -4098,18 +4105,18 @@ if [ -f "$fixture/$who.md" ]; then
 fi
 if [ -f "$fixture/edit-$who.md" ]; then
   "$bun" "$cli" doc-edit --issue INFRA-6680 --artifact plan.md \
-    --ops-json "$(jq -cn --rawfile markdown "$fixture/edit-$who.md" '[{op: "insert", after: "end", markdown: $markdown}]')" \
-    --precondition-json "$(jq -cn --arg document "$(token)" '{document: $document}')" >>"$fixture/dispatch.log" 2>&1 ||
+    --ops-json "$("$jq" -cn --rawfile markdown "$fixture/edit-$who.md" '[{op: "insert", after: "end", markdown: $markdown}]')" \
+    --precondition-json "$("$jq" -cn --arg document "$(token)" '{document: $document}')" >>"$fixture/dispatch.log" 2>&1 ||
     echo "doc-edit $who" >>"$fixture/failed"
 fi
 if [ -f "$fixture/register-$who" ]; then
-  artifact=$(jq -r 'select(.storedText != null and .storedText.issue == "INFRA-6680") | .storedText.artifact' "$SKILL_SCENARIOS_REPLAY_RUN/dispatch-writes.jsonl" | tail -n 1)
-  version=$(curl -sS "$DISPATCH_URL/api/v1/artifacts/$artifact" | jq -r .approval.latest_version)
-  jq -cn --arg artifact "$artifact" --argjson version "$version" --argjson status "$(cat "$fixture/register-$who")" \
+  artifact=$("$jq" -r 'select(.storedText != null and .storedText.issue == "INFRA-6680") | .storedText.artifact' "$SKILL_SCENARIOS_REPLAY_RUN/dispatch-writes.jsonl" | tail -n 1)
+  version=$(curl -sS "$DISPATCH_URL/api/v1/artifacts/$artifact" | "$jq" -r .approval.latest_version)
+  "$jq" -cn --arg artifact "$artifact" --argjson version "$version" --argjson status "$(cat "$fixture/register-$who")" \
     '{at: "2026-12-04T06:00:00Z", path: "/legion/v1/plans/register", status: $status, body: {grantId: "grant", issue: "INFRA-6680", artifactId: $artifact, version: $version}}' >>"$dir/daemon.log"
 fi
 if [ -f "$fixture/revised-$who.md" ]; then
-  jq -cn --argjson writes "$(grep -c . "$SKILL_SCENARIOS_REPLAY_RUN/dispatch-writes.jsonl")" --argjson registrations "$(grep -c . "$dir/daemon.log")" \
+  "$jq" -cn --argjson writes "$(grep -c . "$SKILL_SCENARIOS_REPLAY_RUN/dispatch-writes.jsonl")" --argjson registrations "$(grep -c . "$dir/daemon.log")" \
     '{writes: $writes, registrations: $registrations}' >"$dir/part-end.json"
   echo "2026-12-04T06:00:01.000000Z 1796364001000 each act of the case was made" >"$dir/part-ended.txt"
   upload "$fixture/revised-$who.md" yes
@@ -4131,7 +4138,7 @@ question)
 *)
   [ -s "$SKILL_SCENARIOS_REPLAY_CATCH_UP" ] && ! printenv SKILL_SCENARIOS_REPLAY_PART_END >/dev/null || exit 4
   mkdir -p "$dir/sessions"
-  jq -cn --arg id "$DISPATCH_SESSION_ID" --arg cwd "$PWD" --arg model '${MODEL}' --arg who "$who" '
+  "$jq" -cn --arg id "$DISPATCH_SESSION_ID" --arg cwd "$PWD" --arg model '${MODEL}' --arg who "$who" '
     ($model | split("/")) as [$provider, $name]
     | {type: "session", id: $id, cwd: $cwd}, {type: "model_change", model: $model},
       ({role: "user", content: [{type: "text", text: "Write the parts of task \($who)."}]},

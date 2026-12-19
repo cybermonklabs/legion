@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
+import { hostTool, hostToolsBin, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { OWN_CONTRACT, plantLabel } from "./daemon-standin-harness";
@@ -28,7 +28,7 @@ import { OWNER_CASES_SETS } from "./owner-cases-contracts";
 import { OWNER_CASES_ROW_FIXTURE } from "./owner-cases-fixture";
 import { ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
 import { PlanRequest, RunRow } from "./scored-runs-contracts";
-import { failingStep, hostToolsBin, KEY_STEPS, realGit } from "./tree-key-fixtures";
+import { failingStep, KEY_STEPS, realGit } from "./tree-key-fixtures";
 
 const fresh = temporaryDirectories("label-features");
 /** The host's own git, go, jq and bash, read here, before any directory of a row's own goes first

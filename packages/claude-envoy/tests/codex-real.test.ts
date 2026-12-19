@@ -19,6 +19,7 @@ import { randomUUID } from "node:crypto"
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -262,12 +263,12 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       const hooks = join(pluginDir, "hooks", "hooks.json")
       const entries = JSON.parse(readFileSync(hooks, "utf8"))
       // The shipped PostToolUse command, run through the launcher: `bun <entry>` becomes
-      // `bun <launcher> <log> <entry>`.
+      // `<the running Bun> <launcher> <log> <entry>`.
       const postToolUse = entries.hooks.PostToolUse[0].hooks[0]
       const shipped = /^bun (.+)$/.exec(postToolUse.command)
       if (shipped === null)
         throw new Error(`the shipped PostToolUse hook runs no bun entry: ${postToolUse.command}`)
-      postToolUse.command = `bun "${launcher}" "${processLog}" ${shipped[1]}`
+      postToolUse.command = `"${process.execPath}" "${launcher}" "${processLog}" ${shipped[1]}`
       writeFileSync(hooks, JSON.stringify(entries))
     } else {
       // Codex resolves local sources inside the marketplace. Stage the release there, rather than
@@ -300,12 +301,13 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
   })
 
   /** Codex's environment: this test's Codex home and a home with no envoy.json, so the plugin's
-   *  MCP server finds Envoy off and touches no listener. */
+   *  MCP server finds Envoy off and touches no listener. The plugin's server and hooks start `bun`
+   *  by name. */
   function environment(): Record<string, string> {
     return {
       CODEX_HOME: codexHome,
       HOME: join(root, "home"),
-      PATH: process.env["PATH"] ?? "",
+      PATH: runningBunFirst(),
       XDG_CONFIG_HOME: join(root, "home", ".config"),
       XDG_STATE_HOME: join(root, "home", ".local", "state"),
       BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",

@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { bunBinLine, runningBunFirst } from "@legion/test-fixtures/bun-child-environment";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -44,12 +45,12 @@ function installStandins(run: string) {
     [
       "bash",
       "-ec",
-      `${rigFunction("fail")}\n${rigFunction("gh_fixtures")}\n${rigFunction("standins")}\nR=$1 here=$2\nstandins`,
+      `${rigFunction("fail")}\n${rigFunction("gh_fixtures")}\n${rigFunction("standins")}\n${bunBinLine()}\nR=$1 here=$2\nstandins`,
       "standins",
       run,
       import.meta.dir,
     ],
-    { env: { ...process.env, PATH: `${path.dirname(process.execPath)}:${process.env.PATH ?? ""}` } }
+    { env: { ...process.env, PATH: runningBunFirst() } }
   );
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
     code: 0,

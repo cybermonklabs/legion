@@ -3,6 +3,10 @@
 `rig.sh` lists the commands for building profiles, running scenarios, and scoring their records.
 `scored-job.sh` runs owner-walk, owner-cases, separate-pod, controller-p0, forward-only or forward-owner in a build Job.
 
+Every command of `rig.sh` runs on the Bun release the repository's `.bun-version` pins, and starts each Bun by that binary's path.
+Before any command starts anything, its top asks the first `bun` on `PATH` for its release and the binary it runs (`pinned_bun`, `scripts/e2e/lib/rig.sh`), and refuses another release, a `bun` that cannot run, with that run's own stderr, and a binary that is no absolute executable, each by name.
+Put the pinned release first on `PATH`.
+
 Owner-walk's `capture-scored` records canonical plan tasks beside each document's versions in `captured.json`.
 It reads the served Dispatch's `/text?blocks=true` answer once for the Markdown, block ranges and decoded attributes.
 The task record belongs to the newest stored version only when that answer's Markdown matches it; otherwise `tasks` is null and scoring that plan is a rig error, not a no-plan verdict.

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { bunBinLine, runningBunFirst } from "@legion/test-fixtures/bun-child-environment";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { SCORED, SCORED_SCENARIOS, scoredScenario } from "./scored-scenarios";
@@ -11,7 +12,7 @@ const here = import.meta.dir;
  * directory on it: its exit code and output. */
 function run(argv: string[], wait = "scored-scenarios.ts") {
   const result = spawnWithin({ ...SCRIPT_RUN, part: wait }, argv, {
-    env: { PATH: `${path.dirname(process.execPath)}:${process.env.PATH ?? ""}` },
+    env: { PATH: runningBunFirst() },
   });
   return {
     code: result.exitCode,
@@ -103,6 +104,8 @@ test("each row names a way the rig counts its quota by, and the rig refuses a ro
           rig("fail"),
           rig("scored_scenario"),
           stub,
+          // The stand-in `bun` above the call where one is given.
+          stub === "" ? bunBinLine() : bunBinLine("bun"),
           "here=$1",
           'scored_scenario "$2"',
           'printf "%s\\n" "$quota"',

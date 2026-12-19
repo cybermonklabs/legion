@@ -6,6 +6,7 @@ import { SignInEndedError } from "@legion/cipher-client/token-errors"
 import { MESSAGE_NOT_SENT_PREFIX } from "@legion/contracts"
 import type { RequestCredential } from "@legion/envoy-client/bearer"
 import { EnvoySendUnconfirmedError, type KeyTakenResult } from "@legion/envoy-client/transport"
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { type SentEnvoyMessage, sendEnvoyMessage } from "../src/envoy-client"
@@ -264,7 +265,13 @@ test("envoy-send sends to the listener and with the bearer its envoy.json names"
     }),
   )
   const send = Bun.spawn(
-    ["bun", resolve(import.meta.dir, "../bin/envoy-send.ts"), "ses_receiver", "file", "send"],
+    [
+      process.execPath,
+      resolve(import.meta.dir, "../bin/envoy-send.ts"),
+      "ses_receiver",
+      "file",
+      "send",
+    ],
     {
       cwd: scratch,
       env: {
@@ -314,14 +321,15 @@ async function runEnvoySend(
   const file = envoyConfig(options.token ?? fixtureSecret("listener"))
   const send = Bun.spawn(
     options.command === undefined
-      ? ["bun", resolve(import.meta.dir, "../bin/envoy-send.ts"), ...args]
+      ? [process.execPath, resolve(import.meta.dir, "../bin/envoy-send.ts"), ...args]
       : ["bash", "-c", options.command],
     {
       cwd: scratch,
       env: {
         ...NO_TRANSPILER_CACHE,
         ...(options.env ?? {
-          PATH: process.env["PATH"] ?? "",
+          // A printed resend starts `bun` by name.
+          PATH: runningBunFirst(),
           HOME: scratch,
           ENVOY_CONFIG_FILE: file,
         }),
@@ -594,7 +602,7 @@ test("the printed resend goes to the send's listener from a shell whose settings
     )
     const again = await runEnvoySend([], {
       command: resend,
-      env: { PATH: process.env["PATH"] ?? "", HOME: scratch, XDG_CONFIG_HOME: xdg },
+      env: { PATH: runningBunFirst(), HOME: scratch, XDG_CONFIG_HOME: xdg },
     })
     expect(again.code).toBe(0)
     expect(other).toEqual([])

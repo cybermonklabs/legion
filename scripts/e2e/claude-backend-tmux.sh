@@ -96,12 +96,12 @@
 # refused. Where claude is not on PATH, the run installs the Claude Code /opt/legion/claude-code
 # pins, with `npm ci` from that directory's lockfile into its own work directory, as an issue pod's
 # own Claude launch installs it, and runs that binary (resolve_claude_code). The daemon's PATH
-# starts with its launcher directory (lib/rig.sh, legion_path), and the real gh, jj, tmux and bun
-# stand right behind it (real_bin_path): each the one mise names, or, where mise pins no version of
-# it, as in such a pod, the first on PATH that is the program itself, past the pod's wrapper
-# scripts. With LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane and
-# both plugin installs (lib/install-plugin-profile.sh --omp-path) run that binary, and the run
-# installs no build of .omp-pin (resolve_omp).
+# starts with its launcher directory (lib/rig.sh, legion_path), and the real gh, jj and tmux stand
+# right behind it (real_bin_path), each the one mise names, or, where mise pins no version of it, as
+# in such a pod, the first on PATH that is the program itself, past the pod's wrapper scripts, with
+# the pinned bun beside them (pinned_bun). With LEGION_OMP_PATH set, as a pod sets it to its own
+# Oh My Pi, every Oh My Pi pane and both plugin installs (lib/install-plugin-profile.sh --omp-path)
+# run that binary, and the run installs no build of .omp-pin (resolve_omp).
 # The NATS container publishes its port, and the built nats-server binds, on a loopback
 # address of this run's own, which packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off
 # Linux).
@@ -1105,7 +1105,7 @@ write_step_models_agents() {
   claims=$(claims_list) || fail "legion claims list failed, so no agents file was written"
   cp -- "$profile_agent/config.yml" "$dir/omp-config.yml" ||
     fail "could not keep a copy of the Oh My Pi profile's settings $profile_agent/config.yml in $dir"
-  omp_model=$(bun -e 'const model = Bun.YAML.parse(await Bun.file(process.argv.at(-1)).text())?.modelRoles?.default; if (typeof model !== "string" || model === "") process.exit(1); console.log(model);' "$dir/omp-config.yml") ||
+  omp_model=$("$bun_bin" -e 'const model = Bun.YAML.parse(await Bun.file(process.argv.at(-1)).text())?.modelRoles?.default; if (typeof model !== "string" || model === "") process.exit(1); console.log(model);' "$dir/omp-config.yml") ||
     fail "the Oh My Pi profile's settings $profile_agent/config.yml give no modelRoles.default"
   while IFS=$'\t' read -r token role file; do
     if [ "$role" = implementer ]; then
@@ -1248,23 +1248,23 @@ write_role_apps
 # that build refuses any other (assertPinnedBun, LEGION-568). Checked here, before the first bun this
 # run starts (lib/app-logins.ts, just below), so a devbox whose version manager defaults to another
 # release is refused by name rather than at the build line in the rig. After write_github_apps, so
-# the App inputs' own checks above run whatever the Bun.
-bun_pin=$(tr -d '[:space:]' <"$root/.bun-version")
-bun_running=$(bun --version 2>/dev/null | tr -d '[:space:]') || bun_running=
-[ "$bun_running" = "$bun_pin" ] ||
-  fail "refusing to run under Bun ${bun_running:-<no version>}: .bun-version pins $bun_pin, and the run builds claude-envoy with packages/claude-envoy/scripts/build.ts, whose bundler output depends on the exact Bun build (LEGION-568). Put the pinned Bun first on PATH ($(command -v bun) is the one found)"
+# the App inputs' own checks above run whatever the Bun. The bun is asked once, by pinned_bun
+# (lib/rig.sh), for its release and the binary it runs, which `$bun_bin` holds; a bun that cannot
+# run is refused with its own words.
+bun_bin=$(pinned_bun "the run builds claude-envoy with packages/claude-envoy/scripts/build.ts, whose bundler output depends on the exact Bun build (LEGION-568)") || exit 1
 read_app_logins
 # The daemon and every pane run with HOME moved to the run's own (make_omp_home), which hides mise's
 # global config from the box's own gh, jj, tmux and bun shims: a pane's jj shim hands the call back
-# to itself (exit 127), and the pane's MCP server finds no bun. So the real binaries mise resolves
-# here, or where it pins none, as in a Legion issue pod, the first of each on PATH that is the
-# program itself, past the pod's wrapper scripts, come first on the daemon's PATH behind its
-# launcher directory, which must lead it (legion_path, lib/rig.sh), and which every pane inherits
-# with the rest of the daemon's own environment; LEGION_BUN_PATH names the real bun. The real tmux
-# is among them because the daemon runs the first tmux on its own PATH past the launcher
-# directory under the pane environment, where a shimmed tmux finds the operator's mise config
-# untrusted.
-realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
+# to itself (exit 127), and the pane's MCP server finds no bun. So the real gh, jj and tmux mise
+# resolves here, or where it pins none, as in a Legion issue pod, the first of each on PATH that is
+# the program itself, past the pod's wrapper scripts, and the pinned bun (`$bun_bin`) come first on
+# the daemon's PATH behind its launcher directory, which must lead it (legion_path, lib/rig.sh), and
+# which every pane inherits with the rest of the daemon's own environment; LEGION_BUN_PATH names
+# that bun. The real tmux is among them because the daemon runs the first tmux on its own PATH past
+# the launcher directory under the pane environment, where a shimmed tmux finds the operator's mise
+# config untrusted.
+realbin=$(real_bin_path "$work/realbin" gh jj tmux)
+ln -sfn "$bun_bin" "$realbin/bun"
 route_proof_human_gh
 require_proof_human
 note_github_route
@@ -1278,7 +1278,7 @@ resolve_claude_code
 # a pane whose wrapper ends in another program shows no agent and fails its check by name.
 claude_exe=$(native_program "$claude_bin") || claude_exe=$(first_native claude) ||
   fail "Claude Code: $claude_bin is a wrapper, and $claude_exe"
-note "Claude Code: $claude_bin ($("$claude_bin" --version)); bun: $(readlink "$realbin/bun")"
+note "Claude Code: $claude_bin ($("$claude_bin" --version)); bun: $bun_bin"
 mkdir -p "$state" "$work/xdg" "$work/tmux"
 chmod 0700 "$state" "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"
@@ -1322,10 +1322,11 @@ start_listener
 start_dispatch
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Claude backend proof $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
-(cd "$root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
+# `env` (here and below): lib/source-scan.ts's runUnknownHead would read "$bun_bin" as `source`.
+(cd "$root" && env "$bun_bin" install --frozen-lockfile --ignore-scripts >/dev/null)
 # The claude-envoy plugin the panes load, built from this checkout outside it: a pull request's tree
 # carries no fresh dist/ or legion/ (packages/claude-envoy/scripts/build.ts --out).
-bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
+env "$bun_bin" "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
 # A Legion issue pod has no build of .omp-pin and runs its own Oh My Pi, LEGION_OMP_PATH, in every
 # pane (resolve_omp), so the plugins are installed with that binary too, run as the daemon runs it:
 # with the pin, install-plugin-profile.sh would download its build here to run twice.

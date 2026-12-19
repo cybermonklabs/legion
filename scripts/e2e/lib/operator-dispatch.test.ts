@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { BUN_START_MS } from "@legion/test-fixtures/process-bounds";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -111,9 +112,9 @@ const startsBudget = (starts: number): number => starts * BUN_START_MS;
 // reads it from there.
 describe("bun lib/operator-dispatch.ts <bearer file>", () => {
   const cli = (args: readonly string[], env: Record<string, string>) =>
-    Bun.spawnSync(["bun", join(import.meta.dir, "operator-dispatch.ts"), ...args], {
+    Bun.spawnSync([process.execPath, join(import.meta.dir, "operator-dispatch.ts"), ...args], {
       cwd,
-      env: { PATH: process.env.PATH ?? "", ...env },
+      env: { PATH: runningBunFirst(), ...env },
     });
 
   test(
@@ -194,7 +195,8 @@ printf '%s|%s|%s|%s\\n' "$operator_dispatch_file" "$operator_dispatch_url" "$ope
   ): Bun.SyncSubprocess<"pipe", "pipe"> =>
     Bun.spawnSync(["bash", "-c", script, "_", join(import.meta.dir, "operator-dispatch.sh")], {
       cwd: directory,
-      env: { HOME: home, PATH: process.env.PATH ?? "", ...extra },
+      // lib/operator-dispatch.sh runs `bun` by name.
+      env: { HOME: home, PATH: runningBunFirst(), ...extra },
       stdout: "pipe",
       stderr: "pipe",
     });

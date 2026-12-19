@@ -1,8 +1,4 @@
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { hostTool } from "@legion/test-fixtures/host-tools";
-
-/** The `bun` program itself, resolved once before any test changes PATH, so a mise shim never runs under a child's own HOME while a stand-in first on PATH still runs. */
-export const censusBun = hostTool("bun") ?? process.execPath;
 
 // The caller's Dispatch, Envoy and secrets-broker credentials and config selectors, which would
 // outrank or replace the stub's settings.

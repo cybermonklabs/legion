@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment";
 import { type AppCredentialSource, appLogin, firstInstallationToken } from "./app-logins";
 import {
   appPrivateKey,
@@ -63,8 +64,8 @@ const keyApp = (id: string, command = `cat -- ${shellQuote(join(dir, `key-${id}.
 // is given stdin, so a token command that inherited it would read `stdin-leak` where the
 // closed-stdin case expects nothing.
 async function run(path: string, env: Record<string, string> = {}) {
-  const child = Bun.spawn(["bun", script, path, standIn], {
-    env: { PATH: process.env.PATH ?? "", HOME: home, ...env },
+  const child = Bun.spawn([process.execPath, script, path, standIn], {
+    env: { PATH: runningBunFirst(), HOME: home, ...env },
     stdin: new Blob(["stdin-leak"]),
     stdout: "pipe",
     stderr: "pipe",

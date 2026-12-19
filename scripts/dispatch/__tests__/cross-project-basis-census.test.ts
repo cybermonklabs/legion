@@ -15,7 +15,7 @@ import {
   type LogEvent,
   OPENED_LINE,
 } from "../cross-project-basis-census.ts";
-import { censusBun, censusChildEnvironment } from "./census-child-environment.ts";
+import { censusChildEnvironment } from "./census-child-environment.ts";
 
 /** The whole event log of the scratch Dispatch the fixture's `about` describes. */
 const events = fixture.events as unknown as readonly LogEvent[];
@@ -239,7 +239,7 @@ async function spawnCensus(
   args: readonly string[],
   environment: Record<string, string> = {}
 ): Promise<CensusRun> {
-  const census = Bun.spawn([censusBun, script, ...args], {
+  const census = Bun.spawn([process.execPath, script, ...args], {
     env: censusChildEnvironment(childHome, environment),
     stdout: "pipe",
     stderr: "pipe",

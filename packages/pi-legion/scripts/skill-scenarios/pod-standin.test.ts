@@ -4,6 +4,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { bunBinLine, runningBunFirst } from "@legion/test-fixtures/bun-child-environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -244,7 +245,7 @@ test("credential environment evidence from the stand-in through the rig's own sh
     HOME: path.join(run, "synthetic-home"),
     SKILL_SCENARIO_RUN: run,
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
-    PATH: `${run}/bin:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+    PATH: `${run}/bin:${runningBunFirst("/usr/bin:/bin")}`,
     DISPATCH_TOKEN_BROKER: "1",
   };
   writeFileSync(
@@ -257,6 +258,7 @@ test("credential environment evidence from the stand-in through the rig's own sh
     "set -e",
     'fail() { echo "$*" >&2; exit 2; }',
     scriptFunctions(path.join(import.meta.dir, "rig.sh"))("pod_standins"),
+    bunBinLine(),
     "R=$1; here=$2; pod_standins credentials",
     'mapfile -t vars <"$R/pane.env"',
     `for var in "\${vars[@]}"; do export "$var"; done`,
