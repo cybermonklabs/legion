@@ -924,12 +924,12 @@ The [connection budgets for one server and for two servers](/legion/dispatch/ref
 Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
-Each Dispatch server process has a ceiling of 128 connections, including 36 lease connections and one direct HNSW freeze work connection.
+Each Dispatch server process has a ceiling of 129 connections, including 36 lease connections, one direct HNSW freeze work connection and six listener connections, one of them the listener of the event writes' commit times (`dispatch_event_commits`).
 The HNSW freeze uses one lease reservation and one direct work connection.
 That direct connection remains unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll.
-A PostgreSQL instance with `max_connections=500` and `superuser_reserved_connections=3` permits three Dispatch processes at this ceiling, not four (`4 * 128 = 512 > 497`).
-A PostgreSQL instance with `max_connections=800` and `superuser_reserved_connections=3` permits six Dispatch processes (`6 * 128 = 768 <= 797`), not seven.
+A PostgreSQL instance with `max_connections=500` and `superuser_reserved_connections=3` permits three Dispatch processes at this ceiling, not four (`4 * 129 = 516 > 497`).
+A PostgreSQL instance with `max_connections=800` and `superuser_reserved_connections=3` permits six Dispatch processes (`6 * 129 = 774 <= 797`), not seven.
 
 What a reader sees while two servers are serving:
 

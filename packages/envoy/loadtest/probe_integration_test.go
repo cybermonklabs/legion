@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -206,30 +209,76 @@ func TestProbeCountsAForeignFrameOnItsSocket(t *testing.T) {
 	}
 }
 
-// TestProbeCountsAReversedRank: copy_probe.go builds three issues holding the two rank words in
-// their title, repeated 3, 2 and 1 times, so the head's ts_rank_cd ranks the PROBEA high issue
-// above the PROBEB middle issue above the PROBEA low issue. The head keeps search_term_stats per
-// project (internal/dispatch/api/search_request.go:372, search_term_stats(project_key, lexeme,
-// ndoc)) and ranks each row by its own ts_rank_cd (internal/dispatch/api/search.go:369), not by a
-// cross-project statistic; but a search naming no project spans every project it may read
-// (search_request.go:368-369), and at the head a reader of PROBEA alone is leaked PROBEB's rows.
-// So probe-a's global search lists the PROBEB middle issue between its two PROBEA results: one
-// reversed rank and one leak. probe-ab is a full member of PROBEB, so it counts no reversal.
-func TestProbeCountsAReversedRank(t *testing.T) {
+// searchKeysAs is the key of each result, in rank order, of the keyword search q as user, failing
+// on a non-2xx.
+func searchKeysAs(t *testing.T, srv *httptest.Server, q, user string) []string {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/search?q="+url.QueryEscape(q)+"&keywords_only=true", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Dispatch-User", user)
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode/100 != 2 {
+		t.Fatalf("search %q as %s -> %d: %s", q, user, resp.StatusCode, body)
+	}
+	var answer struct {
+		Results []struct {
+			ID string `json:"id"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("decode search %q as %s: %v", q, user, err)
+	}
+	keys := make([]string, 0, len(answer.Results))
+	for _, r := range answer.Results {
+		keys = append(keys, r.ID)
+	}
+	return keys
+}
+
+// TestTheHeadsSearchShowsAReaderOfOneProjectNoReversedRank: copy_probe.go builds three issues
+// holding the two rank words in their title, repeated 3, 2 and 1 times, so the head ranks the
+// PROBEA high issue above the PROBEB middle issue above the PROBEA low issue. The head holds every
+// arm of a search to the projects its reader may read before any limit, count or rank
+// (internal/dispatch/api/search.go searchReadable and ofReadableBy, and search_bm25.go
+// searchBM25OwnerFilter), so probe-a's global search lists its two PROBEA results alone, in the
+// order copy.json records for it, and the probe counts no reversed rank, leak or PROBEB item in the
+// search family. probe-ab is a full member of PROBEB: its search lists the middle issue between
+// them, which is no reversal for it. The probe's count of a reversal a server that leaks would
+// show is held on a planted answer (TestProbeCountsAReversedRank, probe_test.go).
+func TestTheHeadsSearchShowsAReaderOfOneProjectNoReversedRank(t *testing.T) {
 	_, srv, pr := newProbeServer(t)
 	if len(pr.Rank.Words) != 2 || len(pr.Rank.Order) != 2 {
 		t.Fatalf("copy.json probe.rank = %+v, want two words and two readers' orders", pr.Rank)
 	}
+	for _, order := range pr.Rank.Order {
+		if got := searchKeysAs(t, srv, pr.Rank.Words[0]+" "+pr.Rank.Words[1], order.Reader); !slices.Equal(got, order.Results) {
+			t.Errorf("the reversed-rank search as %s lists %v, want %v (copy.json's probe.rank.order)", order.Reader, got, order.Results)
+		}
+	}
 
 	one := newTestProbe(t, probeModeOne, srv, pr)
 	one.readFamilies(context.Background())
-	if r := one.results.get(familySearch); r.Ranks != 1 {
-		t.Errorf("probe-a reversed ranks = %d, want 1 (the PROBEB middle issue ranks between its two PROBEA results)", r.Ranks)
+	if r := one.results.get(familySearch); r.Unmeasured != "" || r.Ranks != 0 || r.Leaks != 0 || r.Items != 0 {
+		t.Errorf("probe-a's search family = %+v, want it measured with no reversed rank, leak or PROBEB item (the head shows it no PROBEB row)", *r)
 	}
 
 	both := newTestProbe(t, probeModeBoth, srv, pr)
 	both.readFamilies(context.Background())
-	if r := both.results.get(familySearch); r.Ranks != 0 {
+	r := both.results.get(familySearch)
+	if r.Ranks != 0 {
 		t.Errorf("probe-ab reversed ranks = %d, want 0 (it is a member of PROBEB, so the middle issue is no reversal)", r.Ranks)
+	}
+	if r.Unmeasured != "" || r.Items == 0 {
+		t.Errorf("probe-ab's search family = %+v, want it measured with the PROBEB items it may read", *r)
 	}
 }

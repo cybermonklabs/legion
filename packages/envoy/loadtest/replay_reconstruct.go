@@ -646,7 +646,7 @@ func buildBlockMap(version int, markdown string, served []servedArtifactBlock) (
 			for _, r := range s.Table.Rows {
 				b.Inner = append(b.Inner, replayInnerBlock{ID: r.ID})
 				for _, c := range r.Cells {
-					b.Inner = append(b.Inner, replayInnerBlock{ID: c.ID, Text: c.Text})
+					b.Inner = append(b.Inner, replayInnerBlock(c))
 				}
 			}
 		}

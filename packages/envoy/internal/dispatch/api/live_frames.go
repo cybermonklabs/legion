@@ -43,8 +43,6 @@ const (
 // The frames that hold no server type are declared in dispatchwire/live, which a Go client of the
 // socket imports without importing the server; each alias lets the server's code name its frame
 // unqualified.
-//
-//go:fix inline
 type (
 	DeliveryLiveWindow      = live.DeliveryLiveWindow
 	DeliveryLiveView        = live.DeliveryLiveView

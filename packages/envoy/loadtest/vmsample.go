@@ -167,7 +167,7 @@ func (ts *vmTargets) Set(value string) error {
 			// Report an ordinary hostname, not a malformed target (which could
 			// include user info, a query or other parts of a pasted URL).
 			if !strings.ContainsFunc(t.host, func(r rune) bool {
-				return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_')
+				return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '.' && r != '-' && r != '_'
 			}) {
 				return fmt.Errorf("argument names host %s twice", t.host)
 			}
@@ -463,9 +463,9 @@ func sampleVMs(ctx context.Context, args []string) error {
 	interval := fs.Duration("interval", 5*time.Second, "how often each VM prints a reading")
 	until := fs.Duration("until", 0, "stop this long after the start; 0 samples until a signal")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen vm-sample -out <cgroup.jsonl> -vm <user@host:role[=cgroup dir][,role...]>... [-ssh <command>] [-interval <duration>] [-until <duration>]")
-		fmt.Fprintln(fs.Output(), "Holds one ssh per VM running vm/sample.sh and appends every reading as a cgroup.jsonl line,")
-		fmt.Fprintln(fs.Output(), "the file loadgen cgroup-merge reads. It stops on SIGINT or SIGTERM, and at -until.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen vm-sample -out <cgroup.jsonl> -vm <user@host:role[=cgroup dir][,role...]>... [-ssh <command>] [-interval <duration>] [-until <duration>]")
+		_, _ = fmt.Fprintln(fs.Output(), "Holds one ssh per VM running vm/sample.sh and appends every reading as a cgroup.jsonl line,")
+		_, _ = fmt.Fprintln(fs.Output(), "the file loadgen cgroup-merge reads. It stops on SIGINT or SIGTERM, and at -until.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {

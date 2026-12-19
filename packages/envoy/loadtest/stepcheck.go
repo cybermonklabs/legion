@@ -1118,15 +1118,15 @@ func printStepCheck(w io.Writer, sc *stepCheck, clauses []stepClause) int {
 func runStepCheck(args []string) error {
 	fs := newCommandFlagSet("step-check", "", "")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen step-check <step dir>")
-		fmt.Fprintln(fs.Output(), "  One step directory judged against acceptance A3 of dispatch://INFRA-988: every offered")
-		fmt.Fprintf(fs.Output(), "  rate of R5, the unit starts and the unit sessions at once within %s of the step's own\n", percent(stepCheckTolerance))
-		fmt.Fprintf(fs.Output(), "  targets, no proposal past %d unit sessions, every measurement of R6 present, and a pass\n", unitCapPerProposal)
-		fmt.Fprintln(fs.Output(), "  or a fail for each criterion of R8.")
-		fmt.Fprintln(fs.Output(), "  Prints the step name, factor, window, warm-up and directory. Then it prints one line")
-		fmt.Fprintln(fs.Output(), "  per clause: <clause>: <reading> — ok|FAIL|n/a|set aside. A verdict line follows.")
-		fmt.Fprintln(fs.Output(), "  Exits 1 if any clause fails or the step is set aside.")
-		fmt.Fprintln(fs.Output(), "  A set-aside step is neither a pass nor a failure.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen step-check <step dir>")
+		_, _ = fmt.Fprintln(fs.Output(), "  One step directory judged against acceptance A3 of dispatch://INFRA-988: every offered")
+		_, _ = fmt.Fprintf(fs.Output(), "  rate of R5, the unit starts and the unit sessions at once within %s of the step's own\n", percent(stepCheckTolerance))
+		_, _ = fmt.Fprintf(fs.Output(), "  targets, no proposal past %d unit sessions, every measurement of R6 present, and a pass\n", unitCapPerProposal)
+		_, _ = fmt.Fprintln(fs.Output(), "  or a fail for each criterion of R8.")
+		_, _ = fmt.Fprintln(fs.Output(), "  Prints the step name, factor, window, warm-up and directory. Then it prints one line")
+		_, _ = fmt.Fprintln(fs.Output(), "  per clause: <clause>: <reading> — ok|FAIL|n/a|set aside. A verdict line follows.")
+		_, _ = fmt.Fprintln(fs.Output(), "  Exits 1 if any clause fails or the step is set aside.")
+		_, _ = fmt.Fprintln(fs.Output(), "  A set-aside step is neither a pass nor a failure.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {

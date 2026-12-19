@@ -156,7 +156,7 @@ func seedCIRevisions(ctx context.Context, conn *natsgo.Conn, heads []prHead, sam
 			break
 		}
 		if time.Now().After(deadline) {
-			return result, fmt.Errorf("Dispatch's durable %s acknowledged up to stream sequence %d of %d within %s (%d pending, %d unacknowledged): no reader took the revisions, so the server keeps no copy of intake's record",
+			return result, fmt.Errorf("the durable %s of Dispatch acknowledged up to stream sequence %d of %d within %s (%d pending, %d unacknowledged): no reader took the revisions, so the server keeps no copy of intake's record",
 				cievidence.DispatchDurable, info.AckFloor.Stream, result.LastSequence, opts.Wait, info.NumPending, info.NumAckPending)
 		}
 		select {

@@ -122,12 +122,13 @@ func cloudsqlStepDir(t *testing.T) string {
 }
 
 // runCloudSQLCPUAgainst runs the command against the test Monitoring server with the static token
-// source and reads back what it wrote.
+// source and reads back what it wrote. It states a 16-vCPU instance, so the tests' core figures do
+// not move with the default, which follows production's tier.
 func runCloudSQLCPUAgainst(t *testing.T, api string, extra ...string) (string, cloudsqlCPUFile, error) {
 	t.Helper()
 	dir := cloudsqlStepDir(t)
 	args := append([]string{
-		"-step", dir, "-project", cloudsqlTestProject, "-instance", cloudsqlTestInstance, "-api", api,
+		"-step", dir, "-project", cloudsqlTestProject, "-instance", cloudsqlTestInstance, "-api", api, "-vcpus", "16",
 	}, extra...)
 	err := cloudSQLCPUCommand(args, cloudsqlTestTokens)
 	out := filepath.Join(dir, "cloudsql-cpu.json")

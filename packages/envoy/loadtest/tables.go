@@ -481,7 +481,7 @@ func runTables(args []string) error {
 	fs := newCommandFlagSet("tables", "", "")
 	fs.Usage = func() {
 		w := fs.Output()
-		fmt.Fprint(w, `usage: loadgen tables [-out TABLES.md] [-bin envoy-dispatch] [-tops=false] <step dir>...
+		_, _ = fmt.Fprint(w, `usage: loadgen tables [-out TABLES.md] [-bin envoy-dispatch] [-tops=false] <step dir>...
 
 Writes TABLES.md and prints it. Each step directory supplies summary.json and,
 when present, meta.json, cgroup.json and step-failed.json. A window is the
@@ -499,23 +499,23 @@ Marks:
 			{failedMark(nil), "The step failed. step-failed.json reports no reason kinds."},
 			{failedMark([]string{"<kinds>"}), "The step failed. The mark gives reason kinds or says step-failed.json was unreadable."},
 		} {
-			fmt.Fprintf(w, "  %-24s %s\n", item.mark, item.text)
+			_, _ = fmt.Fprintf(w, "  %-24s %s\n", item.mark, item.text)
 		}
-		fmt.Fprint(w, `
+		_, _ = fmt.Fprint(w, `
 Unless -tops=false, also writes cpu.top.txt (own time), cpu.cum.txt (cumulative
 time), heap.top.txt (in-use bytes), and goroutines.summary.txt beside the
 corresponding profiles and dump. -bin defaults to $LOADTEST_ROOT/bin/envoy-dispatch.
 
 `)
 		fs.PrintDefaults()
-		fmt.Fprintln(w, "\nTables and columns (fields are from summary.json unless noted):")
+		_, _ = fmt.Fprintln(w, "\nTables and columns (fields are from summary.json unless noted):")
 		for _, t := range tableDefinitions {
-			fmt.Fprintf(w, "\n%s\n", t.title)
+			_, _ = fmt.Fprintf(w, "\n%s\n", t.title)
 			if t.about != "" {
-				fmt.Fprintf(w, "  %s\n", t.about)
+				_, _ = fmt.Fprintf(w, "  %s\n", t.about)
 			}
 			for _, c := range t.columns {
-				fmt.Fprintf(w, "  %s: %s\n", c.header, c.meaning)
+				_, _ = fmt.Fprintf(w, "  %s: %s\n", c.header, c.meaning)
 			}
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -142,8 +143,10 @@ func (p *probe) writeProbeBEvents(ctx context.Context) {
 
 // readFamilies reads every family's probe reads (but the socket) as the reader, counting items and
 // leaks. A count read compares each field to copy.json's expected count; a listing counts a
-// foreign item as a leak for a reader who does not see PROBEB. A read whose control (its PROBEA
-// item) does not answer 2xx leaves the family unmeasured.
+// foreign item as a leak for a reader who does not see PROBEB. A read that does not answer 2xx
+// leaves its family unmeasured, since it measured nothing, but for the access rule's refusal
+// (accessRefusal) of a read of a project the reader may not read, which is a measured read with
+// no leak.
 func (p *probe) readFamilies(ctx context.Context) {
 	reader := p.mode.reader()
 	probeADoc := ""
@@ -176,8 +179,13 @@ func (p *probe) readFamilies(ctx context.Context) {
 		res.Reads++
 		status, body, err := p.do(ctx, rd.Method, path, reader)
 		if err != nil || status/100 != 2 {
-			if control != "" {
+			switch {
+			case control != "":
 				res.Unmeasured = rd.query() + " did not answer 2xx for its PROBEA item"
+			case err == nil && accessRefusal(status) && rd.project() != "" && !p.mode.sees(rd.project()):
+				// The reader was refused a project it may not read: the access rule working.
+			default:
+				res.Unmeasured = rd.query() + " " + probeRefusal(status, err)
 			}
 			continue
 		}
@@ -217,22 +225,25 @@ func (p *probe) readFamilies(ctx context.Context) {
 }
 
 // rankRead runs the built reversed-rank search (copy.json's rank words) as a global keyword search
-// and counts, for a reader who does not see PROBEB, each PROBEA result the leaked PROBEB document
+// and counts, for a reader who does not see PROBEB, each PROBEA result a leaked PROBEB document
 // ranks above as one reversed rank and one leak. A reader of both projects sees the PROBEB
 // document legitimately, so it counts no reversal, only the item. The search names no project, so
-// the head sums every project's term statistics and the result list spans both projects
-// (api/search_request.go searchRarestWordsIn, projects.of over an empty project).
+// its results span every project the reader may read (api/search.go searchReadable): a server
+// that holds them to that set lists no PROBEB result to a reader of PROBEA alone, and one that
+// leaks PROBEB's rows can rank one above a PROBEA result. A search that does not answer 2xx leaves
+// the family unmeasured: it names no project, so no refusal of it is the access rule's.
 func (p *probe) rankRead(ctx context.Context, reader string) {
 	if len(p.rankWords) != 2 {
 		return
 	}
 	res := p.results.get(familySearch)
 	res.Reads++
-	// keywords_only ranks by the keyword leg's ts_rank_cd alone (api/search.go), which is what
+	// keywords_only ranks by the keyword half alone (api/search.go runKeywordsOnly), which is what
 	// orders the three built issues, and asks for no query embedding.
-	query := url.QueryEscape(p.rankWords[0] + " " + p.rankWords[1])
-	status, body, err := p.do(ctx, http.MethodGet, "/api/v1/search?q="+query+"&keywords_only=true", reader)
+	path := "/api/v1/search?q=" + url.QueryEscape(p.rankWords[0]+" "+p.rankWords[1]) + "&keywords_only=true"
+	status, body, err := p.do(ctx, http.MethodGet, path, reader)
 	if err != nil || status/100 != 2 {
+		res.Unmeasured = http.MethodGet + " " + path + " " + probeRefusal(status, err)
 		return
 	}
 	res.Items += foreignItems(body, p.nonce)
@@ -242,6 +253,22 @@ func (p *probe) rankRead(ctx context.Context, reader string) {
 	inversions := rankInversions(body, p.nonce)
 	res.Ranks += inversions
 	res.Leaks += inversions
+}
+
+// probeRefusal says why a read measured nothing: the request's error, or the status the server
+// answered. It carries no answer body, as no line of the probe's report does.
+func probeRefusal(status int, err error) string {
+	if err != nil {
+		return "failed: " + err.Error()
+	}
+	return "answered HTTP " + strconv.Itoa(status)
+}
+
+// accessRefusal is whether status is how Dispatch refuses a reader a project it may not read: 403,
+// or 404 for a project it does not show the reader. Any other failure, a 503 among them, is the
+// server not answering, which measures nothing whatever project the read names.
+func accessRefusal(status int) bool {
+	return status == http.StatusForbidden || status == http.StatusNotFound
 }
 
 // resolveProbeADoc is a PROBEA document's source id (its first artifact's uuid), the id the

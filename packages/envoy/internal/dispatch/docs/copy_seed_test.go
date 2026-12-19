@@ -111,10 +111,10 @@ func TestCopySeedUpdateKeepsWhatTheStoredVersionHolds(t *testing.T) {
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
 
-	// Reopen the room over /ws/doc/{room} and verify the peer receives the exact remapped tree
-	// holding both asks as stored (including server-owned attributes on #answered-1 and the
-	// empty-question #empty-q ask).
-	editor := connectPeer(t, httpServer.URL, artifactID, "alice")
+	// Reopen the room over /ws/doc/{room} as a browser whose token made its socket writable, and
+	// verify the peer receives the exact remapped tree holding both asks as stored (including
+	// server-owned attributes on #answered-1 and the empty-question #empty-q ask).
+	editor := connectWriter(t, httpServer.URL, artifactID, "alice")
 	if err := editor.WaitForText(peerMarkdown, remappedMarkdown, 10*time.Second); err != nil {
 		t.Fatalf("wait for seeded markdown over /ws/doc/{room}: %v (got %q)", err, peerMarkdown(editor))
 	}
@@ -147,9 +147,9 @@ func TestCopySeedUpdateKeepsWhatTheStoredVersionHolds(t *testing.T) {
 		t.Fatalf("version count after reopening room = %d, want %d (no extra version)", afterOpen, beforeVersion)
 	}
 
-	// Now send one browser edit over /ws/doc/{room}, wait for it to persist, settle it, and
-	// verify the next saved version holds the edit.
-	typeOver(t, editor, "Intro paragraph referencing dispatch://ACME-11.", "Edited paragraph referencing dispatch://ACME-11.")
+	// Now send one browser edit over /ws/doc/{room}, wait for the room to record it and for it to
+	// persist, settle it, and verify the next saved version holds the edit.
+	typeOverRecorded(t, service, artifactID, editor, "Intro paragraph referencing dispatch://ACME-11.", "Edited paragraph referencing dispatch://ACME-11.")
 	waitForSettlementOwed(t, service, artifactID)
 	settleCurrentGeneration(t, service, artifactID)
 

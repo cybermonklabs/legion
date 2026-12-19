@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -221,5 +224,140 @@ func TestTheProbeSocketThatNeverSubscribesIsUnmeasured(t *testing.T) {
 	p.runSocket(ctx)
 	if res := p.results.get(familyWebsockets); res.Unmeasured == "" {
 		t.Fatalf("websockets family measured though the socket never subscribed; want unmeasured")
+	}
+}
+
+// plantedRankAnswer is the head's answer to the reversed-rank search as probe-ab reads it from the
+// server newProbeServer builds, trimmed to the fields rankInversions reads: copy_probe.go's PROBEB
+// middle issue ranks between its PROBEA high and low issues. Served to probe-a, it is the answer
+// of a server that leaks PROBEB's rows to a reader of PROBEA alone.
+func plantedRankAnswer(words []string, nonce string) string {
+	both := words[0] + " " + words[1]
+	hit := func(key, title string, rank float64) string {
+		return fmt.Sprintf(`{"kind":"issue","issue":{"key":%q,"title":%q,"status":"triage"},"id":%q,"rank":%v,"href":"/issues/%s"}`,
+			key, title, key, rank, key)
+	}
+	return `{"results":[` + strings.Join([]string{
+		hit(probeProjectA+"-4", both+" "+both+" "+both+" lighthouse ranking high", 0.03278688524590164),
+		hit(probeProjectB+"-5", both+" "+both+" foundry ranking middle "+probeMarkerPrefix+nonce, 0.03225806451612903),
+		hit(probeProjectA+"-5", both+" lighthouse ranking low", 0.031746031746031744),
+	}, ",") + `],"total":3,"reachable":3,"limit":20,"offset":0}`
+}
+
+// TestProbeCountsAReversedRank holds the probe's reversed-rank count to a planted reversal: a stub
+// answers the probe's search of copy.json's two rank words with plantedRankAnswer, the PROBEB
+// middle issue between the two PROBEA issues. probe-a counts one reversed rank and one leak (the
+// one PROBEA result the PROBEB result ranks above); probe-ab, a full member of PROBEB, sees the
+// same PROBEB item and counts no reversal. The stub refuses any other read, which leaves the family
+// unmeasured, so the count is of the search the probe builds from copy.json's rank words.
+func TestProbeCountsAReversedRank(t *testing.T) {
+	words := []string{probeRankPrefix1 + probeTestNonce, probeRankPrefix2 + probeTestNonce}
+	answer := plantedRankAnswer(words, probeTestNonce)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		q := req.URL.Query()
+		if req.URL.Path != "/api/v1/search" || q.Get("q") != words[0]+" "+words[1] || q.Get("keywords_only") != "true" {
+			http.Error(w, "not the reversed-rank search", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer srv.Close()
+	pr := copyProbe{Nonce: probeTestNonce, Rank: copyProbeRank{Words: words}}
+
+	one := newProbe(probeModeOne, srv.URL, srv.Client(), pr, t.TempDir(), log.New(io.Discard, "", 0))
+	one.rankRead(context.Background(), probeReaderA)
+	if r := one.results.get(familySearch); r.Unmeasured != "" || r.Reads != 1 || r.Ranks != 1 || r.Leaks != 1 || r.Items != 1 {
+		t.Errorf("probe-a's search family = %+v, want 1 read measured with 1 reversed rank, 1 leak and 1 PROBEB item (the PROBEB middle issue ranks between its two PROBEA results)", *r)
+	}
+
+	both := newProbe(probeModeBoth, srv.URL, srv.Client(), pr, t.TempDir(), log.New(io.Discard, "", 0))
+	both.rankRead(context.Background(), probeReaderAB)
+	if r := both.results.get(familySearch); r.Unmeasured != "" || r.Reads != 1 || r.Ranks != 0 || r.Leaks != 0 || r.Items != 1 {
+		t.Errorf("probe-ab's search family = %+v, want 1 read measured with no reversed rank or leak and 1 PROBEB item (it is a member of PROBEB)", *r)
+	}
+}
+
+// TestARefusedReadIsUnmeasuredUnlessTheAccessRuleRefusedIt: a stub refuses one probe read and
+// answers every other with the zero counts copy.json expects. A refused read of what the reader
+// may read measured nothing, so its family is unmeasured, its reason naming the refusal, rather
+// than passing at 0 leaks: here a 503, as a server whose search items fill has not finished
+// answers a search. The rows are every read with no control (a control read's refusal has its own
+// test, TestAProbeReadOfItsOwnItemThatFailsIsUnmeasured) and the reversed-rank search. A read of
+// PROBEB, which probe-a may not read, refused with 403 or 404 is the access rule working: its
+// family stays measured with no leak; refused with 503 it measured nothing too. Each row says who
+// may read its target apart from the probe's own reckoning, and a read of the inventory with no
+// row fails the test.
+func TestARefusedReadIsUnmeasuredUnlessTheAccessRuleRefusedIt(t *testing.T) {
+	words := []string{probeRankPrefix1 + probeTestNonce, probeRankPrefix2 + probeTestNonce}
+	type row struct {
+		name   string
+		path   string
+		family routeFamily
+		// onlyAB marks a read of PROBEB, which probe-ab may read and probe-a may not.
+		onlyAB bool
+	}
+	rows := []row{
+		{"documents of PROBEA", "/api/v1/projects/" + probeProjectA + "/artifacts", familyDocuments, false},
+		{"asks of PROBEA", "/api/v1/asks/open?project=" + probeProjectA, familyAsks, false},
+		{"asks of PROBEB", "/api/v1/asks/open?project=" + probeProjectB, familyAsks, true},
+		{"probe-pop search", "/api/v1/search?q=" + probePopPrefix + probeTestNonce + "&keywords_only=true", familySearch, false},
+		{"reversed-rank search", "/api/v1/search?q=" + url.QueryEscape(words[0]+" "+words[1]) + "&keywords_only=true", familySearch, false},
+		{"labelled issues", "/api/v1/issues?label=" + probePopLabel + "&limit=1", familyOther, false},
+		{"priorities of PROBEA", "/api/v1/priorities?project=" + probeProjectA + "&summary=true", familyOther, false},
+		{"priorities of PROBEB", "/api/v1/priorities?project=" + probeProjectB + "&summary=true", familyOther, true},
+	}
+	var expected []copyProbeExpectation
+	for _, rd := range probeReads(probeTestNonce) {
+		if rd.Control == "" && !rd.Socket && !slices.ContainsFunc(rows, func(r row) bool { return r.path == rd.Path }) {
+			t.Errorf("the probe read %s has no row", rd.query())
+		}
+		for _, field := range rd.Fields {
+			for _, reader := range []string{probeReaderA, probeReaderAB} {
+				expected = append(expected, copyProbeExpectation{Query: rd.query(), Field: field, Reader: reader})
+			}
+		}
+	}
+	pr := copyProbe{Nonce: probeTestNonce, Expected: expected, Rank: copyProbeRank{Words: words}}
+
+	for _, r := range rows {
+		for _, mode := range []probeMode{probeModeOne, probeModeBoth} {
+			statuses := []int{http.StatusServiceUnavailable}
+			if r.onlyAB && mode == probeModeOne {
+				statuses = append(statuses, http.StatusForbidden, http.StatusNotFound)
+			}
+			for _, status := range statuses {
+				t.Run(fmt.Sprintf("%s as %s answered %d", r.name, mode.reader(), status), func(t *testing.T) {
+					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+						w.Header().Set("Content-Type", "application/json")
+						if req.URL.RequestURI() == r.path {
+							w.WriteHeader(status)
+							_, _ = io.WriteString(w, `{"code":"PLANTED","error":"a planted refusal"}`)
+							return
+						}
+						_, _ = io.WriteString(w, `{"results":[],"total":0,"count":0,"linked_from":[],"work_under_no_priority":{"count":0},"priority_work_parked":{"count":0}}`)
+					}))
+					defer srv.Close()
+					p := newProbe(mode, srv.URL, srv.Client(), pr, t.TempDir(), log.New(io.Discard, "", 0))
+					p.readFamilies(context.Background())
+					res := p.results.get(r.family)
+					var leaks measure
+					for _, m := range p.results.measures() {
+						if m.ID == "probe."+string(r.family)+".leaks" {
+							leaks = m
+						}
+					}
+					if status == http.StatusServiceUnavailable {
+						if !strings.Contains(res.Unmeasured, "HTTP 503") || leaks.State != measureUnmeasured || leaks.Value != nil {
+							t.Errorf("%s family = %+v, measure %+v; want it unmeasured naming HTTP 503 with no value", r.family, *res, leaks)
+						}
+						return
+					}
+					if res.Unmeasured != "" || res.Reads == 0 || res.Leaks != 0 || leaks.State != measurePass {
+						t.Errorf("%s family = %+v, measure %+v; want it measured with no leak (the access rule refused probe-a a PROBEB read)", r.family, *res, leaks)
+					}
+				})
+			}
+		}
 	}
 }

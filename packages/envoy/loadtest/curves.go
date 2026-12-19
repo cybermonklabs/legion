@@ -988,8 +988,8 @@ func runCurves(args []string) error {
 	fs := newCommandFlagSet("curves", "", "")
 	fs.Usage = func() {
 		w := fs.Output()
-		fmt.Fprintf(w, "usage: loadgen curves -out <dir> [-series %s] <step dir>...\n", strings.ReplaceAll(curveSeriesNames(), " or ", "|"))
-		fmt.Fprint(w, `
+		_, _ = fmt.Fprintf(w, "usage: loadgen curves -out <dir> [-series %s] <step dir>...\n", strings.ReplaceAll(curveSeriesNames(), " or ", "|"))
+		_, _ = fmt.Fprint(w, `
 Reads the step directories and writes CURVES.md and curves.csv (measurements and pass
 results), KNEES.md (where the series stops passing), and refine.txt (one next factor
 per line). With an hour step it also writes TREND.md (measurements over time).
@@ -997,24 +997,24 @@ per line). With an hour step it also writes TREND.md (measurements over time).
 Pass rule: a step passes when no criterion for its series is FAIL.
 `)
 		for _, series := range []*curveSeries{clusterSeries, loopSeries} {
-			fmt.Fprintf(w, "The %s series uses", series.name)
+			_, _ = fmt.Fprintf(w, "The %s series uses", series.name)
 			for i, c := range series.crits {
 				if i > 0 {
-					fmt.Fprint(w, ",")
+					_, _ = fmt.Fprint(w, ",")
 				}
-				fmt.Fprintf(w, " (%s)", passCriteria[c].id)
+				_, _ = fmt.Fprintf(w, " (%s)", passCriteria[c].id)
 			}
-			fmt.Fprintln(w, ".")
+			_, _ = fmt.Fprintln(w, ".")
 		}
 		for _, c := range passCriteria {
 			if c.when == "" {
-				fmt.Fprintf(w, "  (%s) %s\n", c.id, c.text)
+				_, _ = fmt.Fprintf(w, "  (%s) %s\n", c.id, c.text)
 			} else {
-				fmt.Fprintf(w, "  (%s) %s (%s)\n", c.id, c.text, c.when)
+				_, _ = fmt.Fprintf(w, "  (%s) %s (%s)\n", c.id, c.text, c.when)
 			}
 		}
-		fmt.Fprintf(w, "\nCommit-order lock samples in CURVES.md: every %s.\n", lockProbeInterval)
-		fmt.Fprintf(w, `
+		_, _ = fmt.Fprintf(w, "\nCommit-order lock samples in CURVES.md: every %s.\n", lockProbeInterval)
+		_, _ = fmt.Fprintf(w, `
 A loop step with generator CPU at least %s of capacity or missing generator
 measurements is void. Neither a void nor a set-aside step counts as a pass
 or a failure.

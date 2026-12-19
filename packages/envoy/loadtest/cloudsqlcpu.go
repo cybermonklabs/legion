@@ -242,14 +242,14 @@ func readCloudSQLSeries(ctx context.Context, client *http.Client, base string, t
 		switch resp.StatusCode {
 		case http.StatusOK:
 		case http.StatusForbidden:
-			return nil, fmt.Errorf("Cloud Monitoring answered 403 to the read of %s for %s: this process's Google identity may not read project %s's time series: %s",
+			return nil, fmt.Errorf("the read of %s for %s was answered 403 by Cloud Monitoring: this process's Google identity may not read project %s's time series: %s",
 				metric, databaseID, project, trunc(b))
 		case http.StatusNotFound:
-			return nil, fmt.Errorf("Cloud Monitoring answered 404 to the read of %s for %s: project %s or the timeSeries route is not there: %s",
+			return nil, fmt.Errorf("the read of %s for %s was answered 404 by Cloud Monitoring: project %s or the timeSeries route is not there: %s",
 				metric, databaseID, project, trunc(b))
 		default:
-			return nil, fmt.Errorf("Cloud Monitoring answered %d to the read of %s for %s: %s",
-				resp.StatusCode, metric, databaseID, trunc(b))
+			return nil, fmt.Errorf("the read of %s for %s was answered %d by Cloud Monitoring: %s",
+				metric, databaseID, resp.StatusCode, trunc(b))
 		}
 		var answer cloudsqlTimeSeriesAnswer
 		if err := json.Unmarshal(b, &answer); err != nil {
@@ -387,10 +387,10 @@ func cloudSQLCPUCommand(args []string, tokenSource func(context.Context) (oauth2
 	vcpus := fs.Float64("vcpus", cloudsqlDefaultVCPUs, "the instance's vCPUs, which the utilization fraction is of (production's db-custom-32-212992 has 32)")
 	api := fs.String("api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen cloudsql-cpu -step <step dir> -project <project> -instance <name> [-out <file>] [-vcpus <n>]")
-		fmt.Fprintln(fs.Output(), "Reads "+cloudsqlCPUMetric+" and "+cloudsqlMemoryMetric+" over the step's")
-		fmt.Fprintf(fs.Output(), "window, aligned to %s, as this process's Google identity (Application Default Credentials),\n", cloudsqlAlignment)
-		fmt.Fprintln(fs.Output(), "and writes their means and every sample as cloudsql-cpu.json.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen cloudsql-cpu -step <step dir> -project <project> -instance <name> [-out <file>] [-vcpus <n>]")
+		_, _ = fmt.Fprintln(fs.Output(), "Reads "+cloudsqlCPUMetric+" and "+cloudsqlMemoryMetric+" over the step's")
+		_, _ = fmt.Fprintf(fs.Output(), "window, aligned to %s, as this process's Google identity (Application Default Credentials),\n", cloudsqlAlignment)
+		_, _ = fmt.Fprintln(fs.Output(), "and writes their means and every sample as cloudsql-cpu.json.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {

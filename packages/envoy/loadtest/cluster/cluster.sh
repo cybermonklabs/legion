@@ -310,7 +310,10 @@
 #       database's public.loadtest_copy_progress (loadgen copy -check-complete, which refuses a
 #       foreign or unfinished copy-id), stages the validated record at /work/copy/copy.json for
 #       replay, and only then scales Dispatch up (one replica). A refused check or failed transfer
-#       scales nothing.
+#       scales nothing. Once Dispatch serves, it runs loadgen seed-finish as copy does, so a copy
+#       whose first run stopped before seed-finish has every fill seed-finish waits for done before
+#       replay-mix: the search items fill among them, until which Dispatch refuses every search
+#       (503 SEARCH_ITEMS_NOT_FILLED).
 #   cluster.sh tenfold --namespace NS <up's flags except the checker and browser-typing flags>
 #                  (--dump-bucket BUCKET --dump-prefix dumps/<snapshot>/ [restore's flags]
 #                   --private-projects KEYS|none [copy's --multiple, --baseline-*, --run-start]
@@ -2772,6 +2775,15 @@ copy_detached() {
   [ "$rc" = 0 ] || die "copy: $desc ended with $rc; see $RUN_DIR/logs/$name.log"
 }
 
+# seed_finish_script NAME: the runner script, its first line "# NAME", of loadgen seed-finish on
+# the copy's database. Each of its steps holds when run again on a copy that finished it: its waits
+# read counts, and its delete of request_keys, its vacuum and its install of the commit-time
+# trigger (commit-trigger.sql, which drops the trigger it creates) repeat harmlessly.
+seed_finish_script() {
+  # shellcheck disable=SC2016 # $f is the runner's sh variable
+  printf '# %s\n%s\n/work/loadgen seed-finish -pg-file "$f" -timeout 15m\n' "$1" "$COPY_DSN_ENV_PREFIX"
+}
+
 # copy_rank_clone_done: whether the source's ranking is already in the step directory (copy
 # --resume does not rank it again). The runner tests the marker the ranking call writes on success.
 copy_rank_clone_done() {
@@ -2887,9 +2899,7 @@ copy_run() {
   script=$(copy_script copy-probe dispatch -probe-projects "-server http://dispatch.$NS.svc:8766 -out $COPY_DIR")
   copy_detached copy-probe 5400 "loadgen copy -probe-projects" "$script"
   note "copy: finishing the seed on the copy (loadgen seed-finish)"
-  # shellcheck disable=SC2016 # $f is the runner's sh variable
-  script=$(printf '# copy-seed-finish\n%s\n/work/loadgen seed-finish -pg-file "$f" -timeout 15m\n' "$COPY_DSN_ENV_PREFIX")
-  copy_detached copy-seed-finish 2400 "loadgen seed-finish" "$script"
+  copy_detached copy-seed-finish 2400 "loadgen seed-finish" "$(seed_finish_script copy-seed-finish)"
 
   # Step 5: the copy's ranking, through the copy's Dispatch. copy.json is then complete.
   note "copy: ranking the copy through the copy's Dispatch (loadgen copy -rank -rank-side copy)"
@@ -7062,7 +7072,8 @@ cmd_run_job() {
 # guards the target (the copy's own guard), checks that the copy.json's copy-id is a complete copy in
 # the run's database's public.loadtest_copy_progress (loadgen copy -check-complete, which refuses a
 # foreign or unfinished copy-id), stages that record at /work/copy/copy.json for replay, and only
-# then scales Dispatch up (one replica). A refused check or failed transfer scales nothing.
+# then scales Dispatch up (one replica), then runs loadgen seed-finish as copy does. A refused
+# check or failed transfer scales nothing.
 cmd_start() {
   parse "namespace run reuse-copy" "" "$@"
   positional 0 "no positional arguments"
@@ -7074,7 +7085,8 @@ cmd_start() {
   reuse_copy_run "$file"
 }
 
-# reuse_copy_run FILE: start --reuse-copy's core. Guard, completeness check, stage, then scale.
+# reuse_copy_run FILE: start --reuse-copy's core. Guard, completeness check, stage, scale, then
+# seed-finish.
 reuse_copy_run() {
   local file=$1 file_copy_id
   file_copy_id=$(jq -r '.copy_id // empty' "$file") || die "start --reuse-copy: $file is not JSON"
@@ -7092,6 +7104,12 @@ reuse_copy_run() {
   scale_to dispatch 1
   wait_dispatch_healthy
   ci_revisions_seed_run
+  # The completeness check reads the multiply's progress alone, so a copy whose first run stopped
+  # before seed-finish still owes what seed-finish waits for: the search items fill that the copy
+  # reset among them, until which Dispatch answers every search 503 SEARCH_ITEMS_NOT_FILLED. Run
+  # it here, where copy_run runs it, before replay-mix may start.
+  note "start --reuse-copy: finishing the seed on copy $file_copy_id (loadgen seed-finish)"
+  copy_detached reuse-seed-finish 2400 "loadgen seed-finish" "$(seed_finish_script reuse-seed-finish)"
   note "start --reuse-copy: the copy's Dispatch is up on copy $file_copy_id; cluster.sh replay-mix (or tenfold) can run now"
 }
 
