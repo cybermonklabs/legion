@@ -52,7 +52,7 @@ const rlsProbeFunction = "rls_probe_open_definer"
 // (prosecdef) and that no extension owns keeps PUBLIC's EXECUTE, but the ones
 // store.ReadLoginHelpers lists, which stays empty. Postgres gives PUBLIC EXECUTE on every function a
 // migration makes, so the read login, which holds SELECT alone, would run such a function as its
-// owner, past every policy. The migrated catalog holds no owner-run function at all, so the test
+// owner, past every policy. The migrated catalog holds no owner-run function open to PUBLIC, so the test
 // first shows its enumeration can see one: in a transaction it rolls back, it makes rlsProbeFunction
 // as security definer with PUBLIC's default EXECUTE, and the same query (rlsOwnerRunQuery) must name
 // that function as one PUBLIC may run. Each function ReadLoginHelpers lists is an owner-run function

@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -99,38 +98,40 @@ func (e *adviceQueryError) Unwrap() error {
 }
 
 // sessionWriteTypes are the events session_writes_since_human counts, in the order the predicate
-// of events_issue_session_writes (migration 20261210003352) names them. The count writes them
-// into its text (sessionWritesSinceHumanQuery), so the planner proves that predicate under the
-// generic plan too: a change of this list needs a new index whose predicate holds the new list.
+// of events_issue_session_writes (migration 20261210003352) names them. The count's lookup,
+// sessionWritesSinceHumanLookup, writes them into its body, so the planner proves that predicate
+// under the generic plan too: a change of this list needs a new index whose predicate holds the
+// new list, and a lookup that names it (TestSessionWritesSinceHumanReadsThroughItsIndexes holds
+// the lookup's body to this list).
 var sessionWriteTypes = []string{"message.created", "comment.created", "ask.opened"}
+
+// sessionWritesSinceHumanLookup is the function, run as its owner, whose walk
+// sessionWritesSinceHumanQuery counts (store/migrations/20261219012102_owner_lookup_session_writes_since_person.up.sql).
+const sessionWritesSinceHumanLookup = "dispatch_session_writes_since_person"
 
 // sessionWritesSinceHumanQuery counts the calling session's ($2) messages, comments and asks on
 // the issue ($1) since the issue's newest event by a person, up to
 // contracts.SessionWritesSinceHumanMax, the number at which the `dispatch` command's cadence line
-// says "or more". That event's id is one walk back through events_issue_person_events (migration
-// 20261210003351), and the writes after it one walk back through events_issue_session_writes
-// (20261210003352), newest first, that stops after the cap's number of live writes. The cap
-// bounds the rows the walk answers, not the entries it visits: on its way it may pass index
-// entries and heap row versions that are dead or that the write's snapshot does not see, such as
-// the version the outbox's publish update leaves until vacuum removes it, and it promises no bound
-// on those. What still bounds the read is the 500 ms statement_timeout of the advice's savepoint
-// (adviseWrite), past which the advice is omitted and the write commits without it. Each half
-// writes its index's predicate as the migration writes it, the type list among them, and its
-// strict = on issue_key proves the predicate's issue_key is not null, so both are read through
-// their indexes under the generic plan a prepared statement settles on as well as under a plan
-// made for the values (TestSessionWritesSinceHumanReadsThroughItsIndexes).
+// says "or more". The walk is sessionWritesSinceHumanLookup's. Under row security actor->>'id',
+// the session's key of events_issue_session_writes (migration 20261210003352), is not leakproof,
+// so the request role gets no statistics for it and no order from that index past it: it would
+// read every write of the session on the issue after the person's event and sort them, and the
+// cap would bound nothing it reads. Run as its owner, the lookup finds that event's id with one
+// walk back through events_issue_person_events (migration 20261210003351), and the writes after it
+// with one walk back from the newest through events_issue_session_writes that stops after the
+// cap's number of live writes. Its body writes each index's predicate and the cap word for word,
+// so both are read through their indexes under the generic plan a cached plan settles on as well
+// as under a plan made for the values (TestSessionWritesSinceHumanReadsThroughItsIndexes). It is
+// given the key of the issue the write reads and the caller's own session, applies no rule, and
+// answers event ids alone, which this statement counts under row security through events_pkey.
+// The cap bounds the rows the walk answers, not the entries it visits: on its way it may pass
+// index entries and heap row versions that are dead or that the write's snapshot does not see,
+// such as the version the outbox's publish update leaves until vacuum removes it, and it promises
+// no bound on those. What still bounds the read is the 500 ms statement_timeout of the advice's
+// savepoint (adviseWrite), past which the advice is omitted and the write commits without it.
 var sessionWritesSinceHumanQuery = `
-	select count(*) from (
-		select from events
-		where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
-		  and type in (` + store.QuoteLiterals(sessionWriteTypes) + `)
-		  and id > (
-			select coalesce(max(id), 0) from events
-			where issue_key = $1 and actor->>'kind' = 'user'
-		  )
-		order by id desc
-		limit ` + strconv.Itoa(contracts.SessionWritesSinceHumanMax) + `
-	) writes
+	select count(*) from events
+	where id in (select id from public.` + sessionWritesSinceHumanLookup + `($1, $2))
 `
 
 // adviceOpenAskLimit is how many of the caller's open asks your_open_asks names: the oldest two,
