@@ -206,7 +206,7 @@ def planning (next : LineStep) : State :=
 def planned : Report :=
   { (default : Report) with
     key := "planner-1", claim := "p", role := Planner, task := "a", generation := 3, serving := 3, entry := 1,
-    commit := "h1", body := "{}", write := WriteWritten, record := "rec", version := 1, session := "s" }
+    commit := "h1", body := "{}", record := "rec", version := 1, session := "s" }
 
 /-- The fact of (1) to (3): the planner's completion at 200, and the close at 300. -/
 def plannedFact : List Act := [.event (NewReport 200 planned)]
