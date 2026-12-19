@@ -16,6 +16,7 @@ _DATA = glob(
 # directories from @legion/test-fixtures, a workspace package, so the target installs.
 bun_test(
     name = "bun_test",
+    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
     srcs = glob(["**/*.test.ts"]),
     bun_args = ["scripts/owner-proxy-audit"],
     data = _DATA,
@@ -27,6 +28,7 @@ bun_test(
 # --diagnostic-level=warn --max-diagnostics=none scripts/owner-proxy-audit` from the root).
 bun_script_test(
     name = "lint",
+    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
     command = [
         "bun",
         "x",
@@ -39,12 +41,14 @@ bun_script_test(
     ],
     data = glob(["**"]) + ["//:biome_config"],
     directory = "",
+    tools = ["node"],
 )
 
 # Job test-arm64: the owner-proxy audit's typecheck (`bunx tsc --noEmit -p
 # scripts/owner-proxy-audit` from the root), its tests included.
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
     command = [
         "bun",
         "x",
@@ -55,6 +59,7 @@ bun_script_test(
     ],
     data = _DATA + glob(["**/*.test.ts"]),
     directory = "",
+    tools = ["node"],
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).

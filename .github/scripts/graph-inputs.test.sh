@@ -10,8 +10,10 @@
 # its `unread` file lists; each Bun test target its `bun` file lists, holding .bun-version and
 # .bazelversion; the two readers of whole directories, holding the files its `sources` file lists
 # for each; the lines its `rules` file holds, as they are; and no target holds a label its `missing`
-# file names for it. It keeps each query in the case's `queries`, and fails each where the case
-# holds `query-fails`, or prints the graph and then fails where it holds `query-fails-after-answer`.
+# file names for it; and the go_library //pkg:a of pkg/a.go, the one .go file of the checkout's one
+# vet module (bazel/go/vet.bzl's VET_MODULES, pkg) that a Go target must compile, but where the case
+# holds `no-go`. It keeps each query in the case's `queries`, and fails each where the case holds
+# `query-fails`, or prints the graph and then fails where it holds `query-fails-after-answer`.
 #
 # Cases:
 #   good                  every case passes, from one query of every rule;
@@ -38,6 +40,13 @@
 #                         case fails;
 #   held image            an image that a built image holds in its data passes, and fails once that
 #                         image holds it no more;
+#   vet twin              a vet twin a go_vet_set holds that a placed go_vet_test builds passes,
+#                         and fails, naming the set, once no test builds that set;
+#   go file uncompiled    a tracked .go file of the vet module no Go target compiles fails, naming
+#                         it and the gazelle:build_tags line, and only that case fails; testdata and
+#                         a directory go ignores are not asked; a file a Go target compiles through
+#                         a filegroup of its srcs passes; a graph with no Go target there fails,
+#                         saying it checks nothing;
 #   query fails           a failed query, asked once, fails each case that reads the graph, naming
 #                         the query and Bazel's error; the case that reads no graph still passes,
 #                         and bazel-diff's go.work answer that lost its test still fails;
@@ -64,10 +73,10 @@ NOTES=//packages/envoy/cmd/architecture-check:architecture_notes
 # make_tree <dir>: a scratch checkout under <dir>, its files tracked by git.
 make_tree() {
   local tree=$1
-  mkdir -p "$tree/bazel/testdata/f1" "$tree/.github/scripts/ci-targets" "$tree/.github/workflows" "$tree/.github/actions/a" \
-    "$tree/scripts" "$tree/.dispatch/architecture" "$tree/pkg"
+  mkdir -p "$tree/bazel/testdata/f1" "$tree/bazel/go" "$tree/.github/scripts/ci-targets" "$tree/.github/workflows" \
+    "$tree/.github/actions/a" "$tree/scripts" "$tree/.dispatch/architecture" "$tree/pkg/testdata" "$tree/pkg/_old"
   cp "$script_dir/graph_inputs.py" "$tree/.github/scripts/"
-  cp "$script_dir/ci-targets/targets.py" "$tree/.github/scripts/ci-targets/"
+  cp "$script_dir/ci-targets/targets.py" "$script_dir/ci-targets/packing.py" "$tree/.github/scripts/ci-targets/"
   cp "$repo_root/bazel/bazel_patterns.py" "$tree/bazel/"
   touch "$tree/.github/scripts/BUILD.bazel" "$tree/pkg/BUILD.bazel"
   echo 'on: push' > "$tree/.github/workflows/ci.yaml"
@@ -102,6 +111,10 @@ SH
   printf 'ignore_directories([\n    ".git",\n    "**/node_modules",\n])\n' > "$tree/REPO.bazel"
   echo 'go 1.27.3' > "$tree/go.work"
   printf '# changed: go.work\n# expect: //pkg:x_test\n//pkg:x_test\n' > "$tree/bazel/testdata/f1/go-work-go-line.txt"
+  printf 'VET_MODULES = ["pkg"]\n' > "$tree/bazel/go/vet.bzl"
+  for file in pkg/a.go pkg/testdata/fixture.go pkg/_old/old.go; do
+    printf 'package a\n' > "$tree/$file"
+  done
   git -C "$tree" init -q
   git -C "$tree" add -A
 }
@@ -197,7 +210,8 @@ case_dir() {
   printf '%s\n' "$NOTES //.dispatch/architecture:a.md" "$GUARD //.github/workflows:ci.yaml" \
     "$GUARD //.github/actions:a/action.yml" "$GUARD //.github/scripts:s.sh" "$GUARD //.github/scripts:s.test.sh" \
     "$GUARD //.github/scripts:graph_inputs.py" "$GUARD //.github/scripts:BUILD.bazel" "$GUARD //scripts:t.sh" \
-    "$GUARD //.github/scripts:ci-targets/targets.py" "$GUARD //.github/scripts:ci-leg.sh" \
+    "$GUARD //.github/scripts:ci-targets/targets.py" "$GUARD //.github/scripts:ci-targets/packing.py" \
+    "$GUARD //.github/scripts:ci-leg.sh" \
     "$GUARD //.github/scripts:graph-checks.sh" > "$dir/sources"
   echo '//pkg:a_bun_test' > "$dir/bun"
   printf '%s' "$dir"
@@ -222,6 +236,7 @@ answer() {
     cut -d' ' -f1 "$dir/sources" | LC_ALL=C sort -u | while read -r reader; do
       graph_rule "$reader" filegroup "$(awk -v r="$reader" '$1 == r {print $2}' "$dir/sources" | json_list)"
     done
+    [ -e "$dir/no-go" ] || graph_rule //pkg:a go_library '["//pkg:a.go"]' "$(list_attr srcs '"//pkg:a.go"')"
     cat "$dir/rules"
   } > "$dir/answer.jsonl"
 }
@@ -240,7 +255,7 @@ echo "good"
 case_dir good > /dev/null
 run good
 check "it passes" "$(is "$(cat "$work/good.status")" 0)"
-check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/good.out")" 5)"
+check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/good.out")" 6)"
 check "it asks Bazel one query, of every rule" "$(is "$(cat "$work/good/queries")" "//...")"
 
 for read in //:.github/workflows/ci.yaml //.github/scripts:s.sh //:.github/ci-images.yaml; do
@@ -364,7 +379,7 @@ echo "placed"
 placement_rules > "$(case_dir placed)/rules"
 run placed
 check "it passes" "$(is "$(cat "$work/placed.status")" 0)"
-check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/placed.out")" 5)"
+check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/placed.out")" 6)"
 
 echo "unplaced"
 dir=$(case_dir unplaced)
@@ -448,15 +463,55 @@ check "a ci-leg.sh image label the graph lacks fails, naming the image no build_
   "$(contains "$(cat "$work/image_renamed.out")" "^::error:://packages/envoy:smoke_image_renamed: .* and no build_image call of .github/scripts/ci-leg.sh builds it, so no CI unit runs it$")"
 check "it names nothing else" "$(is "$(errors image_renamed)" 1)"
 
+echo "vet twin"
+# vet_rules: the vet twin //pkg:a_test_vet, held by the go_vet_set //pkg:vet_set with the Bazel pin
+# (bazel/go/vet.bzl).
+vet_rules() {
+  pinned_test //pkg:a_test_vet go_test '' "$(list_attr tags '"ci-inner","manual"')"
+  graph_rule //pkg:vet_set go_vet_set '["//pkg:a_test_vet","//:bazel_pins"]' "$(list_attr data '"//pkg:a_test_vet","//:bazel_pins"')"
+}
+{
+  vet_rules
+  pinned_test //pkg:nogo go_vet_test '"//pkg:vet_set"'
+} > "$(case_dir vet_twin)/rules"
+run vet_twin
+check "a twin a go_vet_set holds that a placed go_vet_test builds passes" "$(is "$(cat "$work/vet_twin.status")" 0)"
+vet_rules > "$(case_dir vet_twin_cut)/rules"
+run vet_twin_cut
+check "once no test builds that set, it fails, naming the set" \
+  "$(contains "$(cat "$work/vet_twin_cut.out")" "^::error:://pkg:a_test_vet: tagged ci-inner, .* (only //pkg:vet_set holds it), so no CI unit runs it$")"
+check "it names nothing else" "$(is "$(errors vet_twin_cut)" 1)"
+
+echo "go file uncompiled"
+make_tree "$work/tree-go"
+printf '//go:build newtag\n\npackage a\n' > "$work/tree-go/pkg/new.go"
+git -C "$work/tree-go" add -A
+case_dir go_uncompiled > /dev/null
+run go_uncompiled "$work/tree-go"
+out=$(cat "$work/go_uncompiled.out")
+check "it fails" "$(is "$(cat "$work/go_uncompiled.status")" 1)"
+check "it names the file and the gazelle:build_tags line" \
+  "$(contains "$out" "^::error::pkg/new.go is in no Go target's srcs, so nogo vets nothing of it: .*gazelle:build_tags")"
+check "it names nothing else, not testdata or a directory go ignores" "$(is "$(errors go_uncompiled)" 1)"
+check "only that case fails" "$(is "$(grep '^FAIL: ' "$work/go_uncompiled.out")" "FAIL: go-files-compiled")"
+graph_rule //pkg:b go_library '["//pkg:b_srcs"]' "$(list_attr srcs '"//pkg:b_srcs"')" > "$(case_dir go_filegroup)/rules"
+graph_rule //pkg:b_srcs filegroup '["//pkg:new.go"]' "$(list_attr srcs '"//pkg:new.go"')" >> "$work/go_filegroup/rules"
+run go_filegroup "$work/tree-go"
+check "a file a Go target compiles through a filegroup of its srcs passes" "$(is "$(cat "$work/go_filegroup.status")" 0)"
+touch "$(case_dir no_go)/no-go"
+run no_go
+check "a graph with no Go target in the vet module fails, saying it checks nothing" \
+  "$(contains "$(cat "$work/no_go.out")" "^::error::the graph holds no Go target under pkg, so this checks nothing$")"
+
 echo "query fails"
 touch "$(case_dir query)/query-fails"
 run query
 check "it fails" "$(is "$(cat "$work/query.status")" 1)"
 check "it names the query and Bazel's error" \
   "$(contains "$(cat "$work/query.out")" "::error::bazel query //... fails: ERROR: no such package 'graph'")"
-check "it asks Bazel once, though four cases read the graph" "$(is "$(wc -l < "$work/query/queries")" 1)"
+check "it asks Bazel once, though five cases read the graph" "$(is "$(wc -l < "$work/query/queries")" 1)"
 check "each case that reads the graph fails" \
-  "$(is "$(grep '^FAIL: ' "$work/query.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs every-test-target-placed)")"
+  "$(is "$(grep '^FAIL: ' "$work/query.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs every-test-target-placed go-files-compiled)")"
 check "the case that reads no graph still runs and passes" \
   "$(is "$(grep '^PASS: ' "$work/query.out")" "PASS: ignored-directories-untracked")"
 touch "$(case_dir query_f1)/query-fails"
@@ -470,9 +525,9 @@ touch "$(case_dir query_late)/query-fails-after-answer"
 run query_late
 check "it fails" "$(is "$(cat "$work/query_late.status")" 1)"
 check "each case that reads the graph names Bazel's error" \
-  "$(is "$(grep -c "^::error::bazel query //... fails: ERROR: no such package 'late'" "$work/query_late.out" || true)" 4)"
+  "$(is "$(grep -c "^::error::bazel query //... fails: ERROR: no such package 'late'" "$work/query_late.out" || true)" 5)"
 check "each case that reads the graph fails, and only those" \
-  "$(is "$(grep '^FAIL: ' "$work/query_late.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs every-test-target-placed)")"
+  "$(is "$(grep '^FAIL: ' "$work/query_late.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs every-test-target-placed go-files-compiled)")"
 
 echo "shared answer"
 case_dir shared > /dev/null
@@ -482,7 +537,7 @@ mv "$work/shared/answer.jsonl" "$work/shared/graph.jsonl"
 status=0
 (cd "$tree" && BAZEL=$work/bazel STUB_DIR=$work/shared \
   python3 .github/scripts/graph_inputs.py --execution "$work/shared/execution.json" --rules "$work/shared/graph.jsonl") > "$work/shared.out" 2>&1 || status=$?
-check "every case passes" "$(is "$status/$(grep -c '^PASS: ' "$work/shared.out")" 0/5)"
+check "every case passes" "$(is "$status/$(grep -c '^PASS: ' "$work/shared.out")" 0/6)"
 check "it asks Bazel nothing" "$(is "$([ -e "$work/shared/queries" ] && echo asked || echo none)" none)"
 
 echo "unreadable execution"
@@ -496,4 +551,4 @@ check "it fails" "$(is "$status" 1)"
 check "it names the file it could not read" "$(contains "$(cat "$work/missing_execution.out")" 'cannot read the ExecutedByCI JSON')"
 check "it asks Bazel nothing" "$(is "$([ -e "$work/missing_execution/queries" ] && echo asked || echo none)" none)"
 
-summary "graph_inputs.py holds what CI executes, the directories steps read whole, the pins, the ignored directories and each test target's CI unit to the graph"
+summary "graph_inputs.py holds what CI executes, the directories steps read whole, the pins, the ignored directories, each test target's CI unit and the vet module's .go files to the graph"

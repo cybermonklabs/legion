@@ -28,7 +28,8 @@
 # service tests and runners are manual and reached by the public service wrapper, not selected.
 # Each ci-inner test
 # - is tagged manual, so no wildcard builds or runs it apart from its wrapper;
-# - is in the data of at least one test that is not ci-inner, which runs it;
+# - is in the data of at least one test that is not ci-inner, which runs it, or, for a vet twin,
+#   of its package's vet sets (bazel/go/vet.bzl), which a go_vet_test builds;
 # - sets none of WRAPPER_ATTRS that a test holding it in its data does not: Bazel applies each
 #   only to the test it runs, or keys the run by it, and that test is the wrapper. A tag but
 #   ci-inner and manual, a list's or a dict's entry, and a size or timeout set at all, on the inner
@@ -103,6 +104,7 @@ docs/research/internet-of-cognition/check.test.sh no job runs it today: the self
 packages/envoy/scripts/dev-airlock-lease.test.sh no job runs it today: a live lease-renewal proof of minutes that starts the real stack
 scripts/daemon-contract-convert.test.sh no job runs it today: a one-off proof of a branch conversion from a worktree of origin/main
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
+packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover in an external build Job as a before-merge check
 packages/envoy/internal/bus/kv_stored_keys_capture_test.go no job runs it today: the program behind //go:build capture that writes testdata/stream-info-*.json of the bus tests from a three-member NATS cluster, which a developer runs by hand with go test -tags capture
 '
 

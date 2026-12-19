@@ -428,7 +428,7 @@ func laterBasisRecovery(t *testing.T, scenario laterBasisCase) {
 		}
 		reported := r.reportLook(tester, opened, 1, lookID, "pass", nil)
 		tester.endTurn()
-		r.awaitCloseRead(key, "the real descendant look's pass report", reported, namesMerge(doneByChecksCheck, doneByChecksSecondMerge))
+		r.awaitCloseReadApplied(key, "the real descendant look's pass report", reported, namesMerge(doneByChecksCheck, doneByChecksSecondMerge))
 		r.awaitIssue(key, "the normal descendant close", inPhase(phase.Done))
 		testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "Dispatch's normal descendant close", func() bool {
 			status, err := r.dispatchStatus(key)
@@ -580,7 +580,7 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 	}
 	passed := r.reportLook(tester, opened, 2, againID, "pass", nil)
 	tester.endTurn()
-	r.awaitCloseRead(second, "the production check's pass", passed, passesAt(doneByChecksBeforeCheck, doneByChecksGadgetsHead))
+	r.awaitCloseReadApplied(second, "the production check's pass", passed, passesAt(doneByChecksBeforeCheck, doneByChecksGadgetsHead))
 	r.awaitIssue(second, "the production check's pass", inPhase(phase.Done))
 }
 
@@ -761,7 +761,7 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	tester.endTurn()
 
 	// Item 6: the issue closes on its checks.
-	r.awaitCloseRead(first, "the second production check's pass", reported, passesAt(doneByChecksBeforeCheck, doneByChecksSecondHead))
+	r.awaitCloseReadApplied(first, "the second production check's pass", reported, passesAt(doneByChecksBeforeCheck, doneByChecksSecondHead))
 	r.awaitIssue(first, "the close", func(issue api.Issue) error {
 		if issue.Phase != phase.Done || issue.LingerUntil == nil {
 			return fmt.Errorf("it stands in %s, lingering until %v, want done with its tree lingering", issue.Phase, issue.LingerUntil)
@@ -908,7 +908,7 @@ func sixthHeldByItsOpenChange(r *doneByChecksRig, sixth string) {
 	r.awaitCloseRead(sixth, "the second merge", merged, noResultAtMerge(doneByChecksCheck, doneByChecksSecondMerge))
 	r.awaitIssue(sixth, "the second merge", inVerifying)
 	passed := r.awaitResultFact(r.record("pass", r.standIn.commitOnMain(doneByChecksSecondPassCommit)))
-	r.awaitCloseRead(sixth, "the pass at the second merge", passed, eachPasses(doneByChecksCheck))
+	r.awaitCloseReadApplied(sixth, "the pass at the second merge", passed, eachPasses(doneByChecksCheck))
 	r.awaitIssue(sixth, "the pass at the second merge", inPhase(phase.Done))
 }
 
@@ -1042,7 +1042,7 @@ func closesOnPassOf(r *doneByChecksRig, check, commit string) {
 	t := r.t
 	t.Helper()
 	passed := r.awaitResultFact(r.recordCheck(check, "pass", commit))
-	r.awaitCloseRead(r.key, "the pass of "+check, passed, eachPasses(check))
+	r.awaitCloseReadApplied(r.key, "the pass of "+check, passed, eachPasses(check))
 	r.awaitIssue(r.key, "the read after the pass", inPhase(phase.Done))
 	var status string
 	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "Dispatch's status of "+r.key+" done", func() bool {
@@ -1703,7 +1703,7 @@ func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.Pro
 	opened, lookID, _ := r.lookOf(tester, 1, stepRecordsWait)
 	reported := r.reportLook(tester, opened, 1, lookID, "pass", nil)
 	tester.endTurn()
-	r.awaitCloseRead(issue, "the new production check's pass", reported, passesAt(doneByChecksBeforeCheck, stepRecordsHead))
+	r.awaitCloseReadApplied(issue, "the new production check's pass", reported, passesAt(doneByChecksBeforeCheck, stepRecordsHead))
 	r.awaitIssue(issue, "the new production check's pass", inPhase(phase.Done))
 	if row := r.issueRow(issue); row.ClosedOnChecksAt == nil {
 		t.Fatalf("%s closed with no closed_on_checks_at", issue)
@@ -1793,7 +1793,8 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBa
 // assessment answers it and only the look's check without a pass keeps the repair open. The
 // admitted case awaits gate registration; the held case stops its planner's task through the
 // owner's route. Both keep the production failure and unfinished task at the read, then ordinary
-// gate registration or the owner's replan starts the repair on its own new PR.
+// gate registration, or the owner's replan that gives the stopped task new steps, starts the repair
+// on its own new PR.
 func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
@@ -1961,9 +1962,13 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			}
 
 			if scenario.held {
-				// Replacing the stopped task is the supported release; no store edit or
-				// forced execution stands in for the owner's decision.
-				owner.givePlan("implementer", "tester")
+				// A version that gives the stopped task new steps is the supported release; no store
+				// edit or forced execution stands in for the owner's decision. The task holds
+				// implementation work, so the version keeps it.
+				artifact := owner.document("plan.md", strings.Replace(planOf("implementer", "tester"), "#a ", "#default ", 1))
+				if status, body := owner.registerPlan(artifact, 1); status != http.StatusOK {
+					t.Fatalf("register_plan of %s's plan that gives task default new steps = %d %s, want 200", r.key, status, body)
+				}
 			} else {
 				registerGate()
 				r.walkPlanning()

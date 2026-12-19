@@ -23,20 +23,31 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
                                  change to it starts no test, whatever reads it. An entry is a glob
                                  over directories, where ** matches any number of them.
   pin-inputs                     .bazelversion is an input of every test target, and .bun-version
-                                 of every Bun test target; .bazelrc's option lines enter the runtime
-                                 identity and widen pull-request selection when changed. Each shell-only pin
+                                 of every Bun test target; .bazelrc's option lines, those of the
+                                 bazel/rc/ files it imports among them, widen pull-request
+                                 selection when changed. Each shell-only pin
                                  named by an executed file is an input of some test target; bazel-diff's
                                  answer for a change to go.work's go
                                  line (bazel/testdata/f1/go-work-go-line.txt) names the tests its
                                  expect lines list.
   every-test-target-placed       some CI unit runs each test target: the full route as targets.py
-                                 selects it, or what that route leaves the test to instead.
+                                 selects it, or what that route leaves the test to instead. A vet
+                                 twin (bazel/go/vet.bzl) is placed by a go_vet_set that holds it in
+                                 its data and that a test run in a CI leg builds.
+  go-files-compiled              each tracked .go file under a directory VET_MODULES of
+                                 bazel/go/vet.bzl names, outside testdata and the directories go
+                                 ignores (a name that starts with . or _), is a source of a Go
+                                 target there, in its srcs or in a filegroup of its srcs: nogo vets
+                                 only the files of some target, and Gazelle leaves out a file whose
+                                 //go:build line needs a tag the root BUILD.bazel's
+                                 `# gazelle:build_tags` does not name.
 Every graph question is read from one query of every rule of the main repository
 (bazel_patterns.RuleGraph), asked once: none asks Bazel for the tests' dependencies, whose
 external repositories it would fetch and load first.
 """
 
 import argparse
+import ast
 import functools
 import json
 import os
@@ -77,6 +88,11 @@ CHECK_PROGRAM = re.compile(r"(?:^|python3\s+|bash\s+)([\w./-]+)")
 HARNESS_RUNNERS = ("bazel/sh/harness.sh", "bazel/sh/checkout.sh")
 INTERPRETERS = ("bash", "sh", "python3")
 HOLDING = ("data", "test", "service")
+# A vet twin's holder: its package's vet sets hold it in their data, and a go_vet_test builds them
+# (bazel/go/vet.bzl).
+VET_SET_RULE = "go_vet_set"
+VET_BZL = Path("bazel/go/vet.bzl")
+GO_RULES = ("go_library", "go_test", "go_binary")
 
 problems = []
 tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
@@ -366,10 +382,18 @@ def every_test_target_placed():
         for attribute in HOLDING:
             for label in rules.values(name, attribute):
                 holders[label].add(name)
+    # A vet twin is held by its package's vet sets, which no route selects since they are no tests:
+    # it is placed once a test that runs builds one of them (a go_vet_test, through its sets).
+    vet_sets = defaultdict(set)
+    for name, rule in rules.rules.items():
+        if rule.kind == VET_SET_RULE:
+            for label in rules.values(name, "data"):
+                vet_sets[label].add(name)
     waiting = (held | set(collectors)) - run
     while waiting:
-        reached = rules.deps(run) if waiting & set(collectors) else set()
-        found = {name for name in waiting if holders.get(name, set()) & run or collectors.get(name, set()) & reached}
+        reached = rules.deps(run) if waiting & (set(collectors) | set(vet_sets)) else set()
+        found = {name for name in waiting
+                 if holders.get(name, set()) & run or (collectors.get(name, set()) | vet_sets.get(name, set())) & reached}
         if not found:
             break
         run |= found
@@ -379,12 +403,52 @@ def every_test_target_placed():
             unrun[name] = (f"an executable of {', '.join(sorted(collectors[name]))}, which no route selects since the "
                            "skill-scenario rig runs it, and no test Bazel runs in a CI leg holds that collector")
             continue
-        by = sorted(holders.get(name, ()))
+        by = sorted(holders.get(name, set()) | vet_sets.get(name, set()))
         unrun[name] = (f"tagged {' and '.join(tags_held[name])}, so no route selects it and only a test that holds it "
                        "runs it, and no test Bazel runs in a CI leg holds it in its data, test or service"
                        + (f" (only {', '.join(by)} hold{'s' if len(by) == 1 else ''} it)" if by else ""))
     for name in sorted(unrun):
         problems.append(f"{name}: {unrun[name]}, so no CI unit runs it")
+
+
+def vet_modules():
+    """VET_MODULES of bazel/go/vet.bzl, the Go modules nogo vets; None where it cannot be read."""
+    try:
+        found = re.search(r"^VET_MODULES = (\[[^\]]*\])", VET_BZL.read_text(), re.M)
+        modules = ast.literal_eval(found.group(1)) if found else None
+    except (OSError, ValueError, SyntaxError):
+        modules = None
+    if not modules or not all(isinstance(module, str) for module in modules):
+        problems.append(f"{VET_BZL} holds no VET_MODULES list of directories, so which .go files nogo vets is unknown")
+        return None
+    return modules
+
+
+def go_files_compiled():
+    rules = graph()
+    modules = vet_modules()
+    if rules is None or modules is None:
+        return
+    under = lambda label: any(label.startswith(f"//{module}/") or label.startswith(f"//{module}:") for module in modules)
+    go = [name for name, rule in rules.rules.items() if rule.kind in GO_RULES and under(name)]
+    if not go:
+        problems.append(f"the graph holds no Go target under {', '.join(modules)}, so this checks nothing")
+        return
+    sources = set()
+    for name in go:
+        for label in rules.values(name, "srcs"):
+            held = rules.rules.get(label)
+            sources.update(rules.values(label, "srcs") if held is not None and held.kind == "filegroup" else [label])
+    compiled = {path_of(label) for label in sources}
+    for module in modules:
+        for root, dirs, files in os.walk(module):
+            dirs[:] = sorted(d for d in dirs if d != "testdata" and not d.startswith((".", "_")))
+            for name in sorted(files):
+                path = f"{root}/{name}"
+                if name.endswith(".go") and path in tracked and path not in compiled:
+                    problems.append(f"{path} is in no Go target's srcs, so nogo vets nothing of it: if its //go:build line "
+                                    "needs a tag that the root BUILD.bazel's `# gazelle:build_tags` line does not name, add "
+                                    "the tag there and run `bazel run //:gazelle`")
 
 
 def main(argv):
@@ -406,6 +470,7 @@ def main(argv):
         ("ignored-directories-untracked", ignored_directories_untracked),
         ("pin-inputs", lambda: pin_inputs(execution)),
         ("every-test-target-placed", every_test_target_placed),
+        ("go-files-compiled", go_files_compiled),
     ]
     failed = False
     for name, case in cases:

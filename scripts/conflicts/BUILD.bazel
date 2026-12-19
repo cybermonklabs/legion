@@ -5,7 +5,6 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 # scripts/conflicts` from the root). Its modules import only one another, node: and bun:.
 bun_test(
     name = "bun_test",
-    timeout = "eternal",
     srcs = glob(["**/*.test.ts"]),
     bun_args = [
         "--timeout",
@@ -38,6 +37,7 @@ bun_script_test(
     ],
     data = glob(["**"]) + ["//:biome_config"],
     directory = "",
+    tools = ["node"],
 )
 
 # Job test-arm64: the conflict measurement script's typecheck (`bunx tsc --noEmit -p
@@ -54,6 +54,7 @@ bun_script_test(
     ],
     data = glob(["**"]),
     directory = "",
+    tools = ["node"],
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).

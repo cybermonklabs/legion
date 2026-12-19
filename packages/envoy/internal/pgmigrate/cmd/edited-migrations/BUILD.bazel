@@ -19,6 +19,7 @@ go_binary(
 
 go_test(
     name = "edited-migrations_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "main_test.go",
         "statement_rule_test.go",
