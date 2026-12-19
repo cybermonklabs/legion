@@ -1,16 +1,26 @@
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
-index 5b59bd9a14..bf325cb7f8 100644
+index e78381ce1a..39f9644470 100644
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
-@@ -3016,15 +3016,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+@@ -3008,25 +3008,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
  			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", owner.State, "stopping", owner.Stopping)
  		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
  	}
 -	// A telling of a held refresh to an architect whose claim only a resume brings back can wait
 -	// for as long as the hold goes on, behind every earlier notice to that architect (the fence
 -	// below), so it is written on its issue and alerted here, before the wake and the fence, while
--	// the row keeps waiting for the architect and reaches it once its claim resumes.
--	if waitsOnSuspendedOwner(tree.root.Lingers(), owner) {
+-	// the row keeps waiting for the architect and reaches it once its claim resumes. A claim this
+-	// attempt's wake brings back (claimWake.bringsBack: a tree root's architect its own exit
+-	// suspended, of an issue a wake reaches, while no pause holds its resume) takes the telling
+-	// itself, so nothing is written for it. The check and the wake act on one read of the claim and
+-	// the pause, so they cannot disagree; where the wake leaves the claim suspended after all, as an
+-	// operator's suspension taken after the read does, the next attempt's read finds that suspension
+-	// and writes.
+ 	wake, err := r.claimWakeOf(ctx, architect)
+ 	if err != nil {
+ 		return err
+ 	}
+-	if waitsOnSuspendedOwner(tree.root.Lingers(), wake.view) && !wake.bringsBack() {
 -		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "its architect's claim is suspended"); err != nil {
 -			return err
 -		}

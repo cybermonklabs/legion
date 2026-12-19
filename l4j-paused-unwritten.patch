@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index e78381ce1a..18e41060d1 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3022,7 +3022,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+ 	if err != nil {
+ 		return err
+ 	}
+-	if waitsOnSuspendedOwner(tree.root.Lingers(), wake.view) && !wake.bringsBack() {
++	// Mutant l4j-paused-unwritten: the skip reads whether a wake is due and not the pause, so a
++	// telling to an owner a project's pause holds is never written or alerted.
++	if waitsOnSuspendedOwner(tree.root.Lingers(), wake.view) && !wake.resume {
+ 		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "its architect's claim is suspended"); err != nil {
+ 			return err
+ 		}
