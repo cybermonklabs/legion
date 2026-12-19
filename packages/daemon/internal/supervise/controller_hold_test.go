@@ -300,7 +300,7 @@ func startInFlight(t *testing.T, h *harness) *int {
 	t.Helper()
 	cancelled := 0
 	h.m.startMu.Lock()
-	h.m.cancelStart, h.m.startStopped = func() { cancelled++ }, false
+	h.m.cancelStart, h.m.startStopped = func(error) { cancelled++ }, false
 	h.m.startMu.Unlock()
 	t.Cleanup(func() {
 		h.m.startMu.Lock()

@@ -2735,7 +2735,7 @@ type Machine struct {
 	// storeFaultTold is when the issue and the controller were last told the session store could
 	// not answer, so a start that retries every minute reports once an hour (startWaitsForStore).
 	startMu        sync.Mutex
-	cancelStart    context.CancelFunc
+	cancelStart    context.CancelCauseFunc
 	startStopped   bool
 	storeFaultTold time.Time
 	// podRoundWaiting is whether the retry relaunchLater has armed is one of a start the runtime
@@ -3329,7 +3329,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 			return err
 		}
-		if m.stopStart("a suspension of the claim is waiting for its start") {
+		if m.stopStart("a suspension of the claim is waiting for its start", nil) {
 			startCancelled(ctx)
 		}
 	}
@@ -3340,13 +3340,14 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	// controller's (askedBy), a stop no suspension of the operator's refuses (Claim.HeldAgainst), of
 	// a claim that is no tree's root, which only its tree's close ends (stop). The start then ends
 	// as one its own context cut short, with the claim launching and no process recorded, and the
-	// stop retires the claim.
+	// stop retires the claim. The cancel's cause is ErrStartStopped, which the cut start's error
+	// wraps, so whoever asked for that start does not ask for it again over the retired claim.
 	if request, stopping := ev.(RequestStop); stopping && request.Asked && request.By.Holds() {
 		if view := m.View(); !view.Claim.treeRoot() && view.HeldAgainst(request.By) == nil {
 			if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 				return err
 			}
-			if m.stopStart("a stop of the claim is waiting for its start") {
+			if m.stopStart("a stop of the claim is waiting for its start", ErrStartStopped) {
 				startCancelled(ctx)
 			}
 		}
@@ -5418,6 +5419,11 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				m.stopUnconfirmed = true
 			}
 			m.log.Info("supervise: launch cut short; its context ended", "generation", m.claim.Generation, "error", err)
+			// A stop's cancel says so in the error, so the caller that asked for this start does not
+			// ask for it again over the claim the stop retires (ErrStartStopped).
+			if cause := context.Cause(starting); errors.Is(cause, ErrStartStopped) {
+				return errors.Join(err, cause)
+			}
 			return err
 		}
 		if errors.Is(err, errForgetUnwritten) {
@@ -5701,12 +5707,12 @@ func (m *Machine) failLaunch(ctx context.Context, err error, detail string) erro
 	return errors.Join(err, m.fail(ctx, cause, detail))
 }
 
-// startable is the context the tries of one launch run on: the caller's, which a suspension can
-// cancel through the machine (stopStart). The returned function clears it and cancels what it
-// left, so nothing outlives the launch; a new launch also forgets that an older one was stopped,
+// startable is the context the tries of one launch run on: the caller's, which a suspension or a
+// stop can cancel through the machine (stopStart). The returned function clears it and cancels what
+// it left, so nothing outlives the launch; a new launch also forgets that an older one was stopped,
 // which only the suspension that stopped it reads (startStopped).
 func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
-	starting, cancel := context.WithCancel(ctx)
+	starting, cancel := context.WithCancelCause(ctx)
 	m.startMu.Lock()
 	m.cancelStart, m.startStopped = cancel, false
 	m.startMu.Unlock()
@@ -5714,23 +5720,30 @@ func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 		m.startMu.Lock()
 		m.cancelStart = nil
 		m.startMu.Unlock()
-		cancel()
+		cancel(nil)
 	}
 }
 
-// stopStart ends the start in flight, if one is running, and reports whether it cancelled one. It
-// takes startMu alone, never mu, because the decision that is launching holds mu throughout: that
-// is the whole point — a suspension that waited for mu would wait out the very launch it is
-// cancelling (Handle). That it stopped one is remembered for the suspension's own row, which runs
-// once the cancelled launch has let the lock go (stoppedAStart).
-func (m *Machine) stopStart(why string) bool {
+// ErrStartStopped is the cause of a start a stop of its claim cut short (stopStart): the launch's
+// error wraps it, so the caller that asked for the start reads it as one that ends with no launch
+// owed, the claim the stop retired staying retired — the outbox's start row finishes rather than
+// retrying (internal/daemon's outbox).
+var ErrStartStopped = errors.New("a stop of the claim cut its start short")
+
+// stopStart ends the start in flight, if one is running, with cause (nil for a suspension's,
+// ErrStartStopped for a stop's), and reports whether it cancelled one. It takes startMu alone,
+// never mu, because the decision that is launching holds mu throughout: that is the whole point —
+// a request that waited for mu would wait out the very launch it is cancelling (Handle). That it
+// stopped one is remembered for a suspension's own row, which runs once the cancelled launch has
+// let the lock go (stoppedAStart).
+func (m *Machine) stopStart(why string, cause error) bool {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
 	if m.cancelStart == nil {
 		return false
 	}
 	m.log.Info("supervise: cancelling the start in flight", "why", why)
-	m.cancelStart()
+	m.cancelStart(cause)
 	m.startStopped = true
 	return true
 }

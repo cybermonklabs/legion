@@ -56,7 +56,9 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   An operator's or the controller's stop of a claim whose start is in flight cancels that start
   before it waits for the claim's machine, as a suspension does, unless the stop cannot act: the
   claim is a tree's root, which only its tree's close ends, or the stop is the controller's and the
-  operator's suspension holds the claim. A stop, suspension, resume or
+  operator's suspension holds the claim. The cut launch's error names the stop
+  (`supervise.ErrStartStopped`), so an outbox start row whose launch it cut finishes rather than
+  being retried over the claim the stop retired. A stop, suspension, resume or
   retry of theirs that does wait for a decision in progress logs `supervise: this request waits
   for the decision the claim's machine is making`, naming the request and the decision.
 
