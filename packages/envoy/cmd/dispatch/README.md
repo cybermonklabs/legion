@@ -6343,11 +6343,13 @@ The release that drops it deploys in this order:
 A rollback onto the release before this one needs nothing: that release neither reads nor builds the graph.
 A rollback onto a build before that release needs the graph back first, since that build's search at a past time walks it and, without it, reads and sorts every comment and document vector:
 first replace every process of this release with the release before it, since a process of this release drops the graph again;
-then build the graph concurrently, which holds off no read or write;
+then drop whatever graph of that name stands and build it again concurrently, neither of which holds off a read or a write;
 then start the earlier build only once the catalog reads the graph valid, ready and live (`pg_index`).
+The drop comes first whatever stands: a graph this release has not dropped yet has had no index cleanup since 2026-12-13, so an HNSW walk over it fails, and a drop or build cut short leaves it not valid, which `create index … if not exists` would leave as it is.
 
 ```sql
-create index concurrently if not exists embeddings_cosine on public.embeddings
+drop index concurrently if exists public.embeddings_cosine;
+create index concurrently embeddings_cosine on public.embeddings
   using hnsw (embedding vector_cosine_ops) where embedding is not null;
 ```
 

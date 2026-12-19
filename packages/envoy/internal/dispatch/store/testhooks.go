@@ -25,9 +25,11 @@ func CountedArgumentBytesForTest(arg any) int {
 func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline = d }
 
 // RetiredIndexRebuildsForTest is, for each index this release retires (RetiredIndexes), the
-// statement that builds it again as its migration built it, concurrently: the rebuild a rollback
-// onto a build that reads the index runs first, and a test runs on a database whose index
-// RetireIndexes already dropped (storetest's template) to have one to retire.
+// statement that builds it again as its migration built it, concurrently, for a test that runs on a
+// database whose index RetireIndexes already dropped (storetest's template) to have one to retire.
+// It is not the rollback's statement: a rollback first drops whatever graph of that name stands, a
+// stale or a not-valid one, and builds it again without `if not exists` (cmd/dispatch/README.md,
+// "Retired indexes").
 func RetiredIndexRebuildsForTest() []string {
 	statements := make([]string, len(retiredIndexes))
 	for i, index := range retiredIndexes {

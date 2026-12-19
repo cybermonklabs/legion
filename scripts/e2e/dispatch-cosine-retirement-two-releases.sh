@@ -465,8 +465,10 @@ pass
 begin rollback
 terminate head
 if [ "$control" != rollback-without-rebuild ]; then
-  sql -c 'create index concurrently if not exists embeddings_cosine on public.embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null'
-  note "the rollback rebuilt embeddings_cosine concurrently before the earlier build starts"
+  # The rollback the README writes: drop whatever graph stands, then build it again.
+  sql -c 'drop index concurrently if exists public.embeddings_cosine'
+  sql -c 'create index concurrently embeddings_cosine on public.embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null'
+  note "the rollback dropped any graph that stood and rebuilt embeddings_cosine concurrently before the earlier build starts"
 fi
 # The corpus is tiny, so the earlier build reads it the way production's size makes it: by an index
 # where one serves, never by a whole read and sort of the table.

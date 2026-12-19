@@ -130,7 +130,7 @@ var ErrIndexRetirementDeferred = errors.New("the retirement of an index is defer
 // every transaction that holds a lock on the table, marks it dead, which ends its upkeep by writes,
 // waits again and drops it. The runner bounds each of its lock waits by pgmigrate.IndexBuildLockTimeout
 // and watches them as it watches a migration's, so a maintenance statement that holds the table, a
-// vacuum or a concurrent rebuild, holds the drop up for at most that bound; the drop then answers
+// vacuum, holds the drop up for at most that bound; the drop then answers
 // ErrIndexRetirementDeferred joined to its *pgmigrate.LockTimeoutError, and the next try drops it.
 // A drop that is cut short after it marked the index not valid (a lock timeout in its later waits,
 // a stop of the process or a restart of the database) leaves the index standing, not valid, and the
@@ -145,8 +145,9 @@ var ErrIndexRetirementDeferred = errors.New("the retirement of an index is defer
 // leftover: an index of another definition, a per-kind graph or a leftover of one among them, is
 // never dropped, and neither is a valid index. And while any index build of the table is in
 // progress (pg_stat_progress_create_index, a row whose table this login cannot read counted as
-// one), it drops no leftover, since the build may own the index the catalog reads as not valid,
-// and answers ErrIndexRetirementDeferred, naming the builds, for a later try.
+// one), it sends no drop at all, the retired index's own included, and answers
+// ErrIndexRetirementDeferred, naming the builds, for a later try: the build may own an index the
+// catalog reads as not valid, and a drop queued behind it would end it (retireIndex says how).
 func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error) {
 	owed, err := s.indexRetirementOwed(ctx)
 	if err != nil || !owed {
@@ -198,6 +199,15 @@ func (s *Store) indexRetirementOwed(ctx context.Context) (bool, error) {
 
 // retireIndex drops index and each verified leftover of it on conn, which holds
 // IndexRetirementLockKey, under locking (RetireIndexes says which and how).
+//
+// It reads the index builds of index's table first, and sends no drop at all while one runs, the
+// retired index's own included. A DROP INDEX CONCURRENTLY takes a snapshot before it queues for
+// the table's SHARE UPDATE EXCLUSIVE lock, which a concurrent build holds for its whole run, and
+// a concurrent build waits in its later phase for every snapshot older than its own: a drop queued
+// behind the build would wait for it while the build waited for the drop, and Postgres would end
+// the build with "deadlock detected", leaving its index not valid. A build that starts between this
+// read and the drop's queueing can still meet that; the read makes the window the length of one
+// round trip rather than the drop's whole lock bound.
 func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex) (dropped []string, err error) {
 	var stands, readable bool
 	err = conn.QueryRow(ctx, `select true, `+searchIndexReadable+`
@@ -205,6 +215,21 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 		where i.indrelid = to_regclass($1) and c.relname = $2`, index.qualifiedTable(), index.name).Scan(&stands, &readable)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("read the catalog's state of the retired index %s: %w", index.qualified(index.name), err)
+	}
+	leftovers, builds, err := readLeftovers(ctx, conn, index)
+	if err != nil {
+		return nil, err
+	}
+	var waiting []string
+	if stands {
+		waiting = append(waiting, index.qualified(index.name))
+	}
+	for _, leftover := range leftovers {
+		waiting = append(waiting, index.qualified(leftover))
+	}
+	if len(waiting) != 0 && len(builds) != 0 {
+		return nil, fmt.Errorf("%w: %s wait while an index build of %s is in progress (%s)",
+			ErrIndexRetirementDeferred, strings.Join(waiting, ", "), index.qualifiedTable(), strings.Join(builds, "; "))
 	}
 	if stands {
 		what := "retired index"
@@ -215,14 +240,6 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 			return nil, err
 		}
 		dropped = append(dropped, index.qualified(index.name))
-	}
-	leftovers, builds, err := readLeftovers(ctx, conn, index)
-	if err != nil {
-		return dropped, err
-	}
-	if len(leftovers) != 0 && len(builds) != 0 {
-		return dropped, fmt.Errorf("%w: the leftovers %s of %s wait while an index build of %s is in progress (%s)",
-			ErrIndexRetirementDeferred, strings.Join(leftovers, ", "), index.qualified(index.name), index.qualifiedTable(), strings.Join(builds, "; "))
 	}
 	for _, leftover := range leftovers {
 		if err := dropRetiredIndex(ctx, conn, locking, index, leftover, "leftover of a concurrent rebuild"); err != nil {

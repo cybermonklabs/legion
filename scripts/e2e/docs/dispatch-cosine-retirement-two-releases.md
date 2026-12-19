@@ -3,7 +3,7 @@
 Run the two releases that retire `embeddings_cosine`, the HNSW graph of every kind's vectors, on one disposable loopback PostgreSQL database, with an earlier reader of the graph serving at first.
 The reader release serves beside the earlier reader and keeps the graph, including while the earlier reader takes no request and while its registry row lapses and is pruned.
 The retirement release starts only once the earlier reader's process has ended, serves while maintenance holds the table, gives its drop up at the lock bound, and drops the graph and the leftovers of cut-short rebuilds once the maintenance ends.
-A rollback onto the earlier reader rebuilds the graph first, and the earlier reader reads it again.
+A rollback onto the earlier reader drops whatever graph stands and builds it again first, and the earlier reader reads it again.
 It tests the release order and the retirement, not a production rollout or a production plan.
 
 ## Invocation and prerequisites
@@ -11,7 +11,7 @@ It tests the release order and the retirement, not a production rollout or a pro
 Run from a checkout with no uncommitted tracked change and no untracked file under `packages/envoy`, so the head stamp names the source the build compiles.
 The checkout must hold the Git objects of all three commits; the script fetches nothing and changes no checkout.
 
-- `--base-commit` names the earlier reader: a commit whose search at a past time still finds documents and comments by meaning. Use the build production serves, so the proof runs against the reader that must end before the retirement deploys: `281715fbc079c761e5693c66eb2d1224a2c099be` (F0) since 2026-12-17.
+- `--base-commit` names the earlier reader: a commit whose search at a past time still finds documents and comments by meaning. Use the last build production served before the reader release, so the proof runs against the reader that had to end before the retirement deploys: `8f73174a44e836a0066431b307f4b23b5ca20031`, the base of every run of this proof since 2026-12-19.
 - `RETIREMENT_TWO_RELEASES_READER_COMMIT` names the reader release: a descendant of the base and an ancestor of `HEAD`, whose search at a past time finds documents and comments by their words alone, and which retires no index.
 - `HEAD` is the retirement release: it holds `internal/dispatch/store/retired_indexes.go`.
 
@@ -20,7 +20,7 @@ DATABASE_URL='postgres://<user>:<password>@127.0.0.1:<port>/<disposable-database
 TMPDIR='<scratch-directory-outside-the-checkout>' \
 RETIREMENT_TWO_RELEASES_READER_COMMIT=<reader release commit> \
 bash scripts/e2e/dispatch-cosine-retirement-two-releases.sh \
-  --base-commit 281715fbc079c761e5693c66eb2d1224a2c099be
+  --base-commit 8f73174a44e836a0066431b307f4b23b5ca20031
 ```
 
 The database must be disposable and reserved for this run alone: the shared [two-build harness](lib/two-builds.md) refuses a non-loopback `DATABASE_URL` and empties the database's `public` schema, keeping its extensions, before any build starts.
@@ -58,7 +58,7 @@ A run takes about fifteen minutes, five of them the retirement's lock bound, so 
    The HNSW indexes of `embeddings`, and the indexes of the graph's definition, are then exactly the three per-kind graphs, each valid and ready.
    The head writes another comment, and both releases answer their searches at the cut.
 
-7. **Rollback.** The proof stops the head, as a rollback's first step replaces it, and builds the graph again concurrently with its migration's definition.
+7. **Rollback.** The proof stops the head, as a rollback's first step replaces it, then runs the rollback the README writes: it drops whatever graph of that name stands and builds it again concurrently with its migration's definition.
    It sets `enable_seqscan` and `enable_sort` off on the database, so the tiny corpus is read the way production's size has it read, by an index where one serves.
    It starts the base again, whose search of documents and comments at the cut finds the meaning-only rows, and `pg_stat_user_indexes.idx_scan` of `embeddings_cosine` rises within 30 seconds: the earlier reader reads the graph.
 
