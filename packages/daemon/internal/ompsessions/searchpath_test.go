@@ -218,9 +218,9 @@ func socketURL(user, password, database, socketDir, port string) (string, error)
 	}).String(), nil
 }
 
-// poolUser is the --user the pool's container runs as, and PostgreSQL 16's
-// (TestTheClientHoldsUnderEveryLeftSetting), the test's own uid and gid, so that each server can make
-// its socket in the test's directory, which is mode 0700, and the pool can reach PostgreSQL 16's
+// poolUser is the --user the pool's and owned PostgreSQL containers run as:
+// the test's own uid and gid, so each server can make its socket in the test's directory,
+// which is mode 0700, and the pool can reach PostgreSQL's socket
 // there. A test run as root is refused here: PgBouncer stops at a uid of 0 ("PgBouncer should not run
 // as root"), as PostgreSQL does, so the pool would end before it answered a connection and say only
 // that.
