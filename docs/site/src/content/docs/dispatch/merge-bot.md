@@ -560,9 +560,10 @@ from the operation descriptions and response schemas:
   that day, oldest written first. An entry names its `staging` (empty for a `drained` row), its
   `action`, `main_before` (the commit the bot read before its post), `layers` (each layer bottom
   first: `number`, tested `head`, and `commit`, its squash commit, empty until it merged),
-  `refused_reason` (GitHub's refusal of the merge, or its failure of a stack merge), `intended_at`
-  (when the bot wrote the row, before its post), `posted_at` and `confirmed_at`. A Dispatch without
-  merge bot records answers 404 `FEATURE_OFF`.
+  `refused_reason` (GitHub's refusal of the merge, its failure of a stack merge, or, as `merged
+  outside the landing: …`, why a merge the bot found is not its own), `intended_at` (when the bot
+  wrote the row, before its post), `posted_at` and `confirmed_at`. A Dispatch without merge bot
+  records answers 404 `FEATURE_OFF`.
 
 A staging's members are historical membership, not a claim that those heads remain ready now.
 A current acceptance refusal appears in the group's `left_out`; it does not fabricate a historical
