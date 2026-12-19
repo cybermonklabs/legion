@@ -2,9 +2,11 @@ import type {
   BlockAttributeKind,
   BlockAttributeSchema,
   BlockContentRule,
+  BlockContentVersions,
   BlockElementVersions,
   BlockSchema,
   BlockSchemaElement,
+  BlockSchemaNode,
   BlockTypeSchema,
 } from "@legion/contracts";
 import { PARENT_ATTRIBUTE } from "@legion/contracts";
@@ -39,9 +41,11 @@ export type {
   BlockAttributeKind,
   BlockAttributeSchema,
   BlockContentRule,
+  BlockContentVersions,
   BlockElementVersions,
   BlockSchema,
   BlockSchemaElement,
+  BlockSchemaNode,
   BlockTypeSchema,
 };
 
@@ -155,6 +159,41 @@ function knownNames(schema: BlockSchema): string {
     .join(", ");
 }
 
+/** Every content rule, which keys a content_versions entry. */
+const contentRules: Record<BlockContentRule, true> = {
+  "paragraph+": true,
+  "block+": true,
+  "paragraph+ bullet_list?": true,
+};
+
+/**
+ * Refuses `entries`, the content_versions of `owner` in a schema of version `version`, unless each
+ * is keyed by a content rule and holds a `since` from 1 to `version` and a `creatable_since` that
+ * is null or from `since` on. A missing `creatable_since` is refused, never read as 1: null is how
+ * a manifest keeps the shape uncreatable at every version. A member an entry holds beyond these two
+ * is one a later release added, which this editor ignores.
+ */
+function validateContentVersions(
+  owner: string,
+  entries: Readonly<Record<string, BlockContentVersions>>,
+  version: number
+): void {
+  for (const [rule, entry] of Object.entries(entries)) {
+    if (!Object.hasOwn(contentRules, rule))
+      throw new Error(`${owner} content_versions key ${JSON.stringify(rule)} is no content rule`);
+    const where = `${owner} content_versions ${JSON.stringify(rule)}`;
+    if (!Object.hasOwn(entry, "creatable_since"))
+      throw new Error(`${where}: creatable_since is required; null means creation is off`);
+    const { since, creatable_since: creatableSince } = entry;
+    if (!Number.isInteger(since) || since < 1 || since > version)
+      throw new Error(`${where}: since must be a whole schema version from 1 to ${version}`);
+    if (creatableSince !== null && (!Number.isInteger(creatableSince) || creatableSince < since))
+      throw new Error(
+        `${where}: creatable_since must be null or a whole schema version from ${since} on`
+      );
+  }
+}
+
 export function validateBlockSchema(schema: BlockSchema): void {
   if (!Number.isInteger(schema.version) || schema.version <= 0) {
     throw new Error("block schema version must be a positive integer");
@@ -200,6 +239,12 @@ export function validateBlockSchema(schema: BlockSchema): void {
         );
       }
     }
+    if (type.content_versions !== undefined)
+      validateContentVersions(
+        `typed block ${JSON.stringify(type.name)}`,
+        type.content_versions,
+        schema.version
+      );
   }
   for (const type of schema.types) {
     const parents = type.parents ?? [];
@@ -215,6 +260,21 @@ export function validateBlockSchema(schema: BlockSchema): void {
           `typed block ${JSON.stringify(type.name)} names the parent ${JSON.stringify(parent)} twice`
         );
     }
+  }
+  // The document service reads a core node's content_versions for list_item alone.
+  for (const node of schema.nodes ?? []) {
+    if (node.content_versions === undefined) continue;
+    if (node.name !== "list_item")
+      throw new Error(
+        `node ${JSON.stringify(node.name)} carries content_versions, which no node but list_item may`
+      );
+    validateContentVersions(`node "list_item"`, node.content_versions, schema.version);
+  }
+  for (const mark of schema.marks ?? []) {
+    if (Object.hasOwn(mark, "content_versions"))
+      throw new Error(
+        `mark ${JSON.stringify(mark.name)} carries content_versions, which no mark may`
+      );
   }
 }
 

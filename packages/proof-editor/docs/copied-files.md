@@ -87,6 +87,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     The commands offer, insert, retype into and write only the typed blocks, attributes and enum values the editor may create (`creatable`, `creatableValue`).
     `src/lib.ts`'s `installCreationGate` makes a markdown parse through `parserCtx` (a text/plain paste, a suggestion's accept) and an editable editor's `setMarkdown` throw for content holding a node, mark, typed block, attribute or enum value the editor may not create yet (`assertCreatable`), and puts `creatableDomParser` in `schema.cached`, so an HTML paste or drop reads no such node or mark, and `parsedDomAttrs` reads no typed block's section holding such an attribute or value.
     A read-only editor's `setMarkdown`, the collab sync and the headless engine still read all of them.
+    `validateBlockSchema` checks a `content_versions` entry of a typed block, and of `list_item`, the one node that may carry one (`validateContentVersions`): it is keyed by a content rule (`contentRules`), its `since` runs from 1 to the schema's version, and its `creatable_since` is present and either null or from that `since` on, and a member it holds beyond the two is ignored; an entry on another node or on a mark is refused.
 
 28. Editors that write no marks of Proof's own.
     `src/lib.ts`'s `proofMarks` option (true by default): set to `false`, the editor installs neither `authoredTrackerPlugin`, nor `markPopoverPlugin` and `arrowCommentPlugin`, nor `dispatchActionBarPlugin`, and registers no popover hook.

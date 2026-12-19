@@ -275,7 +275,7 @@ func enumDefaultThisBuildReads(typeName, attribute string, attr BlockAttributeSc
 // embeddedElements is the nodes and marks the embedded manifest declares, as blocks.json writes
 // them: compileManifest writes 1 for every version an element leaves out, which the served
 // manifest leaves out as the file does.
-func embeddedElements() (nodes, marks []BlockSchemaElement) {
+func embeddedElements() (nodes []BlockSchemaNode, marks []BlockSchemaElement) {
 	var declared BlockSchema
 	if err := json.Unmarshal(embedded.json, &declared); err != nil {
 		panic(fmt.Sprintf("pmdoc: decode embedded block schema: %v", err))

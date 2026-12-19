@@ -3,14 +3,16 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/block-schema.ts
 +++ b/src/block-schema.ts
-@@ -1,27 +1,134 @@
+@@ -1,27 +1,138 @@
 +import type {
 +  BlockAttributeKind,
 +  BlockAttributeSchema,
 +  BlockContentRule,
++  BlockContentVersions,
 +  BlockElementVersions,
 +  BlockSchema,
 +  BlockSchemaElement,
++  BlockSchemaNode,
 +  BlockTypeSchema,
 +} from "@legion/contracts";
 +import { PARENT_ATTRIBUTE } from "@legion/contracts";
@@ -47,9 +49,11 @@
 +  BlockAttributeKind,
 +  BlockAttributeSchema,
 +  BlockContentRule,
++  BlockContentVersions,
 +  BlockElementVersions,
 +  BlockSchema,
 +  BlockSchemaElement,
++  BlockSchemaNode,
 +  BlockTypeSchema,
 +};
 +
@@ -153,7 +157,49 @@
  }
  
  export type HostBlockRenderer = (node: ProseMirrorNode, type: BlockTypeSchema) => DOMOutputSpec;
-@@ -79,27 +186,84 @@ export function validateBlockSchema(schema: BlockSchema): void {
+@@ -48,6 +159,41 @@ function knownNames(schema: BlockSchema): string {
+     .join(", ");
+ }
+ 
++/** Every content rule, which keys a content_versions entry. */
++const contentRules: Record<BlockContentRule, true> = {
++  "paragraph+": true,
++  "block+": true,
++  "paragraph+ bullet_list?": true,
++};
++
++/**
++ * Refuses `entries`, the content_versions of `owner` in a schema of version `version`, unless each
++ * is keyed by a content rule and holds a `since` from 1 to `version` and a `creatable_since` that
++ * is null or from `since` on. A missing `creatable_since` is refused, never read as 1: null is how
++ * a manifest keeps the shape uncreatable at every version. A member an entry holds beyond these two
++ * is one a later release added, which this editor ignores.
++ */
++function validateContentVersions(
++  owner: string,
++  entries: Readonly<Record<string, BlockContentVersions>>,
++  version: number
++): void {
++  for (const [rule, entry] of Object.entries(entries)) {
++    if (!Object.hasOwn(contentRules, rule))
++      throw new Error(`${owner} content_versions key ${JSON.stringify(rule)} is no content rule`);
++    const where = `${owner} content_versions ${JSON.stringify(rule)}`;
++    if (!Object.hasOwn(entry, "creatable_since"))
++      throw new Error(`${where}: creatable_since is required; null means creation is off`);
++    const { since, creatable_since: creatableSince } = entry;
++    if (!Number.isInteger(since) || since < 1 || since > version)
++      throw new Error(`${where}: since must be a whole schema version from 1 to ${version}`);
++    if (creatableSince !== null && (!Number.isInteger(creatableSince) || creatableSince < since))
++      throw new Error(
++        `${where}: creatable_since must be null or a whole schema version from ${since} on`
++      );
++  }
++}
++
+ export function validateBlockSchema(schema: BlockSchema): void {
+   if (!Number.isInteger(schema.version) || schema.version <= 0) {
+     throw new Error("block schema version must be a positive integer");
+@@ -79,27 +225,105 @@ export function validateBlockSchema(schema: BlockSchema): void {
            `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} enum has no choices`
          );
        }
@@ -170,7 +216,13 @@
 +          `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} places a block in its tree, so it must be a block[] attribute`
 +        );
 +      }
-+    }
+     }
++    if (type.content_versions !== undefined)
++      validateContentVersions(
++        `typed block ${JSON.stringify(type.name)}`,
++        type.content_versions,
++        schema.version
++      );
 +  }
 +  for (const type of schema.types) {
 +    const parents = type.parents ?? [];
@@ -185,7 +237,22 @@
 +        throw new Error(
 +          `typed block ${JSON.stringify(type.name)} names the parent ${JSON.stringify(parent)} twice`
 +        );
-     }
++    }
++  }
++  // The document service reads a core node's content_versions for list_item alone.
++  for (const node of schema.nodes ?? []) {
++    if (node.content_versions === undefined) continue;
++    if (node.name !== "list_item")
++      throw new Error(
++        `node ${JSON.stringify(node.name)} carries content_versions, which no node but list_item may`
++      );
++    validateContentVersions(`node "list_item"`, node.content_versions, schema.version);
++  }
++  for (const mark of schema.marks ?? []) {
++    if (Object.hasOwn(mark, "content_versions"))
++      throw new Error(
++        `mark ${JSON.stringify(mark.name)} carries content_versions, which no mark may`
++      );
    }
  }
  
@@ -240,7 +307,7 @@
      case "enum":
        if (!attribute.choices?.includes(value)) {
          throw new Error(
-@@ -123,29 +287,80 @@ function parseAttribute(
+@@ -123,29 +347,80 @@ function parseAttribute(
        }
        return values;
      }
@@ -329,7 +396,7 @@
    }
    for (const name of Object.keys(attrs ?? {})) {
      if (name !== "id" && name !== "className" && !(name in type.attributes)) {
-@@ -163,6 +378,18 @@ function directiveAttrs(
+@@ -163,6 +438,18 @@ function directiveAttrs(
    return parsed;
  }
  
@@ -348,7 +415,7 @@
  function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, string> {
    const attributes: Record<string, string> = {};
    const blockId = node.attrs.blockId;
-@@ -171,74 +398,183 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
+@@ -171,74 +458,183 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
    attributes.id = blockId;
    for (const [name, definition] of Object.entries(type.attributes)) {
      const value = node.attrs[name];
@@ -385,11 +452,10 @@
 +    const value = node.attrs[name];
 +    if (definition.server || value === undefined || value === null) continue;
 +    attributes[domAttributeName(name)] = attributeText(type.name, name, definition, value);
-   }
-   return attributes;
- }
- 
--export function blockSchemaPlugins(schema: BlockSchema, renderBlock?: HostBlockRenderer) {
++  }
++  return attributes;
++}
++
 +/**
 + * The client-owned attributes a typed block's section carries, parsed as its markdown would be;
 + * the others keep their defaults. A section whose attribute the schema refuses, or holds a value an
@@ -418,11 +484,12 @@
 +      return false;
 +    }
 +    if (!creatableValue(version, definition, attributes[name])) return false;
-+  }
+   }
 +  if (otherIssueRefusal(type, attributes, documentRef) !== undefined) return false;
-+  return attributes;
-+}
-+
+   return attributes;
+ }
+ 
+-export function blockSchemaPlugins(schema: BlockSchema, renderBlock?: HostBlockRenderer) {
 +/** What the spec of one typed block reads off the rest of the schema and the open document. */
 +export interface TypedBlockSpecContext {
 +  /** The typed blocks this one admits after its own content (`admittedAfterContent`). */
@@ -589,7 +656,7 @@
    }
    for (const child of node.children ?? []) visit(child, schema);
  }
-@@ -246,10 +582,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
+@@ -246,10 +642,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
  /** The document service's reason for refusing a paragraph line that opens with `:`
   *  (pmdoc `unsupportedDirectiveReason`), or undefined when the line is ordinary text. The
   *  parser itself only knows the `:::name{...}` container, so these lines would otherwise
@@ -609,7 +676,7 @@
      return "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
    }
    if (/^::[A-Za-z0-9_-]/.test(line)) return "leaf directives (::name) are not supported";
-@@ -259,29 +601,14 @@ function unsupportedDirectiveReason(line: string): string | undefined {
+@@ -259,29 +661,14 @@ function unsupportedDirectiveReason(line: string): string | undefined {
  }
  
  export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {

@@ -59,7 +59,7 @@ func ManifestAsOfForTest(version int) ([]byte, error) {
 	}
 	later := func(since int) bool { return since > version }
 	value.Version = version
-	value.Nodes = slices.DeleteFunc(value.Nodes, func(node BlockSchemaElement) bool { return later(node.Since) })
+	value.Nodes = slices.DeleteFunc(value.Nodes, func(node BlockSchemaNode) bool { return later(node.Since) })
 	value.Marks = slices.DeleteFunc(value.Marks, func(mark BlockSchemaElement) bool { return later(mark.Since) })
 	value.Types = slices.DeleteFunc(value.Types, func(typ BlockTypeSchema) bool { return later(typ.Since) })
 	for index := range value.Types {
