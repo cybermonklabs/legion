@@ -331,11 +331,12 @@ func TestDoneAttesterStaleEvidenceRerun(t *testing.T) {
 				Tasks: []Task{
 					{ID: "a", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}},
 						At: 1, State: TaskPassed, PassedHead: "h1", JoinedHead: "h1",
-						JoinedInputs: []Input{{Key: "head:a", Head: "h1"}}},
+						JoinedInputs: []Input{{Key: "head:a", Head: "h1"}}, ReadComparedKnown: true},
 					{ID: "b", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "t", Attests: true}},
 						At: 1, State: TaskDone, Needs: []string{"a"}, PassedHead: "hb", JoinedHead: "hb",
 						JoinedInputs: []Input{{Key: "a", Head: "h0"}}},
 				},
+				Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true}},
 				Evidence: []Attestation{{Task: "a", Attester: "b", Position: 1, SourceHead: tc.source,
 					ReadHead: "r0", Verdict: VerdictPass}}}
 			if tc.onMain {
