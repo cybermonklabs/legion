@@ -1,5 +1,5 @@
-prosemirror-view 1.42.3 with four changes, each in both files the package loads. The first two are
-upstream commits that 1.43.0 carries. The other two are this repository's own, and no upstream
+prosemirror-view 1.42.3 with five changes, each in both files the package loads. The first two are
+upstream commits that 1.43.0 carries. The other three are this repository's own, and no upstream
 release replaces them.
 
 The focus handler of 1.42.9: upstream commit 2978d100a6, "Only sync selection on focus if it has
@@ -39,15 +39,23 @@ release does this: 1.43.0's changelog says such an update no longer overwrites t
 change, but its published `updateStateInner` still calls `domSel.sync`, which writes the editor's
 old selection over the caret the page moved.
 
+The paste's reads of its input state, the repository's own: whether a paste prefers plain text
+(Shift held for a key other than Insert) and whether a paste with no clipboard data is caught as
+plain text (Shift held, or the selection in code) are functions the view's own paste and capture
+call, exported as `__prefersPlainPaste` and `__capturesPasteAsText` and declared in both
+declaration files, so `packages/proof-editor/src/transfers.ts` and
+`packages/proof-editor/src/composition-paste.ts` read the paste as the view reads it without
+reaching into the view's private `input` field.
+
 1.42.9 and later need prosemirror-model ^1.25.12, whose attribute check refuses Milkdown 7.22.1's
 image with no title, so the repository stays on 1.42.3 and takes these changes alone. On an upgrade
 to 1.43.0 or later, drop the focus and keydown changes, which that release carries. Keep the
-delayed selection sync until upstream holds an equivalent, and keep the kept selection, adapted to
-the new release, until `packages/proof-editor/tests/key-reads-moved-caret.test.ts` passes without
-it.
+delayed selection sync until upstream holds an equivalent, keep the kept selection, adapted to the
+new release, until `packages/proof-editor/tests/key-reads-moved-caret.test.ts` passes without it,
+and keep the paste's reads while the editor imports them.
 
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..2561a98fa31c27f1561dfa6a7303c3077cf790f9 100644
+index 6ee53e1..ddaba02 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -2331,6 +2331,14 @@ function hasFocusAndSelection(view) {
@@ -104,7 +112,39 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..2561a98fa31c27f1561dfa6a7303c307
        });
      }
    }, {
-@@ -3667,9 +3676,15 @@ handlers.focus = function (view) {
+@@ -3520,14 +3529,20 @@ handlers.copy = editHandlers.cut = function (view, _event) {
+ function sliceSingleNode(slice) {
+   return slice.openStart == 0 && slice.openEnd == 0 && slice.content.childCount == 1 ? slice.content.firstChild : null;
+ }
++function prefersPlainPaste(view) {
++  return view.input.shiftKey && view.input.lastKeyCode != 45;
++}
++function capturesPasteAsText(view) {
++  return view.input.shiftKey || !!view.state.selection.$from.parent.type.spec.code;
++}
+ function capturePaste(view, event) {
+   if (!view.dom.parentNode) return;
+-  var plainText = view.input.shiftKey || view.state.selection.$from.parent.type.spec.code;
++  var plainText = capturesPasteAsText(view);
+   var target = view.dom.parentNode.appendChild(document.createElement(plainText ? "textarea" : "div"));
+   if (!plainText) target.contentEditable = "true";
+   target.style.cssText = "position: fixed; left: -10000px; top: 10px";
+   target.focus();
+-  var plain = view.input.shiftKey && view.input.lastKeyCode != 45;
++  var plain = prefersPlainPaste(view);
+   setTimeout(function () {
+     view.focus();
+     if (target.parentNode) target.parentNode.removeChild(target);
+@@ -3555,7 +3570,7 @@ editHandlers.paste = function (view, _event) {
+   var event = _event;
+   if (view.composing && !android) return;
+   var data = brokenClipboardAPI ? null : event.clipboardData;
+-  var plain = view.input.shiftKey && view.input.lastKeyCode != 45;
++  var plain = prefersPlainPaste(view);
+   if (data && doPaste(view, getText(data), data.getData("text/html"), plain, event)) event.preventDefault();else capturePaste(view, event);
+ };
+ var Dragging = _createClass(function Dragging(slice, move, node) {
+@@ -3667,9 +3682,15 @@ handlers.focus = function (view) {
      view.dom.classList.add("ProseMirror-focused");
      view.domObserver.start();
      view.focused = true;
@@ -123,7 +163,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..2561a98fa31c27f1561dfa6a7303c307
    }
  };
  handlers.blur = function (view, _event) {
-@@ -4378,10 +4393,13 @@ var DOMObserver = function () {
+@@ -4378,10 +4399,13 @@ var DOMObserver = function () {
    }, {
      key: "forceFlush",
      value: function forceFlush() {
@@ -137,7 +177,16 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..2561a98fa31c27f1561dfa6a7303c307
        }
      }
    }, {
-@@ -5164,6 +5182,7 @@ var EditorView = function () {
+@@ -5052,6 +5076,8 @@ function findDiff(a, b, pos, preferredPos, preferredSide) {
+ }
+ var __parseFromClipboard = parseFromClipboard;
+ var __endComposition = endComposition;
++var __prefersPlainPaste = prefersPlainPaste;
++var __capturesPasteAsText = capturesPasteAsText;
+ var EditorView = function () {
+   function EditorView(place, props) {
+     var _this16 = this;
+@@ -5164,6 +5190,7 @@ var EditorView = function () {
        if (updateSel) {
          this.domObserver.stop();
          var forceSelUpdate = updateDoc && (ie || chrome) && !this.composing && !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
@@ -145,7 +194,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..2561a98fa31c27f1561dfa6a7303c307
          if (updateDoc) {
            var chromeKludge = chrome ? this.trackWrites = this.domSelectionRange().focusNode : null;
            if (this.composing) this.input.compositionNode = findCompositionNode(this);
-@@ -5175,7 +5194,9 @@ var EditorView = function () {
+@@ -5175,7 +5202,9 @@ var EditorView = function () {
            if (chromeKludge && (!this.trackWrites || !this.dom.contains(this.trackWrites))) forceSelUpdate = true;
          }
          var mouseDown = this.input.mouseDown;
@@ -156,8 +205,62 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..2561a98fa31c27f1561dfa6a7303c307
            selectionToDOM(this, forceSelUpdate);
          } else {
            syncNodeSelection(this, state.selection);
+@@ -5481,5 +5510,7 @@ function checkStateComponent(plugin) {
+ exports.Decoration = Decoration;
+ exports.DecorationSet = DecorationSet;
+ exports.EditorView = EditorView;
++exports.__capturesPasteAsText = __capturesPasteAsText;
+ exports.__endComposition = __endComposition;
+ exports.__parseFromClipboard = __parseFromClipboard;
++exports.__prefersPlainPaste = __prefersPlainPaste;
+diff --git a/dist/index.d.cts b/dist/index.d.cts
+index 4fe007e..16f2d88 100644
+--- a/dist/index.d.cts
++++ b/dist/index.d.cts
+@@ -909,4 +909,17 @@ interface DirectEditorProps extends EditorProps {
+     dispatchTransaction?: (tr: Transaction) => void;
+ }
+ 
+-export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord };
++/**
++Whether a paste at this moment prefers plain text, as the view's
++own paste reads it: Shift held for a key other than Insert, since
++Shift+Insert pastes both formats.
++*/
++declare function __prefersPlainPaste(view: EditorView): boolean;
++/**
++Whether a paste whose event carries no clipboard data is caught as
++plain text, in a textarea, as the view's own capture catches it:
++Shift held, or the selection in code.
++*/
++declare function __capturesPasteAsText(view: EditorView): boolean;
++
++export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord, __capturesPasteAsText, __prefersPlainPaste };
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 4fe007e..16f2d88 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -909,4 +909,17 @@ interface DirectEditorProps extends EditorProps {
+     dispatchTransaction?: (tr: Transaction) => void;
+ }
+ 
+-export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord };
++/**
++Whether a paste at this moment prefers plain text, as the view's
++own paste reads it: Shift held for a key other than Insert, since
++Shift+Insert pastes both formats.
++*/
++declare function __prefersPlainPaste(view: EditorView): boolean;
++/**
++Whether a paste whose event carries no clipboard data is caught as
++plain text, in a textarea, as the view's own capture catches it:
++Shift held, or the selection in code.
++*/
++declare function __capturesPasteAsText(view: EditorView): boolean;
++
++export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord, __capturesPasteAsText, __prefersPlainPaste };
 diff --git a/dist/index.js b/dist/index.js
-index 012237dd813a21d86d6d527263b49c5af0a0e2f0..238502cddcd0504bae03d8e2706cccdbf752776a 100644
+index 012237d..857c971 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -2408,6 +2408,19 @@ function hasFocusAndSelection(view) {
@@ -226,7 +329,44 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..238502cddcd0504bae03d8e2706cccdb
              });
      }
      up(event) {
-@@ -3908,10 +3927,15 @@ handlers.focus = view => {
+@@ -3731,16 +3750,25 @@ handlers.copy = editHandlers.cut = (view, _event) => {
+ function sliceSingleNode(slice) {
+     return slice.openStart == 0 && slice.openEnd == 0 && slice.content.childCount == 1 ? slice.content.firstChild : null;
+ }
++// Whether a paste at this moment prefers plain text: Shift held for a key other than Insert, since
++// Shift+Insert pastes both formats.
++function prefersPlainPaste(view) {
++    return view.input.shiftKey && view.input.lastKeyCode != 45;
++}
++// Whether a paste whose event carries no clipboard data is caught as plain text, in a textarea.
++function capturesPasteAsText(view) {
++    return view.input.shiftKey || !!view.state.selection.$from.parent.type.spec.code;
++}
+ function capturePaste(view, event) {
+     if (!view.dom.parentNode)
+         return;
+-    let plainText = view.input.shiftKey || view.state.selection.$from.parent.type.spec.code;
++    let plainText = capturesPasteAsText(view);
+     let target = view.dom.parentNode.appendChild(document.createElement(plainText ? "textarea" : "div"));
+     if (!plainText)
+         target.contentEditable = "true";
+     target.style.cssText = "position: fixed; left: -10000px; top: 10px";
+     target.focus();
+-    let plain = view.input.shiftKey && view.input.lastKeyCode != 45;
++    let plain = prefersPlainPaste(view);
+     setTimeout(() => {
+         view.focus();
+         if (target.parentNode)
+@@ -3780,7 +3808,7 @@ editHandlers.paste = (view, _event) => {
+     if (view.composing && !android)
+         return;
+     let data = brokenClipboardAPI ? null : event.clipboardData;
+-    let plain = view.input.shiftKey && view.input.lastKeyCode != 45;
++    let plain = prefersPlainPaste(view);
+     if (data && doPaste(view, getText(data), data.getData("text/html"), plain, event))
+         event.preventDefault();
+     else
+@@ -3908,10 +3936,15 @@ handlers.focus = view => {
          view.dom.classList.add("ProseMirror-focused");
          view.domObserver.start();
          view.focused = true;
@@ -246,7 +386,7 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..238502cddcd0504bae03d8e2706cccdb
      }
  };
  handlers.blur = (view, _event) => {
-@@ -4711,12 +4735,15 @@ class DOMObserver {
+@@ -4711,12 +4744,15 @@ class DOMObserver {
          if (this.flushingSoon < 0)
              this.flushingSoon = window.setTimeout(() => { this.flushingSoon = -1; this.flush(); }, 20);
      }
@@ -263,7 +403,16 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..238502cddcd0504bae03d8e2706cccdb
      }
      start() {
          if (this.observer) {
-@@ -5578,6 +5605,9 @@ class EditorView {
+@@ -5407,6 +5443,8 @@ const __parseFromClipboard = parseFromClipboard;
+ @internal
+ */
+ const __endComposition = endComposition;
++const __prefersPlainPaste = prefersPlainPaste;
++const __capturesPasteAsText = capturesPasteAsText;
+ /**
+ An editor view manages the DOM structure that represents an
+ editable document. Its state and behavior are determined by its
+@@ -5578,6 +5616,9 @@ class EditorView {
              // #1011, #1013, #1035).
              let forceSelUpdate = updateDoc && (ie || chrome) && !this.composing &&
                  !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
@@ -273,7 +422,7 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..238502cddcd0504bae03d8e2706cccdb
              if (updateDoc) {
                  // If the node that the selection points into is written to,
                  // Chrome sometimes starts misreporting the selection, so this
-@@ -5599,7 +5629,14 @@ class EditorView {
+@@ -5599,7 +5640,14 @@ class EditorView {
              // can cause a spurious DOM selection update, disrupting mouse
              // drag selection.
              let mouseDown = this.input.mouseDown;
@@ -289,3 +438,9 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..238502cddcd0504bae03d8e2706cccdb
                  !(mouseDown && this.domObserver.currentSelection.eq(this.domSelectionRange()) &&
                      anchorInRightPlace(this) && mouseDown.delaySelUpdate())) {
                  selectionToDOM(this, forceSelUpdate);
+@@ -5984,4 +6032,4 @@ function checkStateComponent(plugin) {
+         throw new RangeError("Plugins passed directly to the view must not have a state component");
+ }
+ 
+-export { Decoration, DecorationSet, EditorView, __endComposition, __parseFromClipboard };
++export { Decoration, DecorationSet, EditorView, __capturesPasteAsText, __endComposition, __parseFromClipboard, __prefersPlainPaste };

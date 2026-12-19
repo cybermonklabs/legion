@@ -1,4 +1,4 @@
-// The browser editor's rule for a block id a paste or a drop brings (dispatch://INFRA-7439 R1):
+// The browser editor's rule for a block id a paste or a drop brings:
 // a cut and the next paste or drop in the same editor is a move, which keeps a block's id where
 // the paste's clipboard names that cut and no block holds the id at the paste; any other paste of
 // HTML - a copy, another document's block, a later paste of the same cut - gives each block a new
@@ -22,6 +22,7 @@ import {
   type Clipboard,
   cellHolding,
   clipboardPasteEvent,
+  copySelection,
   cutSelection,
   drag,
   endOfText,
@@ -43,6 +44,7 @@ const DOCUMENT = "Alpha.\n\nBeta gamma.\n\nDelta.\n\nEnd.\n";
 const CALLOUT = ':::callout{#k kind="note" title="T"}\nMine.\n:::\n';
 const DIRECTIVE = ':::callout{#k9 kind="note" title="T"}\nShifted.\n:::\n';
 const ASK = "Intro\n\n:::ask{#a1}\nWhich one?\n\n- Option A\n- After\n:::\n";
+const TASK = ":::plan_task{#t1}\nBuild it.\n:::\n";
 
 function withEditor(markdown: string, run: (editor: MarksEditor) => void | Promise<void>) {
   return withMarksEditor(markdown, run, { blockSchema: serverBlockSchema });
@@ -97,6 +99,70 @@ function selectBlock(view: EditorView, text: string, nth = 0): void {
 
 function caretAtEndOf(view: EditorView, text: string): void {
   placeCaret(view, endOfText(view.state.doc, text));
+}
+
+/** Selects `from` to `to` as a reader's drag over the text selects it. */
+function selectRange(view: EditorView, from: number, to: number): void {
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
+}
+
+/** Selects `words` inside the first text node of the document that holds them. */
+function selectWords(view: EditorView, words: string): void {
+  let from: number | undefined;
+  view.state.doc.descendants((node, pos) => {
+    if (from !== undefined) return false;
+    const at = node.isText ? (node.text ?? "").indexOf(words) : -1;
+    if (at >= 0) from = pos + at;
+    return true;
+  });
+  if (from === undefined) throw new Error(`no text holds ${JSON.stringify(words)}`);
+  selectRange(view, from, from + words.length);
+}
+
+/** The id of the one block of `doc`, at any depth, of type `type` whose text is `text`. */
+function idOfType(doc: ProseMirrorNode, type: string, text: string): string {
+  const found = everyBlock(doc).filter((block) => block.type === type && block.text === text);
+  if (found.length !== 1)
+    throw new Error(`${found.length} blocks of type ${type} read ${JSON.stringify(text)}`);
+  return found[0].id;
+}
+
+/**
+ * A reader's drag of the block reading `text` by its handle, dropped below the block reading
+ * `below`, as the outliner's own listeners take it: the handle serves the caret's block, its
+ * `dragstart` writes the drag, the drop reaches the editor's capture-phase listener on its way
+ * to the block under the pointer, and the handle's `dragend` comes after the drop, as a browser
+ * sends it. happy-dom lays nothing out and implements no `setDragImage`, so the hit test answers
+ * the block under the pointer (`pointerBelow` lays out the rest) and the drag image is set to
+ * nothing.
+ */
+function dragByHandle(view: EditorView, text: string, below: string): void {
+  caretAtEndOf(view, text);
+  view.focus();
+  const handle = view.dom.ownerDocument.querySelector<HTMLButtonElement>(
+    '.proof-outline-controls button[aria-label="Move block"]'
+  );
+  if (handle === null) throw new Error("the editor shows no handle that moves a block");
+  const dataTransfer = new window.DataTransfer();
+  dataTransfer.setDragImage = () => {};
+  const start = new window.DragEvent("dragstart", { bubbles: true, cancelable: true });
+  Object.defineProperty(start, "dataTransfer", { value: dataTransfer });
+  const { pos } = blockOf(view.state.doc, below);
+  const { clientX, clientY } = pointerBelow(view, pos);
+  const target = view.nodeDOM(pos);
+  if (!(target instanceof window.HTMLElement)) throw new Error(`no element draws ${below}`);
+  view.root.elementFromPoint = () => target;
+  const drop = new window.DragEvent("drop", { bubbles: true, cancelable: true });
+  Object.defineProperties(drop, {
+    clientX: { value: clientX },
+    clientY: { value: clientY },
+    dataTransfer: { value: dataTransfer },
+  });
+  withHTMLElementGlobal(() => {
+    handle.dispatchEvent(start);
+    target.dispatchEvent(drop);
+    handle.dispatchEvent(new window.DragEvent("dragend", { bubbles: true }));
+  });
 }
 
 /** Where a reader's paste at the end of the document goes: the end of its last block's text, or
@@ -483,6 +549,211 @@ describe("a paste of HTML", () => {
   });
 });
 
+describe("a text cut across blocks", () => {
+  test("a cut from the start of one paragraph to the end of the next, pasted into the emptied paragraph, keeps both paragraphs' ids", async () => {
+    await withEditor("Alpha.\n\nBeta.\n\nGamma.\n\nEnd.\n", ({ view }) => {
+      const texts = ["Alpha.", "Beta.", "Gamma.", "End."];
+      const ids = texts.map((text) => idOf(view.state.doc, text));
+      const beta = blockOf(view.state.doc, "Beta.").pos;
+      selectRange(view, beta + 1, endOfText(view.state.doc, "Gamma."));
+      const cut = cutSelection(view);
+      expect(blocks(view.state.doc)).toEqual([
+        ["paragraph", "Alpha."],
+        ["paragraph", ""],
+        ["paragraph", "End."],
+      ]);
+      placeCaret(view, beta + 1);
+      pasteEvent(view, cut);
+
+      expect(blocks(view.state.doc)).toEqual(texts.map((text) => ["paragraph", text]));
+      expect(texts.map((text) => idOf(view.state.doc, text))).toEqual(ids);
+      for (const id of ids) expect(holdersOf(view.state.doc, id), id).toHaveLength(1);
+    });
+  });
+
+  test("a cut from the start of one paragraph to the start of a later one, pasted at the caret, keeps every paragraph's id", async () => {
+    await withEditor("Alpha.\n\nBeta.\n\nGamma.\n\nEnd.\n", ({ view }) => {
+      const texts = ["Alpha.", "Beta.", "Gamma.", "End."];
+      const ids = texts.map((text) => idOf(view.state.doc, text));
+      selectRange(
+        view,
+        blockOf(view.state.doc, "Beta.").pos + 1,
+        blockOf(view.state.doc, "End.").pos + 1
+      );
+      const cut = cutSelection(view);
+      expect(blocks(view.state.doc)).toEqual([
+        ["paragraph", "Alpha."],
+        ["paragraph", "End."],
+      ]);
+      pasteEvent(view, cut);
+
+      expect(blocks(view.state.doc)).toEqual(texts.map((text) => ["paragraph", text]));
+      expect(texts.map((text) => idOf(view.state.doc, text))).toEqual(ids);
+      for (const id of ids) expect(holdersOf(view.state.doc, id), id).toHaveLength(1);
+    });
+  });
+
+  test("a cut from the end of one paragraph's text to the end of a later one's, pasted at the caret, keeps every paragraph's id", async () => {
+    await withEditor("Alpha.\n\nBeta.\n\nGamma.\n\nEnd.\n", ({ view }) => {
+      const texts = ["Alpha.", "Beta.", "Gamma.", "End."];
+      const ids = texts.map((text) => idOf(view.state.doc, text));
+      selectRange(view, endOfText(view.state.doc, "Alpha."), endOfText(view.state.doc, "Gamma."));
+      const cut = cutSelection(view);
+      expect(blocks(view.state.doc)).toEqual([
+        ["paragraph", "Alpha."],
+        ["paragraph", "End."],
+      ]);
+      pasteEvent(view, cut);
+
+      expect(blocks(view.state.doc)).toEqual(texts.map((text) => ["paragraph", text]));
+      expect(texts.map((text) => idOf(view.state.doc, text))).toEqual(ids);
+      for (const id of ids) expect(holdersOf(view.state.doc, id), id).toHaveLength(1);
+    });
+  });
+
+  test("a cut from the start of one list item to the end of the next, pasted into the emptied item, keeps both items' and their paragraphs' ids", async () => {
+    await withEditor("- one\n- two\n- three\n\nEnd.\n", ({ view }) => {
+      const idsOf = (text: string): string[] =>
+        ["list_item", "paragraph"].map((type) => idOfType(view.state.doc, type, text));
+      const before = { two: idsOf("two"), three: idsOf("three") };
+      const two = endOfText(view.state.doc, "two") - "two".length;
+      selectRange(view, two, endOfText(view.state.doc, "three"));
+      const cut = cutSelection(view);
+      expect(blocks(view.state.doc)).toEqual([
+        ["bullet_list", "one"],
+        ["paragraph", "End."],
+      ]);
+      placeCaret(view, two);
+      withHTMLElementGlobal(() => pasteEvent(view, cut));
+
+      expect(blocks(view.state.doc)).toEqual([
+        ["bullet_list", "onetwothree"],
+        ["paragraph", "End."],
+      ]);
+      expect({ two: idsOf("two"), three: idsOf("three") }).toEqual(before);
+      for (const { id } of everyBlock(view.state.doc)) {
+        expect(holdersOf(view.state.doc, id), id).toHaveLength(1);
+      }
+    });
+  });
+
+  test("a copy, no cut, pasted into an emptied list item moves no id to the blocks it puts there", async () => {
+    await withEditor("- one\n- two\n- three\n\nEnd.\n", ({ view }) => {
+      const idsOf = (text: string): string[] =>
+        ["list_item", "paragraph"].map((type) => idOfType(view.state.doc, type, text));
+      const emptied = idsOf("two");
+      const two = endOfText(view.state.doc, "two") - "two".length;
+      selectRange(view, two, endOfText(view.state.doc, "three"));
+      const copy = serializedSelection(view);
+      view.dispatch(view.state.tr.delete(two, two + "two".length));
+      expect(idsOf("")).toEqual(emptied);
+      placeCaret(view, two);
+      withHTMLElementGlobal(() => pasteEvent(view, copy));
+
+      expect(blocks(view.state.doc)).toEqual([
+        ["bullet_list", "onetwothreethree"],
+        ["paragraph", "End."],
+      ]);
+      for (const id of idsOf("two")) expect(emptied).not.toContain(id);
+      for (const { id } of everyBlock(view.state.doc)) {
+        expect(holdersOf(view.state.doc, id), id).toHaveLength(1);
+      }
+    });
+  });
+
+  test("a cut from the start of one cell's text to the end of the next cell's, pasted back at the first cell, keeps both cells' and their paragraphs' ids", async () => {
+    await withEditor("| H1 | H2 |\n| --- | --- |\n| A1 | A2 |\n| B1 | B2 |\n", ({ view }) => {
+      const before = { a1: cellIds(view, "A1"), a2: cellIds(view, "A2") };
+      const a1 = cellHolding(view.state.doc, "A1");
+      selectRange(view, a1 + 2, endOfText(view.state.doc, "A2"));
+      const cut = cutSelection(view);
+      expect(view.state.doc.firstChild?.textContent).toBe("H1H2B1B2");
+      placeCaret(view, a1 + 2);
+      withHTMLElementGlobal(() => pasteEvent(view, cut));
+
+      expect(view.state.doc.firstChild?.textContent).toBe("H1H2A1A2B1B2");
+      expect({ a1: cellIds(view, "A1"), a2: cellIds(view, "A2") }).toEqual(before);
+      for (const { id } of everyBlock(view.state.doc)) {
+        expect(holdersOf(view.state.doc, id), id).toHaveLength(1);
+      }
+    });
+  });
+
+  // A move pasted into an empty block that the cut did not empty takes the ids a copy of the same
+  // text pasted there takes, under the rules of any paste: the restore of an emptied block does
+  // not reach it. Each shape runs the move and the copy over the same document.
+  for (const shape of [
+    {
+      name: "a paragraph",
+      markdown: "Alpha.\n\nBeta.\n\nGamma.\n\nEnd.\n\nX.\n",
+      first: "Beta.",
+      last: "Gamma.",
+      empty: "X.",
+    },
+    {
+      name: "a list item",
+      markdown: "- one\n- two\n- three\n- four\n\nEnd.\n",
+      first: "two",
+      last: "three",
+      empty: "four",
+    },
+    {
+      name: "a table cell",
+      markdown: "| H1 | H2 |\n| --- | --- |\n| A1 | A2 |\n| B1 | B2 |\n| C1 | C2 |\n",
+      first: "A1",
+      last: "A2",
+      empty: "C1",
+    },
+  ]) {
+    test(`a move pasted into ${shape.name} the cut did not empty takes the ids a copy pasted there takes`, async () => {
+      const pasteInto = async (move: boolean): Promise<string[]> => {
+        let kept: string[] = [];
+        await withEditor(shape.markdown, ({ view }) => {
+          /** The last textblock reading `text`, with its id and its parent block's. */
+          const holding = (text: string): { pos: number; ids: unknown[] } => {
+            let found: { node: ProseMirrorNode; pos: number } | null = null;
+            view.state.doc.descendants((node, pos) => {
+              if (node.isTextblock && node.textContent === text) found = { node, pos };
+              return true;
+            });
+            if (found === null) throw new Error(`no textblock reads ${JSON.stringify(text)}`);
+            const { node, pos } = found as { node: ProseMirrorNode; pos: number };
+            const $inside = view.state.doc.resolve(pos + 1);
+            const parent = $inside.depth > 1 ? $inside.node($inside.depth - 1).attrs.blockId : null;
+            return { pos, ids: [node.attrs.blockId, parent] };
+          };
+          const empty = holding(shape.empty);
+          view.dispatch(view.state.tr.delete(empty.pos + 1, empty.pos + 1 + shape.empty.length));
+          const first = holding(shape.first);
+          const last = holding(shape.last);
+          selectRange(view, first.pos + 1, last.pos + 1 + shape.last.length);
+          const clipboard = move ? cutSelection(view) : serializedSelection(view);
+          let emptyPos = -1;
+          view.state.doc.descendants((node, pos) => {
+            if (node.isTextblock && node.attrs.blockId === empty.ids[0]) emptyPos = pos;
+            return true;
+          });
+          placeCaret(view, emptyPos + 1);
+          withHTMLElementGlobal(() => pasteEvent(view, clipboard));
+
+          kept = holding(shape.first).ids.map((id) =>
+            id !== null && empty.ids.includes(id) ? "kept" : "fresh"
+          );
+          if (move) {
+            expect(holding(shape.last).ids).toEqual(last.ids);
+            expect(holdersOf(view.state.doc, first.ids[0] as string)).toEqual([""]);
+          }
+          for (const { id } of everyBlock(view.state.doc)) {
+            expect(holdersOf(view.state.doc, id), id).toHaveLength(1);
+          }
+        });
+        return kept;
+      };
+      expect(await pasteInto(true)).toEqual(await pasteInto(false));
+    });
+  }
+});
+
 describe("a paste of a table's cells", () => {
   test("a cut of a whole table, pasted back after the emptied table is deleted, gives its table, rows and cells new ids", async () => {
     await withEditor("Alpha.\n\n| H1 | H2 |\n| --- | --- |\n| B1 | B2 |\n\nEnd.\n", ({ view }) => {
@@ -739,6 +1010,24 @@ describe("a paste of plain text", () => {
         return true;
       });
       expect(marks.filter((name) => name === "proofComment")).toEqual([]);
+    });
+  });
+
+  test("words copied from inside a typed block are their words alone in the plain text", async () => {
+    await withEditor(`${CALLOUT}\n${ASK}\n${TASK}`, ({ view }) => {
+      for (const words of ["Mine", "Which one", "Option", "Build it"]) {
+        selectWords(view, words);
+        expect(copySelection(view).text, words).toBe(words);
+      }
+    });
+  });
+
+  test("a copy of a whole typed block writes its Markdown with its written id", async () => {
+    await withEditor(`${CALLOUT}\n${TASK}`, ({ view }) => {
+      selectBlock(view, "Mine.");
+      expect(copySelection(view).text).toBe(CALLOUT);
+      selectBlock(view, "Build it.");
+      expect(copySelection(view).text).toBe(TASK);
     });
   });
 
@@ -1083,6 +1372,57 @@ describe("a cut's paste and the edits between", () => {
       expect(idOf(view.state.doc, "Beta gamma.")).toBe(beta);
     });
   });
+
+  test("a drag of another block by its handle spends the cut", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      const beta = idOf(view.state.doc, "Beta gamma.");
+      const delta = idOf(view.state.doc, "Delta.");
+      selectBlock(view, "Beta gamma.");
+      const cut = cutSelection(view);
+      dragByHandle(view, "Delta.", "End.");
+      expect(blocks(view.state.doc)).toEqual([
+        ["paragraph", "Alpha."],
+        ["paragraph", "End."],
+        ["paragraph", "Delta."],
+      ]);
+      expect(idOf(view.state.doc, "Delta.")).toBe(delta);
+
+      caretAtTheEnd(view);
+      pasteEvent(view, cut);
+      expect(blocks(view.state.doc).at(-1)).toEqual(["paragraph", "Beta gamma."]);
+      expect(idOf(view.state.doc, "Beta gamma.")).not.toBe(beta);
+      expect(holdersOf(view.state.doc, beta)).toEqual([]);
+    });
+  });
+
+  for (const undo of ["local", "shared"] as const) {
+    test(`a drag of a block by its handle with no cut keeps its id, through an undo and a redo of the move (${undo} undo)`, async () => {
+      await withMarksEditor(
+        DOCUMENT,
+        ({ view, press }) => {
+          const delta = idOf(view.state.doc, "Delta.");
+          dragByHandle(view, "Delta.", "End.");
+          const moved: [string, string][] = [
+            ["paragraph", "Alpha."],
+            ["paragraph", "Beta gamma."],
+            ["paragraph", "End."],
+            ["paragraph", "Delta."],
+          ];
+          expect(blocks(view.state.doc)).toEqual(moved);
+          expect(holdersOf(view.state.doc, delta)).toEqual(["Delta."]);
+
+          press("Mod-z");
+          expect(blocks(view.state.doc)).toEqual(BLOCKS);
+          expect(holdersOf(view.state.doc, delta)).toEqual(["Delta."]);
+
+          press("Mod-Shift-z");
+          expect(blocks(view.state.doc)).toEqual(moved);
+          expect(holdersOf(view.state.doc, delta)).toEqual(["Delta."]);
+        },
+        { blockSchema: serverBlockSchema, undo }
+      );
+    });
+  }
 
   test("a drag that copies a block a peer deleted gives the copy a new id", async () => {
     await withEditor(DOCUMENT, ({ view, ydoc }) => {

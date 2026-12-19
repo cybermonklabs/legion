@@ -22,11 +22,13 @@
  * progressive build has not drawn yet, which stand in the Yjs document and not in the editor
  * (`undrawnOf`). Where a mark's id covers no other text, the arriving text may be the comment's own
  * text put back, and the mark is kept only where the editor can tell it is: a paste or a drop
- * whose clipboard names the editor's open cut, where that cut removed text under the mark
- * (./editor/schema/block-ids-plugin.ts), a drag that moves text under it, a paste over the
- * original's words that replaces them, and a paste of plain text, whose markdown its writer wrote.
- * Any other paste or drop is a copy and loses it: a copy pasted after its original was deleted
- * would otherwise bring an orphan's mark back for the server to attach.
+ * that is the editor's open cut's move, where that cut removed text under the mark
+ * (./transfers.ts), a drag that moves text under it, a paste over the original's words that
+ * replaces them, and a paste of plain text, whose markdown its writer wrote. Any other paste or
+ * drop is a copy and loses it: a copy pasted after its original was deleted would otherwise bring
+ * an orphan's mark back for the server to attach. How the text arrived - a paste, a paste onto
+ * selected cells, a drop of this editor's own drag or one from outside it - is the classifier's
+ * answer (./transfers.ts), never read off the selection.
  *
  * The editor's copy writes its plain text without these marks (`copiedText`), so a paste of that
  * text brings none back.
@@ -38,14 +40,13 @@ import {
   type Schema,
   Slice,
 } from "@milkdown/kit/prose/model";
-import { Plugin, type Transaction } from "@milkdown/kit/prose/state";
-import { type __Area, CellSelection, TableMap } from "@milkdown/kit/prose/tables";
+import { Plugin } from "@milkdown/kit/prose/state";
+import { type __Area, TableMap } from "@milkdown/kit/prose/tables";
 import { Transform } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
-import { ySyncPluginKey } from "y-prosemirror";
-import { cutNamedByThePaste, type OpenCut, openCutOf } from "./editor/schema/block-ids-plugin";
 import { RECORD_MARK_TYPES } from "./record-mark-retype";
+import { type Arrival, arrivingIn, type OpenCut, removedHolders, transferOf } from "./transfers";
 import { type UndrawnNode, undrawnOf } from "./undrawn-blocks";
 
 /**
@@ -145,41 +146,37 @@ function undrawnIdentities(view: EditorView): Set<string> {
 /** The identities of the record marks on the text each cut removed, by the cut. */
 const cutMarks = new WeakMap<OpenCut, ReadonlySet<string>>();
 
-/** Whether the paste or drop being parsed in `view` names the editor's open cut, where that cut
- *  removed text under the mark `identity`. */
-function keptByCut(view: EditorView, identity: string): boolean {
-  const named = cutNamedByThePaste(view);
-  return named !== null && cutMarks.get(named)?.has(identity) === true;
+/** Whether `arrival` is the editor's open cut's move, where that cut removed text under the mark
+ *  `identity`. */
+function keptByCut(arrival: Arrival | null, identity: string): boolean {
+  const cut = arrival?.cut ?? null;
+  return cut !== null && cutMarks.get(cut)?.has(identity) === true;
 }
-
-/** Whether a drop event is being handled in each view: its parse reads its slice as a drop. */
-const dropping = new WeakSet<EditorView>();
 
 /**
  * `slice`, arriving in `view` by a paste or a drop, without each record mark whose id covers
  * other text of the document, or that the editor cannot tell is its own text put back
  * (`asText`: a paste of plain text, whose markdown its writer wrote, keeps its marks there). A
- * paste onto selected cells is a grid, which `cellsWithoutCopiedMarks` decides cell by cell.
+ * paste onto selected cells is a grid, which `cellsWithoutCopiedMarks` decides cell by cell; a
+ * drop is never one, whatever the selection.
  */
 export function withoutCopiedMarks(view: EditorView, slice: Slice, asText: boolean): Slice {
-  const { state } = view;
-  const drag = view.dragging;
-  if (drag === null && state.selection instanceof CellSelection) return slice;
+  const arrival = arrivingIn(view);
+  if (arrival?.grid === true) return slice;
   const arrived = marksIn(slice.content);
   if (arrived.size === 0) return slice;
-  const leaving: Range[] = drag
-    ? drag.move
-      ? state.selection.ranges.map(({ $from, $to }) => ({ from: $from.pos, to: $to.pos }))
-      : []
-    : dropping.has(view)
-      ? []
-      : state.selection.ranges.map(({ $from, $to }) => ({ from: $from.pos, to: $to.pos }));
+  const { state } = view;
+  const selected = state.selection.ranges.map(({ $from, $to }) => ({
+    from: $from.pos,
+    to: $to.pos,
+  }));
+  const leaving = arrival?.kind === "drop" && !arrival.move ? [] : selected;
   const { inside, outside } = identitiesAround(state.doc, leaving);
   const undrawn = undrawnIdentities(view);
   const removed: Mark[] = [];
   for (const [identity, marks] of arrived) {
     const elsewhere = outside.has(identity) || undrawn.has(identity);
-    const putBack = asText || inside.has(identity) || keptByCut(view, identity);
+    const putBack = asText || inside.has(identity) || keptByCut(arrival, identity);
     if (elsewhere || !putBack) removed.push(...marks);
   }
   if (removed.length === 0) return slice;
@@ -261,7 +258,7 @@ export function cellsWithoutCopiedMarks(
     }
     if (anyStood) lost.set(identity, (row, column) => !stood(row, column));
     else if (outside.has(identity) || undrawn.has(identity)) lost.set(identity, () => true);
-    else if (keptByCut(view, identity))
+    else if (keptByCut(arrivingIn(view), identity))
       lost.set(
         identity,
         (row, column) => row >= written.pastedHeight || column >= written.pastedWidth
@@ -283,52 +280,50 @@ export function cellsWithoutCopiedMarks(
   };
 }
 
-function isRemote(tr: Transaction): boolean {
-  const meta = tr.getMeta(ySyncPluginKey) as { isChangeOrigin?: boolean } | undefined;
-  return meta?.isChangeOrigin === true;
-}
-
-/** The identities of the record marks on the text `tr`'s steps deleted or replaced. */
-function removedIdentities(tr: Transaction): Set<string> {
-  const found = new Set<string>();
-  tr.steps.forEach((step, index) => {
-    const doc = tr.docs[index];
-    step.getMap().forEach((from, to) => {
-      if (to <= from) return;
-      for (const identity of identitiesAround(doc, [{ from, to }]).inside) found.add(identity);
-    });
+/** How many characters of `doc`'s text carry a record mark of each identity `wanted` names. */
+function charactersUnder(
+  doc: ProseMirrorNode,
+  wanted: ReadonlyMap<string, unknown>
+): Map<string, number> {
+  const held = new Map<string, number>();
+  doc.descendants((node) => {
+    if (!node.isText) return true;
+    for (const mark of node.marks) {
+      const identity = identityOf(mark);
+      if (!wanted.has(identity)) continue;
+      held.set(identity, (held.get(identity) ?? 0) + node.nodeSize);
+    }
+    return false;
   });
-  return found;
+  return held;
 }
 
 /**
  * Decides each paste's and each drop's slice (`withoutCopiedMarks`) before any handler inserts it,
- * and records, for each cut, the record marks on the text it removed, which its paste reads.
+ * and records, for each cut, the record marks it removed, which its move reads: by the cut's rule
+ * (`removedHolders`, ./transfers.ts), each mark its copy holds that fewer characters of the
+ * document carry after the cut than before it.
  */
 export const recordMarkCopiesPlugin = $prose(
   () =>
     new Plugin({
       props: {
-        handleDOMEvents: {
-          // This plugin's handlers run inside the event's handling, which the block-id plugin
-          // runs again for each paste and drop event, so they see the event its parse belongs to.
-          drop(view) {
-            dropping.add(view);
-            queueMicrotask(() => dropping.delete(view));
-            return false;
-          },
-          paste(view) {
-            dropping.delete(view);
-            return false;
-          },
-        },
-        transformPasted: (slice, view, plain) => withoutCopiedMarks(view, slice, plain),
+        transformPasted: (slice, view) =>
+          withoutCopiedMarks(view, slice, arrivingIn(view)?.plain === true),
       },
-      appendTransaction(transactions, _oldState, newState) {
+      appendTransaction(transactions) {
         for (const tr of transactions) {
-          if (isRemote(tr) || tr.getMeta("uiEvent") !== "cut") continue;
-          const cut = openCutOf(newState);
-          if (cut !== null) cutMarks.set(cut, removedIdentities(tr));
+          const transfer = transferOf(tr);
+          if (transfer?.kind !== "cut") continue;
+          const copied = marksIn(transfer.cut.copy);
+          cutMarks.set(
+            transfer.cut,
+            removedHolders(
+              copied.keys(),
+              charactersUnder(tr.before, copied),
+              charactersUnder(tr.doc, copied)
+            )
+          );
         }
         return null;
       },
@@ -344,13 +339,39 @@ function isOneRun(content: Fragment): boolean {
   return child.isText || isOneRun(child.content);
 }
 
+/** Whether `slice` holds a typed block whole: one inside its content that no open side of the
+ *  slice cuts, below `openStart` on its first side and `openEnd` on its last. A copy of words
+ *  inside a typed block holds that block open, as `Selection.content()` holds every parent of
+ *  the selection. */
+function holdsTypedBlockWhole(slice: Slice, isTypedBlock: (node: ProseMirrorNode) => boolean) {
+  let found = false;
+  const visit = (content: Fragment, depth: number, openFirst: boolean, openLast: boolean) => {
+    content.forEach((node, _offset, index) => {
+      if (found) return;
+      const first = openFirst && index === 0 && depth <= slice.openStart;
+      const last = openLast && index === content.childCount - 1 && depth <= slice.openEnd;
+      if (!first && !last) {
+        found = isTypedBlock(node);
+        node.descendants((inner) => {
+          found ||= isTypedBlock(inner);
+          return !found;
+        });
+        return;
+      }
+      visit(node.content, depth + 1, first, last);
+    });
+  };
+  visit(slice.content, 1, true, true);
+  return found;
+}
+
 /**
  * The plain text the editor's copy of `slice` writes: Markdown through `serialize`, with each
  * typed block's written id (`{#k}`) and without any comment, suggestion or ask span, so a paste of
  * it brings no record mark back and keeps a typed block's id by the block-id plugin's rule for
- * plain text. One run of text with no typed block around it is its words alone, as Milkdown's
- * copy writes it; a typed block holding one plain paragraph is Markdown too, or it would copy as
- * its words alone.
+ * plain text. One run of text is its words alone, as Milkdown's copy writes it, the words of one
+ * run inside a typed block included, unless the copy holds a typed block whole: a typed block
+ * holding one plain paragraph is Markdown too, or it would copy as its words alone.
  */
 export function copiedText(
   slice: Slice,
@@ -359,12 +380,7 @@ export function copiedText(
   isTypedBlock: (node: ProseMirrorNode) => boolean
 ): string {
   const words = slice.content.textBetween(0, slice.content.size, "\n\n");
-  let typed = false;
-  slice.content.descendants((node) => {
-    typed ||= isTypedBlock(node);
-    return !typed;
-  });
-  if (!typed && isOneRun(slice.content)) return words;
+  if (isOneRun(slice.content) && !holdsTypedBlockWhole(slice, isTypedBlock)) return words;
   const doc = schema.topNodeType.createAndFill(undefined, slice.content);
   if (doc === null) return words;
   const unmarked = new Transform(doc);

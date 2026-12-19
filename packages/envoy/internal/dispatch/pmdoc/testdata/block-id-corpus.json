@@ -5,8 +5,8 @@
     "after names every block of the document after the change, in document order, by path, type and trimmed text, with id the label whose id the block keeps, or new. A new block holds a non-empty id that no other block of the document holds and that is the id of no label of the case; two runners never compare two minted ids. A runner compares a block's text with the whitespace at its ends trimmed, since a browser split keeps the space at the split and a Go replace trims it. A runner fails on a block of the document the case does not name.",
     "browser and go name the forms each side runs, each from the same document before the change, and says gives the plan's own words for the form. A case with forms on one side alone names that side in only. kinds names the kinds of change the case stands for, and each runner asserts that the corpus holds a case of each kind: copy-above, copy-below, copy-far, copy-equal, copy-with-a-difference, split-start, split-middle, split-end, split-by-blocks, split-by-split-block, move, two-equal-edit-one, two-equal-delete-one, two-equal-copy-between, delete-reinsert-typed, delete-reinsert-ordinary, list-item-copy, list-item-move, batch.",
     "A Go form's kind is ops (one ApplyOps batch, whose ops are edit operations as the edit route takes them, each block reference naming a label, which is that block's id), accept (a suggestion marked on quote, at occurrence where the form names one, accepted with replace_with and read right after the accept), upload (ReplaceText of markdown) or settle (the room's settlement alone). The Go runner reads the answer right after the form's write and again after the settlement.",
-    "A browser form is a list of steps, each applied in a transaction of its own unless the step names one_transaction, which joins it to the step before. The step ops are: copy-block (tr.insert of a copy of the block's node with its attributes, its text changed where the step names text), insert-block (tr.insert of the step's node), delete-block, move-block (a delete and an insert of the block with its attributes in one transaction), split-block (splitBlock inside the block, after the step's after text or at its offset), paste-blocks (a paste of a closed slice of the step's nodes over the step's over text), insert-text (text written at the step's place in a block), load-document (tr.replaceWith over the whole document, as setDocumentJSON dispatches it), cut-blocks (the editor's own cut, which serializes the blocks to the clipboard and deletes them), copy-blocks (the same serialization with no delete), paste-cut (a paste of the html the last cut or copy wrote), paste-cut-text (a paste of its text/plain as plain text), paste-foreign (a paste of the html another document's view serialized for the step's nodes, which carry the ids the step names) and press (a key the real editor reads).",
-    "A step's where is {\"after\": \"<label>\"}, {\"before\": \"<label>\"}, {\"at\": \"start\"} or {\"at\": \"end\"}. A step that names after_step lists the blocks the document holds right after that step, as after lists them at the end. A browser form's harness is editor-state (the plain EditorState of createBlockIdsPlugin) unless it names editor-view (a paste through an EditorView in happy-dom) or marks-editor (the real editor)."
+    "A browser form is a list of steps, each applied in a transaction of its own unless the step names one_transaction, which joins it to the step before. The step ops are: copy-block (tr.insert of a copy of the block's node with its attributes, its text changed where the step names text), insert-block (tr.insert of the step's node), delete-block, move-block (a delete and an insert of the block with its attributes in one transaction), split-block (splitBlock inside the block, after the step's after text or at its offset), paste-blocks (a paste of a closed slice of the step's nodes over the step's over text), insert-text (text written at the step's place in a block), load-document (tr.replaceWith over the whole document, as setDocumentJSON dispatches it), cut-blocks (the editor's own cut, which serializes the blocks to the clipboard and deletes them), cut-text (the editor's own cut of the text selected from the step's from to its to, each a block's label and an offset into its text), copy-blocks (the same serialization with no delete), paste-cut (a paste of the html the last cut or copy wrote, at the step's where, or at the selection the step before left where it names none), paste-cut-text (a paste of its text/plain as plain text), paste-foreign (a paste of the html another document's view serialized for the step's nodes, which carry the ids the step names) and press (a key the real editor reads).",
+    "A step's where is {\"after\": \"<label>\"}, {\"before\": \"<label>\"}, {\"at\": \"start\"} or {\"at\": \"end\"}. A step that names after_step lists the blocks the document holds right after that step, as after lists them at the end. A browser form's harness is editor-state (the plain EditorState of createBlockIdsPlugin) unless it names editor-view (a paste through an EditorView in happy-dom, with the transfer classifier of src/transfers.ts beside the block-id plugin) or marks-editor (the real editor)."
   ],
   "cases": [
     {
@@ -1244,6 +1244,39 @@
               }
             },
             {"op": "paste-cut", "where": {"at": "end"}}
+          ]
+        }
+      ],
+      "go": []
+    },
+    {
+      "name": "text-cut-from-a-block-start-pasted-back-at-the-caret",
+      "only": "browser",
+      "kinds": ["cut-and-paste"],
+      "change": "the text from the start of b to the start of e cut, which takes b and g whole and leaves e; then the cut's own HTML pasted back at the caret the cut left, at the start of e",
+      "before": {
+        "markdown": "Alpha.\n\nBeta.\n\nGamma.\n\nEnd.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "g"},
+          {"path": [3], "type": "paragraph", "text": "End.", "label": "e"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Beta.", "id": "b"},
+        {"path": [2], "type": "paragraph", "text": "Gamma.", "id": "g"},
+        {"path": [3], "type": "paragraph", "text": "End.", "id": "e"}
+      ],
+      "browser": [
+        {
+          "name": "text cut from a block's start pasted back at the caret",
+          "says": "the paste undoes the cut: the block the slice's open paragraph joins takes b, which the paste keeps, and e stays with the text of End.",
+          "harness": "editor-view",
+          "steps": [
+            {"op": "cut-text", "from": {"block": "b", "offset": 0}, "to": {"block": "e", "offset": 0}},
+            {"op": "paste-cut"}
           ]
         }
       ],

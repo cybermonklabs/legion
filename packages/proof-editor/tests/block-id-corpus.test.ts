@@ -9,11 +9,12 @@
 // A browser form is data: its steps name blocks by the labels the case gives them, and this
 // runner drives them through real transactions in the harness the form names: an `EditorState`
 // carrying `createBlockIdsPlugin()`, as src/tests/block-ids.test.ts drives one, unless the form
-// names `editor-view` - an `EditorView` over the case's state in happy-dom, since a paste reaches
-// the plugin only through the view's clipboard props - or `marks-editor`, the real editor
-// (`withMarksEditor`), whose copy writes its plain text as Markdown and whose paste parses it, and
-// which runs prosemirror-history. The last row holds the runner to having run every browser form
-// of the corpus.
+// names `editor-view` - an `EditorView` over the case's state in happy-dom, with the transfer
+// classifier beside the block-id plugin, since a paste reaches the plugin only through the
+// view's clipboard props and a cut only through the classifier's - or `marks-editor`, the real
+// editor (`withMarksEditor`), whose copy writes its plain text as Markdown and whose paste parses
+// it, and which runs prosemirror-history. The last row holds the runner to having run every
+// browser form of the corpus.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { splitBlock } from "@milkdown/kit/prose/commands";
@@ -36,6 +37,7 @@ import {
 } from "../src/editor/schema/block-ids.js";
 import { createBlockIdsPlugin } from "../src/editor/schema/block-ids-plugin.js";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import { createTransfersPlugin } from "../src/transfers.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
@@ -112,6 +114,10 @@ interface CorpusStep {
   after_step?: CorpusWant[];
   /** A block named by its place, for one whose id the change minted. */
   at?: { path: number[] };
+  /** Where a `cut-text` selection starts: a block's label and an offset into its text. */
+  from?: { block: string; offset: number };
+  /** Where a `cut-text` selection ends. */
+  to?: { block: string; offset: number };
   block?: string;
   blocks?: string[];
   keys?: string;
@@ -393,7 +399,11 @@ async function inTheHarness(
     await withDomWindow((window) => {
       const host = window.document.body.appendChild(window.document.createElement("div"));
       const view = new EditorView(host as unknown as HTMLElement, {
-        state: EditorState.create({ schema, doc, plugins: [createBlockIdsPlugin()] }),
+        state: EditorState.create({
+          schema,
+          doc,
+          plugins: [createTransfersPlugin(), createBlockIdsPlugin()],
+        }),
       });
       try {
         run({
@@ -427,19 +437,21 @@ async function inTheHarness(
   );
 }
 
-/** Where a paste of a step goes: over the block at its `over` path, selected whole, or at its
+/** Where a paste of a step goes: over the block at its `over` path, selected whole, at its
  *  place - the end of the named block's text, or after the document's last block, at the end of
- *  its text or at a gap after it where it holds no text of its own. */
+ *  its text or at a gap after it where it holds no text of its own - or, where it names neither,
+ *  at the selection the step before left. */
 function pasteSelection(
   doc: ProseMirrorNode,
   step: CorpusStep,
-  ids: Map<string, string>
+  ids: Map<string, string>,
+  selection: Selection
 ): Selection {
   if (step.over?.path !== undefined) {
     return NodeSelection.create(doc, blockAt(doc, step.over.path).pos);
   }
   const where = step.where;
-  if (where === undefined) throw new Error(`a ${step.op} step names no place`);
+  if (where === undefined) return selection;
   if ("after" in where) {
     const id = ids.get(where.after);
     if (id === undefined) throw new Error(`the case names no block ${where.after}`);
@@ -632,11 +644,29 @@ async function runTheForm(oneCase: CorpusCase, form: CorpusForm): Promise<void> 
           }
           break;
         }
+        case "cut-text": {
+          const view = viewFor(step);
+          if (step.from === undefined || step.to === undefined) {
+            throw new Error("a cut-text step names no text to select");
+          }
+          const { doc } = view.state;
+          const from = blockOfId(doc, idOf(step.from.block)).pos + 1 + step.from.offset;
+          const to = blockOfId(doc, idOf(step.to.block)).pos + 1 + step.to.offset;
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, from, to)));
+          const { dom, text } = view.serializeForClipboard(view.state.selection.content());
+          clipboard = { html: dom.innerHTML, text };
+          view.dispatch(view.state.tr.deleteSelection().setMeta("uiEvent", "cut"));
+          break;
+        }
         case "paste-cut":
         case "paste-cut-text": {
           const view = viewFor(step);
           const pasted = copied(step);
-          view.dispatch(view.state.tr.setSelection(pasteSelection(view.state.doc, step, ids)));
+          view.dispatch(
+            view.state.tr.setSelection(
+              pasteSelection(view.state.doc, step, ids, view.state.selection)
+            )
+          );
           pasteEvent(view, step.op === "paste-cut" ? pasted : { text: pasted.text });
           break;
         }
@@ -654,7 +684,11 @@ async function runTheForm(oneCase: CorpusCase, form: CorpusForm): Promise<void> 
           });
           const { dom } = other.serializeForClipboard(new Slice(Fragment.from(nodes), 0, 0));
           other.destroy();
-          view.dispatch(view.state.tr.setSelection(pasteSelection(view.state.doc, step, ids)));
+          view.dispatch(
+            view.state.tr.setSelection(
+              pasteSelection(view.state.doc, step, ids, view.state.selection)
+            )
+          );
           const clipboardData = new window.DataTransfer();
           clipboardData.setData("text/html", dom.innerHTML);
           view.pasteHTML(dom.innerHTML, new window.ClipboardEvent("paste", { clipboardData }));

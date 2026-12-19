@@ -83,13 +83,6 @@ import { fragmentDiff } from "./fragment-diff";
 import { DOCUMENT_LOAD_META } from "./table-editing";
 import { publishUndrawnBlocks, type UndrawnNode } from "./undrawn-blocks";
 
-export type { UndrawnNode } from "./undrawn-blocks";
-// The blocks a running build has not drawn are read through `undrawnOf`, which this module
-// publishes for its view below; it is re-exported here so that a reader of the build finds it
-// where the build is, and it is declared in a module of its own because the block-id plugin
-// reads it and this module reads that plugin's attribute name (`noImportCycles`).
-export { undrawnOf } from "./undrawn-blocks";
-
 /** What `ySyncPlugin` adopts, and what `initProseMirrorDoc` answers: each Yjs type of the
  *  document against the ProseMirror node, or run of nodes, built from it. y-prosemirror names
  *  this `ProsemirrorMapping` but exports the name from no entry point of its own. The key is

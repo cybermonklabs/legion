@@ -21,7 +21,8 @@ import type { CellAlignment } from "./table-cell-alignment";
  * running nothing and loading nothing.
  *
  * The block ids of a paste are decided on its HTML (`decideClipboardBlockIds`), for the block-id
- * plugin's rule (./editor/schema/block-ids-plugin.ts).
+ * plugin's rule (./editor/schema/block-ids-plugin.ts), and whether a paste or a drop is a cut's
+ * move is read off the copy token its HTML carries (`carriesCopyToken`, ./transfers.ts).
  *
  * The cells of clipboard HTML that is only a copy of cells are rebuilt as DOM for the editor's
  * parser, element by element, in a document of their own, which has no window, so nothing in it
@@ -93,8 +94,7 @@ function isCell(element: HtmlElement): boolean {
 }
 
 /** The attribute the editor's own copy writes on each top-level element of its clipboard HTML: a
- *  fresh token for each copy, by which a paste names the cut it comes from
- *  (./editor/schema/block-ids-plugin.ts). */
+ *  fresh token for each copy, by which a paste names the cut it comes from (./transfers.ts). */
 export const COPY_TOKEN_ATTR = "data-dispatch-copy";
 
 /** The attribute prosemirror-view writes on its clipboard HTML: the slice's open depths and the
@@ -132,39 +132,31 @@ function contextWithoutIds(value: string): string {
   return changed ? `${match[1]} ${JSON.stringify(next)}` : value;
 }
 
-/** What a paste's HTML becomes once its block ids are decided, and whether it named the cut
- *  the decision was given. */
-export interface ClipboardIdDecision {
-  html: string;
-  named: boolean;
+/** Whether some element of `html` carries the copy token `token`: the clipboard is that copy's. */
+export function carriesCopyToken(html: string, token: string): boolean {
+  if (!html.includes(token)) return false;
+  const fragment = parseFragment(TEMPLATE_CONTEXT, html, { scriptingEnabled: false });
+  return elementsUnder(fragment, []).some((element) =>
+    element.attrs.some(({ name, value }) => name === COPY_TOKEN_ATTR && value === token)
+  );
 }
 
 /**
  * `html` with the block ids its paste keeps, decided once on the clipboard HTML so that every
- * reader of the paste reads one decision: where some element carries `token` (the editor's open
- * cut that the paste was handed), an element whose `data-block-id` `keeps` takes, given the id
- * and the element's place among the elements carrying that id in document order, keeps it; every
- * other element loses it, as does each wrapper `data-pm-slice` names, and its block takes a new
- * id. HTML that names no block id is answered as it is.
+ * reader of the paste reads one decision: an element whose `data-block-id` `keeps` takes, given
+ * the id and the element's place among the elements carrying that id in document order, keeps it;
+ * every other element loses it, as does each wrapper `data-pm-slice` names, and its block takes a
+ * new id. HTML that names no block id is answered as it is.
  */
 export function decideClipboardBlockIds(
   html: string,
-  token: string | null,
-  keeps: (id: string, place: number) => boolean
-): ClipboardIdDecision {
-  if (!html.includes(BLOCK_ID_DOM_ATTR) && !html.includes(SLICE_ATTR)) {
-    return { html, named: false };
-  }
+  keeps: ((id: string, place: number) => boolean) | null
+): string {
+  if (!html.includes(BLOCK_ID_DOM_ATTR) && !html.includes(SLICE_ATTR)) return html;
   const fragment = parseFragment(TEMPLATE_CONTEXT, html, { scriptingEnabled: false });
-  const elements = elementsUnder(fragment, []);
-  const named =
-    token !== null &&
-    elements.some((element) =>
-      element.attrs.some(({ name, value }) => name === COPY_TOKEN_ATTR && value === token)
-    );
   const places = new Map<string, number>();
   let changed = false;
-  for (const element of elements) {
+  for (const element of elementsUnder(fragment, [])) {
     const slice = element.attrs.find(({ name }) => name === SLICE_ATTR);
     if (slice !== undefined) {
       const value = contextWithoutIds(slice.value);
@@ -176,11 +168,11 @@ export function decideClipboardBlockIds(
     const id = element.attrs[index].value;
     const place = places.get(id) ?? 0;
     places.set(id, place + 1);
-    if (named && keeps(id, place)) continue;
+    if (keeps?.(id, place) === true) continue;
     element.attrs.splice(index, 1);
     changed = true;
   }
-  return { html: changed ? serialize(fragment) : html, named };
+  return changed ? serialize(fragment) : html;
 }
 
 // Each row that holds a cell, in document order. A table nested in a copied cell is that cell's

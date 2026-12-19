@@ -16,6 +16,7 @@ import {
   selectedOutlineNodes,
 } from "./outliner-structure";
 import { dispatchAsOwnUndoStep } from "./shared-undo";
+import { handleDrop, transferKey } from "./transfers";
 
 interface DragRange {
   from: number;
@@ -471,6 +472,8 @@ export const outlinerControlsPlugin = $prose(
           if (!source) return;
           event.preventDefault();
           event.stopPropagation();
+          // The editor's own drop handlers never see this drop, so it is classified here.
+          const arrival = handleDrop(view);
           const at = destination(event);
           hideLine();
           view.dragging = null;
@@ -486,7 +489,7 @@ export const outlinerControlsPlugin = $prose(
             moveOutlineRange(tr, source.from, source.to, at)
           ) {
             // ProseMirror scrolls the moved selection; this is not the page's saved reading place.
-            dispatchAsOwnUndoStep(view, tr.scrollIntoView());
+            dispatchAsOwnUndoStep(view, tr.scrollIntoView().setMeta(transferKey, arrival));
             view.focus();
           }
         };

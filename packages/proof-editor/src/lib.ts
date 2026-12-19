@@ -219,6 +219,7 @@ import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 import { taskFormCommentPlugin } from "./task-form-comment-plugin";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
+import { transfersPlugin } from "./transfers";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 import { keepTheEditableInItsBox } from "./view-container";
 import { wholeTextInputPlugin } from "./whole-text-input";
@@ -880,6 +881,9 @@ async function theConstruction(
           ) as unknown as MilkdownPlugin[])
         : []
     )
+    // Before the block-id plugins and every later plugin, so its paste and drop handlers decide how
+    // each transfer came before any other reads it (./transfers.ts).
+    .use(transfersPlugin)
     .use(blockIdPlugins)
     .use(sublistOnMarkerLineSchema)
     // After the block-id plugins, whose `table_cell` and `table_header` these replace: a `---`

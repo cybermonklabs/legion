@@ -1,21 +1,11 @@
 /**
- * Collaboration-aware ProseMirror plugin that stamps `blockId` onto blocks created by local edits.
- * The plugin half lives apart from the schema half (`./block-ids.ts`) so that the display entry,
- * which imports the schema half, loads no `y-prosemirror`.
+ * Collaboration-aware ProseMirror plugin that stamps `blockId` onto blocks created by local edits,
+ * by the one rule for a duplicated id that the head of `./block-ids.ts` states. The plugin half
+ * lives apart from the schema half (`./block-ids.ts`) so that the display entry, which imports the
+ * schema half, loads no `y-prosemirror`.
  *
- * One rule decides a duplicated id, here and in the document service: after an edit each id
- * names one block; the block that held the id before the edit keeps it, and each block that the
- * edit made - a copy, a paste, the later half of a split, a block an insert wrote - gets a new
- * one. Where the edit does not show which block held the id, the first holder in document order
- * keeps it, which is what a load of a whole tree does here and what the server's settlement does
- * there.
- *
- * A cut and the next paste or drop in the same editor is a move: that paste keeps a block's id
- * where its clipboard names that cut and no block of the document holds the id at the paste. The
- * next paste or drop of any kind spends the cut, and an undo or a redo between them does not; a
- * later paste of the same cut, and a block copied from another document or another editor, get
- * new ids. A paste of plain text keeps an id its Markdown writes unless a block of the document
- * held that id before the paste.
+ * How a paste, a drop or a cut came is the classifier's answer (`../../transfers.ts`), which each
+ * of their transactions carries: the plugin reads it, and infers none of it from the state.
  *
  * While the progressive build runs, the blocks it has not drawn yet stand in the Yjs document
  * and not in the editor, so the plugin reads their ids too (`undrawnOf`, `../../undrawn-blocks`,
@@ -23,12 +13,14 @@
  * every copy of it the edit made takes a new id, which is how a browser repairs the repeats of
  * its own edits before it sends them.
  */
+import type { Fragment, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import {
-  DOMSerializer,
-  type Fragment,
-  type Node as ProseMirrorNode,
-} from "@milkdown/kit/prose/model";
-import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
+  type EditorState,
+  Plugin,
+  PluginKey,
+  TextSelection,
+  type Transaction,
+} from "@milkdown/kit/prose/state";
 import {
   AttrStep,
   Mapping,
@@ -38,9 +30,16 @@ import {
 } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
-import { ySyncPluginKey } from "y-prosemirror";
-import { COPY_TOKEN_ATTR, decideClipboardBlockIds } from "../../clipboard-html";
+import { decideClipboardBlockIds } from "../../clipboard-html";
 import { fragmentDiff } from "../../fragment-diff";
+import { isTheDocumentsOwn } from "../../progressive-build";
+import {
+  type Arrival,
+  arrivingIn,
+  type OpenCut,
+  removedHolders,
+  transferOf,
+} from "../../transfers";
 import { type UndrawnNode, undrawnOf } from "../../undrawn-blocks";
 import {
   BLOCK_ID_ATTR,
@@ -49,7 +48,6 @@ import {
   isIdentifiedBlock,
   mintBlockId,
 } from "./block-ids";
-import { uuidV4 } from "./uuid";
 
 export const blockIdsPluginKey = new PluginKey<BlockIdCounts>("proof-block-ids");
 
@@ -132,7 +130,7 @@ function changedSpans(
   after: ProseMirrorNode,
   transactions: readonly Transaction[]
 ): ChangedSpans {
-  if (transactions.some(isRemote)) return diffSpans(before, after);
+  if (transactions.some(isTheDocumentsOwn)) return diffSpans(before, after);
   const steps: Step[] = [];
   for (const tr of transactions) steps.push(...tr.steps);
   const mapping = new Mapping(steps.map((step) => step.getMap()));
@@ -167,16 +165,6 @@ function changedSpans(
 }
 
 /**
- * The editor's open cut: the token its clipboard HTML carries, and the blocks it removed, each
- * as its id and its place among the elements of that HTML carrying that id. The next paste or
- * drop the editor receives spends it, and a later cut replaces it.
- */
-export interface OpenCut {
-  readonly token: string;
-  readonly removed: ReadonlyMap<string, ReadonlySet<number>>;
-}
-
-/**
  * How many blocks of the document carry each id, with what the plugin has read to keep it.
  *
  * `counts` is mutated from one value into the next rather than copied: a copy of every id of
@@ -187,20 +175,15 @@ export interface OpenCut {
  *
  * `undrawn` holds the ids of the blocks the progressive build has not drawn yet, read once for
  * the first edit that writes an id and kept until a remote transaction comes. A batch of the
- * build and another person's change both arrive as one (`isRemote`), and they are the only
- * writes that move those blocks: a reader's own edit goes into the drawn run, which the build
+ * build and another person's change both arrive as one (`isTheDocumentsOwn`), and they are the
+ * only writes that move those blocks: a reader's own edit goes into the drawn run, which the build
  * writes to the Yjs document in the same dispatch, leaving the undrawn ones as they were.
- *
- * `cut` is the editor's open cut, which a local transaction with `uiEvent` `cut` sets. It lives
- * in the state, so a transaction applied and discarded opens none, and an undo or a redo, which
- * carries no `uiEvent`, leaves it as it was.
  */
 interface BlockIdCounts {
   counts: Map<string, number>;
   read: number;
   spent: boolean;
   undrawn: ReadonlySet<string> | null;
-  cut: OpenCut | null;
 }
 
 function adjustCount(counts: Map<string, number>, node: ProseMirrorNode, by: number): void {
@@ -313,27 +296,22 @@ function holderAfter(
   };
 }
 
-function isRemote(tr: Transaction): boolean {
-  const meta = tr.getMeta(ySyncPluginKey) as { isChangeOrigin?: boolean } | undefined;
-  return meta?.isChangeOrigin === true;
-}
-
 /**
- * The block ids `transactions` wrote: the id of each block their steps inserted - a paste, a
+ * How many blocks with each id `transactions` wrote: each block their steps inserted - a paste, a
  * drop, a split, an insert of a copy - and each id an attribute step set, `setNodeMarkup`'s
  * among them, since its step carries the node with its new attributes. A step's own slice is
  * read and never the document, so typing, a delete and a move write no id and this costs them
- * nothing.
+ * nothing. The open nodes at the start of a step's slice join the blocks of the document there,
+ * which keep their own attributes, so they write no block.
  */
-function idsWritten(transactions: readonly Transaction[]): Set<string> {
-  const written = new Set<string>();
-  const inserted = (fragment: Fragment): void => {
-    fragment.forEach((node) => {
-      if (isIdentifiedBlock(node)) {
-        const id = blockIdOf(node);
-        if (id !== null) written.add(id);
-      }
-      inserted(node.content);
+function idsWritten(transactions: readonly Transaction[]): Map<string, number> {
+  const written = new Map<string, number>();
+  const inserted = (fragment: Fragment, openStart: number): void => {
+    fragment.forEach((node, _offset, index) => {
+      const joined = index === 0 && openStart > 0;
+      const id = !joined && isIdentifiedBlock(node) ? blockIdOf(node) : null;
+      if (id !== null) written.set(id, (written.get(id) ?? 0) + 1);
+      inserted(node.content, joined ? openStart - 1 : 0);
     });
   };
   for (const tr of transactions) {
@@ -341,10 +319,10 @@ function idsWritten(transactions: readonly Transaction[]): Set<string> {
       if (step instanceof AttrStep) {
         const value = step.value;
         if (step.attr === BLOCK_ID_ATTR && typeof value === "string" && value !== "") {
-          written.add(value);
+          written.set(value, (written.get(value) ?? 0) + 1);
         }
       } else if (step instanceof ReplaceStep || step instanceof ReplaceAroundStep) {
-        inserted(step.slice.content);
+        inserted(step.slice.content, step.slice.openStart);
       }
     }
   }
@@ -373,51 +351,34 @@ function undrawnIds(view: EditorView | null): Set<string> {
   return ids;
 }
 
-/** How the blocks of the changed spans of the document before an edit held one id: how many,
- *  and whether one of them still stands after it - its start not deleted, as a split's first
- *  half or a block whose text alone the edit changed. */
-interface HeldBefore {
-  count: number;
-  stands: boolean;
-}
-
-function heldBefore(
-  before: ProseMirrorNode,
+/** How many blocks of `spans` of `doc` hold each id that `wanted` names. */
+function holdersIn(
+  doc: ProseMirrorNode,
   spans: readonly Span[],
-  mapping: Mapping,
-  visits: VisitCount
-): Map<string, HeldBefore> {
-  const held = new Map<string, HeldBefore>();
-  forEachInSpans(before, spans, visits, (node, pos) => {
+  visits: VisitCount,
+  wanted: ReadonlyMap<string, number>
+): Map<string, number> {
+  const held = new Map<string, number>();
+  forEachInSpans(doc, spans, visits, (node) => {
     if (!isIdentifiedBlock(node)) return;
     const id = blockIdOf(node);
-    if (id === null) return;
-    const entry = held.get(id) ?? { count: 0, stands: false };
-    entry.count += 1;
-    if (!mapping.mapResult(pos, 1).deleted) entry.stands = true;
-    held.set(id, entry);
+    if (id !== null && wanted.has(id)) held.set(id, (held.get(id) ?? 0) + 1);
   });
   return held;
 }
 
-/** What a paste or a drop's parse said of what it brings, for its transaction's rule: whether it
- *  came as plain text, the document it was parsed over, and whether it is a drag of this editor's
- *  own (`view.dragging`). */
-interface Arriving {
-  asText: boolean;
-  doc: ProseMirrorNode;
-  localDrag: boolean;
-}
-
 /**
- * The ids of the blocks a paste or a drop writes that their own rule gives a new id, given how
- * many blocks of the new document's changed spans hold each (`here`), beside the count rule of
- * `blocksNeedingIds`, which this decides before.
+ * The ids of the blocks a paste of plain text or a drop of this editor's own drag writes that
+ * their own rule gives a new id, given how many blocks of the new document's changed spans hold
+ * each (`here`), beside the count rule of `blocksNeedingIds`, which this decides before.
+ * `before` counts the blocks of the old document's changed spans that hold each id written.
  *
  * - A paste of plain text keeps an id its Markdown writes unless a block of the document held
  *   it before the paste: one outside the paste, which the count rule reads, or one the paste
- *   replaced - so a paste of a typed block's Markdown over its only holder gives it a new id,
- *   while a cut and a plain-text paste of it keeps its id, since no block holds it then.
+ *   removed, by the cut's rule (`removedHolders`, ../../transfers.ts): the old document's spans
+ *   held the id on more blocks than the new one's hold beside the blocks the paste wrote. So a
+ *   paste of a typed block's Markdown over its only holder gives it a new id, while a cut and a
+ *   plain-text paste of it keeps its id, since no block holds it then.
  * - A drag of this editor's own keeps an inserted block's id only where the document held that
  *   id before the drop, which a drag that moves does, since it deletes the block in the same
  *   transaction; a drag that copies a block whose source another person deleted meanwhile
@@ -427,118 +388,160 @@ interface Arriving {
  * (`transformPastedHTML`), and take neither rule.
  */
 function pasteRule(
-  arriving: Arriving,
-  written: ReadonlySet<string>,
+  plainText: boolean,
+  written: ReadonlyMap<string, number>,
   counts: ReadonlyMap<string, number>,
-  before: () => Map<string, HeldBefore>
+  before: () => ReadonlyMap<string, number>
 ): (id: string, here: number) => boolean {
   return (id, here) => {
-    if (!written.has(id)) return false;
-    const outside = (counts.get(id) ?? 0) - here;
-    const replaced = before().get(id);
-    if (arriving.asText) {
-      return outside === 0 && replaced !== undefined && !replaced.stands;
-    }
-    return outside === 0 && replaced === undefined;
+    const wrote = written.get(id) ?? 0;
+    if (wrote === 0 || (counts.get(id) ?? 0) !== here) return false;
+    if (!plainText) return !before().has(id);
+    return removedHolders([id], before(), new Map([[id, here - wrote]])).has(id);
   };
 }
 
-/** The blocks of `fragment` that carry an id, in document order: the order in which the
- *  schema's serializer writes the element of each, `data-block-id` on it. */
-function identifiedBlocks(fragment: Fragment): { node: ProseMirrorNode; id: string }[] {
-  const blocks: { node: ProseMirrorNode; id: string }[] = [];
+/** The ids of the blocks of `fragment`, in document order: the order in which the schema's
+ *  serializer writes the element of each, `data-block-id` on it. */
+function identifiedIds(fragment: Fragment): string[] {
+  const ids: string[] = [];
   fragment.descendants((node) => {
-    if (!isIdentifiedBlock(node)) return true;
-    const id = blockIdOf(node);
-    if (id !== null) blocks.push({ node, id });
+    const id = isIdentifiedBlock(node) ? blockIdOf(node) : null;
+    if (id !== null) ids.push(id);
     return true;
   });
-  return blocks;
+  return ids;
 }
 
-/** The last fragment this editor serialized for the clipboard, with the token it wrote on it. */
-interface Copied {
-  token: string;
-  blocks: readonly { node: ProseMirrorNode; id: string }[];
-}
+/** What each cut removed, by the cut: each id, with its places among the elements of the cut's
+ *  clipboard HTML that carry it. */
+const removedByCuts = new WeakMap<OpenCut, ReadonlyMap<string, ReadonlySet<number>>>();
 
 /**
- * The cut `tr` makes: the token of the copy it follows, and each block of the old document whose
- * whole node a range the cut deleted holds, as its id and its place among the elements of the
- * copy's HTML carrying that id. A cut of a cell selection empties the cells and leaves the
- * table, its rows and its cells standing, so it holds the ids of their contents alone.
+ * The ids the cut `tr` makes removed, by the cut's rule (`removedHolders`, ../../transfers.ts):
+ * each its copy holds that fewer blocks of the document hold after the cut than before it, read
+ * by ids over the cut's changed spans and never by where its steps start or end, so a text cut
+ * across blocks, whose last block's end stands, and a cut of cells, whose cells stand emptied,
+ * remove what they took. An id the copy holds once is at its one place. Places matter only for
+ * an id the copy holds more than once: its places follow the cut's holders of it in document
+ * order, each one whose start the cut deleted.
  */
-function cutOf(tr: Transaction, copied: Copied | null, spans: readonly Span[]): OpenCut | null {
-  if (copied === null) return null;
-  const removed = new Map<string, Set<number>>();
-  forEachInSpans(tr.before, spans, { read: 0 }, (node, pos) => {
-    if (!isIdentifiedBlock(node)) return;
-    const id = blockIdOf(node);
-    if (id === null) return;
-    if (!tr.mapping.mapResult(pos, 1).deleted) return;
-    if (!tr.mapping.mapResult(pos + node.nodeSize, -1).deleted) return;
-    let place = 0;
-    for (const block of copied.blocks) {
-      if (block.node === node) {
-        const places = removed.get(id) ?? new Set<number>();
-        places.add(place);
-        removed.set(id, places);
-        return;
-      }
-      if (block.id === id) place += 1;
+function removedByCut(
+  tr: Transaction,
+  cut: OpenCut,
+  spans: ChangedSpans,
+  visits: VisitCount
+): ReadonlyMap<string, ReadonlySet<number>> {
+  const copied = new Map<string, number>();
+  for (const id of identifiedIds(cut.copy)) copied.set(id, (copied.get(id) ?? 0) + 1);
+  const removed = new Map<string, ReadonlySet<number>>();
+  const lost = removedHolders(
+    copied.keys(),
+    holdersIn(tr.before, spans.before, visits, copied),
+    holdersIn(tr.doc, spans.after, visits, copied)
+  );
+  for (const id of lost) {
+    if (copied.get(id) === 1) {
+      removed.set(id, new Set([0]));
+      continue;
     }
+    const places = new Set<number>();
+    let place = 0;
+    forEachInSpans(tr.before, spans.before, visits, (node, pos) => {
+      if (!isIdentifiedBlock(node) || blockIdOf(node) !== id) return;
+      if (tr.mapping.mapResult(pos, 1).deleted) places.add(place);
+      place += 1;
+    });
+    removed.set(id, places);
+  }
+  return removed;
+}
+
+/** The textblock of `doc` that holds `pos`, or else the first that starts after it. */
+function textblockFrom(
+  doc: ProseMirrorNode,
+  pos: number
+): { node: ProseMirrorNode; pos: number } | null {
+  const $pos = doc.resolve(pos);
+  if ($pos.parent.isTextblock) return { node: $pos.parent, pos: $pos.before() };
+  let found: { node: ProseMirrorNode; pos: number } | null = null;
+  doc.nodesBetween(pos, doc.content.size, (node, at) => {
+    if (found !== null) return false;
+    if (!node.isTextblock) return true;
+    if (at >= pos) found = { node, pos: at };
+    return false;
   });
-  return { token: copied.token, removed };
+  return found;
 }
 
 /**
- * A paste or a drop event's hand-off: the open cut its handling took off the editor, for that
- * paste's or drop's own parse alone, which takes it at its first call of `transformPastedHTML`
- * or `transformPasted`. `deferred` is set where a paste of the event is put off to a later task
- * (`deferPaste`), which then holds the hand-off.
+ * A paste that is a cut's move puts the cut's blocks back with their ids where ProseMirror joins
+ * the slice's open paragraphs with the document's paragraph at a selection inside one paragraph:
+ * ProseMirror leaves that paragraph's attributes on the block before the selection and the
+ * slice's on the block after it, whatever text each holds, and where the paragraph holds no text
+ * it may put the slice's blocks in place of the paragraph and the blocks around it. So, for that
+ * case alone and over `holderAfter`'s answer:
+ *
+ * - the document paragraph keeps its own id with its own text: on the block before the selection
+ *   where its text stands before it, else on the block after it where its text stands after it,
+ *   else, where it held no text because the cut took its text (`copied`, the ids the cut's copy
+ *   holds, holds its id) and the paste took it away, on the block the paste put where it stood,
+ *   with each block around it that the paste took away; an empty paragraph the cut did not
+ *   empty is left to the rules of any paste, as a copy pasted there is;
+ * - where the paragraph's id goes after the selection, the block before it takes the id the
+ *   slice's open paragraph carries (`opened`), which the paste kept, or a new one.
+ *
+ * Answers each block to stamp again, by its position in `doc`, with its id, or null for a new one.
  */
-interface Scope {
-  cut: OpenCut | null;
-  event: Event;
-  taken: boolean;
-  deferred: boolean;
+function restoredIds(
+  selection: EditorState["selection"],
+  doc: ProseMirrorNode,
+  counts: ReadonlyMap<string, number>,
+  mapping: Mapping,
+  opened: string | null,
+  copied: ReadonlySet<string>
+): Map<number, string | null> {
+  const restamp = new Map<number, string | null>();
+  const { $from, $to } = selection;
+  const paragraph = $from.parent;
+  const own = blockIdOf(paragraph);
+  if (!(selection instanceof TextSelection) || $to.parent !== paragraph || own === null) {
+    return restamp;
+  }
+  const before = textblockFrom(doc, mapping.map($from.pos, -1));
+  if (before === null) return restamp;
+  const after = textblockFrom(doc, mapping.map($to.pos, 1));
+  const textAfter = $to.parentOffset < paragraph.content.size;
+  if ($from.parentOffset === 0 && textAfter && after !== null && after.pos !== before.pos) {
+    restamp.set(after.pos, own);
+    restamp.set(before.pos, opened);
+    return restamp;
+  }
+  const $before = doc.resolve(before.pos + 1);
+  if (
+    blockIdOf(before.node) === own ||
+    !copied.has(own) ||
+    counts.has(own) ||
+    $before.depth !== $from.depth
+  ) {
+    return restamp;
+  }
+  restamp.set(before.pos, own);
+  for (let up = 1; up < $from.depth; up += 1) {
+    const around = $from.node($from.depth - up);
+    const id = blockIdOf(around);
+    if (id === null || counts.has(id) || $before.node($before.depth - up).type !== around.type)
+      break;
+    restamp.set($before.before($before.depth - up), id);
+  }
+  return restamp;
 }
 
-/** What one editor's paste and drop rule holds between its props and the readers outside the
- *  plugin (`deferPaste`, `pasteInScope`, `cutNamedByThePaste`). */
-interface PasteChannel {
-  defer(event: Event): void;
-  inScope<T>(event: Event, run: () => T): T;
-  named(): OpenCut | null;
-}
-
-const channels = new WeakMap<EditorView, PasteChannel>();
-
-/**
- * Puts off the paste of `event` to a later task, which pastes it inside `pasteInScope` with the
- * same event: called during the event's handling, it hands that later paste the open cut the
- * event took off the editor. A new paste or drop event drops that hand-off first.
- */
-export function deferPaste(view: EditorView, event: Event): void {
-  channels.get(view)?.defer(event);
-}
-
-/** Runs `run`, a paste of `event` that `deferPaste` put off, with the hand-off the event's
- *  handling held for it, where no later paste or drop event dropped it. */
-export function pasteInScope<T>(view: EditorView, event: Event, run: () => T): T {
-  const channel = channels.get(view);
-  return channel === undefined ? run() : channel.inScope(event, run);
-}
-
-/** The open cut that the clipboard HTML of the paste or drop being applied names, where its
- *  parse was handed that cut; null for any other paste or drop. */
-export function cutNamedByThePaste(view: EditorView): OpenCut | null {
-  return channels.get(view)?.named() ?? null;
-}
-
-/** The open cut `state` holds, spent or not. */
-export function openCutOf(state: EditorState): OpenCut | null {
-  return blockIdsPluginKey.getState(state)?.cut ?? null;
+/** The id of the innermost open node at the start of `slice`'s content, where its start is open. */
+function openedId(content: Fragment, openStart: number): string | null {
+  let node = content.firstChild;
+  for (let depth = 1; depth < openStart && node !== null; depth += 1) node = node.firstChild;
+  return openStart === 0 || node === null ? null : blockIdOf(node);
 }
 
 /**
@@ -560,22 +563,17 @@ export function openCutOf(state: EditorState): OpenCut | null {
  * change of another person's, each of which arrives as a remote transaction. It takes the view
  * from its own `view()` hook, since `appendTransaction` is given none.
  *
- * A paste brings blocks from the clipboard, and prosemirror-view puts every paste and drop
- * through `parseFromClipboard`, which calls `transformPastedHTML` on its HTML before any parse
- * and `transformPasted` on its slice. The plugin's `clipboardSerializer` writes a fresh token on
- * the editor's own copy, and a cut (`uiEvent` `cut`) makes that copy the open cut, with the
- * blocks it removed (`cutOf`). The plugin's `handleDOMEvents.paste` and `.drop`, which run
- * before prosemirror-view's own handlers and every later plugin's, take the open cut off the
- * editor for each paste or drop event and run the event's handling once more, inside, under a
- * guard that has this plugin's handler decline it, so the event's parse - prosemirror-view's
- * own, or one a later plugin puts off (`deferPaste`) - is the one handed the cut. That parse
- * decides its ids once, on the HTML (`decideClipboardBlockIds`): where the HTML names the cut
- * it was handed, an element the cut removed whose id no block holds keeps its `data-block-id`;
- * every other element loses it, and its block takes a new id. Every reader of that paste reads
- * the decided HTML: ProseMirror's parse, Milkdown's paste rules after it, and the clipboard's
- * grid reader, which reads the HTML again through the same props (`./clipboard-paste.ts`). A
- * paste code makes with no event spends the open cut at its own parse. A paste of plain text
- * and a drag of the editor's own take their own rule in `appendTransaction` (`pasteRule`).
+ * A cut's transaction carries the open cut it makes (../../transfers.ts), and `apply` records
+ * what it removed (`removedByCut`). A paste or a drop that is that cut's move (`Arrival.cut`)
+ * decides its ids once, on its HTML, at its first `transformPastedHTML`
+ * (`decideClipboardBlockIds`): an element the cut removed whose id no block holds keeps its
+ * `data-block-id`; every element of any other paste or drop, and every other element, loses it,
+ * and its block takes a new id. Every reader of that paste reads the decided HTML: ProseMirror's
+ * parse, Milkdown's paste rules after it, and the clipboard's grid reader, which reads the HTML
+ * again through the same props (`./clipboard-paste.ts`). Such a paste then puts its blocks back
+ * with their ids where ProseMirror joins it with the paragraph at the selection
+ * (`restoredIds`). A paste of plain text and a drag of the editor's own take their own rule in
+ * `appendTransaction` (`pasteRule`).
  *
  * The pass reports what it costs: `read` is the number of nodes it visited, its state's
  * walks for this batch included. Nodes visited, not blocks found: a walk that reads less is
@@ -585,101 +583,12 @@ export function openCutOf(state: EditorState): OpenCut | null {
  */
 export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
   let editorView: EditorView | null = null;
-  let copied: Copied | null = null;
-  const spentCuts = new WeakSet<OpenCut>();
-  /** The open hand-off scope: an event's inner handling, or a put-off paste of one. */
-  let scope: Scope | null = null;
-  /** Whether this plugin's own handler is running the event's handling again. */
-  let handling = false;
-  /** The hand-off of an event whose paste was put off, until that paste or the next event. */
-  let held: { cut: OpenCut | null; event: Event } | null = null;
-  // `decided`, `named` and `arriving` are a paste's or a drop's own record: each is set by its
-  // parse and read by the dispatch in the same synchronous run, and a microtask clears it.
-  /** The decided form of the HTML the paste being parsed brought, for a reader that reads that
-   *  HTML again before its transaction is applied. */
-  let decided: { raw: string; result: string } | null = null;
-  /** The open cut the HTML of the paste or drop being applied named. */
-  let named: OpenCut | null = null;
-  let arriving: Arriving | null = null;
-
-  const takeOpenCut = (state: EditorState): OpenCut | null => {
-    const cut = openCutOf(state);
-    if (cut === null || spentCuts.has(cut)) return null;
-    spentCuts.add(cut);
-    return cut;
-  };
-
-  /** The cut the parse calling this is handed, at its first call of the two props. */
-  const takeHandOff = (state: EditorState): OpenCut | null => {
-    if (scope !== null) {
-      if (scope.taken) return null;
-      scope.taken = true;
-      return scope.cut;
-    }
-    return takeOpenCut(state);
-  };
-
-  const forgetPaste = (): void => {
-    decided = null;
-    named = null;
-    arriving = null;
-  };
-
-  const handOff = (view: EditorView, event: Event): boolean => {
-    if (handling) return false;
-    held = null;
-    forgetPaste();
-    const ownScope: Scope = { cut: takeOpenCut(view.state), event, taken: false, deferred: false };
-    const outer = scope;
-    scope = ownScope;
-    handling = true;
-    try {
-      view.dispatchEvent(event);
-    } finally {
-      handling = false;
-      scope = outer;
-    }
-    if (ownScope.deferred && !ownScope.taken) held = { cut: ownScope.cut, event };
-    return true;
-  };
-
-  const channel: PasteChannel = {
-    defer(event) {
-      if (scope !== null && scope.event === event) scope.deferred = true;
-    },
-    inScope(event, run) {
-      const cut = held !== null && held.event === event ? held.cut : null;
-      held = null;
-      forgetPaste();
-      const outer = scope;
-      scope = { cut, event, taken: false, deferred: false };
-      try {
-        return run();
-      } finally {
-        scope = outer;
-      }
-    },
-    named: () => named,
-  };
-
-  const clipboardSerializer = {
-    serializeFragment(
-      fragment: Fragment,
-      options: { document?: Document } = {},
-      target?: HTMLElement | DocumentFragment
-    ): HTMLElement | DocumentFragment {
-      const schema = fragment.firstChild?.type.schema ?? editorView?.state.schema;
-      if (schema === undefined)
-        return target ?? (options.document ?? document).createDocumentFragment();
-      const dom = DOMSerializer.fromSchema(schema).serializeFragment(fragment, options, target);
-      const token = uuidV4();
-      for (const child of Array.from(dom.childNodes)) {
-        if (child.nodeType === 1) (child as Element).setAttribute(COPY_TOKEN_ATTR, token);
-      }
-      copied = { token, blocks: identifiedBlocks(fragment) };
-      return dom;
-    },
-  } as unknown as DOMSerializer;
+  /** The decided form of the HTML a paste or a drop brought, for a reader of the same paste that
+   *  reads that HTML again before its transaction is applied. */
+  let decided: { arrival: Arrival | null; raw: string; result: string } | null = null;
+  /** The id of the open paragraph at the start of the slice a cut's move parsed, which
+   *  ProseMirror's join drops (`restoredIds`). */
+  let opened: { arrival: Arrival; id: string | null } | null = null;
 
   return new Plugin<BlockIdCounts>({
     key: blockIdsPluginKey,
@@ -691,57 +600,48 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
           read: visits.read,
           spent: false,
           undrawn: null,
-          cut: null,
         };
       },
       apply(tr, value) {
-        const event = tr.getMeta("uiEvent");
-        if (event === "paste" || event === "drop") decided = null;
         if (!tr.docChanged) return value;
         const visits: VisitCount = { read: 0 };
-        const remote = isRemote(tr);
         // A batch of the progressive build and another person's change both come as remote
         // transactions, and they are what moves the blocks the build has not drawn.
-        const undrawn = remote ? null : value.undrawn;
-        const cutting = !remote && event === "cut";
+        const undrawn = isTheDocumentsOwn(tr) ? null : value.undrawn;
+        const spans = changedSpans(tr.before, tr.doc, [tr]);
+        const transfer = transferOf(tr);
+        if (transfer?.kind === "cut") {
+          removedByCuts.set(transfer.cut, removedByCut(tr, transfer.cut, spans, visits));
+        }
         if (value.spent) {
           const counts = countEveryBlock(tr.doc, visits);
-          const cut = cutting
-            ? cutOf(tr, copied, changedSpans(tr.before, tr.doc, [tr]).before)
-            : value.cut;
-          return { counts, read: value.read + visits.read, spent: false, undrawn, cut };
+          return { counts, read: value.read + visits.read, spent: false, undrawn };
         }
-        const spans = changedSpans(tr.before, tr.doc, [tr]);
-        const cut = cutting ? cutOf(tr, copied, spans.before) : value.cut;
         forEachInSpans(tr.before, spans.before, visits, (node) =>
           adjustCount(value.counts, node, -1)
         );
         forEachInSpans(tr.doc, spans.after, visits, (node) => adjustCount(value.counts, node, 1));
         value.spent = true;
-        return { counts: value.counts, read: value.read + visits.read, spent: false, undrawn, cut };
+        return { counts: value.counts, read: value.read + visits.read, spent: false, undrawn };
       },
     },
     view(view) {
       editorView = view;
-      channels.set(view, channel);
       return {
         destroy() {
-          channels.delete(view);
           editorView = null;
         },
       };
     },
     props: {
-      clipboardSerializer,
-      handleDOMEvents: {
-        paste: handOff,
-        drop: handOff,
-      },
       transformPastedHTML(html, view) {
-        if (decided !== null && decided.raw === html) return decided.result;
-        const cut = takeHandOff(view.state);
-        let keeps = (_id: string, _place: number): boolean => false;
-        if (cut !== null) {
+        const arrival = arrivingIn(view);
+        if (decided !== null && decided.arrival === arrival && decided.raw === html) {
+          return decided.result;
+        }
+        const removed = arrival?.cut ? removedByCuts.get(arrival.cut) : undefined;
+        let keeps: ((id: string, place: number) => boolean) | null = null;
+        if (removed !== undefined) {
           const value = blockIdsPluginKey.getState(view.state);
           const counts =
             value === undefined || value.spent
@@ -749,32 +649,15 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
               : value.counts;
           const undrawn = undrawnIds(view);
           keeps = (id, place) =>
-            cut.removed.get(id)?.has(place) === true &&
-            (counts.get(id) ?? 0) === 0 &&
-            !undrawn.has(id);
+            removed.get(id)?.has(place) === true && (counts.get(id) ?? 0) === 0 && !undrawn.has(id);
         }
-        const decision = decideClipboardBlockIds(html, cut?.token ?? null, keeps);
-        const record = { raw: html, result: decision.html };
-        const namedNow = decision.named ? cut : null;
-        decided = record;
-        named = namedNow;
-        queueMicrotask(() => {
-          if (decided === record) decided = null;
-          if (named === namedNow) named = null;
-        });
-        return decision.html;
+        const result = decideClipboardBlockIds(html, keeps);
+        decided = { arrival, raw: html, result };
+        return result;
       },
-      transformPasted(slice, view, plain) {
-        takeHandOff(view.state);
-        const record: Arriving = {
-          asText: plain,
-          doc: view.state.doc,
-          localDrag: view.dragging !== null,
-        };
-        arriving = record;
-        queueMicrotask(() => {
-          if (arriving === record) arriving = null;
-        });
+      transformPasted(slice, view) {
+        const arrival = arrivingIn(view);
+        if (arrival?.cut) opened = { arrival, id: openedId(slice.content, slice.openStart) };
         return slice;
       },
     },
@@ -785,7 +668,7 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
       // This plugin's own state, so both are there; the key's type does not know it.
       if (before === undefined || after === undefined) return null;
       const visits: VisitCount = { read: after.read - before.read };
-      if (transactions.some((tr) => isRemote(tr) || tr.getMeta("document-load"))) {
+      if (transactions.some((tr) => isTheDocumentsOwn(tr) || tr.getMeta("document-load"))) {
         visitCounter?.(visits.read);
         return null;
       }
@@ -793,35 +676,56 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
       if (written.size > 0 && after.undrawn === null) after.undrawn = undrawnIds(editorView);
       const undrawn = after.undrawn;
       const spans = changedSpans(oldState.doc, newState.doc, transactions);
-      const record = arriving;
-      const drop = transactions.some((tr) => tr.getMeta("uiEvent") === "drop");
-      // A text paste's transaction is the one dispatched over the document its parse read: the
-      // clipboard's handler dispatches it with no meta of its own, so that Milkdown's
-      // generic-transaction plugins (the list order's sync) read it as any edit.
-      const textPaste =
-        record?.asText === true && transactions.some((tr) => tr.before === record.doc);
-      const pasted = record !== null && (textPaste || (drop && record.localDrag)) ? record : null;
-      if (pasted !== null) arriving = null;
-      let holders: Map<string, HeldBefore> | undefined;
+      const arrival = transactions
+        .map(transferOf)
+        .find((transfer): transfer is Arrival => transfer !== undefined && transfer.kind !== "cut");
+      let tr = newState.tr;
+      let counts: ReadonlyMap<string, number> = after.counts;
+      if (arrival?.kind === "paste" && arrival.cut !== null) {
+        const restamp = restoredIds(
+          oldState.selection,
+          newState.doc,
+          after.counts,
+          mappingOf(transactions),
+          opened?.arrival === arrival ? opened.id : null,
+          new Set(identifiedIds(arrival.cut.copy))
+        );
+        if (restamp.size > 0) {
+          const moved = new Map(after.counts);
+          for (const [pos, id] of restamp) {
+            const node = tr.doc.nodeAt(pos);
+            if (node === null) continue;
+            const next = id ?? mintBlockId();
+            adjustCount(moved, node, -1);
+            moved.set(next, (moved.get(next) ?? 0) + 1);
+            tr = tr.setNodeMarkup(pos, undefined, { ...node.attrs, [BLOCK_ID_ATTR]: next });
+          }
+          counts = moved;
+        }
+      }
+      const plainText = arrival?.kind === "paste" && arrival.plain;
+      // A block's handle only ever moves, and under shared undo its move arrives in parts
+      // (../../shared-undo.ts), whose insert no longer finds the block its first part took.
+      const localDrop = arrival?.kind === "drop" && arrival.local && !arrival.handle;
+      let held: Map<string, number> | undefined;
       const ownRule =
-        pasted === null
-          ? () => false
-          : pasteRule(pasted, written, after.counts, () => {
-              holders ??= heldBefore(oldState.doc, spans.before, mappingOf(transactions), visits);
-              return holders;
-            });
+        plainText || localDrop
+          ? pasteRule(plainText, written, counts, () => {
+              held ??= holdersIn(oldState.doc, spans.before, visits, written);
+              return held;
+            })
+          : () => false;
       const keeper = holderAfter(oldState.doc, spans.before, transactions, visits);
       const missing = blocksNeedingIds(
-        newState.doc,
+        tr.doc,
         spans.after,
-        after.counts,
+        counts,
         keeper,
         (id, here) => (written.has(id) && undrawn?.has(id) === true) || ownRule(id, here),
         visits
       );
       visitCounter?.(visits.read);
-      if (missing.length === 0) return null;
-      let tr = newState.tr;
+      if (missing.length === 0 && !tr.docChanged) return null;
       for (const { pos, node } of missing) {
         tr = tr.setNodeMarkup(
           pos,

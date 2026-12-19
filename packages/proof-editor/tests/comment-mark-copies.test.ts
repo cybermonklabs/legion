@@ -625,6 +625,32 @@ describe("a paste over table cells", () => {
     });
   });
 
+  test("a drop from outside the editor while two table cells are selected: the dropped words carry no mark", async () => {
+    await withEditor(`${DOCUMENT}\n${TABLE}`, ({ view }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      select(view, BETA_GAMMA.from, BETA_GAMMA.to);
+      const copied = copy(view);
+      const cells = cellPositions(view);
+      selectCells(view, cells[0].pos, cells[1].pos);
+      const dataTransfer = new window.DataTransfer();
+      dataTransfer.setData("text/html", copied.html);
+      dataTransfer.setData("text/plain", copied.text);
+      expect(view.dragging).toBeNull();
+      const { clientY } = pointerBelow(view, afterBlock(view, "Other text.").after);
+      drag(
+        view,
+        "drop",
+        dataTransfer,
+        { inside: -1, pos: endOfText(view.state.doc, "Other text.") },
+        clientY
+      );
+
+      expect(view.state.doc.child(2).textContent).toBe("beta gamma");
+      expect(markedIn(view.state.doc, "beta gamma", id)).toBe("");
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+    });
+  });
+
   test("a move of table columns under a comment that runs out of the table: the mark stays", async () => {
     await withEditor("| A | B | Q |\n| --- | --- | --- |\n| a | b | Tail |\n", ({ view }) => {
       const q = endOfText(view.state.doc, "Q");

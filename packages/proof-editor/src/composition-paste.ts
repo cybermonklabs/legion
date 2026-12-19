@@ -17,66 +17,27 @@
  * same element and the same wait, and pastes what the element caught through the view's own
  * paste, with an event that carries those formats.
  *
- * Each such paste is put off past the event, so it holds the event's hand-off of the editor's
- * open cut (`deferPaste`, `pasteInScope`). Whether it prefers plain text (Shift+Ctrl+V) is read at
- * the paste event and carried on the replayed event (`PREFERS_PLAIN_TEXT`), which the clipboard's
- * handlers read before the Shift key (`prefersPlainText`): the key is released by the time the
- * composition ends.
+ * Each such paste is put off past the event, so it holds the event's spent cut (`deferArrival`,
+ * `arriveLater`, ./transfers.ts). Whether it prefers plain text (Shift+Ctrl+V) is the classifier's
+ * answer at the paste event, which the put-off paste carries into its own classification: the key
+ * is released by the time the composition ends. Whether a paste with no clipboard data is caught
+ * as plain text is read as prosemirror-view's own capture reads it (`__capturesPasteAsText`, which
+ * the repository's patch of prosemirror-view exports).
  */
 import { Plugin } from "@milkdown/kit/prose/state";
-import type { EditorView } from "@milkdown/kit/prose/view";
+import { __capturesPasteAsText, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
-import { deferPaste, pasteInScope } from "./editor/schema/block-ids-plugin";
 import { afterTheComposition, readThePage } from "./progressive-build";
-
-/** The property of a replayed paste event that says whether the paste prefers plain text. */
-const PREFERS_PLAIN_TEXT = "dispatchPastePlain";
-
-/** The members of prosemirror-view's `InputState` a paste reads: whether Shift is held, and the
- *  key code of the last key, which Insert (45) is in Shift+Insert, a paste of both formats.
- *  `EditorView` keeps the state in an `input` field its declarations leave out. */
-interface PasteInput {
-  readonly shiftKey: boolean;
-  readonly lastKeyCode: number | null;
-}
-
-function inputOf(view: EditorView): PasteInput {
-  const withInput = view as unknown as { input: PasteInput };
-  return withInput.input;
-}
-
-/** Whether a paste at this moment prefers plain text, as prosemirror-view's `doPaste` reads it. */
-function shiftPaste(view: EditorView): boolean {
-  const input = inputOf(view);
-  return input.shiftKey && input.lastKeyCode !== 45;
-}
-
-/**
- * Whether the paste `event` prefers plain text: the decision a paste put off by this plugin
- * carries, or else Shift held for a key other than Insert, as prosemirror-view reads it.
- */
-export function prefersPlainText(view: EditorView, event: ClipboardEvent): boolean {
-  const decided = PREFERS_PLAIN_TEXT in event ? event[PREFERS_PLAIN_TEXT] : undefined;
-  return typeof decided === "boolean" ? decided : shiftPaste(view);
-}
-
-/** What a paste put off holds: its two formats, and whether it prefers plain text. */
-interface Captured {
-  html: string;
-  text: string;
-  plain: boolean;
-}
+import { arriveLater, arrivingIn, deferArrival, type PasteData } from "./transfers";
 
 /** A paste event of `view`'s window whose clipboard holds `text/plain` and, where given,
- *  `text/html`, and which carries the paste's decision on plain text. */
-function replayedEvent(view: EditorView, text: string, html: string | null, plain: boolean) {
+ *  `text/html`. */
+function replayedEvent(view: EditorView, text: string, html: string | null): ClipboardEvent {
   const page = view.dom.ownerDocument.defaultView ?? window;
   const clipboardData = new page.DataTransfer();
   if (html !== null) clipboardData.setData("text/html", html);
   clipboardData.setData("text/plain", text);
-  const event = new page.ClipboardEvent("paste", { clipboardData });
-  Object.defineProperty(event, PREFERS_PLAIN_TEXT, { value: plain });
-  return event;
+  return new page.ClipboardEvent("paste", { clipboardData });
 }
 
 /**
@@ -85,12 +46,12 @@ function replayedEvent(view: EditorView, text: string, html: string | null, plai
  * formats, but where the caret stands in a code block, which a paste reads as text: there
  * `pasteHTML`, which passes no text, would parse the HTML, marks and all.
  */
-function replay(view: EditorView, { html, text, plain }: Captured): void {
-  if (plain || html.length === 0) {
-    view.pasteText(text, replayedEvent(view, text, plain ? null : html, plain));
+function replay(view: EditorView, { html, text, prefers }: PasteData): void {
+  if (prefers || html.length === 0) {
+    view.pasteText(text, replayedEvent(view, text, prefers ? null : html));
     return;
   }
-  const event = replayedEvent(view, text, html, false);
+  const event = replayedEvent(view, text, html);
   if (view.state.selection.$from.parent.type.spec.code) view.pasteText(text, event);
   else view.pasteHTML(html, event);
 }
@@ -98,12 +59,12 @@ function replay(view: EditorView, { html, text, plain }: Captured): void {
 async function replayAfterTheComposition(
   view: EditorView,
   event: ClipboardEvent,
-  captured: Captured
+  captured: PasteData
 ): Promise<void> {
   await afterTheComposition(view);
   if (view.isDestroyed) return;
   readThePage(view);
-  pasteInScope(view, event, () => replay(view, captured));
+  arriveLater(view, event, captured, () => replay(view, captured));
 }
 
 /** prosemirror-view's own test for Android, where a paste during a composition is the editor's. */
@@ -116,29 +77,29 @@ function capture(view: EditorView, event: ClipboardEvent): boolean {
   const parent = view.dom.parentNode;
   if (parent === null) return false;
   const page = view.dom.ownerDocument;
-  const plain = shiftPaste(view);
+  const prefers = arrivingIn(view)?.plain === true;
   let target: HTMLElement;
-  let caught: () => Captured;
-  if (inputOf(view).shiftKey || view.state.selection.$from.parent.type.spec.code) {
+  let caught: () => PasteData;
+  if (__capturesPasteAsText(view)) {
     const area = page.createElement("textarea");
-    caught = () => ({ html: "", text: area.value, plain });
+    caught = () => ({ html: "", text: area.value, prefers });
     target = area;
   } else {
     const box = page.createElement("div");
     box.contentEditable = "true";
-    caught = () => ({ html: box.innerHTML, text: box.textContent ?? "", plain });
+    caught = () => ({ html: box.innerHTML, text: box.textContent ?? "", prefers });
     target = box;
   }
   target.style.cssText = "position: fixed; left: -10000px; top: 10px";
   parent.appendChild(target);
   target.focus();
-  deferPaste(view, event);
+  deferArrival(view, event);
   setTimeout(() => {
     target.remove();
     if (view.isDestroyed) return;
     view.focus();
     const captured = caught();
-    pasteInScope(view, event, () => replay(view, captured));
+    arriveLater(view, event, captured, () => replay(view, captured));
   }, 50);
   return true;
 }
@@ -154,13 +115,13 @@ export const compositionPastePlugin = $prose(
             const data: DataTransfer | null | undefined = event.clipboardData;
             if (view.composing && !ANDROID) {
               if (!data) return false;
-              const captured = {
+              const captured: PasteData = {
                 html: data.getData("text/html"),
                 text: data.getData("text/plain"),
-                plain: shiftPaste(view),
+                prefers: arrivingIn(view)?.plain === true,
               };
               event.preventDefault();
-              deferPaste(view, event);
+              deferArrival(view, event);
               void replayAfterTheComposition(view, event, captured);
               return true;
             }

@@ -28,10 +28,10 @@ import { Transform } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { htmlTableCells } from "./clipboard-html";
-import { prefersPlainText } from "./composition-paste";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { cellsWithoutCopiedMarks, withoutCopiedMarks } from "./record-mark-copies";
 import type { CellAlignment } from "./table-cell-alignment";
+import { arrivingIn } from "./transfers";
 
 /**
  * What a paste into the editor means, beyond what `@milkdown/plugin-clipboard` does: a paste keeps
@@ -52,8 +52,8 @@ import type { CellAlignment } from "./table-cell-alignment";
  *    block (`pasteKeepingIsolating`). It declines a paste into a code block, a copy from VS Code, an
  *    empty clipboard, and HTML without a slice, which Milkdown's clipboard plugin takes as before.
  *
- * Both read a paste that prefers plain text - Shift+Ctrl+V, or the decision a paste put off to a
- * later task carries (`prefersPlainText`, ./composition-paste.ts) - as a clipboard with no HTML, as
+ * Both read a paste that the classifier reads as plain text (./transfers.ts) - Shift+Ctrl+V, or the
+ * decision a paste put off to a later task carries - as a clipboard with no HTML, as
  * prosemirror-view's own parse reads it: the table handler reads its tab-separated text and the
  * other parses its markdown. The grid keeps the block ids its clipboard HTML carries, which the
  * block-id plugin decided on that HTML (./editor/schema/block-ids-plugin.ts): the table handler
@@ -365,12 +365,6 @@ function pastedHtml(view: EditorView, raw: string): string {
   return html;
 }
 
-/** Whether `event` is a paste that reads its clipboard as plain text: one that prefers it and
- *  holds some, as prosemirror-view's parse reads a paste with no text as its HTML. */
-function readsAsText(view: EditorView, event: ClipboardEvent, text: string): boolean {
-  return text.length > 0 && prefersPlainText(view, event);
-}
-
 function pasteIntoTable(
   view: EditorView,
   event: ClipboardEvent,
@@ -381,9 +375,10 @@ function pasteIntoTable(
   const { selection, schema } = state;
   if (!view.props.editable?.(state) || !event.clipboardData) return false;
   const text = event.clipboardData.getData("text/plain");
-  const html = readsAsText(view, event, text)
-    ? ""
-    : pastedHtml(view, event.clipboardData.getData("text/html"));
+  const html =
+    arrivingIn(view)?.plain === true
+      ? ""
+      : pastedHtml(view, event.clipboardData.getData("text/html"));
   if (selection instanceof CellSelection) {
     const rect = selectedRect(state);
     const pasted = selectionCells(html, text, slice, schema) ??
@@ -487,7 +482,7 @@ export const clipboardPastePlugin = $prose((ctx) => {
           const language = (JSON.parse(vscodeData) as { mode?: unknown } | null)?.mode;
           if (text && language) return false;
         }
-        const html = readsAsText(view, event, text) ? "" : clipboardData.getData("text/html");
+        const html = arrivingIn(view)?.plain === true ? "" : clipboardData.getData("text/html");
         if (html.length === 0 && text.length === 0) return false;
         if (html.length > 0 && preProcessedSlice) {
           return pasteKeepingIsolating(view, preProcessedSlice, schema);
