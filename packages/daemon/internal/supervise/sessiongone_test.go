@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -195,6 +196,84 @@ func TestAClaimThatDoesNotHoldItsSessionSendsNoStopOfIt(t *testing.T) {
 			if row.line == unanswered && len(h.logs.lines(unanswered, "level=WARN")) != 1 {
 				t.Fatalf("the line %q is not at Warn: %v", unanswered, h.logs.lines(unanswered))
 			}
+		})
+	}
+}
+
+// holdAsks is the harness's store with each HoldSessions call counted: the ask of the hold that a
+// clean stop makes on a machine that has admitted none of its claim's names (sessionGone,
+// holdRecorded), and a registration's.
+type holdAsks struct {
+	*memStore
+	asks atomic.Int32
+}
+
+// HoldSessions is the store's, counted.
+func (s *holdAsks) HoldSessions(ctx context.Context, project string, token claim.Token, holds []Hold) ([]claim.Token, error) {
+	s.asks.Add(1)
+	return s.memStore.HoldSessions(ctx, project, token, holds)
+}
+
+// restartCountingHolds is a daemon's boot over the claim as the walk left it (harness.restart),
+// with the restarted machine's store counting HoldSessions calls and the clean stops recorded so
+// far cleared, so a row counts both from the restart on. The walk registered the claim's session,
+// and a registration caches the names the claim holds, so the machine before the restart asks
+// the store nothing for a clean stop. The restarted machine has admitted no name, as after a
+// boot, so a clean stop it sends asks the store first. It answers the asks made since the
+// restart.
+func restartCountingHolds(h *harness, stopped *[]string) func() int {
+	h.t.Helper()
+	counted := &holdAsks{memStore: h.store}
+	h.deps.Store = counted
+	h.restart()
+	*stopped = nil
+	return func() int { return int(counted.asks.Load()) }
+}
+
+// conflictReason is the reason of the boot's failure of a claim recording a session name it does
+// not hold, as these rows send it (internal/daemon's failSessionConflicts).
+const conflictReason = "session name not its own: session " + session
+
+// wantNoHoldAskedNorStop is a row whose claim the boot failed for a session name it does not hold
+// (SessionConflict), once the failure has run: asks, the HoldSessions calls since the restart, is
+// none, no clean stop was sent, and the claim is stored failed.
+func wantNoHoldAskedNorStop(t *testing.T, h *harness, asks int, stopped []string) {
+	t.Helper()
+	if asks != 0 {
+		t.Errorf("the failure asked the store a hold %d times since the restart, want none: a failure sends no clean stop", asks)
+	}
+	wantStops(t, stopped, nil)
+	if c := h.store.load(h.token); c.State != StateFailed {
+		t.Fatalf("the stored claim is %s, want it failed", c.State)
+	}
+}
+
+// The boot fails a claim that records a session name it does not hold (internal/daemon's
+// failSessionConflicts, SessionConflict), and the failure stops the claim's process with no clean
+// stop of its Envoy session (fail), so it asks the store no hold for one: the hold check of that
+// stop (sessionGone) asks the store on Machine.write's own bounds, which neither the boot call's
+// bound nor a stop of the daemon ends. It holds in every state the failure reaches: a launching
+// claim, one whose shim connected, a registered one, a ready one, a working one, whose task the
+// failure takes back first, and an idle one. The row over a process a read found gone is in
+// deadprocess_test.go.
+//
+// Each row brings the claim to its starting state and restarts the machine before it sends the
+// failure (restartCountingHolds), so a clean stop the row sent would ask the store first, and a
+// row that sees no HoldSessions call proves that none was sent.
+//
+// The control: a failure whose process stop carries the claim's session sends one clean stop and
+// asks the store once in every row whose claim has registered its session (registered on); a
+// launching claim and one whose shim connected record no session yet, so no stop could name one.
+func TestBootBudgetASessionConflictAsksNoHoldAndSendsNoStop(t *testing.T) {
+	t.Parallel()
+	for _, state := range []ClaimState{StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle} {
+		t.Run(string(state), func(t *testing.T) {
+			h, stopped := sessionStops(t)
+			h.reach(state)
+			asks := restartCountingHolds(h, stopped)
+			h.must(SessionConflict{Claim: h.token, Reason: conflictReason})
+			h.wantState(StateFailed)
+			wantNoHoldAskedNorStop(t, h, asks(), *stopped)
 		})
 	}
 }

@@ -107,6 +107,7 @@ go_library(
         "contract_20261218141500_claim-suspension-removed.go",
         "contract_20261218142000_session-working-copies.go",
         "contract_20261218142500_claim-words.go",
+        "contract_20261218203636_parked-tree-adoption.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",

@@ -1198,10 +1198,10 @@ func (e *Engine) architectRun(ctx context.Context, tx pgx.Tx, root record.Issue)
 	return e.store.RoleRun(ctx, tx, token, root, claim.RoleArchitect)
 }
 
-// retroWake wakes the architect of a tree root whose claim the tree's close or the linger's end
-// ended (queued), on a message somebody published to its role topic while no live session
-// held it (a listener's role_message report naming held, as read by Pods.ClaimByToken): the agent
-// of a retro after a close of the tree
+// retroWake wakes the architect of a tree root whose session the tree's close, the linger's end
+// or its own exit ended (queued), on a message somebody published to its role topic while no live
+// session held it (a listener's role_message report naming held, as read by Pods.ClaimByToken): the
+// agent of a retro after a close of the tree
 // publishes its findings there, and the woken architect gets the message Envoy kept. It wakes
 // nothing for a claim that is no tree root's own architect while its tree takes such a wake
 // (RetroWakeOf: a retro after a close of the tree open, or the last one ended within the hour

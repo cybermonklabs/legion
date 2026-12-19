@@ -92,9 +92,10 @@ import (
 // transcript the two claims share. A statement that makes such
 // a claim the holder of its session writes no claim, and the publication of an issue's role
 // holders follows claim writes, so Dispatch is shown that claim as its role's holder at the next
-// boot, or once the claim is retried. A boot whose budget runs out on the failures still fails,
-// since every later step would too. A store that refuses the conflicts' read refuses the boot,
-// naming what failed, as the controller's boot stop does (stopLaunchedController).
+// boot, or once the claim is retried. Each failure runs on a bound of its own (plan.claimCall),
+// and one that passes its bound, or that a stop of the daemon ends, still fails the boot with its
+// own error. A store that refuses the conflicts' read refuses the boot, naming what failed, as the
+// controller's boot stop does (stopLaunchedController).
 //
 // The settle statement is a statement an operator runs, and a session's names are the agent's own
 // text, so each is written into it as an escape string literal (supervise.SQLLiteral), never as it
@@ -102,7 +103,9 @@ import (
 // moves only a name still held for no claim, and only to one of the claims the line names, so a
 // second run answers UPDATE 0 and a token that names none of them moves nothing.
 func (s *supervision) holdRecordedSessions(ctx context.Context) error {
-	return store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	holding, endHolding := s.plan.claimCall(ctx, holdRecordedSessionsCall)
+	defer endHolding()
+	return store.Transact(holding, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		held, err := s.supervisor.store.HoldRecordedSessions(ctx, s.plan.project, s.supervisor.dispatchProject, time.Now().UTC())
 		if err != nil {
 			return err
@@ -117,9 +120,13 @@ func (s *supervision) holdRecordedSessions(ctx context.Context) error {
 	})
 }
 
-// failSessionConflicts is the boot's second step (holdRecordedSessions).
+// failSessionConflicts is the boot's second step (holdRecordedSessions). Its read and each
+// failure run on a bound of their own (plan.claimCall), and ctx, which a stop of the daemon
+// ends, is read before each claim.
 func (s *supervision) failSessionConflicts(ctx context.Context) error {
-	conflicts, err := s.supervisor.store.SessionConflicts(ctx, s.plan.project, s.supervisor.dispatchProject, time.Now().UTC())
+	reading, endReading := s.plan.claimCall(ctx, readSessionConflictsCall)
+	conflicts, err := s.supervisor.store.SessionConflicts(reading, s.plan.project, s.supervisor.dispatchProject, time.Now().UTC())
+	endReading()
 	if err != nil {
 		return err
 	}
@@ -155,21 +162,27 @@ func (s *supervision) failSessionConflicts(ctx context.Context) error {
 			s.log.Error("supervise: a session name is recorded by claims that do not hold it; each of them this daemon supervises fails until an operator gives it a new session, or records it as the rightful holder of a name held for none, and retries it", line...)
 		}
 		for _, token := range c.Claims {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			m, ok := s.supervisor.Machine(token)
 			if !ok || failed[token] {
 				continue
 			}
 			failed[token] = true
-			err := m.Handle(ctx, supervise.SessionConflict{
+			failing, endFailing := s.plan.claimCall(ctx, failConflictCall(token))
+			err := m.Handle(failing, supervise.SessionConflict{
 				Claim: token, Reason: fmt.Sprintf("session name not its own: %s %s", c.Hold.Kind, c.Hold.Name),
 			})
+			ended := failing.Err()
+			endFailing()
 			var refused *supervise.RefusedError
 			switch {
 			case err == nil:
 			case errors.As(err, &refused):
 				s.log.Warn("supervise: a claim recording a session name it does not hold is in a state the failure does not reach; it is left as it is",
 					"claim", token, "kind", c.Hold.Kind, "name", c.Hold.Name, "state", refused.State, "reason", refused.Reason, "error", err)
-			case ctx.Err() != nil:
+			case ended != nil:
 				return fmt.Errorf("fail %s, which records the %s %s it does not hold: %w", token, c.Hold.Kind, c.Hold.Name, err)
 			default:
 				s.log.Error("supervise: the failure of a claim recording a session name it does not hold failed; it is left as it is, contained: its hold refuses every relaunch, resume and new enrollment of it, its process's enrollment is revoked once the broker confirms the revocation (or recorded no longer if the broker refuses that for good), and the daemon publishes nothing to its role and sends it no task and no compaction; the next boot asks again",
