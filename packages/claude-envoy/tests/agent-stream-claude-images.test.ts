@@ -5,7 +5,7 @@
  * subagent's file's, one piece at a time. Driven through the stream's runner over constructed
  * sessions.
  */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
@@ -15,6 +15,7 @@ import {
   type AgentStreamReplay,
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import * as fileLines from "../src/file-lines"
 import {
   BACKGROUND_AGENT,
   BACKGROUND_CALL,
@@ -341,6 +342,25 @@ test("a picture on the first page of a subagent with 600 picture rows loads, als
     for (const later of newer.slice(0, -1)) await answer<AgentStreamHistoryPage>(later)
     expect(await loaded(first)).toEqual({ data: pictureOf(0) })
   } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// A page hashes the line of each picture it returns, to keep its place, and no other picture row
+// of the subagent's file: the newest 200 messages of 600 calls and their results hold 100 of them.
+test("the newest page of a subagent with 600 picture rows keeps the place of its own pictures alone", async () => {
+  const { answer, cursor, live } = await childPictures(manyPictureRows(), 600)
+  const hashed = spyOn(fileLines, "lineDigest")
+  try {
+    const page = await answer<AgentStreamHistoryPage>(cursor)
+    const pictures = [...toolResults(page.frames).values()].filter(
+      (result) => result.images !== undefined,
+    )
+    expect(pictures.length).toBe(100)
+    expect(hashed).toHaveBeenCalledTimes(100)
+  } finally {
+    hashed.mockRestore()
     live.runner.stop()
     live.mod.close()
   }
