@@ -971,7 +971,7 @@ The test seeds one isolated database (`storetest.Empty`), which it drops at its 
 
 - The recovery container runs `versions` once against that database; it reads `schema_migrations` and migrates nothing.
   A nonzero exit, or a `/healthz` commit other than `--recovery-commit`, fails the run.
-  The migrations of `17656870a7fe2cdbbf9e7d0396b76d8e16420a0f` (`legion-envoy-v39.0.0`) are `H`'s, file for file, so that image's server finds each one applied at boot and applies none.
+  The migrations of `b53a7a8dc62853ee41df9f9dcbaef6381964a919` (`legion-envoy-v40.30.0`) are `H`'s, file for file, so that image's server finds each one applied at boot and applies none.
 
 - Once the image serves and its first background passes have settled, before the first recovery request, the test reads every table again (`recoveryJudgeStartup`).
   Every table must keep its schema exactly: no column, constraint, index or trigger added, removed or redefined.
@@ -979,7 +979,7 @@ The test seeds one isolated database (`storetest.Empty`), which it drops at its 
   Of `issue_facts_cursor`, only each row's `updated_at` and the `at` of `legion_observations_ahead` may move, forward and to a time between the two readings; no position and no other `at` may.
   Of `search_text_versions_fill`, only `holder` may change, to the holder of the keyword fill's hold, `reach` may move forward to no later than a second before the second reading, and `updated_at` forward to a time between the readings; `event_id`, `event_at`, `rules` and `token` may not.
   Each other table, each table the exercise compares among them, must keep every row.
-  `schema_migrations` must gain exactly the migrations the reviewed expectation of `--recovery-commit` names (`recoveryStartupExpectations`), none for `17656870a7fe2cdbbf9e7d0396b76d8e16420a0f`, and a commit that no expectation names fails.
+  `schema_migrations` must gain exactly the migrations the reviewed expectation of `--recovery-commit` names (`recoveryStartupExpectations`), none for `b53a7a8dc62853ee41df9f9dcbaef6381964a919`, and a commit that no expectation names fails.
   A difference fails the run, naming the table and the first refused row by its key's values, hashed where they are text, and the columns that changed.
   A table the image's startup creates fails it but for the tables its expectation's migrations create, none for that commit, and a meaning vector partition that the image makes for a project that lacks one, which are recorded and not compared.
 
