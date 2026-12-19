@@ -44,6 +44,7 @@ go_library(
         "search_items.go",
         "session_titles_fill.go",
         "statement_timeout.go",
+        "storage_identity.go",
         "store.go",
         "testhooks.go",
         "text_versions.go",

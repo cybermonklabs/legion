@@ -1083,6 +1083,7 @@ go_test(
         "ask_event_scope_test.go",
         "ask_events_test.go",
         "ask_followers_test.go",
+        "ask_kept_count_test.go",
         "ask_list_caller_lookup_test.go",
         "ask_node_reads_test.go",
         "ask_parts_test.go",
