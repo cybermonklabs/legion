@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -313,7 +314,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 			ctes += `,
 	thread_rows as materialized (
 		select u.thread_id, u.kind, u.replied_at
-		` + bindFragment(threadRows, login, issue(), artifactParam()) + `
+		` + strings.Replace(bindFragment(threadRows, login, issue(), artifactParam()), "where u.login = ", "where coalesce(u.login, '') = ", 1) + `
 		  and ` + inboxsql.ThreadVisible(viewer()) + `
 	),
 	thread_entries as (
