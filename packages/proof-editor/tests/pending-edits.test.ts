@@ -679,12 +679,15 @@ test("a store does not count a row whose write failed", async () => {
 });
 
 // A refusal keeps a row its store refused to write in this tab's memory, parked. A store of
-// IndexedDB counts this tab's kept rows there for its login as it counts its own, and none it could
-// send, since it restores no row from memory.
+// IndexedDB counts this tab's kept rows there for its login as it counts its own, and none there as
+// one it could send, since it restores no row from memory: the unparked row of its login that a
+// store in memory left there is one to send once the next store of IndexedDB in this tab has taken
+// it in.
 test("a store's tally counts this tab's in-memory kept rows of its login", async () => {
   const artifact = artifactId();
   const reader = await open(artifact, 143, 0, alice);
   expect(await reader.tally()).toEqual({ count: 0, kept: 0, oldestAt: undefined });
+  setSystemTime(new Date(5000));
   const byAlice = memoryPendingEdits(artifact, 141, 0, alice);
   const byBob = memoryPendingEdits(artifact, 142, 0, bob);
   opened.push(byAlice, byBob);
@@ -696,8 +699,9 @@ test("a store's tally counts this tab's in-memory kept rows of its login", async
   try {
     await byAlice.park([keys[0]]);
     await byBob.park([keys[2]]);
+    await open(artifact, 144, 0, alice);
 
-    expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
+    expect(await reader.tally()).toEqual({ count: 1, kept: 1, oldestAt: 5000 });
   } finally {
     await discardPendingEdits(keys);
   }

@@ -29,9 +29,11 @@
  * content and what depends on it. The rows that hold that content park in the transaction that
  * stores the recovery row (`pending-sync.ts`, `refused`). This tab keeps rows in memory, per
  * document, for as long as it lives: every row of a browser that cannot open IndexedDB
- * (`memoryPendingEdits`), and each row of refused content that a refusal could not park in
- * IndexedDB, which parks there (`keepInMemory`). It keeps apart, too, a recovery update that no
- * store took, for the document's next writable admission in this tab (`keepRecoveryInMemory`).
+ * (`memoryPendingEdits`), which the first store of this tab that opens IndexedDB takes in where
+ * its login may see the row and the row does not park (`openPendingEdits`), and each row of
+ * refused content that a refusal could not park in IndexedDB, which parks there (`keepInMemory`).
+ * It keeps apart, too, a recovery update that no store took, for the document's next writable
+ * admission in this tab (`keepRecoveryInMemory`).
  */
 
 import { committed, settled } from "./indexed-db";
@@ -375,7 +377,9 @@ function keyText([storedId, clientId, seq]: PendingKey): string {
  * records names `deleteCount`, the count of the document's deletes the tab's connection carries
  * (`ConnectionCallbacks.deleteCount`), and names none when that is undefined, and what `writer`
  * names: the signed-in login and the document. It reads the rows of that login and of none, and
- * holds every row it restores to that count (`restoreRows`).
+ * holds every row it restores to that count (`restoreRows`). As it opens, it takes into IndexedDB
+ * the rows a store in memory of this tab left of the document that its login may see and that do
+ * not park (`storeMemoryRows`), so its writable admission restores and sends them as stored rows.
  */
 export async function openPendingEdits(
   artifactId: string,
@@ -388,17 +392,6 @@ export async function openPendingEdits(
     return undefined;
   }
   const storedId = NEW_FORM + artifactId;
-  const last = await settled(
-    database
-      .transaction(STORE, "readonly")
-      .objectStore(STORE)
-      .openKeyCursor(
-        IDBKeyRange.bound([storedId, clientId, 0], [storedId, clientId, Number.MAX_VALUE]),
-        "prev"
-      )
-  );
-  let seq = last === null ? 0 : (last.primaryKey as PendingKey)[2];
-
   // A request that throws as it is made (a value IndexedDB cannot clone, say) aborts the whole
   // transaction, so the requests made before it are not committed without it. The transaction is
   // still created at the call, and a database that refuses it there (a connection the browser
@@ -415,6 +408,19 @@ export async function openPendingEdits(
     }
     return done;
   };
+  // Before this client's last seq is read, so it counts any row of this client the move stores.
+  await storeMemoryRows(artifactId, writer.login, write);
+  const last = await settled(
+    database
+      .transaction(STORE, "readonly")
+      .objectStore(STORE)
+      .openKeyCursor(
+        IDBKeyRange.bound([storedId, clientId, 0], [storedId, clientId, Number.MAX_VALUE]),
+        "prev"
+      )
+  );
+  let seq = last === null ? 0 : (last.primaryKey as PendingKey)[2];
+
   const nextRow = (update: Uint8Array, kind?: PendingRowKind): PendingRow => {
     seq += 1;
     return newRow([storedId, clientId, seq], update, kind, deleteCount, writer);
@@ -603,10 +609,50 @@ export async function openPendingEdits(
 }
 
 /** The rows this tab keeps in memory, by artifact, for as long as it lives: what a page with no
- * IndexedDB keeps through a teardown and the admission after it, and the rows of refused content a
- * refusal could not park in IndexedDB (`keepInMemory`). A reload loses them, as it loses every
- * unsent edit of a page with no IndexedDB. */
+ * IndexedDB keeps through a teardown and the admission after it, until a store of this tab opens
+ * IndexedDB and takes them in (`storeMemoryRows`), and the rows of refused content a refusal could
+ * not park in IndexedDB (`keepInMemory`). A reload loses them, as it loses every unsent edit of a
+ * page with no IndexedDB. */
 const memoryRows = new Map<string, PendingRow[]>();
+
+/**
+ * Moves into IndexedDB, through `write`, each row this tab keeps in memory of document
+ * `artifactId` that does not park and that shows to `login`, under its own key and in one
+ * transaction, and lets go of each in memory once that transaction commits: the rows a store in
+ * memory left, as a page whose IndexedDB open was refused leaves them, which the store that opens
+ * IndexedDB then restores and sends as it does every stored row. `add`, never `put`: a key
+ * IndexedDB already holds aborts the whole move, which leaves every row in memory, rather than
+ * overwrite another row. A row that parks stays in memory: no page sends it, and a copy of a
+ * refused edit (`keepInMemory`) must stay apart from the row IndexedDB may hold of it.
+ */
+async function storeMemoryRows(
+  artifactId: string,
+  login: string | undefined,
+  write: (change: (store: IDBObjectStore) => void) => Promise<void>
+): Promise<void> {
+  const moving = (memoryRows.get(artifactId) ?? []).filter(
+    (row) => !rowParks(row) && visibleTo(row, login)
+  );
+  if (moving.length === 0) {
+    return;
+  }
+  const moved = write((store) => {
+    for (const row of moving) {
+      store.add(row);
+    }
+  }).then(() => {
+    memoryRows.set(
+      artifactId,
+      (memoryRows.get(artifactId) ?? []).filter((row) => !moving.includes(row))
+    );
+  });
+  // The rows leave this tab's memory as they enter IndexedDB: each store of the document reads
+  // them again.
+  announce(artifactId, undefined, moved);
+  await moved.catch((error: unknown) => {
+    console.error("Could not store the document edits this tab kept in memory", error);
+  });
+}
 
 /** The edits this tab keeps in memory whose row IndexedDB may hold too, unparked: a refused edit
  *  whose stored row a refusal could not park, or whose store it could not read (`keepInMemory`).
@@ -731,7 +777,8 @@ export function takeRecoveriesInMemory(
  * order and the answers of an IndexedDB store, reads and writes its rows as `openPendingEdits`
  * does for `deleteCount` and `writer`, and each of its writes is done when it returns. Its rows
  * change elsewhere only by another store of this tab, a row a refusal keeps in memory
- * (`keepInMemory`) or the person's Discard, and it hears of those changes as an IndexedDB store
+ * (`keepInMemory`), a store of IndexedDB of this tab that takes them in as it opens
+ * (`openPendingEdits`) or the person's Discard, and it hears of those changes as an IndexedDB store
  * does (`announce`).
  */
 export function memoryPendingEdits(

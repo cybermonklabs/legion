@@ -1867,6 +1867,41 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal: the n
   expect(second.states.at(-1)).toMatchObject({ count: 2, kept: 2, stored: false });
 });
 
+// A page whose IndexedDB open was refused keeps its edits in this tab's memory. The next page in
+// this tab that opens IndexedDB takes them in as stored rows, so its writable admission sends them
+// as it sends every row an earlier page left.
+test("an edit a page whose store is in memory left unanswered is sent by the next page in this tab that opens IndexedDB", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const doc = browserDoc(9241, server);
+  const first = startPendingSync({
+    artifactId: artifact,
+    doc,
+    onChange: () => {},
+    remoteOrigin: SERVER,
+    send: () => {},
+    store: Promise.resolve(undefined),
+    writer: keptWriter,
+  });
+  cleanups.push(() => first.destroy());
+  await admit(first, false);
+  const typed = changeOf(doc, (page) => typeInto(page, " typed"));
+  const key = newFormKey(artifact, doc.clientID, 1);
+  await eventually("the page's row kept in memory", async () =>
+    expect((await readKeptRows(artifact, keptWriter.login)).rows.map((row) => row.key)).toEqual([
+      key,
+    ])
+  );
+  first.destroy();
+
+  const next = await writerPage(artifact, 9242, server);
+  await admit(next.sync, false);
+
+  expect(next.sent).toEqual([typed]);
+  expect(shown(next.doc)).toContain("shared typed");
+  expect(await rowsOf(artifact)).toEqual([key]);
+});
+
 test("a recovery row built on a history a rebuild replaced parks once the server closes the socket as rebuilt", async () => {
   const artifact = artifactId();
   const lost = serverWith("shared", 100);
