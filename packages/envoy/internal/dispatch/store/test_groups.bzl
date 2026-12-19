@@ -30,6 +30,7 @@ GROUPS = [
         "TestAWriteOfTheIssueAloneOwesNoReadAndKeepsTheMark",
         "TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder",
         "TestAWriterStartedWhileAnArrivalWaitsForTheGateTakesTheOwnersRowsAtOnce",
+        "TestAnEarlierBuildsRegistrationIsRefusedWithinItsBoundOnTheClock",
         "TestAnEarlierBuildsRegistrationWaitsForTheGateNoLongerThanItsBound",
         "TestAnOlderBuildsWriteLeavesTheItemOwed",
         "TestEachBeginRefusalIsKeyedToItsCaller",
