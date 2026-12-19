@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { shellQuote } from "../../../packages/dispatch/scripts/shell-quote";
 import { approvalAsk, edited, handedBack, opened, recordedAt } from "./approval-events.ts";
-import { censusBun, censusChildEnvironment } from "./census-child-environment.ts";
+import { censusChildEnvironment } from "./census-child-environment.ts";
 
 const script = join(import.meta.dir, "..", "ask-census.ts");
 const makeDirectory = temporaryDirectories("ask-census");
@@ -47,7 +47,16 @@ describe("ask census since #1671", () => {
 
     const home = makeDirectory();
     const census = Bun.spawn(
-      [censusBun, script, "--from", recordedAt(2), "--to", recordedAt(7), "--project", "TEST"],
+      [
+        process.execPath,
+        script,
+        "--from",
+        recordedAt(2),
+        "--to",
+        recordedAt(7),
+        "--project",
+        "TEST",
+      ],
       {
         env: censusChildEnvironment(home, {
           DISPATCH_URL: `http://127.0.0.1:${server.port}`,
@@ -95,7 +104,16 @@ describe("ask census since #1671", () => {
       })
     );
     const census = Bun.spawn(
-      [censusBun, script, "--from", recordedAt(2), "--to", recordedAt(7), "--project", "TEST"],
+      [
+        process.execPath,
+        script,
+        "--from",
+        recordedAt(2),
+        "--to",
+        recordedAt(7),
+        "--project",
+        "TEST",
+      ],
       {
         cwd: home,
         env: censusChildEnvironment(home),
@@ -146,7 +164,16 @@ describe("ask census since #1671", () => {
       })
     );
     const census = Bun.spawn(
-      [censusBun, script, "--from", recordedAt(2), "--to", recordedAt(7), "--project", "TEST"],
+      [
+        process.execPath,
+        script,
+        "--from",
+        recordedAt(2),
+        "--to",
+        recordedAt(7),
+        "--project",
+        "TEST",
+      ],
       {
         cwd: checkout,
         env: censusChildEnvironment(home),

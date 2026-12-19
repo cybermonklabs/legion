@@ -96,12 +96,12 @@
 # refused. Where claude is not on PATH, the run installs the Claude Code /opt/legion/claude-code
 # pins, with `npm ci` from that directory's lockfile into its own work directory, as an issue pod's
 # own Claude launch installs it, and runs that binary (resolve_claude_code). The daemon's PATH
-# starts with its launcher directory (lib/rig.sh, legion_path), and the real gh, jj, tmux and bun
-# stand right behind it (real_bin_path): each the one mise names, or, where mise pins no version of
-# it, as in such a pod, the first on PATH that is the program itself, past the pod's wrapper
-# scripts. With LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane and
-# both plugin installs (lib/install-plugin-profile.sh --omp-path) run that binary, and the run
-# installs no build of .omp-pin (resolve_omp).
+# starts with its launcher directory (lib/rig.sh, legion_path), and the real gh, jj and tmux stand
+# right behind it (real_bin_path), each the one mise names, or, where mise pins no version of it, as
+# in such a pod, the first on PATH that is the program itself, past the pod's wrapper scripts, with
+# the pinned bun beside them (pinned_bun). With LEGION_OMP_PATH set, as a pod sets it to its own
+# Oh My Pi, every Oh My Pi pane and both plugin installs (lib/install-plugin-profile.sh --omp-path)
+# run that binary, and the run installs no build of .omp-pin (resolve_omp).
 # The NATS container publishes its port, and the built nats-server binds, on a loopback
 # address of this run's own, which packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off
 # Linux).
@@ -1255,15 +1255,16 @@ bun_bin=$(pinned_bun "the run builds claude-envoy with packages/claude-envoy/scr
 read_app_logins
 # The daemon and every pane run with HOME moved to the run's own (make_omp_home), which hides mise's
 # global config from the box's own gh, jj, tmux and bun shims: a pane's jj shim hands the call back
-# to itself (exit 127), and the pane's MCP server finds no bun. So the real binaries mise resolves
-# here, or where it pins none, as in a Legion issue pod, the first of each on PATH that is the
-# program itself, past the pod's wrapper scripts, come first on the daemon's PATH behind its
-# launcher directory, which must lead it (legion_path, lib/rig.sh), and which every pane inherits
-# with the rest of the daemon's own environment; LEGION_BUN_PATH names the real bun. The real tmux
-# is among them because the daemon runs the first tmux on its own PATH past the launcher
-# directory under the pane environment, where a shimmed tmux finds the operator's mise config
-# untrusted.
-realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
+# to itself (exit 127), and the pane's MCP server finds no bun. So the real gh, jj and tmux mise
+# resolves here, or where it pins none, as in a Legion issue pod, the first of each on PATH that is
+# the program itself, past the pod's wrapper scripts, and the pinned bun (`$bun_bin`) come first on
+# the daemon's PATH behind its launcher directory, which must lead it (legion_path, lib/rig.sh), and
+# which every pane inherits with the rest of the daemon's own environment; LEGION_BUN_PATH names
+# that bun. The real tmux is among them because the daemon runs the first tmux on its own PATH past
+# the launcher directory under the pane environment, where a shimmed tmux finds the operator's mise
+# config untrusted.
+realbin=$(real_bin_path "$work/realbin" gh jj tmux)
+ln -sfn "$bun_bin" "$realbin/bun"
 route_proof_human_gh
 require_proof_human
 note_github_route
@@ -1277,7 +1278,7 @@ resolve_claude_code
 # a pane whose wrapper ends in another program shows no agent and fails its check by name.
 claude_exe=$(native_program "$claude_bin") || claude_exe=$(first_native claude) ||
   fail "Claude Code: $claude_bin is a wrapper, and $claude_exe"
-note "Claude Code: $claude_bin ($("$claude_bin" --version)); bun: $(readlink "$realbin/bun")"
+note "Claude Code: $claude_bin ($("$claude_bin" --version)); bun: $bun_bin"
 mkdir -p "$state" "$work/xdg" "$work/tmux"
 chmod 0700 "$state" "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"

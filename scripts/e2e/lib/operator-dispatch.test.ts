@@ -7,7 +7,8 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { BUN_START_MS } from "@legion/test-fixtures/process-bounds";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -18,10 +19,6 @@ import { operatorDispatch } from "./operator-dispatch";
 setDefaultTimeout(HANG_GUARD_MS);
 
 const dir = temporaryDirectory("operator-dispatch-test");
-// The PATH every child of this file gets: the caller's, behind this Bun's own directory.
-// lib/operator-dispatch.sh runs `bun` by name under a HOME of the test's own, where a `bun` that is
-// a mise shim has no version ("bun is not a valid shim").
-const childPath = `${dirname(process.execPath)}:${process.env.PATH ?? ""}`;
 
 const home = join(dir, "home");
 const profile = join(dir, "profile");
@@ -117,7 +114,7 @@ describe("bun lib/operator-dispatch.ts <bearer file>", () => {
   const cli = (args: readonly string[], env: Record<string, string>) =>
     Bun.spawnSync([process.execPath, join(import.meta.dir, "operator-dispatch.ts"), ...args], {
       cwd,
-      env: { PATH: childPath, ...env },
+      env: { PATH: runningBunFirst(), ...env },
     });
 
   test(
@@ -198,7 +195,8 @@ printf '%s|%s|%s|%s\\n' "$operator_dispatch_file" "$operator_dispatch_url" "$ope
   ): Bun.SyncSubprocess<"pipe", "pipe"> =>
     Bun.spawnSync(["bash", "-c", script, "_", join(import.meta.dir, "operator-dispatch.sh")], {
       cwd: directory,
-      env: { HOME: home, PATH: childPath, ...extra },
+      // lib/operator-dispatch.sh runs `bun` by name.
+      env: { HOME: home, PATH: runningBunFirst(), ...extra },
       stdout: "pipe",
       stderr: "pipe",
     });

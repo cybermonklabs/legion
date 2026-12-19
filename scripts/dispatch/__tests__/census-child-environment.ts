@@ -1,11 +1,5 @@
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 
-/**
- * The Bun executable that runs this test, by its absolute path.
- * A `bun` on PATH, as a mise shim or a wrapper, can fail under the child's own HOME.
- */
-export const censusBun = process.execPath;
-
 // The caller's Dispatch, Envoy and secrets-broker credentials and config selectors, which would
 // outrank or replace the stub's settings.
 const callerSettings: readonly string[] = [

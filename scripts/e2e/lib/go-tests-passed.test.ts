@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { expectNoMissingHelpers, nameMissingHelpers, scriptFunctions } from "./script-functions";
 
@@ -286,7 +287,7 @@ describe("dispatch-broker.sh", () => {
     }
     Object.assign(env, mode, {
       // The bun that runs this file, after the stand-ins: the script's tool check asks for one.
-      PATH: `${bin}:${dirname(process.execPath)}:${process.env.PATH ?? ""}`,
+      PATH: `${bin}:${runningBunFirst()}`,
       TMPDIR: tmp,
       LEGION_TEST_PG_DSN: "postgres://fixture@127.0.0.1:1/fixture?sslmode=disable",
     });

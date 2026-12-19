@@ -25,7 +25,7 @@ import {
   opened,
   recordedAt,
 } from "./approval-events.ts";
-import { censusBun, censusChildEnvironment } from "./census-child-environment.ts";
+import { censusChildEnvironment } from "./census-child-environment.ts";
 
 const script = join(import.meta.dir, "..", "ask-census.ts");
 const makeDirectory = temporaryDirectories("ask-census-json");
@@ -96,7 +96,7 @@ async function spawnCensus(
   args: readonly string[],
   environment: Record<string, string> = {}
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  const census = Bun.spawn([censusBun, script, ...args], {
+  const census = Bun.spawn([process.execPath, script, ...args], {
     env: censusChildEnvironment(childHome, environment),
     stdout: "pipe",
     stderr: "pipe",

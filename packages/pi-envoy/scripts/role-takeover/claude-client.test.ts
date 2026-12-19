@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
-import { dirname, join } from "node:path";
-import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { join } from "node:path";
+import { bunCacheOff, runningBunFirst } from "@legion/test-fixtures/bun-child-environment";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { processRunning } from "@legion/test-fixtures/process-end";
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
@@ -70,7 +70,7 @@ function start(
       cwd: import.meta.dir,
       env: {
         ...bunCacheOff,
-        PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ""}`,
+        PATH: runningBunFirst(),
         HOME: directory,
         TMPDIR: directory,
       },

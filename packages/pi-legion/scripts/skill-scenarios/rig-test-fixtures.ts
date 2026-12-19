@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { callerMiseEnvironment, seedMiseState } from "@legion/test-fixtures/mise-environment";
+import { callerMiseEnvironment } from "@legion/test-fixtures/mise-environment";
 import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { SyncSubprocess } from "bun";
@@ -23,8 +23,11 @@ export interface RigChildren {
   readonly operatorHome: string;
   /** The caller's PATH, which a row puts its stand-ins ahead of. */
   readonly callerPath: string;
-  /** The variables every child gets (below). */
+  /** The variables every child gets (below), the mise ones among them from the file's beforeAll. */
   readonly childEnv: Readonly<Record<string, string>>;
+  /** The caller's mise configuration of childEnv (callerMiseEnvironment), which the file's
+   *  beforeAll fills. */
+  readonly mise: Readonly<Record<string, string>>;
   /** Runs ARGV within WAIT's bound (spawnWithin), in the children's cwd, with childEnv and ENV over it. */
   childSpawn(
     wait: Wait,
@@ -112,17 +115,17 @@ const PREBUILT_PROGRAMS = [
  * XDG_CONFIG_HOME for the processes it starts for the same reason, and base_env passes
  * MISE_DATA_DIR to every agent. XDG_CONFIG_HOME itself is not passed, so no other tool's
  * configuration of the caller's reaches a child, whether the caller sets it or not. The state
- * directory is the work directory's own, which seedMiseState fills with copies of the caller's
- * trust and ignore records, so whatever mise writes as the children run stays there. A Bun process
- * started under that HOME keeps no transpiler cache there (`bunCacheOff`). Each owner-cases case a
- * child reads is of the tests' case list (owner-cases-fixture.ts). The caller's Go settings
- * (GO_SETTINGS) reach each child as the caller names them, for the same reason: a child that runs
- * go (daemon-pane.ts's `go run`) under a fresh HOME without them takes go's defaults, a module cache
- * under that HOME and proxy.golang.org, so it downloads every module again, and under bazel test,
- * whose tests reach no network, it fails; with them it reads the modules bazel/tools' go tool
- * declares (GOPROXY=file://…) into the test's own caches. The programs a run takes Bazel's build of
- * (PREBUILT_PROGRAMS) reach each child for the same reason: a child that lost one links its own,
- * compiling the daemon or envoy module from the test's empty cache.
+ * directory is the work directory's own, which callerMiseEnvironment fills with copies of the
+ * caller's trust and ignore records, so whatever mise writes as the children run stays there. A
+ * Bun process started under that HOME keeps no transpiler cache there (`bunCacheOff`). Each
+ * owner-cases case a child reads is of the tests' case list (owner-cases-fixture.ts). The caller's
+ * Go settings (GO_SETTINGS) reach each child as the caller names them, for the same reason: a child
+ * that runs go (daemon-pane.ts's `go run`) under a fresh HOME without them takes go's defaults, a
+ * module cache under that HOME and proxy.golang.org, so it downloads every module again, and under
+ * bazel test, whose tests reach no network, it fails; with them it reads the modules bazel/tools'
+ * go tool declares (GOPROXY=file://…) into the test's own caches. The programs a run takes Bazel's
+ * build of (PREBUILT_PROGRAMS) reach each child for the same reason: a child that lost one links
+ * its own, compiling the daemon or envoy module from the test's empty cache.
  */
 export function useRigChildren(file: string): RigChildren {
   const memory = memoryRoot({ need: 256 * 1024 * 1024 });
@@ -145,15 +148,9 @@ export function useRigChildren(file: string): RigChildren {
   const operatorHome = path.join(work, "operator-home");
   const miseState = path.join(work, "mise-state");
   const childCwd = path.join(work, "child-cwd");
-  beforeAll(() => {
-    mkdirSync(operatorHome);
-    mkdirSync(path.join(operatorHome, ".ssh"));
-    writeFileSync(path.join(operatorHome, ".ssh", "id_ed25519"), "not a key\n", { mode: 0o600 });
-    seedMiseState(miseState);
-    mkdirSync(childCwd);
-  });
   const callerPath = process.env.PATH ?? "";
-  const childEnv = {
+  const mise: Record<string, string> = {};
+  const childEnv: Record<string, string> = {
     ...bunCacheOff,
     ...Object.fromEntries(
       [...GO_SETTINGS, ...PREBUILT_PROGRAMS].flatMap((name) => {
@@ -164,14 +161,21 @@ export function useRigChildren(file: string): RigChildren {
     PATH: callerPath,
     HOME: operatorHome,
     SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_FIXTURE,
-    ...callerMiseEnvironment(miseState),
   };
+  beforeAll(() => {
+    mkdirSync(operatorHome);
+    mkdirSync(path.join(operatorHome, ".ssh"));
+    writeFileSync(path.join(operatorHome, ".ssh", "id_ed25519"), "not a key\n", { mode: 0o600 });
+    Object.assign(childEnv, Object.assign(mise, callerMiseEnvironment(miseState)));
+    mkdirSync(childCwd);
+  });
   return {
     workRoot,
     work,
     operatorHome,
     callerPath,
     childEnv,
+    mise,
     childSpawn: (wait, argv, env = {}) =>
       spawnWithin(wait, argv, { env: { ...childEnv, ...env }, cwd: childCwd }),
   };

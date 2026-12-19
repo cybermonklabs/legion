@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
-import { callerMiseEnvironment, seedMiseState } from "@legion/test-fixtures/mise-environment";
+import { callerMiseEnvironment } from "@legion/test-fixtures/mise-environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { unrealReader } from "./proc-root";
 import { libRowBoundMs, rowWaits } from "./row-waits";
@@ -38,10 +38,10 @@ const bin = join(dir, "bin");
 // refuses any character in that path but letters, digits and `_ . / -`. So it comes from a base
 // that holds no other (plainPathDirectories); every other path of this file stays under `dir`.
 const scratchDirectory = plainPathDirectories("claude-backend-key-runner-tmp");
-// The run's own mise state, seeded with the caller's trust records (seedMiseState). hostTool sees
-// through a link to mise alone, so a tool linked into the run's bin below can still be a wrapper
-// script that hands the call to mise, which finds the version it runs through the caller's mise
-// configuration, and the run's HOME is this directory.
+// The run's own mise state (callerMiseEnvironment). hostTool sees through a link to mise alone, so
+// a tool linked into the run's bin below can still be a wrapper script that hands the call to mise,
+// which finds the version it runs through the caller's mise configuration, and the run's HOME is
+// this directory.
 const miseState = join(dir, "mise-state");
 // The proc root refuse_leftovers reads in prerequisites (`${proc_root:-/proc}`). Over the host's
 // /proc it reads every process the host has, so the host's process count sets the row's time, and
@@ -137,7 +137,6 @@ beforeAll(() => {
   if (host.missing) return;
   mkdirSync(bin);
   mkdirSync(proc);
-  seedMiseState(miseState);
   // The stand-ins the prerequisites need only find: each prints nothing and exits 0.
   const quiet = ["go", "docker", "ss", "tmux", "mise", "gh", "jj", "pgrep", "claude", "python3"];
   for (const name of quiet) stub(name, "exit 0");
