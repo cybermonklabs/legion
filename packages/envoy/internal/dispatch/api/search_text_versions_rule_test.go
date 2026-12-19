@@ -433,8 +433,8 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 
 	// A and B, from W's dump with no keyword row, each filled from no row; B swept.
 	keywordless := r3Dump(t, tools, w.database, "w", r3KeywordTables...)
-	a := r3Restore(t, tools, keywordless, "A")
-	b := r3Restore(t, tools, keywordless, "B")
+	a := r3Restore(t, tools, keywordless, "A", w.database)
+	b := r3Restore(t, tools, keywordless, "B", w.database)
 	fillTextVersionsPast(t, a, last.cut)
 	fillTextVersionsPast(t, b, last.cut)
 	swept, err := textversions.SweepToEnd(ctx, b)
@@ -450,7 +450,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		r3Strip(t, w.database)
 	}
 	// D, B dumped whole and restored.
-	d := r3Restore(t, tools, r3Dump(t, tools, b, "b"), "D")
+	d := r3Restore(t, tools, r3Dump(t, tools, b, "b"), "D", w.database)
 	built := time.Since(began)
 
 	databases := []r3Database{
@@ -946,17 +946,19 @@ func r3Dump(t *testing.T, tools r3RestoreTools, database *store.Store, name stri
 
 // r3Restore restores dump into a new database of the test's own (storetest.Empty: a file copy with
 // JIT off, dropped when the test ends) with tools' pg_restore, and opens a store on it whose
-// keyword table computes its reach with asOfReachMargin. what names the database in a failure.
+// keyword table computes its reach with asOfReachMargin, through like's decorators
+// (store.WithSameDecorators), so a read at a cut binds there as it does on like. what names the
+// database in a failure.
 //
 // The restore stops at its first error, writes no owner, and writes no comment: the new database
 // is a copy of template1, which on a server can hold already an extension the dump creates, owned
 // by another role, as the issue pods' test server holds vector, so the dump's COMMENT ON EXTENSION
 // is refused to the role that restores it. No read reads a comment.
-func r3Restore(t *testing.T, tools r3RestoreTools, dump, what string) *store.Store {
+func r3Restore(t *testing.T, tools r3RestoreTools, dump, what string, like *store.Store) *store.Store {
 	t.Helper()
 	target := storetest.Empty(t)
 	r3RunTool(t, tools.restore, target, "--exit-on-error", "--no-owner", "--no-comments", dump)
-	database, err := store.Open(t.Context(), target)
+	database, err := store.Open(t.Context(), target, store.WithSameDecorators(like.Pool))
 	if err != nil {
 		t.Fatalf("open the restored database %s: %v", what, err)
 	}

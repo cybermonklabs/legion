@@ -1223,7 +1223,9 @@ func TestTheEventFeedHeadWaitsOnThePollClockAndGivesUpAtItsBound(t *testing.T) {
 	database := storetest.Open(t)
 	holdEventWrite(t, database)
 	polls := clocktest.New(time.Now())
-	served := directServer(Deps{Store: database, PollClock: polls})
+	horizon := store.NewPurposePool(database.Pool, events.HorizonPurpose)
+	testcleanup.Add(t, horizon.Close)
+	served := directServer(Deps{Store: database, PollClock: polls, Horizon: horizon})
 	type answer struct {
 		head int64
 		err  error

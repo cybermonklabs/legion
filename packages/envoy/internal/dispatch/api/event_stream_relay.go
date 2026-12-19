@@ -852,8 +852,13 @@ func (s *server) listen(ctx context.Context) (*pgx.Conn, error) {
 // says nothing worth logging. Any other failure to open the pool also falls back to the shared
 // pool, so the process still serves its live readers, but now their observations queue behind the
 // API's requests, which is what the horizon pool exists to prevent, and horizonOnce keeps that
-// choice for the process's lifetime; so it is logged, once, with its cause.
+// choice for the process's lifetime; so it is logged, once, with its cause. A server with no
+// horizon pool panics naming Deps.Horizon, which Register gives every server over a Store; only a
+// server built around Register can lack it.
 func (s *server) horizon() *events.Horizon {
+	if s.deps.Horizon == nil {
+		panic("api: the server has no event horizon pool (Deps.Horizon); Register declares one for a Store given none")
+	}
 	s.horizonOnce.Do(func() {
 		var db events.HorizonDB = s.deps.Store.Pool
 		switch pool, err := s.deps.Horizon.Open(); {
