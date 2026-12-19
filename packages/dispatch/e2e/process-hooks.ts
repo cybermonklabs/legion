@@ -107,11 +107,13 @@ export async function yjsStateOn(
 }
 
 /** Holds every browser append Dispatch `target`'s rooms of `artifactId` make, for `seconds` from
- *  now (`POST .../_test/hold-persistence`). The process still applies and relays what a page
- *  sends. Other writers can store it: settlement's `commitRepairs` (docs/settlement.go) stores the
- *  room's updates whatever the hold says, so a row that must keep them unstored also delays the
- *  settlement (`startProcess`'s `settleDelayMs`) and keeps a page connected to the room: when the
- *  room's last page leaves, the server runs its armed settlement at once (`settleLastPeer` in
+ *  now (`POST .../_test/hold-persistence`). The process still applies what a page sends, and
+ *  relays it to no other socket until the store holds it (docs/send_hold.go). No request shortens
+ *  a hold an append is already waiting out. Other writers can store it: settlement's
+ *  `commitRepairs` (docs/settlement.go) stores the room's updates whatever the hold says, so a
+ *  row that must keep them unstored also delays the settlement (`startProcess`'s `settleDelayMs`)
+ *  and keeps a page connected to the room: when the room's last page leaves, the server runs its
+ *  armed settlement at once (`settleLastPeer` in
  *  docs/websocket.go, ygo's `OnLastPeer` in docs/service.go), whatever the hold and delay say. */
 export async function holdPersistenceOn(
   target: DispatchProcess,
