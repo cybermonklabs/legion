@@ -243,11 +243,13 @@ func TestASearchOfThePresentWaitsForTheSearchItemsFill(t *testing.T) {
 // sets pg_textsearch.compress_segments off, as production's Cloud SQL flag does, and an
 // uncompressed segment holds no such block. One comment of seven 1,030-letter words and zymurgy,
 // spilled from the comment index's memtable, makes a one-page segment whose last posting block,
-// zymurgy's, starts that near the page's end (lengths of 980 to 1,080 letters do). Under the
-// server's own setting the search for zymurgy answers the comment after the spill as before it.
-// The control spills in a transaction that turns the compression on: the same search answers
-// 500 and the bm25 read itself fails with XX000, so the fixture reaches the bug, and a test
-// server that compresses fails the first case.
+// zymurgy's, starts that near the page's end (lengths of 980 to 1,080 letters do). The search names
+// its author, so it reads narrow (searchBM25PathFor) and reads the comment index that was spilled; a
+// search of every project with no filter reads wide, through searchBM25Index, which the spill does
+// not touch. Under the server's own setting the search for zymurgy answers the comment after the
+// spill as before it. The control spills in a transaction that turns the compression on: the same
+// search answers 500 and the bm25 read itself fails with XX000, so the fixture reaches the bug, and
+// a test server that compresses fails the first case.
 func TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -268,7 +270,7 @@ func TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo(t *testing.T) 
 				words = append(words, strings.Repeat(string(letter), 1030))
 			}
 			comment := searchComment(t, handler, issue.Key, "alice", strings.Join(append(words, "zymurgy"), " "))
-			query := url.Values{"q": {"zymurgy"}, "kind": {"comment"}, "keywords_only": {"true"}}.Encode()
+			query := url.Values{"q": {"zymurgy"}, "kind": {"comment"}, "author": {"alice"}, "keywords_only": {"true"}}.Encode()
 			answered := func(when string) *httptest.ResponseRecorder {
 				response := searchRequestOn(t, handler, "/api/v1/search/results", query)
 				if response.Code == http.StatusOK {
@@ -622,11 +624,11 @@ func TestAMeaningSearchHoldsItsHitsToTheQuerysConditions(t *testing.T) {
 	}
 }
 
-// The bm25 read and the statement that ranks the page from its answer read one snapshot
-// (beginSearchScan's REPEATABLE READ): an issue whose status a write changes between them is
-// answered as the read saw it, with the status it had, and counted. The control runs the same two
-// statements in a READ COMMITTED transaction, where the page sees the write the read did not: the
-// issue comes back done from a search for triage issues, the answer the snapshot rules out.
+// The bm25 read, the capped count and the statement that ranks the page from their answers read
+// one snapshot (beginSearchScan's REPEATABLE READ): an issue whose status a write changes after the
+// count is answered as the read saw it, with the status it had, and counted. The control runs the
+// same statements in a READ COMMITTED transaction, where the page sees the write the read did not:
+// the issue comes back done from a search for triage issues, the answer the snapshot rules out.
 func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -641,6 +643,9 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 		}
 		if !slices.Contains(read.ids, key) {
 			t.Fatalf("the read answered %v; want the issue %s", read.ids, key)
+		}
+		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
+			t.Fatalf("run the capped count: %v", err)
 		}
 		if _, err := database.Pool.Exec(ctx, "update issues set status = 'done' where key = $1", key); err != nil {
 			t.Fatalf("change the issue's status on another connection: %v", err)
@@ -659,7 +664,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 
 	snapshot := createInteractionIssue(t, handler, "RSNAP", "sentineltoken survey", "")
 	drainSearchItems(t, ctx, database)
-	tx, err := server.beginSearchRead(ctx, searchKeywordScan, time.Minute, true)
+	tx, err := server.beginKeywordRead(ctx, searchParameters{limit: searchDefaultLimit, viewer: everyProjectViewer}, time.Minute)
 	if err != nil {
 		t.Fatalf("begin the search's transaction: %v", err)
 	}
@@ -725,8 +730,8 @@ func drainThenAnalyze(t testing.TB, ctx context.Context, database *store.Store, 
 
 // presentSearchArguments is the whole argument list a statement of the present for parameters
 // binds: arguments, the statement's own (searchQueryArguments, or searchMeaningQueryArguments for
-// a meaning statement), then the words, the conditions and the bm25 read's answer
-// (searchBM25StatementArguments). The read runs once search_items_queue is drained
+// a meaning statement), then the words, the conditions, the bm25 read's answer and the capped
+// count's (searchBM25StatementArguments). The read runs once search_items_queue is drained
 // (drainSearchItems), as bm25ReadAnswered runs it.
 func presentSearchArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, arguments []any) []any {
 	t.Helper()
@@ -734,10 +739,11 @@ func presentSearchArguments(t testing.TB, ctx context.Context, database *store.S
 	return bm25ReadAnswered(t, ctx, database, parameters, arguments)
 }
 
-// bm25ReadAnswered is arguments with the words, the conditions and the answer of the bm25 read
-// of parameters after them (searchBM25StatementArguments). The read runs as readBM25 runs it, in a
-// transaction of its own here, rolled back after it, over search_items as it stands: it drains
-// nothing, so a measurement database is read and not written.
+// bm25ReadAnswered is arguments with the words, the conditions, the answer of the bm25 read of
+// parameters and the capped count's after them (searchBM25StatementArguments). The read and the
+// count run as readBM25 and countBM25 run them, in a transaction of its own here, rolled back
+// after them, over search_items as it stands: it drains nothing, so a measurement database is read
+// and not written.
 func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, arguments []any) []any {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -748,6 +754,9 @@ func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, 
 	read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
+	}
+	if read, err = countBM25(ctx, tx, parameters, read); err != nil {
+		t.Fatalf("run the capped count for %q: %v", parameters.text, err)
 	}
 	return searchBM25StatementArguments(arguments, read)
 }
@@ -838,36 +847,63 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 	}
 }
 
-// bm25ReadOf is the bm25 read a search of parameters runs before its statement, as readBM25
-// chooses it among the set's four forms.
-func bm25ReadOf(parameters searchParameters) string {
-	statements := parameters.statements()
-	switch several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil; {
-	case several && until:
-		return statements.bm25ReadSeveralUntil
-	case several:
-		return statements.bm25ReadSeveral
-	case until:
-		return statements.bm25ReadUntil
-	}
-	return statements.bm25Read
-}
-
-// bm25ReadPlan is the plan Postgres builds for the bm25 read of parameters (bm25ReadOf), sent as
-// readBM25 sends it (explainBM25Read).
-func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, settings ...string) json.RawMessage {
+// bm25ReadOf is the bm25 read a search of parameters runs before its statement on database, and
+// its path: the path searchBM25PathFor chooses in a transaction of its own there (searchPathOf),
+// as readBM25 chooses it, so a plan a test checks is the plan of the read the search runs, whatever
+// statistics the test's search_items has. A test database's search_items has none until a test
+// analyzes it (its template leaves autovacuum off on the table), so a search of a project reads
+// narrow there unless the test ran ANALYZE.
+func bm25ReadOf(t testing.TB, database *store.Store, parameters searchParameters) (string, searchBM25Path) {
 	t.Helper()
-	return explainBM25Read(t, ctx, database, "explain (format json) ", bm25ReadOf(parameters), parameters, settings...)
+	path := searchPathOf(t, database, parameters)
+	return bm25ReadOn(parameters, path), path
 }
 
-// explainBM25Read is the plan of read, the text of a bm25 read for parameters, under explain
-// (`explain (format json) `, or with analyze and buffers), sent as readBM25 sends its read: under
-// searchBM25ReadPlanSettings, restored after the read by searchBM25ReadPlanReset, and
-// over pgx's simple protocol with its values written into its text (searchBM25ReadArguments), so
-// the plan is the one a search's read takes. It is read under settings as well, set before the
-// read's own, in a transaction of its own, after search_items_queue is drained (drainSearchItems).
-func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, explain, read string, parameters searchParameters,
-	settings ...string) json.RawMessage {
+// bm25ReadOn is the text of the bm25 read a search of parameters runs on path
+// (searchParameters.bm25Read).
+func bm25ReadOn(parameters searchParameters, path searchBM25Path) string {
+	read, _ := parameters.bm25Read(path)
+	return read
+}
+
+// searchPathOf is the path the bm25 read of parameters takes in a transaction of its own on
+// database, with the query's own reading (searchBM25PathFor, readSearchEngine).
+func searchPathOf(t testing.TB, database *store.Store, parameters searchParameters) searchBM25Path {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	engine, err := readSearchEngine(ctx, tx, parameters.text)
+	if err != nil {
+		t.Fatalf("read %q: %v", parameters.text, err)
+	}
+	path, err := searchBM25PathFor(ctx, tx, parameters, engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// bm25ReadPlan is the plan Postgres builds for the bm25 read of parameters on database
+// (bm25ReadOf), sent as readBM25 sends it (explainBM25Read), and the path that read takes.
+func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, settings ...string) (json.RawMessage, searchBM25Path) {
+	t.Helper()
+	read, path := bm25ReadOf(t, database, parameters)
+	return explainBM25Read(t, ctx, database, "explain (format json) ", read, path, parameters, settings...), path
+}
+
+// explainBM25Read is the plan of read, the text of a bm25 read for parameters on path, under
+// explain (`explain (format json) `, or with analyze and buffers), sent as readBM25 sends its read:
+// under searchBM25ReadPlanSettings, restored after the read by searchBM25ReadPlanReset, and over
+// pgx's simple protocol with its values written into its text, the name query among them where the
+// path's reads bind it (searchBM25ReadArguments, searchStatements.bm25ReadNames), so the plan is the
+// one a search's read takes. It is read under settings as well, set before the read's own, in a
+// transaction of its own, after search_items_queue is drained (drainSearchItems).
+func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, explain, read string, path searchBM25Path,
+	parameters searchParameters, settings ...string) json.RawMessage {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
 	tx, err := database.Pool.Begin(ctx)
@@ -884,8 +920,9 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
+	_, names := parameters.bm25Read(path)
 	var raw []byte
-	if err := tx.QueryRow(ctx, explain+read, searchBM25ReadArguments(parameters, engine, parameters.statements().bm25ReadNames)...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, explain+read, searchBM25ReadArguments(parameters, engine, names)...).Scan(&raw); err != nil {
 		t.Fatalf("explain the bm25 read for %q: %v", parameters.text, err)
 	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset); err != nil {
@@ -904,7 +941,7 @@ func readBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchParameters
 
 // searchItemsPlanNode is what the bm25 plan assertions read of one plan node: the relation it
 // reads and the name the statement gives it, the index it reads it through and under which
-// condition, and the ordering an ordered index scan carries.
+// condition, the ordering an ordered index scan carries, and the filter it tests each row by.
 type searchItemsPlanNode struct {
 	NodeType  string                `json:"Node Type"`
 	Relation  string                `json:"Relation Name"`
@@ -912,6 +949,7 @@ type searchItemsPlanNode struct {
 	Index     string                `json:"Index Name"`
 	IndexCond string                `json:"Index Cond"`
 	OrderBy   string                `json:"Order By"`
+	Filter    string                `json:"Filter"`
 	Plans     []searchItemsPlanNode `json:"Plans"`
 }
 
@@ -982,20 +1020,22 @@ func throughSearchItemsSearch(bitmap searchItemsPlanNode) bool {
 	return false
 }
 
-// requireBM25ReadThroughItsIndexes holds the plan of a bm25 read of a query with words
+// requireBM25ReadThroughItsIndexes holds the plan of a bm25 read of a query with words on path
 // (bm25ReadPlan) to the reads of search_items that rank by BM25, one for each kind and list the
 // read takes (searchBM25ReadSQL): for each kind of kinds, the candidate kinds the search reads, an
-// index scan of that kind's index for the body list and, for a kind with a name, one of that kind's
-// name index for the title list, each carrying the ordering it answers its matches in, which is the
-// ranked top-k scan the read is a statement of its own for. Where the search asks for a kind with
-// a name, the title list's other reads are held too: the Boolean scans of the name index over every
-// kind that find the few names holding every word (searchBM25EveryWordNames), each through its
-// index condition, and the one read of those rows by ctid (searchBM25FewTitlesScan). Beside them
-// is one read of a candidate's text by its ctid (aliased candidate_text), which the candidate's
-// score is computed from. There is no other read of the table: the index over every kind's text
-// lends its statistics to the read's order and is scanned by none, and the newest items a query of
-// conditions alone reads are no read of a query with words.
-func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMessage, kinds searchKinds) {
+// index scan for the body list, of the index over every kind on the wide path and of that kind's
+// own index on the narrow path (searchBM25BodyScan), and, for a kind with a name, one of that
+// kind's name index for the title list on either path, each carrying the ordering it answers its
+// matches in, which is the ranked top-k scan the read is a statement of its own for. Where the
+// search asks for a kind with a name, the title list's other reads are held too: the Boolean scans
+// of the name index over every kind that find the few names holding every word
+// (searchBM25EveryWordNames), each through its index condition, and the one read of those rows by
+// ctid (searchBM25FewTitlesScan). Beside them is one read of a candidate's text by its ctid (aliased
+// candidate_text), which a candidate no wide body scan scored is scored from. There is no other read
+// of the table: on the narrow path the index over every kind's text lends its statistics to the
+// read's order and is scanned by none, and the newest items a query of conditions alone reads are
+// no read of a query with words.
+func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMessage, kinds searchKinds, path searchBM25Path) {
 	t.Helper()
 	var want []string
 	named := false
@@ -1003,7 +1043,11 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMe
 		if kinds&(1<<index) != 0 {
 			continue
 		}
-		want = append(want, searchBM25KindIndex(kind))
+		body := searchBM25KindIndex(kind)
+		if path == searchBM25Wide {
+			body = searchBM25Index
+		}
+		want = append(want, body)
 		if searchBM25Named(kind) {
 			named = true
 			want = append(want, searchBM25KindNameIndex(kind))
@@ -1030,8 +1074,8 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMe
 	}
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
-		t.Errorf("%s's bm25 read reads search_items through %q, want %q, one ordered scan for each list:\n%s",
-			name, got, want, explaintest.Outline(t, plan))
+		t.Errorf("%s's bm25 read on path %s reads search_items through %q, want %q, one ordered scan for each list:\n%s",
+			name, path, got, want, explaintest.Outline(t, plan))
 	}
 	if named && (everyWord == 0 || byCtid != 1) {
 		t.Errorf("%s's bm25 read holds %d Boolean scans of %s and %d reads by ctid, want the title list's few names read through "+
@@ -1043,15 +1087,17 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMe
 	}
 }
 
-// requireSearchItemsReadThroughTheCount holds the plan of a statement of the present to reading
-// search_items through search_items_search, which is the capped count's index
-// (searchBM25Totals), and through search_items_pkey by a hit's kind and id alone besides: the
-// statement takes its keyword candidates from the bm25 read's answer, so no other read of the table
-// belongs in it. The keyed read is the count's test of each fused hit the words do not match (an
-// issue named by key alone, a meaning hit), and in a meaning statement the test of a meaning
-// candidate against the query's conditions (searchBM25MeaningPage), one row each. It answers how
-// many reads of the table the plan holds.
-func requireSearchItemsReadThroughTheCount(t testing.TB, name string, plan json.RawMessage) int {
+// requireSearchItemsReadByKeyOrWord holds the plan of a page statement of the present to reading
+// search_items through search_items_pkey by a hit's kind and id, or through search_items_search,
+// the GIN index of the words: the statement takes its keyword candidates from the bm25 read's
+// answer and its count from the count statement's (searchBM25Totals), so it reads the table only to
+// test the fused hits it already holds: the totals' test of each fused hit the words do not match
+// (an issue named by key alone, a meaning hit), the count of the fused hits while the count's GIN
+// index is missing, and in a meaning statement the test of a meaning candidate against the query's
+// conditions (searchBM25MeaningPage). The planner may test such a hit's words through the GIN index
+// rather than its key; neither reads the table whole. It answers how many reads of the table the
+// plan holds.
+func requireSearchItemsReadByKeyOrWord(t testing.TB, name string, plan json.RawMessage) int {
 	t.Helper()
 	reads := searchItemsReads(t, plan)
 	for _, read := range reads {
@@ -1059,8 +1105,7 @@ func requireSearchItemsReadThroughTheCount(t testing.TB, name string, plan json.
 			(read.NodeType == "Index Scan" || read.NodeType == "Index Only Scan") &&
 			strings.Contains(read.IndexCond, "kind =") && strings.Contains(read.IndexCond, "id =")
 		if read.Index != searchItemsSearchIndex && !keyed {
-			t.Errorf("%s reads search_items by a %s of %q under %q, want it read through %s, the count's index, "+
-				"or through search_items_pkey by a hit's kind and id:\n%s",
+			t.Errorf("%s reads search_items by a %s of %q under %q, want it read through search_items_pkey by a hit's kind and id, or through %s:\n%s",
 				name, read.NodeType, read.Index, read.IndexCond, searchItemsSearchIndex, explaintest.Outline(t, plan))
 		}
 	}
@@ -1071,23 +1116,77 @@ func requireSearchItemsReadThroughTheCount(t testing.TB, name string, plan json.
 // (store's searchIndexes).
 const searchItemsSearchIndex = "search_items_search"
 
+// countPlan is the plan Postgres builds for the capped count of parameters, the count statement
+// countBM25 runs (searchParameters.bm25Count), under settings and the count's own
+// (searchParameters.countScan), in a transaction of its own, after search_items_queue is drained.
+func countPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, settings ...string) json.RawMessage {
+	t.Helper()
+	count := parameters.bm25Count()
+	if count == "" {
+		t.Fatalf("a search of %+v has no count statement to explain", parameters)
+	}
+	drainSearchItems(t, ctx, database)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the count's plan transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	engine, err := readSearchEngine(ctx, tx, parameters.text)
+	if err != nil {
+		t.Fatalf("read %q: %v", parameters.text, err)
+	}
+	settings = append(slices.Clone(settings), parameters.countScan()...)
+	for _, setting := range settings {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (format json) "+count, searchBM25CountArguments(parameters, engine)...).Scan(&raw); err != nil {
+		t.Fatalf("explain the capped count for %q: %v", parameters.text, err)
+	}
+	return explaintest.OnePlan(t, raw)
+}
+
 // requirePresentSearchReads holds a search of the present for parameters to its reads of
-// search_items: its bm25 read, explained under settings, to an ordered scan of each bm25 index it
-// ranks by (requireBM25ReadThroughItsIndexes), and plan, its statement's, to reading the table
-// through the count and keyed lookups alone (requireSearchItemsReadThroughTheCount). name says
-// which search the plans are of, in a failure.
+// search_items: its bm25 read, explained under settings on the path the search takes, to an ordered
+// scan of each bm25 index it ranks by on that path (requireBM25ReadThroughItsIndexes); its capped
+// count, explained under settings (countPlan), to reading the table through search_items_search
+// alone; and plan, its page statement's, to tests of the fused hits it holds
+// (requireSearchItemsReadByKeyOrWord). name says which search the plans are of, in a failure.
 func requirePresentSearchReads(t testing.TB, ctx context.Context, database *store.Store, name string, parameters searchParameters,
 	plan json.RawMessage, settings ...string) {
 	t.Helper()
-	requireBM25ReadThroughItsIndexes(t, name, bm25ReadPlan(t, ctx, database, parameters, settings...),
-		parameters.kinds.candidateKinds()) // searchNoKind reads every kind's candidates
-	if requireSearchItemsReadThroughTheCount(t, name, plan) == 0 {
-		t.Errorf("%s reads search_items nowhere, so its count reads no match:\n%s", name, explaintest.Outline(t, plan))
+	read, path := bm25ReadPlan(t, ctx, database, parameters, settings...)
+	requireBM25ReadThroughItsIndexes(t, name, read, parameters.kinds.candidateKinds(), path) // searchNoKind reads every kind's candidates
+	requireCountReadsTheGINIndex(t, name, countPlan(t, ctx, database, parameters, settings...))
+	if requireSearchItemsReadByKeyOrWord(t, name, plan) == 0 {
+		t.Errorf("%s reads search_items nowhere, so its totals test no fused hit:\n%s", name, explaintest.Outline(t, plan))
 	}
 }
 
-// Every read uses each argument it binds for every kinds set and build-order prefix.
-// Controls add a placeholder or argument, or leave a placeholder unused.
+// requireCountReadsTheGINIndex holds plan, the plan of a search's count statement (countPlan), to
+// reading search_items, and through search_items_search alone.
+func requireCountReadsTheGINIndex(t testing.TB, name string, plan json.RawMessage) {
+	t.Helper()
+	reads := searchItemsReads(t, plan)
+	if len(reads) == 0 {
+		t.Errorf("%s's count reads search_items nowhere, so it counts no match:\n%s", name, explaintest.Outline(t, plan))
+	}
+	for _, read := range reads {
+		if read.Index != searchItemsSearchIndex {
+			t.Errorf("%s's count reads search_items by a %s of %q under %q, want it read through %s:\n%s",
+				name, read.NodeType, read.Index, read.IndexCond, searchItemsSearchIndex, explaintest.Outline(t, plan))
+		}
+	}
+}
+
+// Every read, on each path, and every count statement uses each argument it binds, for every kinds
+// set and every set of missing indexes: each prefix of the build order (store.SearchIndexes), and
+// each set that misses one index alone. The second holds the sets no build passes through, since the
+// store builds the index over every kind's text last: a kind's own text index missing while that
+// one is built, where the wide read still scans the kind and the narrow read does not. Controls add
+// a placeholder or argument, or leave a placeholder unused.
 func TestBM25ReadArgumentsMatchEveryBuildStep(t *testing.T) {
 	t.Parallel()
 	placeholder := regexp.MustCompile(`\$([0-9]+)`)
@@ -1108,9 +1207,19 @@ func TestBM25ReadArgumentsMatchEveryBuildStep(t *testing.T) {
 		t.Fatal("placeholder count control failed")
 	}
 	indexes := store.SearchIndexes()
+	var sets []store.SearchIndexSet
 	missing := store.SearchIndexSet(1<<len(indexes) - 1)
-	checked := 0
-	for step := 0; step <= len(indexes); step++ {
+	for step := range len(indexes) + 1 {
+		sets = append(sets, missing)
+		if step < len(indexes) {
+			missing &^= store.SearchIndexSet(1) << step
+		}
+	}
+	for index := range indexes {
+		sets = append(sets, store.SearchIndexSet(1)<<index)
+	}
+	checked, counts := 0, 0
+	for _, missing := range sets {
 		for kinds := searchKinds(0); kinds <= searchNoKind; kinds++ {
 			statements := kinds.statementsAround(missing)
 			for _, variant := range []struct {
@@ -1131,22 +1240,29 @@ func TestBM25ReadArgumentsMatchEveryBuildStep(t *testing.T) {
 					until := time.Unix(1, 0)
 					parameters.until = &until
 				}
-				read := bm25ReadOf(parameters)
-				if read == "" {
-					continue
+				if count := parameters.bm25Count(); count != "" {
+					if arguments := searchBM25CountArguments(parameters, searchEngine{ranked: "orrery"}); !matches(count, len(arguments)) {
+						t.Errorf("missing %b, kinds %d, %s: %d bound arguments do not match the count's placeholders",
+							missing, kinds, variant.name, len(arguments))
+					}
+					counts++
 				}
-				arguments := searchBM25ReadArguments(parameters, searchEngine{ranked: "orrery"}, statements.bm25ReadNames)
-				if !matches(read, len(arguments)-1) {
-					t.Fatalf("step %d kinds %d %s: %d bound arguments do not match SQL placeholders", step, kinds, variant.name, len(arguments)-1)
+				for path := range searchBM25Paths {
+					read := bm25ReadOn(parameters, path)
+					if read == "" {
+						continue
+					}
+					arguments := searchBM25ReadArguments(parameters, searchEngine{ranked: "orrery"}, statements.bm25ReadNames[path])
+					if !matches(read, len(arguments)-1) {
+						t.Errorf("missing %b, kinds %d, %s, path %d: %d bound arguments do not match the read's placeholders",
+							missing, kinds, variant.name, path, len(arguments)-1)
+					}
+					checked++
 				}
-				checked++
 			}
 		}
-		if step < len(indexes) {
-			missing &^= store.SearchIndexSet(1) << step
-		}
 	}
-	if checked == 0 {
-		t.Fatal("no BM25 reads were checked")
+	if checked == 0 || counts == 0 {
+		t.Fatalf("checked %d BM25 reads and %d count statements, want some of each", checked, counts)
 	}
 }
