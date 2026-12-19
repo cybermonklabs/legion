@@ -220,6 +220,36 @@ PY
 check "folding test tag sets retains zz.go, and a later scan sees a new test file" \
   "$(is "$covered" $'a_test.go b_test.go c_test.go mod.go zz.go\na_test.go b_test.go c_test.go late_test.go mod.go zz.go')"
 
+echo "case: tag-set discovery lists only directories whose files depend on a tag"
+root=$(fixture tag-independent-directories)
+mkdir -p "$root/mod/tagged" "$root/mod/plain"
+printf 'module example.com/tagdirs\n\ngo 1.21\n' > "$root/mod/go.mod"
+printf '//go:build feature\n\npackage tagged\n' > "$root/mod/tagged/on.go"
+printf '//go:build !feature\n\npackage tagged\n' > "$root/mod/tagged/off.go"
+printf 'package plain\n' > "$root/mod/plain/plain.go"
+result=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$root/mod" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import go_build_tags as tags
+module = Path(sys.argv[2])
+go = tags.go
+listings = []
+def recording_go(module, args, **env):
+    if args[0] == "list":
+        listings.append(args[6:])
+    return go(module, args, **env)
+tags.go = recording_go
+sets = tags.tag_sets(module, "darwin", "arm64")
+print(" ".join(tags.tags_flag(s) for s in sets))
+print(all("./plain" not in listing for listing in listings) and bool(listings))
+_, covered = tags._cover(module, "darwin", "arm64", tags._module_files(module))
+print(" ".join(sorted(Path(p).name for p in covered)))
+PY
+)
+check "tag-set discovery excludes invariant directories but coverage still includes their files" \
+  "$(is "$result" $'-tags=feature -tags=\nTrue\noff.go on.go plain.go')"
+
 echo "case: incompatible tag sets do not repeat Go listings while trying later choices"
 root=$(fixture listing-cost)
 mkdir -p "$root/mod"

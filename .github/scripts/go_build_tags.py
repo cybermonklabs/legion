@@ -246,11 +246,10 @@ def _candidate_sets(module: Path, goos: str, goarch: str, path: Path, tags: list
                     base: list, cache: dict = None, **env):
     """Choices of `path`'s own `tags` over the rest of `base` (a set of `sets`) that are no set of
     `sets` yet and under which go list lists the file. Each choice lists every directory of `dirs`,
-    the whole cover's, not the file's alone: go list reads each directory's files apart from the
-    others', so the answer for the file is the same, and the listing of a choice that becomes a set
-    is the one the cover reads next, from the cache. So each tag set the cover tries costs one go
-    list, the dearest part of which is its start, not the directories it reads. A file that names
-    more than MAX_FILE_TAGS tags is refused rather than searched."""
+    not the file's alone: go list reads each directory's files apart from the others', so the
+    answer for the file is the same, and the listing of a choice that becomes a set is the one the
+    cover reads next, from the cache. A file that names more than MAX_FILE_TAGS tags is refused
+    rather than searched."""
     if len(tags) > MAX_FILE_TAGS:
         raise SystemExit(f"go_build_tags.py: {path} names {len(tags)} tags, more than the "
                          f"{MAX_FILE_TAGS} this script tries to find a set that builds it")
@@ -304,20 +303,28 @@ def _first(module: Path, goos: str, goarch: str, files: list, every: list, dirs:
     return every, listed
 
 
-def _cover(module: Path, goos: str, goarch: str, files: list, **env) -> tuple:
-    """(tag sets that cover `files`, the resolved paths compiled under them) for goos/goarch. Its
-    listings are cached for this call alone: a later call may read files that changed since."""
+def _cover(module: Path, goos: str, goarch: str, files: list, *, tag_sets_only: bool = False, **env) -> tuple:
+    """(tag sets that cover `files`, the resolved paths compiled under them) for goos/goarch.
+    Listings are cached for this call alone: a later call may read files that changed since.
+    When `files` holds every Go file of the module and only the sets are needed, directories with
+    no application-tagged file can be omitted: their file lists cannot change with the tags.
+    `tag_sets_only` returns only the files in the directories it listed; callers needing the full
+    coverage, including callers that supplied only test files, leave it false."""
     known = platforms(module)
     own = {path: sorted(n for n in constraint_names(path) if is_tag(n, known)) for path in files}
-    dirs = sorted({path.parent for path in files})
+    dirs = sorted({path.parent for path, tags in own.items() if tags or not tag_sets_only})
+    if not dirs:
+        dirs = sorted({path.parent for path in files})
     cache: dict = {}
     first, files_of_first = _first(module, goos, goarch, files, sorted(set().union(*own.values())), dirs, cache,
                                    **env)
     sets = [first]
     listed = [files_of_first]
     for path, tags in own.items():
+        if not tags:
+            continue
         resolved = str(path.resolve())
-        if (not tags or any(resolved in files_of_set for files_of_set in listed)
+        if (any(resolved in files_of_set for files_of_set in listed)
                 or _fold(module, goos, goarch, path, tags, sets, listed, dirs, cache, **env)):
             continue
         chosen = _first_set(module, goos, goarch, path, tags, sets, dirs, base=sets[0], cache=cache, **env)
@@ -339,7 +346,7 @@ def _module_files(module: Path) -> list:
 
 
 def tag_sets(module: Path, goos: str, goarch: str) -> list:
-    sets, _ = _cover(module, goos, goarch, _module_files(module))
+    sets, _ = _cover(module, goos, goarch, _module_files(module), tag_sets_only=True)
     return sets
 
 
