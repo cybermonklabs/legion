@@ -709,7 +709,10 @@ const rankStandDown = "the pass stands down"
 // (P3, place 40) conflict. The earlier process's pass posts no verdict and gives the lease back.
 // The branch process's pass then holds W5, names W6, and posts no success for W5 at any point
 // after the cutover. The proof holds the lease until the cutover, so the earlier process's first
-// pass is after it, and turns the branch process's window on once that pass has stood down.
+// pass is after it. Once that pass has stood down the roll ends: the earlier process stops, and
+// the branch process's window turns on in the next reconcile period. While the earlier process
+// runs it can serve every period with its complete read, which records no review rules of the
+// base, and the branch's window judges no pull request before its own complete read records them.
 func (p *deliveryRankProof) noSettingWindowStandDown() {
 	binary, env := p.earlierServer()
 	board, win := p.windowBoardOf(binary, env)
@@ -733,6 +736,15 @@ func (p *deliveryRankProof) noSettingWindowStandDown() {
 		p.t.Fatalf("the earlier process's window pass after the cutover posted %d runs: %+v", len(posted), posted)
 	}
 	board.note("the earlier process's window pass after the cutover stood down and posted nothing")
+	board.server.stop()
+	// A restart in the same five-minute duty period can skip the full GitHub reconcile.
+	nextPeriod := time.Now().UTC().Truncate(5 * time.Minute).Add(5*time.Minute + time.Second)
+	board.note("the earlier process stopped; turn the branch process's window on after %s", nextPeriod)
+	select {
+	case <-time.After(time.Until(nextPeriod)):
+	case <-p.t.Context().Done():
+		p.t.Fatal("the proof ended before the next real GitHub reconcile period")
+	}
 	win.turnOn(branch)
 	win.verdicts("W5 held by W6, and W6 not held by W5", func(v map[int]rankVerdict) bool { return v[1].held(2) && v[2].free() }, pr5, pr6)
 	for _, run := range win.github.created(pr5.Head) {
