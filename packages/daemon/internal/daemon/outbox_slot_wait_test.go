@@ -80,13 +80,13 @@ func TestAStartOfAnAgentWhosePodLacksItsSlotWaits(t *testing.T) {
 }
 
 // A supervise row that names a claim of the row's own issue but of another project than the
-// daemon's is refused by the executor before it looks up a machine or admits a claim: the record's
-// decode cannot know the daemon's project, so it passes such a claim, and supervise's one read of
-// the claim (claim.ResolveSlot) checks it against the daemon's own and refuses it
+// daemon's is refused by its validator before it looks up a machine or admits a claim: the record's
+// decode cannot know the daemon's project, so it passes such a claim, and validateSupervise's one
+// read of the claim (claim.ResolveSlot) checks it against the daemon's own and refuses it
 // before any path acts. The fault is one per case: a start would make a claim under the daemon's
-// project with the foreign token; a left-tree suspend would read a machine in stopInLeftTree; and a
-// tree_close of the issue's own lingering tree would let reservedTreeClose reserve the tree's
-// cleanup, where supervise reads the claim before reservedTreeClose reserves it.
+// project with the foreign token; a left-tree suspend would read a machine in validateLeftTreeStop;
+// and a tree_close of the issue's own lingering tree would let validateTreeClose reserve the tree's
+// cleanup, where validateSupervise reads the claim before validateTreeClose reserves it.
 func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -130,7 +130,7 @@ func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 					t.Fatalf("read the tree lifecycle of %s: %v", issue.Key, err)
 				}
 				if started {
-					t.Errorf("the refused tree_close reserved the tree's cleanup, want none: supervise reads the claim before reservedTreeClose reserves it")
+					t.Errorf("the refused tree_close reserved the tree's cleanup, want none: validateSupervise reads the claim before validateTreeClose reserves it")
 				}
 			}
 		})

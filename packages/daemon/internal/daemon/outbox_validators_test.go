@@ -88,7 +88,7 @@ func leasedRow(t *testing.T, pool *store.Pool, id int64) record.OutboxRow {
 // close of task pull requests and a merge read of a generation their issue has left. A relayed
 // changes request the person's approval followed is
 // TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved's, and a stale tree close, which
-// its executor fences after it tries its tree's cleanup reservation, is
+// its validator fences after it tries its tree's cleanup reservation, is
 // TestAStaleTreeCloseFinishesAfterItsReservationAndClosesNoClaim's.
 func TestAStaleRowIsDroppedByItsValidator(t *testing.T) {
 	t.Parallel()
@@ -277,15 +277,18 @@ func TestAStaleRowIsDroppedByItsValidator(t *testing.T) {
 	t.Run("status", func(t *testing.T) { t.Parallel(); staleStatusCases(t) })
 	t.Run("messages", func(t *testing.T) { t.Parallel(); staleMessagesCases(t) })
 	t.Run("superviseStart", func(t *testing.T) { t.Parallel(); staleSuperviseStartCases(t) })
+	t.Run("superviseStop", func(t *testing.T) { t.Parallel(); staleSuperviseStopCases(t) })
 }
 
 // unusedDispatch is a Dispatch client no call reaches: each of its methods panics.
 type unusedDispatch struct{ dispatch.Client }
 
-// A tree close is held to its fences by its executor, after it tries to reserve its tree's
-// cleanup (reservedTreeClose): its validator leaves it unfenced. Where the tree holds no
-// reservation the close can take, each fence finishes the close with its own line and closes no
-// claim, and each case leaves the other fence passing, so it is the one that holds the claim:
+// A tree close is held to its fences by its validator after it tries to reserve its tree's
+// cleanup (validateTreeClose): a close that reserved is its executor's to finish whatever the
+// fences say (reservedTreeClose). Where the tree holds no reservation the close can take, each
+// fence finishes the close before its executor runs, with its own line and the runner's drop line,
+// and closes no claim, and each case leaves the other fence passing, so it is the one that holds
+// the claim:
 //
 //   - a close of an earlier generation (superviseFences) of a root that still lingers at the
 //     generation the close names, in a tree with no lifecycle to reserve (a root that left
@@ -301,13 +304,14 @@ func TestAStaleTreeCloseFinishesAfterItsReservationAndClosesNoClaim(t *testing.T
 		admitted   bool
 		close      record.SuperviseRequest
 		line       string
+		why        string
 	}{
 		{name: "a close of an earlier generation", generation: 2, lingering: true,
 			close: record.SuperviseRequest{Op: "tree_close", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Linger: 2},
-			line:  "outbox supervise row serves an earlier generation; finished without acting"},
+			line:  "outbox supervise row serves an earlier generation; finished without acting", why: "it serves generation 1, and the issue is at 2"},
 		{name: "a close of a linger that has ended", generation: 1, admitted: true,
 			close: record.SuperviseRequest{Op: "tree_close", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Linger: 1},
-			line:  "outbox tree close of a linger that has ended; finished without acting"},
+			line:  "outbox tree close of a linger that has ended; finished without acting", why: "the linger it closes has ended"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -341,6 +345,12 @@ func TestAStaleTreeCloseFinishesAfterItsReservationAndClosesNoClaim(t *testing.T
 			if err != nil {
 				t.Fatalf("the stale tree close's run = %v, want it finished", err)
 			}
+			s.mu.Lock()
+			executed := append([]int64(nil), s.executed...)
+			s.mu.Unlock()
+			if len(executed) != 0 {
+				t.Fatalf("the executor ran for rows %v, want the stale close finished before it", executed)
+			}
 			var left int
 			if err := pool.QueryRow(ctx, "select count(*) from outbox where id = $1", row.ID).Scan(&left); err != nil || left != 0 {
 				t.Fatalf("outbox row %d left %d times (read error %v), want the stale close finished; log:\n%s", row.ID, left, err, s.logs.String())
@@ -351,8 +361,14 @@ func TestAStaleTreeCloseFinishesAfterItsReservationAndClosesNoClaim(t *testing.T
 			if lines := textLines(s.logs.String(), `msg="`+tc.line+`"`); len(lines) != 1 {
 				t.Fatalf("logged %q, want one line %q; log:\n%s", lines, tc.line, s.logs.String())
 			}
-			if lines := textLines(s.logs.String(), `msg="outbox row dropped by its validator"`); len(lines) != 0 {
-				t.Fatalf("logged %q, want no validator drop: a tree close's fences are its executor's", lines)
+			want := fmt.Sprintf("row=%d kind=%s issue=%s why=%q", row.ID, row.Kind, row.Issue, tc.why)
+			if lines := textLines(s.logs.String(), `msg="outbox row dropped by its validator"`); len(lines) != 1 || !strings.Contains(lines[0], want) {
+				t.Fatalf("logged %q, want one validator drop naming %s: a tree close that reserved nothing is held to its fences by its validator", lines, want)
+			}
+			var started bool
+			if err := pool.QueryRow(ctx, `select coalesce((select cleanup_started from tree_lifecycles where project = 'legion' and tree = $1), false)`,
+				tc.close.Tree).Scan(&started); err != nil || started {
+				t.Fatalf("the stale close's tree cleanup started = %t (read error %v), want no reservation", started, err)
 			}
 		})
 	}
