@@ -1198,7 +1198,8 @@ for (const [label, between, kept] of [
 // predecessor recorded is run on at the claim's boot, and one already past is dropped before the
 // boot's report names it.
 test("a server Claude Code restarts runs on the bound of a task its predecessor recorded", async () => {
-  const { reports, lines, boot, close } = await harness({
+  jest.useFakeTimers()
+  const { reports, lines, boot, drained, close } = await harness({
     record: recorded("active", 0, {
       backgroundReading: {
         generation: implementer.generation,
@@ -1214,15 +1215,18 @@ test("a server Claude Code restarts runs on the bound of a task its predecessor 
   })
   try {
     // The recorded bound is already past, so a timer armed for it at construction is due at once;
-    // a timer of the same delay set now runs after it, so the claim boots after that bound came
-    // due with no claim to read, as a server whose claim boots late meets it.
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    // the clock moves past it and every run it fired ends before the claim boots, so the claim
+    // boots after that bound came due with no claim to read, as a server whose claim boots late
+    // meets it.
+    jest.advanceTimersByTime(1)
+    await drained()
     boot()
-    await waitFor(async () => boundWarnings(lines) === 1, "the recorded task's bound at the boot")
-    await waitFor(async () => reports.length > 0, "the boot's report")
+    await turnsUntil("the recorded task's bound at the boot", () => boundWarnings(lines) === 1)
+    await turnsUntil("the boot's report", () => reports.length > 0)
     expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
