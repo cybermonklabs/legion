@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -95,9 +96,12 @@ type hub struct {
 	tokens   map[string]string
 	urls     []string
 	monitors []string
-	members  []*cmdtest.Process
-	callout  *cmdtest.Process
-	http     *http.Client
+	// confs are the members' configuration files, member i's at i, which a case rewrites before it
+	// sends the member its reload signal.
+	confs   []string
+	members []*cmdtest.Process
+	callout *cmdtest.Process
+	http    *http.Client
 }
 
 // newHub writes the cluster's keys, users and configurations into its own temporary directory.
@@ -163,7 +167,7 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 		if err != nil {
 			return err
 		}
-		h.urls, h.monitors, h.members = nil, nil, nil
+		h.urls, h.monitors, h.confs, h.members = nil, nil, nil, nil
 		address := func(port int) string { return net.JoinHostPort(host, strconv.Itoa(port)) }
 		var routes []string
 		for i := range 3 {
@@ -187,6 +191,7 @@ cluster {
 				int64(testnats.LargeFileStoreLimit), address(ports[3*i+1]), strings.Join(routes, ", "), testnats.CalloutAuthorization(keys, users...))
 			path := filepath.Join(dir, "nats.conf")
 			require.NoError(t, os.WriteFile(path, []byte(conf), 0o600))
+			h.confs = append(h.confs, path)
 			h.urls = append(h.urls, "nats://"+address(ports[3*i]))
 			h.monitors = append(h.monitors, "http://"+address(ports[3*i+2]))
 			cmd := exec.Command(bin.server, "-c", path)
@@ -477,6 +482,83 @@ func (h *hub) routeSet() (string, bool, error) {
 	}
 	slices.Sort(set)
 	return strings.Join(set, " "), true, nil
+}
+
+// reloadPoolSize rewrites member i's cluster block with a route pool of size connections and sends
+// the member its reload signal. A member whose pool size changes closes each of its pooled routes
+// and dials them again (server/reload.go:3544-3570 of v2.15.4), and a peer that registers the first
+// of them resets its record of the member to one with no statistics until the member's next STATSZ
+// (addRoute, server/route.go:2397-2414).
+func (h *hub) reloadPoolSize(t *testing.T, i, size int) {
+	t.Helper()
+	held, err := os.ReadFile(h.confs[i])
+	require.NoError(t, err)
+	pooled := strings.Replace(string(held), "cluster {\n", fmt.Sprintf("cluster {\n  pool_size: %d\n", size), 1)
+	require.NotEqual(t, string(held), pooled, "member n%d's configuration holds no cluster block", i+1)
+	require.NoError(t, os.WriteFile(h.confs[i], []byte(pooled), 0o600))
+	t.Logf("$ kill -HUP <member n%d>, its cluster block now naming pool_size: %d", i+1, size)
+	require.NoError(t, h.members[i].Cmd.Process.Signal(syscall.SIGHUP))
+	h.members[i].WaitForOutput(t, "Reloaded server configuration")
+}
+
+// pooledRoutes are the ids of member i's pooled routes to member peer: the routes /routez names
+// with peer's server name and no account, which leaves out the route nats-server pins to the
+// system account beside the pool (server/opts.go:6276-6291).
+func (h *hub) pooledRoutes(i, peer int) ([]uint64, error) {
+	var info struct {
+		Routes []struct {
+			Rid        uint64 `json:"rid"`
+			RemoteName string `json:"remote_name"`
+			Account    string `json:"account"`
+		} `json:"routes"`
+	}
+	if err := h.monitor(i, "/routez", &info); err != nil {
+		return nil, err
+	}
+	var rids []uint64
+	for _, route := range info.Routes {
+		if route.RemoteName == fmt.Sprintf("n%d", peer+1) && route.Account == "" {
+			rids = append(rids, route.Rid)
+		}
+	}
+	return rids, nil
+}
+
+// poolsTo are the pooled routes each other member holds to member peer, by member. A member can
+// hold none: a duplicate route closed in the cluster's first second empties its pool until the
+// peer dials again, behind a placement probe that passed (awaitCluster).
+func (h *hub) poolsTo(t *testing.T, peer int) map[int][]uint64 {
+	t.Helper()
+	pools := map[int][]uint64{}
+	for i := range h.monitors {
+		if i == peer {
+			continue
+		}
+		rids, err := h.pooledRoutes(i, peer)
+		require.NoError(t, err)
+		pools[i] = rids
+	}
+	return pools
+}
+
+// awaitPoolsRegisteredAgain waits until each other member holds size pooled routes to member peer,
+// none of them one it held in before (poolsTo). Each other member, not only one, so that a request
+// through any member reaches the meta leader and its answer comes back over routes in place.
+func (h *hub) awaitPoolsRegisteredAgain(t *testing.T, peer, size int, before map[int][]uint64) {
+	t.Helper()
+	for i := range h.monitors {
+		if i == peer {
+			continue
+		}
+		testwait.Until(t, fmt.Sprintf("member n%d's %d pooled routes to n%d registered again", i+1, size, peer+1), func() (string, bool) {
+			rids, err := h.pooledRoutes(i, peer)
+			if err != nil {
+				return err.Error(), false
+			}
+			again := len(rids) == size && !slices.ContainsFunc(rids, func(rid uint64) bool { return slices.Contains(before[i], rid) })
+			return fmt.Sprintf("pooled routes %v, %v before the reload", rids, before[i]), again
+		})
+	}
 }
 
 // probe observes asynchronous errors on its connection, not just request timeouts.
