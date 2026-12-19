@@ -2245,6 +2245,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   to be installed on, one line each with why (`webhook App missing on <repo>: <reason>`), or say
   `none` ([The project's repositories](#the-projects-repositories)).
 
+  The `wakes waiting` line appears only while the daemon's pacing is holding a wake
   (`worker_wakes_per_minute`, above): how many wait, and
   each by claim token with the kind of wake it is — `launch`, a role process about to start;
   `plugin-refresh`, the relaunch of a session whose plugin speaks an earlier daemon contract, which
@@ -2257,10 +2258,11 @@ Closing the terminal leaves the project without one, and the daemon logs
   moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in
   its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
   moves it later. A returned kept place can also move the estimate. A controller's or operator's
-  suspend/resume, stop/retry or fresh-session keeps a restarted launch ahead of later joins of
-  its queue.
+  stop/retry or fresh-session keeps a restarted launch ahead of later joins of its queue.
   Nothing else waits outside a restart, a re-admission or a stale-plugin wave, which is why an
-  A controller's or operator's stop/retry or fresh-session keeps a restarted launch ahead of later joins of its queue.
+  ordinary read has no such line.
+  It is what says whether a wave is still going out, and the latest `due` of its paced wakes is
+  the pacing's estimate of when the last of that wave goes.
   A launch the daemon holds out of the pacing because its claim's launches failed
   `launch_failure_limit` times within the hour is not on the line: it holds no place and takes no
   turn. Its claim's `wake` in `legion state --json` names it as `launch-held`, with `dueAt` the

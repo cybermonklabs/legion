@@ -24,11 +24,6 @@ package api
 // key it does not name. The observed view (`?view=observed`) carries each claim's state alone and
 // none of them. `packages/contracts/src/legion-api.ts` mirrors the three keys, each optional. No
 // route, no request, no enumerated field and no other key or value of any answer moves.
-//
-// PluginFloor names this entry, the newest of its release (the integration ruling that the floor
-// names the release's newest entry): a session whose plugin speaks a contract below it is
-// relaunched onto the current plugin rather than served. No release carries a plugin at any entry
-// of this release below it.
 const claimRegistrationViewContract = 20261218141000
 
 func init() {
