@@ -6394,8 +6394,8 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
   | tell {s m h1 h2} : HeadsNarrowed (EngineWrite.tell s m h1 h2)
   | waitAttest {s i ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :
       HeadsNarrowed (EngineWrite.waitAttest s i ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10)
-  | passHead {s i head passed h1 h2 h3 h4 h5 h6 h7} :
-      HeadsNarrowed (EngineWrite.passHead s i head passed h1 h2 h3 h4 h5 h6 h7)
+  | passHead {s i head passed h1 h2 h3 h4 h5 h6 h7 h8} :
+      HeadsNarrowed (EngineWrite.passHead s i head passed h1 h2 h3 h4 h5 h6 h7 h8)
   | joinAgain {s i h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.joinAgain s i h1 h2 h3 h4 h5)
   | readyJoin {s i h1} : HeadsNarrowed (EngineWrite.readyJoin s i h1)
   | runStarted {s tasks h1 h2 h3 h4} : HeadsNarrowed (EngineWrite.runStarted s tasks h1 h2 h3 h4)
@@ -6442,7 +6442,7 @@ theorem write_headsKept {s s' : State} {Q R : List (String × Int64)} (hw : Engi
   | closeHeldWrite => exact heads_update h rfl rfl rfl rfl
   | tell => exact heads_update h rfl rfl rfl rfl
   | @waitAttest i ra _ _ _ _ _ _ _ h8 _ _ => exact writeB_waitAttest h i ra h8
-  | @passHead i head passed _ _ _ h4 _ h6 _ => exact writeB_passHead h i head passed h4 h6
+  | @passHead i head passed _ _ _ h4 _ h6 _ _ => exact writeB_passHead h i head passed h4 h6
   | @joinAgain i _ _ _ _ _ => exact writeB_joinAgain h i
   | @readyJoin i hR => exact writeB_readyJoin h i hR hr
   | runStarted => exact writeB_runStarted h.1 (by assumption) (by assumption) (by assumption)

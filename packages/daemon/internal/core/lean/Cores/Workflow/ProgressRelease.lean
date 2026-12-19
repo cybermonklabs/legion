@@ -37,9 +37,9 @@ it, and what it leaves of the task:
   need is done, an unstarted task's wait on it ends, and once every need is done the task is M9's.
 - M7, one per `NoticeOwed` constructor:
   `acceptance_releases` (the sign-off: the engine's move one place on from the acceptance, which attests nothing, to the
-  next step, running, its start left to the fact; the acceptance notice is owed no more; the head the move must carry
-  comes from the heads' invariant `Heads.HeadsKept`, or is the head Go's sign-off writes at the task's last recording
-  place, `acceptance_move`),
+  next step, running, its start left to the fact; the acceptance notice is owed no more; the head the move carries is
+  the one the heads' invariant `Heads.HeadsKept` keeps, or, at the last recording place of a task that implements
+  nothing, the joined head the owner's sign-off writes, LEGION 06:55:33Z, `SignOffRules`; `acceptance_move`),
   `pullRequestElsewhere_releases` (the owner's write of the pull request at the reported head, then the core's own
   pull-request event, which moves the implementing task on: `moveOn`), `reviewRound_releases` (the reviewer's next
   report, taken, as M3), `closeHeld_releases` (the engine's take of the merge, to verifying, its head not empty by
@@ -579,7 +579,9 @@ theorem acceptance_move (s : State) (i : Nat) (ph : String) (hi : i < s.tasks.le
     (hp : (stepAt (s.tasks.getD i default) ((s.tasks.getD i default).«at» + 1)).2 = true)
     (hph : ph = (s.tasks.getD i default).passedHead ∨ ph ≠ "" ∧
       ((s.tasks.getD i default).«at» = lastImplementation (s.tasks.getD i default) ∨
-        implements (s.tasks.getD i default) = false))
+        implements (s.tasks.getD i default) = false) ∧
+      (phaseAt (s.tasks.getD i default) = Accepting → implements (s.tasks.getD i default) = false →
+        ph = (s.tasks.getD i default).joinedHead))
     (hrec : s.attests = true → HeadRecordedAt (signedOff (s.tasks.getD i default) ph) → ph ≠ "") :
     SignOffMoves s i ph := by
   unfold SignOffMoves
@@ -626,32 +628,36 @@ notice owed of the moved task names the next place) (`SignOffMoves`).
 The move keeps the task's passed head, which the contract asks to be recorded once the place after the acceptance
 stands past the places that record it (`engineMove`'s recorded-head premise). The heads' invariant
 (`Heads.HeadsKept`, of lines of the loader's shape `Heads.Shape`) gives it wherever the task already stood past those
-places. Where it did not, the acceptance is the task's last recording place: a task that implements nothing, or its
-last implementation step; there Go's sign-off writes the passed head (`workflow/engine_transition.go:136-154` in this
-worktree's daemon: on the implementation pass or the last step's pass, `:138-140`, the move into `afterSteps`, the retro
-or the merge beside it, `workflow/line.go:328-335`, or to done; the head is the carried handoff's commit, or the
-reviewer's approved head on a reviewer's approving sign-off, else the pull request's head, `:141-149`; written where
-the task implements nothing or this is its implementation pass, `:150-154`; `engineMove`'s second head disjunct).
-`head` is that head, which `SetPassedHead` refuses empty (`record/attestations.go:247-250`): an empty head fails the
-fact. **Named gap** (`head ≠ ""`, ClassifyB 21ff3a8e, with LEGION): a sink that implements nothing reaches a
-last-step acceptance with no head (a line `planner acceptance:owner` with no pull request, or `acceptance:owner`
-alone), and the owner's sign-off never moves it; a second class rides on a #10082 carry error being diagnosed. -/
+places. Where it did not, the acceptance is the task's last recording place, and the task implements nothing (an
+acceptance implements nothing, `Rows.ImplementsAtSteps`): there the owner's sign-off writes as the passed head what the
+task joined, its joined head (LEGION 2026-12-19 06:55:33Z: `passHead_signOff`, `sign_off_moves` in `SignOffRules.lean`;
+`engineMove`'s second head disjunct, which writes the joined head at such a sign-off). The joined head of a task that
+implements nothing is known at its sign-off (`hJ`), the loader's contract `SignOffRules.SignOffMoves` reads: such a
+task needs a task, so it joins, and a join that read no head joins again (`workflow/task_copy.go:108-116`). This
+replaces the named gap `head ≠ ""` (ClassifyB 21ff3a8e): today's two refusals of such a sign-off are the planted faults
+`sign-off-no-commit` ('no commit', the line `planner acceptance:owner` with no pull request) and
+`sign-off-no-step-before` (the line `acceptance:owner` alone), `Faults/SignOffRefused.lean`, each refuting
+`SignOffRules.sign_off_moves`. -/
 theorem acceptance_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
     (hidle : Idle (s.tasks.getD i default)) (hacc : phaseAt (s.tasks.getD i default) = Accepting)
     (hna : (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.attests = false)
     (hp : (stepAt (s.tasks.getD i default) ((s.tasks.getD i default).«at» + 1)).2 = true)
-    (hH : Heads.HeadsKept s) (hS : ∀ u ∈ s.tasks, Heads.Shape u) (head : String) (hhead : head ≠ "") :
-    ∃ ph, (ph = (s.tasks.getD i default).passedHead ∨ ph = head) ∧ SignOffMoves s i ph := by
+    (hH : Heads.HeadsKept s) (hS : ∀ u ∈ s.tasks, Heads.Shape u)
+    (hJ : implements (s.tasks.getD i default) = false → (s.tasks.getD i default).joinedHead ≠ "") :
+    ∃ ph, (ph = (s.tasks.getD i default).passedHead ∨
+        implements (s.tasks.getD i default) = false ∧ ph = (s.tasks.getD i default).joinedHead) ∧
+      SignOffMoves s i ph := by
   have htm : s.tasks.getD i default ∈ s.tasks := getD_mem_of_lt hi
   have hSt := hS _ htm
   rcases Classical.em (s.attests = true ∧
       HeadRecordedAt (signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead) ∧
       (s.tasks.getD i default).passedHead = "") with hcase | hcase
   · obtain ⟨ha, hr, he⟩ := hcase
-    refine ⟨head, Or.inr rfl, acceptance_move s i head hi hidle hacc hna hp (Or.inr ⟨hhead, ?_⟩) fun _ _ => hhead⟩
     cases himp : implements (s.tasks.getD i default)
-    · exact Or.inr rfl
-    · left
+    · exact ⟨(s.tasks.getD i default).joinedHead, Or.inr ⟨rfl, rfl⟩,
+        acceptance_move s i _ hi hidle hacc hna hp (Or.inr ⟨hJ himp, Or.inr himp, fun _ _ => rfl⟩)
+          fun _ _ => hJ himp⟩
+    · exfalso
       have hnp : ¬ Heads.PastRecord (s.tasks.getD i default) (s.tasks.getD i default).«at» :=
         fun hpr => (hH.2.1 _ htm) ha hSt (Or.inr hpr) he
       have hS0 : Heads.Shape (signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead) :=
@@ -666,17 +672,18 @@ theorem acceptance_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
           exact absurd hsp' (by decide)
         · exact (Heads.pastRecord_congr (u := signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead)
             (v := s.tasks.getD i default) rfl _).1 hpr
-      obtain ⟨j, hj, hrj, hat, hall⟩ := Heads.last_record hSt hnp (Or.inl hpast)
+      obtain ⟨j, hj, hrj, hat, -⟩ := Heads.last_record hSt hnp (Or.inl hpast)
       have hij : ((s.tasks.getD i default).line.getD j default).implements = true := hrj.1 himp
-      have hmax : ∀ k, j < k → k < (s.tasks.getD i default).line.length →
-          ((s.tasks.getD i default).line.getD k default).implements = false := by
-        intro k hjk hk
-        cases hkk : ((s.tasks.getD i default).line.getD k default).implements
-        · rfl
-        · exfalso
-          have := hall k hk ⟨fun _ => hkk, fun h => absurd (himp.symm.trans h) (by decide)⟩
-          omega
-      rw [hat, Heads.lastImplementation_max hj hij hmax]
+      have hmem : (s.tasks.getD i default).line.getD j default ∈ (s.tasks.getD i default).line := by
+        generalize (s.tasks.getD i default).line = L at hj ⊢
+        rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some]
+        exact List.getElem_mem hj
+      have hph : ((s.tasks.getD i default).line.getD j default).phase = Accepting := by
+        have h1 : phaseAt (s.tasks.getD i default) =
+            (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.phase := rfl
+        rw [h1, hat, Rows.stepAt_place _ hj hSt.1] at hacc
+        exact hacc
+      exact (hSt.2.1 _ hmem hij).1 hph
   · refine ⟨(s.tasks.getD i default).passedHead, Or.inl rfl,
       acceptance_move s i _ hi hidle hacc hna hp (Or.inl rfl) fun ha hr hph0 => hcase ⟨ha, hr, hph0⟩⟩
 
@@ -781,7 +788,9 @@ theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.l
     (hpass : t.pass = (s.tasks.getD i default).pass ∨ t.pass = (s.tasks.getD i default).pass + 1)
     (hhead : t.passedHead = (s.tasks.getD i default).passedHead ∨ t.passedHead ≠ "" ∧
       ((s.tasks.getD i default).«at» = lastImplementation (s.tasks.getD i default) ∨
-        implements (s.tasks.getD i default) = false))
+        implements (s.tasks.getD i default) = false) ∧
+      (phaseAt (s.tasks.getD i default) = Accepting → implements (s.tasks.getD i default) = false →
+        t.passedHead = (s.tasks.getD i default).joinedHead))
     (hA : EngineMoveAhead (s.tasks.getD i default) t)
     (hG : Heads.Good s.attests (s.tasks.getD i default)) (hS : Heads.Shape (s.tasks.getD i default))
     (hP : Heads.Prem (s.tasks.getD i default)) (hsU : ¬ Unstarted (s.tasks.getD i default))

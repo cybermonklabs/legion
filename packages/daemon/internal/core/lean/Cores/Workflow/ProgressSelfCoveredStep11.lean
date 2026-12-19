@@ -708,7 +708,7 @@ theorem write_selfFrame {s s' : State} {Q R : List (String × Int64)} (hw : Engi
     refine frame_of_loader hC hL (ind_congr (ind_set hF.ind ?_) ht1 ht2 ht3)
     have hN := (hF.lines _ (getD_mem' hi)).1
     have hA := (hF.lines _ (getD_mem' hi)).2
-    refine clause_moveB (clause_of_getD hF.ind i) hN hA hfields hhead hahead ?_ ?_
+    refine clause_moveB (clause_of_getD hF.ind i) hN hA hfields (hhead.imp id fun h => ⟨h.1, h.2.1⟩) hahead ?_ ?_
     · intro hs ha himp
       exact hown hs ha.2.2.1 ha.2.2.2 himp
     · rcases hcase with ⟨hd, hw⟩ | ⟨hr, hw, hok⟩ | ⟨hp, hw, hatt, hm, hpos, hat⟩

@@ -658,7 +658,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   rises by one on a move back (`recordPass`, `workflow/review.go:2161-2187`, from `engine_transition.go:228`,
   `attestation.go:311`), its heads may be written beside it (`SetPassedHead`, `SetJoinedHeads`,
   `engine_transition.go:151, 156`; the passed head only where the step left is the last implementation step or the task
-  implements nothing, `:150-154`, as `passHead`, never empty, `record/attestations.go:247-260`), and nothing else of it
+  implements nothing, `:150-154`, as `passHead`, never empty, `record/attestations.go:247-260`; at the owner's sign-off
+  of a task that implements nothing, its acceptance, the head written is what the task joined, its joined head, LEGION
+  2026-12-19 06:55:33Z, `passHead_signOff` and `sign_off_moves` in `SignOffRules.lean`), and nothing else of it
   changes. It goes back, stays, or goes one
   place on from a step that attests nothing (`EngineMoveAhead`); an unstarted task it starts only where each need is
   done (`startReady`'s `needsDone`, `workflow/tasks.go:16-24, 101-105`). A passed, verifying or done task it never
@@ -683,7 +685,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
                             passedHead := t.passedHead, joinedHead := t.joinedHead, joinUnqueued := false } →
       (t.pass = (taskAt s i).pass ∨ t.pass = (taskAt s i).pass + 1) →
       (t.passedHead = (taskAt s i).passedHead ∨ t.passedHead ≠ "" ∧
-        ((taskAt s i).«at» = lastImplementation (taskAt s i) ∨ implements (taskAt s i) = false)) →
+        ((taskAt s i).«at» = lastImplementation (taskAt s i) ∨ implements (taskAt s i) = false) ∧
+        (phaseAt (taskAt s i) = Accepting → implements (taskAt s i) = false →
+          t.passedHead = (taskAt s i).joinedHead)) →
       EngineMoveAhead (taskAt s i) t →
       (s.attests = true → HeadRecordedAt t → t.passedHead ≠ "") →
       (t.state = TaskPassed → (stepAt t t.«at»).1.attests = true → ¬ t.«at» < lastImplementation t →
@@ -799,11 +803,14 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   /-- G7. A step's pass records its head (`workflow/engine_transition.go:136-160`): on an attesting plan, at a step
   place (`:146`), not waiting for its attestation, the passed head where the step is the last implementation step or
   the task implements nothing (`SetPassedHead`, `:150-154`, refused for an empty head,
-  `record/attestations.go:247-260`), and the joined head, its inputs kept (`SetJoinedHeads`, `:155-158`). -/
+  `record/attestations.go:247-260`), and the joined head, its inputs kept (`SetJoinedHeads`, `:155-158`). At the
+  owner's sign-off of a task that implements nothing, its acceptance, the head is what the task joined, its joined head
+  (LEGION 2026-12-19 06:55:33Z, `passHead_signOff` in `SignOffRules.lean`), as `engineMove` writes it. -/
   | passHead (s : State) (i : Nat) (head : String) (passed : Bool) : i < s.tasks.length → s.attests = true →
       (taskAt s i).state = TaskRunning → (taskAt s i).wait ≠ WaitAttestation →
       isStepPlace (taskAt s i) (taskAt s i).«at» = true → (passed = true → head ≠ "") →
       (passed = true → (taskAt s i).«at» = lastImplementation (taskAt s i) ∨ implements (taskAt s i) = false) →
+      (phaseAt (taskAt s i) = Accepting → implements (taskAt s i) = false → head = (taskAt s i).joinedHead) →
       EngineWrite s (withTask s i { taskAt s i with
         joinedHead := head, passedHead := if passed then head else (taskAt s i).passedHead }) [] []
   /-- G8. A join asked again (`requeueJoin`, `workflow/attestation.go:357-365`, from `taskJoined`,
