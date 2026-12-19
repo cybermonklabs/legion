@@ -54,7 +54,27 @@ type Census struct {
 	// Failed receives a statement whose sample failed, with the sample's error. A census with a
 	// Sample needs it: the store never drops a sample's failure, and the census run fails on it.
 	Failed func(Statement, error)
+	// Unobserved receives a statement the store recorded and ran, or kept from running, with no
+	// observation of what it did, and the cause. A census lists each text no run observed under its
+	// causes, and a capture refuses such a text with none.
+	Unobserved func(Statement, Unobserved)
 }
+
+// Unobserved is why a census holds no observation of a statement it recorded.
+type Unobserved string
+
+const (
+	// UnobservedFailed is a statement that did not complete: it failed, or an earlier item of its
+	// batch failed before it ran, as a pipeline answers 25P02 for the items after a failure.
+	UnobservedFailed Unobserved = "failed"
+	// UnobservedBare is a statement read alone on a pool, through Query or QueryRow, that cannot
+	// run in the census's transaction, such as EXPLAIN or a multi-statement text. Exec records such
+	// a statement's command tag, which observes it.
+	UnobservedBare Unobserved = "bare"
+	// UnobservedTransactionControl is a self-contained batch's own begin or commit, which the
+	// census's transaction stands for.
+	UnobservedTransactionControl Unobserved = "transaction-control"
+)
 
 const OracleComment = "/* dispatch write oracle */"
 const CensusComment = "/* dispatch class census */"

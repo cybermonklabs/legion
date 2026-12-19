@@ -150,6 +150,7 @@ It samples no batch under an as-of cut, which the cut's own path sends, and no b
 An item's failure stops later items, as in the pipeline.
 A callback's or a scan's error stops the reads and the callbacks, not the items.
 Each sample runs without the statement's cancellation; a sample that fails names its statement on stderr and fails the test binary.
+A text that no run observed is written with its causes (`txrecord.Unobserved`): a statement that failed, or that an earlier item's failure kept from running; one read alone through `Query` or `QueryRow` that cannot run in the census's transaction, such as `EXPLAIN`; and a self-contained batch's own begin and commit.
 From `packages/envoy`, use `go run ./internal/dispatch/store/cmd/classcorpus label --texts <dir> --out <tsv>` to compare the PostgreSQL parse-tree and observed classes.
 The TSV has a `normalized` column with libpg_query's text after replacing literals with parameters; an unparseable statement has an empty value.
 Settle the classes in the plain TSV before compressing it for `internal/dispatch/store/testdata/classof_sent.tsv.gz`.

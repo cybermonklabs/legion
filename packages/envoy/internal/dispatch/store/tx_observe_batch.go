@@ -144,8 +144,10 @@ func (b *sampledBatch) control(i int) (pgconn.CommandTag, error, bool) {
 	case !b.contained || 0 < i && i < len(b.items)-1:
 		return pgconn.CommandTag{}, nil, false
 	case i == 0:
+		recordUnobserved(b.census, RanStatement{SQL: b.items[i].SQL}, txrecord.UnobservedTransactionControl)
 		return pgconn.NewCommandTag("BEGIN"), nil, true
 	default:
+		recordUnobserved(b.census, RanStatement{SQL: b.items[i].SQL}, txrecord.UnobservedTransactionControl)
 		return pgconn.NewCommandTag("COMMIT"), b.endTransaction(nil), true
 	}
 }
@@ -223,6 +225,11 @@ func (b *sampledBatch) Close() error {
 	for !b.failed && b.next < len(b.items) {
 		b.next++
 		_, _ = b.exec(b.next - 1)
+	}
+	if b.failed {
+		for _, item := range b.items[b.next:] {
+			recordUnobserved(b.census, RanStatement{SQL: item.SQL}, txrecord.UnobservedFailed)
+		}
 	}
 	b.closed = true
 	var failure error

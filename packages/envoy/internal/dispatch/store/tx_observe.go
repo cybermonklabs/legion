@@ -39,9 +39,23 @@ func releaseCensus(pool *pgxpool.Pool) {
 	}
 }
 
+// recordBareTag records the command tag of a bare statement the census cannot run in its own
+// transaction, which is its observation, or reports the statement failed.
 func recordBareTag(sql string, tag pgconn.CommandTag, err error) {
-	if observingCensus() && err == nil && sql != "" {
-		classCensus.Record(RanStatement{SQL: sql}, &txrecord.Observation{Command: tag.String(), Rows: tag.RowsAffected()})
+	if !observingCensus() || sql == "" {
+		return
+	}
+	if err != nil {
+		recordUnobserved(classCensus, RanStatement{SQL: sql}, txrecord.UnobservedFailed)
+		return
+	}
+	classCensus.Record(RanStatement{SQL: sql}, &txrecord.Observation{Command: tag.String(), Rows: tag.RowsAffected()})
+}
+
+// recordUnobserved tells census why it holds no observation of statement.
+func recordUnobserved(census *txrecord.Census, statement RanStatement, cause txrecord.Unobserved) {
+	if census != nil && census.Unobserved != nil && statement.SQL != "" {
+		census.Unobserved(statement, cause)
 	}
 }
 
@@ -123,6 +137,8 @@ func (s *statementObservation) finish(tag pgconn.CommandTag, err error) error {
 		} else {
 			recordBareTag(s.statement.SQL, tag, nil)
 		}
+	} else if err != nil && !s.failed {
+		recordUnobserved(s.census, s.statement, txrecord.UnobservedFailed)
 	}
 	if s.end != nil {
 		return s.end(err)

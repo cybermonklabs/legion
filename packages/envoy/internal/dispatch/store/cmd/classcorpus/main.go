@@ -106,7 +106,9 @@ func readTextFile(path string, corpus map[string]sqlclass.Class) error {
 		if data == "" && err == io.EOF {
 			return nil
 		}
-		text, observed, _ := strings.Cut(data, "\t")
+		// A text no run observed carries a third column, its causes, which the label does not read.
+		text, rest, _ := strings.Cut(data, "\t")
+		observed, _, _ := strings.Cut(rest, "\t")
 		var sql string
 		if err := json.Unmarshal([]byte(text), &sql); err != nil {
 			return fmt.Errorf("line %d: read SQL text: %w", line, err)

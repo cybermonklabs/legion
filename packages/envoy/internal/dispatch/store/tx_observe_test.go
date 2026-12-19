@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"slices"
@@ -24,11 +25,14 @@ type observedConn struct{ conn *pgx.Conn }
 
 func (c observedConn) Conn() *pgx.Conn { return c.conn }
 
-// censusLog is what a census saw: each statement it observed, in order, and each sample that failed.
+// censusLog is what a census saw: each statement it observed, in order, each sample that failed,
+// and each text the store reported running, or keeping from running, with no observation, with
+// the cause it gave.
 type censusLog struct {
-	mu       sync.Mutex
-	records  []censusRecord
-	failures []error
+	mu         sync.Mutex
+	records    []censusRecord
+	failures   []error
+	unobserved map[string]txrecord.Unobserved
 }
 
 type censusRecord struct {
@@ -48,6 +52,14 @@ func (l *censusLog) census(sample func(context.Context, *pgx.Conn) (bool, []txre
 			l.mu.Lock()
 			defer l.mu.Unlock()
 			l.failures = append(l.failures, fmt.Errorf("%q: %w", statement.SQL, err))
+		},
+		Unobserved: func(statement txrecord.Statement, cause txrecord.Unobserved) {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			if l.unobserved == nil {
+				l.unobserved = make(map[string]txrecord.Unobserved)
+			}
+			l.unobserved[statement.SQL] = cause
 		},
 	}
 }
@@ -134,6 +146,9 @@ func TestACensusOfATransactionThatSetsItsOwnStatementTimeoutChangesNothingInIt(t
 		}
 		if len(log.failures) != 0 {
 			tb.Errorf("the census's samples failed: %v", log.failures)
+		}
+		if unobserved := (map[string]txrecord.Unobserved{statements[1]: txrecord.UnobservedFailed, statements[2]: txrecord.UnobservedFailed}); !maps.Equal(log.unobserved, unobserved) {
+			tb.Errorf("the census was told it observed nothing of %v, want %v: the timeout and the aborted statement each failed", log.unobserved, unobserved)
 		}
 	}
 	check(t, newSampler(t).Sample)
@@ -315,7 +330,7 @@ func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *test
 	})
 
 	t.Run("bare", func(t *testing.T) {
-		statements := []string{"insert into census_batch values (2)", "insert into census_batch values (2)"}
+		statements := []string{"insert into census_batch values (2)", "insert into census_batch values (2)", "select 2 as kept_from_running"}
 		rows := func() int {
 			var count int
 			if err := database.Pool.pool.QueryRow(ctx, "select count(*) from census_batch where id = 2").Scan(&count); err != nil {
@@ -336,6 +351,9 @@ func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *test
 				return lock.Relation == "census_batch" && lock.Mode == "RowExclusiveLock"
 			}) {
 			t.Errorf("the census recorded %v with failures %v, want the first insert observed in the census's transaction", log.records, log.failures)
+		}
+		if unobserved := (map[string]txrecord.Unobserved{statements[1]: txrecord.UnobservedFailed, statements[2]: txrecord.UnobservedFailed}); !maps.Equal(log.unobserved, unobserved) {
+			t.Errorf("the census was told it observed nothing of %v, want %v: the second insert failed, and its failure kept the select from running", log.unobserved, unobserved)
 		}
 	})
 
@@ -386,6 +404,9 @@ func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *test
 			if len(log.failures) != 0 || len(log.records) != 2 || log.records[0].sql != statements[1] || log.records[1].sql != statements[2] ||
 				len(log.records[1].observation.Locks) != 1 || log.records[1].observation.Locks[0].Type != "advisory" {
 				t.Errorf("the census recorded %v with failures %v, want the set and the advisory lock observed, and neither begin nor commit", log.records, log.failures)
+			}
+			if unobserved := (map[string]txrecord.Unobserved{"begin": txrecord.UnobservedTransactionControl, "commit": txrecord.UnobservedTransactionControl}); !maps.Equal(log.unobserved, unobserved) {
+				t.Errorf("the census was told it observed nothing of %v, want %v: the census's transaction stands for the batch's begin and commit", log.unobserved, unobserved)
 			}
 		}
 	})

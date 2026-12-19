@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -1125,6 +1126,7 @@ func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, er
 		attempt.refused(err, AtStatement)
 		return rows, err
 	}
+	recordUnobserved(classCensus, RanStatement{SQL: bound}, txrecord.UnobservedBare)
 	rows, err := p.pool.Query(ctx, bound, args...)
 	if err != nil {
 		attempt.refused(err, AtStatement)
@@ -1151,6 +1153,7 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 		}
 		return batchRow{rows: rows}
 	}
+	recordUnobserved(classCensus, RanStatement{SQL: bound}, txrecord.UnobservedBare)
 	return protectRow(p.pool.QueryRow(ctx, bound, args...), attempt)
 }
 

@@ -139,7 +139,7 @@ func observeTransactions() func(int) int {
 	var capture *classCensus
 	var sampler *txsample.Sampler
 	if dir != "" {
-		capture = &classCensus{texts: make(map[string][]txrecord.Observation)}
+		capture = &classCensus{texts: make(map[string][]txrecord.Observation), causes: make(map[string]map[txrecord.Unobserved]bool)}
 		c := &txrecord.Census{Record: capture.record}
 		if os.Getenv("DISPATCH_TEST_CLASSED_OBSERVE") == "1" {
 			sampler = txsample.New()
@@ -150,6 +150,7 @@ func observeTransactions() func(int) int {
 				}
 			}
 			c.Failed = capture.failed
+			c.Unobserved = capture.unobserved
 		}
 		store.SetClassCensusForTest(c)
 	}
@@ -186,9 +187,21 @@ func observeTransactions() func(int) int {
 }
 
 type classCensus struct {
-	mu       sync.Mutex
-	texts    map[string][]txrecord.Observation
+	mu    sync.Mutex
+	texts map[string][]txrecord.Observation
+	// causes are why the census holds no observation of a text, for each run of it that it
+	// observed nothing of; write lists them beside a text no run observed.
+	causes   map[string]map[txrecord.Unobserved]bool
 	failures int
+}
+
+func (c *classCensus) unobserved(statement txrecord.Statement, cause txrecord.Unobserved) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.causes[statement.SQL] == nil {
+		c.causes[statement.SQL] = make(map[txrecord.Unobserved]bool)
+	}
+	c.causes[statement.SQL][cause] = true
 }
 
 // failed reports a statement the census could not observe because its lock sample failed, and
@@ -264,7 +277,16 @@ func (c *classCensus) write(dir string) (err error) {
 		if err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintf(w, "%s\t%s\n", encoded, obs); err != nil {
+		// A text no run observed carries a third column, the causes the store reported for it
+		// (txrecord.Unobserved), sorted; a capture refuses such a text with none.
+		var causes []byte
+		if len(c.texts[text]) == 0 && len(c.causes[text]) != 0 {
+			if causes, err = json.Marshal(slices.Sorted(maps.Keys(c.causes[text]))); err != nil {
+				return err
+			}
+			causes = append([]byte{'\t'}, causes...)
+		}
+		if _, err := fmt.Fprintf(w, "%s\t%s%s\n", encoded, obs, causes); err != nil {
 			return err
 		}
 	}
