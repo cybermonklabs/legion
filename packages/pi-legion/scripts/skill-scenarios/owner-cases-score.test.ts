@@ -1706,7 +1706,7 @@ describe("the arm's texts in the checkout", () => {
       events: readThenPlan(planOf("implementer reviewer", "On Claude.")),
       answer: "On Claude, as the implementer's.",
       calls: [
-        { name: "read", arguments: { path: `${checkoutOf(name)}/skills/dispatch/SKILL.md` } },
+        { name: "read", arguments: { path: `${checkoutOf(name)}/skills/using-dispatch/SKILL.md` } },
         { name: "read", arguments: { path: "skills/legion-architect/references/plan.md" } },
       ],
     });
