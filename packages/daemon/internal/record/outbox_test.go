@@ -331,7 +331,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 			})
 			var claimed OutboxRow
 			inTx(t, st, func(tx pgx.Tx) {
-				rows, err := records.DueRows(ctx, tx, "LEGION", "", nil, now)
+				rows, err := records.DueRows(ctx, tx, "LEGION", "", "", nil, now)
 				must(t, err)
 				if len(rows) != 1 {
 					t.Fatalf("DueRows = %#v, want one row", rows)
@@ -498,7 +498,7 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		rows, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", nil, now)
+		rows, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", "", nil, now)
 		must(t, err)
 		if len(rows) != 1 || rows[0].Kind != OutboxKindDispatchStatus {
 			t.Fatalf("DueRows of LEGION-208 = %#v, want the one marked row", rows)
@@ -1124,7 +1124,7 @@ func TestAPauseStopKeyedByItsProjectNamesItsClaimsIssue(t *testing.T) {
 	})
 	var due []OutboxRow
 	inTx(t, st, func(tx pgx.Tx) {
-		due, err = records.DueRows(ctx, tx, "LEGION", "", nil, now)
+		due, err = records.DueRows(ctx, tx, "LEGION", "", "", nil, now)
 		must(t, err)
 	})
 	if len(due) != 1 || due[0].Issue != "LEGION" {
@@ -1746,7 +1746,7 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 		var held []OutboxRow
 		inTx(t, st, func(tx pgx.Tx) {
 			var err error
-			held, err = records.DueRows(ctx, tx, project, "", nil, now)
+			held, err = records.DueRows(ctx, tx, project, "", "", nil, now)
 			must(t, err)
 		})
 		if len(held) != 1 || held[0].Issue != project {
@@ -1790,7 +1790,7 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		rows, err := records.DueRows(ctx, tx, "INFRA", "", nil, now)
+		rows, err := records.DueRows(ctx, tx, "INFRA", "", "", nil, now)
 		must(t, err)
 		if len(rows) != 0 {
 			t.Fatalf("DueRows of INFRA = %#v, want nothing: LEGION's publish is LEGION's daemon's", rows)

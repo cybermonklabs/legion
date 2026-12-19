@@ -1626,7 +1626,7 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 				t.Helper()
 				var due, waits bool
 				if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-					rows, err := record.NewStore().DueRows(ctx, tx, "LEGION", rootIssue, []record.OutboxKind{record.OutboxKindSupervise}, time.Now().Add(time.Minute))
+					rows, err := record.NewStore().DueRows(ctx, tx, "LEGION", rootIssue, record.LaneLifecycle, nil, time.Now().Add(time.Minute))
 					if err != nil {
 						return err
 					}

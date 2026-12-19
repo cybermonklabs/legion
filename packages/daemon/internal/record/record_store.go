@@ -1559,11 +1559,12 @@ type Store interface {
 	// the issues whose work came back (Waiting). An issue holding two of them appears twice,
 	// oldest first.
 	OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error)
-	// DueRows is every row of project a lane may run at now — due, under no live lease, in order
-	// behind none of its issue's older rows, and, for a lifecycle row, with no other lifecycle row
-	// of its issue under a live lease — oldest first, with no lease taken. Issue "" is every issue
-	// of project, kinds nil every kind.
-	DueRows(ctx context.Context, tx pgx.Tx, project, issue string, kinds []OutboxKind, now time.Time) ([]OutboxRow, error)
+	// DueRows is every row of project's lane a lane may run at now — due, under no live lease, in
+	// order behind none of its issue's older rows, and, for a lifecycle row, with no other
+	// lifecycle row of its issue under a live lease — oldest first, with no lease taken, less the
+	// kinds of except. Issue "" is every issue of project, lane "" every lane. A row's lane is its
+	// stored lane, or for a row with none its kind's (EffectiveLane).
+	DueRows(ctx context.Context, tx pgx.Tx, project, issue string, lane OutboxLane, except []OutboxKind, now time.Time) ([]OutboxRow, error)
 	// ClaimRow leases row id for leaseFor from now if a lane may still run it at now, in one
 	// conditional update: false is another holder's lease, a lifecycle row of its issue since
 	// leased, or a row no longer due, in order, or in the outbox. leaseFor must be positive.
@@ -1571,9 +1572,9 @@ type Store interface {
 	// RenewOutboxLease moves the lease on row id to until while leaseToken holds it; renewed false
 	// is a lease no longer the caller's, and gone is a row finished rather than leased by another.
 	RenewOutboxLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, until time.Time) (renewed, gone bool, err error)
-	// NextDue is the earliest next_at after now among issue's rows of kinds no live lease holds;
-	// false is none. Kinds nil is every kind.
-	NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds []OutboxKind, now time.Time) (time.Time, bool, error)
+	// NextDue is the earliest next_at after now among issue's rows of lane, less the kinds of
+	// except, that no live lease holds; false is none. Lane "" is every lane.
+	NextDue(ctx context.Context, tx pgx.Tx, issue string, lane OutboxLane, except []OutboxKind, now time.Time) (time.Time, bool, error)
 	// BranchQueued says whether the outbox still holds an issue_branch row of issue, whatever its
 	// lease or its next_at: the branch the row creates may not exist on GitHub yet. It is
 	// OutboxQueued of that kind.
@@ -1604,8 +1605,8 @@ type Store interface {
 	// next. The earliest waiting row is the one answered, and it is held until tx ends, so no lane
 	// claims it before the change that relies on it commits.
 	OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error)
-	// UnfinishedLanes is each (issue, lane) with a row of project still in the outbox, by issue
-	// then lane.
+	// UnfinishedLanes is each (issue, effective lane) with a row of project still in the outbox,
+	// by issue then lane, a lane this build does not run included.
 	UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error)
 	// HeldRows is every due, unleased lifecycle row of project held at now behind a lifecycle row
 	// of its issue under a live lease — the oldest such; for a start fenced by its issue_branch

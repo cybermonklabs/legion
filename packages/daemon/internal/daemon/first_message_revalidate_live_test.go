@@ -52,7 +52,7 @@ func TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause(t *testing.T) {
 		assertNoFirstMessageClaim(t, r, token)
 	}
 	if err := store.Transact(testwait.Context(t), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		due, err := r.records.DueRows(ctx, tx, r.cfg.Project, "", nil, time.Now().Add(time.Hour))
+		due, err := r.records.DueRows(ctx, tx, r.cfg.Project, "", "", nil, time.Now().Add(time.Hour))
 		if err != nil {
 			return err
 		}

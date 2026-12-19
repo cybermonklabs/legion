@@ -248,6 +248,25 @@ func LaneKinds(lane OutboxLane) []OutboxKind {
 	return slices.Clone(laneKinds[lane])
 }
 
+// LaneKindUnknown is the lane of a row with no stored lane whose kind this build does not know
+// (EffectiveLane): each issue has one, beside the lanes this build runs, so such a row holds none
+// of them. No writer stores it.
+const LaneKindUnknown OutboxLane = "(kind unknown to this build)"
+
+// EffectiveLane is the lane row runs on: the lane its writer stored; for a row written before the
+// stored lane, the lane of its kind; and LaneKindUnknown for such a row of a kind this build does
+// not know. A stored lane wins over the kind's, so a row a newer build wrote waits on the lane
+// that build put it on, whatever this build would run its kind on.
+func EffectiveLane(row OutboxRow) OutboxLane {
+	if row.Lane != "" {
+		return row.Lane
+	}
+	if lane := LaneOf(row.Kind); lane != "" {
+		return lane
+	}
+	return LaneKindUnknown
+}
+
 // OutboxLanes is every lane the outbox's rows run on (OutboxLane), in name order: the lanes
 // laneKinds holds, so a reader that needs every lane, or every kind, takes them from here rather
 // than from a list of its own, which a new lane would leave short.
@@ -756,7 +775,10 @@ type OutboxRow struct {
 	// pause's stop of a claim of another project's issue (SuperviseRequest.Issue) — and the same
 	// generated project column that scopes an issue's row to its own daemon answers that key
 	// itself, since a project key holds no hyphen.
-	Issue      string
+	Issue string
+	// Lane is the lane the row's writer stored, "" where the column is null: a row written before
+	// the column, which runs on the lane of its kind (EffectiveLane).
+	Lane       OutboxLane
 	Payload    json.RawMessage
 	Attempts   int
 	NextAt     time.Time
