@@ -367,7 +367,7 @@ function painted(
 ): { html: string; kept: boolean } {
   const before = doc.toJSON();
   const element = document.createElement("span");
-  paintInlineMarkdown(element, doc, engine.serializer, scope);
+  paintInlineMarkdown(element, doc, engine, scope);
   return { html: element.innerHTML, kept: Bun.deepEquals(doc.toJSON(), before, true) };
 }
 
