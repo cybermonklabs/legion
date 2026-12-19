@@ -963,14 +963,14 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	const project = "SPLIT"
 	a.createProject(t, project, "Split serving")
 	issue, artifact := a.createIssueIn(t, project, "Before the kill", "Before either edit")
-	one := a.openEditorAs(t, dispatchTestLogin, artifact, "Before either edit\n")
-	two := b.openEditorAs(t, dispatchTestLogin, artifact, "Before either edit\n")
+	one := a.openEditor(t, artifact, "Before either edit\n")
+	two := b.openEditor(t, artifact, "Before either edit\n")
 	replaceText(t, one, "Before either edit", "A edited")
-	if err := two.WaitForText(markdown, "A edited\n", 10*time.Second); err != nil {
+	if err := two.AwaitText(t, markdown, "A edited\n"); err != nil {
 		t.Fatal(err)
 	}
 	replaceText(t, two, "A edited", "B edited")
-	if err := one.WaitForText(markdown, "B edited\n", 10*time.Second); err != nil {
+	if err := one.AwaitText(t, markdown, "B edited\n"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2984,7 +2984,7 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 
 	b.createProject(t, "SYNC", "Room sync across roles")
 	_, artifact := b.createIssueIn(t, "SYNC", "Editors across roles", "Before the API edit.")
-	editorB := b.openEditorAs(t, dispatchTestLogin, artifact, "Before the API edit.\n")
+	editorB := b.openEditor(t, artifact, "Before the API edit.\n")
 	watchCtx, cancel := context.WithTimeout(testwait.Context(t), 10*time.Second)
 	defer cancel()
 	observer, err := pgx.Connect(watchCtx, pair.databaseURL(t))
@@ -3011,10 +3011,10 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	if edited.status != http.StatusOK {
 		t.Fatalf("API edit on A answered %v, want 200", edited)
 	}
-	if err := editorB.WaitForText(markdown, "After the API edit.\n", 10*time.Second); err != nil {
+	if err := editorB.AwaitText(t, markdown, "After the API edit.\n"); err != nil {
 		t.Fatalf("the editor on B did not see A's API edit: %v", err)
 	}
-	editorA := a.openEditorAs(t, dispatchTestLogin, artifact, "After the API edit.\n")
+	editorA := a.openEditor(t, artifact, "After the API edit.\n")
 
 	// Browser appends do not stamp missing block IDs. Use an ask block,
 	// whose stamped ID changes the rendered Markdown, not just the Yjs tree.
@@ -3069,7 +3069,7 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 		name string
 		peer *docstest.Peer
 	}{{"A", editorA}, {"B", editorB}} {
-		if err := tab.peer.WaitForText(markdown, settled, 10*time.Second); err != nil {
+		if err := tab.peer.AwaitText(t, markdown, settled); err != nil {
 			t.Fatalf("the editor on %s did not see C's settled text: %v", tab.name, err)
 		}
 		pair.requireConnected(t, artifact, "the editor on "+tab.name, tab.peer, "after C's settlement")

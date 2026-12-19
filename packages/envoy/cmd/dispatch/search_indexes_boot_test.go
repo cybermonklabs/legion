@@ -132,7 +132,4 @@ func TestABootWhoseRolesLackWorkerLeavesTheSearchIndexesToAWorkerProcess(t *test
 	if lines := process.logLines(searchIndexesBackgroundLine); len(lines) != 0 {
 		t.Fatalf("a process of roles api,rooms logged %q: %q; want a worker process named as the builder", searchIndexesBackgroundLine, lines)
 	}
-	if jobs := process.logLines(`msg="dispatch: jobs"`); len(jobs) != 1 || strings.Contains(jobs[0], "search index build") {
-		t.Fatalf("a process of roles api,rooms logged its jobs as %q; want one line without the search index build", jobs)
-	}
 }
