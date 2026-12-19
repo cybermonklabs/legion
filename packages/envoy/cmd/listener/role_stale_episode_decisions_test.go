@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -19,9 +20,9 @@ import (
 // staleEpisodeMargin is how far inside its live window a session's last registration stands when
 // the copy's stale episode begins, and how far past that window the clock stands once it has moved
 // on (liveOnlyAtTheStaleEpisodesStart), so the episode is twice this long, inside the copy's
-// 2-minute stale bound. The copies rig's session clock runs on with the machine's clock
-// (stateClock), so the margin also covers the time a row spends between the session's
-// registration and the episode's start, and between that start and the decision under test.
+// 2-minute stale bound. The copies rig's session clock follows the machine's clock (stateClock)
+// until its test holds it, so the margin also covers the time between the session's registration
+// and that hold.
 const staleEpisodeMargin = 30 * time.Second
 
 // followSessionsOn has the copy of the session bucket that sessions serves from measure its stale
@@ -56,6 +57,38 @@ func liveOnlyAtTheStaleEpisodesStart(t *testing.T, sessions *session.SessionRegi
 	if err != nil || len(rows) != 1 || rows[0].State != session.Live || sessions.EntryState(rows[0].SessionEntry) == session.Live {
 		t.Fatalf("%s is listed at the episode's start as %+v, %v; want one row, live then and not live at the current time: the session is not one that read live only when the episode began",
 			sessionID, rows, err)
+	}
+}
+
+// GET /v1/sessions, with or without its ids filter, and the count its gauge records
+// (listedSessionCount) judge each session at the moment the listener's copy of the session bucket
+// stopped following it, while the copy is served: a session that read live then, and has passed
+// its live window since with no renewal the copy can see, is still listed live and counted. A
+// route or count that judged at the current time would drop a working session whose renewals the
+// copy cannot see.
+func TestTheSessionsRouteAndItsGaugeKeepASessionLiveAtTheStaleEpisodesStart(t *testing.T) {
+	t.Parallel()
+	const listed = "ses_stale_episode_listed"
+	sessionClock := clocktest.New(time.Now())
+	registry, sessions := setupSessionsTestAt(t, testnats.URL(t), sessionClock, nil, nil)
+	followSessionsOn(t, sessions, sessionClock.Now)
+	registerInstance(t, sessions, listed, "")
+	liveOnlyAtTheStaleEpisodesStart(t, sessions, sessionClock.Advance, listed)
+
+	// Each check reports with t.Errorf and one shared phrase, so a route that judges at the
+	// current time reports all three.
+	for _, target := range []string{"/v1/sessions", "/v1/sessions?ids=" + listed} {
+		answer := httptest.NewRecorder()
+		sessionsHandler(registry, sessions, nil).ServeHTTP(answer, httptest.NewRequest(http.MethodGet, target, nil))
+		var rows []listenerwire.SessionInfo
+		err := json.Unmarshal(answer.Body.Bytes(), &rows)
+		if answer.Code != http.StatusOK || err != nil || len(rows) != 1 || rows[0].SessionID != listed || string(rows[0].State) != string(session.Live) {
+			t.Errorf("the sessions route dropped a session live at the start of the stale episode: GET %s = %d %s (%v); want %s listed live",
+				target, answer.Code, answer.Body.String(), err, listed)
+		}
+	}
+	if count, err := listedSessionCount(registry, sessions); err != nil || count != 1 {
+		t.Errorf("the sessions route dropped a session live at the start of the stale episode: listedSessionCount = %d, %v; want 1", count, err)
 	}
 }
 
@@ -153,6 +186,11 @@ func TestAHandoverPassCopiesFromASessionLiveOnlyAtTheStaleEpisodesStart(t *testi
 	followSessionsOn(t, rig.harness.sessions, rig.sessionClock.Now)
 	process, unread, _ := rig.handoverUnread(t, replaced, "", "agent", 1)
 	rig.crash(t, replaced, process)
+	// The copy measures its stale episode on this clock too. Held, the episode keeps the age
+	// liveOnlyAtTheStaleEpisodesStart gives it however long the claim and its pass take, so it
+	// stays inside the stale bound: past it every read judges at the current time, and a pass that
+	// judged at the episode's start could no longer be told apart.
+	rig.sessionClock.hold()
 	liveOnlyAtTheStaleEpisodesStart(t, rig.harness.sessions, rig.sessionClock.advance, replaced)
 
 	taker := rig.startTaker(t, claimant)

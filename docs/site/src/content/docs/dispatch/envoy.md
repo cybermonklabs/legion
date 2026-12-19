@@ -766,8 +766,8 @@ from that moment or half the bucket's `MaxAge` when that is shorter (see
 moment. So a session that read `live` then is still listed `live`. A session that stopped
 registering after that moment can also stay listed until a completed read restores following or
 the copy passes that bound. A copy still on its first read gets no such exception. Once a completed
-read restores following, or past that bound, it measures each age at the current time again. Every
-other answer about a session measures its age at the current time throughout. So during that time
+read restores following, it measures each age at the current time again. Every other answer about
+a session measures its age at the current time throughout. So during that time
 `GET /v1/registry/<id>`, a role answer's `holder_state`, `last_seen` in a 404 and a Legion agent's
 `live` field can call a session `unresponsive` that `GET /v1/sessions` still lists `live`.
 

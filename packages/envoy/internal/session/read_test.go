@@ -668,8 +668,8 @@ func holdAReadPastTheLiveWindow(t *testing.T) heldRead {
 	return h
 }
 
-// While a read of the bucket is under way, the listing GET /v1/sessions makes
-// (AtStaleEpisodeStart) and the live count drop no row for age: a row that read live when the
+// While a read of the bucket is under way, a listing and the live count with AtStaleEpisodeStart
+// drop no row for age: a row that read live when the
 // read began is still listed and counted live, with or without the ids filter, inside the stale
 // bound, since the copy cannot see the heartbeats that renewed its session meanwhile. A row that
 // already read unresponsive then still reads unresponsive: the read moves no row's state either
@@ -698,7 +698,7 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 	if byID, err := r.ListByIDs(rows, IncludeUnresponsive(), atStart); err != nil || !reflect.DeepEqual(byID, all) {
 		t.Fatalf("listed by ids with the unresponsive rows during the read = %+v, %v; want the rows List answers, %+v", byID, err, all)
 	}
-	if got := r.LiveCount(); got != 1 {
+	if got := r.LiveCount(atStart); got != 1 {
 		t.Fatalf("LiveCount during the read = %d, want 1", got)
 	}
 
@@ -735,7 +735,7 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 	if _, err := r.Get("ses_old"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("Get(ses_old) after the read = %v, want not found past its deadline", err)
 	}
-	if got := r.LiveCount(); got != 0 {
+	if got := r.LiveCount(atStart); got != 0 {
 		t.Fatalf("LiveCount after the read = %d, want 0", got)
 	}
 	r.PruneLapsed()
@@ -750,9 +750,9 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 	}
 }
 
-// During a stale episode only the listing that asks for it (AtStaleEpisodeStart) and the live
-// count judge a row at the episode's start. The one-session reads (Lookup, Get, LastSeen) and a
-// listing without the option judge each row at the current time, as they do while the copy
+// During a stale episode only a listing or live count that asks for it (AtStaleEpisodeStart)
+// judges a row at the episode's start. The one-session reads (Lookup, Get, LastSeen), a listing and
+// the live count without the option judge each row at the current time, as they do while the copy
 // follows its bucket, so every decision that reads them acts on the session's state now: here
 // ses_old, which read live when the held read began and has not registered since, reads
 // unresponsive and past its deadline to them, while the listing with the option still lists it.
@@ -767,7 +767,7 @@ func TestOneSessionReadsAndAPlainListingJudgeAtTheCurrentTimeDuringAStaleEpisode
 		t.Fatalf("listed by ids with AtStaleEpisodeStart during the read = %v, want ses_old, which read live when the read began", got)
 	}
 	// Each check below reports with t.Errorf and one shared phrase, so a run that judges every
-	// read at the episode's start reports all five.
+	// read at the episode's start reports all six.
 	if _, state := r.Lookup("ses_old"); state != Unresponsive {
 		t.Errorf("Lookup(ses_old) during the read = %s, want %s: judged at the stale episode's start, not at the current time", state, Unresponsive)
 	}
@@ -783,10 +783,13 @@ func TestOneSessionReadsAndAPlainListingJudgeAtTheCurrentTimeDuringAStaleEpisode
 	if got := listedByIDs(t, r, rows); len(got) != 0 {
 		t.Errorf("listed by ids without AtStaleEpisodeStart during the read = %v, want no live session: judged at the stale episode's start, not at the current time", got)
 	}
+	if got := r.LiveCount(); got != 0 {
+		t.Errorf("LiveCount without AtStaleEpisodeStart during the read = %d, want 0: judged at the stale episode's start, not at the current time", got)
+	}
 }
 
-// A disconnect stops the copy following its bucket before any read begins, and the listing GET
-// /v1/sessions makes drops no row for age from then either: a row live at the disconnect is still
+// A disconnect stops the copy following its bucket before any read begins, and a listing with
+// AtStaleEpisodeStart drops no row for age from then either: a row live at the disconnect is still
 // listed live while the copy cannot see the bucket, inside the stale bound, and is judged by its
 // age again once the read after the reconnect completes. A one-session read judges it at the
 // current time throughout.
@@ -836,7 +839,7 @@ func TestAKeptRowReadsLiveWhileTheCopyIsDisconnected(t *testing.T) {
 // A disconnect that lands while a read is completing - after the watcher has decided to hand the
 // read to the cache, before the cache's sweep returns - takes from that read the right to restore
 // following, so the copy goes on not following its bucket. Its stale episode runs on from the
-// read's start, and the listing GET /v1/sessions makes and the live count still drop no row for
+// read's start, and a listing and the live count with AtStaleEpisodeStart still drop no row for
 // age: a row live when the read began is still listed and counted live, inside the stale bound. A
 // one-session read judges it at the current time.
 func TestAKeptRowReadsLiveAfterADisconnectDuringTheReadsCompletion(t *testing.T) {
@@ -870,17 +873,17 @@ func TestAKeptRowReadsLiveAfterADisconnectDuringTheReadsCompletion(t *testing.T)
 	if _, state := r.Lookup("ses_old"); state != Unresponsive {
 		t.Fatalf("Lookup(ses_old) = %s, want %s: a one-session read judges at the current time", state, Unresponsive)
 	}
-	if got := r.LiveCount(); got != 1 {
+	if got := r.LiveCount(atStart); got != 1 {
 		t.Fatalf("LiveCount = %d, want 1", got)
 	}
 }
 
-// Past the stale bound the copy is refused (Servable), and the listing GET /v1/sessions makes and
-// the live count judge its rows at the time of the reading again, not at the moment it stopped
+// Past the stale bound the copy is refused (Servable), and a listing and the live count with
+// AtStaleEpisodeStart judge its rows at the time of the reading again, not at the moment it stopped
 // following: a session that has not registered for 3 hours, past the 1-hour gone horizon, is
 // neither listed nor counted, however long no read completes. Neither refuses, so this is what a
-// reader that does not ask Servable first, such as the envoy_active_sessions gauge, reports. The
-// watcher reads the registry's clock here, so the bound is passed on it.
+// reader that does not ask Servable first reports. The watcher reads the registry's clock here, so
+// the bound is passed on it.
 func TestAKeptRowIsJudgedByItsAgePastTheStaleBound(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -898,10 +901,10 @@ func TestAKeptRowIsJudgedByItsAgePastTheStaleBound(t *testing.T) {
 	if _, state := r.Lookup("ses_gone"); state != Gone {
 		t.Fatalf("Lookup(ses_gone) past the stale bound = %s, want %s: its registration is 3 hours old", state, Gone)
 	}
-	if got := r.LiveCount(); got != 0 {
+	atStart := AtStaleEpisodeStart()
+	if got := r.LiveCount(atStart); got != 0 {
 		t.Fatalf("LiveCount past the stale bound = %d, want 0", got)
 	}
-	atStart := AtStaleEpisodeStart()
 	if all, err := r.List(IncludeUnresponsive(), atStart); err != nil || len(all) != 0 {
 		t.Fatalf("listed with the unresponsive rows past the stale bound = %+v, %v; want none", all, err)
 	}

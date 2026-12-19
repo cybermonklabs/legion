@@ -151,12 +151,13 @@ and from nothing else — never from whether a cache, a list or the bucket's key
 The session registry measures each row's age at the current time, with one exception: the listing
 behind `GET /v1/sessions` (`session.SessionRegistry`'s `List`, or `ListByIDs` for its `ids`
 filter, called with the `AtStaleEpisodeStart` option) and the `envoy_active_sessions` gauge
-(`LiveCount`), which counts what that listing shows, during a stale episode in which the copy can
-still be served. A stale episode begins when the copy stops following its bucket, for any reason
-"Listener API" above lists, and ends when a completed read restores following. The copy can still
-be served during an episode only if one of its reads completed before the episode began, so a copy
-on its first read gets no exception. The copy also stops being served once the episode is longer
-than the stale bound: 2 minutes, or half the bucket's `MaxAge` when that is shorter.
+(`LiveCount` with the same option), which counts what that listing shows, during a stale episode
+in which the copy can still be served. A stale episode begins when the copy stops following its
+bucket, for any reason "Listener API" above lists, and ends when a completed read restores
+following. The copy can still be served during an episode only if one of its reads completed
+before the episode began, so a copy on its first read gets no exception. The copy also stops being
+served once the episode is longer than the stale bound: 2 minutes, or half the bucket's `MaxAge`
+when that is shorter.
 
 While the copy can still be served, that listing and the gauge measure each row's age at the
 moment the episode began, since the copy cannot see the heartbeats that could renew a session

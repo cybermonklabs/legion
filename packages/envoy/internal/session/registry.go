@@ -761,20 +761,21 @@ func (r *SessionRegistry) following() bool {
 	return r.watcher == nil || r.watcher.Following()
 }
 
-// judgedAtLocked is the moment the listing with AtStaleEpisodeStart and LiveCount judge a row's
-// state at (StateOf), for a reading taken at now. While the copy is served without following its
-// bucket - a read under way, or a disconnect before one, inside the stale bound - it is the moment
-// the copy stopped following, the start of its stale episode (kvwatch.Watcher.StaleEpisode), so
-// those two drop no row for age while a re-read runs: a row that read live then still reads live
-// to them until a read completes. The watcher says when the episode began and whether the copy is
-// served in one reading, so a disconnect during a read's completion, which leaves the episode
-// running, keeps that moment. Otherwise it is now: while the copy follows, while a cold copy has
-// completed no read yet (StaleEpisode reports it not servable), and once the copy is refused past
-// the stale bound, when a reader that does not ask Servable first would otherwise read a session
-// live for as long as no read completes. A row the read delivers, or a write the copy takes
-// meanwhile, carries a later registration and reads live by its own. A
-// registry built from a struct literal, which only a test does, has no watcher and judges at now.
-// Callers hold r.mu.
+// judgedAtLocked is the moment a listing or count with AtStaleEpisodeStart judges a row's state at
+// (judgedForLocked, StateOf), for a reading taken at now. While the copy is served without
+// following its bucket - a read under way, or a disconnect before one, inside the stale bound - it
+// is the moment the copy stopped following, the start of its stale episode
+// (kvwatch.Watcher.StaleEpisode), so those two drop no row for age while a re-read runs: a row that
+// read live then still reads live to them until a read completes. The watcher says when the episode
+// began and whether the copy is served in one reading, so a disconnect during a read's completion,
+// which leaves the episode running, keeps that moment. Otherwise it is now: while the copy follows,
+// while a cold copy has completed no read yet (StaleEpisode reports it not servable), and once the
+// copy is refused past the stale bound: a caller that asks Servable first answers nothing then, but
+// one that does not, or whose listing comes after the bound passed since it asked, would otherwise
+// read a session live for as long as no read completes. A row the read delivers, or a write the
+// copy takes meanwhile, carries a later registration and reads live by its own. A registry built
+// from a struct literal, which only a test does, has no watcher and judges at now. Callers hold
+// r.mu.
 func (r *SessionRegistry) judgedAtLocked(now time.Time) time.Time {
 	if r.watcher == nil {
 		return now
@@ -982,12 +983,12 @@ func (r *SessionRegistry) Windows() (live, horizon time.Duration) {
 	return r.windows()
 }
 
-// EntryState is entry's state on this registry's windows, as of now, for a caller holding a
-// record it read itself: a role resolution's holder record, from the cache or the bucket alike
-// (roles.ResolveHolder), a record a session lookup read from the bucket after its cache missed, a
-// role predecessor's record read from the bucket stream's leader, and the registration GET
-// /v1/registry/<id> answers. A caller naming a session asks Lookup, which reads the record and
-// judges it together.
+// EntryState is entry's state on this registry's windows, as of now, for a caller holding a record
+// it read itself: a role resolution's holder record, from the cache or the bucket alike
+// (roles.ResolveHolder), a record a session lookup read from the bucket when the cache held none or
+// one it did not accept, a role predecessor's record read from the bucket stream's leader, and the
+// registration GET /v1/registry/<id> answers. A caller naming a session asks Lookup, which reads
+// the record and judges it together.
 func (r *SessionRegistry) EntryState(entry SessionEntry) State {
 	return r.stateOf(entry, r.now())
 }
@@ -1054,17 +1055,18 @@ func (r *SessionRegistry) CacheSize() int {
 	return r.cache.Len()
 }
 
-// LiveCount returns the number of live sessions GET /v1/sessions would list, counted under the
-// shared lock with no allocation: the rows that read live at the moment judgedAtLocked names, as
-// the listing with AtStaleEpisodeStart judges them, for the envoy_active_sessions gauge. It
-// counts no unresponsive row, whatever the bucket's maximum age is — with a maximum age far longer
-// than the live window, the rows that have not expired are every row the bucket holds, and
-// counting those would report a box full of stalled sessions as a box full of working ones.
-func (r *SessionRegistry) LiveCount() int {
+// LiveCount returns the number of live sessions List would answer under the same options, counted
+// under the shared lock with no list built: the rows that read live at the moment the options name
+// (judgedForLocked). It counts no unresponsive row, with or without IncludeUnresponsive, whatever
+// the bucket's maximum age is — with a maximum age far longer than the live window, the rows that
+// have not expired are every row the bucket holds, and counting those would report a box full of
+// stalled sessions as a box full of working ones.
+func (r *SessionRegistry) LiveCount(include ...ListOption) int {
+	opts := listOptions(include)
 	now := r.now()
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	at := r.judgedAtLocked(now)
+	at := r.judgedForLocked(opts, now)
 	live := 0
 	for _, cs := range r.cache.All() {
 		if r.stateOf(cs.entry, at) == Live {
@@ -1793,9 +1795,9 @@ type ListEntry struct {
 	State State `json:"state"`
 }
 
-// ListOption selects which states List and ListByIDs answer for, and the moment they judge each
-// row at. It is an option rather than an argument so that List() stays the live-only listing every
-// caller already writes, and only the caller that wants more names what it wants.
+// ListOption selects which states List and ListByIDs answer for, and the moment they and LiveCount
+// judge each row at. It is an option rather than an argument so that List() stays the live-only
+// listing every caller already writes, and only the caller that wants more names what it wants.
 type ListOption func(*listOpts)
 
 type listOpts struct{ unresponsive, atStaleEpisodeStart bool }
@@ -1807,34 +1809,42 @@ func IncludeUnresponsive() ListOption {
 }
 
 // AtStaleEpisodeStart judges each row at the moment judgedAtLocked names instead of the current
-// time: while the copy is served without following its bucket, the moment it stopped following.
-// The copy cannot see the heartbeats that renewed a session after that moment, so a listing that
-// shows the sessions answering (GET /v1/sessions, with or without its ids filter) keeps listing a
-// session that read live then, until a read completes or the copy passes its stale bound. Its
-// cost is that a session that ended after that moment is listed live too. A caller that acts on a
-// session being live or gone now passes no such option, and neither do Lookup, Get and LastSeen,
-// which always judge at the current time.
+// time: while the copy is served without following its bucket, the moment it stopped following. The
+// copy cannot see the heartbeats that renewed a session after that moment, so a listing that shows
+// the sessions answering keeps listing a session that read live then, until a read completes or the
+// copy passes its stale bound. Its cost is that a session that ended after that moment is listed
+// live too. A caller that acts on a session being live or gone now passes no such option, and
+// neither do Lookup, Get and LastSeen, which always judge at the current time.
 func AtStaleEpisodeStart() ListOption {
 	return func(o *listOpts) { o.atStaleEpisodeStart = true }
 }
 
 // List returns the sessions the in-memory cache holds that are live, each with its state and its
-// last registration, and with IncludeUnresponsive the unresponsive ones as well. A row is judged
-// by its own last registration (StateOf), never by its presence here: a row the copy kept through
-// a re-read is judged again, so a listener refilling its cache no longer leaves a working session
-// out, and a stale copy no longer holds a session live. It is judged at the current time, or with
-// AtStaleEpisodeStart at the moment that option names. A gone row is never listed; the expiry
-// timer and the session reaper are what remove it.
+// last registration, and with IncludeUnresponsive the unresponsive ones as well. A row is judged by
+// its own last registration (StateOf), never by its presence here: a row the copy kept through a
+// re-read is judged again. It is judged at the current time, or with AtStaleEpisodeStart at the
+// moment that option names. A gone row is never listed; the expiry timer and the session reaper are
+// what remove it.
 //
 // It takes only the shared lock and changes nothing. Cache-only: no JetStream round-trips, so it
 // can't hang on a slow KV leader the way the old Keys()+per-key Get() loop did. It never refuses:
 // whether the copy can be served at all is Servable's to say.
 func (r *SessionRegistry) List(include ...ListOption) ([]ListEntry, error) {
-	return r.listed(include, func() int { return r.cache.Len() }, func(add func(string, SessionEntry)) {
-		for key, cs := range r.cache.All() {
-			add(key, cs.entry)
+	opts := listOptions(include)
+	now := r.now()
+	r.mu.RLock()
+	at := r.judgedForLocked(opts, now)
+	entries := make([]ListEntry, 0, r.cache.Len())
+	for key, cs := range r.cache.All() {
+		state := r.stateOf(cs.entry, at)
+		if !opts.includes(state) {
+			continue
 		}
-	}), nil
+		entries = append(entries, ListEntry{SessionID: key, SessionEntry: cs.entry, State: state})
+	}
+	r.mu.RUnlock()
+	sortListEntries(entries)
+	return entries, nil
 }
 
 // ListByIDs returns the cached registrations of the given distinct ids, sorted by SessionID.
@@ -1842,40 +1852,39 @@ func (r *SessionRegistry) List(include ...ListOption) ([]ListEntry, error) {
 // row at the current time or at the moment AtStaleEpisodeStart names, uses the shared lock, makes
 // no bus read, and includes unresponsive sessions only when asked.
 func (r *SessionRegistry) ListByIDs(ids []string, include ...ListOption) ([]ListEntry, error) {
-	return r.listed(include, func() int { return len(ids) }, func(add func(string, SessionEntry)) {
-		for _, id := range ids {
-			if cs, ok := r.cache.Get(id); ok {
-				add(id, cs.entry)
-			}
-		}
-	}), nil
-}
-
-// listed is List's and ListByIDs' one collector. Under the shared lock it picks once the moment
-// every row is judged at - judgedAtLocked's with AtStaleEpisodeStart, the current time otherwise -
-// so one listing never judges two rows at two moments (the watcher's episode can end between two
-// reads of it). Then it judges each row that rows hands to add at that moment, keeps those the
-// options include, and sorts them. capacity sizes the answer under the same lock.
-func (r *SessionRegistry) listed(include []ListOption, capacity func() int, rows func(add func(string, SessionEntry))) []ListEntry {
 	opts := listOptions(include)
 	now := r.now()
+	entries := make([]ListEntry, 0, len(ids))
 	r.mu.RLock()
-	at := now
-	if opts.atStaleEpisodeStart {
-		at = r.judgedAtLocked(now)
-	}
-	entries := make([]ListEntry, 0, capacity())
-	rows(func(id string, entry SessionEntry) {
-		if state := r.stateOf(entry, at); opts.includes(state) {
-			entries = append(entries, ListEntry{SessionID: id, SessionEntry: entry, State: state})
+	at := r.judgedForLocked(opts, now)
+	for _, id := range ids {
+		cs, ok := r.cache.Get(id)
+		if !ok {
+			continue
 		}
-	})
+		state := r.stateOf(cs.entry, at)
+		if !opts.includes(state) {
+			continue
+		}
+		entries = append(entries, ListEntry{SessionID: id, SessionEntry: cs.entry, State: state})
+	}
 	r.mu.RUnlock()
 	sortListEntries(entries)
-	return entries
+	return entries, nil
 }
 
-// listOptions applies the caller's state options to the live-only default.
+// judgedForLocked is the moment List, ListByIDs and LiveCount judge every row at under opts:
+// judgedAtLocked's with AtStaleEpisodeStart, now otherwise. Each picks it once, under the same lock
+// as its rows, so one answer never judges two rows at two moments (the watcher's episode can end
+// between two reads of it). Callers hold r.mu.
+func (r *SessionRegistry) judgedForLocked(opts listOpts, now time.Time) time.Time {
+	if opts.atStaleEpisodeStart {
+		return r.judgedAtLocked(now)
+	}
+	return now
+}
+
+// listOptions applies the caller's options to the default: live rows only, judged at now.
 func listOptions(include []ListOption) listOpts {
 	var opts listOpts
 	for _, option := range include {
