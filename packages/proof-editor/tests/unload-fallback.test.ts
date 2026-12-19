@@ -369,6 +369,22 @@ test("one tab moves kept input at a time where the browser has Web Locks", async
   expect(Object.keys(snapshot(storage))).toEqual([]);
 });
 
+// A page environment whose `navigator.locks` is null rather than absent - happy-dom's is - moves
+// as a browser without Web Locks does, and the byte check keeps a second copy out.
+test("a page whose navigator answers no Web Locks still moves the kept input", async () => {
+  const storage = profileStorage();
+  const artifact = artifactId();
+  const kept = rowsTyped(artifact, 29, " one");
+  const [sample] = kept;
+  if (sample === undefined) throw new Error("rows");
+  writeUnloadFallback(kept, storage, "tab-a");
+  Object.defineProperty(globalThis.navigator, "locks", { configurable: true, value: null });
+  cleanups.push(() => Reflect.deleteProperty(globalThis.navigator, "locks"));
+
+  expect(await moveUnloadFallback(storage)).toEqual({ inMemory: 0, recorded: 1, unrecorded: [] });
+  expect(await recorded(sample)).toBe(true);
+});
+
 // A run whose store fails to open - a browser that refuses the read of its client's last row -
 // keeps its keys for the next load and is answered as unrecorded, for the page to show as not
 // saved, and the move goes on: every other run is moved and its keys go.

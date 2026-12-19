@@ -189,8 +189,10 @@ async function documentHolds(row: UnloadRow): Promise<boolean> {
 export async function moveUnloadFallback(
   storage: Storage = window.localStorage
 ): Promise<MoveOutcome> {
+  // A browser without the Web Locks API has no `locks` (undefined), and some page environments
+  // answer null: either moves without the lock, and the byte check keeps a second copy out.
   const locks = globalThis.navigator?.locks;
-  if (locks === undefined) {
+  if (locks == null) {
     return await moveListedKeys(storage);
   }
   return await locks.request(MOVE_LOCK, () => moveListedKeys(storage));
