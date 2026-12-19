@@ -531,10 +531,20 @@ func (h *harness) markMessage(m *Machine, at time.Time) {
 }
 
 func (s *memStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
+	s.mu.Lock()
+	err := s.failures["AdmitClaim"]
+	s.mu.Unlock()
+	if err != nil {
+		return Claim{}, err
+	}
 	return c, s.PutClaim(ctx, c)
 }
 
-func (s *memStore) CheckLaunch(context.Context, Claim) error { return nil }
+func (s *memStore) CheckLaunch(context.Context, Claim) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.failures["CheckLaunch"]
+}
 
 func (s *memStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error) {
 	s.mu.Lock()

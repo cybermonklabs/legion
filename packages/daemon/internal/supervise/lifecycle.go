@@ -119,8 +119,8 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 //
 // The admission writes the claim as memory holds it, normalized as every claim write is
 // (stored), so one that lands is the repair of any claim write the machine owed
-// (settleOwedWrite). Its failure is put to the rule (writeFailed), but for the tree lifecycle's own
-// answers, which keep their handling: a reserved cleanup, a lifecycle that is absent, its row
+// (settleOwedWrite). Its failure is put to the rule (writeUnanswered), but for the tree lifecycle's
+// own answers, which keep their handling: a reserved cleanup, a lifecycle that is absent, its row
 // missing among them, or one whose cleanup is confirmed is returned as it is, the claim left
 // exactly as it was. A failure the rule owes owes nothing: nothing of this decision has reached
 // memory before the admission lands — the forget, the record of
@@ -174,7 +174,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		return err
 	case err != nil:
 		m.recorded(ctx, err)
-		return m.writeFailed("AdmitClaim", err)
+		return m.writeUnanswered("AdmitClaim", err)
 	}
 	m.confirmWork(c.WorkAdvance)
 	m.rowState = bound.State
@@ -234,33 +234,128 @@ func otherAgent(held, agent plan.AgentID) bool {
 // kept with the retry, as the request's own decision judges it (startHolds), not as the end of the
 // launch's other waits judges the claim's start (startLeftWhileParked): a start whose work the
 // issue left meanwhile leaves the claim as the request found it, with no process started, whatever
-// task the claim holds, and a read that fails is tried again at the probe interval.
+// task the claim holds, and a read that fails is tried again at the probe interval. Before that
+// judge, the window's end settles the claim as the request found it (settle), as the head of the
+// request's own decision did: the head of the timer's decision settled a claim launching, which the
+// read of a production check look passes over.
 //
 // The request is answered with no error, since its launch is the machine's to make now. A wait
 // would leave the launch to the requester, and a request the daemon posts to the machine has none
 // who asks again: the supervisor logs a decision's error and drops the event (internal/daemon's
-// decisionFailed), which is what the boot's spawn of a released launch met. A launching write the
-// window holds back needs nothing of this: its launch is tried again at the probe interval from
-// that try (writeTry, relaunchAtProbe), which is past the window's end already.
+// decisionFailed), which is what the boot's spawn of a released launch met. So where the store
+// does not answer a call of the settle or the revive at the window's end, and no answer decided
+// the launch (launchUnmade, over the state the request found), the revive is made again at the
+// probe interval, as it was asked, and the claim waits launching with no process until the store
+// answers. A launching write the window holds back needs nothing of this: its launch is tried
+// again at the probe interval from that try (writeTry, relaunchAtProbe), which is past the window's
+// end already.
 func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool, start StartWork, newSession string, admitted func()) {
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
 		"request", request, "state", found, "writesWaitUntil", until)
 	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
 		m.claim.State = found
-		switch err := m.startHolds(ctx, start); {
-		case errors.Is(err, ErrStartLeft):
-			m.log.Info("supervise: the start whose launch waited out the window is of work its issue has left; the claim stays as the request found it, with no process started",
-				"state", found, "error", err)
-			return nil
-		case err != nil:
-			m.log.Warn("supervise: the read of the work of the start whose launch waited out the window failed; it is read again at the probe interval",
-				"state", found, "error", err)
-			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, start, newSession, admitted)
-			return nil
+		err := m.settle(ctx)
+		if err == nil {
+			switch held := m.startHolds(ctx, start); {
+			case errors.Is(held, ErrStartLeft):
+				m.log.Info("supervise: the start whose launch waited out the window is of work its issue has left; the claim stays as the request found it, with no process started",
+					"state", found, "error", held)
+				return nil
+			case held != nil:
+				m.log.Warn("supervise: the read of the work of the start whose launch waited out the window failed; it is read again at the probe interval",
+					"state", found, "error", held)
+				m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, start, newSession, admitted)
+				return nil
+			}
+			err = m.revive(ctx, request, exempt, nil, start, newSession, admitted)
 		}
-		return m.revive(ctx, request, exempt, nil, start, newSession, admitted)
+		if m.relaunch != nil || !m.launchUnmade(ctx, err, found) {
+			return err
+		}
+		m.log.Warn("supervise: the store did not answer the launch made at the window's end; trying it again at the probe interval",
+			"request", request, "state", found, "error", err)
+		m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, start, newSession, admitted)
+		return nil
 	})
+}
+
+// endBootRelaunch ends a decision of the boot's relaunch of a launch it released
+// (Machine.bootRelaunching): the relaunch itself (RequestSpawn.Unfinished), or a retry the machine
+// armed for it (waitingRelaunch.boot), err being what the decision answers. Handle calls it as
+// the decision ends, whichever step returned, so a relaunch that a store which did not answer left
+// unmade is made again at the probe interval (relaunchUnmade, relaunchUnfinishedAtProbe), whether
+// the store met it in the row or at the head of the decision (settle). Each retry a decision of the
+// relaunch arms carries the relaunch on, since relaunchLater marks it while bootRelaunching holds
+// (waitingRelaunch.boot), so the decision of that retry ends here too. A relaunch the window after
+// a refused claim write held back to its end is made again by the window's own retry
+// (reviveAfterWindow), which this leaves as it finds it, marked as the relaunch's. A retry another
+// decision armed before stays that decision's. bootRelaunching is cleared last, after the retry
+// this arms is marked.
+func (m *Machine) endBootRelaunch(ctx context.Context, err error) {
+	if !m.bootRelaunching {
+		return
+	}
+	if m.relaunch == nil && m.relaunchUnmade(ctx, err) {
+		m.relaunchUnfinishedAtProbe(err)
+	}
+	m.bootRelaunching = false
+}
+
+// relaunchUnmade is whether err, the answer of a decision of the boot's relaunch of a launch it
+// released, left that launch unmade because the store did not answer, the claim still queued as
+// the boot released it (launchUnmade).
+func (m *Machine) relaunchUnmade(ctx context.Context, err error) bool {
+	return m.launchUnmade(ctx, err, StateQueued)
+}
+
+// launchUnmade is whether err, the answer of a decision that was to launch the claim, left that
+// launch unmade because the store did not answer: err holds a store call that got no answer
+// (storeUnanswered), a claim write the rule owes or a read that failed, and the claim still stands
+// in state, as the launch found it, with no process. An answer is no such failure — a claim write
+// the store refused, which also leaves Machine.refusal for the rebuild that reads the row again,
+// the tree's refusal, a start whose work its issue left, a refusal of the machine's own — and
+// leaves the claim to its next start, even if the settle after that refusal failed its look read
+// or task retirement. A decision the daemon's stop ended is not unmade either, although the stop
+// cuts a store call short as a store that does not answer does: the next boot takes the claim up.
+func (m *Machine) launchUnmade(ctx context.Context, err error, state ClaimState) bool {
+	return errors.As(err, new(storeUnanswered)) && ctx.Err() == nil && m.refusal == nil &&
+		!errors.Is(err, ErrStartLeft) && !treeRefusal(err) && !errors.As(err, new(*RefusedError)) &&
+		m.claim.State == state && m.claim.Locator == nil
+}
+
+// relaunchUnfinishedAtProbe leaves the boot's relaunch of a launch it released, which a store that
+// did not answer left unmade (relaunchUnmade), to be made again at the probe interval
+// (relaunchLater). Nothing else makes it before the next boot: the supervisor logs a failed
+// decision and drops its event (internal/daemon's decisionFailed), and the boot's start of the
+// queued owners passed the claim over for this relaunch (BootRelaunchOwed). Until then the claim
+// waits launching with no process, which BootRelaunchOwed still reads as the boot's relaunch taking
+// its launch up, so no start of the queued owners runs beside it. The retry makes the relaunch over
+// the claim as the boot released it, queued with its relaunch owed (bootRelaunchOwed): it settles
+// that claim first, as the head of the boot's own decision settled it (settle), since the head of
+// the retry's decision settled a claim launching, which the read of a production check look passes
+// over; and its launch is judged as the boot's own relaunch judges it (startLeftWhileParked). Its
+// decision ends as this one's did (endBootRelaunch), so a retry the store again does not answer, in
+// the settle or the relaunch, waits the probe interval again. The wait is memory only: a restart
+// finds the claim queued, and the boot's start of the queued owners starts it.
+func (m *Machine) relaunchUnfinishedAtProbe(err error) {
+	m.log.Warn("supervise: the store did not answer the boot's relaunch of a launch the previous daemon left; trying it again at the probe interval",
+		"error", err)
+	m.relaunchLater(m.deps.Timeouts.Probe, WakeLaunch, func(ctx context.Context) error {
+		m.claim.State, m.bootRelaunchOwed = StateQueued, true
+		defer func() { m.bootRelaunchOwed = false }()
+		if err := m.settle(ctx); err != nil {
+			return err
+		}
+		return spawn(m, ctx, RequestSpawn{Claim: m.claim.Token, Unfinished: true})
+	})
+}
+
+// treeRefusal is whether err is the tree's own refusal of a claim's admission or launch: its
+// cleanup reserved, the claim's epoch stale, its lifecycle closed or absent.
+func treeRefusal(err error) bool {
+	return errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrEpochStale) ||
+		errors.Is(err, treelifecycle.ErrLifecycleClosed) || errors.Is(err, treelifecycle.ErrLifecycleAbsent)
 }
 
 // checkLaunch is the lifecycle recheck every launch makes first: a claim whose tree cleanup is
@@ -349,11 +444,15 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // A claim that keeps its process keeps it as it stands. Only the tree's own refusal ends the
 // start it was owed: reserved cleanup, a stale epoch, a closed lifecycle or an absent lifecycle.
 // That cancellation is written alone (persistSpentStart), so no restart restores its queue time
-// for unrelated work. A store that did not answer leaves the start owed for the next report.
+// for unrelated work. A store that did not answer leaves the start owed for the next report. Such a
+// claim, and a claim that runs nothing, answers the check's failure as the store's that did not
+// answer (storeUnanswered), and the tree's refusal as it is.
 func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
-		if (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrEpochStale) ||
-			errors.Is(err, treelifecycle.ErrLifecycleClosed) || errors.Is(err, treelifecycle.ErrLifecycleAbsent)) && m.spendStart() {
+		if !treeRefusal(err) {
+			return storeUnanswered{err}
+		}
+		if m.spendStart() {
 			return errors.Join(err, m.persistSpentStart(ctx))
 		}
 		return err
@@ -447,6 +546,10 @@ type waitingRelaunch struct {
 	// (waitOutLaunchFailures), which a retry a person or the controller asks puts the hold back
 	// at where it launched nothing (retryHeldLaunch); the zero time for every other retry.
 	until time.Time
+	// boot is whether a decision of the boot's relaunch of a launch it released armed the retry,
+	// so the decision that tries it again is one of that relaunch too: relaunchLater reads it off
+	// Machine.bootRelaunching as it arms the retry (endBootRelaunch).
+	boot bool
 }
 
 // relaunchLater leaves a claim whose process is already let go waiting launching with no process,
@@ -457,9 +560,12 @@ type waitingRelaunch struct {
 // round, each at its own minute (startWaitsForStore, startWaitsForPodRound), a row the rebuild
 // after a refused claim write found naming a launch no process carries, at the probe interval
 // (rebuild), a request's revive the window after a refused claim write held back, at the
-// window's end (reviveAfterWindow), and a launch held for its claim's failed launches, at the
-// moment the oldest of them is an hour old (waitOutLaunchFailures). Nothing else would relaunch
-// such a claim before a restart, which takes it up from what the store last holds.
+// window's end and again at the probe interval where the store did not answer it there
+// (reviveAfterWindow), the boot's relaunch of a launch it released that a store that
+// did not answer left unmade, at the probe interval (relaunchUnfinishedAtProbe), and a launch held
+// for its claim's failed launches, at the moment the oldest of them is an hour old
+// (waitOutLaunchFailures). Nothing else would relaunch such a claim before a restart, which takes
+// it up from what the store last holds.
 //
 // kind is the wake kind of the launch relaunch retries, recorded with it. A retry of a launch of
 // the stale-plugin lane is that lane's launch still owed, so the machine keeps the credit of the
@@ -489,12 +595,15 @@ type waitingRelaunch struct {
 //     launch they retry, and their retries restore no intent: each waits on a fault outside the
 //     daemon, on a pod's round or on the hour of a claim's failed launches, which can take hours or
 //     takes one, and a credit held that long would stop the lane.
-//   - rebuild and reviveAfterWindow pass WakeLaunch: the rebuild has given back the plugin intent
-//     with everything else the refused decision held (giveBackHeld), and a request's revive
-//     restores none.
+//   - rebuild, reviveAfterWindow and relaunchUnfinishedAtProbe pass WakeLaunch: the rebuild has
+//     given back the plugin intent with everything else the refused decision held (giveBackHeld),
+//     and neither a request's revive nor the boot's relaunch restores one.
+//
+// The retry is the boot's relaunch's where a decision of that relaunch arms it
+// (Machine.bootRelaunching, waitingRelaunch.boot), and every other decision's retry is its own.
 func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func(context.Context) error) {
 	m.claim.State = StateLaunching
-	m.relaunch = &waitingRelaunch{retry: relaunch, kind: kind}
+	m.relaunch = &waitingRelaunch{retry: relaunch, kind: kind, boot: m.bootRelaunching}
 	m.arm(TimerRelaunch, wait, "")
 }
 
@@ -502,10 +611,12 @@ func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func
 // it was first made, charged as that call charges it. The retry is taken off the machine first, so
 // the end of this decision holds the credit of a launch of the stale-plugin lane only for what
 // this retry leaves owed: the wake its launch leaves on the machine, in the pacing or held by a
-// gate, or a retry of its own (laneLaunchOwed).
+// gate, or a retry of its own (laneLaunchOwed). A retry of the boot's relaunch makes this decision
+// one of that relaunch (waitingRelaunch.boot, endBootRelaunch).
 func relaunchAgain(m *Machine, ctx context.Context, _ Event) error {
 	relaunch := m.relaunch
 	m.relaunch = nil
+	m.bootRelaunching = relaunch.boot
 	return relaunch.retry(ctx)
 }
 

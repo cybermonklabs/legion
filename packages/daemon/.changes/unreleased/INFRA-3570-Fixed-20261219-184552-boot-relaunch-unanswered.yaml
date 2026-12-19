@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+    A restarted daemon relaunches each launch the previous daemon began and never finished. Where
+    the database did not answer one of that relaunch's calls, the role stayed queued with no
+    process until its next start or the next restart. The calls are the relaunch's admission and
+    the write of a taken-back task that goes with it, the tree lifecycle check, the read of whether
+    the role holds its session where the relaunch leaves that session, and the read of the
+    production check look that the role's task names or the retirement of that task. The daemon
+    now tries the relaunch again every `probe_interval_seconds` until the database answers, with the
+    role waiting `launching` meanwhile, and writes no start of its own for it. The same holds for a
+    launch that the window after a refused claim write held back to its end, whatever asked for it:
+    a workflow start, a person's or the controller's retry, or the boot's relaunch. Such a request
+    was already answered, so where the database did not answer the launch at the window's end, the
+    role stayed queued or failed as the request found it; the daemon now settles the role again
+    there and tries the launch again every `probe_interval_seconds`. A refusal is still not
+    retried, even when a later call of the same launch gets no answer, such as retiring the refused
+    start's old task. New log lines: `supervise: the store did not answer the boot's relaunch of a
+    launch the previous daemon left; trying it again at the probe interval` and `supervise: the
+    store did not answer the launch made at the window's end; trying it again at the probe
+    interval`.
+time: 2026-12-19T18:45:52Z
+custom:
+    Issue: INFRA-3570

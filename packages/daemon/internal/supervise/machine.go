@@ -2342,14 +2342,22 @@ type Machine struct {
 	relaunch *waitingRelaunch
 	// bootRelaunchOwed is whether the boot released this claim's unfinished launch
 	// (ReleaseUnfinishedLaunch) and its relaunch of that launch (RequestSpawn.Unfinished) is still
-	// to be decided. The decision of that relaunch clears it, whatever it makes of it. A relaunch
-	// decided with the claim left queued (an admission the store failed without refusing it, or a
-	// refusal of the tree's lifecycle) leaves nothing to launch the claim but the desired state's
-	// next start: the supervisor drops a failed decision's event (internal/daemon's
-	// decisionFailed). It is published with the claim (publishedView), and SignOffLaunchOwed,
-	// BootRelaunchOwed and startLeftWhileParked read it. It is memory only: a restart restores the
-	// claim launching with no process.
+	// to be decided. The decision of that relaunch clears it, whatever it makes of it. A relaunch a
+	// store that did not answer left unmade leaves the claim launching with no process, and is made
+	// again at the probe interval over the claim as the boot released it, this mark set again for
+	// that decision (relaunchUnfinishedAtProbe). A relaunch decided with the claim left queued (a
+	// refusal of the tree's lifecycle, of the store or of the machine, or a start whose work its
+	// issue left) leaves nothing to launch the claim but the desired state's next start: the
+	// supervisor drops a failed decision's event (internal/daemon's decisionFailed). It is published
+	// with the claim (publishedView), and SignOffLaunchOwed, BootRelaunchOwed and
+	// startLeftWhileParked read it. It is memory only: a restart restores the claim launching with
+	// no process.
 	bootRelaunchOwed bool
+	// bootRelaunching is whether the decision in flight is one of the boot's relaunch of a launch
+	// it released: the relaunch itself (RequestSpawn.Unfinished), or a retry the machine armed for
+	// it (waitingRelaunch.boot, relaunchAgain). It is set as that decision starts and cleared as it
+	// ends (endBootRelaunch).
+	bootRelaunching bool
 	// bootReleaseRefused is whether the boot's release of this claim's unfinished launch
 	// (ReleaseUnfinishedLaunch) met a claim write the store refused, so the boot holds the claim
 	// with the place it took for it in the pacing and tries the release again at each orphan
@@ -2949,15 +2957,23 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	// to be decided past it (bootRelaunchOwed): the claim's state then says whether its launch is
 	// still owed (SignOffLaunchOwed).
 	if request, ok := ev.(RequestSpawn); ok && request.Unfinished {
+		m.bootRelaunching = true
 		defer func() { m.bootRelaunchOwed = false }()
 	}
-	// Registered after every other defer of the decision, so it runs first of them.
+	// Registered after every other defer of the decision but the boot relaunch's below, so it runs
+	// after that one alone.
 	defer func() {
 		if m.refusal != nil && !errors.Is(err, m.refusal.err) {
 			err = errors.Join(err, m.refusal.err)
 		}
 		m.settleRefusal(ctx)
 	}()
+	// A decision of the boot's relaunch, the relaunch itself or a retry armed for it
+	// (bootRelaunching), ends at endBootRelaunch whichever step returns first, so a relaunch the
+	// store left unmade at the head of the decision is made again as one it left unmade in the row
+	// is. Registered last, so it runs first of every defer, and reads a refusal before the
+	// refusal's rebuild replaces what the decision left.
+	defer func() { m.endBootRelaunch(ctx, err) }()
 	m.decide(ev)
 	if token := claimOf(ev); token != m.claim.Token {
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
@@ -3760,12 +3776,13 @@ func (m *Machine) SignOffLaunchOwed() bool {
 // boot's release of that launch commits (ReleaseUnfinishedLaunch publishes at its unlock, after the
 // store has taken the claim queued), and once the release is published, while the boot's relaunch
 // of it is still to be decided (bootRelaunchOwed). Any other claim that stands launching with no
-// process has a launch in flight, so a launch is owed to it too. The workflow's start of the queued
-// owners at the boot reads it (internal/daemon's bootRelaunches, workflow.Config.BootRelaunches)
-// and writes no start row for such a claim: a start row run beside the relaunch would be a second
-// start of the one launch, which waits on that launch's decision under the claim's lock (StartedBy)
-// while holding its lane of the outbox, and which, until it runs, keeps the claim's ready from
-// giving the worker its phase's task.
+// process has a launch in flight, so a launch is owed to it too, and a relaunch of the boot's that
+// a store did not answer waits so for its retry (relaunchUnfinishedAtProbe). The workflow's start
+// of the queued owners at the boot reads it (internal/daemon's bootRelaunches,
+// workflow.Config.BootRelaunches) and writes no start row for such a claim: a start row run beside
+// the relaunch would be a second start of the one launch, which waits on that launch's decision
+// under the claim's lock (StartedBy) while holding its lane of the outbox, and which, until it
+// runs, keeps the claim's ready from giving the worker its phase's task.
 func (m *Machine) BootRelaunchOwed() bool {
 	p := m.view.Load()
 	return p.bootRelaunchOwed || p.Claim.UnfinishedLaunch()
@@ -7599,13 +7616,13 @@ func (m *Machine) wroteCarried() {
 // otherwise. The store calls that write the claim row by themselves — an admission (revive), a
 // release of session names — call it first, so no such write lands the claim beside a delivery
 // the store still holds confirmed. putClaim carries the delivery itself. Its failure is put to the
-// rule (writeFailed), and an owed one keeps the obligation, so the next claim write carries the
+// rule (writeUnanswered), and an owed one keeps the obligation, so the next claim write carries the
 // delivery still.
 func (m *Machine) writeCarried(ctx context.Context) error {
 	if !m.carriesPending() {
 		return nil
 	}
-	return m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))
+	return m.writeUnanswered(m.pendingWriteMethod(), m.putClaimAndPending(ctx))
 }
 
 // putDelivery writes one delivery of this claim under the claim-write deadline, as putClaim

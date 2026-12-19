@@ -1476,8 +1476,9 @@ func fillTable(t *builder) {
 	t.ignore(onProbeTimer, noProcess, processless...)
 
 	// A request's revive the window after a refused claim write held back is made over the claim as
-	// the request found it (reviveAfterWindow), so an admission the tree lifecycle refuses leaves it
-	// queued or failed, as it was.
+	// the request found it (reviveAfterWindow), and the boot's relaunch a store that did not answer
+	// left unmade over the claim as the boot released it (relaunchUnfinishedAtProbe), so an admission
+	// the tree lifecycle refuses leaves it queued or failed, as it was.
 	t.row(onRelaunchTimer, "the waiting relaunch is tried again", relaunchAgain,
 		[]ClaimState{StateFailed, StateQueued}, StateLaunching)
 	t.ignore(onRelaunchTimer, "no relaunch is waiting", StateQueued, StateShimConnected, StateRegistered,
@@ -3527,7 +3528,10 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 // that launched before) recording a session it does not hold is refused the spawn that would resume
 // it (resumeRefusal), before anything of the claim changes. A claim never launched is not asked:
 // its launch runs into the hold's refusal at start, which charges the launch to its budget and
-// names the refusal as its start failure (acceptance of #4220).
+// names the refusal as its start failure (acceptance of #4220). The boot's relaunch that a store
+// which did not answer left unmade answers the store's failure, and the machine makes it again at
+// the probe interval as the decision ends (handle, endBootRelaunch): no outbox row retries it, as
+// one retries a workflow start's spawn.
 func spawn(m *Machine, ctx context.Context, ev Event) error {
 	spawn, start := ev.(RequestSpawn), m.claim.Start
 	if !spawn.Unfinished {

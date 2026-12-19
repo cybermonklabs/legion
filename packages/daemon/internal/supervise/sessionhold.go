@@ -768,7 +768,9 @@ func IsSessionHeldElsewhere(err error) bool {
 // daemon, since a pod or pane stopped by hand is relaunched under the same id (Machine.died).
 //
 // The lookup is one bounded call (Timeouts.RPC) inside the decision, on a claim with no process,
-// so nothing else of this claim waits behind it but whoever asked.
+// so nothing else of this claim waits behind it but whoever asked. Where the store does not answer
+// whether the claim holds its session, the failure is returned as one it did not answer
+// (storeUnanswered).
 func (m *Machine) mayForget(ctx context.Context, request string) error {
 	session := m.claim.Session
 	if session == "" {
@@ -780,7 +782,7 @@ func (m *Machine) mayForget(ctx context.Context, request string) error {
 	}
 	var refusal claim.Refusal
 	if !errors.As(err, &refusal) {
-		return fmt.Errorf("%s: ask whether %s holds session %s before clearing it: %w", request, m.claim.Token, session, err)
+		return storeUnanswered{fmt.Errorf("%s: ask whether %s holds session %s before clearing it: %w", request, m.claim.Token, session, err)}
 	}
 	if m.deps.RoleHolder == nil {
 		return nil

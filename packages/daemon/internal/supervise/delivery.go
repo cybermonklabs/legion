@@ -2265,7 +2265,7 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 // so the repair at the claim's next decision makes Store.RetireDelivery, which deletes the delivery
 // the row still holds, rather than a write of the claim alone, which would leave it there for a
 // restart to send again. The decision still fails with the error, as every decision whose write is
-// owed does.
+// owed does, answered as one the store did not answer (storeUnanswered).
 //
 // A retirement that landed is the repair of any claim write the machine owed: the store wrote
 // the claim beside the delete, so the row is no longer behind memory (settleOwedWrite), and a
@@ -2358,7 +2358,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 		m.owedWrite.completion = completion
 		m.owedWrite.retire = p.ID
 		m.recorded(ctx, err)
-		return err
+		return storeUnanswered{err}
 	}
 	m.retirementLanded(ctx, retired.State)
 	return nil
@@ -2874,7 +2874,8 @@ func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
 // the look fence answers that its look ended (lookHolds), unless a send is in flight, as
 // RetireLookTask keeps a task then (ErrTaskSending). Only such a task in those two states is put
 // to the fence, so the decisions of a working, idle or ready claim read nothing more. A read that
-// fails retires nothing and fails the decision, and the next decision reads the fence again.
+// fails retires nothing and fails the decision as one the store did not answer (storeUnanswered),
+// and the next decision reads the fence again.
 func (m *Machine) settle(ctx context.Context) error {
 	p := m.claim.Pending
 	if p == nil {
@@ -2899,7 +2900,7 @@ func (m *Machine) settle(ctx context.Context) error {
 		}
 		holds, err := m.lookHolds(ctx, *p)
 		if err != nil {
-			return err
+			return storeUnanswered{err}
 		}
 		if holds {
 			return nil
