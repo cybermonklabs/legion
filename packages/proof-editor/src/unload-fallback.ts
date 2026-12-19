@@ -81,8 +81,12 @@ export function writeUnloadFallback(
 /** The row a kept value holds, or `undefined` where it holds no row of this form. */
 function rowOf(value: string | null): UnloadRow | undefined {
   try {
-    const row = JSON.parse(value ?? "") as Record<string, unknown>;
-    const document = row.document as Record<string, unknown> | undefined;
+    const parsed: unknown = JSON.parse(value ?? "");
+    if (typeof parsed !== "object" || parsed === null) {
+      return undefined;
+    }
+    const row = parsed as Record<string, unknown>;
+    const document = row.document;
     if (
       typeof row.artifactId !== "string" ||
       typeof row.at !== "number" ||
@@ -92,8 +96,13 @@ function rowOf(value: string | null): UnloadRow | undefined {
       !(row.login === undefined || typeof row.login === "string") ||
       !(
         document === undefined ||
-        ((document.issue === null || typeof document.issue === "string") &&
+        (typeof document === "object" &&
+          document !== null &&
+          "issue" in document &&
+          (document.issue === null || typeof document.issue === "string") &&
+          "name" in document &&
           typeof document.name === "string" &&
+          "slug" in document &&
           typeof document.slug === "string")
       )
     ) {

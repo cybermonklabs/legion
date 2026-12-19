@@ -364,36 +364,40 @@ var (
 // route declared WritesContent takes delete_count (openAPIMultipartSchemaFor): an agent's
 // conversation holds no document a count could judge.
 var openAPIMultipartSchema = map[string]any{
-	"type": "object",
-	"properties": map[string]any{
-		"file": map[string]any{
-			"type": "string", "format": "binary",
-			"description": "the uploaded bytes; its kind is read from them, whatever the part declares",
-		},
-		"name": map[string]any{
-			"type":        "string",
-			"description": "the artifact's name, trimmed",
-		},
-		"summary": map[string]any{
-			"type":        "string",
-			"description": "what this version changed, trimmed",
-		},
-		"actor": map[string]any{
-			"type":        "string",
-			"description": "the acting session as one JSON object, as the JSON body's `actor` field",
-		},
-		"precondition": map[string]any{
-			"type": "string",
-			"description": "the base this upload replaces as one JSON object, as the JSON body's " +
-				"`precondition` field",
-		},
-		contracts.DispatchUploadSourceField: map[string]any{
-			"type": "string",
-			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
-				"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
-		},
+	"type":       "object",
+	"properties": openAPIMultipartProperties,
+	"required":   []any{"file"},
+}
+
+// openAPIMultipartProperties is openAPIMultipartSchema's parts, held in a variable of its own so
+// openAPIMultipartSchemaFor clones them as the map they are, with no type assertion.
+var openAPIMultipartProperties = map[string]any{
+	"file": map[string]any{
+		"type": "string", "format": "binary",
+		"description": "the uploaded bytes; its kind is read from them, whatever the part declares",
 	},
-	"required": []any{"file"},
+	"name": map[string]any{
+		"type":        "string",
+		"description": "the artifact's name, trimmed",
+	},
+	"summary": map[string]any{
+		"type":        "string",
+		"description": "what this version changed, trimmed",
+	},
+	"actor": map[string]any{
+		"type":        "string",
+		"description": "the acting session as one JSON object, as the JSON body's `actor` field",
+	},
+	"precondition": map[string]any{
+		"type": "string",
+		"description": "the base this upload replaces as one JSON object, as the JSON body's " +
+			"`precondition` field",
+	},
+	contracts.DispatchUploadSourceField: map[string]any{
+		"type": "string",
+		"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
+			"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
+	},
 }
 
 // openAPIMultipartSchemaFor is the upload form of a route: openAPIMultipartSchema, with
@@ -402,7 +406,7 @@ func openAPIMultipartSchemaFor(writesContent bool) map[string]any {
 	if !writesContent {
 		return openAPIMultipartSchema
 	}
-	properties := maps.Clone(openAPIMultipartSchema["properties"].(map[string]any))
+	properties := maps.Clone(openAPIMultipartProperties)
 	properties["delete_count"] = map[string]any{
 		"type": "integer", "minimum": 0,
 		"description": "the document's count of deletes the file was made at, as the JSON body's " +
