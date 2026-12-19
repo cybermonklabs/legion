@@ -698,13 +698,11 @@ func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 	t.Parallel()
 	// Finite fallbacks when the test binary has no deadline (-timeout 0).
 	firstTTL := time.Minute
-	maxAge := 24 * time.Hour
+	maxAge := 3 * time.Minute
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		left := max(end.Sub(testwait.Now()), 0)
-		// maxAge is what is left of the bounded run plus a minute, so it outlasts the run, the 30 s
-		// cleanup margin past GiveUpAt included. firstTTL is half of what is left, held between a
+		// firstTTL is half of what is left, held between a
 		// second and a minute, so it is positive and always below maxAge.
-		maxAge = left.Truncate(time.Second) + time.Minute
 		firstTTL = min(time.Minute, max(time.Second, left.Truncate(time.Second)/2))
 	}
 	client := setupNATS(t)
