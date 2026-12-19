@@ -307,7 +307,9 @@ func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number i
 	if err != nil {
 		t.Fatalf("encode the envelope: %v", err)
 	}
-	ack, err := js.Publish(envelope.Topic, data, natsgo.MsgId(delivery))
+	// Under the test's give-up, not nats.go's 5 s MaxWait, which a loaded machine's acknowledgement
+	// can pass (connectEventPublisher).
+	ack, err := js.Publish(envelope.Topic, data, natsgo.MsgId(delivery), natsgo.Context(testwait.Context(t)))
 	if err != nil {
 		t.Fatalf("publish %s: %v", envelope.Topic, err)
 	}
