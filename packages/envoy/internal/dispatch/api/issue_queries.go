@@ -551,15 +551,23 @@ const (
 // issueListFilterTermsAfterLabel are issueListFilterTerms after the label's arm.
 const issueListFilterTermsAfterLabel = `
 		  and ` + issueListOpenFilter + `
-		  and ((cardinality($7::smallint[]) = 0 and not $8::boolean)
+		  and ` + issueListPriorityFilter + `
+		  and ` + issueListClosedFilter + `
+		  and ` + issueListAdvancesFilter
+
+// issueListPriorityFilter is the priority arm ($7 the levels, $8 none) over the issue's own
+// priority and the terms that resolve the ones it inherits, and issueListAdvancesFilter the
+// advances arm ($11 to $13, $15 own) over the terms of the issues that advance a priority.
+const (
+	issueListPriorityFilter = `((cardinality($7::smallint[]) = 0 and not $8::boolean)
 		       or i.priority = any($7::smallint[])
 		       or i.key in (select key from priority_inherited where priority = any($7::smallint[]))
-		       or ($8::boolean and i.priority is null and i.key not in (select key from priority_inherited)))
-		  and ` + issueListClosedFilter + `
-		  and ((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
+		       or ($8::boolean and i.priority is null and i.key not in (select key from priority_inherited)))`
+	issueListAdvancesFilter = `((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
 		       or (not $15::boolean and (i.key in (select key from advancing where named or $13::boolean)
 		           or ($12::boolean and i.key not in (select key from advancing))))
 		       or ($15::boolean and i.key in (select key from advances_originating where named or $13::boolean)))`
+)
 
 // issueListFiltersV2Parameters is the last parameter the filters of GET /api/v2/issues bind
 // (issuePlainFiltersV2).

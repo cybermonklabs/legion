@@ -52,11 +52,13 @@ var priorityListRequests = []priorityListRequest{
 // the same request for open work alone (`&open=true`), the first request's first page of 50, and
 // that page as GET /api/v2/issues answers it, to 200 ms at the 90th percentile under each of the
 // two plans a connection runs a statement with (speedCustomPlans): the generic plan every run
-// after the fifth may take, and the plan made for its arguments. Each plan is forced on the
-// connection (newForcedPlan), so the plan measured is the one named whatever Postgres would
-// choose, and the connection runs with JIT off, as production's Cloud SQL does. The corpus is
-// production's counts (seedListCorpus), whose largest priority holds listCorpusLargest issues,
-// listCorpusLargestOpen of them open, so the open list reads fewer rows than the list, as
+// after the fifth may take, and the plan made for its arguments. The /api/v2 page is read under
+// the plan made for its arguments alone: its transaction plans for its values whatever the
+// connection's plan_cache_mode (inPlainReadSnapshot), so it never runs a generic plan. Each plan is
+// forced on the connection (newForcedPlan), so the plan measured is the one named whatever
+// Postgres would choose, and the connection runs with JIT off, as production's Cloud SQL does. The
+// corpus is production's counts (seedListCorpus), whose largest priority holds listCorpusLargest
+// issues, listCorpusLargestOpen of them open, so the open list reads fewer rows than the list, as
 // production's 989 open of 2,210 do.
 //
 // The reads are timed as the server answers them, sign-in and encoding included, on a server
@@ -80,6 +82,9 @@ func TestAPriorityListAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
 		t.Run(plan.name, func(t *testing.T) {
 			forced := newForcedPlan(t, corpus.database, plan.mode)
 			for _, request := range priorityListRequests {
+				if request.v2 && plan.mode == "force_generic_plan" {
+					continue
+				}
 				t.Run(request.name, func(t *testing.T) {
 					measurePriorityList(t, corpus, forced, request, plan.name)
 				})

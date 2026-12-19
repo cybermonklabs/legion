@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -232,10 +233,7 @@ func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) fo
 	if err := connection.QueryRow(ctx, "select current_setting('jit'), current_setting('plan_cache_mode')").Scan(&reading.jit, &reading.mode); err != nil {
 		t.Fatalf("read the connection's settings: %v", err)
 	}
-	if err := connection.QueryRow(ctx, "select generic_plans, custom_plans from pg_prepared_statements where statement = $1",
-		statement.sent).Scan(&reading.generic, &reading.custom); err != nil {
-		t.Fatalf("read how the connection planned the listing: %v", err)
-	}
+	reading.generic, reading.custom = plannedRuns(t, connection, statement)
 	ran, other := reading.custom, reading.generic
 	if p.mode == "force_generic_plan" {
 		ran, other = reading.generic, reading.custom
@@ -268,6 +266,20 @@ func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) fo
 		t.Fatalf("the listing's plan under %s reads no shared buffer: the plan was not read, so nothing was measured", p.mode)
 	}
 	return reading
+}
+
+// plannedRuns answers how many runs of statement the session q reads in planned under a generic
+// plan and how many under a plan made for their values, by the text the server sent
+// (statement.sent), which is what pg_prepared_statements holds.
+func plannedRuns(t *testing.T, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, statement speedStatement) (generic, custom int64) {
+	t.Helper()
+	if err := q.QueryRow(context.Background(), "select generic_plans, custom_plans from pg_prepared_statements where statement = $1",
+		statement.sent).Scan(&generic, &custom); err != nil {
+		t.Fatalf("read how the connection planned the listing: %v", err)
+	}
+	return generic, custom
 }
 
 // buffers is the shared buffers the whole plan accessed, hit and read: the top node's, which

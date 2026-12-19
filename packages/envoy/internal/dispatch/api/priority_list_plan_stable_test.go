@@ -25,7 +25,9 @@ const (
 // whose one-issue estimate made the listing's joins loop (issueListFilters), a request reads at
 // most twice the shared buffers it reads on the plan made for its arguments. Buffers are what the
 // plan reads, not how fast the machine reads them, so the bound holds on any box and under the
-// race detector.
+// race detector. A plain /api/v2 read never runs its generic plan: its transaction plans every
+// statement for its values whatever the connection's plan_cache_mode (inPlainReadSnapshot), so its
+// requests are held to that instead.
 //
 // Two of the requests are on the seed of cmd/dispatch-seed --scale 1 (ten projects, the largest of
 // 8,000 issues) that the database DISPATCH_BENCH_DATABASE_URL names holds: the seed takes about an
@@ -41,18 +43,20 @@ const (
 // API caller (no `own`, with `open`), the second also as GET /api/v2/issues answers it, the
 // largest priority's pinned issues of two projects updated before a bound, which only /api/v2 can
 // ask (a project named twice, updated_to), and two pages of 250 of priority 0 on /api/v2, across
-// projects and in one project. Each /api/v2 request is measured twice: by its page's keys read,
-// the plain /api/v2 keys text a request with no route_status sends (issuePlainListingV2Query),
-// which no /api/v1 request sends, and by the count of every issue its filters keep, which such a
-// page sends after its keys in its transaction (plainV2CountTexts).
+// projects and in one project. Each /api/v2 request is read twice: by its page's keys read, the
+// plain /api/v2 keys text a request with no route_status sends (issuePlainListingV2Query), which
+// no /api/v1 request sends, and by the count of every issue its filters keep, which such a page
+// sends after its keys in its transaction (plainV2CountTexts).
 // The test writes nothing to the seeded database but what a test server writes when it starts: its
 // two people.
 //
-// Each request goes through a server whose pool holds one connection under the plan named
+// Each /api/v1 request goes through a server whose pool holds one connection under the plan named
 // (newForcedPlan), warmed (forcedPlan.warm, within planStableWarmBudget), and then the statement it
 // sent, with the arguments it sent, runs under EXPLAIN (ANALYZE, BUFFERS) on that connection. The
 // test prints each request's shared buffers and time on both plans and their ratio, and on a
-// ratio above 2 the three nodes of the generic plan that ran the most times.
+// ratio above 2 the three nodes of the generic plan that ran the most times. Each /api/v2 request
+// goes through a server whose one connection forces the generic plan, and its statement must have
+// run every time under a plan made for its values (requirePlannedForItsValues).
 func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
@@ -61,6 +65,7 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 		database *store.Store
 		target   string
 		texts    []string
+		v2       bool
 	}
 	requests := []planStableRequest{}
 	seed := "not read: " + benchtime.DatabaseURLEnv + " is unset, as CI leaves it, so the two --scale 1 requests are not read"
@@ -79,14 +84,14 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 		}
 		seed = fmt.Sprintf("the largest project of %s, %s, holds %d issues, %d open", benchtime.DatabaseURLEnv, project, issues, open)
 		requests = append(requests,
-			planStableRequest{"the largest project's list", bench, "/api/v1/issues?project=" + project + "&open=true", listingStatements},
-			planStableRequest{"the largest project's list with moves", bench, "/api/v1/issues?project=" + project + "&moved=true", listingStatements})
+			planStableRequest{"the largest project's list", bench, "/api/v1/issues?project=" + project + "&open=true", listingStatements, false},
+			planStableRequest{"the largest project's list with moves", bench, "/api/v1/issues?project=" + project + "&moved=true", listingStatements, false})
 	}
 	t.Logf("%s; seed: %s", corpus.String(), seed)
 	requests = append(requests, planStableRequest{"the priorities page's parked list as the page sends it", corpus.database,
-		"/api/v1/issues?advances=any&own=true&status=backlog&status=icebox&moved=true", listingStatements},
+		"/api/v1/issues?advances=any&own=true&status=backlog&status=icebox&moved=true", listingStatements, false},
 		planStableRequest{"the priorities page's parked list", corpus.database,
-			"/api/v1/issues?advances=any&status=backlog&status=icebox&moved=true&open=true", listingStatements})
+			"/api/v1/issues?advances=any&status=backlog&status=icebox&moved=true&open=true", listingStatements, false})
 	for _, v2 := range []struct{ name, target string }{
 		{"the priorities page's parked list on /api/v2", "/api/v2/issues?advances=any&status=backlog&status=icebox&moved=true&open=true"},
 		{"a priority's pinned issues of two projects on /api/v2",
@@ -94,12 +99,16 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 		{"a page of priority 0 on /api/v2", "/api/v2/issues?priority=0&limit=250"},
 		{"a page of priority 0 of one project on /api/v2", "/api/v2/projects/PRD01/issues?priority=0&limit=250"},
 	} {
-		requests = append(requests, planStableRequest{v2.name, corpus.database, v2.target, listingStatements},
-			planStableRequest{"the count of " + v2.name, corpus.database, v2.target, plainV2CountTexts()})
+		requests = append(requests, planStableRequest{v2.name, corpus.database, v2.target, listingStatements, true},
+			planStableRequest{"the count of " + v2.name, corpus.database, v2.target, plainV2CountTexts(), true})
 	}
 
 	for _, request := range requests {
 		t.Run(request.name, func(t *testing.T) {
+			if request.v2 {
+				requirePlannedForItsValues(t, request.database, request.target, request.texts)
+				return
+			}
 			custom := readPlanStable(t, request.database, request.target, request.texts, "force_custom_plan")
 			generic := readPlanStable(t, request.database, request.target, request.texts, "force_generic_plan")
 			ratio := generic.buffers() / custom.buffers()
@@ -110,6 +119,23 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 					request.target, generic.buffers(), custom.buffers(), ratio, planStableRatio, generic.busiest(3))
 			}
 		})
+	}
+}
+
+// requirePlannedForItsValues sends target through a server whose one connection forces the
+// generic plan, warms it, and holds the one statement of texts the read sent to having run every
+// time under a plan made for its values, as a plain /api/v2 read's transaction plans it.
+func requirePlannedForItsValues(t *testing.T, database *store.Store, target string, texts []string) {
+	t.Helper()
+	forced := newForcedPlan(t, database, "force_generic_plan")
+	began := time.Now()
+	_, statement := requestStatement(t, forced.handler, forced.trace, target, texts)
+	runs := forced.warm(t, target, began, planStableWarmBudget)
+	generic, custom := plannedRuns(t, forced.store.Pool, statement)
+	t.Logf("%s on a connection that forces the generic plan: %d runs under plans made for their values, %d under the generic plan", target, custom, generic)
+	if generic != 0 || custom < int64(runs) {
+		t.Errorf("%s ran %d times under the generic plan and %d under plans made for their values on a connection that forces the generic plan, want all of its %d runs planned for their values",
+			target, generic, custom, runs)
 	}
 }
 
