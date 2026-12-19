@@ -22,11 +22,16 @@ import {
 import { carryWork } from "./structural-carry-types";
 
 /**
- * What `item`, a child of a target, holds where the target's readers read it: live, or inserted
- * and deleted by the transaction, which its writer copied and then removed.
+ * Whether the target's readers read `item` after the transaction: live, or inserted and deleted by
+ * the transaction, which its writer copied and then removed.
  */
+function readAfter(transaction: Y.Transaction, item: Y.Item): boolean {
+  return !item.deleted || addedBy(transaction, item);
+}
+
+/** What `item`, a child of a target, holds where the target's readers read it (`readAfter`). */
 function typeAfter(transaction: Y.Transaction, item: Y.Item): Y.AbstractType<unknown> | undefined {
-  if (item.deleted && !addedBy(transaction, item)) return undefined;
+  if (!readAfter(transaction, item)) return undefined;
   return item.content instanceof Y.ContentType ? item.content.type : undefined;
 }
 
@@ -84,7 +89,7 @@ export function targetLength(reading: Reading, target: Y.XmlElement): number {
     if (type instanceof Y.XmlText) {
       for (let item = type._start; item !== null; item = item.right) {
         carryWork.walked += 1;
-        if (item.deleted && !addedBy(transaction, item)) continue;
+        if (!readAfter(transaction, item)) continue;
         const { content } = item;
         if (content instanceof Y.ContentString) length += characterCount(content.str);
         else if (content instanceof Y.ContentDeleted) length += content.len;
@@ -326,10 +331,10 @@ function targetText(
     return copyLook;
   };
   for (let item = text._start; item !== null; item = item.right) {
+    if (!readAfter(transaction, item)) continue;
     const content = item.content;
     const fresh = addedBy(transaction, item);
     const live = !item.deleted;
-    if (!live && !fresh) continue;
     const { client, clock } = item.id;
     const later = textLater || writtenLater(transaction, item);
     const copied = !fresh || ofCopy(fresh, client, later, replacer);

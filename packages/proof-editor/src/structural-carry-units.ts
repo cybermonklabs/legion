@@ -410,7 +410,7 @@ export class ReplacedUnits {
     );
     if (containerBlockId === undefined || tokens === undefined) return undefined;
     if (!tokens.some(({ own }) => own) && !logged) return;
-    const nodes = tokens.some(({ node, own }) => own && node.kind === "element");
+    const nodes = tokens.some(absentCandidate);
     const attributes: RecordedAttribute[] = [];
     for (const holder of holders) {
       const blockId = this.blockIdBefore(holder);

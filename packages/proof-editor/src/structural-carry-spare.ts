@@ -35,10 +35,6 @@ export class LookCounts {
     return this.total;
   }
 
-  add(key: string, marks: string | undefined): void {
-    this.addMany(key, marks, 1);
-  }
-
   /** Puts `count` of `key` in `marks` in the pool. */
   addMany(key: string, marks: string | undefined, count: number): void {
     let keys = this.counts.get(marks);
@@ -121,11 +117,8 @@ function byRun(
     codes.length = 0;
   };
   const end = () => {
-    try {
-      for (const code of codes) handOn(String.fromCharCode(code), runMarks, TALLIED[code]);
-    } finally {
-      clear();
-    }
+    for (const code of codes) handOn(String.fromCharCode(code), runMarks, TALLIED[code]);
+    clear();
   };
   try {
     fill((key, marks) => {
