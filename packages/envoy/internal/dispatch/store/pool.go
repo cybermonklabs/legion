@@ -428,18 +428,12 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // of the process's hub that settles a mark whose notification no process received among them, so
 // one connection serves it.
 //
-// Each of the three intakes that take their durables over also holds its durable's hold, whose
-// every statement is one statement on a connection of this pool for that statement alone. Two can
-// be in flight per intake at once:
-// the hold's renewal goroutine (duty.Hold's renew, every 5 s, each bounded by the renew interval),
-// and the intake's own goroutine (duty.HoldToken, duty.TryHold, SetToken, Release, one at a time),
-// whose SetToken runs inside the take-over and so needs a connection beside the one its lease is
-// held on. That is six more callers.
-//
-// The CI intake (delivery.CIIntake) holds its durable's hold too, with the same two callers - its
-// own goroutine's TryHold and Release, and the hold's renewal - and no consumer lease, since it
-// never changes its durable, which the webhook listener creates (delivery.ReserveCIIntakeLeases).
-// That is two more callers.
+// Each of the three take-over intakes holds its durable's hold, every statement of which runs alone
+// on a connection of this pool. Two can be in flight per intake at once: the hold's renewal
+// goroutine (duty.Hold's renew, every 5 s, each bounded by the renew interval), and the intake's own
+// goroutine (duty.HoldToken, duty.TryHold, SetToken, Release, one at a time), whose SetToken runs
+// inside the take-over beside its lease's connection. That is six more callers, and the CI intake's
+// hold two more: its renewal and its goroutine, with no take-over (delivery.ReserveCIIntakeLeases).
 //
 // The keyword fill (textversions.Run) holds a hold of its own, search-text-versions-fill, for as
 // long as its process fills the keyword table. Its own goroutine takes and releases the hold and
@@ -464,11 +458,10 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // the check states settler one more, the HNSW freeze one more and the CI intake's hold two more.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections), so a serving
 // process opens at most 130 connections (ConnectionsPerProcess). Three such processes need 390
-// connections against the Dispatch deployment's configured 800. A tier with max_connections=500
-// and three reserved slots admits three processes at that ceiling, not four: 4*130=520 exceeds
-// 497. A tier with 800 admits six (780 of 797), not seven. Count serving, surge and terminating
-// pods and other clients together, and read SHOW max_connections before changing a deployment's
-// replica or roll limits.
+// against the Dispatch deployment's configured 800. A tier with max_connections=500 and three
+// reserved slots admits three processes at that ceiling, not four (4*130=520 exceeds 497); one with
+// 800 admits six (780 of 797), not seven. Count serving, surge and terminating pods and other
+// clients together, and read SHOW max_connections before changing a replica or roll limit.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -736,9 +729,7 @@ var productionPoolSizes = PoolSizes{
 //     takes a second (LeasePoolSize), and the three intakes - the two delivery intakes and the
 //     Legion state intake, which runs with or without the GitHub App - take their durables over
 //     independently, so three connections can be held while all three take-overs wait for a
-//     fourth. The CI intake takes no durable over, and its hold holds one connection for one
-//     statement, never while it waits for another, so it adds none. Every other caller holds one
-//     at a time.
+//     fourth. Every other caller, the CI intake's hold among them, holds one at a time.
 //   - Outbox, 1: the scan and the hold's renewal take turns. Production's second connection is
 //     what keeps a renewal from waiting behind a batch's statement (outboxPoolSize).
 //   - Compaction, 1: one serves one compaction (compactionPoolSize).
