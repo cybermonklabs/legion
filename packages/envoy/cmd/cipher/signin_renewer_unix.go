@@ -44,6 +44,24 @@ func tryRenewerLock(path string, create bool) (release func(), held bool, err er
 	}, false, nil
 }
 
+// lockPendingNotes takes the exclusive flock of the lock file at path, made 0600 where it is not
+// there, waiting while another holds it, and answers the release. Two opens of one file are two
+// locks, so it orders goroutines of one process as it orders processes.
+func lockPendingNotes(path string) (func(), error) {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() {
+		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		f.Close()
+	}, nil
+}
+
 // detach starts cmd in a session of its own, so a hang-up of the caller's terminal and a signal
 // sent to the caller's process group do not reach the renewer.
 func detach(cmd *exec.Cmd) {

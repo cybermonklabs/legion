@@ -270,6 +270,9 @@ type deliveryPipelineQuery struct {
 
 // issueListQuery is GET /api/v1/issues's query: the filters and the offset page.
 type issueListQuery struct {
+	// Order is status, each route's default (the lifecycle status, then rank, creation time and
+	// key), or rank, the one board order across every project (issuelist.SortRank).
+	Order string `query:"order" enum:"status,rank"`
 	// Pinned, `true`, lists the caller's pinned issues; it needs the person scope, the pins
 	// being one person's.
 	Pinned bool `query:"pinned"`
@@ -463,6 +466,18 @@ type inboxQuery struct {
 // myAnswersQuery is GET /api/v1/people/{login}/nodes's offset page.
 // That route takes no history filters or traversal from its caller.
 type myAnswersQuery struct {
+	// Limit is the page size, 1 to 200, default 50.
+	Limit int `query:"limit"`
+	// Offset is where the page starts.
+	Offset int `query:"offset"`
+}
+
+// myAgreementsQuery is GET /api/v1/me/agreements's query: the asks it narrows the caller's marks
+// to, and the page (answers.go's parseMyAnswersPage, as GET /api/v1/me/answers reads it).
+type myAgreementsQuery struct {
+	// Ask is one comma list of at most 200 ask ids; an absent one reads every ask, and a list
+	// given twice, past 200 ids or holding an item that is no ask id is 400 INVALID_QUERY.
+	Ask string `query:"ask"`
 	// Limit is the page size, 1 to 200, default 50.
 	Limit int `query:"limit"`
 	// Offset is where the page starts.

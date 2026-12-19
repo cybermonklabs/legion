@@ -8,17 +8,18 @@ import (
 	"testing"
 )
 
-// sha256Commit and sha256Base are commits of a SHA-256 repository, whose commits, trees and merge
-// bases GitHub names in 64 lowercase hex digits.
+// sha256Commit and sha256Parent are commits of a SHA-256 repository, whose commits, trees and
+// parents GitHub names in 64 lowercase hex digits.
 var (
 	sha256Commit = strings.Repeat("c7", 32)
-	sha256Base   = strings.Repeat("d8", 32)
+	sha256Parent = strings.Repeat("d8", 32)
 )
 
 // TestEachReadOfASHA256RepositoryTakesItsCommits: GitHub names a SHA-256 repository's commits in
 // 64 digits, and each read that answers one takes it as it takes a SHA-1 repository's 40: the head
-// a branch resolves to (Ref), a check run's head (CheckRun) and a merge base (MergeBase). An
-// answer of 63 digits is still refused. Each fails at main, which takes 40 digits alone.
+// a branch resolves to (Ref), a check run's head (CheckRun), and a commit's root tree and parents
+// (GitCommit). An answer of 63 digits is still refused. Each fails where the read takes 40 digits
+// alone.
 func TestEachReadOfASHA256RepositoryTakesItsCommits(t *testing.T) {
 	t.Parallel()
 	t.Run("Ref", func(t *testing.T) {
@@ -40,13 +41,23 @@ func TestEachReadOfASHA256RepositoryTakesItsCommits(t *testing.T) {
 			t.Fatalf("CheckRun = %+v, %v; want the run at %s", run, err, sha256Commit)
 		}
 	})
-	t.Run("MergeBase", func(t *testing.T) {
+	t.Run("GitCommit", func(t *testing.T) {
 		t.Parallel()
-		client := branchServer(t, func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = fmt.Fprint(w, `{"merge_base_commit":{"sha":"`+sha256Base+`"}}`)
-		})
-		if base, err := client.MergeBase(context.Background(), "ghs_installation", "acme", "widgets", sha256Commit); err != nil || base != sha256Base {
-			t.Fatalf("MergeBase = %q, %v; want %s", base, err, sha256Base)
+		tree := strings.Repeat("e9", 32)
+		for _, tc := range []struct {
+			name, parent string
+			whole        bool
+		}{{"a 64-digit parent", sha256Parent, true}, {"a 63-digit parent", sha256Parent[:63], false}} {
+			client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q},"parents":[{"sha":%q}]}`, sha256Commit, tree, tc.parent)
+			})
+			commit, err := client.GitCommit(context.Background(), "installation-token", "acme", "web", sha256Commit)
+			switch {
+			case tc.whole && (err != nil || commit.Tree != tree || len(commit.Parents) != 1 || commit.Parents[0] != sha256Parent):
+				t.Fatalf("%s: GitCommit = %+v, %v; want tree %s and parent %s", tc.name, commit, err, tree, sha256Parent)
+			case !tc.whole && err == nil:
+				t.Fatalf("%s: GitCommit = %+v, want an error", tc.name, commit)
+			}
 		}
 	})
 }

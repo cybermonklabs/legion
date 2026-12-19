@@ -1,4 +1,19 @@
 // Package intake turns durable Envoy notifications and Go API observations into one transactional fact path.
+//
+// Hand-offs. The Envoy listener hands the Legion daemon every message for one of its agents that is
+// not running, in place of refusing or dropping it: a direct send to the agent's session, a publish
+// to its role, and a bus message on its agent topic that no listener delivers. It publishes each
+// one, wrapped as a Handoff, to the retained subject notifications.legion.<P>.agents.<session>
+// (listenerwire.LegionHandoffSubject), P the Legion project token role tokens carry
+// (claim.ProjectToken, not the Dispatch project key) and session the agent session the message is
+// for, with a JetStream message id derived from the envelope's dedupe key, so the copies two
+// listeners publish for one bus message collapse. The notification stream retains
+// notifications.legion.> (packages/envoy/internal/bus/stream.go), and the daemon reads every
+// hand-off of its project through one durable consumer on notifications.legion.<P>.agents.>
+// (OpenHandoffs), which hands each to the answer loop and acknowledges it only once the loop has
+// recorded it; one the loop keeps failing on is delivered again, given up and kept as an intake
+// message is (consumeHandoff). The same shape is the TypeScript contract's LegionAgentHandoffSchema
+// (packages/contracts/src/legion-handoff.ts).
 package intake
 
 import (
@@ -73,8 +88,10 @@ type DispatchIssue struct {
 	// of Dispatch's issues writes them with the rest of the observation (blockers.Mirror), and
 	// nothing else reads them: a decision reads HandedOver.
 	Labels []string
-	// ActorSession is the id of a non-daemon session that wrote a delivered event.
-	// A listing recovers no ActorSession.
+	// ActorSession is the id of a non-daemon session that wrote a delivered event, or, for a
+	// listing, the session that made the status change the listing's preparation read from the
+	// issue's log (the daemon's listedWrite), so the engine sets that change back as it sets back
+	// the change's own event.
 	ActorSession string
 	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
 	// or a listing's recovered status-change actor. The status change's sequence is at or below
@@ -481,10 +498,11 @@ type Handover struct {
 func (f Handover) namedIssue() (string, bool) { return f.Issue, true }
 
 // ChildAdoption is an architect's release of children recorded outside its tree Tree, the root
-// key its grant names: each a root that queued in admission before a person made it a child of
-// Tree, under the Dispatch parent the release read. Admission adopts every one into Tree or, when
-// any cannot join it (workflow's AdoptionRefusal, or Tree is not live), refuses the whole fact and
-// writes nothing.
+// key its grant names, under the Dispatch parent the release read: each a root that queued in
+// admission before a person made it a child of Tree, or a member of a closed or a parked tree,
+// which a parked tree gives up with every record of it beneath that member. Admission adopts every
+// one into Tree or, when any cannot join it (workflow's AdoptionRefusal, or Tree is not live),
+// refuses the whole fact and writes nothing.
 type ChildAdoption struct {
 	Tree     string
 	Children []AdoptedChild
@@ -4173,7 +4191,12 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	defer turn()
 	var result Result
 	all := handlers
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+	// The fact's transaction names read committed rather than taking the database's default level:
+	// a fact's writes that wait on another transaction's write of their row read that row again once
+	// it commits, the claim's message mark of a listener's report among them
+	// (store.MarkClaimMessageTx), and at repeatable read such a write fails to serialize instead. A
+	// join is unchanged by it: an open transaction that names no level is read committed already.
+	if err := store.TransactWith(pg.InClass(ctx, pg.ClassFacts), pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
 		// The turn's release is the fact's first commit hook, so the next fact's turn starts at
 		// this one's COMMIT, as its wait on the fact lock does, and no later hook holds it. The
 		// hooks that must run before the next fact (OnCommitBeforeNextFact) run first within it.

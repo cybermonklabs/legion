@@ -50,8 +50,9 @@ _CHECKOUT_CHECKS = {
     ],
     # "Check every tracked path has a quality class"
     "quality_class_census": ["quality-class-census.sh"],
-    # "Check every image a CI job fetches is a row of .github/ci-images.yaml", the tree mode, which
-    # makes no network read; the package mode is check_ci_images_package (families/images.bzl).
+    # "Check every image a CI job fetches names ghcr.io/cybermonklabs/legion/ci by digest", the tree
+    # mode, which makes no network read; the package mode is check_ci_images_package
+    # (families/images.bzl).
     "check_ci_images_tree": [
         "check-ci-images.sh",
         "tree",
@@ -63,7 +64,8 @@ def tree_checks_targets():
     # Job test-arm64: the private-name check. Its merge-group case runs the pr-title step's script,
     # pr-title-check.sh, with the find-pr-payload.sh that one runs for the payloads, the
     # merge-group-entries.sh that one runs for the group's pull requests, and the
-    # edited-migrations-base.sh that one runs, which fetches through fetch-depth-if-shallow.sh.
+    # edited-migrations-base.sh that one runs, in a checkout the history step
+    # (fetch-main-history.sh) made whole.
     harness_test(
         name = "check_private_names_test",
         src = "check-private-names.test.sh",
@@ -72,7 +74,7 @@ def tree_checks_targets():
             "check-private-names.sh",
             "check-private-names-test-lib.sh",
             "edited-migrations-base.sh",
-            "fetch-depth-if-shallow.sh",
+            "fetch-main-history.sh",
             "find-pr-payload.sh",
             "gh-read.sh",
             "merge-group-entries.sh",
@@ -177,6 +179,7 @@ def tree_checks_targets():
         src = "check-daemon-api-contract.test.sh",
         data = [
             "check-daemon-api-contract.sh",
+            "fetch-main-history.sh",
             "test-lib.sh",
         ],
     )
@@ -213,14 +216,13 @@ def tree_checks_targets():
     )
 
     # Job test-arm64: the Dispatch lint's choice of check or check --exact (fixture git remotes; no
-    # GitHub): dispatch-modules-mode.sh, which the boundary check (:dispatch_boundary) runs first,
-    # fetches through fetch-depth-if-shallow.sh.
+    # GitHub): dispatch-modules-mode.sh, which the boundary check (:dispatch_boundary) runs first.
     harness_test(
         name = "dispatch_modules_mode_test",
         src = "dispatch-modules-mode.test.sh",
         data = [
             "dispatch-modules-mode.sh",
-            "fetch-depth-if-shallow.sh",
+            "fetch-main-history.sh",
             "test-lib.sh",
         ],
     )
@@ -263,8 +265,8 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: "Check no file names the private deployment repository, company, internal host
-    # or tailnet host", over every file git tracks, with the rules the script spells alone
+    # Job test-arm64: "Check no file names the private deployment repository, company or internal
+    # host", over every file git tracks, with the rules the script spells alone
     # (PRIVATE_NAME_PUBLIC_ONLY): no test holds the deployment's term list.
     harness_test(
         name = "check_private_names",
@@ -323,7 +325,8 @@ def tree_checks_targets():
     # is added or renumbered, an entry and its fixture stay, and no file commits a number; then
     # every shell file the change adds or edits with ShellCheck at error severity", each a target of
     # its own. Both compare the change with its base, LEGION_BASE_SHA, which with-legion-base.sh
-    # hands each, after fetching the commit where the checkout lacks it (requires-network); with no
+    # hands each once it has checked that the checkout holds the commit; git fetches a file of the
+    # base that the blobless checkout lacks as it reads it (requires-network). With no
     # LEGION_BASE_SHA each fails, naming it, but where the run carries the no-base fact
     # CI_COMPARISON_KIND=none, which the daemon API contract check reads for its head-only rules.
     harness_test(
@@ -336,7 +339,6 @@ def tree_checks_targets():
         checkout = True,
         data = [
             "check-daemon-api-contract.sh",
-            "fetch-depth-if-shallow.sh",
             "//:tree",
         ],
         env_inherit = [
@@ -350,8 +352,11 @@ def tree_checks_targets():
     )
 
     # ShellCheck runs in the pinned image (shellcheck-changed.sh says which), through the runner's
-    # Docker, which pulls it from the package: requires-network. slow: it measures above 600 s
-    # uncached in .github/ci/test-times.json, so pull requests leave it out.
+    # Docker, which pulls it from the package: requires-network. The script runs one ShellCheck for
+    # each of the machine's CPUs, so the target reserves all four of a leg's runner (cpu:4): Bazel
+    # 8.9.0 counts a CPU request at 0.6 to admit it (ResourceManager.java), so it starts beside at
+    # most one running one-CPU action and starts no other until it ends. Four at once over the
+    # whole tree peaked at 2.8 GB on an arm runner (run 49608249571, job 152772040538).
     harness_test(
         name = "shellcheck_changed",
         timeout = "long",
@@ -362,15 +367,14 @@ def tree_checks_targets():
         ],
         checkout = True,
         data = [
-            "fetch-depth-if-shallow.sh",
             "shellcheck-changed.sh",
             "//:tree",
         ],
         env_inherit = ["LEGION_BASE_SHA"],
         tags = [
+            "cpu:4",
             "no-sandbox",
             "requires-network",
-            "slow",
         ],
     )
 
@@ -386,8 +390,6 @@ def tree_checks_targets():
         checkout = True,
         data = [
             "dispatch-modules-mode.sh",
-            # dispatch-modules-mode.sh fetches the first parent of the run's commit through it.
-            "fetch-depth-if-shallow.sh",
             # The module notes, which check and prove read and prove copies whole.
             "//:dispatch_architecture",
             # The workspace and module files the host go reads, packages/envoy/go.mod among them,
@@ -404,6 +406,8 @@ def tree_checks_targets():
             "//packages/envoy/cmd/dispatch:tree",
             "//packages/envoy/cmd/dispatch-modules:baseline.txt",
             "//packages/envoy/internal/dispatch:tree",
+            # The module the script builds golangci-lint from.
+            "//tools:pinned_golangci_lint",
             # The pin the check reads golangci-lint's version from (GolangciVersion).
             "//tools/quality/internal/tools:golangci.go",
         ],

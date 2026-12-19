@@ -64,6 +64,15 @@ setDefaultTimeout(ROW_TIMEOUT_MS)
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
+
+// Registered before the directory makers: Bun runs a file's `afterEach` hooks in the order they
+// were registered, and a server still running when its directory is removed writes its state back
+// into it (`state/codex-servers/<pid>`), which outlives the row.
+const stops: (() => Promise<void>)[] = []
+afterEach(async () => {
+  for (const stop of stops.splice(0).reverse()) await stop()
+}, 60_000)
+
 const makeDirectory = temporaryDirectories("codex-shared")
 const makePreloadDirectory = temporaryDirectories("codex-read-preload", { root: bunModuleRoot() })
 
@@ -73,11 +82,6 @@ const B = "019b7e21-6c2f-7e3b-8d5a-1c2e3f4a5b6c"
 
 /** A plugin server's entry among the app server's servers (`../src/codex/codex-owner`). */
 const ServerEntry = z.object({ pid: z.number() })
-
-const stops: (() => Promise<void>)[] = []
-afterEach(async () => {
-  for (const stop of stops.splice(0).reverse()) await stop()
-}, 60_000)
 
 /** One registration the listener was sent. */
 interface Registration {
@@ -115,6 +119,25 @@ function isSeparateStandby(pid: number): boolean {
   } catch {
     return false
   }
+}
+
+/** The separate standbys of the app server that is process `pid`, started at `started`
+ *  (`--codex-standby <pid> <started>`), from /proc: the start tells it from a later process that
+ *  took the pid. One a plugin server starts itself (`spawnCodexEnvoyStandby`) is detached, so it is
+ *  no child of the app. */
+function standbysOf(pid: number, started: string): number[] {
+  return readdirSync("/proc").flatMap((name) => {
+    if (!/^\d+$/.test(name)) return []
+    try {
+      const args = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0")
+      const at = args.indexOf("--codex-standby")
+      return at >= 0 && args[at + 1] === String(pid) && args[at + 2] === started
+        ? [Number(name)]
+        : []
+    } catch {
+      return []
+    }
+  })
 }
 
 /**
@@ -244,15 +267,49 @@ async function startSharedAppServer(
   const threads = join(state, "codex-sessions", String(app.pid))
   const serversDirectory = join(state, "codex-servers", String(app.pid))
   stops.push(async () => {
-    app.stdin.end()
-    const exited = await Promise.race([app.exited.then(() => true), Bun.sleep(10_000)])
-    if (exited !== true) {
-      for (const child of childrenOf(app.pid)) process.kill(child, "SIGKILL")
-      app.kill("SIGKILL")
-      await app.exited
+    try {
+      app.stdin.end()
+      const exited = await Promise.race([app.exited.then(() => true), Bun.sleep(10_000)])
+      if (exited !== true) {
+        for (const child of childrenOf(app.pid)) process.kill(child, "SIGKILL")
+        app.kill("SIGKILL")
+        await app.exited
+      }
+      // A standby a plugin server started ends only after the app server has, and writes its last
+      // entry into the row's state as it ends (`state/codex-servers/<pid>`); the row's directory
+      // goes after it. With the app server gone nothing starts another, so /proc is read once and
+      // only those standbys are watched. One still running when the wait ends is killed, and the
+      // row fails: they took at most 6.9 s over 54 stops on a dev box running 22,835 processes.
+      const standbys = standbysOf(app.pid, started)
+      const running = (): number[] =>
+        standbys.filter((pid) => {
+          try {
+            const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
+            return args.includes("--codex-standby") && args.includes(started)
+          } catch {
+            return false
+          }
+        })
+      try {
+        await waitFor(
+          async () => running().length === 0,
+          "the standbys of the stand-in app server to end",
+          undefined,
+          20_000,
+        )
+      } finally {
+        for (const standby of running()) {
+          try {
+            process.kill(standby, "SIGKILL")
+          } catch {
+            // It ended between the look and the kill.
+          }
+        }
+      }
+    } finally {
+      listener.stop(true)
+      await hub.stop()
     }
-    listener.stop(true)
-    await hub.stop()
   })
 
   /** Records thread `thread`, working in a directory named `directory`, as `SessionStart` does. */

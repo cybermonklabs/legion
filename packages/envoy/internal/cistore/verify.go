@@ -453,11 +453,17 @@ func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revisi
 
 // casHead is the compare-and-swap of head's record a Writer makes outside the batched observation
 // writes (RetireVerify, MarkHeld): casRecord on kv, the handle the caller read the stream through,
-// each write sent under ctx (bus.KeyValue.UpdateWithin). It answers what casRecord answers, with
-// nats.ErrKeyNotFound for a record the bucket does not hold.
+// each write sent under ctx (bus.KeyValue.UpdateWithin) and within RecordWait on the writer's
+// clock. Dispatch's verify loop makes these writes holding its ci-verify lease, under a context
+// with no deadline of its own, so the bound is the one that ends a write the bus does not answer;
+// the handle's own bound with no deadline, the client's request wait (10 s), would hold the lease
+// past the 4 s every other write of the CI writer is held to. It answers what casRecord answers,
+// with nats.ErrKeyNotFound for a record the bucket does not hold.
 func (w *Writer) casHead(ctx context.Context, kv bus.KeyValue, head contracts.CIHead, apply func(st *State) (bool, error)) (State, uint64, bool, error) {
 	update := func(key string, value []byte, last uint64) (uint64, error) {
-		return kv.UpdateWithin(ctx, key, value, last)
+		write, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
+		defer cancel()
+		return kv.UpdateWithin(write, key, value, last)
 	}
 	return w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), update, apply)
 }
@@ -467,8 +473,11 @@ func (w *Writer) casHead(ctx context.Context, kv bus.KeyValue, head contracts.CI
 // for the next read, and a request already gone is no error. A request it deleted, or found gone,
 // leaves the process's watch of the requests at once (VerifyWatch.drop): one gone with no delete
 // marker brings the watch nothing that would take it out. The delete is sent under ctx
-// (bus.KeyValue.DeleteWithin).
+// (bus.KeyValue.DeleteWithin), within RecordWait on the writer's clock, as casHead's writes are and
+// for the same reason: Dispatch's verify loop deletes holding its ci-verify lease.
 func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
+	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
+	defer cancel()
 	kv := w.store.kv()
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {

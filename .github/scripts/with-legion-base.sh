@@ -12,12 +12,12 @@
 # tests that declare env_inherit = ["LEGION_BASE_SHA"]. A test that runs without it fails here,
 # naming the variable, rather than comparing with a base of its own choosing.
 #
-# Where the checkout lacks the commit, as a checkout one commit deep does, this script fetches it
-# from origin without blobs, one commit deep in a shallow checkout
-# (.github/scripts/fetch-depth-if-shallow.sh). Bazel runs these targets beside each other in one
-# checkout, and two fetches with a depth into one .git at once fail on
-# .git/shallow.lock, so the fetch holds a lock in the git directory, the one
-# .github/scripts/dispatch-boundary.sh holds for the fetch of its mode script.
+# The checkout holds that commit already: every job of .github/workflows/ci.yaml that reads
+# history runs .github/scripts/fetch-main-history.sh right after actions/checkout, which leaves
+# HEAD's whole history in it without the files, and each test leg checks in `ci-leg.sh validate`
+# that base.txt's commit is an ancestor of its HEAD. So this script fetches nothing and refuses a
+# checkout that lacks the commit, naming it: a fetch with a depth would make a developer's whole
+# clone shallow, and one without a depth would hide a job whose history step did not run.
 #
 # A run with no base carries the no-base fact CI_COMPARISON_KIND=none in place of LEGION_BASE_SHA
 # (edited-migrations-base.sh writes it outside Actions alone, and ci-leg.sh exports it): then this
@@ -26,7 +26,7 @@
 # LEGION_BASE_SHA, or a CI_COMPARISON_KIND of another value, is refused: a run has its base or none.
 #
 # Exits 2 when LEGION_BASE_SHA is unset or empty without the no-base fact, when both are set, or
-# when it names no commit even after the fetch; otherwise it is the command.
+# when it names no commit this checkout holds; otherwise it is the command.
 #
 # Run in the checkout: LEGION_BASE_SHA=<commit> .github/scripts/with-legion-base.sh <NAME> <command>...
 set -euo pipefail
@@ -55,17 +55,12 @@ if [ -z "$base" ]; then
   exit 2
 fi
 
-if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-  lock="$(git rev-parse --absolute-git-dir)/legion-base-fetch.lock"
-  # The lock is taken before the second look, so a fetch another target finished while this one
-  # waited is not made again.
-  # shellcheck disable=SC2016 # the locked bash -c expands these, not this shell
-  flock "$lock" bash -c 'git cat-file -e "$1^{commit}" 2>/dev/null || "$2" --depth=1 --no-tags --filter=blob:none origin "$1"' \
-    with-legion-base "$base" "$script_dir/fetch-depth-if-shallow.sh" >&2 || true
-  if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-    echo "::error::LEGION_BASE_SHA ($base) names no commit this checkout holds, and origin's fetch did not bring it" >&2
-    exit 2
-  fi
+# The checkout is a partial clone of origin, where a read of a missing object fetches it, so the
+# look is made with lazy fetching off: the answer is what this checkout holds, not what origin
+# would send.
+if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "$base^{commit}" 2>/dev/null; then
+  echo "::error::LEGION_BASE_SHA ($base) names no commit this checkout holds: the job's step that runs .github/scripts/fetch-main-history.sh fetches HEAD's and main's whole history, and the base is a commit of it" >&2
+  exit 2
 fi
 
 resolved=$(git rev-parse --verify --end-of-options "$base^{commit}")
