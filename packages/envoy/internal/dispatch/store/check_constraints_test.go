@@ -245,6 +245,7 @@ var checkKinds = map[string]checkClass{
 	"deploys.deploys_source_check":                                                    onlySQL("the route and delivery run paths insert different SQL literals"),
 	"doc_conditional_edit_queue.doc_conditional_edit_queue_queued_check":              numericInvariant,
 	"document_edit_notices.document_edit_notices_named_when_due":                      rowInvariant,
+	"document_read_floors.document_read_floors_read_version_check":                    numericInvariant,
 	"document_search_backfill.document_search_backfill_singleton_check":               singleton,
 	"embeddings.embeddings_kind_check":                                                onlySQL("no Go list holds all nine kinds; embedqueue's windowCoverageKinds covers four"),
 	"embeddings_project_key_backfill.embeddings_project_key_backfill_singleton_check": singleton,
