@@ -3175,6 +3175,82 @@ test("follows a recorded multi-agent V2 subagent from its activity records: star
   }
 })
 
+/** Line 13 of the recorded V2 session, the `SubAgentActivity` `started` record that links its
+ *  subagent to the spawn call, as Codex 0.171.0 writes the same record in a legacy rollout: the
+ *  event `sub_agent_activity`, with the record's id as `event_id` and its end as `occurred_at_ms`
+ *  (protocol/src/legacy_events.rs:451-463, :657-659; the event's fields,
+ *  protocol/src/protocol.rs:4838-4852), and no ordinal, as a legacy rollout numbers no line
+ *  (rollout/src/ordinal.rs:27-38). A legacy rollout keeps that event of each kind but
+ *  `completed`, and the `item_completed` record of a `completed` one as it is
+ *  (rollout/src/policy.rs:157-159, :238-252). No recorded session is a legacy one, so the line is
+ *  built from that source. */
+const LEGACY_V2_STARTED = {
+  timestamp: "2026-12-19T00:25:47.626Z",
+  type: "event_msg",
+  payload: {
+    type: "sub_agent_activity",
+    model: "gpt-5.5",
+    reasoning_effort: "medium",
+    event_id: V2_SPAWN,
+    occurred_at_ms: 1797639947626,
+    agent_thread_id: V2_THREAD,
+    agent_path: "/root/line_counter",
+    kind: "started",
+  },
+}
+
+/** The recorded V2 session's line `index`, with no ordinal, as a legacy rollout writes it. */
+function legacyLine(index: number): string {
+  const { ordinal: _ordinal, ...line } = JSON.parse(V2_SESSION[index] ?? "{}")
+  return JSON.stringify(line)
+}
+
+test("follows a V2 subagent a legacy rollout records: its sub_agent_activity started links it to its spawn call, its completed record ends it, and neither draws a row", async () => {
+  const host = await viewer()
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    for (const raw of [
+      JSON.stringify({
+        type: "session_meta",
+        payload: { cwd: "/work/proj", history_mode: "legacy" },
+      }),
+      legacyLine(11),
+      JSON.stringify(LEGACY_V2_STARTED),
+      legacyLine(14),
+      legacyLine(19),
+    ]) {
+      for (const event of read(raw)) host.stream.event(event)
+    }
+    const frames = rowFrames(host.frames())
+    expect(
+      new Set(
+        frames.map((frame) =>
+          frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`,
+        ),
+      ),
+    ).toEqual(new Set([JSON.parse(legacyLine(11)).payload.id, `t:${V2_SPAWN}`]))
+    expect(resultsOf(frames).find((result) => result.toolCallId === V2_SPAWN)).toMatchObject({
+      status: "completed",
+      view: { kind: "subagent", children: [V2_THREAD] },
+    })
+    const lists = subagentLists(host.frames())
+    expect(stateRuns(lists)).toEqual(["pending", "completed"])
+    expect(lists.at(-1)).toEqual([
+      {
+        endedAt: Date.parse("2026-12-19T00:25:56.626Z"),
+        id: V2_THREAD,
+        state: "completed",
+        title: "/root/line_counter",
+        toolCallId: V2_SPAWN,
+      },
+    ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
 // Codex 0.171.0 has the Responses API encrypt a V2 `spawn_agent`'s message
 // (core/src/tools/handlers/multi_agents_spec.rs:656), so the recorded call holds the task as a
 // `gAAAA…` token: the call and its subagent are named by what Codex records in the clear.
@@ -3227,20 +3303,25 @@ test("reads a recorded forked V2 subagent from its own history: no copied turn o
   }
 })
 
-// The recording called only `spawn_agent` and `wait_agent`: the other V2 tools and the
-// `interacted` and `interrupted` activities are built from Codex 0.171.0's source
-// (core/src/tools/handlers/multi_agents_v2/message_tool.rs:86-98, interrupt_agent.rs:62-74), each
-// message as the ciphertext a V2 tool's message is.
-test("titles the V2 tools a recording did not call by what they hold in the clear, and ends a subagent they interrupt", async () => {
-  const host = await viewer()
-  try {
-    await host.watch()
-    const read = transcriptReader(NO_DELIVERIES)
-    const sealed = "gAAAAABrJc8LoCXMFlMs12PKQRf2CCI-_OPmHUqphwc0KcFOecnWSAW6ORdmk5_1lP7dXAA="
-    const activity = (id: string, kind: string): object => ({
+/** The model and effort a multi-agent V2 activity of `kind` records: a spawn's subagent's, and
+ *  none for the other tools' (core/src/tools/handlers/multi_agents_v2/spawn.rs:162-174,
+ *  message_tool.rs:86-98, interrupt_agent.rs:62-74 at rust-v0.171.0). */
+const activityModel = (kind: string) =>
+  kind === "started"
+    ? { model: "gpt-5.5", reasoning_effort: "medium" }
+    : { model: null, reasoning_effort: null }
+
+/** A multi-agent V2 tool's activity `kind` on the subagent `/root/worker`, under the call id `id`:
+ *  the `SubAgentActivity` record a paginated rollout keeps, and the `sub_agent_activity` event a
+ *  legacy one keeps for each kind but `completed` (`LEGACY_V2_STARTED`). */
+const v2Activities = [
+  [
+    "a paginated rollout's records",
+    (id: string, kind: string): object => ({
       type: "event_msg",
       payload: {
         item: {
+          ...activityModel(kind),
           agent_path: "/root/worker",
           agent_thread_id: V2_THREAD,
           id,
@@ -3249,48 +3330,82 @@ test("titles the V2 tools a recording did not call by what they hold in the clea
         },
         type: "item_completed",
       },
-    })
-    const v2Call = (id: string, name: string, args: object): object => ({
-      type: "response_item",
+    }),
+  ],
+  [
+    "a legacy rollout's events",
+    (id: string, kind: string): object => ({
+      type: "event_msg",
       payload: {
-        arguments: JSON.stringify(args),
-        call_id: `call_${id}`,
-        id: `fc_${id}`,
-        name,
-        namespace: "collaboration",
-        type: "function_call",
+        ...activityModel(kind),
+        agent_path: "/root/worker",
+        agent_thread_id: V2_THREAD,
+        event_id: id,
+        kind,
+        occurred_at_ms: Date.parse("2026-11-14T00:00:00Z"),
+        type: "sub_agent_activity",
       },
-    })
-    for (const line of [
-      v2Call("spawn", "spawn_agent", { message: sealed, task_name: "worker" }),
-      activity("call_spawn", "started"),
-      v2Call("followup", "followup_task", { message: sealed, target: "/root/worker" }),
-      activity("call_followup", "interacted"),
-      v2Call("message", "send_message", { message: sealed, target: "/root/worker" }),
-      v2Call("interrupt", "interrupt_agent", { target: "/root/worker" }),
-      activity("call_interrupt", "interrupted"),
-      v2Call("list", "list_agents", {}),
-    ]) {
-      for (const event of read(JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line }))) {
-        host.stream.event(event)
+    }),
+  ],
+] as const
+
+// The recording called only `spawn_agent` and `wait_agent`: the other V2 tools and the
+// `interacted` and `interrupted` activities are built from Codex 0.171.0's source
+// (core/src/tools/handlers/multi_agents_v2/message_tool.rs:86-98, interrupt_agent.rs:62-74), each
+// message as the ciphertext a V2 tool's message is.
+test.each(v2Activities)(
+  "titles the V2 tools a recording did not call by what they hold in the clear, and ends a subagent they interrupt, from %s",
+  async (_label, activity) => {
+    const host = await viewer()
+    try {
+      await host.watch()
+      const read = transcriptReader(NO_DELIVERIES)
+      const sealed = "gAAAAABrJc8LoCXMFlMs12PKQRf2CCI-_OPmHUqphwc0KcFOecnWSAW6ORdmk5_1lP7dXAA="
+      const v2Call = (id: string, name: string, args: object): object => ({
+        type: "response_item",
+        payload: {
+          arguments: JSON.stringify(args),
+          call_id: `call_${id}`,
+          id: `fc_${id}`,
+          name,
+          namespace: "collaboration",
+          type: "function_call",
+        },
+      })
+      for (const line of [
+        v2Call("spawn", "spawn_agent", { message: sealed, task_name: "worker" }),
+        activity("call_spawn", "started"),
+        v2Call("followup", "followup_task", { message: sealed, target: "/root/worker" }),
+        activity("call_followup", "interacted"),
+        v2Call("message", "send_message", { message: sealed, target: "/root/worker" }),
+        v2Call("interrupt", "interrupt_agent", { target: "/root/worker" }),
+        activity("call_interrupt", "interrupted"),
+        v2Call("list", "list_agents", {}),
+      ]) {
+        for (const event of read(JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line }))) {
+          host.stream.event(event)
+        }
       }
+      const calls = lastCalls(rowFrames(host.frames()))
+      expect(calls.get("followup_task")).toMatchObject({ kind: "subagent", title: "/root/worker" })
+      expect(calls.get("send_message")).toMatchObject({ kind: "subagent", title: "/root/worker" })
+      expect(calls.get("interrupt_agent")).toMatchObject({
+        kind: "subagent",
+        title: "/root/worker",
+      })
+      expect(calls.get("list_agents")).toMatchObject({ kind: "subagent" })
+      expect(
+        JSON.stringify([...calls.values()].map((call) => [call.title, call.view])),
+      ).not.toContain("gAAAA")
+      expect(subagentLists(host.frames()).at(-1)).toEqual([
+        expect.objectContaining({ state: "incomplete", title: "/root/worker" }),
+      ])
+    } finally {
+      host.stream.stop()
+      await host.nats.close()
     }
-    const calls = lastCalls(rowFrames(host.frames()))
-    expect(calls.get("followup_task")).toMatchObject({ kind: "subagent", title: "/root/worker" })
-    expect(calls.get("send_message")).toMatchObject({ kind: "subagent", title: "/root/worker" })
-    expect(calls.get("interrupt_agent")).toMatchObject({ kind: "subagent", title: "/root/worker" })
-    expect(calls.get("list_agents")).toMatchObject({ kind: "subagent" })
-    expect(
-      JSON.stringify([...calls.values()].map((call) => [call.title, call.view])),
-    ).not.toContain("gAAAA")
-    expect(subagentLists(host.frames()).at(-1)).toEqual([
-      expect.objectContaining({ state: "incomplete", title: "/root/worker" }),
-    ])
-  } finally {
-    host.stream.stop()
-    await host.nats.close()
-  }
-})
+  },
+)
 
 // Line 4 of the recorded V2 session: the model's base prompt, which Codex 0.171.0 records as the
 // first developer item of a window with incremental tools.
@@ -3304,6 +3419,30 @@ test("shows a recorded 0.171.0 model.base_instructions item as the instructions 
       ],
     },
   ])
+})
+
+// Codex 0.171.0 writes the plugins it recommends as a developer item (`plugins.recommendations`,
+// core/src/context/recommended_plugins_instructions.rs:38-64): its default intro
+// (prompts/src/model_messages/plugins.rs:30-31) and a line for each plugin, as the last section of
+// the developer message that opens a window (core/src/session/mod.rs:5344-5355). 0.154.0 wrote the
+// same kind as a user item (`recommendations` in the committed rollout). No recorded session holds
+// the developer item, so it is built from that source onto the developer message of the recorded
+// terminal session's window, its line 5.
+test("shows the 0.171.0 developer item of recommended plugins under Codex instructions, with its words", async () => {
+  const recommended =
+    "<recommended_plugins>\nHere is a list of plugins that are available but not installed.\n\n- GitHub (github@openai-curated)\n- Linear (linear@openai-curated)\n</recommended_plugins>"
+  const line = JSON.parse(V2_TERMINAL[4] ?? "{}")
+  line.payload.content.push({ text: recommended, type: "input_text" })
+  line.payload.internal_chat_message_metadata_passthrough.content_item_kinds.push(
+    "plugins.recommendations",
+  )
+  expect(shownRows(await rowsFor([line])).at(-1)).toEqual({
+    id: `e:${line.payload.id}:4`,
+    parts: [
+      { text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`, type: "text" },
+      { text: recommended, type: "text" },
+    ],
+  })
 })
 
 /** A recorded Codex 0.171.0 terminal session's turn that started a task with `create_thread` and
@@ -3373,19 +3512,13 @@ test("draws a task a recorded session started with create_thread as a subagent, 
   }
 })
 
-/** The calls of a task tool `fork_thread`, as Codex 0.171.0's terminal serves it, built from its
- *  source, as no recorded session made one (tui/src/dynamic_tools.rs:78-79, :119-122, :224-228,
- *  and its answer at :657-741), in the order a recorded `create_thread` call's lines take
- *  (`rollout-0.171.0-tasks.jsonl`): the model's call, under the namespace the terminal's MCP
- *  server gives it, the record Codex completed for it, and its output, whose answer names the
- *  fork it made. */
-function forkThreadLines(callId: string, args: object, fork: string): object[] {
-  const answer = JSON.stringify({
-    environment: { type: "same-directory" },
-    sourceThreadId: TASK_THREAD,
-    threadId: fork,
-    continuation: "The fork contains completed history only.",
-  })
+/** The lines of a model's call of the task tool `tool` that Codex 0.171.0's terminal serves as
+ *  the MCP server `codex_tui`, answered with `answer`, built from its source, as no recorded
+ *  session made the calls built with it (tui/src/dynamic_tools.rs:77, :160-264), in the order and
+ *  shape a recorded `create_thread` call's lines take (`rollout-0.171.0-tasks.jsonl`, lines 3-5):
+ *  the model's call, under the namespace the terminal's MCP server gives it, the record Codex
+ *  completed for it, and its output. */
+function taskToolLines(tool: string, callId: string, args: object, answer: string): object[] {
   return [
     {
       type: "response_item",
@@ -3393,7 +3526,7 @@ function forkThreadLines(callId: string, args: object, fork: string): object[] {
         arguments: JSON.stringify(args),
         call_id: callId,
         id: `fc_${callId}`,
-        name: "fork_thread",
+        name: tool,
         namespace: "mcp__codex_tui",
         type: "function_call",
       },
@@ -3407,7 +3540,7 @@ function forkThreadLines(callId: string, args: object, fork: string): object[] {
           result: { content: [{ text: answer, type: "text" }], isError: false },
           server: "codex_tui",
           status: "completed",
-          tool: "fork_thread",
+          tool,
           type: "McpToolCall",
         },
         type: "item_completed",
@@ -3428,13 +3561,21 @@ function forkThreadLines(callId: string, args: object, fork: string): object[] {
   ]
 }
 
+// A `fork_thread` call forks the task its `threadId` names, else the calling one, and answers the
+// fork (tui/src/dynamic_tools.rs:118-122, :224-228, :657-741 at rust-v0.171.0).
 test("draws a task tool's fork_thread call as a subagent call, titled by the task it forks, else by its tool's name, and linked to the fork its answer names", async () => {
   const fork = "01a28a83-f0f0-7210-9c04-b4432377099b"
+  const answer = JSON.stringify({
+    environment: { type: "same-directory" },
+    sourceThreadId: TASK_THREAD,
+    threadId: fork,
+    continuation: "The fork contains completed history only.",
+  })
   const host = await viewer()
   try {
     await host.watch()
     const read = transcriptReader(NO_DELIVERIES)
-    for (const line of forkThreadLines("call_fork", { threadId: TASK_THREAD }, fork))
+    for (const line of taskToolLines("fork_thread", "call_fork", { threadId: TASK_THREAD }, answer))
       for (const event of read(JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line })))
         host.stream.event(event)
     const frames = rowFrames(host.frames())
@@ -3455,8 +3596,142 @@ test("draws a task tool's fork_thread call as a subagent call, titled by the tas
   }
   // With no `threadId` it forks the task that calls it, which its call does not name.
   expect(
-    lastCalls(await rowsFor(forkThreadLines("call_fork_self", {}, fork))).get("fork_thread"),
+    lastCalls(await rowsFor(taskToolLines("fork_thread", "call_fork_self", {}, answer))).get(
+      "fork_thread",
+    ),
   ).toMatchObject({ kind: "subagent", title: "codex_tui.fork_thread" })
+})
+
+// `send_message_to_thread` hands a task the session made a later prompt (tui/src/dynamic_tools.rs:
+// 124-130, :208-213 at rust-v0.171.0) and answers that task's own `threadId` (:743-794): the call
+// is that task's follow-up, so it starts no subagent of its own.
+test("draws a task tool's send_message_to_thread call as a subagent call titled by its prompt, which starts no subagent of its own", async () => {
+  const prompt = "Now count the words of notes.txt too.\nReport only the number."
+  const host = await viewer()
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    for (const raw of TASK_TURN.slice(2, 5)) for (const event of read(raw)) host.stream.event(event)
+    for (const line of taskToolLines(
+      "send_message_to_thread",
+      "call_send",
+      { prompt, threadId: TASK_THREAD },
+      JSON.stringify({ threadId: TASK_THREAD }),
+    ))
+      for (const event of read(JSON.stringify({ timestamp: "2026-12-18T18:57:10.000Z", ...line })))
+        host.stream.event(event)
+    const frames = rowFrames(host.frames())
+    expect(lastCalls(frames).get("send_message_to_thread")).toMatchObject({
+      kind: "subagent",
+      title: "Now count the words of notes.txt too.",
+      view: { kind: "subagent", tasks: [{ title: "Now count the words of notes.txt too." }] },
+    })
+    const sent = resultsOf(frames).find((result) => result.toolCallId === "call_send")
+    expect(sent).toMatchObject({ status: "completed" })
+    expect(sent?.view).toBeUndefined()
+    expect(subagentLists(host.frames()).at(-1)).toEqual([
+      expect.objectContaining({
+        id: TASK_THREAD,
+        title: "Count notes lines",
+        toolCallId: "call_esNz9FCBRj24ZQCPCtarxDJ6",
+      }),
+    ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+// The task tools as a client's own tools, which Codex 0.171.0 declares in the client's namespace
+// (core/src/tools/handlers/dynamic.rs:52-84) and records once the client answers, as a
+// `DynamicToolCall` under the model's call id (:244-275; its fields, protocol/src/items.rs:314-343,
+// and its answer's text items, protocol/src/dynamic_tools.rs:65-75), the call's output being that
+// one text (core/src/tools/context.rs:609-634). No recorded session served them so, so the lines
+// are built from that source on the recorded `create_thread` call's lines (`TASK_TURN`, 3-5).
+test("draws a task tool's create_thread call that Codex completed as a client's tool as a subagent call, linked to the task its answer names", async () => {
+  const task = "01a28a90-0000-7000-8000-00000000d1a1"
+  const args = {
+    prompt: "Count the lines of notes.txt in the working directory and report only the number.",
+    title: "Count notes lines",
+  }
+  const answer = JSON.stringify({ threadId: task })
+  const lines = [
+    {
+      timestamp: "2026-12-18T18:56:55.860Z",
+      ordinal: 98,
+      type: "response_item",
+      payload: {
+        type: "function_call",
+        status: "completed",
+        id: "fc_client_create",
+        name: "create_thread",
+        namespace: "codex_tui",
+        arguments: JSON.stringify(args),
+        call_id: "call_client_create",
+      },
+    },
+    {
+      timestamp: "2026-12-18T18:56:56.155Z",
+      ordinal: 100,
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        thread_id: "01a28a83-2088-7aa3-9073-f515d79aab41",
+        turn_id: "01a28a83-9f68-7130-998a-1a5d5a5ab3ce",
+        item: {
+          type: "DynamicToolCall",
+          id: "call_client_create",
+          namespace: "codex_tui",
+          tool: "create_thread",
+          arguments: args,
+          status: "completed",
+          content_items: [{ type: "inputText", text: answer }],
+          success: true,
+          duration: { secs: 0, nanos: 290194067 },
+        },
+        started_at_ms: 1797620215865,
+        completed_at_ms: 1797620216155,
+      },
+    },
+    {
+      timestamp: "2026-12-18T18:56:56.229Z",
+      ordinal: 101,
+      type: "response_item",
+      payload: {
+        type: "function_call_output",
+        id: "fco_client_create",
+        call_id: "call_client_create",
+        output: answer,
+      },
+    },
+  ]
+  const host = await viewer()
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    for (const line of lines)
+      for (const event of read(JSON.stringify(line))) host.stream.event(event)
+    const frames = rowFrames(host.frames())
+    expect(lastCalls(frames).get("create_thread")).toMatchObject({
+      kind: "subagent",
+      title: "Count notes lines",
+      view: { kind: "subagent", tasks: [{ title: args.prompt }] },
+    })
+    expect(
+      resultsOf(frames).find((result) => result.toolCallId === "call_client_create"),
+    ).toMatchObject({ status: "completed", view: { kind: "subagent", children: [task] } })
+    expect(subagentLists(host.frames()).at(-1)).toEqual([
+      expect.objectContaining({
+        id: task,
+        state: "pending",
+        title: "Count notes lines",
+        toolCallId: "call_client_create",
+      }),
+    ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
 })
 
 // `update_plan` with its arguments as Codex 0.171.0 declares them (protocol/src/plan_tool.rs:6-29),
@@ -3497,9 +3772,15 @@ const nestedRecord = (item: object): object => ({
   payload: { type: "item_completed", item },
 })
 
+/** A picture's bytes as Codex records them in an `ImageGeneration` record: a one-pixel PNG, in
+ *  base64. */
+const GENERATED_PICTURE =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
 // Each record as Codex 0.171.0 writes it, built from its source as no recorded session holds
 // them: `McpToolCall` and `DynamicToolCall` (protocol/src/items.rs:315-345, :500-534), `WebSearch`
-// (:403-416), and the extensions' web search, sleep and picture (ext/items/src/lib.rs:35-45).
+// (:403-416), Codex's own picture record `ImageGeneration` with the picture's bytes in `result`
+// (:428-438), and the extensions' web search, sleep and picture (ext/items/src/lib.rs:35-45).
 test("shows a code-mode script's nested MCP, client tool, web search, sleep and picture calls, each with its kind and title", async () => {
   const frames = await rowsFor([
     nestedRecord({
@@ -3544,6 +3825,13 @@ test("shows a code-mode script's nested MCP, client tool, web search, sleep and 
       status: "completed",
       type: "Extension",
     }),
+    nestedRecord({
+      id: "nested-generated",
+      result: GENERATED_PICTURE,
+      revised_prompt: "A blue square on white.",
+      status: "completed",
+      type: "ImageGeneration",
+    }),
   ])
   const calls = new Map(
     frames.flatMap((frame) =>
@@ -3581,6 +3869,16 @@ test("shows a code-mode script's nested MCP, client tool, web search, sleep and 
     title: "A red circle.",
     toolName: "image_generation",
   })
+  expect(calls.get("nested-generated")).toMatchObject({
+    kind: "other",
+    status: "completed",
+    title: "A blue square on white.",
+    toolName: "image_generation",
+  })
+  expect(
+    resultsOf(frames).find((result) => result.toolCallId === "nested-generated"),
+  ).toMatchObject({ status: "completed", toolName: "image_generation" })
+  expect(JSON.stringify(frames)).not.toContain(GENERATED_PICTURE)
   expect(resultsOf(frames).find((result) => result.toolCallId === "nested-mcp")).toMatchObject({
     output: "No results.",
     status: "completed",
