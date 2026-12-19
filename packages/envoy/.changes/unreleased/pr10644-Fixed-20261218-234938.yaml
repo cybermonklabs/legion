@@ -8,7 +8,9 @@ body: |-
   from the recorded start to the stream's end was never delivered. The take now replaces the hold's
   row only while it still records the token the standby read (`duty.HoldOptions.CompareToken`).
   Otherwise it takes nothing, and the standby's next try, one bind interval later, reads the start
-  and creates the durable there.
+  and creates the durable there. During the rolling release that ships this, a standby still on the
+  build before takes the hold as it did, so the loss stays possible until every process runs this
+  build.
 time: 2026-12-18T23:49:38Z
 custom:
     Issue: pr10644

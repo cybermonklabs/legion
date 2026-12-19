@@ -528,6 +528,11 @@ func (d *heldDurable) withinHold(parent context.Context, within time.Duration) (
 // heldElsewhere is the standby line of an intake whose durable's hold another process holds live.
 const heldElsewhere = "dispatch delivery: NATS consumer held by another process; standing by"
 
+// holdChangedSinceRead is the standby line of an intake whose take of a hold its read found free
+// took nothing: between the two, another process took the hold, or recorded another token in it.
+// The next try reads the hold again.
+const holdChangedSinceRead = "dispatch delivery: the NATS consumer's hold changed between this intake's read and its take; standing by"
+
 // takeHold takes the durable's hold when no holder holds it live, keeping the token its row
 // records, and sets d.hold once this intake holds it. When its read finds the hold held live, it
 // answers how long the hold has left on the database's clock, as the read found it, and zero
@@ -566,7 +571,7 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 		return 0
 	}
 	if hold == nil {
-		d.throttle.reportStandby(d.tuning.log, d.name, heldElsewhere)
+		d.throttle.reportStandby(d.tuning.log, d.name, holdChangedSinceRead)
 		return 0
 	}
 	d.hold, d.settled, d.recorded = hold, new(atomic.Bool), parseIntakeHoldToken(token)
