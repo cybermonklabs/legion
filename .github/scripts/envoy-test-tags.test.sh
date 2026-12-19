@@ -12,12 +12,12 @@
 # GOFLAGS's only where the command line passes none; bash option clusters, a brace group's cd, a
 # step_test's directory and an import path of the Envoy module read as they run; an append under
 # a guard, or after a later plain assignment of its array, is optional, since it may not add to
-# the array; a command that expands an array holding a go test reads as a call of it; arrays that
-# expand one another in a cycle are solved once; the committed exception list parses; fixture
-# copies of five fixes of the tree pass with each fix and fail, named at the reverted line, without
-# it; and --base, over a fixture git repository of a base commit and a head commit, fails on a
-# command, of the Envoy module or of none it can read, that lost a feature tag it had at the base,
-# and on no other.
+# the array; a command that expands an array holding a go test reads as a call of it, and another
+# assignment of such an array is read where it is made; arrays that expand one another in a cycle
+# are solved once; the committed exception list parses; fixture copies of five fixes of the tree
+# pass with each fix and fail, named at the reverted line, without it; and --base, over a fixture
+# git repository of a base commit and a head commit, fails on a command, of the Envoy module or of
+# none it can read, that lost a feature tag it had at the base, and on no other.
 #
 # Run from anywhere: .github/scripts/envoy-test-tags.test.sh
 # CI runs it as //.github/scripts:envoy_test_tags_test, in a test leg of ci.yaml.
@@ -767,6 +767,14 @@ script "$s/literal-e2e.sh" 'go_test=(go test -tags testhooks -count=1)' 'e2e=("$
 script "$s/literal-e2e-control.sh" 'go_test=(go test -tags testhooks -count=1)' 'e2e=("${go_test[@]}" -tags e2e,testhooks ./e2e/...)' '"${e2e[@]}"'
 script "$s/call-tags.sh" 'go_test=(go test -count=1)' '"${go_test[@]}" -tags testhooks ./...'
 script "$s/call-tags-control.sh" 'go_test=(go test -count=1)' '"${go_test[@]}" ./...'
+run='run() { "${go_test[@]}" "$@"; }'
+script "$s/wrapper.sh" 'go_test=(go test -tags testhooks -count=1)' "$run" 'run -tags e2e ./e2e/...'
+script "$s/wrapper-control.sh" 'go_test=(go test -tags testhooks -count=1)' "$run" 'run -tags e2e,testhooks ./e2e/...'
+script "$s/wrapper-other-site.sh" 'go_test=(go test -tags testhooks -count=1)' "$run" 'run -tags e2e ./e2e/...' '"${go_test[@]}" -tags testhooks ./a/...'
+script "$s/go-cmd.sh" 'go_cmd=(env GOWORK=off go)' 'go_test=("${go_cmd[@]}" test -tags testhooks -count=1)' '"${go_test[@]}" -tags e2e ./e2e/...'
+script "$s/go-cmd-control.sh" 'go_cmd=(env GOWORK=off go)' 'go_test=("${go_cmd[@]}" test -count=1)' '"${go_test[@]}" -tags testhooks ./...'
+script "$s/reassigned.sh" 'go_test=(go test -tags testhooks -count=1)' 'if [ "$RACE" = 1 ]; then go_test=(go test -race -count=1); fi' '"${go_test[@]}" ./...' '"${go_test[@]}" -tags testhooks,e2e ./e2e/...'
+script "$s/reassigned-control.sh" 'go_test=(go test -tags testhooks -count=1)' 'if [ "$RACE" = 1 ]; then go_test=(go test -tags testhooks -race -count=1); fi' '"${go_test[@]}" ./...' '"${go_test[@]}" -tags testhooks,e2e ./e2e/...'
 run_check "$root"
 check "a call's -tags applies after the array's, so -tags e2e fails, named at the call" \
   "$(contains "$out" '^FAIL packages/envoy/scripts/call-e2e.sh:3: "\${go_test\[@\]}" -tags e2e ./e2e/...: tags e2e: lacks testhooks$')"
@@ -780,7 +788,21 @@ check "an untagged array that its call gives testhooks passes" \
   "$(is "$(grep -c '^FAIL packages/envoy/scripts/call-tags.sh' <<<"$out" || true)" 0)"
 check "control: where no call passes a -tags, the array is read where it is assigned, and fails" \
   "$(contains "$out" '^FAIL packages/envoy/scripts/call-tags-control.sh:2: go test -count=1: tags none: lacks testhooks$')"
-check "those 3 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 3)"
+check "a \"\$@\" wrapper around the array is read at the wrapper's call, where -tags e2e fails" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/wrapper.sh:4: run -tags e2e ./e2e/...: tags e2e: lacks testhooks$')"
+check "control: a call of the wrapper whose -tags holds testhooks passes" \
+  "$(is "$(grep -c '^FAIL packages/envoy/scripts/wrapper-control.sh' <<<"$out" || true)" 0)"
+check "another site of the array that passes testhooks leaves that call failing, and alone" \
+  "$(is "$(grep '^FAIL packages/envoy/scripts/wrapper-other-site.sh' <<<"$out" || true)" 'FAIL packages/envoy/scripts/wrapper-other-site.sh:4: run -tags e2e ./e2e/...: tags e2e: lacks testhooks')"
+check "an array whose words start with a go binary array's expansion is such a call, where -tags e2e fails" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/go-cmd.sh:4: "\${go_test\[@\]}" -tags e2e ./e2e/...: tags e2e: lacks testhooks$')"
+check "control: such an untagged array that its call gives testhooks passes" \
+  "$(is "$(grep -c '^FAIL packages/envoy/scripts/go-cmd-control.sh' <<<"$out" || true)" 0)"
+check "a guarded reassignment of an array its calls read is read where it is made, and fails" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/reassigned.sh:3: go test -race -count=1: tags none: lacks testhooks$')"
+check "control: a guarded reassignment that keeps testhooks passes" \
+  "$(is "$(grep -c '^FAIL packages/envoy/scripts/reassigned-control.sh' <<<"$out" || true)" 0)"
+check "those 7 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 7)"
 
 echo "case: variables that read one another in a cycle are solved once"
 root=$(tree cycle)

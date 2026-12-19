@@ -56,11 +56,11 @@ func TestGolangciReadsEnvoyUnderTesthooksAndOtherModulesUnderTheDefaultTags(t *t
 		t.Fatalf("loadable calls = %+v, want one for each module", loadable)
 	}
 
-	// A stand-in golangci-lint writes the arguments of each call to a file named for its module's
-	// directory, and an empty report where the call asks for it.
-	argvDir := t.TempDir()
+	// A stand-in golangci-lint writes its working directory and then its arguments to one file, which
+	// each call's check reads before the next call, and an empty report where the call asks for it.
+	argvFile := filepath.Join(t.TempDir(), "argv")
 	bin := filepath.Join(t.TempDir(), "golangci-lint")
-	stub := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"" + argvDir + "/$(basename \"$PWD\")\"\n" +
+	stub := "#!/bin/sh\n{ pwd -P; printf '%s\\n' \"$@\"; } > \"" + argvFile + "\"\n" +
 		"while [ $# -gt 0 ]; do [ \"$1\" = --output.json.path ] && printf '{\"Issues\":[]}' > \"$2\"; shift; done\n"
 	if err := testexec.WriteFile(bin, []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
@@ -69,11 +69,22 @@ func TestGolangciReadsEnvoyUnderTesthooksAndOtherModulesUnderTheDefaultTags(t *t
 		if _, err := golangciRunCall(ctx, env, bin, filepath.Join(repo, ".golangci.yml"), repo, call); err != nil {
 			t.Fatalf("%s: %v", call.Module, err)
 		}
-		raw, err := os.ReadFile(filepath.Join(argvDir, filepath.Base(call.Module)))
+		raw, err := os.ReadFile(argvFile)
 		if err != nil {
 			t.Fatal(err)
 		}
-		argv := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		dir, argv := lines[0], lines[1:]
+		want, err := filepath.EvalSymlinks(filepath.Join(repo, call.Module))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dir != want {
+			t.Errorf("%s: golangci-lint ran in %s, want %s", call.Module, dir, want)
+		}
+		if argv[len(argv)-1] != "./..." {
+			t.Errorf("%s: golangci-lint ran with %q, want the whole module ./... last", call.Module, argv)
+		}
 		at := slices.Index(argv, "--build-tags")
 		switch call.Module {
 		case "packages/envoy":

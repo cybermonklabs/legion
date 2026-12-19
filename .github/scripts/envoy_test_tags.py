@@ -78,14 +78,19 @@ cmd=(go test ./x/); cmd+=(-tags testhooks) fails the first array as tags testhoo
 testhooks. Its words read as a command's (a=(-tags testhooks "${b[@]}") applies b's), and a
 variable a command fills (mapfile -t line_tags < <(module_tags "$dir")) reads through the shell
 functions it runs, whose value holds testhooks where one of their commands' does. A name=(go test
-...) array takes the -tags values of the appends after its own assignment, read the same way. A
-command that expands an array holding a go test or vet ("${go_test[@]}" -tags e2e ./e2e/..., and
-an array whose words start with that expansion) is read as a call of it where some such command
-passes a -tags value after the expansion: the array's words and appends, then the call's words, so
-the call's -tags applies last, and the array's assignment is read only through its calls; where
-none passes one, the array is read where it is assigned. Variables and functions that read one
-another in a cycle are solved together, once. A word that merely holds the text testhooks
-(bin=$work/testhooks.test) passes no tag.
+...) array takes the -tags values of the appends after its own assignment, read the same way; an
+array whose words start with another such array's expansion or a go binary array's
+(go_test=("${go_cmd[@]}" test ...)) holds a go test too. A command that expands an array holding a
+go test or vet ("${go_test[@]}" -tags e2e ./e2e/..., and an array whose words start with that
+expansion) is read as a call of it where some such command passes a -tags value after the
+expansion, itself or through the calls of the function whose arguments it passes on (run() {
+"${go_test[@]}" "$@"; }; run -tags e2e ./e2e/...): the array's words and appends, then the call's
+words, so the call's -tags applies last. The assignment its calls spread, its first plain one that
+holds a go test or vet, is then read only through them, and each other assignment of the array
+where it is made, since it may stand in its place at a call; where no call passes a -tags value,
+the array is read where it is assigned. Variables and functions that read one another in a cycle
+are solved together, once. A word that merely holds the text testhooks (bin=$work/testhooks.test)
+passes no tag.
 
 A go command in a shell function that passes on the function's arguments ("$@") is read once for
 each call, at the call's line, with the call's -tags values in the place of the arguments (run() {
@@ -139,14 +144,19 @@ command or a job's env, a reassignment or guarded assignment of a flag variable 
 -tags (flags=(-tags testhooks), then a guarded flags=(-short), passes), and prose (*.md, *.txt,
 comments). It credits an append in a subshell, in a function body no call reaches, or in a for
 body over a list that may be empty, and does not read an append that a shell function written
-above the array makes (a function's body is read where it is written) or an in-place change of one
-element (cmd[2]=e2e, which it reads as a plain assignment of the whole array), nor the appends of
-an array whose expansion starts another array's words (go_test+=(-tags e2e), then
-e2e=("${go_test[@]}" ./x/), reads e2e with go_test's assigned words alone). It judges an array
-where it is defined, so a definition that a later plain assignment of the same name replaces before
-any read fails on its own words: a false failure, which fails closed (cmd=(go test ./...), then
-cmd=(go test -tags testhooks ./...)). Arrays that expand one another in a cycle are solved in
-rounds that need not settle on one answer, so their verdict can turn on the order of the file; a
+above the array makes (a function's body is read where it is written), an in-place change of one
+element (cmd[2]=e2e, which it reads as a plain assignment of the whole array), the appends of an
+array whose expansion starts the words of an array read at its calls (it reads the calls of
+e2e=("${go_test[@]}" ./e2e/...) with go_test's assigned words, without go_test+=(-tags e2e)), or
+a reassignment that expands the array itself (go_test=("${go_test[@]}" -tags e2e)). It reads a
+command that only lists the words of an array read at its calls (printf '%q ' "${go_test[@]}",
+for w in "${go_test[@]}") as a call of it, which fails closed. It judges an array that no call
+passes a -tags where the array is defined, and each assignment but the one its calls spread where
+that assignment is made, so a definition that a later plain assignment of the same name replaces
+before any read fails on its own words: a false failure, which fails closed (cmd=(go test ./...),
+then cmd=(go test -tags testhooks ./...); go_test=(go test -tags e2e), then go_test=(go test
+-count=1) and a call that passes testhooks). Arrays that expand one another in a cycle are solved
+in rounds that need not settle on one answer, so their verdict can turn on the order of the file; a
 long chain of arrays, each expanding the next, raises a RecursionError, which fails closed.
 
 --base REV compares the tree with REV, a revision of the root's git history, in place of the check.
@@ -410,7 +420,7 @@ class ShellUnit:
         self.func_cmds = defaultdict(list)
         self.solver = Solver()
         self._callers = {}
-        self._called = {}
+        self._arrays_read_at_calls = {}
 
     # parsing
 
@@ -799,10 +809,8 @@ class ShellUnit:
         return TagValue(name, all(w.holds for w in passing), None, any(w.optional for w in passing))
 
     def with_appends(self, values, appends, read=False):
-        """The values, then the -tags values the appends add in their order, each append with
-        whether it is optional: an optional append may not add to these values (it is guarded, or it
-        follows a later plain assignment of the name), so the value before it stays possible, and
-        after it both must hold testhooks."""
+        """The values, then the -tags values the appends add in their order; the values of an append
+        appends_after marks optional are optional, since it may not add to these values."""
         out = list(values)
         for a, maybe in appends:
             added = self.assign_values(a, read)
@@ -888,20 +896,20 @@ class ShellUnit:
         assignment's words, and the first that expands an array its calls read (read_by_calls)
         spread into that array's words; the word each came from; and (the array, the index of its
         assignment, where its words start and end) for that spread, None where there is none."""
-        values, sources, spread_array = [], [], None
+        values, sources, array_spread = [], [], None
         for w in cmd.words:
             m = WHOLE_VAR.fullmatch(w.value)
             spread = self.go_words(m.group(1)) if m else None
-            if spread is None and m and spread_array is None and self.read_by_calls(m.group(1)):
+            if spread is None and m and array_spread is None and self.read_by_calls(m.group(1)):
                 at, spread = self.command_array(m.group(1))
-                spread_array = (m.group(1), at, len(values), len(values) + len(spread))
+                array_spread = (m.group(1), at, len(values), len(values) + len(spread))
             if spread:
                 values += spread
                 sources += [w] * len(spread)
             else:
                 values.append(w.value)
                 sources.append(w)
-        return values, sources, spread_array
+        return values, sources, array_spread
 
     def go_words(self, name):
         for a in self.assigns.get(name, ()):
@@ -914,8 +922,8 @@ class ShellUnit:
 
     def command_array(self, name, seen=frozenset()):
         """(the index of the first plain assignment of the array whose words hold a go test or vet,
-        those words, a leading expansion of another such array spread into its words), None where
-        none does."""
+        those words, a leading expansion of another such array or of a go binary array spread into
+        its words), None where none does."""
         if name in seen:
             return None
         for i, a in enumerate(self.assigns.get(name, ())):
@@ -926,16 +934,20 @@ class ShellUnit:
             inner = self.command_array(m.group(1), seen | {name}) if m else None
             if inner is not None:
                 words = inner[1] + words[1:]
+            elif m and (gw := self.go_words(m.group(1))):
+                words = gw + words[1:]
             if go_invocation(words) is not None:
                 return i, words
         return None
 
     def read_by_calls(self, name):
         """Whether the array holds a go test or vet and some command expands it with a -tags value
-        among the words after the expansion: then each command that expands it is read as a call of
-        it, and its assignment only through those calls."""
-        if name not in self._called:
-            self._called[name] = False
+        among the words after the expansion or, where those words pass on its function's arguments
+        ("$@"), among a call's of that function (call_chains): then each command that expands it
+        is read as a call of it, and the assignment they spread (command_array) only through those
+        calls."""
+        if name not in self._arrays_read_at_calls:
+            self._arrays_read_at_calls[name] = False
             if self.command_array(name) is not None:
                 for cmd in self.cmds:
                     if cmd.array_of == name:
@@ -944,29 +956,33 @@ class ShellUnit:
                         m = WHOLE_VAR.fullmatch(w.value)
                         if m and m.group(1) == name:
                             after = self.tag_values([x.value for x in cmd.words[i + 1 :]])
-                            if any(t is not ARGUMENTS for t in after):
-                                self._called[name] = True
-        return self._called[name]
+                            passed_on = cmd.func and ARGUMENTS in after
+                            if any(t is not ARGUMENTS for t in after) or (
+                                passed_on and self.call_chains(cmd.func, after, [], len(self.func_cmds))[1]
+                            ):
+                                self._arrays_read_at_calls[name] = True
+        return self._arrays_read_at_calls[name]
 
     def invocations(self):
         """The Found of each go test or vet: one for the command, or, for a command in a shell
         function that passes on the function's arguments ("$@"), where a call passes the function
         a -tags value, one for each call (call_chains), at the call's line. An array its calls
-        read (read_by_calls) is read at each of them, not where it is assigned."""
+        read (read_by_calls) is read at each of them, not at the assignment they spread."""
         for cmd in self.cmds:
-            if cmd.array_of and self.read_by_calls(cmd.array_of):
+            if cmd.array_of and self.read_by_calls(cmd.array_of) and cmd.array_at == self.command_array(cmd.array_of)[0]:
                 continue
-            values, sources, spread = self.expanded(cmd)
+            values, sources, array_spread = self.expanded(cmd)
             found = go_invocation(values)
             if found is None:
                 continue
             gi, cdir, si = found
             goflags = self.goflags_values(values[:gi])
             own = self.tag_values(values[gi:])
-            if spread is not None and spread[2] <= gi < spread[3]:
-                name, at, end = spread[0], spread[1], spread[3]
-                array = self.with_appends(self.tag_values(values[gi:end]), appends_after(self.assigns[name], at), read=True)
-                own = array + self.tag_values(values[end:])
+            if array_spread is not None:
+                name, at, start, end = array_spread
+                if start <= gi < end:
+                    array = self.with_appends(self.tag_values(values[gi:end]), appends_after(self.assigns[name], at), read=True)
+                    own = array + self.tag_values(values[end:])
             if cmd.array_of:
                 own = self.with_appends(own, appends_after(self.assigns[cmd.array_of], cmd.array_at), read=True)
             modules = with_imports(values[si + 1 :], self.directory_modules(cmd, values[si + 1 :], cdir))

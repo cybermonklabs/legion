@@ -454,13 +454,11 @@ func golangciExcluded(p golangciListed) bool {
 		p.Error != nil && p.Error.Err == "build constraints exclude all Go files in "+p.Dir
 }
 
-// golangciInventory asks go list what the build context loads of each call's patterns under the
-// call's tags, and returns golangciInventoryOf its answers. go list runs through golangciCall's run
-// with the tags as -tags, as golangci-lint does in golangciRunCall with them as --build-tags, so
-// the two read the same packages under the same tags; its tree is root with its symbolic links
-// resolved, the tree golangciInventoryOf reads go list's directories against. A call that holds a
-// whole-module pattern lists the directories of golangciProbes too, for the files go list reports
-// left out there. A probe is no pattern of the call: golangci-lint is never given one.
+// golangciInventory asks go list, through golangciCall's run, what the build context loads of each
+// call's patterns, and returns golangciInventoryOf its answers. Its tree is root with its symbolic
+// links resolved, the tree golangciInventoryOf reads go list's directories against. A call that
+// holds a whole-module pattern lists the directories of golangciProbes too, for the files go list
+// reports left out there. A probe is no pattern of the call: golangci-lint is never given one.
 func golangciInventory(ctx context.Context, root string, files []string, calls []golangciCall) ([]golangciCall, []string, error) {
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -606,9 +604,8 @@ func golangciLoadable(call golangciCall, list []byte, ignored map[string]bool) (
 	return keep, nil
 }
 
-// golangciRunCall runs golangci-lint for one call through golangciCall's run, in the tree root,
-// with the call's tags as --build-tags, as golangciInventory ran go list for the call's packages,
-// and reads its JSON report.
+// golangciRunCall runs golangci-lint for one call through golangciCall's run, in the tree root, and
+// reads its JSON report.
 func golangciRunCall(ctx context.Context, env run.Env, bin, config, root string, call golangciCall) ([]diag.Finding, error) {
 	report, err := os.CreateTemp(env.Temp, "golangci-lint-*.json")
 	if err != nil {
