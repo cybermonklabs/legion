@@ -64,6 +64,25 @@ function promptRow(
   }
 }
 
+/** The mod's answer to a Send's write, which never comes unless the test settles it. */
+export interface PendingAnswer {
+  readonly answer: () => Promise<ModCallResults["session.message"]>
+  readonly settle: (result: ModCallResults["session.message"]) => void
+  readonly lose: () => void
+}
+
+/** A new answer the test settles, or loses, at a moment of its own (`PendingAnswer`). */
+export function pendingAnswer(): PendingAnswer {
+  const answered = Promise.withResolvers<ModCallResults["session.message"]>()
+  // An answer lost before the write asks for it rejects with nothing waiting on it yet.
+  void answered.promise.catch(() => undefined)
+  return {
+    answer: () => answered.promise,
+    settle: answered.resolve,
+    lose: () => answered.reject(new Error("the mod's answer was lost")),
+  }
+}
+
 export async function startFakeMod(
   socketPath: string,
   options: {

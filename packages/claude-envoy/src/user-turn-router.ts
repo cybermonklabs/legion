@@ -929,6 +929,12 @@ export async function preparedFrame(
   }
 }
 
+/** What a Send's body and a row's text are matched on in a terminal session: the comparable lines
+ *  of the text (`comparableLines`, `@legion/contracts`), joined back into one string. */
+function wordsKey(text: string): string {
+  return comparableLines(text).join("\n")
+}
+
 /** The text a row's content holds, so a row can be recognised by the message it carries: its text
  *  blocks alone, since a picture crosses as an image block that carries no text of its own. */
 function rowText(content: readonly ModContentBlock[]): string {
@@ -1374,20 +1380,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       .catch((error: unknown) => warn(`could not confirm a native write: ${messageFor(error)}`))
   }
 
-  /** The words of the Send `send`, by the line rule a row's words are read by
-   *  (`comparableLines`). */
-  const wordsOf = (send: AwaitedRow): string => comparableLines(send.body).join("\n")
-
-  /** Whether a terminal Send of the words `words` writes (`writingSends`). */
+  /** Whether a terminal Send of the words `words` writes (`writingSends`, `wordsKey`). */
   const writesWords = (words: string): boolean =>
-    [...writingSends].some((send) => wordsOf(send) === words)
+    [...writingSends].some((send) => wordsKey(send.body) === words)
 
   /** Takes the row `row` of the words `words` as the first awaited terminal Send of those words
    *  that was expected no later than `expected` (`expectRow`). Its callers ask only where no Send
    *  of those words writes, so each such Send is one the mod answered "prompt". */
   const takePrompted = (row: string, words: string, expected: number): void => {
     const index = awaited.findIndex(
-      (send) => send.uuid === undefined && send.order <= expected && wordsOf(send) === words,
+      (send) => send.uuid === undefined && send.order <= expected && wordsKey(send.body) === words,
     )
     if (index >= 0) takeAwaited(index, row)
   }
@@ -1421,7 +1423,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  ends then (`heldRow`). */
   const endWrite = (send: AwaitedRow, named?: string): void => {
     writingSends.delete(send)
-    const words = wordsOf(send)
+    const words = wordsKey(send.body)
     const open = writesWords(words)
     for (const entry of held.filter(
       (entry) => entry.row === named || (!open && entry.words === words),
@@ -3341,7 +3343,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       ) {
         rememberUnmatched(event.uuid)
       } else if (!recorded) {
-        takeByWords(event.uuid, () => comparableLines(rowText(message.content)).join("\n"))
+        takeByWords(event.uuid, () => wordsKey(rowText(message.content)))
       }
     },
     heldRow: (row) => held.find((entry) => entry.row === row)?.decided.promise,

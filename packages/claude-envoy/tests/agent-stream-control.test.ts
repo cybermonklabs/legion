@@ -37,12 +37,14 @@ import {
   CLEARED,
   conversationFrames,
   historyRequest,
+  journalLine,
   prompt,
   type Running,
   replayRequest,
   running,
   SESSION,
   settle,
+  transcriptPath,
   watchRequest,
 } from "./agent-stream-harness"
 import {
@@ -159,25 +161,6 @@ function panePrompt(
     origin: { kind: "unclassified" },
     uuid,
   }
-}
-
-function transcriptPath(configDir: string, sessionId: string): string {
-  return join(configDir, "projects", "-sample", `${sessionId}.jsonl`)
-}
-
-function journalLine(
-  sessionId: string,
-  uuid: string,
-  at: number,
-  row: Record<string, unknown>,
-): string {
-  return `${JSON.stringify({
-    isSidechain: false,
-    sessionId,
-    timestamp: new Date(at).toISOString(),
-    uuid,
-    ...row,
-  })}\n`
 }
 
 function conversation(frames: readonly AgentStreamFrame[]): AgentStreamMessage[] {

@@ -87,6 +87,7 @@ import {
   userTurnStateFile,
 } from "../src/user-turn-state"
 import { openDelivery, settled, waitFor } from "./channel-session-harness"
+import { pendingAnswer } from "./fake-mod"
 import { modSocketScratch } from "./mod-socket-scratch"
 import { recordedTakes } from "./recorded-takes"
 
@@ -1250,22 +1251,6 @@ test.each([
     }
   },
 )
-
-/** A Send's write that never answers, unless the test settles it: the mod's answer to it. */
-function pendingAnswer(): {
-  readonly answer: Answer<"session.message">
-  readonly settle: (result: ModCallResults["session.message"]) => void
-  readonly lose: () => void
-} {
-  const answered = Promise.withResolvers<ModCallResults["session.message"]>()
-  // An answer lost before the write asks for it rejects with nothing waiting on it yet.
-  void answered.promise.catch(() => undefined)
-  return {
-    answer: () => answered.promise,
-    settle: answered.resolve,
-    lose: () => answered.reject(new Error("the mod's answer was lost")),
-  }
-}
 
 /** The answers that end a Send's write other than as a prompt: the row it names, a row the
  *  session refuses, and a prompt it drops. */

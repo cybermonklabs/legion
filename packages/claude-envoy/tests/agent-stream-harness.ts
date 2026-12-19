@@ -1,3 +1,4 @@
+import { join } from "node:path"
 import {
   AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
@@ -224,4 +225,26 @@ export function prompt(uuid: string, text: string): Extract<ModEvent, { kind: "a
     origin: { kind: "unclassified" },
     uuid,
   }
+}
+
+/** Where a test's Claude Code transcript of `sessionId` goes under `configDir`, as the follower
+ *  and the transcript reader find it. */
+export function transcriptPath(configDir: string, sessionId: string): string {
+  return join(configDir, "projects", "-sample", `${sessionId}.jsonl`)
+}
+
+/** One line of Claude Code's transcript of `sessionId`: the row `row` under `uuid`, stamped `at`. */
+export function journalLine(
+  sessionId: string,
+  uuid: string,
+  at: number,
+  row: Record<string, unknown>,
+): string {
+  return `${JSON.stringify({
+    isSidechain: false,
+    sessionId,
+    timestamp: new Date(at).toISOString(),
+    uuid,
+    ...row,
+  })}\n`
 }

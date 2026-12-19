@@ -202,16 +202,15 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let lastTurnId: string | undefined
   let discardedTurnId: string | undefined
   const seenRows = new Set<string>()
-  /** The draws of the mod's events that wait for a user row the router holds (`heldRow`), in the
-   *  mod's order, each with the router's hold of its own row where it has one. */
+  /** The draws of the mod's events, in the mod's order, each with the router's hold of its own
+   *  row where it has one (`heldRow`): an event is drawn as soon as nothing held is ahead of it,
+   *  which is at once where no row is held, and no read of the transcript draws the rows whose
+   *  draws wait here (`createClaudeTranscript`'s `liveHolds`). */
   const behindHeld: {
     hold: Promise<void> | undefined
     readonly row: string | undefined
     readonly draw: () => void
   }[] = []
-  /** The rows whose draws wait in `behindHeld`, which no read of the transcript draws meanwhile
-   *  (`createClaudeTranscript`'s `liveHolds`). */
-  const heldRows = new Set<string>()
 
   const readTwice = (uuid: string): boolean => {
     if (seenRows.has(uuid)) return true
@@ -295,7 +294,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       configDir: options.transcript.configDir,
       sessionId: runtimeSession,
       ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
-      liveHolds: (uuid) => heldRows.has(uuid),
+      liveHolds: (uuid) => behindHeld.some((waiting) => waiting.row === uuid),
       warn,
     })
     publisher.attachHistory(session, nativeTranscript, () => !restored)
@@ -457,17 +456,21 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         return
       }
       behindHeld.shift()
-      if (next.row !== undefined) heldRows.delete(next.row)
       next.draw()
     }
   }
 
   /** Draws every frame that waits in `behindHeld` now, in order, each row with the tag the router
    *  gives it now: the view stops, the mod's events end or the conversation ends, and nothing
-   *  would draw them later. */
+   *  would draw them later. A draw that throws is told, and the frames after it are still drawn. */
   const drawBehindHeld = (): void => {
-    heldRows.clear()
-    for (const waiting of behindHeld.splice(0)) waiting.draw()
+    for (const waiting of behindHeld.splice(0)) {
+      try {
+        waiting.draw()
+      } catch (error) {
+        warn(`the live view could not draw this session's events — ${messageFor(error)}`)
+      }
+    }
   }
 
   function unavailableReason(): string | undefined {
@@ -773,16 +776,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       if (event.kind === "session-end") drawBehindHeld()
       // A row the router holds is drawn once the router decides it, and each later event after it.
       const hold = event.kind === "append" ? options.heldRow?.(event.uuid) : undefined
-      if (hold === undefined && behindHeld.length === 0) {
-        draw(event, named, paneCard)
-        continue
-      }
       behindHeld.push({
         draw: () => draw(event, named, paneCard),
         hold,
         row: event.kind === "append" ? event.uuid : undefined,
       })
-      if (event.kind === "append") heldRows.add(event.uuid)
       if (behindHeld.length === 1) drawDecided()
     }
   })()
@@ -816,9 +814,17 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       publishSettings()
     },
     stop(): void {
-      drawBehindHeld()
-      control.stop()
-      stopTranscript()
+      // A frame drawn from behind a held row can wait in a read through the journal head, or for
+      // its place, and only a transcript stopped while the view still runs publishes it: so the
+      // held frames are drawn first, and the transcript stops before the view.
+      if (behindHeld.length === 0) {
+        control.stop()
+        stopTranscript()
+      } else {
+        drawBehindHeld()
+        stopTranscript()
+        control.stop()
+      }
       options.paneCards?.move(undefined)
       unwatchTurn?.()
     },
