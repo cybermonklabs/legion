@@ -11,6 +11,7 @@ of the digest is a new tag and a new key.
 """
 
 IMAGE_TAGS = {
+    "//bazel/images:ci_actionlint": "ghcr.io/cybermonklabs/legion/ci:actionlint-1.7.12-b1934ee5",
     "//bazel/images:ci_busybox": "ghcr.io/cybermonklabs/legion/ci:busybox-1.37-a7dbc319",
     "//bazel/images:ci_nats_2_10": "ghcr.io/cybermonklabs/legion/ci:nats-2.10-5498ba57",
     "//bazel/images:ci_nats_2_15_4": "ghcr.io/cybermonklabs/legion/ci:nats-2.15.4-a1289766",

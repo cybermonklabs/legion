@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 go_library(
     name = "tools",
@@ -83,9 +84,10 @@ go_test(
     }),
 )
 
-# TestDockerCancellationRemovesOnlyItsOwnedContainer starts containers through the runner's Docker
-# on GitHub Actions and pulls their image, so it runs outside the sandbox, as a part of its own,
-# and the rest of tools_test above runs in the sandbox.
+# TestDockerCancellationRemovesOnlyItsOwnedContainer starts containers of ShellCheckImage on the
+# test Docker, which cannot pull: its loader loads the image there before the test, which starts it
+# by the tag LEGION_TEST_SHELLCHECK_IMAGE passes. It is a part of its own, since only it starts
+# containers, and the rest of tools_test above starts none.
 # keep
 go_test_part(
     name = "tools_docker_test",
@@ -94,10 +96,9 @@ go_test_part(
         "-test.run",
         anchored(["TestDockerCancellationRemovesOnlyItsOwnedContainer"]),
     ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    env = {"LEGION_TEST_SHELLCHECK_IMAGE": IMAGE_TAGS["//bazel/images:ci_actionlint"]},
+    images = ["//bazel/images:ci_actionlint"],
+    tags = ["requires-docker"],
 )
 
 # The pin the boundary check reads golangci-lint's version from (GolangciVersion),

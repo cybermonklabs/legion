@@ -4,16 +4,22 @@ and shard records.
 Each is a target of //.github/scripts: its BUILD.bazel calls browser_targets()."""
 
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 def browser_targets():
     """Declares the targets."""
     # Job test-arm64: the browser lane's run reads. Its negative control traces the read with strace
     # (ptrace), its stand-in gh kills the script's wrapper, its own grandparent, through
     # /proc/$PPID/stat, and it judges real-clock waits: no-sandbox, and exclusive, so Bazel runs it
-    # alone.
-    harness_test(
+    # alone. The calls the trace sees, and whether strace may trace at all, are the kernel's (its
+    # release and Yama ptrace scope), which its key holds as LEGION_ID_KERNEL. It runs the declared
+    # jq, and the runner's strace, python3 and timeout, which LEGION_PLATFORM keys; with-tools.sh
+    # runs it in the cgroup whose egress CI closes (closed-egress), so it reaches no address outside
+    # its inputs and its result is cached.
+    tool_harness_test(
         name = "dispatch_browser_run_reads_test",
         src = "dispatch-browser-run-reads.test.sh",
+        cacheable = True,
         data = [
             "dispatch-browser-run-reads.sh",
             "gh-read.sh",
@@ -21,10 +27,13 @@ def browser_targets():
             "testdata/gh-read/api-404.stderr",
             "testdata/gh-read/pages-json-404-slurp.stderr",
         ],
+        env_inherit = ["LEGION_ID_KERNEL"],
         tags = [
+            "closed-egress",
             "exclusive",
             "no-sandbox",
         ],
+        tools = ["jq"],
     )
 
     # Run metadata reaches an executed browser target without changing its action key.

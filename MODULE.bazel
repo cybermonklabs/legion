@@ -122,8 +122,21 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
+
+# The actionlint row: ShellCheckImage (tools/quality/internal/tools/shellcheck.go), which
+# //tools/quality/internal/tools:tools_docker_test starts.
+oci.pull(
+    name = "ci_actionlint",
+    digest = "sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
 use_repo(
     oci,
+    "ci_actionlint",
     "ci_busybox",
     "ci_nats_2_10",
     "ci_nats_2_15_4",

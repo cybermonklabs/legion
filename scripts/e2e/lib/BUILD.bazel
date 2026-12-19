@@ -77,7 +77,11 @@ bun_test(
 
 # Job test-arm64: unread-proc.test.ts (`bun test --timeout 200000
 # scripts/e2e/lib/unread-proc.test.ts` from the root), whose rows make mount and PID namespaces as
-# root through sudo and may write the host's pid_max, so it runs outside the sandbox.
+# root through sudo and may write the host's pid_max, so it runs outside the sandbox. It reads the
+# kernel's release and pid_max, whether sudo needs no password, and its uid, which its key holds as
+# LEGION_ID_KERNEL, LEGION_ID_NAMESPACES and LEGION_ID_USER; with-tools.sh runs it in the cgroup
+# whose egress CI closes (closed-egress), so it reaches no address outside its inputs and its
+# result is cached.
 bun_test(
     name = "bun_test_unread_proc",
     srcs = ["unread-proc.test.ts"],
@@ -86,10 +90,17 @@ bun_test(
         "200000",
         "scripts/e2e/lib/unread-proc.test.ts",
     ],
+    cacheable = True,
     data = _E2E_LIB_DATA,
     directory = "",
+    env_inherit = [
+        "LEGION_ID_KERNEL",
+        "LEGION_ID_NAMESPACES",
+        "LEGION_ID_USER",
+    ],
     script = None,
     tags = [
+        "closed-egress",
         "no-sandbox",
         "requires-userns",
     ],
