@@ -1277,7 +1277,7 @@ func TestOutboxTreeCloseRowEndsTheTreesRootClaim(t *testing.T) {
 	}
 
 	if got := machine.Claim().State; got != supervise.StateQueued {
-		t.Fatalf("root claim state after the tree's close = %s, want retired", got)
+		t.Fatalf("root claim state after the tree's close = %s, want queued", got)
 	}
 	if releases := runtime.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != token {
 		t.Fatalf("releases = %+v, want the root released once", releases)
@@ -1315,8 +1315,8 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	if !errors.As(operatorClose, &refused) || !strings.Contains(refused.Error(), "closes when its linger expires") {
 		t.Fatalf("operator close = %v, want the workflow-tree refusal", operatorClose)
 	}
-	if got := machine.Claim().State; got == supervise.StateQueued {
-		t.Fatal("a refused operator close retired the root claim")
+	if got := machine.Claim().State; got != supervise.StateQueued || len(runtime.CallsOf("Release")) != 0 {
+		t.Fatalf("a refused operator close left the root claim %s after %d releases, want it queued as it stood and never released", got, len(runtime.CallsOf("Release")))
 	}
 
 	// The workflow's own close of that same tree goes through and releases the root.
@@ -1327,7 +1327,7 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 		t.Fatalf("the workflow's tree close: %v", err)
 	}
 	if got := machine.Claim().State; got != supervise.StateQueued {
-		t.Fatalf("root claim state after the workflow's tree close = %s, want retired", got)
+		t.Fatalf("root claim state after the workflow's tree close = %s, want queued", got)
 	}
 	if releases := runtime.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != token {
 		t.Fatalf("releases = %+v, want the root released once", releases)
