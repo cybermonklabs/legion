@@ -87,7 +87,9 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 	t.Cleanup(releaseKeying)
 	tuning := tuningFor(t)
 	wanted := deliveryConsumerConfig(tuning)
-	durable := newHeldDurable(tuning, client, deliveryTestLeases(t, pool), func(*intakeTuning) natsgo.ConsumerConfig { return wanted },
+	// Its hold renews on a fake clock the row moves, so the row lasts a day on the database's clock
+	// (dayLongHoldRows): no span of the wall clock between the moves lapses it.
+	durable := newHeldDurable(tuning, client, dayLongHoldRows{deliveryTestLeases(t, pool)}, func(*intakeTuning) natsgo.ConsumerConfig { return wanted },
 		func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 			entered.Do(func() { close(keying) })
 			<-letKeyingGo
