@@ -2089,6 +2089,8 @@ class StagingSetupSteps(unittest.TestCase):
         # targets: the route, the base and the selection.
         "Refuse a run no route admits", "Find the commit this run's change is measured against",
         "Select each leg's tests from the graph", "Keep the selection for the legs and ci-ok",
+        # A changed jj pin's archives, held offline to the attestations the change commits.
+        "Verify the attestation of each archive a changed jj pin names",
         "Check the graph, its inputs, the image triggers and the Go test name lists",
         # private-names.
         "Check no file names the private deployment repository, company or internal host",

@@ -142,7 +142,8 @@ func (p *deliveryRankProof) oldBoard() *rankBoardRig {
 // boardOverBase is this build's Dispatch on a database built in production's order: the archived
 // Dispatch migrates it from empty and stops, then this build's migrates it forward. An archived
 // release refuses a database this build created from empty once a migration it holds was edited
-// after it (packages/envoy/cmd/dispatch/README.md, "The limit"), while it boots on one it created.
+// after it (internal/pgmigrate/doc.go, "Limits of identity checking and the versions command"),
+// while it boots on one it created.
 func (p *deliveryRankProof) boardOverBase() *rankBoardRig {
 	base := startScratchDispatchOn(p.t, scratchDispatchOptions{
 		root: p.baseRoot, binary: p.baseDispatch, natsURL: p.broker, log: p.dispatchLog,
