@@ -1031,7 +1031,7 @@ func TestThePairingOfAnUploadGrowsWithTheDocumentNotItsSquare(t *testing.T) {
 		var before, after runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&before)
-		carryBlockIDs(next, live)
+		carryBlockIDs(next, live, writtenBlockIDs(next))
 		runtime.ReadMemStats(&after)
 		last := len(live.Children) - 1
 		for index := 1; index < last; index++ {

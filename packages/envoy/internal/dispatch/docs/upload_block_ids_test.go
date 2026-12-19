@@ -298,9 +298,11 @@ func TestAnUploadThatReordersTypedBlocksKeepsTheIDsOfTheirUnchangedChildren(t *t
 }
 
 // A reupload of a large document keeps the id of each block it leaves unchanged: an unchanged
-// table of 2,000 rows whose second column repeats one value, and 6,000 equal paragraphs whose two
-// unique ends the upload swaps. Each reupload's time is logged, before the ids are held, as the
-// cost part of the check compares it with the base's in one Job.
+// table of 2,000 rows whose second column repeats one value, 6,000 equal paragraphs whose two
+// unique ends the upload swaps, and, with one paragraph inserted before them, 4,000 named callouts
+// of one body and 6,000 code blocks of one text in distinct languages, whose blocks differ in an
+// attribute alone. Each reupload's time is logged, before the ids are held; the head-against-base
+// bound on it is TestAReuploadCostsAtMostTwiceTheBase's (cmd/dispatch, tag basebuild).
 func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) {
 	t.Parallel()
 	var table strings.Builder
@@ -311,11 +313,20 @@ func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) 
 	paragraphs := func(first, last string) string {
 		return first + "\n\n" + strings.Repeat("Same paragraph.\n\n", 6_000) + last + "\n"
 	}
+	var callouts, code strings.Builder
+	for index := range 4_000 {
+		fmt.Fprintf(&callouts, ":::callout{#c%d}\nOne body.\n:::\n\n", index)
+	}
+	for index := range 6_000 {
+		fmt.Fprintf(&code, "```lang%d\nsame code\n```\n\n", index)
+	}
 	for _, test := range []struct {
 		name, live, upload string
 		// swapped is the index of each top-level block of the upload by the live block it holds
-		// the content of, for the blocks whose place the upload changed.
-		swapped map[int]int
+		// the content of, for the blocks whose place the upload changed, and inserted how many new
+		// blocks open the upload, before the live ones.
+		swapped  map[int]int
+		inserted int
 	}{
 		{name: "an unchanged table of 2,000 rows", live: table.String(), upload: table.String()},
 		{
@@ -324,6 +335,8 @@ func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) 
 			upload:  paragraphs("End unique.", "Start unique."),
 			swapped: map[int]int{0: 6_001, 6_001: 0},
 		},
+		{name: "4,000 named callouts of one body", live: callouts.String(), upload: "Inserted.\n\n" + callouts.String(), inserted: 1},
+		{name: "6,000 code blocks of one text in distinct languages", live: code.String(), upload: "Inserted.\n\n" + code.String(), inserted: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -337,21 +350,16 @@ func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) 
 			}
 			t.Logf("the reupload took %s", time.Since(started))
 			after := liveTree(t, service, artifactID)
-			if len(after.Children) != len(live.Children) {
-				t.Fatalf("the document holds %d top-level blocks after the reupload, want %d", len(after.Children), len(live.Children))
+			if len(after.Children) != len(live.Children)+test.inserted {
+				t.Fatalf("the document holds %d top-level blocks after the reupload, want %d", len(after.Children), len(live.Children)+test.inserted)
 			}
-			liveIDs, afterIDs := map[int][]string{}, map[int][]string{}
+			changed := 0
 			for index := range live.Children {
 				from := index
 				if moved, swapped := test.swapped[index]; swapped {
 					from = moved
 				}
-				liveIDs[index] = blockIDsOfTree(live.Children[from])
-				afterIDs[index] = blockIDsOfTree(after.Children[index])
-			}
-			changed := 0
-			for index, ids := range afterIDs {
-				if strings.Join(ids, " ") != strings.Join(liveIDs[index], " ") {
+				if strings.Join(blockIDsOfTree(after.Children[index+test.inserted]), " ") != strings.Join(blockIDsOfTree(live.Children[from]), " ") {
 					changed++
 				}
 			}

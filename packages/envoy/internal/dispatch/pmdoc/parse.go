@@ -403,7 +403,7 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 		return nil, nil, err
 	}
 	written := writtenBlockIDs(doc)
-	carryBlockIDs(doc, live)
+	carryBlockIDs(doc, live, written)
 	EnsureBlockIDs(doc)
 	return doc, written, nil
 }
