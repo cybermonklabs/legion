@@ -3226,7 +3226,8 @@ func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *tes
 	}
 	// The handler's ERROR line carries the failure's SQLSTATE and not its text, so each branch of
 	// the trigger raises a code of its own. The handler writes that line after its answer
-	// (handler_errors.go), so the test waits for the line every 500 writes, whatever its cause.
+	// (handler_errors.go), so the test waits for the line that each 500 answer writes, whatever its
+	// cause.
 	if first := post(); first.status != http.StatusInternalServerError {
 		t.Fatalf("A answered %v, want a 500 from the deferred constraint", first)
 	}

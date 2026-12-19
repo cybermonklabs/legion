@@ -16,11 +16,16 @@ var nonemptyRoleSets = []roles.Set{
 }
 
 // The merge bot's landing borrows the merge window's lease caller (startGitHubLoops), which a
-// process holds only where it runs the merge window.
+// process holds only where it runs the merge window, and the reconcile's gate starts the bot's
+// writer, the bot and the evaluator together.
 func TestTheMergeBotRunsInTheRolesOfTheMergeWindow(t *testing.T) {
 	t.Parallel()
-	if bot, window := jobs[jobMergeBot].roles, jobs[jobMergeWindow].roles; bot != window {
+	window := jobs[jobMergeWindow].roles
+	if bot := jobs[jobMergeBot].roles; bot != window {
 		t.Fatalf("the merge bot runs in %s and the merge window, whose caller it borrows, in %s", bot, window)
+	}
+	if reconcile := jobs[jobMergeWindowReconcile].roles; reconcile != window {
+		t.Fatalf("the merge window reconcile, whose gate starts the merge window, runs in %s and the merge window in %s", reconcile, window)
 	}
 }
 

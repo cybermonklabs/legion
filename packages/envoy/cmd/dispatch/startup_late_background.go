@@ -62,6 +62,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	runner.startJob(jobMaintenanceSweep, func() {
 		api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])
 	})
+	// Timer that stays.
 	runner.startJob(jobDeliveryResume, func() {
 		api.RunDeliveryResume(ctx, maintenanceInterval, leases.jobs[jobDeliveryResume], background.ResumeDeliveries)
 	})

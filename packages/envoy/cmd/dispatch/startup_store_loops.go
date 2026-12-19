@@ -158,7 +158,8 @@ func (startup *startupState) startStoreLoops() {
 	// The merge window's decision journal and the Dispatch changes its evaluator journals are
 	// pruned in `worker`, whether or not its window runs, so a repository the window stopped
 	// reading, or a stack whose window never runs, keeps no row for ever (mergewindow.PruneJournal).
-	// Two processes delete the same rows, so it takes no lease.
+	// A second worker's delete finds the rows already gone, so it takes no lease.
+	// Timer that stays.
 	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).

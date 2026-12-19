@@ -145,6 +145,7 @@ func (state *startupState) prepareServer() {
 	// a tenth of the database time this process charged in the minute that ended
 	// (accesslog.Shares.Run). It sends no statement and holds nothing; once ctx is cancelled it
 	// returns at once and logs nothing more. Every way out from here waits for it (waitShares).
+	// Per-process worker.
 	sharesStopped := runner.startTrackedJob(jobCallerShares, func() { shares.Run(ctx) })
 	waitShares := func() { waitForJob(sharesStopped) }
 	// exitAfterIntakes ends a process that started its intakes, keyword fill, counts loop,
