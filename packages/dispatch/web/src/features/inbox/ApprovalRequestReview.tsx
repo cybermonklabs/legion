@@ -7,8 +7,7 @@ import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
-import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { InboxOpenTextBox, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -35,7 +34,7 @@ import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { stillSendingText } from "../writes/write-words";
 import { answerAskInput } from "./answer-ask";
 import type { AskPress } from "./ask-writes";
-import { startPressRead } from "./inbox-open-timing";
+import { startPressRead } from "./inbox-row-reads";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
 import { artifactQueryOptions } from "./PaneDocument";
@@ -400,13 +399,9 @@ export function ApprovalRequestReview({
           {identifier === undefined ? (
             approveWords
           ) : (
-            <span
-              className="block"
-              key={`${identifier}\0${approveWords}`}
-              {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: identifier }}
-            >
+            <InboxOpenTextBox className="block" identifier={identifier} shows={[approveWords]}>
               {approveWords}
-            </span>
+            </InboxOpenTextBox>
           )}
         </button>
       ) : null}

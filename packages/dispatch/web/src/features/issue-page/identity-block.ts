@@ -1,5 +1,5 @@
 import { type RefObject, useEffect, useLayoutEffect, useState } from "react";
-import { whereTheReaderIs } from "../doc/readers-offset";
+import { whereTheReaderIs } from "../../lib/readers-offset";
 import { moveTheBox } from "../doc/readers-place";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 

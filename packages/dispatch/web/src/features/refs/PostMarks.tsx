@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect } from "react";
 
-import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
+import { InboxOpenTextBox } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { AgentName } from "./AgentName";
@@ -80,13 +80,14 @@ export function DeletedBody({
     <span {...attributes}>{line}</span>
   ) : (
     <div {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}>
-      <div
-        key={`${inboxOpenTiming}\0${deleted.at}\0${deleted.by?.id ?? ""}\0${actorName ?? ""}`}
-        {...attributes}
-        {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: inboxOpenTiming }}
+      <InboxOpenTextBox
+        attributes={attributes}
+        element="div"
+        identifier={inboxOpenTiming}
+        shows={[deleted.at, deleted.by?.id ?? "", actorName ?? ""]}
       >
         {line}
-      </div>
+      </InboxOpenTextBox>
     </div>
   );
 }

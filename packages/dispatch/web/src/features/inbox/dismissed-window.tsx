@@ -13,7 +13,7 @@ import {
 
 import { WINDOW_OVERSCAN } from "../../components/DataTable";
 import { focusLost, focusOwnStop } from "../../components/focus-place";
-import { whereTheReaderIs } from "../doc/readers-offset";
+import { whereTheReaderIs } from "../../lib/readers-offset";
 import { ROW_ATTRIBUTE } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 

@@ -92,6 +92,7 @@ import type {
   Project,
 } from "../../api/types";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
+import { takesText } from "../../lib/text-entry";
 import { credentialPendingQuery } from "../credentials/pending";
 import { IssueHeader } from "../issue/IssueHeader";
 import { stateForIssue } from "../issue/pins";
@@ -101,7 +102,6 @@ import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
-import { takesText } from "../shell/text-entry";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { replyRow } from "../threads/replies-fixture";

@@ -21,7 +21,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ControlRow } from "../../components/ControlRow";
 import { CONTROL } from "../../components/control-names";
 import { ARM_ON_PRESS } from "../../components/focus-place";
-import { thePageLeftItThere } from "../doc/readers-offset";
+import { thePageLeftItThere } from "../../lib/readers-offset";
 import { whatScrolls } from "../doc/readers-place";
 import { type AnchorRow, claimBox, ViewportAnchor } from "./ViewportAnchor";
 

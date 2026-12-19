@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 
 import { watchFocusLeaving } from "../features/shell/roving";
-
-/** A key, press, wheel or touch ends the page's own placing of the focus.
- *  See the module doc of `components/focus-place.ts`. */
-export const READER_ACTS = ["keydown", "pointerdown", "wheel", "touchstart"] as const;
+import { READER_ACTS } from "../lib/reader-acts";
 
 /** The reader's first act aborts this controller, then calls `then`; any other abort calls nothing.
  *  See the module doc of `components/focus-place.ts`. */

@@ -41,7 +41,8 @@ import {
 } from "react";
 
 import { isNotOfferedYet } from "../../api/client";
-import { agentConversationQuery, agentMessageReadOrder, issueQuery } from "../../api/queries";
+import { agentConversationQuery, issueQuery } from "../../api/queries";
+import { fetchOrder } from "../../api/query-refresh";
 import type {
   Actor,
   CommentWithTrees,
@@ -58,6 +59,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { useE2EDrawnValue } from "../../lib/e2e-delay";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { thePageLeftItThere } from "../../lib/readers-offset";
 import {
   INBOX_OPEN_HELD_ATTRIBUTE,
   INBOX_OPEN_NAMING_ATTRIBUTE,
@@ -86,7 +88,6 @@ import type { ComposerOwner } from "../conversation/composer-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { thePageLeftItThere } from "../doc/readers-offset";
 import {
   moveTheBox,
   placeInView,
@@ -125,15 +126,14 @@ import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRe
 import { useWrites } from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import { DocumentThreadPlacementContext } from "./document-thread-placement";
+import { useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
+import { INBOX_THREAD_SEND } from "./inbox-row";
 import {
   inboxAgentQuery,
   inboxCommentQuery,
   inboxMessageQuery,
   useInboxAskRead,
-  useInboxOpenRead,
-  useInboxOpenResult,
-} from "./inbox-open-timing";
-import { INBOX_THREAD_SEND } from "./inbox-row";
+} from "./inbox-row-reads";
 import { threadDocument, threadOwner } from "./list-row";
 import { type InboxSelection, InboxSelectionContext } from "./pane-selection";
 import { ThreadOn } from "./ThreadOn";
@@ -1256,8 +1256,8 @@ function AgentThreadBody({
   const client = useQueryClient();
   const options = inboxAgentQuery(sessionId);
   const focusedOptions = agentConversationQuery(sessionId, thread.thread_id);
-  const listOrder = agentMessageReadOrder(client, options.queryKey).answered;
-  const focusedOrder = agentMessageReadOrder(client, focusedOptions.queryKey);
+  const listOrder = fetchOrder(client, options.queryKey).answered;
+  const focusedOrder = fetchOrder(client, focusedOptions.queryKey);
   // While the thread draws the conversation by its root, a list answer that still leaves the root
   // out, read before the read by root began, changes nothing drawn: the thread stays drawn by its
   // root (`byRoot`) from the same answer (`since`), and no read by root is owed. Such an answer
@@ -1273,8 +1273,8 @@ function AgentThreadBody({
       drewByRoot.current &&
       list?.status === "success" &&
       list.data?.some((candidate) => candidate.message.id === rootId) === false &&
-      agentMessageReadOrder(client, agentConversationQuery(sessionId, rootId).queryKey).started >
-        agentMessageReadOrder(client, listKey).started
+      fetchOrder(client, agentConversationQuery(sessionId, rootId).queryKey).started >
+        fetchOrder(client, listKey).started
     );
   }, [client, rootId, sessionId]);
   const subscribe = useCallback(
@@ -1293,9 +1293,9 @@ function AgentThreadBody({
   );
   useSyncExternalStore(subscribe, () =>
     Math.max(
-      agentMessageReadOrder(client, options.queryKey).answered,
-      agentMessageReadOrder(client, focusedOptions.queryKey).answered,
-      agentMessageReadOrder(client, focusedOptions.queryKey).refused
+      fetchOrder(client, options.queryKey).answered,
+      fetchOrder(client, focusedOptions.queryKey).answered,
+      fetchOrder(client, focusedOptions.queryKey).refused
     )
   );
   const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.live);

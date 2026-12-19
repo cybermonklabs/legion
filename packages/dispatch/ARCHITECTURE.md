@@ -8,6 +8,7 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 
 - Each page or surface is a feature of its own, and every record it shows is the server's; a page may show a pending change before the server answers, and takes it back on a refusal.
   What every page shares, the requests, the query cache, the live socket that says what changed and the controls, sits outside the features, so a page adds no transport or control of its own (Modules).
+  `web/src/lib/` holds machinery every page shares and imports nothing from `features/`: Biome's `noRestrictedImports` refuses such an import in any module there but a test (`biome.json`), so a feature hands `lib/` what it needs, or the shared part moves into `lib/`.
 
 - `e2e/` is the Playwright suite, over a real Dispatch server and the fakes `e2e/README.md` lists, apart from the stubbed layer (`e2e/stub/`), which runs in a browser against recorded answers with no server.
 
@@ -28,7 +29,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
 
-- Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads (which takes the rule for a focused comment thread's read from `api/comment-thread-refresh.ts`) and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
+- Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
 
 - The address, in the features that `components/one-definition.test.ts` names in `ADDRESS_FEATURES`: `lib/page-address.ts`, so every parameter follows one rule.
 
@@ -43,9 +44,10 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
   A control held while its write is out keeps the press's hand-off live, and one held with nothing to do keeps none.
-  A focus move of the page's own that can scroll the Inbox's reading column lands through `landWhole`, which writes that scroll through the column's record (`features/inbox/pane-placement.ts`), so the open's timing never reads it as the reader's.
+  A focus move of the page's own that can scroll the Inbox's reading column lands through `landWhole`, which writes that scroll through the column's record (`lib/readers-offset.ts`), so the open's timing never reads it as the reader's.
 
-- Inbox open timing: each owner tags the text it builds when it builds it, with the identifiers `lib/inbox-open-paint.tsx` gives, and the timing modules only read the page, so the page draws the same whether or not an open is timed; `lib/inbox-open-paint.test.tsx` names those modules (`TIMING_MODULES`) and its source scan refuses a page write in them.
+- Inbox open timing: each owner tags the text it builds when it builds it, with the identifiers `lib/inbox-open-paint.tsx` gives, and the timing modules only read the page, so the page draws the same whether or not an open is timed.
+  `lib/inbox-open-paint.test.tsx` names those modules (`TIMING_FRAME`) and spies at run time on every page write made while one of them is on the stack; no scan of their source refuses a write, and what `lib/` imports is held by Biome's `noRestrictedImports` (Parts).
   Chromium times an element's first paint only, so while a selected thread opens, what it draws after a block still settling stays laid out and unpainted until the block settles (`features/inbox/ThreadBody.tsx`); a block that settles shorter then moves nothing already painted into view.
   What the opening holds back carries `INBOX_OPEN_HELD_ATTRIBUTE`, and the open is not complete while such a box lies in view by its position, so held content can never let an open end before it shows.
 

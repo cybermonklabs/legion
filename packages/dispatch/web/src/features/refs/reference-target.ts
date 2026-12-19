@@ -238,7 +238,7 @@ const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
  *  it. A build that serves no such route (`isNoRoute`, and `isNotOfferedYet` once the client's
  *  own tries of it are spent) said nothing of the target, and a later try may reach one that
  *  does, so that 404 stays a failure that can pass. */
-function answeredMissing(error: unknown): boolean {
+export function answeredMissing(error: unknown): boolean {
   return answeredNotFound(error) && !isNoRoute(error) && !isNotOfferedYet(error);
 }
 

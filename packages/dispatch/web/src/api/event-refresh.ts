@@ -8,7 +8,6 @@ import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
-import { commentThreadRefresh } from "./comment-thread-refresh";
 import {
   agentConversationsKey,
   agentMessagesQuery,
@@ -32,6 +31,7 @@ import type {
   Ask,
   AskRead,
   ChangedReference,
+  CommentRead,
   DispatchEvent,
   DocumentReferenceSummary,
   EventType,
@@ -577,6 +577,26 @@ function appendAskReads(targets: RefreshTarget[], event: DispatchEvent): void {
   if (id !== undefined) {
     targets.push({ queryKey: ["ask", id] }, { queryKey: ["ask-thread", id] });
   }
+}
+
+/** A legacy reply row can select any subtree, so neither its head nor answers alone identifies
+ *  every focused read a comment event changes. */
+function commentThreadRefresh(event: DispatchEvent): RefreshTarget {
+  const ids = new Set(
+    ["id", "comment_id", "reply_to", "answers"]
+      .map((key) => payloadString(event, key))
+      .filter((id): id is string => id !== undefined)
+  );
+  return {
+    queryKey: ["comment"],
+    when: (data) => {
+      const read = data as CommentRead | undefined;
+      return (
+        read?.comment !== undefined &&
+        (ids.has(read.comment.id) || (read.replies ?? []).some((reply) => ids.has(reply.id)))
+      );
+    },
+  };
 }
 
 // A comment event names the comment (a delivery receipt as `comment_id`), the root it replies to,

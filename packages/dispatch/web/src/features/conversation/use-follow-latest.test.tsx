@@ -2,7 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { act, render } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
 
-import { thePageLeftItThere } from "../doc/readers-offset";
+import { thePageLeftItThere } from "../../lib/readers-offset";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { useFollowLatest } from "./use-follow-latest";
 

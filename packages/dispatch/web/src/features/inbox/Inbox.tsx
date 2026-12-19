@@ -57,6 +57,7 @@ import {
   useAddressNavigate,
   useNavigationState,
 } from "../../lib/page-address";
+import { takesText } from "../../lib/text-entry";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -114,7 +115,6 @@ import {
   roveFocus,
   roveIndex,
 } from "../shell/roving";
-import { takesText } from "../shell/text-entry";
 import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import {
@@ -180,14 +180,10 @@ import {
   sortRows,
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
-import {
-  cancelGatheredRowRead,
-  dropStaleRowRead,
-  startInboxRowRead,
-  useInboxOpenTiming,
-} from "./inbox-open-timing";
+import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
+import { cancelGatheredRowRead, dropStaleRowRead, startInboxRowRead } from "./inbox-row-reads";
 import { matchesInboxSearch } from "./inbox-search";
 import {
   type AnsweredAsk,

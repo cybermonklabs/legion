@@ -17,6 +17,7 @@ import type { Artifact, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
+import { whereTheReaderIs } from "../../lib/readers-offset";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -30,7 +31,6 @@ import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
-import { whereTheReaderIs } from "../doc/readers-offset";
 import { putTheBoxAt, whatScrolls } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";

@@ -16,11 +16,11 @@ import { api, createApiClient } from "../api/client";
 import {
   InboxOpenContext,
   type InboxOpenTiming,
-  useInboxAskRead,
   useInboxOpenRead,
   useInboxOpenResult,
   useInboxOpenTiming,
 } from "../features/inbox/inbox-open-timing";
+import { useInboxAskRead } from "../features/inbox/inbox-row-reads";
 import type * as BrowserTimings from "./browser-timings";
 import { identifyBrowserUser, startBrowserVisit, timeInboxRead } from "./browser-timings";
 import type { rumMark } from "./rum";

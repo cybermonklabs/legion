@@ -1,6 +1,6 @@
 import { spyOn } from "bun:test";
 
-import { whereTheReaderIs } from "../doc/readers-offset";
+import { whereTheReaderIs } from "../../lib/readers-offset";
 
 // happy-dom does not lay out or scroll the list. Model a 600 px box with 50 px rows and the
 // list's 12 px gap, without importing any of the window's implementation to set it up.

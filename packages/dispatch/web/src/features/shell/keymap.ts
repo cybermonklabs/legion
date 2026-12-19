@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { takesText } from "./text-entry";
+import { takesText } from "../../lib/text-entry";
 
 /**
  * One keyboard registry for the SPA. Components register bindings under a scope

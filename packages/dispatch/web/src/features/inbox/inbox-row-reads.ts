@@ -1,0 +1,290 @@
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import {
+  type QueryClient,
+  type QueryKey,
+  queryOptions,
+  type UseQueryOptions,
+  useQuery,
+} from "@tanstack/react-query";
+
+import { api } from "../../api/client";
+import {
+  agentConversationQuery,
+  agentMessagesQuery,
+  askThreadQuery,
+  issueQuery,
+} from "../../api/queries";
+import { fetchOrder } from "../../api/query-refresh";
+import type { Actor, Ask, AskRead, CommentRead, MessageRead } from "../../api/types";
+import type { InboxPressRoute } from "../../lib/browser-timings";
+import { startAgentStatesRead } from "../refs/agent-registry";
+import { cancelGatheredFetch, commentQuery, messageQuery } from "../refs/reference-target";
+import { isSessionActor } from "../refs/SessionName";
+import { type AskDecisionBlock, isDecisionAsk } from "./ask-decision";
+import { decisionReadinessQuery } from "./decision-readiness";
+import {
+  type InboxOpenReader,
+  type InboxOpenTiming,
+  readInboxOpen,
+  useInboxOpenRead,
+} from "./inbox-open-timing";
+import type { InboxListRow } from "./list-row";
+
+/** Both the pane's kind check and its card share the same ask query. */
+export function useInboxAskRead(threadId: string) {
+  const options = inboxAskQuery(threadId);
+  const { open, read } = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.ask);
+  const thread = useQuery(inboxAskQuery(threadId, read));
+  return { open, thread };
+}
+
+const untimedRead: InboxOpenReader = (request) => request();
+
+/** A post as its byline names it: by its author, and by whoever deleted it. */
+interface Byline {
+  readonly author: Actor;
+  readonly deleted_by: Actor | null;
+}
+
+/** The sessions the bylines of `posts` name, with those among `heads`, each once. */
+function postSessions(
+  posts: readonly Byline[],
+  heads: readonly (Actor | undefined)[] = []
+): readonly string[] {
+  const sessions = new Set<string>();
+  for (const actor of [...heads, ...posts.flatMap((post) => [post.author, post.deleted_by])]) {
+    if (actor !== undefined && actor !== null && isSessionActor(actor)) sessions.add(actor.id);
+  }
+  return [...sessions];
+}
+
+/** The sessions a comment thread's bylines name. */
+const commentSessions = (read: CommentRead) =>
+  postSessions([read.comment, ...(read.replies ?? [])]);
+
+/** The sessions an issue message thread's bylines name. */
+const messageSessions = (read: MessageRead) =>
+  postSessions([read.message, ...(read.replies ?? [])]);
+
+/** The sessions an ask's card names as it opens: its asker, its resolver and its replies'
+ *  bylines, where its thread is at hand. */
+const askSessions = ({
+  ask,
+  replies,
+}: Pick<AskRead, "ask"> & { readonly replies?: AskRead["replies"] }) =>
+  postSessions(replies ?? [], [ask.author, ask.resolution?.actor]);
+
+/** `answer`, once the registry's read of `sessions`, the ones it names, is out: the open's
+ *  completion waits for the registry to settle for the sessions its bylines in view draw
+ *  (`SessionName`), so the read goes out at the answer rather than once the bylines mount. */
+function namingSessions<T>(client: QueryClient, answer: T, sessions: readonly string[]): T {
+  startAgentStatesRead(client, { sessions });
+  return answer;
+}
+
+export const inboxCommentQuery = (threadId: string, read: InboxOpenReader = untimedRead) =>
+  queryOptions({
+    ...commentQuery(threadId),
+    queryFn: ({ client }) =>
+      read((press) => api.getComment(threadId, press)).then((answer) =>
+        namingSessions(client, answer, commentSessions(answer))
+      ),
+  });
+
+export const inboxMessageQuery = (
+  issueKey: string,
+  threadId: string,
+  read: InboxOpenReader = untimedRead
+) =>
+  queryOptions({
+    ...messageQuery(issueKey, threadId),
+    queryFn: ({ client }) =>
+      read((press) => api.getMessage(issueKey, threadId, press)).then((answer) =>
+        namingSessions(client, answer, messageSessions(answer))
+      ),
+  });
+
+const inboxAskQuery = (
+  threadId: string,
+  read: InboxOpenReader = untimedRead,
+  answered?: (answer: AskRead) => void
+) =>
+  queryOptions({
+    ...askThreadQuery(threadId),
+    queryFn: ({ client }) =>
+      read((press) => api.getAsk(threadId, press)).then((answer) => {
+        answered?.(answer);
+        return namingSessions(client, answer, askSessions(answer));
+      }),
+  });
+
+export const inboxAgentQuery = (sessionId: string, read: InboxOpenReader = untimedRead) =>
+  queryOptions({
+    ...agentMessagesQuery(sessionId),
+    queryFn: () => read((press) => api.listAgentMessages(sessionId, press)),
+  });
+
+/** Sends the read of `query` at the press that opens a row, unless the cache holds its answer or a
+ *  read of it is out; `beforeFetch` runs just before it is sent. Whoever draws the read keeps the
+ *  query and its errors. */
+export function startPressRead<T, TKey extends QueryKey>(
+  client: QueryClient,
+  query: UseQueryOptions<T, Error, T, TKey>,
+  beforeFetch?: () => void
+): void {
+  const options = client.defaultQueryOptions(query);
+  const before = client.getQueryState(options.queryKey);
+  if (before !== undefined && (before.data !== undefined || before.fetchStatus !== "idle")) return;
+  beforeFetch?.();
+  // fetchQuery/prefetchQuery disable an unspecified retry. Fetch the cache query as an
+  // observer does, with the same client defaults.
+  void client
+    .getQueryCache()
+    .build(client, options)
+    .fetch(options)
+    .catch(() => {});
+}
+
+/** Sends the reads a decision block's column draws its early form from (`DocumentPane`) - its
+ *  issue's and its block's readiness, under that column's own keys - from the ask's own facts, so
+ *  they are out before the column has drawn the ask and mounted. The column then joins them, and
+ *  keeps the queries and their errors. */
+function startDecisionDocumentReads(
+  client: QueryClient,
+  ask: Pick<Ask, "issue_key"> & AskDecisionBlock
+): void {
+  if (ask.issue_key !== null) startPressRead(client, issueQuery(ask.issue_key));
+  startPressRead(client, decisionReadinessQuery(ask.block_artifact.id, ask.block_id));
+}
+
+/** The key of the pressed thread's own read (`startInboxRowRead`); undefined for a question, whose
+ *  facts come in its row, and for a comment or message thread on no issue and in no document. */
+function rowReadKey(row: InboxListRow | undefined): QueryKey | undefined {
+  if (row?.kind !== "thread") return undefined;
+  const thread = inboxThreadRow(row.thread);
+  if (thread.kind === "agent") return inboxAgentQuery(thread.session.id).queryKey;
+  if (thread.kind === "ask") return inboxAskQuery(thread.thread_id).queryKey;
+  if (thread.kind === "message") {
+    return thread.issue === undefined
+      ? undefined
+      : inboxMessageQuery(thread.issue.key, thread.thread_id).queryKey;
+  }
+  return thread.issue === undefined && thread.document === undefined
+    ? undefined
+    : inboxCommentQuery(thread.thread_id).queryKey;
+}
+
+/** Drops the pressed thread's own cached read when it is a comment thread's or an issue message
+ *  conversation's, a live event has marked it stale since it was last read, and nothing draws it.
+ *  The issue page reads the thread's owner list again when that event lands there, and that list
+ *  then holds the change, so drawing the stale read could show less than it. It runs before the
+ *  press records the reads it found (`useInboxOpenTiming`), so the press's read is the open's cold,
+ *  timed read, which the open waits on. */
+export function dropStaleRowRead(client: QueryClient, row: InboxListRow | undefined): void {
+  if (row?.kind !== "thread" || row.thread.kind === "agent" || row.thread.kind === "ask") return;
+  const queryKey = rowReadKey(row);
+  if (queryKey === undefined) return;
+  const query = client.getQueryCache().find({ exact: true, queryKey });
+  if (
+    query === undefined ||
+    !query.state.isInvalidated ||
+    query.state.fetchStatus !== "idle" ||
+    query.getObserversCount() > 0
+  ) {
+    return;
+  }
+  client.getQueryCache().remove(query);
+}
+
+/** Cancels the pressed thread's own read where a view on the page sent it in the page's reads and
+ *  it has not answered (`cancelGatheredFetch`): a document in the reading column reads there, held
+ *  while its first wave mounts, the threads of its decision blocks' footers and the comments and
+ *  messages its links name. An open's own read is never the page's to hold. It runs before the
+ *  press records the reads it found (`useInboxOpenTiming`), so the press's read is the open's
+ *  cold, timed read, which the open waits on. */
+export function cancelGatheredRowRead(client: QueryClient, row: InboxListRow | undefined): void {
+  const queryKey = rowReadKey(row);
+  if (queryKey === undefined) return;
+  cancelGatheredFetch(client.getQueryCache().find({ exact: true, queryKey }));
+}
+
+/** Starts the pressed thread's own cold read, and then the registry's read of every session the
+ *  row names (an Agent row's session; a Reply row's root and newest reply's authors and whoever
+ *  deleted either; a question's asker, resolver and replies' authors), which the open's
+ *  completion waits on; its body keeps the queries and their errors. A question comes with its
+ *  facts in its row, so no read of it goes out here, and a decision question's document reads go
+ *  out from those facts. */
+export function startInboxRowRead(
+  client: QueryClient,
+  row: InboxListRow | undefined,
+  open: InboxOpenTiming | undefined
+): void {
+  if (row?.kind === "ask") {
+    startAgentStatesRead(client, { sessions: askSessions({ ask: row.ask, ...row.ask.thread }) });
+    if (isDecisionAsk(row.ask)) startDecisionDocumentReads(client, row.ask);
+    return;
+  }
+  if (row?.kind !== "thread") return;
+  const start = <T extends object, TKey extends QueryKey>(
+    route: InboxPressRoute,
+    build: (read: InboxOpenReader) => UseQueryOptions<T, Error, T, TKey>,
+    beforeFetch?: () => void
+  ) => {
+    let queryHash: string;
+    const options = client.defaultQueryOptions(
+      build((request) => readInboxOpen(client, open, queryHash, true, request))
+    );
+    queryHash = options.queryHash;
+    startPressRead(client, options, () => {
+      beforeFetch?.();
+      if (open?.isCurrent() && !open.press.marked) {
+        open.read = { hash: options.queryHash, route };
+      }
+    });
+  };
+  const thread = inboxThreadRow(row.thread);
+  if (thread.kind === "agent") {
+    start(
+      DISPATCH_TIMING_GET_ROUTES.live,
+      (read) => inboxAgentQuery(thread.session.id, read),
+      () => {
+        // Register both orders before the first list request, just as AgentThreadBody does.
+        fetchOrder(client, agentMessagesQuery(thread.session.id).queryKey);
+        fetchOrder(client, agentConversationQuery(thread.session.id, thread.thread_id).queryKey);
+      }
+    );
+  } else if (thread.kind === "ask") {
+    // A decision block's ask opens its document's column, whose reads need the ask's block: they
+    // go out from the ask's answer, while the open is still the reader's.
+    start(DISPATCH_TIMING_GET_ROUTES.ask, (read) =>
+      inboxAskQuery(thread.thread_id, read, ({ ask }) => {
+        if (
+          (open === undefined || open.isCurrent()) &&
+          ask.id === thread.thread_id &&
+          isDecisionAsk(ask)
+        ) {
+          startDecisionDocumentReads(client, ask);
+        }
+      })
+    );
+  } else if (thread.kind === "message") {
+    const issueKey = thread.issue?.key;
+    if (issueKey !== undefined) {
+      start(DISPATCH_TIMING_GET_ROUTES.issueMessage, (read) =>
+        inboxMessageQuery(issueKey, thread.thread_id, read)
+      );
+    }
+  } else if (thread.issue !== undefined || thread.document !== undefined) {
+    start(DISPATCH_TIMING_GET_ROUTES.comment, (read) => inboxCommentQuery(thread.thread_id, read));
+  }
+  startAgentStatesRead(client, {
+    sessions:
+      thread.kind === "agent"
+        ? [thread.session.id]
+        : postSessions(
+            [],
+            [thread.root_author, thread.deleted_by, thread.reply.author, thread.reply.deleted_by]
+          ),
+  });
+}

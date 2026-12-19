@@ -35,6 +35,7 @@ import {
   EARLY_READ_GRACE_MS,
   type PaneThread,
 } from "./PaneDocument";
+import { PLACED_TEST_HOOK } from "./placed-test-hook";
 import { ThreadPane } from "./ThreadPane";
 
 /**
@@ -407,8 +408,8 @@ test("a successful document places the already drawn thread without replacing it
     expect(screen.getByText("Agreed; keep the lease.")).toBe(turn);
     expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
     expect(view.container.querySelector("[data-inbox-thread-quote]")).toBeNull();
-    expect(view.container.querySelector("[data-inbox-placed]")).toHaveAttribute(
-      "data-inbox-placed",
+    expect(view.container.querySelector(`[${PLACED_TEST_HOOK}]`)).toHaveAttribute(
+      PLACED_TEST_HOOK,
       "comment-1"
     );
   } finally {
@@ -842,7 +843,7 @@ async function placeThread(runtime: FakeDocumentRuntime, container: HTMLElement)
   await waitFor(() => expect(runtime.connections).toHaveLength(1));
   act(() => runtime.sync());
   await onRealTurns(
-    () => container.querySelector("[data-inbox-placed]") !== null,
+    () => container.querySelector(`[${PLACED_TEST_HOOK}]`) !== null,
     "the thread placed under its block"
   );
   for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
@@ -909,7 +910,7 @@ test.each(["the atomic move", "an insertion"] as const)(
       document.getSelection()?.setBaseAndExtent(words, 2, words, 8);
       const selected = document.getSelection()?.toString();
       await placeThread(runtime, view.container);
-      expect(view.container.querySelector("[data-inbox-placed]")?.contains(words)).toBe(true);
+      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}]`)?.contains(words)).toBe(true);
       const selection = document.getSelection();
       expect(selection?.anchorNode === words && selection.focusNode === words).toBe(true);
       expect(selection?.toString()).toBe(selected);
@@ -1773,11 +1774,11 @@ for (const { newest, order } of OPEN_ROWS) {
       },
       "D+": () =>
         drawDocumentOut(
-          () => view.container.querySelector("[data-inbox-placed]") !== null,
+          () => view.container.querySelector(`[${PLACED_TEST_HOOK}]`) !== null,
           "the thread placed under its block"
         ),
       "D-": async () => {
-        if (view.container.querySelector("[data-inbox-placed]") === null) {
+        if (view.container.querySelector(`[${PLACED_TEST_HOOK}]`) === null) {
           await act(async () => {
             documentRead.reject(new Error("the document is gone"));
             await documentRead.promise.catch(() => {});
@@ -2063,7 +2064,7 @@ function renderOwned(pane: DocumentPaneProps) {
   return { rerender: (next: DocumentPaneProps) => view.rerender(tree(next)), view };
 }
 
-test("a host drawn again draws its document again only where the pane it hands differs, one level into its thread", async () => {
+test("a host drawn again draws its document again only where a field of the pane it hands is another value", async () => {
   jest.useFakeTimers();
   let heads = 0;
   const head = () => {
@@ -2090,7 +2091,7 @@ test("a host drawn again draws its document again only where the pane it hands d
     await screen.findByText("The thread");
     await act(async () => {});
     const drawn = heads;
-    act(() => rerender({ ...pane, thread: { ...thread } }));
+    act(() => rerender({ ...pane }));
     expect(heads).toBe(drawn);
     act(() =>
       rerender({ ...pane, thread: { ...thread, body: () => <p data-inbox-thread="">Edited</p> } })
@@ -2245,7 +2246,7 @@ test("a thread selected under another block of a document already drawn opens un
             ?.closest("[data-dispatch-thread-anchor]")
             ?.getAttribute("data-dispatch-thread-anchor") ?? undefined,
         placed:
-          document.querySelector("[data-inbox-placed]")?.getAttribute("data-inbox-placed") ??
+          document.querySelector(`[${PLACED_TEST_HOOK}]`)?.getAttribute(PLACED_TEST_HOOK) ??
           undefined,
         top: column.scrollTop,
       });

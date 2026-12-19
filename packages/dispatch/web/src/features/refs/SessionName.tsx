@@ -8,8 +8,7 @@ import { createContext, type MouseEventHandler, type ReactNode, useContext, useS
 
 import type { Actor } from "../../api/types";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
-import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
-import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { InboxOpenTextBox, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import {
   liveDotBg,
@@ -286,19 +285,15 @@ export function SessionAgentName({
     identifier === undefined ? (
       words
     ) : !cuts ? (
-      <span
+      <InboxOpenTextBox
         className={WRAPPING_NAME_CLASS}
-        key={`${identifier}\0${state}\0${name}`}
-        {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: identifier }}
+        identifier={identifier}
+        shows={[state, name]}
       >
         {words}
-      </span>
+      </InboxOpenTextBox>
     ) : (
-      <span
-        className={NAME_BOX_CLASS}
-        key={`${identifier}\0${state}\0${name}`}
-        {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: identifier }}
-      >
+      <InboxOpenTextBox className={NAME_BOX_CLASS} identifier={identifier} shows={[state, name]}>
         {linked ? (
           <span
             className={`${tooltips ? LINK_WORDS_CLASS : PAGE_LINK_WORDS_CLASS}${inline === true || !tooltips ? " underline" : ""}`}
@@ -308,7 +303,7 @@ export function SessionAgentName({
         ) : (
           words
         )}
-      </span>
+      </InboxOpenTextBox>
     );
   const cutBox = identifier !== undefined && cuts;
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;

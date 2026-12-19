@@ -14,11 +14,10 @@ import {
   useRef,
   useState,
 } from "react";
-
+import { takesText } from "../../lib/text-entry";
 import { markHostEdit, replaceInTextareaByOwner } from "../conversation/textarea-edit";
 import { placeInView } from "../doc/readers-place";
 import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
-import { takesText } from "../shell/text-entry";
 import { selectionMarkdown } from "./selection-markdown";
 
 /**
