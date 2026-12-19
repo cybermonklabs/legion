@@ -602,8 +602,10 @@ func (r *liveRig) checkRoleIsolation() error {
 	}
 	note("operator", "inside %s: %s lists %v; %s is empty (the container's lists %v)", second.role, GHConfigDir, strings.Fields(own), RolesDir, strings.Fields(inContainer))
 	// One line a process: its pid, argv[1] and argv[2] (each alone, as the shim and role-init are
-	// told apart by position, never by a word anywhere in an argv), then its whole argv.
-	const processes = `for d in /proc/[0-9]*; do printf '%s\t%s\t%s\t%s\n' "${d#/proc/}" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 2p)" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 3p)" "$(tr '\0' ' ' <"$d/cmdline" 2>/dev/null)"; done`
+	// told apart by position, never by a word anywhere in an argv), then its whole argv. Each pid
+	// once: gVisor's /proc can list one twice (google/gvisor#15504), and a glob sorts, so a repeat
+	// is adjacent.
+	const processes = `l=; for d in /proc/[0-9]*; do [ "$d" != "$l" ] || continue; l=$d; printf '%s\t%s\t%s\t%s\n' "${d#/proc/}" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 2p)" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 3p)" "$(tr '\0' ' ' <"$d/cmdline" 2>/dev/null)"; done`
 	listing, err := r.exec(second, "sh", "-c", processes)
 	if err != nil {
 		return err
@@ -968,11 +970,13 @@ func (r *liveRig) checkSameAgentNegative() error {
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// descendants lists pid and every process descended from it, in the container's PID namespace.
+// descendants lists pid and every process descended from it, in the container's PID namespace,
+// reading each pid's status once a pass (the listing's repeats, as in processes, are skipped).
 const descendants = `want=" $1 "; found=1
 while [ -n "$found" ]; do
-  found=
+  found= last=
   for d in /proc/[0-9]*; do
+    [ "$d" != "$last" ] || continue; last=$d
     p=${d#/proc/}; case $want in *" $p "*) continue ;; esac
     parent=$(sed -n 's/^PPid:[[:space:]]*//p' "$d/status" 2>/dev/null) || continue
     case $want in *" $parent "*) want="$want$p "; found=1 ;; esac

@@ -106,7 +106,7 @@ func procPIDs() ([]int, error) {
 		return nil, err
 	}
 	var pids []int
-	for _, entry := range entries {
+	for _, entry := range fault.ProcEntries(entries) {
 		if pid, err := strconv.Atoi(entry.Name()); err == nil {
 			pids = append(pids, pid)
 		}

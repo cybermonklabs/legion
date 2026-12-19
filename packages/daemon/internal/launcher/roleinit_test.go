@@ -1164,6 +1164,8 @@ func leftBehind(readings []detachedReading) ([][]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// gVisor's /proc can list a pid twice (google/gvisor#15504); ReadDir sorts, so repeats are adjacent.
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	self, listedSelf := strconv.Itoa(os.Getpid()), false
 	found := make([][]string, len(readings))
 	for _, entry := range entries {
@@ -1765,6 +1767,8 @@ func processes() int {
 	if err != nil {
 		return -1
 	}
+	// gVisor's /proc can list a pid twice (google/gvisor#15504); ReadDir sorts, so repeats are adjacent.
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	count := 0
 	for _, entry := range entries {
 		if _, err := strconv.Atoi(entry.Name()); err == nil {

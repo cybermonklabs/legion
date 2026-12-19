@@ -124,7 +124,7 @@ func signalSession(session, uid int, signals ...syscall.Signal) (int, error) {
 		return 0, fmt.Errorf("list the processes of /proc: %w", err)
 	}
 	found := 0
-	for _, name := range names {
+	for _, name := range fault.ProcNames(names) {
 		pid, err := strconv.Atoi(name)
 		if err != nil || pid <= 1 || !inSessionOf(pid, session, uid) {
 			continue

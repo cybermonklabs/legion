@@ -123,6 +123,8 @@ func endRoleProcesses(stateHome string, generation uint64) []int {
 	if err != nil {
 		return nil
 	}
+	// gVisor's /proc can list a pid twice (google/gvisor#15504); ReadDir sorts, so repeats are adjacent.
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	// Each variable as /proc/<pid>/environ holds it: NUL-terminated, and the first one or one after
 	// a NUL.
 	wanted := [][]byte{

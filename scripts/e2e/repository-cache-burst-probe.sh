@@ -862,6 +862,13 @@ fetch_worker() { # fetch_worker <arm> <n>: waits at the barrier, then one provis
 }
 
 default_branch=""
+# term_children PID sends one SIGTERM to each child of PID: under gVisor procps can list a pid
+# twice (google/gvisor#15504), and pkill -P would signal that child again.
+term_children() {
+  local child
+  for child in $(pgrep -P "$1" | sort -un); do kill -TERM "$child" 2> /dev/null; done
+}
+
 role_fetchers() {
   open_nap || exit 2
   mkdir -p "$fetch_dir/home" "$fetch_dir/tmp"
@@ -891,11 +898,11 @@ role_fetchers() {
     say "$arm: $fetch_count workers wait at the barrier"
     while [ -n "$(jobs -rp)" ]; do
       if [ -e "$run/$arm/kill" ]; then
-        for pid in "${pids[@]}"; do pkill -TERM -P "$pid" 2> /dev/null; done
+        for pid in "${pids[@]}"; do term_children "$pid"; done
         break
       fi
       if [ -e "$run/abort" ]; then
-        for pid in "${pids[@]}"; do pkill -TERM -P "$pid" 2> /dev/null; done
+        for pid in "${pids[@]}"; do term_children "$pid"; done
         break
       fi
       nap 1

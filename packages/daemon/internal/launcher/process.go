@@ -33,17 +33,17 @@ func signalGeneration(pid int, sig syscall.Signal) error {
 	return nil
 }
 
-// procPIDs is every process the /proc mounted at root names, in the order os.ReadDir answers
-// them: /proc names a process by its decimal pid, so a numeric entry is a process and nothing
-// else there is one. The error is os.ReadDir's own, for each caller to word as its own failure,
-// and each keeps whatever further filtering it does of the pids.
+// procPIDs is every process the /proc mounted at root names, each once (fault.ProcEntries), in the
+// order os.ReadDir answers them: /proc names a process by its decimal pid, so a numeric entry is a
+// process and nothing else there is one. The error is os.ReadDir's own, for each caller to word as
+// its own failure, and each keeps whatever further filtering it does of the pids.
 func procPIDs(root string) ([]int, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil, err
 	}
 	pids := make([]int, 0, len(entries))
-	for _, entry := range entries {
+	for _, entry := range fault.ProcEntries(entries) {
 		name := entry.Name()
 		if name == "" || name[0] < '0' || name[0] > '9' {
 			continue

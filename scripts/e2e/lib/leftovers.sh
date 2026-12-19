@@ -51,7 +51,7 @@ leftover_owner() {
 # process's, or one whose process ended during the walk, is no complaint (proc_walk_complaint).
 refuse_leftovers() {
   local prefix=$1 proc=${proc_root:-/proc} name owner created p path target since boot ticks i
-  local err listing complaint status=0 _unused
+  local err listing complaint status=0 _unused last=
   local -a leftover_list=() entries=() args=() environ=() undecided=() cwd_links=()
   local -A owner_of=()
   boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
@@ -73,6 +73,9 @@ refuse_leftovers() {
     return 2
   }
   for p in "${entries[@]}"; do
+    # gVisor's /proc can list a pid twice (google/gvisor#15504); a glob sorts, so a repeat is adjacent.
+    [ "$p" != "$last" ] || continue
+    last=$p
     # A pid is its namespace's own: a process in another pid namespace (an agent box) names a
     # driver pid that means nothing here, and one of another user's reads as nothing.
     [ "$p/ns/pid" -ef /proc/self/ns/pid ] || continue

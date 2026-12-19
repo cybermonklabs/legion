@@ -1428,6 +1428,8 @@ func killProcessesRunning(t *testing.T, path string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// gVisor's /proc can list a pid twice (google/gvisor#15504); ReadDir sorts, so repeats are adjacent.
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	var found []string
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())

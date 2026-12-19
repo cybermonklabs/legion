@@ -2005,6 +2005,8 @@ func controllerLiveProcSizes(buf []byte) (string, []byte) {
 	if err != nil {
 		return "unlisted=" + strconv.Quote(err.Error()), buf
 	}
+	// gVisor's /proc can list a pid twice (google/gvisor#15504); ReadDir sorts, so repeats are adjacent.
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	self := os.Getpid()
 	var pids []int
 	for _, e := range entries {

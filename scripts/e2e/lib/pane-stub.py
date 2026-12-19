@@ -269,11 +269,12 @@ def plant_clones(hostile):
 def helpers_of_this_user(ops):
     """Each process of this user's whose own command line is `<legion> worker-shim host <op>`, for
     an op of ops: its pid, its start time in clock ticks, which tells it from a later process at
-    the same pid, and its argv. It reads /proc for them, never a pid a file names."""
+    the same pid, and its argv. It reads /proc for them, never a pid a file names, and each process
+    once: gVisor's /proc can list a pid twice (google/gvisor#15504)."""
     wanted = {op.encode() for op in ops}
     me, my_uid = os.getpid(), os.getuid()
     found = []
-    for entry in os.listdir("/proc"):
+    for entry in dict.fromkeys(os.listdir("/proc")):
         if not entry.isdigit():
             continue
         pid = int(entry)

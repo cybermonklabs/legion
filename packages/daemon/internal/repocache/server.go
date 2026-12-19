@@ -809,7 +809,7 @@ func reapExited() (int, error) {
 		return 0, err
 	}
 	reaped := 0
-	for _, entry := range entries {
+	for _, entry := range fault.ProcEntries(entries) {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || pid <= 1 || pid == os.Getpid() {
 			continue

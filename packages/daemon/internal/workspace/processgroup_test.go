@@ -117,6 +117,8 @@ func gitProcessesUnder(t *testing.T, marker string) []string {
 	if err != nil {
 		t.Skipf("/proc unavailable: %v", err)
 	}
+	// gVisor's /proc can list a pid twice (google/gvisor#15504); ReadDir sorts, so repeats are adjacent.
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	var found []string
 	for _, entry := range entries {
 		cmdline, err := os.ReadFile("/proc/" + entry.Name() + "/cmdline")

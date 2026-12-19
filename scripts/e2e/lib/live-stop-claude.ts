@@ -125,10 +125,11 @@ function readPresent(path: string): string | undefined {
   }
 }
 
-/** Each process's children, read from every process's parent in its /proc/<n>/stat. */
+/** Each process's children, read from every process's parent in its /proc/<n>/stat, each process
+ *  once: gVisor's /proc can list a pid twice (google/gvisor#15504). */
 function childrenByParent(): Map<number, number[]> {
   const children = new Map<number, number[]>();
-  for (const name of readdirSync("/proc")) {
+  for (const name of new Set(readdirSync("/proc"))) {
     if (!/^\d+$/u.test(name)) continue;
     const stat = readPresent(`/proc/${name}/stat`);
     if (stat === undefined) continue;

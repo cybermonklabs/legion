@@ -95,10 +95,13 @@ export LEGION_E2E_RUN=$prep
 
 # sweep_marked kills every process whose environment carries the run's mark: the driver passes it
 # to the daemon's environment, so a tmux server and its panes that a driver ended by its deadline
-# left behind carry it too.
+# left behind carry it too. Each pid once: gVisor's /proc can list one twice
+# (google/gvisor#15504), and a glob sorts, so a repeat is adjacent.
 sweep_marked() {
-  local proc
+  local proc last=
   for proc in /proc/[0-9]*; do
+    [ "$proc" != "$last" ] || continue
+    last=$proc
     [ "${proc#/proc/}" != "$$" ] || continue
     grep -qzxF -- "LEGION_E2E_RUN=$prep" "$proc/environ" 2>/dev/null || continue
     kill -KILL "${proc#/proc/}" 2>/dev/null || true

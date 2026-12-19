@@ -1576,12 +1576,12 @@ async function viewWorld(
 }
 
 /** The process channel: the environment and command line of each process under `procRoot` (the
- *  machine's /proc) whose environment carries `marker`, the run's SKILL_SCENARIO_RUN. Returns
- *  those processes' pids. */
+ *  machine's /proc) whose environment carries `marker`, the run's SKILL_SCENARIO_RUN, each once:
+ *  gVisor's /proc can list a pid twice (google/gvisor#15504). Returns those processes' pids. */
 export function processChannel(procRoot: string, marker: string, terms: Term[]): string[] {
   // The environment the filter read, which is the one searched: a second read could fail.
   const environs = new Map<string, string>();
-  for (const pid of readdirSync(procRoot)) {
+  for (const pid of new Set(readdirSync(procRoot))) {
     if (!/^\d+$/.test(pid)) continue;
     let environ: string;
     try {
@@ -1695,7 +1695,8 @@ function liveWorld(
     try {
       // Its process 1 among them: bwrap's init, whose environment is the one bwrap was started
       // with, which the command it runs need not hold.
-      for (const pid of readdirSync(`${root}/proc`).filter((one) => /^\d+$/.test(one))) {
+      const listed = new Set(readdirSync(`${root}/proc`));
+      for (const pid of [...listed].filter((one) => /^\d+$/.test(one))) {
         for (const name of ["cmdline", "environ"]) {
           const where = `its /proc/${pid}/${name}`;
           try {
