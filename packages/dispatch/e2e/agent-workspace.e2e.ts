@@ -1638,3 +1638,62 @@ test("the Open agents sheet and its backdrop lie over the status corner below xl
   }
   expect(problems).toEqual([]);
 });
+
+// The row in hand while a reader drags one in the Open agents sheet is portalled to `body`, so it
+// must stand above the sheet it is dragged in, or the reader drags a row they cannot see. At
+// 1024 px and on a phone, with two agents open, a pointer lifts the second row by its handle and
+// holds it 40 px up: the row in hand is the element drawn at its own centre. It ignores the
+// pointer, so the row lets it take the hit test for that one read, which changes no painting;
+// the pointer then carries it back to where it was lifted and drops it, so the order stays.
+// SLOW(>=2s): two agents opened through the live route and the rail, then two held drags.
+test("the row in hand stands above the Open agents sheet it is dragged in, below xl", async ({
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await putAgentState(second.id, { pinned: true });
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto(liveAddress(first));
+  await openAgentFromRail(page, second.id);
+  const trigger = page.getByRole("button", { name: "Open agents", exact: true });
+  const sheet = page.getByRole("dialog", { name: "Open agents", exact: true });
+  const inHand = page.getByTestId("open-agent-drag-overlay");
+  const problems: string[] = [];
+  for (const size of [
+    { width: 1024, height: 768 },
+    { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(size);
+    await trigger.click();
+    await expect(sheet).toBeVisible();
+    await expectOrder(sheet, [first, second]);
+    const start = await centerOf(rowHandle(sheet, second));
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    try {
+      await page.mouse.move(start.x, start.y - 40, { steps: 8 });
+      await expect(inHand).toBeVisible();
+      const drawn = await inHand.evaluate((element) => {
+        if (!(element instanceof HTMLElement)) return "the row in hand is no element";
+        const box = element.getBoundingClientRect();
+        element.style.pointerEvents = "auto";
+        const top = document.elementFromPoint(
+          (box.left + box.right) / 2,
+          (box.top + box.bottom) / 2
+        );
+        element.style.pointerEvents = "";
+        return top !== null && element.contains(top)
+          ? null
+          : "the sheet is drawn over the row in hand";
+      });
+      if (drawn !== null) problems.push(`${size.width}x${size.height}: ${drawn}`);
+      await page.mouse.move(start.x, start.y, { steps: 8 });
+    } finally {
+      await page.mouse.up();
+    }
+    await expect(inHand).toHaveCount(0);
+    await expectOrder(sheet, [first, second]);
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+  }
+  expect(problems).toEqual([]);
+});

@@ -94,14 +94,19 @@ export function WorkspaceEmptyLine({
   );
 }
 
+/** The row in hand while a reader drags one, portalled to `body` so no box of the list clips it.
+ *  It stands above the Open agents sheet it may be dragged in (`z-50`, the highest layer any
+ *  panel of the page takes), in the layer a reference's hover card takes (`z-[60]`), which no
+ *  drag brings up. */
 function OpenAgentDragOverlay(): ReactNode {
   const { active } = useDndContext();
   const sessionId = active?.data.current?.sessionId;
   return createPortal(
-    <DragOverlay dropAnimation={null} zIndex={40}>
+    <DragOverlay dropAnimation={null} zIndex={60}>
       {typeof sessionId === "string" ? (
         <div
           className={`pointer-events-none max-w-60 rounded border p-2 text-sm shadow-lg ${railBorder} ${railBg} ${railText}`}
+          data-testid="open-agent-drag-overlay"
         >
           <AgentName kind="static" sessionId={sessionId} storedTitle={undefined} />
         </div>
