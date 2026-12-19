@@ -304,7 +304,8 @@ func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 }
 
 // The intake exports the durable's pending count as its lag and the age of the last applied
-// message's publish while messages are pending, and both fall to 0 once it has caught up.
+// message's publish while messages are pending, and both fall to 0 once it has caught up. Mutants:
+// the lag gauge left unset; the oldest pending age left unset (either never reads its value; fails).
 func TestTheIntakeExportsItsLagAndOldestPendingAge(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{})
@@ -332,7 +333,9 @@ func TestTheIntakeExportsItsLagAndOldestPendingAge(t *testing.T) {
 }
 
 // An intake started before its durable exists waits for it, saying so at WARN once a minute while it
-// tries every bindEvery, never exits for it, and delivers once the listener creates it.
+// tries every bindEvery, never exits for it, and delivers once the listener creates it. Mutants: the
+// intake exits when it finds no durable; it never binds once the durable appears (either leaves the
+// message unacknowledged; fails).
 func TestAnIntakeWhoseDurableIsNotYetCreatedWaitsForIt(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}

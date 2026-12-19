@@ -307,7 +307,10 @@ func TestAParkedRepairIsStoredUnderItsPayloadsKind(t *testing.T) {
 }
 
 // A workflow_job message is acknowledged by the build's no-op handler: it leaves no parked row and no
-// record row (D6, "Parking"). It runs with the build's registry (cievents.Default).
+// record row, and its claim (its delivery, effect ci_job_ack) is written as every applied message's
+// is (D6, "Parking"). It runs with the build's registry (cievents.Default).
+// Mutants: the handler not registered (the message is parked no_handler; fails); the handler applied
+// without its claim (no applied_deliveries row; fails).
 func TestAWorkflowJobMessageIsAcknowledgedNotParked(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
@@ -315,12 +318,14 @@ func TestAWorkflowJobMessageIsAcknowledgedNotParked(t *testing.T) {
 	r.start()
 	r.awaitAckFloor(seq)
 	r.awaitApplied(seq)
-	var runs int
-	if err := r.pool.QueryRow(context.Background(), `select count(*) from ci_check_runs`).Scan(&runs); err != nil {
+	var runs, claims int
+	if err := r.pool.QueryRow(context.Background(), `select (select count(*) from ci_check_runs),
+		(select count(*) from applied_deliveries where delivery_id = 'delivery-job' and effect = 'ci_job_ack')`).Scan(&runs, &claims); err != nil {
 		t.Fatal(err)
 	}
-	if parked := r.parkedCount(""); parked != 0 || runs != 0 {
-		t.Errorf("a workflow_job message left %d parked rows and %d record rows, want none", parked, runs)
+	if parked := r.parkedCount(""); parked != 0 || runs != 0 || claims != 1 {
+		t.Errorf("a workflow_job message left %d parked rows, %d record rows and %d claims of ci_job_ack, want none, none and one",
+			parked, runs, claims)
 	}
 }
 
@@ -401,7 +406,8 @@ func TestARepeatedRepairAnswerIsAppliedOnce(t *testing.T) {
 
 // A second read whose answer equals the stored run, under a message id of its own, still records
 // its read: read_at moves to its read time and read_status is GitHub's, and nothing else of the run
-// changes (plan D7): not its state, its stream position, its claim or its read boundary.
+// changes (plan D7): not its state, its stream position, its claim or its read boundary. Mutant: an
+// equal answer writes no read facts (read_at stays the first read's; fails).
 func TestAnEqualRepairAnswerStillRecordsItsRead(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
