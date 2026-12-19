@@ -207,10 +207,10 @@ func TestAHooksRolesAndDefaultStepsTakeARoleOfTheDeployment(t *testing.T) {
 			`hooks[0].roles names "launcher", which is not a role a hook takes (planner, implementer, tester, reviewer, merger, checker)`},
 		{"a hook of a name outside the grammar", rolesFile(t, checkerRole+strings.Replace(hook, "[checker]", "[Checker]", 1)),
 			"hooks[0].roles entry 1 is outside the role grammar: a role's name is " + roleGrammarWords},
-		{"default_steps of the role without roles", writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, checker]}\n")),
+		{"default_steps of the role without roles", writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, checker, reviewer]}\n")),
 			"projects.DEMO.default_steps: step 2 of task default names the role checker, which neither the deployment nor the plan defines."},
 		{"default_steps whose role of the deployment does implementation work after the implementer",
-			writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, checker]}\n")+strings.Replace(checkerRole, "type: testing", "type: implementation", 1)),
+			writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, checker, reviewer]}\n")+strings.Replace(checkerRole, "type: testing", "type: implementation", 1)),
 			"projects.DEMO.default_steps: task default names checker at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release. This release of Legion does not carry it out yet."},
 		// A role runs at most one step of a task, a role of the deployment as Legion's own.
 		{"default_steps that name a role of the deployment at two steps",

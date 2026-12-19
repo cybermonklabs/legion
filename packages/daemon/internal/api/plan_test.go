@@ -127,8 +127,8 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 		architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 		worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 		statuses.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer"))
-		statuses.givePlan(planDoc, 2, taskBlock("a", "implementer prober"))
-		statuses.givePlan(planDoc, 3, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer prober"))
+		statuses.givePlan(planDoc, 2, taskBlock("a", "implementer prober reviewer"))
+		statuses.givePlan(planDoc, 3, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer prober reviewer"))
 		statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
 		statuses.givePlan(planDoc, 5, taskBlock("a", ""))
 		statuses.givePlan(planDoc, 6, taskBlock(plan.DefaultTask, ""), taskBlock("a", "implementer reviewer"))
@@ -213,15 +213,17 @@ func deploymentWith(name string, typ plan.Type) plan.Deployment {
 
 // register_plan judges a plan against the deployment the server is given (Options.Deployment):
 // with checker in it, `implementer checker` is taken; without it, the plan is refused naming
-// checker; and `reviewer implementer` is refused with the reason of a step that reads a pull
-// request before the implementer, whatever the deployment. A server given no deployment judges
-// against Legion's own roles alone, and answers as a server given them does: checker refused,
-// `reviewer implementer` refused, `implementer reviewer` taken. A role of the deployment of the
-// type implementation after the implementer is refused, since Legion's retro is done by the
+// checker, and for a task no step attests, since a role nobody defines attests nothing; and
+// `reviewer implementer tester` is refused with the reason of a step that reads a pull request
+// before the implementer, whatever the deployment. A server given no deployment judges against
+// Legion's own roles alone, and answers as a server given them does: checker refused, `reviewer
+// implementer tester` refused, `implementer reviewer` taken. A role of the deployment of the type
+// implementation after the implementer is refused, since Legion's retro is done by the
 // implementer.
 func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."}
 	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}
+	unattested := PlanReason{Task: "a", Reason: "task a has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
 	checker := deploymentWith("checker", plan.TypeTesting)
 	for _, tc := range []struct {
 		name       string
@@ -230,12 +232,12 @@ func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 		refused    []PlanReason
 	}{
 		{"checker in the deployment", checker, "implementer checker", nil},
-		{"checker not in the deployment", plan.Deployment{Roles: plan.BuiltinRoles()}, "implementer checker", []PlanReason{checkerUndefined}},
-		{"a review before the implementer", checker, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
-		{"checker with no deployment given", plan.Deployment{}, "implementer checker", []PlanReason{checkerUndefined}},
-		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
+		{"checker not in the deployment", plan.Deployment{Roles: plan.BuiltinRoles()}, "implementer checker", []PlanReason{checkerUndefined, unattested}},
+		{"a review before the implementer", checker, "reviewer implementer tester", []PlanReason{readsBeforeTheImplementer}},
+		{"checker with no deployment given", plan.Deployment{}, "implementer checker", []PlanReason{checkerUndefined, unattested}},
+		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer tester", []PlanReason{readsBeforeTheImplementer}},
 		{"implementer reviewer with no deployment given", plan.Deployment{}, "implementer reviewer", nil},
-		{"a coder after the implementer", deploymentWith("coder", plan.TypeImplementation), "implementer coder",
+		{"a coder after the implementer", deploymentWith("coder", plan.TypeImplementation), "implementer coder reviewer",
 			[]PlanReason{{Task: "a", Reason: "task a names coder at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release. This release of Legion does not carry it out yet."}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1183,13 +1185,19 @@ func TestStopTaskRecordsTheOwnersStop(t *testing.T) {
 }
 
 // ownerKeyedSteps is a plan's steps that name role with the key owner, which this release does
-// not carry out for any role but acceptance: implementer role:owner, or role:owner reviewer for an
-// implementation role, so the key is the plan's cause.
+// not carry out for any role but acceptance: implementer role:owner and a step after it that
+// attests the implementer's work (the tester, or the reviewer where role is the tester), since a
+// step of the key owner attests nothing, or role:owner reviewer for an implementation role, so the
+// key is the plan's cause.
 func ownerKeyedSteps(role string, typ plan.Type) string {
 	if typ == plan.TypeImplementation {
 		return role + ":owner reviewer"
 	}
-	return "implementer " + role + ":owner"
+	attester := "tester"
+	if role == attester {
+		attester = "reviewer"
+	}
+	return "implementer " + role + ":owner " + attester
 }
 
 // Each plan this release does not carry out yet is refused through register_plan with 409
@@ -1225,7 +1233,7 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 		family{name: "acceptance with no key", steps: "implementer reviewer acceptance"},
 		family{name: "acceptance with another key", steps: "implementer reviewer acceptance:x"},
 		family{name: "no step implementer", steps: "tester"},
-		family{name: "a review step before any implementer", steps: "reviewer implementer"},
+		family{name: "a review step before any implementer", steps: "reviewer implementer tester"},
 		family{name: "an acceptance with no step before it", steps: "acceptance"},
 	)
 	for i, family := range families {

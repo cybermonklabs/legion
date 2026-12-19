@@ -108,17 +108,19 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		name, value, refusal string
 	}{
 		{name: "no step", value: "[]", refusal: "projects.ACME.default_steps names no step"},
-		{name: "a role nobody defines", value: "[implementer, checker]",
+		{name: "a role nobody defines", value: "[implementer, checker, reviewer]",
 			refusal: "projects.ACME.default_steps: step 2 of task default names the role checker, which neither the deployment nor the plan defines."},
-		{name: "a step that reads a pull request before the implementer", value: "[reviewer, implementer]",
+		{name: "a step that reads a pull request before the implementer", value: "[reviewer, implementer, tester]",
 			refusal: "projects.ACME.default_steps: step 1 of task default names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none." + yet},
+		{name: "a line no step attests", value: "[implementer]",
+			refusal: "projects.ACME.default_steps: task default has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, implementer at step 1, or a task that needs default with a tester or reviewer step and no step of the type implementation."},
 		{name: "a cause of each check", value: "[checker, reviewer]",
 			refusal: "projects.ACME.default_steps: task default has no step implementer and needs no task, so its steps have no work to read." + yet +
 				" step 1 of task default names the role checker, which neither the deployment nor the plan defines."},
 		{name: "the key owner on a role but acceptance", value: "[implementer:owner, reviewer]",
 			refusal: "projects.ACME.default_steps: step 1 of task default names the key owner." + yet},
-		{name: "a key on acceptance but owner", value: "[implementer, acceptance:r]",
-			refusal: "projects.ACME.default_steps: step 2 of task default names the key r." + yet},
+		{name: "a key on acceptance but owner", value: "[implementer, reviewer, acceptance:r]",
+			refusal: "projects.ACME.default_steps: step 3 of task default names the key r." + yet},
 		{name: "a word outside the grammar", value: "[implementer, Reviewer]",
 			refusal: "projects.ACME.default_steps entry 2 is outside the role grammar: an entry is one step, a role or role:key, each " + roleGrammarWords},
 		{name: "a key outside the grammar", value: "[implementer, acceptance:Owner]",
@@ -143,13 +145,19 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 }
 
 // ownerKeyedSteps is a plan's steps that name role with the key owner, which this release does
-// not carry out for any role but acceptance: implementer role:owner, or role:owner reviewer for an
-// implementation role, so the plan's one cause is that key.
+// not carry out for any role but acceptance: implementer role:owner and a step after it that
+// attests the implementer's work (the tester, or the reviewer where role is the tester), since a
+// step of the key owner attests nothing, or role:owner reviewer for an implementation role, so the
+// plan's one cause is that key.
 func ownerKeyedSteps(role string, typ plan.Type) []string {
 	if typ == plan.TypeImplementation {
 		return []string{role + ":owner", "reviewer"}
 	}
-	return []string{"implementer", role + ":owner"}
+	attester := "tester"
+	if role == attester {
+		attester = "reviewer"
+	}
+	return []string{"implementer", role + ":owner", attester}
 }
 
 // Each plan this release does not carry out yet is refused as a project's default_steps, with
@@ -182,7 +190,7 @@ func TestEachDefaultStepsThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 		family{name: "acceptance with no key", value: "[implementer, reviewer, acceptance]"},
 		family{name: "acceptance with another key", value: "[implementer, reviewer, acceptance:x]"},
 		family{name: "no step implementer", value: "[tester]"},
-		family{name: "a review step before any implementer", value: "[reviewer, implementer]"},
+		family{name: "a review step before any implementer", value: "[reviewer, implementer, tester]"},
 		family{name: "an acceptance with no step before it", value: "[acceptance]"},
 	)
 	for _, tc := range families {

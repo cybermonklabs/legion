@@ -168,8 +168,9 @@ func TestTheClaudePluginLayoutProofsFilesLoad(t *testing.T) {
 		{"unsupported checker backend", func(file map[string]any) {
 			file["worker_backends"].(map[string]any)["checker"] = "absent"
 		}},
+		// The checker after the implementer attests its work, so the unknown step is the one cause.
 		{"unknown task step", func(file map[string]any) {
-			file["projects"].(map[string]any)[f.Project].(map[string]any)["default_steps"] = []string{"implementer", "absent"}
+			file["projects"].(map[string]any)[f.Project].(map[string]any)["default_steps"] = []string{"implementer", "checker", "absent"}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
