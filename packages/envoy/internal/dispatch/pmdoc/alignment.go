@@ -1,8 +1,12 @@
 package pmdoc
 
 import (
+	"encoding/binary"
+	"maps"
 	"math"
 	"slices"
+
+	"github.com/reearth/ygo/crdt"
 )
 
 // pairKind is the rule of the alignment that paired two blocks (alignUpload).
@@ -24,7 +28,7 @@ const (
 )
 
 // alignedPair is the uploaded block a live block pairs with, by which rule, whether it stands in
-// for the live block in an upload's anchor rule (StandInBlocks), and whether it carries the live
+// for the live block in an upload's anchor rule (StandIns), and whether it carries the live
 // block's id (carryBlockIDs).
 type alignedPair struct {
 	next     *Node
@@ -36,8 +40,8 @@ type alignedPair struct {
 // blockAlignment is the one alignment of an upload with the live document that the id carry and
 // the stand-ins read (alignUpload). pairs is keyed by the block of the compared live tree. classes
 // is the content class of each node of both trees, one class for each content. reads counts the
-// equality reads the alignment made, charged the work its walks were charged within the budget,
-// and fellBack whether a step took its path past the budget.
+// content keys the alignment read, one for each node, charged the work its walks were charged
+// within the budget, and fellBack whether a step took its path past the budget.
 type blockAlignment struct {
 	pairs    map[*Node]alignedPair
 	classes  map[*Node]int
@@ -48,28 +52,30 @@ type blockAlignment struct {
 
 // alignBudget is the work one upload's alignment may spend on its walks (walkCharge, summed), past
 // which each later step pairs without a walk. Walks charged up to it take about 30 ms on one core,
-// so an upload, which aligns twice (the carry and the stand-ins), spends at most about 60 ms more
-// than a pass over its blocks, where a reupload of a large document takes 0.2 to 2 s; and no
-// upload of a version over the one before it, over 2,620 such pairs of 35 documents at the mix of
-// sizes production holds open, was charged more than 78,234, under 0.5% of it.
+// so an upload, which aligns once, spends at most about 30 ms more than a pass over its blocks,
+// where a reupload of a large document takes 0.2 to 2 s; and no upload of a version over the one
+// before it, over 2,620 such pairs of 35 documents at the mix of sizes production holds open, was
+// charged more than 78,234, under 0.5% of it.
 const alignBudget = 1 << 24
 
 // alignUpload aligns next, an upload's tree as parsed, with live, the live document as the upload
-// writes it (StripAnchorMarks); written is the id the upload's markdown names for each block, by
-// path (writtenBlockIDs). It reads ids only through written and through the live blocks' own, so
-// the carry, which runs before any id is given, and the stand-ins, which run on the tree the
-// carry and the stamp left, get the same alignment.
+// writes it (StripAnchorMarks), within budget, the work its walks may spend, which for an upload
+// is alignBudget; written is the id the upload's markdown names for each block, by path
+// (writtenBlockIDs). It runs in the upload's parse before any id is carried or minted, and reads
+// ids only through written and through the live blocks' own: its pairs give the carry its ids
+// (carryBlockIDs) and its stand-ins the upload's anchor rule (StandIns).
 //
 // The keys. Each node of both trees gets a content class from the leaves up: its type, text,
-// attributes (a block's id and a typed block's server state left out, as unchangedNode leaves
-// them out), marks with their attributes, its children's classes, and for a typed node an id
-// term - on the upload's side the id its markdown names, on the live side its id where some
-// uploaded block names that id - so two blocks share a class where unchangedNode holds them
-// equal. A block's key is its class, but for a typed block of the upload naming X where exactly
-// one uploaded block names X and exactly one live block, a typed block of its type, holds X: both
-// take the key id:X. An uploaded typed block naming an id that fails that test keeps its class,
-// so it pairs only with a live block holding that id and the same content: its written id
-// decides, and the run rules leave it out.
+// attributes (a block's id and a typed block's server state left out, as unchangedContentAttrs
+// leaves them out), marks with their attributes, its children's classes, and for a typed node an
+// id term - on the upload's side the id its markdown names, on the live side its id where some
+// uploaded block names that id - so two blocks share a class where they hold one content. The
+// class is read from a map by an exact key of what the node itself holds and its children's
+// classes (contentKey), so no class is found by comparing nodes. A block's key is its class, but
+// for a typed block of the upload naming X where exactly one uploaded block names X and exactly
+// one live block, a typed block of its type, holds X: both take the key id:X. An uploaded typed
+// block naming an id that fails that test keeps its class, so it pairs only with a live block
+// holding that id and the same content: its written id decides, and the run rules leave it out.
 //
 // The pairs. A key that occurs once in each tree pairs its two blocks wherever they stand. Then,
 // from the two roots down and for each pair made, the children of the two parents align
@@ -80,16 +86,11 @@ const alignBudget = 1 << 24
 // one kind at its place as updateChildren does and stand in a block changed in place where no
 // other could stand there (runRule).
 //
-// The cost. The walks share one budget (alignBudget). Past it, a step pairs without a walk: the
-// anchors of a child list and of a gap are the longest increasing subsequence of its unique pairs
+// The cost. The walks share one budget. Past it, a step pairs without a walk: the anchors of a
+// child list and of a gap are the longest increasing subsequence of its unique pairs
 // (increasingPlaces), and a sub-gap pairs its common ends and passes its middle to the run rule
 // without the blocks of keys on both sides of it, which take fresh ids. Unique pairs need no walk.
-func alignUpload(live, next *Node, written map[string]string) *blockAlignment {
-	return alignUploadWithin(live, next, written, alignBudget)
-}
-
-// alignUploadWithin is alignUpload with budget in place of alignBudget.
-func alignUploadWithin(live, next *Node, written map[string]string, budget int) *blockAlignment {
+func alignUpload(live, next *Node, written map[string]string, budget int) *blockAlignment {
 	a := &aligner{
 		budget:  budget,
 		named:   map[*Node]string{},
@@ -97,7 +98,7 @@ func alignUploadWithin(live, next *Node, written map[string]string, budget int) 
 		namers:  map[string]int{},
 		holders: map[string][]*Node{},
 		classes: map[*Node]int{},
-		buckets: map[uint64][]classRep{},
+		classOf: map[string]int{},
 		keys:    map[*Node]blockKey{},
 		parent:  map[*Node]*Node{},
 		index:   map[*Node]int{},
@@ -110,11 +111,11 @@ func alignUploadWithin(live, next *Node, written map[string]string, budget int) 
 	a.classify(live, true)
 	a.classify(next, false)
 	a.readKeys(live, next)
-	a.queue = append(a.queue, queuedPair{live: live, next: next, carries: true})
+	a.queue = append(a.queue, queuedPair{live: live, next: next})
 	for len(a.queue) > 0 {
 		pair := a.queue[0]
 		a.queue = a.queue[1:]
-		a.alignChildren(pair.live, pair.next, pair.carries)
+		a.alignChildren(pair.live, pair.next)
 	}
 	return &blockAlignment{pairs: a.pairs, classes: a.classes, reads: a.reads, charged: a.charged, fellBack: a.fellBack}
 }
@@ -127,10 +128,14 @@ type aligner struct {
 	namerOf map[string]*Node
 	namers  map[string]int
 	holders map[string][]*Node
-	// classes is each node's content class, buckets the first node of each class by hash.
+	// classes is each node's content class, classOf the class of each content key, key the key
+	// being written and entries the attributes being read into it; reads counts the keys read.
 	classes map[*Node]int
-	buckets map[uint64][]classRep
+	classOf map[string]int
+	key     []byte
 	entries []attrEntry
+	// unknown numbers each attribute value of a kind no reader of a document makes (rawKey).
+	unknown int
 	reads   int
 	// keys is each block's key.
 	keys map[*Node]blockKey
@@ -150,19 +155,8 @@ type aligner struct {
 	fellBack bool
 }
 
-// queuedPair is a pair whose children are still to align, and whether the pairs found among them
-// carry ids.
-type queuedPair struct {
-	live, next *Node
-	carries    bool
-}
-
-// classRep is the first node of one class among the nodes of one hash, with its id term.
-type classRep struct {
-	node  *Node
-	term  string
-	class int
-}
+// queuedPair is a pair whose children are still to align.
+type queuedPair struct{ live, next *Node }
 
 // blockKey is a block's key: its content class, or for an id:X block, X.
 type blockKey struct {
@@ -209,64 +203,211 @@ func (a *aligner) idTerm(node *Node, live bool) string {
 	return ""
 }
 
-// classify gives node and each node under it a content class, from the leaves up, with one
-// equality read for each node against the first node of its hash and id term.
+// classify gives node and each node under it a content class, from the leaves up: the class of
+// its content key, one map read for each node.
 func (a *aligner) classify(node *Node, live bool) int {
 	for _, child := range node.Children {
 		a.classify(child, live)
 	}
-	term := a.idTerm(node, live)
-	hash := hashString(fnvOffset, node.Type)
-	hash = hashString(hashByte(hash, 0), node.Text)
-	var attrs uint64
-	attrs, a.entries = attrsHash(node, a.entries)
-	hash = hashUint64(hashByte(hash, 1), attrs)
-	for _, mark := range node.Marks {
-		hash = hashString(hashByte(hash, 2), mark.Type)
-		a.entries = mark.Attrs.appendEntries(a.entries[:0], mark.Type, appendAttrs)
-		var marked uint64
-		for _, entry := range a.entries {
-			marked += attrValueHash(entry.name, entry.value)
-		}
-		hash = hashUint64(hash, marked)
+	a.key = a.contentKey(a.key[:0], node, a.idTerm(node, live))
+	a.reads++
+	class, known := a.classOf[string(a.key)]
+	if !known {
+		class = len(a.classOf) + 1
+		a.classOf[string(a.key)] = class
 	}
-	hash = hashString(hashByte(hash, 3), term)
-	for _, child := range node.Children {
-		hash = hashUint64(hashByte(hash, 4), uint64(a.classes[child]))
-	}
-	for _, rep := range a.buckets[hash] {
-		if a.sameContent(node, rep.node, term, rep.term) {
-			a.classes[node] = rep.class
-			return rep.class
-		}
-	}
-	class := len(a.classes) + 1
-	a.buckets[hash] = append(a.buckets[hash], classRep{node: node, term: term, class: class})
 	a.classes[node] = class
 	return class
 }
 
-// sameContent is the equality read: x and y hold the same content, their children compared by
-// the classes they already have.
-func (a *aligner) sameContent(x, y *Node, xTerm, yTerm string) bool {
-	a.reads++
-	if x.Type != y.Type || x.Text != y.Text || xTerm != yTerm || len(x.Marks) != len(y.Marks) || len(x.Children) != len(y.Children) {
-		return false
+// contentKey appends node's content key to key: its type, its text and its id term, its
+// attributes as unchangedContentAttrs reads them, its marks as sameMark reads them, and its
+// children's classes. It holds what the node holds itself and never its children's content, so
+// the keys of a tree cost its size. Each value is written in the one form that every value the
+// comparison holds equal to it takes (coreKey, carriedKey, rawKey), so two nodes have one key
+// exactly where the comparison holds them equal.
+func (a *aligner) contentKey(key []byte, node *Node, term string) []byte {
+	key = appendKeyString(key, node.Type)
+	key = appendKeyString(key, node.Text)
+	key = appendKeyString(key, term)
+	typ, typed := typedBlock(node.Type)
+	ignored := func(name string) bool { return name == BlockIDAttr || typed && typ.Attributes.Get(name).Server }
+	a.entries = node.Attrs.appendCoreEntries(a.entries[:0], node.Type, appendAttrs, false)
+	key = a.entriesKey(key, a.entries, nil, true)
+	a.entries = appendMapEntries(a.entries[:0], node.Attrs.Block)
+	key = a.entriesKey(key, a.entries, ignored, false)
+	a.entries = appendMapEntries(a.entries[:0], node.Attrs.carried)
+	key = a.entriesKey(key, a.entries, ignored, false)
+	key = binary.AppendUvarint(key, uint64(len(node.Marks)))
+	for _, mark := range node.Marks {
+		key = appendKeyString(key, mark.Type)
+		// The core fields come first, then the carried values (MarkAttrs.appendEntries).
+		a.entries = mark.Attrs.appendEntries(a.entries[:0], mark.Type, appendAttrs)
+		core := 0
+		for core < len(a.entries) && a.entries[core].core {
+			core++
+		}
+		key = a.entriesKey(key, a.entries[:core], nil, true)
+		key = a.entriesKey(key, a.entries[core:], nil, false)
 	}
-	if !unchangedContentAttrs(x, y) {
-		return false
+	key = binary.AppendUvarint(key, uint64(len(node.Children)))
+	for _, child := range node.Children {
+		key = binary.AppendUvarint(key, uint64(a.classes[child]))
 	}
-	for index := range x.Marks {
-		if !sameMark(x.Marks[index], y.Marks[index]) {
-			return false
+	return key
+}
+
+// entriesKey appends one set of attributes to key, as sameAttrMap compares two: each entry that
+// is not ignored and whose value is not nil, since a name holding nil equals the name absent, in
+// the order of their names, its name and its value - a core field's as coreKey writes it, any
+// other as carriedKey does - then the end of the set. It sorts entries in place.
+func (a *aligner) entriesKey(key []byte, entries []attrEntry, ignored func(string) bool, core bool) []byte {
+	slices.SortFunc(entries, compareAttrEntries)
+	for _, entry := range entries {
+		if entry.value == nil || ignored != nil && ignored(entry.name) {
+			continue
+		}
+		key = appendKeyString(append(key, 1), entry.name)
+		if core {
+			key = a.coreKey(key, entry.value)
+		} else {
+			key = a.carriedKey(key, entry.value)
 		}
 	}
-	for index := range x.Children {
-		if a.classes[x.Children[index]] != a.classes[y.Children[index]] {
-			return false
+	return append(key, 0)
+}
+
+// The kinds of value a key writes, so two values of two kinds never write one key.
+const (
+	keyNil byte = iota + 1
+	keyString
+	keyTrue
+	keyFalse
+	// keyNumber is a number of an attribute, of any numeric type (coreNumber), keyList a list of
+	// one (sameCarriedValue); keyFloat64, keyFloat32 and the rest are values inside an object,
+	// which equal only values of their own type (sameRawAttrValue).
+	keyNumber
+	keyList
+	keyFloat64
+	keyFloat32
+	keyRawList
+	keyFloats
+	keyObject
+	keyAttributes
+	keyUnknown
+)
+
+// coreKey writes the value of a core field as the core's equal reads it: a number as
+// sameAttrNumber reads it, and a list of widths by its numbers alone, an empty list as no list.
+func (a *aligner) coreKey(key []byte, value any) []byte {
+	if widths, list := value.([]float64); list {
+		key = binary.AppendUvarint(append(key, keyList), uint64(len(widths)))
+		for _, width := range widths {
+			key = appendKeyNumber(append(key, keyNumber), width)
 		}
+		return key
 	}
-	return true
+	return a.carriedKey(key, value)
+}
+
+// carriedKey writes an attribute's value as sameCarriedValue reads it: a number of any numeric
+// type by its value, a list of values or of strings by its items, an empty list as no list, and
+// any other value as sameRawAttrValue reads it. sameBlockValue reads a typed block's values alike.
+func (a *aligner) carriedKey(key []byte, value any) []byte {
+	if number, numeric := coreNumber(value); numeric {
+		return appendKeyNumber(append(key, keyNumber), number)
+	}
+	switch items := value.(type) {
+	case []any:
+		key = binary.AppendUvarint(append(key, keyList), uint64(len(items)))
+		for _, item := range items {
+			key = a.carriedKey(key, item)
+		}
+		return key
+	case []string:
+		key = binary.AppendUvarint(append(key, keyList), uint64(len(items)))
+		for _, item := range items {
+			key = a.carriedKey(key, item)
+		}
+		return key
+	}
+	return a.rawKey(key, value)
+}
+
+// rawKey writes a value as sameRawAttrValue reads it, inside an object: a float64 or a float32
+// equal only to one of its own type, as sameAttrNumber reads it; a list, a list of numbers and an
+// object by their items, a nil one apart from an empty one; and a string or a boolean by its
+// value. A value of any other kind, which no reader of a document makes, is written as no other
+// value, so its node is a class of its own: two such values never share a class, where a key
+// could otherwise hold two values reflect.DeepEqual tells apart.
+func (a *aligner) rawKey(key []byte, value any) []byte {
+	switch v := value.(type) {
+	case nil:
+		return append(key, keyNil)
+	case string:
+		return appendKeyString(append(key, keyString), v)
+	case bool:
+		if v {
+			return append(key, keyTrue)
+		}
+		return append(key, keyFalse)
+	case float64:
+		return appendKeyNumber(append(key, keyFloat64), v)
+	case float32:
+		return appendKeyNumber(append(key, keyFloat32), float64(v))
+	case []any:
+		key = binary.AppendUvarint(appendKeyNil(append(key, keyRawList), v == nil), uint64(len(v)))
+		for _, item := range v {
+			key = a.rawKey(key, item)
+		}
+		return key
+	case []float64:
+		key = binary.AppendUvarint(appendKeyNil(append(key, keyFloats), v == nil), uint64(len(v)))
+		for _, number := range v {
+			key = appendKeyNumber(key, number)
+		}
+		return key
+	case map[string]any:
+		return a.objectKey(append(key, keyObject), v)
+	case crdt.Attributes:
+		return a.objectKey(append(key, keyAttributes), v)
+	}
+	a.unknown++
+	return binary.AppendUvarint(append(key, keyUnknown), uint64(a.unknown))
+}
+
+// objectKey writes an object as sameRawAttrMap reads it: a nil one apart from an empty one, and
+// each of its names, a name holding nil among them, with its value, in the order of the names.
+func (a *aligner) objectKey(key []byte, object map[string]any) []byte {
+	key = binary.AppendUvarint(appendKeyNil(key, object == nil), uint64(len(object)))
+	for _, name := range slices.Sorted(maps.Keys(object)) {
+		key = a.rawKey(appendKeyString(key, name), object[name])
+	}
+	return key
+}
+
+// appendKeyString appends text after its length, so no two texts in a row write one key.
+func appendKeyString(key []byte, text string) []byte {
+	return append(binary.AppendUvarint(key, uint64(len(text))), text...)
+}
+
+// appendKeyNumber appends number as sameAttrNumber reads it: every NaN one value, and a negative
+// zero a zero.
+func appendKeyNumber(key []byte, number float64) []byte {
+	switch {
+	case math.IsNaN(number):
+		number = math.NaN()
+	case number == 0:
+		number = 0
+	}
+	return binary.LittleEndian.AppendUint64(key, math.Float64bits(number))
+}
+
+func appendKeyNil(key []byte, isNil bool) []byte {
+	if isNil {
+		return append(key, 1)
+	}
+	return append(key, 0)
 }
 
 // readKeys gives each block its key, places it among its parent's blocks, and pairs the two
@@ -332,25 +473,25 @@ func (a *aligner) matchedID(id string) bool {
 func (a *aligner) pair(live, next *Node, pair alignedPair) {
 	pair.next = next
 	a.pairs[live] = pair
-	a.queue = append(a.queue, queuedPair{live: live, next: next, carries: pair.carries})
+	a.queue = append(a.queue, queuedPair{live: live, next: next})
 }
 
 // alignChildren aligns the block children of a live parent with those of the uploaded parent it
-// pairs with; carries says whether the pairs it finds carry ids. The anchors are the unique pairs
-// among them that the longest common subsequence of all their keys keeps (anchors); every
-// other unique pair is a move, paired already and in no gap. The children between two anchors,
-// without the blocks of unique pairs, form a gap (alignGap).
-func (a *aligner) alignChildren(liveParent, nextParent *Node, carries bool) {
+// pairs with. The anchors are the unique pairs among them that the longest common subsequence of
+// all their keys keeps (anchors); every other unique pair is a move, paired already and in no
+// gap. The children between two anchors, without the blocks of unique pairs, form a gap
+// (alignGap).
+func (a *aligner) alignChildren(liveParent, nextParent *Node) {
 	liveKids, nextKids := blockChildren(liveParent), blockChildren(nextParent)
 	if len(liveKids) == 0 || len(nextKids) == 0 {
 		return
 	}
 	liveFrom, nextFrom := 0, 0
 	for _, anchor := range a.anchors(liveKids, nextKids, func(live, next *Node) bool { return a.unique[next] == live }) {
-		a.alignGap(a.unpaired(liveKids[liveFrom:anchor.live]), a.unpaired(nextKids[nextFrom:anchor.next]), carries)
+		a.alignGap(a.unpaired(liveKids[liveFrom:anchor.live]), a.unpaired(nextKids[nextFrom:anchor.next]))
 		liveFrom, nextFrom = anchor.live+1, anchor.next+1
 	}
-	a.alignGap(a.unpaired(liveKids[liveFrom:]), a.unpaired(nextKids[nextFrom:]), carries)
+	a.alignGap(a.unpaired(liveKids[liveFrom:]), a.unpaired(nextKids[nextFrom:]))
 }
 
 // unpaired is the blocks of run that no unique pair holds.
@@ -404,7 +545,7 @@ func onceInEach(live, next []int, accept func(anchorPlace) bool) []anchorPlace {
 // alignGap aligns one gap. The keys that occur once on each side of it and that the longest
 // common subsequence of its keys keeps are gap anchors, found once: the gap's other such keys pair
 // with nothing, and each sub-gap between two gap anchors, without them, is aligned by alignSubGap.
-func (a *aligner) alignGap(liveGap, nextGap []*Node, carries bool) {
+func (a *aligner) alignGap(liveGap, nextGap []*Node) {
 	if len(liveGap) == 0 || len(nextGap) == 0 {
 		return
 	}
@@ -423,15 +564,13 @@ func (a *aligner) alignGap(liveGap, nextGap []*Node, carries bool) {
 		a.alignSubGap(
 			slices.DeleteFunc(slices.Clone(liveGap[liveFrom:anchor.live]), gapUnique),
 			slices.DeleteFunc(slices.Clone(nextGap[nextFrom:anchor.next]), gapUnique),
-			carries,
 		)
-		a.pair(liveGap[anchor.live], nextGap[anchor.next], alignedPair{kind: pairGapUnique, standsIn: true, carries: carries})
+		a.pair(liveGap[anchor.live], nextGap[anchor.next], alignedPair{kind: pairGapUnique, standsIn: true, carries: true})
 		liveFrom, nextFrom = anchor.live+1, anchor.next+1
 	}
 	a.alignSubGap(
 		slices.DeleteFunc(slices.Clone(liveGap[liveFrom:]), gapUnique),
 		slices.DeleteFunc(slices.Clone(nextGap[nextFrom:]), gapUnique),
-		carries,
 	)
 }
 
@@ -441,7 +580,7 @@ func (a *aligner) alignGap(liveGap, nextGap []*Node, carries bool) {
 // that key on one side as on the other: where it holds more on one, the text cannot tell which of
 // them is the live one. Past the budget the middle pairs nothing, and goes to the run rule without
 // the blocks of the keys it holds on both sides, which no rule may pair at their place.
-func (a *aligner) alignSubGap(liveRun, nextRun []*Node, carries bool) {
+func (a *aligner) alignSubGap(liveRun, nextRun []*Node) {
 	if len(liveRun) == 0 || len(nextRun) == 0 {
 		return
 	}
@@ -496,13 +635,13 @@ func (a *aligner) alignSubGap(liveRun, nextRun []*Node, carries bool) {
 	liveFrom, nextFrom := 0, 0
 	for _, place := range pairs {
 		live, next := run(liveRun[liveFrom:place.live], nextRun[nextFrom:place.next])
-		a.runRule(live, next, carries)
+		a.runRule(live, next)
 		count := counts[liveKeys[place.live]]
-		a.pair(liveRun[place.live], nextRun[place.next], alignedPair{kind: pairRepeated, standsIn: count[0] == count[1], carries: carries})
+		a.pair(liveRun[place.live], nextRun[place.next], alignedPair{kind: pairRepeated, standsIn: count[0] == count[1], carries: true})
 		liveFrom, nextFrom = place.live+1, place.next+1
 	}
 	live, next := run(liveRun[liveFrom:], nextRun[nextFrom:])
-	a.runRule(live, next, carries)
+	a.runRule(live, next)
 }
 
 // keyNumbers is the number of each block's key, in order.
@@ -527,7 +666,7 @@ func (a *aligner) keyNumbers(blocks []*Node) []int {
 // second decides which blocks stand in, each for a block changed in place where no other block
 // could stand in the same place (standInPlace). No two blocks of one key meet here: the
 // subsequence took every such pair, or past the budget alignSubGap left them out.
-func (a *aligner) runRule(liveRun, nextRun []*Node, carries bool) {
+func (a *aligner) runRule(liveRun, nextRun []*Node) {
 	// An uploaded block whose markdown names an id is placed by that id alone, never in place of
 	// another block.
 	nextRun = slices.DeleteFunc(slices.Clone(nextRun), func(block *Node) bool {
@@ -559,12 +698,12 @@ func (a *aligner) runRule(liveRun, nextRun []*Node, carries bool) {
 		}
 		switch {
 		case leftMatches:
-			if a.keep(leftLive, leftNext, carries) {
+			if a.keep(leftLive, leftNext) {
 				kept = append(kept, anchorPlace{next: left, live: left})
 			}
 			left++
 		case rightMatches:
-			if a.keep(rightLive, rightNext, carries) {
+			if a.keep(rightLive, rightNext) {
 				kept = append(kept, anchorPlace{next: len(nextRun) - right - 1, live: len(liveRun) - right - 1})
 			}
 			right++
@@ -583,11 +722,11 @@ func (a *aligner) runRule(liveRun, nextRun []*Node, carries bool) {
 // whether it paired them. A typed block whose markdown does not name the live block's id is
 // another block, however alike, so the rule keeps nothing of it; the second rule may still stand
 // it in.
-func (a *aligner) keep(live, next *Node, carries bool) bool {
+func (a *aligner) keep(live, next *Node) bool {
 	if IsTypedBlock(next.Type) {
 		return false
 	}
-	a.pair(live, next, alignedPair{kind: pairChanged, carries: carries})
+	a.pair(live, next, alignedPair{kind: pairChanged, carries: true})
 	return true
 }
 
@@ -597,7 +736,8 @@ func (a *aligner) keep(live, next *Node, carries bool) bool {
 // since a second block of that type could stand in the same place, and only where that pair
 // crosses no other such pair and no pair the first rule kept (kept, by their places in the run):
 // two blocks that changed places are not in place. A block the first rule did not keep stands in
-// alone: it carries no id, nor do the pairs found among its children.
+// alone and carries no id of its own, while the unchanged blocks the alignment pairs among its
+// children carry theirs, as they would under any other parent.
 func (a *aligner) standInPlace(liveRun, nextRun []*Node, kept []anchorPlace) {
 	if len(liveRun) == 0 || len(nextRun) == 0 {
 		return
@@ -667,353 +807,4 @@ func (a *aligner) sameChild(next, live normalizedChild) bool {
 		return a.classes[next.element] == a.classes[live.element]
 	}
 	return slices.EqualFunc(next.text, live.text, func(x, y *Node) bool { return a.classes[x] == a.classes[y] })
-}
-
-// subsequence is one longest common subsequence of the uploaded keys next and the live keys live,
-// as pairs of indexes in order, with ties taken from the front, over the keys both runs hold: a
-// key one run lacks can pair with nothing, so both runs are first read without such keys, which
-// leaves a rewrite of a long run of blocks a short walk (frontWalk). The walk is charged against
-// the budget; one that would pass it answers false and spends the budget, so each later step
-// takes its path past the budget too.
-func (a *aligner) subsequence(next, live []int) ([]anchorPlace, bool) {
-	if len(next) == 0 || len(live) == 0 {
-		return nil, true
-	}
-	inLive := map[int]bool{}
-	for _, key := range live {
-		inLive[key] = true
-	}
-	inNext := map[int]bool{}
-	var nextKept, nextAt []int
-	for index, key := range next {
-		inNext[key] = true
-		if inLive[key] {
-			nextKept, nextAt = append(nextKept, key), append(nextAt, index)
-		}
-	}
-	var liveKept, liveAt []int
-	for index, key := range live {
-		if inNext[key] {
-			liveKept, liveAt = append(liveKept, key), append(liveAt, index)
-		}
-	}
-	if len(nextKept) == 0 || len(liveKept) == 0 {
-		return nil, true
-	}
-	pairs, charge, within := frontWalk(nextKept, liveKept, a.budget)
-	if !within {
-		a.budget, a.fellBack = 0, true
-		return nil, false
-	}
-	a.budget -= charge
-	a.charged += charge
-	for index, place := range pairs {
-		pairs[index] = anchorPlace{next: nextAt[place.next], live: liveAt[place.live]}
-	}
-	return pairs, true
-}
-
-// walkCharge is the charge of a walk over n and m keys at an edit distance d: at least the cells
-// and the snake steps of Myers' greedy layers up to d, since layer e spans at most 2e+1 diagonals
-// and the layers slide at most min(n, m) steps along each of the 2d+1 diagonals they span. A
-// reference that knows only d charges the same.
-func walkCharge(n, m, d int) int {
-	return (d+1)*(d+1) + (2*d+1)*min(n, m)
-}
-
-// walkCheckpoint is how many layers frontWalk computes again from each layer it keeps: it holds
-// one layer in walkCheckpoint and the walkCheckpoint layers of one stretch at a time, and computes
-// each layer twice.
-const walkCheckpoint = 64
-
-// frontWalk is one longest common subsequence of next and live with ties taken from the front:
-// the path a walk of the table of suffix lengths takes from the start, pairing two equal keys,
-// else stepping past the uploaded key where that keeps the longest length, else past the live
-// key. The walk reads the table through edit distances: past the uploaded key keeps the longest
-// length where the rest from there is one edit shorter, and Myers' greedy layers of the reversed
-// keys say which cells lie within e edits of the end (http://www.xmailserver.org/diff2.pdf,
-// section 3: along one diagonal the distance does not fall, so the cells within e edits are those
-// up to the furthest point the layer reaches). The walk needs the layers from the last to the
-// first, so it keeps every walkCheckpoint-th layer and computes each stretch again from the one
-// before it. It answers the pairs and the walk's charge (walkCharge), or false where the charge
-// would pass limit: it stops before the first layer whose charge does, so its work stays within
-// twice limit and a pass over the keys.
-func frontWalk(next, live []int, limit int) ([]anchorPlace, int, bool) {
-	n, m := len(next), len(live)
-	if walkCharge(n, m, 0) > limit {
-		return nil, 0, false
-	}
-	layers := reversedLayers{next: next, live: live}
-	last := layers.start()
-	kept := []greedyLayer{last}
-	distance := 0
-	var scratch [2][]int
-	for last.at(n-m) != n {
-		if walkCharge(n, m, distance+1) > limit {
-			return nil, 0, false
-		}
-		distance++
-		keep := distance%walkCheckpoint == 0
-		last = layers.advance(last, distance-1, distance, &scratch, keep)
-		if keep {
-			kept = append(kept, last)
-		}
-	}
-	pairs := make([]anchorPlace, 0, min(n, m))
-	i, j := 0, 0
-	snake := func() {
-		for i < n && j < m && next[i] == live[j] {
-			pairs = append(pairs, anchorPlace{next: i, live: j})
-			i, j = i+1, j+1
-		}
-	}
-	var stretch [walkCheckpoint][]int
-	held := make([]greedyLayer, 0, walkCheckpoint)
-	for checkpoint := (distance - 1) / walkCheckpoint; distance > 0 && checkpoint >= 0; checkpoint-- {
-		from, to := checkpoint*walkCheckpoint, min((checkpoint+1)*walkCheckpoint, distance)
-		held = append(held[:0], kept[checkpoint])
-		for e := from + 1; e < to; e++ {
-			layer := layers.step(held[len(held)-1], e, stretch[e-from])
-			stretch[e-from] = layer.furthest
-			held = append(held, layer)
-		}
-		for e := to - 1; e >= from; e-- {
-			snake()
-			switch {
-			case i == n:
-				j++
-			case j == m:
-				i++
-			default:
-				// Past the uploaded key, the walk stands at (i+1, j), which is (n-i-1, m-j) of the
-				// reversed keys: it keeps the longest length where that cell lies within e edits.
-				reached, diagonal := n-i-1, (n-i-1)-(m-j)
-				if furthest := held[e-from].at(diagonal); furthest >= 0 && reached <= furthest {
-					i++
-				} else {
-					j++
-				}
-			}
-		}
-	}
-	snake()
-	return pairs, walkCharge(n, m, distance), true
-}
-
-// increasingPlaces is the longest run of places, read in their order (the live order), whose
-// uploaded indexes increase, with ties taken from the front: with S(x) the length of the longest
-// such run that starts at place x, it starts at the first place of the largest S and takes each
-// time the first later place whose uploaded index is larger and whose S is one less. It costs
-// O(k log k) for k places, whose uploaded indexes differ.
-func increasingPlaces(places []anchorPlace) []anchorPlace {
-	if len(places) == 0 {
-		return nil
-	}
-	starts := make([]int, len(places))
-	// best[l] is the largest uploaded index that starts a run of length l+1 among the places read
-	// so far, from the back; it falls as l grows, since a longer run's second place starts a
-	// shorter one at a larger index.
-	var best []int
-	longest, first := 0, 0
-	for x := len(places) - 1; x >= 0; x-- {
-		at := places[x].next
-		length, _ := slices.BinarySearchFunc(best, at, func(held, at int) int {
-			if held > at {
-				return -1
-			}
-			return 1
-		})
-		if length == len(best) {
-			best = append(best, at)
-		} else {
-			best[length] = at
-		}
-		starts[x] = length + 1
-		if starts[x] >= longest {
-			longest, first = starts[x], x
-		}
-	}
-	run := make([]anchorPlace, 0, longest)
-	run = append(run, places[first])
-	for x, want := first+1, longest-1; want > 0; x++ {
-		if places[x].next > run[len(run)-1].next && starts[x] == want {
-			run = append(run, places[x])
-			want--
-		}
-	}
-	return run
-}
-
-// reversedLayers computes Myers' greedy layers over the reversed keys: layer e holds, for each
-// diagonal k = x-y within e of the main one, the furthest x reached with at most e edits from
-// the end of both runs.
-type reversedLayers struct{ next, live []int }
-
-// greedyLayer is one layer: furthest[k-low] for each diagonal k from low, -1 where none is reached.
-type greedyLayer struct {
-	low      int
-	furthest []int
-}
-
-func (l greedyLayer) at(diagonal int) int {
-	if diagonal < l.low || diagonal >= l.low+len(l.furthest) {
-		return -1
-	}
-	return l.furthest[diagonal-l.low]
-}
-
-func (r reversedLayers) same(x, y int) bool {
-	return r.next[len(r.next)-1-x] == r.live[len(r.live)-1-y]
-}
-
-func (r reversedLayers) slide(x, y int) int {
-	for x < len(r.next) && y < len(r.live) && r.same(x, y) {
-		x, y = x+1, y+1
-	}
-	return x
-}
-
-func (r reversedLayers) start() greedyLayer {
-	return greedyLayer{low: 0, furthest: []int{r.slide(0, 0)}}
-}
-
-// step is layer e from layer e-1, written into the storage of into. A diagonal of the other
-// parity than e keeps the furthest point of e-1, and one of e's parity takes the furthest of the
-// point it held, a step down from the diagonal above and a step right from the one below, then
-// slides along equal keys.
-func (r reversedLayers) step(previous greedyLayer, e int, into []int) greedyLayer {
-	n, m := len(r.next), len(r.live)
-	low, high := max(-e, -m), min(e, n)
-	furthest := slices.Grow(into[:0], high-low+1)[:high-low+1]
-	for diagonal := low; diagonal <= high; diagonal++ {
-		best := previous.at(diagonal)
-		if (e-diagonal)&1 == 0 {
-			if down := previous.at(diagonal + 1); down >= 0 && down-diagonal <= m {
-				best = max(best, down)
-			}
-			if right := previous.at(diagonal - 1); right >= 0 && right+1 <= n {
-				best = max(best, right+1)
-			}
-			if best >= 0 {
-				best = r.slide(best, best-diagonal)
-			}
-		}
-		furthest[diagonal-low] = best
-	}
-	return greedyLayer{low: low, furthest: furthest}
-}
-
-// advance is layer to from layer from of e = at, stepped through the two buffers of scratch, which
-// it grows and reuses; keep copies the answer out of them, for a caller that holds it while
-// scratch is used again.
-func (r reversedLayers) advance(from greedyLayer, at, to int, scratch *[2][]int, keep bool) greedyLayer {
-	layer := from
-	for e := at + 1; e <= to; e++ {
-		buffer := &scratch[e&1]
-		layer = r.step(layer, e, *buffer)
-		*buffer = layer.furthest
-	}
-	if keep {
-		layer.furthest = slices.Clone(layer.furthest)
-	}
-	return layer
-}
-
-// attrsHash is a hash of node's string, boolean, numeric and list attributes: its held core
-// fields and the values of its typed block and carried attributes, the id and a typed block's
-// server state left out. A core field that is not held adds nothing, since a core that is absent
-// equals one whose fields are all unset, and a map value of nil adds nothing, since a name absent
-// from one map equals that name holding nil in the other (sameAttrMap). The maps' entries are
-// summed, so their order does not change the hash. buf is reused for the core fields and returned.
-func attrsHash(node *Node, buf []attrEntry) (uint64, []attrEntry) {
-	var hash uint64
-	buf = node.Attrs.appendCoreEntries(buf[:0], node.Type, appendAttrs, false)
-	for _, entry := range buf {
-		hash += attrValueHash(entry.name, entry.value)
-	}
-	typ, typed := typedBlock(node.Type)
-	for _, values := range []map[string]any{node.Attrs.Block, node.Attrs.carried} {
-		for name, value := range values {
-			if name == BlockIDAttr || typed && typ.Attributes.Get(name).Server {
-				continue
-			}
-			hash += attrValueHash(name, value)
-		}
-	}
-	return hash, buf
-}
-
-// attrValueHash is the hash of one attribute, zero for a value of nil or of a kind no comparison
-// reads as equal to another's. A number hashes as the float64 every comparison reads it as
-// (sameAttrNumber), with every NaN one value and a negative zero a zero, and a list as its items
-// in order, so a list of strings and a list of values that holds the same strings hash alike.
-func attrValueHash(name string, value any) uint64 {
-	if value == nil {
-		return 0
-	}
-	return hashUint64(hashString(fnvOffset, name), valueHash(value))
-}
-
-func valueHash(value any) uint64 {
-	switch v := value.(type) {
-	case string:
-		return hashString(hashByte(fnvOffset, 0), v)
-	case bool:
-		if v {
-			return hashByte(hashByte(fnvOffset, 1), 1)
-		}
-		return hashByte(hashByte(fnvOffset, 1), 0)
-	case []string:
-		hash := hashByte(fnvOffset, 3)
-		for _, item := range v {
-			hash = hashUint64(hash, valueHash(item))
-		}
-		return hash
-	case []any:
-		hash := hashByte(fnvOffset, 3)
-		for _, item := range v {
-			hash = hashUint64(hash, valueHash(item))
-		}
-		return hash
-	case []float64:
-		hash := hashByte(fnvOffset, 3)
-		for _, item := range v {
-			hash = hashUint64(hash, valueHash(item))
-		}
-		return hash
-	}
-	number, numeric := coreNumber(value)
-	if !numeric {
-		return hashByte(fnvOffset, 5)
-	}
-	switch {
-	case math.IsNaN(number):
-		number = math.NaN()
-	case number == 0:
-		number = 0
-	}
-	return hashUint64(hashByte(fnvOffset, 2), math.Float64bits(number))
-}
-
-// FNV-1a, 64 bits (https://datatracker.ietf.org/doc/html/draft-eastlake-fnv), written out so a
-// hash of a whole document allocates nothing per node.
-const (
-	fnvOffset uint64 = 14695981039346656037
-	fnvPrime  uint64 = 1099511628211
-)
-
-func hashByte(hash uint64, b byte) uint64 { return (hash ^ uint64(b)) * fnvPrime }
-
-func hashString(hash uint64, text string) uint64 {
-	for index := range len(text) {
-		hash = hashByte(hash, text[index])
-	}
-	return hashByte(hash, 0xff)
-}
-
-func hashUint64(hash, value uint64) uint64 {
-	for shift := 0; shift < 64; shift += 8 {
-		hash = hashByte(hash, byte(value>>shift))
-	}
-	return hash
 }

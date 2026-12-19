@@ -313,7 +313,7 @@ func storedMarkdown(text string) string {
 	if strings.TrimSpace(text) == "" {
 		return ""
 	}
-	tree, _, _, err := pmdoc.ParseWritten(text, nil)
+	tree, _, err := pmdoc.ParseWritten(text, nil)
 	if err != nil {
 		return text
 	}

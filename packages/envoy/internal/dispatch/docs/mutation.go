@@ -949,7 +949,7 @@ func SeedRendering(markdown string) (string, error) {
 // it, so the two refuse a text alike and store the same rendering of it, and the text is parsed
 // once and rendered once.
 func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error) {
-	tree, _, read, err := parseWrittenReplacing(nil, markdown)
+	tree, read, err := parseWrittenReplacing(nil, markdown)
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
@@ -1154,8 +1154,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// The parse's refusal and the render's below are refusals of the markdown alone, which
 		// the write answers in their own words (textRefusalError).
 		var target *pmdoc.Node
-		var writtenIDs map[string]string
-		target, writtenIDs, read, err = parseWrittenReplacing(current, markdown)
+		target, read, err = parseWrittenReplacing(current, markdown)
 		if err != nil {
 			return &textRefusalError{err}
 		}
@@ -1215,11 +1214,14 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				keys[index] = row.markRef()
 			}
 			marks := pmdoc.FindMarks(current, keys)
+			stands, err := read.StandIns.In(current, target)
+			if err != nil {
+				return err
+			}
 			upload := uploadAnchors{
-				live: current, target: target, written: writtenIDs,
+				live: current, target: target, stands: stands,
 				liveQuotes: valid.QuoteFinder(), uploaded: pmdoc.NewQuoteFinder(target),
 			}
-			var err error
 			var places map[pmdoc.MarkRef]pmdoc.Range
 			if places, decided, err = upload.decide(rows, marks); err != nil {
 				return err
@@ -1327,12 +1329,13 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 }
 
 // uploadAnchors is what an upload reads to decide the anchored rows of the document it replaces:
-// the live document and the tree it uploads, a quote finder over each, and the ids the upload's
-// markdown named, by the path of each block naming one (pmdoc.StandInBlocks).
+// the live document and the tree it uploads, a quote finder over each, and the block of the
+// upload standing in for each live block, as the upload's own parse aligned the two
+// (pmdoc.StandIns).
 type uploadAnchors struct {
 	live, target         *pmdoc.Node
 	liveQuotes, uploaded *pmdoc.QuoteFinder
-	written              map[string]string
+	stands               map[*pmdoc.Node]*pmdoc.Node
 }
 
 // decide answers, for every anchored row of the document, what the upload leaves it: places
@@ -1343,7 +1346,7 @@ type uploadAnchors struct {
 // (markKeptByUpload), and lost where it does not (markLostByUpload).
 //
 // An upload writes a mark again only inside the block of its text that stands for the block that
-// held the mark (pmdoc.StandInBlocks), and there only at the occurrence standing for the marked
+// held the mark (pmdoc.StandIns), and there only at the occurrence standing for the marked
 // one: the occurrence at the mark's own offset, where that block is unchanged, and otherwise the
 // one occurrence of the mark's text in it, where the live block and the stand-in hold that text
 // once each. The text searched for is the text the live mark covers and not the row's stored
@@ -1363,7 +1366,7 @@ type uploadAnchors struct {
 func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc.MarkFound) (
 	map[pmdoc.MarkRef]pmdoc.Range, map[pmdoc.MarkRef]markRecord, error,
 ) {
-	stands := pmdoc.StandInBlocks(u.live, u.target, u.written)
+	stands := u.stands
 	// The live blocks each mark lies in, in one walk of the document, and where each of their
 	// stand-ins stands in the upload, in one walk of that: a walk per row would cost the upload
 	// the two documents once for each anchor they carry.

@@ -309,25 +309,24 @@ func opensDocument(tree *pmdoc.Node, position int) bool {
 // for none), refusing a block id the markdown repeats that live does not already repeat
 // (pmdoc.ParseForWrite).
 func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
-	tree, _, _, err := parseWrittenReplacing(live, markdown)
+	tree, _, err := parseWrittenReplacing(live, markdown)
 	return tree, err
 }
 
 // parseWrittenReplacing is parseReplacing with the read-back of the markdown the parse already
 // made (pmdoc.ParseWritten), which a write that stores that markdown and reads it again shares
-// rather than parsing it a second time (Ledger.ReadBackOf), and the ids that markdown named, by
-// the path of each block naming one, which an upload's stand-in rule reads
-// (pmdoc.StandInBlocks). The tree it returns is the parse's as an upload is taken (asUploaded),
-// so the read-back stands for what this write stores only where the two render alike, which its
-// caller compares markdown for; asUploaded clones every node and keeps every block where it
-// stands, so the paths name the same blocks in it.
-func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, map[string]string, pmdoc.WrittenReadBack, error) {
-	parsed, written, read, err := pmdoc.ParseWritten(markdown, live)
+// rather than parsing it a second time (Ledger.ReadBackOf), and which holds the stand-ins of the
+// upload's alignment, read by an upload's anchor rule (pmdoc.StandIns). The tree it returns is the
+// parse's as an upload is taken (asUploaded), so the read-back stands for what this write stores
+// only where the two render alike, which its caller compares markdown for; asUploaded clones every
+// node and keeps every block where it stands, so StandIns.In finds each stand-in in it.
+func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
+	parsed, read, err := pmdoc.ParseWritten(markdown, live)
 	tree, err := writtenInput(markdown, parsed, err)
 	if err != nil {
-		return nil, nil, pmdoc.WrittenReadBack{}, err
+		return nil, pmdoc.WrittenReadBack{}, err
 	}
-	return tree, written, read, nil
+	return tree, read, nil
 }
 
 // writtenInput is parsed, the tree pmdoc.ParseWritten or pmdoc.ParseWrittenAsReplacement made of

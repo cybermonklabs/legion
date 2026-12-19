@@ -110,6 +110,7 @@ go_library(
         "settle_derived.go",
         "source_lines.go",
         "splice.go",
+        "subsequence.go",
         "table.go",
         "task_form_comments.go",
         "tasks.go",

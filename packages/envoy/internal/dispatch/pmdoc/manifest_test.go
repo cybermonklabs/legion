@@ -1445,7 +1445,7 @@ func TestAStoredPlanTaskSizeIsKeptBeforeTheRaise(t *testing.T) {
 		edited, err := SetBlockAttributes(live, "task", map[string]any{"skills": []string{"testing-tasks"}})
 		holds("an edit of the skills", edited, err)
 		for _, spelling := range []string{count, count + "m"} {
-			written, _, read, err := ParseWritten(plan(` size="`+spelling+`"`, ""), live)
+			written, read, err := ParseWritten(plan(` size="`+spelling+`"`, ""), live)
 			holds("a write of the whole document giving it size="+spelling, written, err)
 			if err == nil && !strings.Contains(read.Markdown, "{#task"+storedForm+"}") {
 				t.Errorf("the write giving size=%s stores %q, want the size written back as%s", spelling, read.Markdown, storedForm)

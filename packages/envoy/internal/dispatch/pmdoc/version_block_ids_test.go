@@ -213,12 +213,12 @@ func TestAVersionsBlocksTakeIDsDerivedFromTheArtifactAndTheirContent(t *testing.
 				written := "A paragraph.\n\n:::callout{#" + derived + " kind=\"note\" title=\"\"}\nKept.\n:::\n"
 				ids, tree := stampedPaths(t, stampedArtifact, written)
 				requireStampedID(t, "the typed block naming the derived id", ids, "1", derived)
-				content, err := tree.Children[0].displayContent()
+				_, digests, err := blockDigests(tree.Children[0])
 				if err != nil {
 					t.Fatalf("read the paragraph's content: %v", err)
 				}
 				requireStampedID(t, "the paragraph whose first try the typed block holds", ids, "0",
-					derivedBlockID(sha1.New(), stampedArtifact, content, 0, 1))
+					derivedBlockID(sha1.New(), stampedArtifact, digests[0], 0, 1))
 			},
 		},
 		{
@@ -238,6 +238,57 @@ func TestAVersionsBlocksTakeIDsDerivedFromTheArtifactAndTheirContent(t *testing.
 				}
 				if !strings.Contains(string(stamped), `"blockId"`) || bytes.Equal(stamped, kept) {
 					t.Errorf("the stamped tree is\n\t%s\nwant the same tree with every block named", stamped)
+				}
+			},
+		},
+		{
+			name: "a derived id is the one the version's naming fixed for good",
+			check: func(t *testing.T) {
+				// A reader may have written a derived id down, so a change to how a block's
+				// content is named, which gives every block of every version another id, fails
+				// here. The id is the list's: its own encoding and its children's digests,
+				// three levels deep, with an attribute and a mark among them.
+				ids := stampedIDs(t, stampedArtifact, "- One **two**\n")
+				requireStampedID(t, "the list of one item holding a strong word", ids, "0", "18d141af-69e4-5568-a150-c54cb5f16fd7")
+			},
+		},
+		{
+			name: "a derived id names the block's canonical content: names in order, one form for each number",
+			check: func(t *testing.T) {
+				// An item of an ordered list starting at 3, whose paragraph links a word and holds
+				// an attribute map no markdown writes, its names out of order and its number of
+				// either type. The digest of a block reads each node's canonical bytes, a zero
+				// byte and its children's digests (blockDigests), so these bytes and the id are
+				// what the name of a past version's block holds, fixed for good.
+				want := []string{
+					`{"type":"ordered_list","attrs":{"order":3}}`,
+					`{"type":"list_item","attrs":{"spread":false}}`,
+					`{"type":"paragraph","attrs":{"zz":{"a":1.5,"b":2}}}`,
+					`{"type":"text","text":"See "}`,
+					`{"type":"text","text":"note","marks":[{"type":"link","attrs":{"href":"https://notes.example/n","title":"Note"}}]}`,
+				}
+				for _, number := range []any{int64(2), float64(2)} {
+					tree := ReadForDisplay("3. See [note](https://notes.example/n \"Note\")\n", DisplayVersion)
+					tree.Children[0].Children[0].Children[0].Attrs.carried = carriedAttrs{"zz": map[string]any{"b": number, "a": 1.5}}
+					var got []string
+					Walk(tree.Children[0], func(node *Node) bool {
+						content, err := node.canonicalContent()
+						if err != nil {
+							t.Fatalf("encode a %s: %v", node.Type, err)
+						}
+						got = append(got, string(content))
+						return true
+					})
+					if !slices.Equal(got, want) {
+						t.Errorf("with the number a %T, the canonical bytes are\n\t%s\nwant\n\t%s", number, strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
+					}
+					if err := StampVersionBlockIDs(stampedArtifact, tree); err != nil {
+						t.Fatalf("stamp: %v", err)
+					}
+					const pinned = "22e46ec4-1a43-541d-b783-58906e7e206d"
+					if id := tree.Children[0].Children[0].ID(); id != pinned {
+						t.Errorf("with the number a %T, the list item is %q, want %q", number, id, pinned)
+					}
 				}
 			},
 		},

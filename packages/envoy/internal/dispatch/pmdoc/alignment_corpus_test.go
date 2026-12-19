@@ -96,7 +96,7 @@ func TestEachUploadOfACorpusAlignsWithinTheBudget(t *testing.T) {
 				}
 				written := writtenBlockIDs(next)
 				aligned := time.Now()
-				alignment := alignUploadWithin(StripAnchorMarks(live), next, written, alignBudget)
+				alignment := alignUpload(StripAnchorMarks(live), next, written, alignBudget)
 				this := upload{doc: document.Name(), from: earlier.number, to: later.number, charged: alignment.charged,
 					took: time.Since(aligned), fellBack: alignment.fellBack, seen: true}
 				uploads++

@@ -73,7 +73,7 @@ func TestTheIDsEachAlignmentRowLeavesAtBudgetZeroAreTheReferences(t *testing.T) 
 					liveIDs[path], held[node.ID()] = node.ID(), path
 				}
 				markdown := alignRowUpload(row.upload, liveIDs)
-				parsed, written, ref := alignRowsAtBudget(t, live, markdown, 0)
+				parsed, written, _, ref := alignRowsAtBudget(t, live, markdown, 0)
 				expected := ref.expectedIDs(ref.align(0))
 				for node, path := range blockPaths(parsed) {
 					got, want := node.ID(), expected[path]
@@ -94,9 +94,10 @@ func TestTheIDsEachAlignmentRowLeavesAtBudgetZeroAreTheReferences(t *testing.T) 
 
 // alignRowsAtBudget takes the steps of the upload's parse within budget: the markdown parsed
 // before any id is given, the ids its markdown names, the carry over the alignment within budget
-// and the stamp of fresh ids. It answers the parsed tree, the written ids, and the reference
-// over the same two trees, before any id was carried.
-func alignRowsAtBudget(t *testing.T, live *Node, markdown string, budget int) (*Node, map[string]string, *alignRef) {
+// and the stamp of fresh ids. It answers the parsed tree, the written ids, the stand-ins of the
+// carry's alignment in the parsed tree, and the reference over the same two trees, before any id
+// was carried.
+func alignRowsAtBudget(t *testing.T, live *Node, markdown string, budget int) (*Node, map[string]string, map[*Node]*Node, *alignRef) {
 	t.Helper()
 	unstamped, err := parseUnstamped(markdown, NewWriteBudget())
 	if err != nil {
@@ -108,9 +109,16 @@ func alignRowsAtBudget(t *testing.T, live *Node, markdown string, budget int) (*
 	if err != nil {
 		t.Fatalf("parse the upload: %v", err)
 	}
-	carryBlockIDsWithin(parsed, live, written, budget)
+	aligned, err := carryBlockIDsWithin(parsed, live, written, budget)
+	if err != nil {
+		t.Fatalf("carry the ids: %v", err)
+	}
 	EnsureBlockIDs(parsed)
-	return parsed, written, ref
+	stands, err := aligned.In(live, parsed)
+	if err != nil {
+		t.Fatalf("the carry's stand-ins: %v", err)
+	}
+	return parsed, written, stands, ref
 }
 
 // alignStandRow is one upload over one live document and the blocks that stand in: stands maps
@@ -121,38 +129,14 @@ type alignStandRow struct {
 	stands             map[string]string
 }
 
-// A changed block stands in only for the live block it changed in place: two changed blocks that
-// changed places stand in for nothing, whatever their types, while a block that moved unchanged
-// still stands in where it went. Each row goes through the upload's parse (ParseWritten) and
-// StandInBlocks, and through the reference's pairs that stand in.
-func TestAnUploadStandsInOnlyForBlocksInPlaceEachRowNames(t *testing.T) {
-	t.Parallel()
-	for _, row := range alignStandRows() {
-		t.Run(row.name, func(t *testing.T) {
-			_, _, live, _ := liveMarkdown(t, row.live)
-			next, written, _, err := ParseWritten(row.upload, live)
-			if err != nil {
-				t.Fatalf("ParseWritten: %v", err)
-			}
-			if got := alignStandPaths(live, next, StandInBlocks(live, next, written)); !maps.Equal(got, row.stands) {
-				t.Errorf("the blocks standing in are %v, want %v", standInPaths(got), standInPaths(row.stands))
-			}
-			_, _, ref := alignRowsAtBudget(t, live, row.upload, alignBudget)
-			if reference := alignRefStands(ref, ref.align(alignBudget)); !maps.Equal(reference, row.stands) {
-				t.Errorf("the reference's blocks standing in are %v, want %v", standInPaths(reference), standInPaths(row.stands))
-			}
-		})
-	}
-}
-
 // At budget zero the stand-ins of each row are the reference's at budget zero.
 func TestTheStandInsOfEachRowAtBudgetZeroAreTheReferences(t *testing.T) {
 	t.Parallel()
 	for _, row := range alignStandRows() {
 		t.Run(row.name, func(t *testing.T) {
 			_, _, live, _ := liveMarkdown(t, row.live)
-			parsed, written, ref := alignRowsAtBudget(t, live, row.upload, 0)
-			got := alignStandPaths(live, parsed, standInBlocksWithin(live, parsed, written, 0))
+			parsed, _, stands, ref := alignRowsAtBudget(t, live, row.upload, 0)
+			got := alignStandPaths(live, parsed, stands)
 			if reference := alignRefStands(ref, ref.align(0)); !maps.Equal(got, reference) {
 				t.Errorf("the blocks standing in are %v, the reference's %v", standInPaths(got), standInPaths(reference))
 			}
@@ -546,9 +530,10 @@ func alignRowsInserts() []alignRow {
 			fresh: []string{fmt.Sprintf("%d/1", at+1)}},
 		{name: "blocks inserted before, and inside the first plan_task", live: live, upload: doc(head, inserted, insideFirst),
 			keep: [][2]string{{"2", fmt.Sprint(at)}, {"2/0", fmt.Sprintf("%d/1", at)}, {"2/1", fmt.Sprintf("%d/2", at)}, {"3*", fmt.Sprint(at + 1)}, {"4*", fmt.Sprint(at + 2)}}},
-		{name: "blocks inserted before an edited plan_task naming no id: its unique unchanged paragraph keeps its id", live: liveUnique, upload: doc(head, inserted, unnamedEdited),
-			keep:  [][2]string{{"2*", fmt.Sprint(at)}, {"4*", fmt.Sprint(at + 2)}, {"3/2", fmt.Sprintf("%d/2", at+1)}},
-			fresh: []string{fmt.Sprintf("%d/1", at+1)}},
+		{name: "blocks inserted before an edited plan_task naming no id: the task takes a fresh id, its unchanged paragraphs keep theirs, the repeated one included",
+			live: liveUnique, upload: doc(head, inserted, unnamedEdited),
+			keep:  [][2]string{{"2*", fmt.Sprint(at)}, {"4*", fmt.Sprint(at + 2)}, {"3/0", fmt.Sprintf("%d/0", at+1)}, {"3/2", fmt.Sprintf("%d/2", at+1)}},
+			fresh: []string{fmt.Sprint(at + 1), fmt.Sprintf("%d/1", at+1)}},
 	}
 }
 

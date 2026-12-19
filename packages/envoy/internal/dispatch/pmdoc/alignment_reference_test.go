@@ -15,10 +15,31 @@ func referenceKeysEqual(live, next *Node, written map[string]string, a, b *Node)
 	return newAlignRef(live, next, written).sameClass(a, b)
 }
 
-// alignRef is the upload's alignment worked out the slow way, so alignUploadWithin can be held to
+// unchangedNode reports whether next, a block of an upload, leaves live as it is, but for the ids
+// a block may be given and a typed block's server attributes (unchangedAttrs): the equality the
+// content classes are held to. A text run equal node for node is equal as a normalized run, so
+// the children need no normalizing to be compared.
+func unchangedNode(next, live *Node) bool {
+	return equalNode(next, live, unchangedAttrs)
+}
+
+// unchangedAttrs compares a block's attributes in next and live: an untyped block's but for its
+// id; a typed block's whose markdown names an id, the one that markdown wrote and so part of what
+// the block is, but for the server attributes an upload resets, the answer itself apart
+// (attrsEqualOutsideServerState); and a typed block's that names no id as unchangedContentAttrs
+// compares it, its id and the whole of its server state left out.
+func unchangedAttrs(next, live *Node) bool {
+	typ, typed := typedBlock(next.Type)
+	if !typed {
+		return attrsEqualButBlockID(next.Attrs, live.Attrs)
+	}
+	return attrsEqualButServerState(next.Attrs, live.Attrs, typ.Attributes, next.ID() == "")
+}
+
+// alignRef is the upload's alignment worked out the slow way, so alignUpload can be held to
 // the same rules: every equality is a deep read of two subtrees, every count compares a block
 // with every block, and every subsequence comes from an O(n·m) table, with the tie rules and the
-// work budget alignUploadWithin states. One alignRef reads two trees once (newAlignRef) and
+// work budget alignUpload states. One alignRef reads two trees once (newAlignRef) and
 // aligns them within any budget (align). Beside the pairs it records the anchors, gaps and
 // sub-gaps it cut, which the generated test reads back to hold the code's pairs to the places
 // they must keep.
@@ -56,19 +77,11 @@ type alignRef struct {
 	subGaps []alignRefRun
 }
 
-// alignRefParents is a pair of parents whose children are still to align, and whether the pairs
-// found among them carry ids.
-type alignRefParents struct {
-	live, next *Node
-	carries    bool
-}
+// alignRefParents is a pair of parents whose children are still to align.
+type alignRefParents struct{ live, next *Node }
 
-// alignRefRun is the live and the uploaded blocks of one gap or sub-gap, in order, and whether
-// the pairs found in it carry ids.
-type alignRefRun struct {
-	live, next []*Node
-	carries    bool
-}
+// alignRefRun is the live and the uploaded blocks of one gap or sub-gap, in order.
+type alignRefRun struct{ live, next []*Node }
 
 // alignRefPlace is a pair of blocks by their indexes in two runs.
 type alignRefPlace struct{ next, live int }
@@ -187,11 +200,11 @@ func (r *alignRef) align(budget int) map[*Node]alignedPair {
 			r.pair(held, alignedPair{next: uploaded, kind: pairUnique, standsIn: true, carries: true})
 		}
 	}
-	r.queue = append(r.queue, alignRefParents{live: r.liveRoot, next: r.nextRoot, carries: true})
+	r.queue = append(r.queue, alignRefParents{live: r.liveRoot, next: r.nextRoot})
 	for len(r.queue) > 0 {
 		parents := r.queue[0]
 		r.queue = r.queue[1:]
-		r.alignChildren(parents.live, parents.next, parents.carries)
+		r.alignChildren(parents.live, parents.next)
 	}
 	return r.pairs
 }
@@ -220,15 +233,15 @@ func (r *alignRef) walk(next, live []*Node) (places []alignRefPlace, walked bool
 	return places, true
 }
 
-// pair records a pair and queues its children, whose pairs carry ids where this one does. Each
-// block pairs once: a second pair is a fault of the reference itself.
+// pair records a pair and queues its children. Each block pairs once: a second pair is a fault
+// of the reference itself.
 func (r *alignRef) pair(held *Node, paired alignedPair) {
 	if _, twice := r.pairs[held]; twice || r.taken[paired.next] {
 		panic(fmt.Sprintf("the reference pairs live %s or uploaded %s twice", r.path[held], r.path[paired.next]))
 	}
 	r.pairs[held] = paired
 	r.taken[paired.next] = true
-	r.queue = append(r.queue, alignRefParents{live: held, next: paired.next, carries: paired.carries})
+	r.queue = append(r.queue, alignRefParents{live: held, next: paired.next})
 }
 
 // alignChildren is one pair of parents. The anchors are the unique pairs that one longest common
@@ -238,7 +251,7 @@ func (r *alignRef) pair(held *Node, paired alignedPair) {
 // the two parents, read in live order, whose uploaded places increase (alignRefIncreasing). The
 // unique pairs left out are moves. The children between two anchors, without the blocks of
 // unique pairs, form a gap.
-func (r *alignRef) alignChildren(liveParent, nextParent *Node, carries bool) {
+func (r *alignRef) alignChildren(liveParent, nextParent *Node) {
 	liveKids, nextKids := blockChildren(liveParent), blockChildren(nextParent)
 	places, walked := r.walk(nextKids, liveKids)
 	if !walked {
@@ -258,7 +271,7 @@ func (r *alignRef) alignChildren(liveParent, nextParent *Node, carries bool) {
 	}
 	from := alignRefPlace{next: -1, live: -1}
 	for _, place := range append(anchors, alignRefPlace{next: len(nextKids), live: len(liveKids)}) {
-		r.alignGap(r.gapBlocks(liveKids[from.live+1:place.live]), r.gapBlocks(nextKids[from.next+1:place.next]), carries)
+		r.alignGap(r.gapBlocks(liveKids[from.live+1:place.live]), r.gapBlocks(nextKids[from.next+1:place.next]))
 		from = place
 	}
 }
@@ -277,8 +290,8 @@ func (r *alignRef) gapBlocks(run []*Node) []*Node {
 // each side of the gap: the unique pairs one longest common subsequence of the gap's keys keeps
 // are gap anchors, or past the budget the longest run of them whose places increase, and the
 // others pair with nothing and stand in no sub-gap.
-func (r *alignRef) alignGap(liveGap, nextGap []*Node, carries bool) {
-	r.gaps = append(r.gaps, alignRefRun{live: liveGap, next: nextGap, carries: carries})
+func (r *alignRef) alignGap(liveGap, nextGap []*Node) {
+	r.gaps = append(r.gaps, alignRefRun{live: liveGap, next: nextGap})
 	once := map[*Node]bool{}
 	var candidates []alignRefPlace
 	for at, held := range liveGap {
@@ -313,9 +326,9 @@ func (r *alignRef) alignGap(liveGap, nextGap []*Node, carries bool) {
 	}
 	from := alignRefPlace{next: -1, live: -1}
 	for _, place := range append(anchors, alignRefPlace{next: len(nextGap), live: len(liveGap)}) {
-		r.alignSubGap(without(liveGap[from.live+1:place.live]), without(nextGap[from.next+1:place.next]), carries)
+		r.alignSubGap(without(liveGap[from.live+1:place.live]), without(nextGap[from.next+1:place.next]))
 		if place.live < len(liveGap) {
-			r.pair(liveGap[place.live], alignedPair{next: nextGap[place.next], kind: pairGapUnique, standsIn: true, carries: carries})
+			r.pair(liveGap[place.live], alignedPair{next: nextGap[place.next], kind: pairGapUnique, standsIn: true, carries: true})
 		}
 		from = place
 	}
@@ -327,8 +340,8 @@ func (r *alignRef) alignGap(liveGap, nextGap []*Node, carries bool) {
 // of its key on one side as on the other. Past the budget the middle has no subsequence: it goes
 // to alignRun as one run, without the blocks of a key it holds on both sides, which neither rule
 // there may pair.
-func (r *alignRef) alignSubGap(liveRun, nextRun []*Node, carries bool) {
-	r.subGaps = append(r.subGaps, alignRefRun{live: liveRun, next: nextRun, carries: carries})
+func (r *alignRef) alignSubGap(liveRun, nextRun []*Node) {
+	r.subGaps = append(r.subGaps, alignRefRun{live: liveRun, next: nextRun})
 	n, m := len(nextRun), len(liveRun)
 	prefix := 0
 	for prefix < n && prefix < m && r.sameKey(nextRun[prefix], liveRun[prefix]) {
@@ -369,11 +382,11 @@ func (r *alignRef) alignSubGap(liveRun, nextRun []*Node, carries bool) {
 	}
 	from := alignRefPlace{next: -1, live: -1}
 	for _, place := range append(places, alignRefPlace{next: n, live: m}) {
-		r.alignRun(onlyHere(liveRun[from.live+1:place.live], nextMiddle), onlyHere(nextRun[from.next+1:place.next], liveMiddle), carries)
+		r.alignRun(onlyHere(liveRun[from.live+1:place.live], nextMiddle), onlyHere(nextRun[from.next+1:place.next], liveMiddle))
 		if place.live < m {
 			held, uploaded := liveRun[place.live], nextRun[place.next]
 			standsIn := keyCount(liveRun, held) == keyCount(nextRun, uploaded)
-			r.pair(held, alignedPair{next: uploaded, kind: pairRepeated, standsIn: standsIn, carries: carries})
+			r.pair(held, alignedPair{next: uploaded, kind: pairRepeated, standsIn: standsIn, carries: true})
 		}
 		from = place
 	}
@@ -391,8 +404,9 @@ func (r *alignRef) alignSubGap(liveRun, nextRun []*Node, carries bool) {
 // longer run a block whose type occurs once on each side against the block of its type, where
 // that pair crosses no other such pair and no pair the run rule kept, since a block that changed
 // places with another is not in place. A run-rule pair stands in where the fourth rule makes the
-// same pair; a pair of the fourth rule alone stands in and carries nothing.
-func (r *alignRef) alignRun(liveRun, nextRun []*Node, carries bool) {
+// same pair; a pair of the fourth rule alone stands in and carries no id of its own, while the
+// pairs found among its children carry theirs.
+func (r *alignRef) alignRun(liveRun, nextRun []*Node) {
 	nextRun = slices.DeleteFunc(slices.Clone(nextRun), func(block *Node) bool {
 		_, names := r.named[block]
 		return names
@@ -465,7 +479,7 @@ func (r *alignRef) alignRun(liveRun, nextRun []*Node, carries bool) {
 
 	for _, place := range kept {
 		held, uploaded := liveRun[place.live], nextRun[place.next]
-		r.pair(held, alignedPair{next: uploaded, kind: pairChanged, standsIn: stands[held] == uploaded, carries: carries})
+		r.pair(held, alignedPair{next: uploaded, kind: pairChanged, standsIn: stands[held] == uploaded, carries: true})
 	}
 	for _, held := range liveRun {
 		if uploaded, stood := stands[held]; stood {

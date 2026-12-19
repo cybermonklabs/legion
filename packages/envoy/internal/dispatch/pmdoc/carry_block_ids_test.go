@@ -970,16 +970,25 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 				t.Fatalf("parse the live document: %v", err)
 			}
 			// The upload's own parse, which carries and mints ids after it has recorded the ids
-			// its markdown named (parseForWriteHolding), as docs' ReplaceText parses it.
-			next, written := &Node{Type: "doc"}, map[string]string(nil)
-			if !test.noBlocks {
-				if next, written, err = parseForWriteHolding(test.upload, live, live, true, "", dropLeadingMark, NewWriteBudget()); err != nil {
-					t.Fatalf("parse the upload: %v", err)
-				}
+			// its markdown named, and answers the stand-ins of the alignment that carried them
+			// (parseForWriteHolding), as docs' ReplaceText parses it.
+			next := &Node{Type: "doc"}
+			var aligned *StandIns
+			if test.noBlocks {
+				aligned, err = carryBlockIDs(next, live, nil)
+			} else {
+				next, aligned, err = parseForWriteHolding(test.upload, live, live, true, "", dropLeadingMark, NewWriteBudget())
+			}
+			if err != nil {
+				t.Fatalf("parse the upload: %v", err)
+			}
+			found, err := aligned.In(live, next)
+			if err != nil {
+				t.Fatalf("the parse's stand-ins: %v", err)
 			}
 			livePaths, nextPaths := blockPaths(live), blockPaths(next)
 			stands := map[string]string{}
-			for block, stand := range StandInBlocks(live, next, written) {
+			for block, stand := range found {
 				livePath, known := livePaths[block]
 				nextPath, uploaded := nextPaths[stand]
 				if !known || !uploaded {
@@ -1031,7 +1040,9 @@ func TestThePairingOfAnUploadGrowsWithTheDocumentNotItsSquare(t *testing.T) {
 		var before, after runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&before)
-		carryBlockIDs(next, live, writtenBlockIDs(next))
+		if _, err := carryBlockIDs(next, live, writtenBlockIDs(next)); err != nil {
+			t.Fatal(err)
+		}
 		runtime.ReadMemStats(&after)
 		last := len(live.Children) - 1
 		for index := 1; index < last; index++ {
@@ -1052,5 +1063,106 @@ func TestThePairingOfAnUploadGrowsWithTheDocumentNotItsSquare(t *testing.T) {
 	}
 	if large > 3*small {
 		t.Errorf("the pairing allocates %d bytes for 6,000 paragraphs and %d for 3,000, want it to grow with their count, not its square", large, small)
+	}
+}
+
+// asUploadedCopy is a copy of an upload's parsed tree as docs' asUploaded takes it: its anchor
+// marks and its server-owned attributes left out, every node cloned and every block where the
+// parse put it.
+func asUploadedCopy(parsed *Node) *Node {
+	uploaded := StripAnchorMarks(parsed)
+	StripServerOwnedAttrs(uploaded)
+	return uploaded
+}
+
+// The upload's one alignment hands its stand-ins to the anchor step: the parse that carries the
+// ids answers them on its read-back, keyed by the blocks of the live document, and each found in a
+// copy of the parsed tree as the upload takes it. A changed block stands in only for the live
+// block it changed in place: two changed blocks that changed places stand in for nothing,
+// whatever their types, while a block that moved unchanged still stands in where it went. They
+// are each row's, and the slow reference's (alignRef).
+func TestTheParseAnswersTheStandInsOfItsOwnAlignment(t *testing.T) {
+	t.Parallel()
+	for _, row := range alignStandRows() {
+		t.Run(row.name, func(t *testing.T) {
+			_, _, live, _ := liveMarkdown(t, row.live)
+			parsed, read, err := ParseWritten(row.upload, live)
+			if err != nil {
+				t.Fatalf("ParseWritten: %v", err)
+			}
+			uploaded := asUploadedCopy(parsed)
+			stands, err := read.StandIns.In(live, uploaded)
+			if err != nil {
+				t.Fatalf("the parse's stand-ins in the uploaded copy: %v", err)
+			}
+			got := alignStandPaths(live, uploaded, stands)
+			if !maps.Equal(got, row.stands) {
+				t.Errorf("the parse's stand-ins are %v, want %v", standInPaths(got), standInPaths(row.stands))
+			}
+			_, _, _, ref := alignRowsAtBudget(t, live, row.upload, alignBudget)
+			if reference := alignRefStands(ref, ref.align(alignBudget)); !maps.Equal(got, reference) {
+				t.Errorf("the parse's stand-ins are %v, the reference's %v", standInPaths(got), standInPaths(reference))
+			}
+		})
+	}
+}
+
+// A stand-in the anchor step cannot find is refused, never dropped: a dropped one would leave an
+// anchor with no mark and no word of why. The parse's stand-ins are read only in the live
+// document the parse aligned and in a tree whose blocks stand where the parse put them.
+func TestTheParsesStandInsRefuseATreeWhoseBlocksStandElsewhere(t *testing.T) {
+	t.Parallel()
+	_, _, live, _ := liveMarkdown(t, "Intro words.\n\n- item one\n- item two\n\nOutro words.\n")
+	parsed, read, err := ParseWritten("Intro words.\n\n- item one\n- item three\n\nOutro words.\n", live)
+	if err != nil {
+		t.Fatalf("ParseWritten: %v", err)
+	}
+	if stands, err := read.StandIns.In(live, asUploadedCopy(parsed)); err != nil || len(stands) == 0 {
+		t.Fatalf("the stand-ins in a copy of the parsed tree are %d, refused: %v; want each block's", len(stands), err)
+	}
+	for _, test := range []struct {
+		name string
+		in   func() (map[*Node]*Node, error)
+	}{
+		{"a copy missing its last block", func() (map[*Node]*Node, error) {
+			uploaded := asUploadedCopy(parsed)
+			uploaded.Children = uploaded.Children[:len(uploaded.Children)-1]
+			return read.StandIns.In(live, uploaded)
+		}},
+		{"a copy holding a paragraph where the parse put the list", func() (map[*Node]*Node, error) {
+			uploaded := asUploadedCopy(parsed)
+			uploaded.Children[1] = &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Other."}}}
+			return read.StandIns.In(live, uploaded)
+		}},
+		{"a copy whose list holds an item more", func() (map[*Node]*Node, error) {
+			uploaded := asUploadedCopy(parsed)
+			list := uploaded.Children[1]
+			list.Children = append(list.Children, cloneNode(list.Children[0]))
+			return read.StandIns.In(live, uploaded)
+		}},
+		{"a live document other than the one the parse aligned", func() (map[*Node]*Node, error) {
+			return read.StandIns.In(cloneNode(live), asUploadedCopy(parsed))
+		}},
+		{"no live document", func() (map[*Node]*Node, error) {
+			return read.StandIns.In(nil, asUploadedCopy(parsed))
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if stands, err := test.in(); err == nil {
+				t.Errorf("the stand-ins were read as %d blocks, want a refusal", len(stands))
+			}
+		})
+	}
+	// A parse over no live document has no stand-ins, which read as none over no live document
+	// and are refused over one.
+	fresh, none, err := ParseWritten("Intro words.\n", nil)
+	if err != nil {
+		t.Fatalf("ParseWritten: %v", err)
+	}
+	if stands, err := none.StandIns.In(nil, asUploadedCopy(fresh)); err != nil || len(stands) != 0 {
+		t.Errorf("a parse over no live document reads %d stand-ins, refused: %v; want none", len(stands), err)
+	}
+	if _, err := none.StandIns.In(live, asUploadedCopy(fresh)); err == nil {
+		t.Error("a parse over no live document reads stand-ins for a live one, want a refusal")
 	}
 }

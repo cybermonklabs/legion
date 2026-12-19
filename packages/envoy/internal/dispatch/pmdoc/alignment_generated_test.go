@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"fmt"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"regexp"
 	"slices"
@@ -17,8 +18,8 @@ const alignGenSeeds = 1_500
 // The upload's alignment (alignUpload) on drawn documents: each live document is drawn as
 // markdown, written as a room holds it (writeLiveDocument) with the marks and attributes no
 // markdown writes, rendered, edited, and uploaded over itself. The code's pairs must be the
-// reference's (alignRef), and the parse that carries ids over them (ParseForWrite) and
-// the stand-ins (StandInBlocks) must hold the alignment's invariants.
+// reference's (alignRef), and the parse that carries ids over them and answers their stand-ins
+// (ParseWritten) must hold the alignment's invariants.
 func TestTheUploadAlignmentMatchesTheReferenceOnDrawnDocuments(t *testing.T) {
 	t.Parallel()
 	failed := 0
@@ -33,10 +34,21 @@ func TestTheUploadAlignmentMatchesTheReferenceOnDrawnDocuments(t *testing.T) {
 				t.Fatalf("seed %d: parse the drawn document: %v\n%s", seed, err, drawn)
 			}
 			g.decorate(tree)
+			g.objects(tree)
 			_, _, live := writeLiveDocument(t, tree)
 			for _, spot := range alignGenSpots(live) {
 				tally["drawn "+spot.block().Type]++
 			}
+			alignRefWalk(live, func(node *Node) {
+				if _, drawn := node.Attrs.carried[alignGenObjectAttr]; drawn {
+					tally[fmt.Sprintf("drawn %T values of an attribute no markdown writes", node.Attrs.carried[alignGenObjectAttr])]++
+				}
+				for _, mark := range node.Marks {
+					if _, drawn := mark.Attrs.carried[alignGenObjectAttr]; drawn {
+						tally["marks drawn holding an attribute no markdown writes"]++
+					}
+				}
+			})
 			rendered, err := Render(live)
 			if err != nil {
 				t.Fatalf("seed %d: render the live document: %v", seed, err)
@@ -66,7 +78,9 @@ func TestTheUploadAlignmentMatchesTheReferenceOnDrawnDocuments(t *testing.T) {
 // Two blocks share a content class (referenceKeysEqual) exactly where unchangedNode holds them
 // equal, but for one case: a live typed block whose id the upload names on another block has that
 // id in its class, where unchangedNode lets an uploaded block naming no id equal it. The marks no
-// markdown writes and a typed block's server state are in neither.
+// markdown writes and a typed block's server state are in neither. The code's classes are the
+// reference's over every two blocks of both trees, the attributes no markdown writes - objects,
+// lists, numbers of two types, a nil value - read as the comparison reads them.
 func TestTheReferenceClassesAgreeWithUnchangedNode(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -75,6 +89,11 @@ func TestTheReferenceClassesAgreeWithUnchangedNode(t *testing.T) {
 		upload func(rendered string) string
 		// exception says whether the row holds the one case where the two differ.
 		exception bool
+		// objects is the value of alignGenObjectAttr each top-level block of the live document
+		// holds, in order, alignGenNoObject for none, and classes one name for each class those
+		// blocks fall in.
+		objects []any
+		classes []string
 	}{
 		{
 			name:   "a document with marks no markdown writes, uploaded again",
@@ -96,6 +115,23 @@ func TestTheReferenceClassesAgreeWithUnchangedNode(t *testing.T) {
 			},
 			exception: true,
 		},
+		{
+			name:   "paragraphs of one text holding object- and list-valued attributes, equal and not",
+			live:   strings.Repeat("Same.\n\n", 16),
+			upload: func(rendered string) string { return rendered },
+			objects: []any{
+				map[string]any{"n": float64(1)}, map[string]any{"n": float64(1)},
+				map[string]any{"n": int64(1)},
+				map[string]any{"n": float64(1), "o": nil},
+				map[string]any{"n": math.Copysign(0, -1)}, map[string]any{"n": float64(0)},
+				[]any{"a", float64(1)}, []any{"a", int64(1)},
+				float64(2), int64(2),
+				math.NaN(), math.NaN(),
+				nil, alignGenNoObject{},
+				[]any{map[string]any{"k": "v"}, []any{}}, []any{map[string]any{"k": "v"}, []any{}},
+			},
+			classes: []string{"one", "one", "an int64 inside", "a nil inside", "zero", "zero", "a list", "a list", "two", "two", "NaN", "NaN", "none", "none", "nested", "nested"},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			tree, err := Parse(row.live)
@@ -103,6 +139,12 @@ func TestTheReferenceClassesAgreeWithUnchangedNode(t *testing.T) {
 				t.Fatal(err)
 			}
 			(&alignGen{rng: rand.New(rand.NewPCG(1, 2))}).decorate(tree)
+			for index, value := range row.objects {
+				tree.Children[index].Attrs.carried = nil
+				if _, none := value.(alignGenNoObject); !none {
+					tree.Children[index].Attrs.carried = carriedAttrs{alignGenObjectAttr: value}
+				}
+			}
 			_, _, live := writeLiveDocument(t, tree)
 			rendered, err := Render(live)
 			if err != nil {
@@ -130,9 +172,37 @@ func TestTheReferenceClassesAgreeWithUnchangedNode(t *testing.T) {
 			if row.exception != (exceptions > 0) {
 				t.Errorf("the row holds %d blocks of the one case where a class and unchangedNode differ, want some: %t", exceptions, row.exception)
 			}
+			got := alignUpload(compared, next, written, alignBudget)
+			blocks := slices.Concat(ref.liveBlocks, ref.nextBlocks)
+			side := func(index int) string {
+				if index < len(ref.liveBlocks) {
+					return "live " + ref.path[blocks[index]]
+				}
+				return "uploaded " + ref.path[blocks[index]]
+			}
+			for i, a := range blocks {
+				for j := i + 1; j < len(blocks); j++ {
+					if code, want := got.classes[a] == got.classes[blocks[j]], ref.sameClass(a, blocks[j]); code != want {
+						t.Errorf("%s and %s: the code's classes say one class %t, the reference's %t", side(i), side(j), code, want)
+					}
+				}
+			}
+			for i := range row.classes {
+				for j := i + 1; j < len(row.classes); j++ {
+					a, b := ref.liveBlocks[i], ref.liveBlocks[j]
+					want := row.classes[i] == row.classes[j]
+					if ref.sameClass(a, b) != want || (got.classes[a] == got.classes[b]) != want {
+						t.Errorf("live blocks %d (%s) and %d (%s): the reference says one class %t, the code %t, want %t",
+							i, row.classes[i], j, row.classes[j], ref.sameClass(a, b), got.classes[a] == got.classes[b], want)
+					}
+				}
+			}
 		})
 	}
 }
+
+// alignGenNoObject stands for no value of alignGenObjectAttr in a row's objects.
+type alignGenNoObject struct{}
 
 // alignGen draws one live document and its edits.
 type alignGen struct {
@@ -338,6 +408,74 @@ func (g *alignGen) decorate(tree *Node) {
 			}
 		}
 	}
+}
+
+// objects gives a quarter of the decorated trees object- and list-valued attributes, which a
+// browser's edit can write and no markdown does: on one to four blocks, and in half of them on
+// the authorship mark.
+func (g *alignGen) objects(tree *Node) {
+	if g.rng.IntN(4) != 0 {
+		return
+	}
+	var blocks []*Node
+	alignRefWalk(tree, func(node *Node) {
+		switch node.Type {
+		case "paragraph", "heading", "list_item", "code_block":
+			blocks = append(blocks, node)
+		}
+	})
+	for range 1 + g.rng.IntN(4) {
+		if len(blocks) > 0 {
+			blocks[g.rng.IntN(len(blocks))].Attrs.carried = carriedAttrs{alignGenObjectAttr: alignGenObjectValue(g.rng)}
+		}
+	}
+	if g.rng.IntN(2) == 0 {
+		value := alignGenObjectValue(g.rng)
+		alignRefWalk(tree, func(node *Node) {
+			for index, mark := range node.Marks {
+				if mark.Type == "proofAuthored" {
+					node.Marks[index].Attrs.carried = carriedAttrs{alignGenObjectAttr: value}
+				}
+			}
+		})
+	}
+}
+
+// alignGenObjectAttr is the name of the attribute objects draws, which no markdown writes.
+const alignGenObjectAttr = "zz"
+
+// alignGenObjectValue draws a value for alignGenObjectAttr, as the store reads one, from values
+// that come in twins the comparison holds equal (sameCarriedValue at the top, sameRawAttrValue
+// inside an object) and in near twins it holds unequal.
+func alignGenObjectValue(rng *rand.Rand) any {
+	values := []any{
+		map[string]any{"n": float64(1)},
+		map[string]any{"n": float64(1), "o": nil},
+		map[string]any{"n": int64(1)},
+		map[string]any{"n": math.Copysign(0, -1)},
+		map[string]any{"n": float64(0)},
+		map[string]any{"n": []any{"a", map[string]any{"k": "v"}}},
+		[]any{"a", float64(1)},
+		[]any{"a", int64(1)},
+		[]any{map[string]any{"k": "v"}, []any{}},
+		float64(2),
+		int64(2),
+		math.NaN(),
+		nil,
+	}
+	return values[rng.IntN(len(values))]
+}
+
+// alignGenUnwritten reports whether block or a node or mark under it holds a value of
+// alignGenObjectAttr, which no markdown writes: every upload changes such a block.
+func alignGenUnwritten(block *Node) bool {
+	unwritten := false
+	alignRefWalk(block, func(node *Node) {
+		unwritten = unwritten || node.Attrs.carried[alignGenObjectAttr] != nil || slices.ContainsFunc(node.Marks, func(mark Mark) bool {
+			return mark.Attrs.carried[alignGenObjectAttr] != nil
+		})
+	})
+	return unwritten
 }
 
 // alignGenMarkPart splits one text node of block in three and adds mark to the middle one: part
@@ -922,7 +1060,7 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit) {
 	}
 	written := writtenBlockIDs(next)
 	ref := newAlignRef(compared, next, written)
-	full := alignUploadWithin(compared, next, written, alignBudget)
+	full := alignUpload(compared, next, written, alignBudget)
 	logged := false
 	for _, budget := range []struct {
 		name   string
@@ -948,7 +1086,7 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit) {
 				fail("budget", "the code fell back at its own budget, having charged %d", got.charged)
 			}
 		} else {
-			got = alignUploadWithin(compared, next, written, budget.amount)
+			got = alignUpload(compared, next, written, budget.amount)
 		}
 		if got.fellBack {
 			c.tally["uploads that fell back at "+budget.name]++
@@ -962,8 +1100,9 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit) {
 
 // atBudget checks one upload at one budget: got, the code's alignment within it, against the
 // reference's within the same budget, and the ids the parse carries over it and the stand-ins
-// against the alignment's invariants. At the code's own budget the parse is the upload's own
-// (ParseForWrite, StandInBlocks); at another it takes the same steps within that budget.
+// it answers against the alignment's invariants. At the code's own budget the parse is the
+// upload's own (ParseWritten), the stand-ins read in a copy of its tree as docs' asUploaded takes
+// it; at another it takes the same steps within that budget.
 func (c alignGenCheck) atBudget(ref *alignRef, got *blockAlignment, budget int, upload string, edits []alignGenEdit, written map[string]string, fail func(check, format string, args ...any)) {
 	want := ref.align(budget)
 	if budget == alignBudget {
@@ -997,23 +1136,35 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *blockAlignment, budget int, 
 		fail("charge", "the code charged %d and fell back %t, the reference charged %d and fell back %t", got.charged, got.fellBack, ref.charged, ref.fellBack)
 	}
 
-	// (b) The parse that carries ids over the alignment.
+	// (b) The parse that carries ids over the alignment, and the stand-ins it answers.
 	var result *Node
+	var stands map[*Node]*Node
 	if budget == alignBudget {
-		parsed, err := ParseForWrite(upload, c.live)
+		parsed, read, err := ParseWritten(upload, c.live)
 		if err != nil {
-			fail("parse", "ParseForWrite refused the upload: %v", err)
+			fail("parse", "ParseWritten refused the upload: %v", err)
 			return
 		}
-		result = parsed
+		result = asUploadedCopy(parsed)
+		if stands, err = read.StandIns.In(c.live, result); err != nil {
+			fail("parse", "the parse's stand-ins in a copy of its tree: %v", err)
+			return
+		}
 	} else {
 		parsed, err := parseUnstamped(upload, NewWriteBudget())
 		if err != nil {
 			fail("parse", "parse the upload: %v", err)
 			return
 		}
-		carryBlockIDsWithin(parsed, c.live, writtenBlockIDs(parsed), budget)
-		EnsureBlockIDs(parsed)
+		aligned, err := carryBlockIDsWithin(parsed, c.live, writtenBlockIDs(parsed), budget)
+		if err == nil {
+			EnsureBlockIDs(parsed)
+			stands, err = aligned.In(c.live, parsed)
+		}
+		if err != nil {
+			fail("parse", "the carry within the budget: %v", err)
+			return
+		}
 		result = parsed
 	}
 	resultPaths := blockPaths(result)
@@ -1121,10 +1272,10 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *blockAlignment, budget int, 
 		}
 	}
 
-	// A gap whose two sides hold the same keys in the same order keeps every id of it, where its
-	// parents carry: its bounding anchors stand in place and nothing in it changed.
+	// A gap whose two sides hold the same keys in the same order keeps every id of it: its
+	// bounding anchors stand in place and nothing in it changed.
 	for _, gap := range ref.gaps {
-		if !gap.carries || len(gap.live) != len(gap.next) {
+		if len(gap.live) != len(gap.next) {
 			continue
 		}
 		same := true
@@ -1160,7 +1311,11 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *blockAlignment, budget int, 
 		}
 	}
 
-	if edits == nil {
+	// Where the live document holds an attribute no markdown writes, its rendering is another
+	// document: the upload drops the attribute, and repeated blocks pair around the blocks it
+	// changed as copies do.
+	whole := !alignGenUnwritten(c.live)
+	if edits == nil && whole {
 		// The same document uploaded again keeps every id.
 		for _, held := range ref.liveBlocks {
 			if block := resultAt[ref.path[held]]; block == nil || block.ID() != held.ID() {
@@ -1168,7 +1323,7 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *blockAlignment, budget int, 
 			}
 		}
 	}
-	if len(edits) == 1 && edits[0].kind == "insertCopy" {
+	if len(edits) == 1 && edits[0].kind == "insertCopy" && whole {
 		// An insert keeps every live id.
 		if budget == alignBudget {
 			c.tally["uploads held to the insert rule"]++
@@ -1184,17 +1339,12 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *blockAlignment, budget int, 
 		}
 	}
 
-	// The stand-ins are the alignment's pairs that stand in, and each stand-in of one key under a
-	// pair that carries holds the live id. A block changed in place stands in and still takes a
-	// fresh id where it is a leaf, so it is not held to the live id here.
+	// The stand-ins are the alignment's pairs that stand in. Each stand-in carries the live id but
+	// a block changed in place, which stands in and still takes a fresh id where it is a leaf;
+	// and an unchanged block the alignment pairs among the children of a block changed in place
+	// carries its id, whatever becomes of that block's own.
 	livePaths := blockPaths(c.live)
 	gotStands, wantStands := map[string]string{}, map[string]string{}
-	var stands map[*Node]*Node
-	if budget == alignBudget {
-		stands = StandInBlocks(c.live, result, written)
-	} else {
-		stands = standInBlocksWithin(c.live, result, written, budget)
-	}
 	for held, stand := range stands {
 		gotStands[livePaths[held]] = resultPaths[stand]
 	}
@@ -1209,8 +1359,27 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *blockAlignment, budget int, 
 			fail("stand-ins", "live %s has stand-in %q, the reference's %q", describe(held), gotStands[path], wantStands[path])
 			break
 		}
-		if paired := want[held]; paired.standsIn && paired.carries && ref.sameKey(held, paired.next) && carryable(held, paired.next) && idAt(paired.next) != held.ID() {
-			fail("stand-in ids", "live %s stands in as uploaded %s, of one key, which holds %q, want %q", describe(held), describe(paired.next), idAt(paired.next), held.ID())
+	}
+	for _, held := range ref.liveBlocks {
+		paired, ok := got.pairs[held]
+		if !ok || !paired.standsIn {
+			continue
+		}
+		if paired.kind != pairChanged {
+			if !paired.carries || carryable(held, paired.next) && idAt(paired.next) != held.ID() {
+				fail("stand-in ids", "live %s stands in as %s, which holds %q, want %q", describe(held), describePair(paired, true), idAt(paired.next), held.ID())
+			}
+			continue
+		}
+		for _, kid := range blockChildren(held) {
+			inside, ok := got.pairs[kid]
+			if !ok || ref.parent[inside.next] != paired.next || !ref.sameKey(kid, inside.next) {
+				continue
+			}
+			if !inside.carries || carryable(kid, inside.next) && idAt(inside.next) != kid.ID() {
+				fail("children of a block changed in place", "unchanged %s, under live %s changed in place, pairs as %s and holds %q, want %q",
+					describe(kid), describe(held), describePair(inside, true), idAt(inside.next), kid.ID())
+			}
 		}
 	}
 }
