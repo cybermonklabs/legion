@@ -326,7 +326,10 @@ func refusalFault(t *testing.T, route apiRoute, answer *httptest.ResponseRecorde
 }
 
 // privateTrace names what of the private project an answer carries - the project's key, or the id
-// of its item hidden - in its body or in any header, and is empty where it carries nothing.
+// of its item hidden - in its body or in any header, and is empty where it carries nothing. The
+// Dispatch-Caller header is the request's own credential as GET /api/v2/me answers it, so a broker
+// token that names the private project carries that key there whether or not the item exists: the
+// key is the caller's own word, not the server's, and only the item's id is a trace in it.
 func privateTrace(answer *httptest.ResponseRecorder, hidden string) string {
 	var traces []string
 	for _, mark := range []string{hidden, privateTestProject} {
@@ -334,6 +337,9 @@ func privateTrace(answer *httptest.ResponseRecorder, hidden string) string {
 			traces = append(traces, "the body holds "+mark)
 		}
 		for key, values := range answer.Header() {
+			if key == callerHeader && mark == privateTestProject {
+				continue
+			}
 			if strings.Contains(strings.Join(values, ", "), mark) {
 				traces = append(traces, "the header "+key+" holds "+mark)
 			}
