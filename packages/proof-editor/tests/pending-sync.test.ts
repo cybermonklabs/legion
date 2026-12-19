@@ -1170,14 +1170,16 @@ async function retainingPage(
 }
 
 /**
- * `retainingPage` with the answer series of a reconnect's state answer, as the transport builds
- * them: the sync, then the series, which together decide what Yjs may collect. The series asks the
- * sync whether it keeps a format cleanup the series records unless `asks` is false (a control).
+ * `retainingPage` with the answer series of a reconnect's state answer, which with the sync decides
+ * what Yjs may collect: the sync built first, as the transport builds them, unless `first` names
+ * the series, whose listeners of a transaction's end then run before the sync's. The series asks
+ * the sync whether it keeps a format cleanup the series records unless `asks` is false (a control).
  */
 async function seriesPage(
   artifact: string,
   server: Y.Doc,
-  asks = true
+  asks = true,
+  first: "sync" | "series" = "sync"
 ): Promise<{ doc: Y.Doc; series: AnswerSeries; sync: PendingSync }> {
   let sync: PendingSync | undefined;
   let series: AnswerSeries | undefined;
@@ -1185,6 +1187,10 @@ async function seriesPage(
     gcFilter: () => (sync?.mayCollect() ?? true) && (series?.mayCollect() ?? true),
   });
   Y.applyUpdate(doc, Y.encodeStateAsUpdate(server), SERVER);
+  const keptBySync = asks
+    ? (transaction: Y.Transaction) => sync?.keeps(transaction) ?? false
+    : undefined;
+  if (first === "series") series = new AnswerSeries(doc, SERVER, keptBySync);
   const started = startPendingSync({
     artifactId: artifact,
     doc,
@@ -1194,7 +1200,7 @@ async function seriesPage(
     store: storeFor(artifact, doc.clientID),
   });
   sync = started;
-  const made = new AnswerSeries(doc, SERVER, asks ? started.keeps : undefined);
+  const made = series ?? new AnswerSeries(doc, SERVER, keptBySync);
   series = made;
   cleanups.push(() => {
     started.destroy();
@@ -1927,10 +1933,10 @@ test("the document keeps what the page's own unanswered edit deleted, and lets i
  * ends the series. Answers the page, its client, the clock of the italic edit and the updates of
  * the page's three edits.
  */
-async function cleanedAfterAPart(asks: boolean) {
+async function cleanedAfterAPart(asks: boolean, first: "sync" | "series" = "sync") {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
-  const page = await seriesPage(artifact, server, asks);
+  const page = await seriesPage(artifact, server, asks, first);
   await admit(page.sync, false);
   const client = page.doc.clientID;
   const bold = changeOf(page.doc, (doc) => paragraphText(doc).format(0, 1, { bold: true }));
@@ -1966,17 +1972,19 @@ function boldItem(doc: Y.Doc, client: number): { held: boolean; live: boolean } 
   return { held, live: held && !item.deleted };
 }
 
-test("a format cleanup Yjs ran after a part of a reconnect's answer, which the page records as its own edit, keeps what it deleted past the answer's end; a refusal of the struct beside the item it cleaned, the page's italic, takes the cleanup back with that item, the page's bold, which the recovery row holds live; with the series collecting the cleanup at its end (a control), the recovery row holds the bold deleted", async () => {
-  const read: unknown[] = [];
-  for (const asks of [true, false]) {
-    const { artifact, client, italicAt, page } = await cleanedAfterAPart(asks);
-    const afterTheAnswer = boldItem(page.doc, client);
-    await refuse(page.sync, [[client, italicAt]]);
-    const recovered = new Y.Doc();
-    Y.applyUpdate(recovered, await recoveryUpdate(artifact));
-    read.push([afterTheAnswer, boldItem(recovered, client)]);
+test("a format cleanup Yjs ran after a part of a reconnect's answer, which the page records as its own edit, keeps what it deleted past the answer's end; a refusal of the struct beside the item it cleaned, the page's italic, takes the cleanup back with that item, the page's bold, which the recovery row holds live; with the series collecting the cleanup at its end (a control), the recovery row holds the bold deleted; each reads the same whichever of the sync and the series the page built first", async () => {
+  const read: Record<"sync" | "series", unknown[]> = { series: [], sync: [] };
+  for (const first of ["sync", "series"] as const) {
+    for (const asks of [true, false]) {
+      const { artifact, client, italicAt, page } = await cleanedAfterAPart(asks, first);
+      const afterTheAnswer = boldItem(page.doc, client);
+      await refuse(page.sync, [[client, italicAt]]);
+      const recovered = new Y.Doc();
+      Y.applyUpdate(recovered, await recoveryUpdate(artifact));
+      read[first].push([afterTheAnswer, boldItem(recovered, client)]);
+    }
   }
-  expect(read).toEqual([
+  const reads = [
     [
       { held: true, live: false },
       { held: true, live: true },
@@ -1985,7 +1993,8 @@ test("a format cleanup Yjs ran after a part of a reconnect's answer, which the p
       { held: false, live: false },
       { held: false, live: false },
     ],
-  ]);
+  ];
+  expect(read).toEqual({ series: reads, sync: reads });
 });
 
 test("the page lets go what that cleanup deleted once the server answers the cleanup 1, after the answer's end, as it lets go what any edit of the page's deleted", async () => {

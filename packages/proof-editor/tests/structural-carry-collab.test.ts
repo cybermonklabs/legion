@@ -947,7 +947,7 @@ describe("carries text typed into a body row a promotion took", () => {
     ],
   ] as const;
   for (const [window, steps, withoutTheRule] of WINDOWS) {
-    test(`while Bob is offline, Alice adds a table; Bob reconnects to ${steps}, he types Q at the end of A1, the first body cell, and Carol, before his Q reaches her, deletes the header row, which gives the header's paragraph, an element that answer brought, A1's block id: her promotion's copy is her own, so his Q is carried, as with no element withheld for a copy that answer brought (a control); with the promoted element counted as such a copy (a control), his Q is lost`, async () => {
+    test(`while Bob is offline, Alice adds a table; Bob reconnects to ${steps}, he types Q at the end of A1, the first body cell, and Carol, before his Q reaches her, deletes the header row, which gives the header's paragraph, an element that answer brought, A1's block id: her promotion's copy is her own, so his Q is carried, as with no element withheld for a copy that answer brought (a contrast); with the promoted element counted as such a copy (a control), his Q is lost`, async () => {
       const read = await promotesAnAnsweredTable(window);
       expect(read).toEqual(["A1Q", "A1Q", "A1Q", "A1Q"]);
       let lifted: string[] = [];
@@ -1595,6 +1595,9 @@ interface MarkerAndCarry {
   readonly carry?: boolean;
   readonly marker?: boolean;
 }
+
+/** The marker-off mode: a server process that writes no marker, with nothing before the answer. */
+const NO_MARKER = { before: "nothing", marker: false } as const;
 
 /**
  * Plays a row with every page's structural carry and again with none, as at main, and expects the
@@ -3701,7 +3704,9 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
        * answer's SyncStep2 deletes both items. Every page's carry is off where `carry` is false
        * (`MarkerAndCarry`), as at main. Answers what every page and the server read of the unit.
        */
-      const withASecondReplacement = async ({ carry = true }: MarkerAndCarry = {}) => {
+      const withASecondReplacement = async ({
+        carry = true,
+      }: Pick<MarkerAndCarry, "carry"> = {}) => {
         let read: string[][] = [];
         const markdown = `${listSeed(unitText, { last: true })}\nbetween\n\n- other\n- X\n`;
         await withRoom(markdown, { ...OPTIONS, carol: true }, async (room) => {
@@ -4838,7 +4843,7 @@ describe("an answer from a server process that writes no marker, cut by size, wh
    * of them brings the copy's paragraph, which its block id and which the delete of the paragraph
    * it replaces, and what every page and the server read of the unit, the 70,000 letters left out.
    */
-  const partedCopy = async ({ carry = true }: MarkerAndCarry = {}) => {
+  const partedCopy = async ({ carry = true }: Pick<MarkerAndCarry, "carry"> = {}) => {
     const read = { blockId: -1, copy: -1, deletes: -1, messages: 0, texts: [] as string[] };
     await withRoom("- first\n- last\n", OPTIONS, async (room) => {
       setSystemTime(new Date("2026-12-01T00:00:00Z"));
@@ -8696,19 +8701,17 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
     });
     if (drawSaw(run).via !== "a reconnect") continue;
     test(`seed ${run}, a reconnect whose answer ygo cuts into messages, with nothing before it, from a server process that writes no marker: no series runs, each message reads alone, and every surface reads as at main`, async () => {
-      const unmarked = { before: "nothing", marker: false } as const;
-      const main = await sawPlay(run, true, { ...unmarked, carry: false });
-      expect(looks(await sawPlay(run, true, unmarked))).toEqual(looks(main));
+      const main = await sawPlay(run, true, { ...NO_MARKER, carry: false });
+      expect(looks(await sawPlay(run, true, NO_MARKER))).toEqual(looks(main));
     });
   }
   test("seed 28, a reconnect whose answer ygo cuts into messages, with nothing before it and no drop, from a server process that writes no marker, with the carry of a message read alone planned for an element whose copy an earlier message of that answer brought (a control): every surface reads bc<hardbreak>dfg, where main reads bcdfg", async () => {
     expect(drawSaw(28).via).toBe("a reconnect");
-    const unmarked = { before: "nothing", marker: false } as const;
     let lifted: SawPlayed | undefined;
     await withoutTheUnmarkedRule(async () => {
-      lifted = await sawPlay(28, true, unmarked);
+      lifted = await sawPlay(28, true, NO_MARKER);
     });
-    const main = await sawPlay(28, true, { ...unmarked, carry: false });
+    const main = await sawPlay(28, true, { ...NO_MARKER, carry: false });
     expect(lifted?.reads.map(textFrom)).toEqual(Array(3).fill("bc<hardbreak>dfg"));
     expect(main.reads.map(textFrom)).toEqual(Array(3).fill("bcdfg"));
   });
@@ -12876,7 +12879,6 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
    * only in :bun_test, in no sweep.
    */
   const UNMARKED_PINNED: readonly number[] = [278];
-  const NO_MARKER = { before: "nothing", marker: false } as const;
   // A seed in which no page reconnects reads no answer, so no marker changes it.
   const unmarkedSeeds = seedRuns("STRUCTURAL_CARRY", 60, [
     ...STATED.map(([run]) => run),

@@ -148,7 +148,7 @@ describe("the answer-start marker", () => {
 });
 
 describe("the page's connection", () => {
-  test("tells its series of the socket it opens, as that socket opens, before the server reads a frame from it (`AnswerSeries.socketOpened`)", async () => {
+  test("tells its series of the socket it opens, as that socket opens, before the server reads a frame from it (`AnswerSeries.socketOpened`) and before it writes its SyncStep1 on it (`AnswerSeries.syncStep1Written`)", async () => {
     const told: [string, unknown, unknown][] = [];
     const original = {
       socketOpened: AnswerSeries.prototype.socketOpened,
@@ -164,15 +164,16 @@ describe("the page's connection", () => {
       })
     );
     const firstFrame = Promise.withResolvers<void>();
-    const server = Bun.serve({
-      fetch: (request, at) =>
-        at.upgrade(request) ? undefined : new Response("no upgrade", { status: 400 }),
-      hostname: "127.0.0.1",
-      port: 0,
-      websocket: { message: () => firstFrame.resolve() },
-    });
+    let server: Bun.Server<undefined> | undefined;
     let connection: DocumentConnection | undefined;
     try {
+      server = Bun.serve({
+        fetch: (request, at) =>
+          at.upgrade(request) ? undefined : new Response("no upgrade", { status: 400 }),
+        hostname: "127.0.0.1",
+        port: 0,
+        websocket: { message: () => firstFrame.resolve() },
+      });
       connection = createDocumentConnection({
         artifactId: "the socket's open",
         callbacks: {
@@ -205,7 +206,7 @@ describe("the page's connection", () => {
       ]);
     } finally {
       connection?.destroy();
-      await server.stop(true);
+      await server?.stop(true);
       for (const spy of spies) spy.mockRestore();
     }
   });
