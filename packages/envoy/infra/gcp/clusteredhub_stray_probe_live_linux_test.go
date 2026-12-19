@@ -65,7 +65,7 @@ func TestAStrayAddressProbeIdentifiesAPulumiMonitor(t *testing.T) {
 
 	host := testport.LoopbackIP().String()
 	const name = "stray-probe-control"
-	natsServer := installTools(t, t.TempDir(), liveTool{natsServerTool, "nats-server"})[0]
+	natsServer := installTools(t, t.TempDir(), natsServerTool)[0]
 	_, err = startReady(t, name, exec.Command(natsServer, "-a", host, "-p", portText, "-n", name), func(p *cmdtest.Process) error {
 		if strings.Contains(p.Output.String(), "Server is ready") {
 			return nil
