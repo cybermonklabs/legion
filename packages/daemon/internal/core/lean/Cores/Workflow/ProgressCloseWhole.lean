@@ -2,6 +2,10 @@ import Cores.Workflow.ProgressCloseSettle
 import Cores.Workflow.ProgressCloseAvail
 import Cores.Workflow.ProgressWhole
 import Cores.Workflow.AwaitAgentRepeat
+import Cores.Workflow.ProgressHeldBlocked
+import Cores.Workflow.StartRunFrame
+import Cores.Workflow.ProgressEventsWhole
+import Cores.Workflow.ProgressWrites
 
 /-!
 # The close of a fact leaves a next move for each open task, outside the named findings (INFRA-6532)
@@ -740,17 +744,89 @@ theorem fixRel (s : State) («at» : Core.Time) (mid : List Act) (hs : Inv s) (h
       settleFix_rerun s «at» hs.1.1.1, settleFix_fixpoint s «at» hs.1.1.1⟩
   · exact Or.inr hno
 
+/-- `clearHandoff` keeps the issue's generation. -/
+theorem clearHandoff_generation (s : State) (i : Nat) : (clearHandoff s i).generation = s.generation := by
+  unfold clearHandoff
+  dsimp only
+  split
+  · rfl
+  · split <;> rfl
+
+/-- Each write inside the close keeps the issue's generation. -/
+theorem closeWrite_generation {x s' : State} (h : CloseAct x (.write s')) : s'.generation = x.generation := by
+  cases h with
+  | runEnd => rfl
+  | startRun => rfl
+  | snapshot => rfl
+  | readyMove i =>
+    unfold readyWrite moveWrite
+    dsimp only
+    repeat' split
+    all_goals (try rw [clearHandoff_generation])
+    all_goals rfl
+  | readyJoin i =>
+    unfold joinStart
+    rw [clearHandoff_generation]
+    rfl
+  | moved => rfl
+  | runStarted => rfl
+
+/-- The engine's acts inside the close keep the issue's generation: a core event keeps it (`step_runs_sublist`), and so
+does each write (`closeWrite_generation`). -/
+theorem mid_generation {final : State → Prop} : ∀ (mid : List Act) (x : State) (P : List (String × Int64)),
+    ActsOK step CloseAct final x P mid → (runActs step x mid).generation = x.generation
+  | [], _, _, _ => rfl
+  | .event e :: mid, x, P, h => by
+    obtain ⟨-, -, -, hrest⟩ := h
+    exact (mid_generation mid _ _ hrest).trans (step_runs_sublist x e).2
+  | .write s' :: mid, x, P, h => by
+    obtain ⟨hg, Q, R, -, -, -, -, hrest⟩ := h
+    exact (mid_generation mid _ _ hrest).trans (closeWrite_generation hg)
+
+/-- The engine's acts inside the close keep the invariant, ending with no start owed: a `SettleStart`
+(`eventKeeps_settleStart`), a hand-off (`eventKeeps_awaitAgent`), or an engine write (`writeKeeps`). -/
+theorem midActs_keep {final : State → Prop} : ∀ (mid : List Act) (x : State) (P : List (String × Int64)),
+    InvAt P x → ActsOK step CloseAct final x P mid → Inv (runActs step x mid)
+  | [], x, P, h, hF => by
+    obtain ⟨hP, -⟩ := hF
+    subst hP
+    exact h
+  | .event e :: mid, x, P, h, hF => by
+    obtain ⟨hg, hok, hid, hF⟩ := hF
+    have hk : InvAt (pendAfter P e) (step x e).1 := by
+      cases hg with
+      | settleStart at_ p => exact ProgressSettle.eventKeeps_settleStart _ x P rfl h hok hid
+      | handOff at_ start => exact ProgressEventsWhole.eventKeeps_awaitAgent _ x P rfl h hok hid
+    exact midActs_keep mid _ _ hk hF
+  | .write s' :: mid, x, P, h, hF => by
+    obtain ⟨-, Q, R, hw, hc, hn, ho, hF⟩ := hF
+    exact midActs_keep mid s' _ (writeKeeps x s' P Q R h hw hc hn ho) hF
+
+/-- **No held start's agent is free at the close's end** (Main's decision of 2026-12-19): the close's `AgentAvailable`
+reads a state that keeps the invariant (`midActs_keep`), at its generation (the acts before it keep the generation,
+`mid_generation`), and leaves every held start blocked (`agentAvailable_blocked`). -/
+theorem close_heldBlocked (s : State) («at» : Core.Time) (mid : List Act) (hs : Inv s)
+    (hM : CloseOK step «at» mid s) : HeldBlocked (closeFact step s «at» mid) := by
+  have a1 := ProgressEventsWhole.eventKeeps_settle (NewSettle «at») s [] rfl hs (eventOK_settle s «at») hM.1
+  rw [pendAfter_settle] at a1
+  have hX := midActs_keep mid _ [] a1 hM.2
+  have hg := mid_generation mid _ [] hM.2
+  rw [step_settle] at hX hg
+  rw [closeFact_eq, ← hg]
+  exact agentAvailable_blocked _ «at» hX
+
 /-- **The close of a fact leaves a next move for each open task**, outside the excluded configurations of its result:
 `CloseProgress step` (`ProgressWhole.lean`) with `Kept` and `Excluded` of the result as hypotheses. The settle's
 fixpoint, with the rerun of the done attesters first in each pass, and its rejoins, returns and re-entries leave no
 finish, no rejoin, no rerun, no review to enter again and no move owed (`fix_rule`, `rerun_back`, read through
-`fixRel`); every pass of the result records a read head (`Kept.passReadHead`). -/
+`fixRel`); every pass of the result records a read head (`Kept.passReadHead`); no held start's agent is free
+(`close_heldBlocked`). -/
 theorem close_progress (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid : List Act) (hs : Inv s)
     (hS : Inv (closeFact step s «at» mid)) (hM : CloseOK step «at» mid s) (hK : Kept (closeFact step s «at» mid))
     (hX : Excluded (closeFact step s «at» mid))
     (hR : ∀ t n, NoticeOwed (closeFact step s «at» mid) t n → reaches n) :
     Progressing reaches (closeFact step s «at» mid) := by
-  refine progressing_of_settled reaches _ hS hX.mergeAtClosedPull ?_ hR
+  refine progressing_of_settled reaches _ hS hX.mergeAtClosedPull ?_ hR (close_heldBlocked s «at» mid hs hM)
   rcases closeRel s «at» mid hs hS hM with ⟨hRel, -⟩ | hno
   · rcases fixRel s «at» mid hs hS hM with hF | hno
     · exact attestSettled_of_rel hS hK.passReadHead hK.passedNoMerge hX hRel hF
@@ -785,6 +861,12 @@ theorem closeProgress_of_excluded (h : ∀ (s : State) («at» : Core.Time) (mid
 #guard_msgs in #print axioms closeRel
 /-- info: 'Workflow.Progress.Close.fixRel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fixRel
+/-- info: 'Workflow.Progress.Close.close_heldBlocked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms close_heldBlocked
+/-- info: 'Workflow.Progress.Close.mid_generation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms mid_generation
+/-- info: 'Workflow.Progress.Close.midActs_keep' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms midActs_keep
 
 end Close
 end Progress

@@ -26,7 +26,9 @@ lemmas, `ProgressRelease.lean`):
 
 - M1 `owed`: Legion owes the start of its step (R7; INFRA-6532 R7's `step` row): the delivery.
 - M2 `held`: the start is held because its agent does another step (R6; the held start row of R7,
-  dispatch://INFRA-6532/ask/bbf64aa1-900e-47bb-9c09-b7d4782148d2), and each task that holds that agent can move itself.
+  dispatch://INFRA-6532/ask/bbf64aa1-900e-47bb-9c09-b7d4782148d2): something holds the agent (`Blocked`: a running step,
+  or an earlier held start), and each task that holds that agent can move itself. A held start whose agent is free is
+  no move (Main, 2026-12-19): the close's `AgentAvailable` leaves none (`HeldBlocked`).
 - M3 `report`: the run of its step is open and its report is owed (R17, R34, R42's silence sweep).
 - M4 `read`: the read of its own head is due (R24).
 - M5 `join`: its join is asked (R8, R24).
@@ -123,6 +125,15 @@ def EarlierHolds (s : State) (i j : Nat) : Prop :=
       { planned := (s.agentWaiters.getD j default).agent, claim := (s.agentWaiters.getD j default).claimAgent } = true
 
 instance (s : State) (i j : Nat) : Decidable (EarlierHolds s i j) := by unfold EarlierHolds; infer_instance
+
+/-- Something holds the agent the held start at index `i` waits for: an occupant of the running steps, or an earlier
+held start of the generation (Go's `agentWaitReady` is false, `Step.lean:169-174`). -/
+def Blocked (s : State) (i : Nat) : Prop := (∃ a, OccupantHolds s i a) ∨ ∃ j, EarlierHolds s i j
+
+/-- Every held start of a task that waits for its agent has a blocker (`Blocked`): no held start's agent is free. The
+close's `AgentAvailable` leaves this (`agentAvailable_blocked`, `ProgressHeldBlocked.lean`). -/
+def HeldBlocked (s : State) : Prop :=
+  ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → ∀ i, HeldStart s t i → Blocked s i
 
 /-! ## M6: what an attesting task waits for in another task -/
 
@@ -222,8 +233,14 @@ instance (s : State) (t : Task) : Decidable (MergeQueued s t) := by unfold Merge
 inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   /-- M1 -/
   | owed {t : Task} : Idle t → StartOwed s t → NextMove reaches s t
-  /-- M2: each task that holds the held start's agent can move. -/
-  | held {t : Task} (i : Nat) : t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i →
+  /-- M2: the held start's agent is held (`Blocked`: an occupant of the running steps, or an earlier held start, holds
+  it; Main's decision of 2026-12-19, LEGION's held-start fix: a held start whose agent is free is no move, as no fact
+  starts it before the next one), and each task that holds it can move. The blockers are well founded: an earlier held
+  start that blocks `t` stands at a lower index (`EarlierHolds`: `j < i`), and its task's move is a smaller `NextMove`
+  (the type is inductive), so every chain of held starts blocking each other is finite and ends in a held start a
+  running step blocks, whose task moves (`HeldChain.chain_ends`); no held start blocks itself through a chain
+  (`HeldChain.earlier_wf`, `ProgressHeldChain.lean`). -/
+  | held {t : Task} (i : Nat) : t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i → Blocked s i →
       (∀ a, OccupantHolds s i a → ∃ u ∈ s.tasks, u.id = a.task) →
       (∀ a, OccupantHolds s i a → ∀ u ∈ s.tasks, u.id = a.task → NextMove reaches s u) →
       (∀ j, EarlierHolds s i j → ∀ u ∈ s.tasks, u.id = (s.agentWaiters.getD j default).task → NextMove reaches s u) →
@@ -569,7 +586,7 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   intro h
   cases h with
   | owed hi _ => exact hI hi
-  | held _ hs hw _ _ _ _ => exact hA ⟨hs, hw⟩
+  | held _ hs hw _ _ _ _ _ => exact hA ⟨hs, hw⟩
   | report hi _ => exact hI hi
   | read ha hr => exact hR ⟨ha, hr⟩
   | join hs hw => exact hJ ⟨hs, hw⟩

@@ -116,7 +116,10 @@ func TestLean_Progress_apart_moves(t *testing.T) {
 
 var progressCloseWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseWhole",
 	"Workflow.Progress.Close.close_progress",
-	"Workflow.Progress.Close.closeProgressExcluded_step")
+	"Workflow.Progress.Close.closeProgressExcluded_step",
+	"Workflow.Progress.Close.close_heldBlocked",
+	"Workflow.Progress.Close.mid_generation",
+	"Workflow.Progress.Close.midActs_keep")
 
 func TestLean_Progress_close_progress(t *testing.T) {
 	progressCloseWhole.Check(t, "Workflow.Progress.Close.close_progress")
@@ -124,6 +127,62 @@ func TestLean_Progress_close_progress(t *testing.T) {
 
 func TestLean_Progress_closeProgressExcluded_step(t *testing.T) {
 	progressCloseWhole.Check(t, "Workflow.Progress.Close.closeProgressExcluded_step")
+}
+
+func TestLean_Progress_close_heldBlocked(t *testing.T) {
+	progressCloseWhole.Check(t, "Workflow.Progress.Close.close_heldBlocked")
+}
+
+func TestLean_Progress_mid_generation(t *testing.T) {
+	progressCloseWhole.Check(t, "Workflow.Progress.Close.mid_generation")
+}
+
+func TestLean_Progress_midActs_keep(t *testing.T) {
+	progressCloseWhole.Check(t, "Workflow.Progress.Close.midActs_keep")
+}
+
+var progressHeldBlocked = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeldBlocked",
+	"Workflow.Progress.agentAvailable_blocked")
+
+func TestLean_Progress_agentAvailable_blocked(t *testing.T) {
+	progressHeldBlocked.Check(t, "Workflow.Progress.agentAvailable_blocked")
+}
+
+var progressHeldChain = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeldChain",
+	"Workflow.Progress.HeldChain.earlier_wf",
+	"Workflow.Progress.HeldChain.no_self_block",
+	"Workflow.Progress.HeldChain.occupant_not_held",
+	"Workflow.Progress.HeldChain.chain_ends",
+	"Workflow.Progress.HeldChain.EH.route",
+	"Workflow.Progress.HeldChain.EH.t_moves_only_held",
+	"Workflow.Progress.HeldChain.EH.blocker_moves")
+
+func TestLean_Progress_HeldChain_earlier_wf(t *testing.T) {
+	progressHeldChain.Check(t, "Workflow.Progress.HeldChain.earlier_wf")
+}
+
+func TestLean_Progress_HeldChain_no_self_block(t *testing.T) {
+	progressHeldChain.Check(t, "Workflow.Progress.HeldChain.no_self_block")
+}
+
+func TestLean_Progress_HeldChain_occupant_not_held(t *testing.T) {
+	progressHeldChain.Check(t, "Workflow.Progress.HeldChain.occupant_not_held")
+}
+
+func TestLean_Progress_HeldChain_chain_ends(t *testing.T) {
+	progressHeldChain.Check(t, "Workflow.Progress.HeldChain.chain_ends")
+}
+
+func TestLean_Progress_HeldChain_EH_route(t *testing.T) {
+	progressHeldChain.Check(t, "Workflow.Progress.HeldChain.EH.route")
+}
+
+func TestLean_Progress_HeldChain_EH_t_moves_only_held(t *testing.T) {
+	progressHeldChain.Check(t, "Workflow.Progress.HeldChain.EH.t_moves_only_held")
+}
+
+func TestLean_Progress_HeldChain_EH_blocker_moves(t *testing.T) {
+	progressHeldChain.Check(t, "Workflow.Progress.HeldChain.EH.blocker_moves")
 }
 
 var progressCloseActs = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseActs",
@@ -137,7 +196,9 @@ var progressCloseActs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Progr
 	"Workflow.Progress.Close.ActsControl.acts_release",
 	"Workflow.Progress.Close.ActsControl.acts_held_move",
 	"Workflow.Progress.Close.ActsControl.acts_progress",
-	"Workflow.Progress.Close.ActsControl.regression_hold")
+	"Workflow.Progress.Close.ActsControl.regression_hold",
+	"Workflow.Progress.Close.ActsControl.regression_ok",
+	"Workflow.Progress.Close.ActsControl.preFix_refuted")
 
 func TestLean_Progress_x1_write(t *testing.T) {
 	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.x1_write")
@@ -181,6 +242,14 @@ func TestLean_Progress_acts_progress(t *testing.T) {
 
 func TestLean_Progress_regression_hold(t *testing.T) {
 	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.regression_hold")
+}
+
+func TestLean_Progress_regression_ok(t *testing.T) {
+	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.regression_ok")
+}
+
+func TestLean_Progress_preFix_refuted(t *testing.T) {
+	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.preFix_refuted")
 }
 
 var progressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx",
@@ -324,7 +393,8 @@ var progressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressH
 	"Workflow.Progress.Holds.write_keeps_unheld",
 	"Workflow.Progress.Holds.held_cx",
 	"Workflow.Progress.Holds.held_control",
-	"Workflow.Progress.Holds.agent_held_moves",
+	"Workflow.Progress.Holds.agent_held_cx",
+	"Workflow.Progress.Holds.held_free_no_move",
 	"Workflow.Progress.Holds.agent_free_control",
 	"Workflow.Progress.Holds.stale_children_moves",
 	"Workflow.Progress.Holds.stale_free_control")
@@ -373,8 +443,12 @@ func TestLean_Progress_held_control(t *testing.T) {
 	progressHolds.Check(t, "Workflow.Progress.Holds.held_control")
 }
 
-func TestLean_Progress_agent_held_moves(t *testing.T) {
-	progressHolds.Check(t, "Workflow.Progress.Holds.agent_held_moves")
+func TestLean_Progress_agent_held_cx(t *testing.T) {
+	progressHolds.Check(t, "Workflow.Progress.Holds.agent_held_cx")
+}
+
+func TestLean_Progress_held_free_no_move(t *testing.T) {
+	progressHolds.Check(t, "Workflow.Progress.Holds.held_free_no_move")
 }
 
 func TestLean_Progress_agent_free_control(t *testing.T) {
