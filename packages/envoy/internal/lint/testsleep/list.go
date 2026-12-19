@@ -280,9 +280,8 @@ func Check(census map[string][]Sleep, list []Line, seed Seed, groups *Groups) []
 	return findings
 }
 
-// Base is the list and the seed at the change's base, each as its text, or absent; the census of
-// the base's tree, which judges the list's first expansion; and the relation from the base to the
-// head over the files the rule read at the base.
+// Base is the list and the seed at the change's base, each as its text, or absent; and the census
+// of the base's tree, which judges the list's first expansion.
 type Base struct {
 	// Commit names the base in findings.
 	Commit           string
@@ -291,8 +290,6 @@ type Base struct {
 	// Census is each file's count of real-clock sleeps in the base's tree (Census over it), by its
 	// path relative to the repository root; nil where the run did not read it.
 	Census map[string]int
-	// Carry is the relation from the base to the head (Scope.CarryFrom).
-	Carry Carry
 }
 
 // Compare judges the list and the seed at the head against base, which holds a list: one of this
@@ -308,19 +305,15 @@ type Base struct {
 // raises no count. Against #6934's list (the list's first expansion), each file's allowance is at
 // most its count in #6934's list or else in seed, the seed at the head, and the seed is bound by
 // the census of the base's tree: it names only files that hold sleeps there, each at most at its
-// count there, so the proposed seed is no authority of its own. And a change that both loses a
-// file the rule read at the base whose line allowed sleeps, or a destination a map took such a file
-// to, and adds a sleep that no file of the base traces to, where the rule does not read it, is
-// refused at that sleep's file (unrecorded). A base with no list, a base that holds #6934's list
-// and a seed, a first expansion whose base census the run did not read, and a base list or seed
-// that cannot be read are errors, which say why.
+// count there, so the proposed seed is no authority of its own. A base with no list, a base that
+// holds #6934's list and a seed, a first expansion whose base census the run did not read, and a
+// base list or seed that cannot be read are errors, which say why.
 func Compare(list []Line, seed Seed, base Base, groups *Groups) ([]string, error) {
 	if !base.HasList {
 		return nil, fmt.Errorf("the base %s holds no %s: a base holds the list, and the seed alone is judged only by a run with no base (CI_COMPARISON_KIND=none)", base.Commit, ListPath)
 	}
 	var findings []string
 	head := tallied(list)
-	var allowedAtBase map[string]int
 	baseList, err := groups.head.ParseList(base.List)
 	if err != nil {
 		inherited, inheritedErr := groups.head.parseInherited(base.List)
@@ -332,11 +325,9 @@ func Compare(list []Line, seed Seed, base Base, groups *Groups) ([]string, error
 		case base.Census == nil:
 			return nil, fmt.Errorf("%s at the base %s is #6934's, and the first expansion is judged against the census of the base's tree, which this run did not read", ListPath, base.Commit)
 		}
-		allowedAtBase = inherited
 		findings = append(firstExpansion(head, inherited, seed, base.Commit, groups), seedOverCensus(seed, base.Census, base.Commit, groups)...)
 	} else {
 		was := tallied(baseList)
-		allowedAtBase = was.total
 		groups.followHead(head.total)
 		groups.followBase(was.total)
 		headTotal, headPending, headConvertible := groups.sum(head.total), groups.sum(head.pending), groups.sum(head.convertible)
@@ -381,53 +372,7 @@ func Compare(list []Line, seed Seed, base Base, groups *Groups) ([]string, error
 			}
 		}
 	}
-	return append(findings, unrecorded(base.Carry, allowedAtBase)...), nil
-}
-
-// unrecorded answers a finding at each file of carry.Untraced, a new sleep where the rule does not
-// read it that no file of the base traces to, when the change also loses a file the rule read at the
-// base whose line there allowed sleeps (allowed, by the keys of the base's list, followed through
-// the base's maps), or a destination of a map that took such a file, which reads as that file
-// deleted there: the two together can be one move the relation does not record. A sleep-free new
-// file under a moved directory, a new file whose sleep the rule reads, a sleep a change converts,
-// and a lost file or destination with no sleep-holding untraced file beside it pass.
-func unrecorded(carry Carry, allowed map[string]int) []string {
-	var lost []string
-	for _, file := range carry.Lost {
-		if carry.baseAllows(allowed, file) {
-			lost = append(lost, file)
-		}
-	}
-	var losses, from []string
-	if len(lost) > 0 {
-		losses = append(losses, fmt.Sprintf("%s, which the rule read at the base and whose line allows sleeps, has no destination", strings.Join(lost, ", ")))
-		from = append(from, lost...)
-	}
-	for index := 0; index < len(carry.Missing); {
-		at := carry.Missing[index]
-		var took []string
-		for ; index < len(carry.Missing) && carry.Missing[index].Destination == at.Destination && carry.Missing[index].Manifest == at.Manifest; index++ {
-			if carry.baseAllows(allowed, carry.Missing[index].File) {
-				took = append(took, carry.Missing[index].File)
-			}
-		}
-		if len(took) > 0 {
-			losses = append(losses, fmt.Sprintf("%s, where the map %s took %s, which the rule read at the base and whose line allows sleeps, is missing at the head", at.Destination, at.Manifest, strings.Join(took, ", ")))
-			from = append(from, at.Destination)
-		}
-	}
-	if len(losses) == 0 {
-		return nil
-	}
-	var findings []string
-	for _, file := range slices.Sorted(maps.Keys(carry.Untraced)) {
-		put := "the change adds " + file
-		if via := carry.Untraced[file]; via != "" {
-			put = fmt.Sprintf("the map %s puts %s", via, file)
-		}
-		findings = append(findings, fmt.Sprintf("%s:1: testsleep: %s, which no file of the base traces to and which the rule does not read, and it holds a real-clock sleep, while %s: record the move (a rename git detects, a file_rename from %s, or split the change)", file, put, strings.Join(losses, "; "), strings.Join(from, " or ")))
-	}
-	return findings
+	return findings, nil
 }
 
 // ParseRenames reads the renames git prints with diff -M --diff-filter=R --name-status, one line a

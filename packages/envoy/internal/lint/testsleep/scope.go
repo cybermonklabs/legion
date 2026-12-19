@@ -447,8 +447,19 @@ func (s Scope) Census(files []string) (map[string][]Sleep, map[string]int, error
 
 // sleepsOf parses the file at file (relative to the tree's root) and answers its real-clock sleeps.
 func (s Scope) sleepsOf(file string) ([]Sleep, error) {
+	return parseSleeps(filepath.Join(s.root, filepath.FromSlash(file)), nil)
+}
+
+// SleepsIn parses src, the content of the file named file, and answers its real-clock sleeps.
+func SleepsIn(file string, src []byte) ([]Sleep, error) {
+	return parseSleeps(file, src)
+}
+
+// parseSleeps parses the file named name, read from src unless src is nil, and answers its
+// real-clock sleeps.
+func parseSleeps(name string, src any) ([]Sleep, error) {
 	fset := token.NewFileSet()
-	parsed, err := parser.ParseFile(fset, filepath.Join(s.root, filepath.FromSlash(file)), nil, parser.SkipObjectResolution)
+	parsed, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, err
 	}

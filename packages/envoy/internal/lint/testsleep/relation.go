@@ -1,7 +1,6 @@
 package testsleep
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"path"
@@ -24,17 +23,8 @@ import (
 // file the head still holds, which a rename or an extract that would move start itself does not
 // move: such a path names the file the head holds, and a map that kept its source still applies.
 func (s Scope) replay(start string, moves []move, held bool) map[string]string {
-	return s.replayStages(start, moves, held, nil)
-}
-
-// replayStages is replay that hands before, where not nil, each map's index and the paths the
-// replay holds just before that map.
-func (s Scope) replayStages(start string, moves []move, held bool, before func(int, map[string]string)) map[string]string {
 	at := map[string]string{start: ""}
 	for index, m := range moves {
-		if before != nil {
-			before(index, at)
-		}
 		next := map[string]string{}
 		for p, via := range at {
 			stays := held && p == start
@@ -82,6 +72,24 @@ func keep(next map[string]string, p, via string) {
 	if _, ok := next[p]; !ok {
 		next[p] = via
 	}
+}
+
+// takes is whether m moves the file at p or takes from it: a rename's source holds it, it is a
+// test file an extract names or a non-test file of the extract's source package, or it is a split's
+// shared file.
+func (m move) takes(p string) bool {
+	switch m.Kind {
+	case "file_rename":
+		return slices.ContainsFunc(m.Sources, func(source string) bool {
+			_, ok := under(p, source)
+			return ok
+		})
+	case "go_decl_extract":
+		return slices.Contains(m.Sources[1:], p) || path.Dir(p) == m.Sources[0] && !strings.HasSuffix(p, "_test.go")
+	case "file_split":
+		return p == m.Sources[0]
+	}
+	return false
 }
 
 // splitPieces answers the paths a split whose destinations are dests put files at, as the split's
@@ -182,40 +190,31 @@ type Carry struct {
 	// Lost is each file the rule read at the base that the relation takes to no path the head
 	// holds, in path order: deleted, or moved by nothing the relation records.
 	Lost []string
-	// Missing is each destination of a map since the base that the relation takes a file of To
-	// to, which the head does not hold and no later map moves on: it reads as a file the rule
-	// read, deleted there.
-	Missing []Missing
-	// Untraced is each file of the head that no file of the base traces to, at a path the base does
-	// not hold or where a map since the base put it, that the head does not read and that holds a
-	// real-clock sleep, with that map's manifest ("" where no map put it). It is filled only where
-	// Lost or Missing holds a file.
+	// Moved is each move group, in the path order of its first file: files the rule read at the
+	// base, one of which a map since the base moved or took from (move.takes), git's rename moved,
+	// or Lost holds, with every path the head holds that the relation takes them to, joined where
+	// they share a path.
+	Moved []MoveGroup
+	// Untraced is each .go file of the head that no file of the base reaches, at a path the base
+	// does not hold or where a map since the base put it, and that the head does not read, with
+	// that map's manifest ("" where no map put it).
 	Untraced map[string]string
-	base     Scope
 }
 
-// Missing is a destination of a map since the base, with the map's manifest and the file of the
-// base the relation takes there.
-type Missing struct {
-	Destination, Manifest, File string
+// MoveGroup is a group of Carry.Moved: its files at the base and its paths at the head, each in
+// path order.
+type MoveGroup struct {
+	Base, Head []string
 }
 
-// baseAllows is whether allowed, the base list's allowance by its keys, allows sleeps to the base
-// file at file: a key that is the file, or a key the base's own maps take to it, as a line keyed by
-// an old path counts for where the maps moved its file.
-func (carry Carry) baseAllows(allowed map[string]int, file string) bool {
-	for key, count := range allowed {
-		if count == 0 {
-			continue
-		}
-		if key == file {
-			return true
-		}
-		if _, reached := carry.base.replay(key, carry.base.maps, carry.base.files[key])[file]; reached {
-			return true
-		}
+// MovedFiles answers the files of the base that the move groups hold, in path order.
+func (carry Carry) MovedFiles() []string {
+	var files []string
+	for _, group := range carry.Moved {
+		files = append(files, group.Base...)
 	}
-	return false
+	slices.Sort(files)
+	return files
 }
 
 // renamedByGit is what a Carry names where git's rename put a file.
@@ -223,42 +222,20 @@ const renamedByGit = "the rename git reports"
 
 // CarryFrom composes the relation from since's base to the head (s): each file of the base, replayed
 // through since's maps, and its git rename. It answers each file the rule read at the base with the
-// paths the head holds that it reaches; the files it read that reach none; for each file it read
-// that reaches some, each destination of a map on its way that the head does not hold and no later
-// map moves on (a path a rename or an extract put it at, or a split's destination directory that
-// holds no entry a file of the head walks back to); and, where it lost a file or a destination,
-// each file Untraced holds. A file it cannot parse is an error.
-func (s Scope) CarryFrom(since Since) (Carry, error) {
-	carry := Carry{To: map[string]map[string]string{}, Untraced: map[string]string{}, base: since.Base}
+// paths the head holds that it reaches, the files it read that reach none, the move groups they
+// make, and the new files of the head that the rule does not read (Untraced).
+func (s Scope) CarryFrom(since Since) Carry {
+	carry := Carry{To: map[string]map[string]string{}, Untraced: map[string]string{}}
 	reached := map[string]bool{}
+	var moved []string
 	for _, file := range since.Base.sorted {
 		if !strings.HasSuffix(file, ".go") {
 			continue
 		}
-		read := since.Base.Reads(file)
-		var missing []Missing
-		var emptied func(int, map[string]string)
-		if read {
-			emptied = func(index int, at map[string]string) {
-				m := since.Maps[index]
-				if _, ok := at[m.Sources[0]]; m.Kind != "file_split" || !ok {
-					return
-				}
-				pieces := s.splitPieces(m.Destinations, since.Maps[index+1:])
-				for _, destination := range m.Destinations {
-					if !slices.ContainsFunc(pieces, func(p string) bool { return strings.HasPrefix(p, destination+"/") }) {
-						missing = append(missing, Missing{Destination: destination, Manifest: m.manifest, File: file})
-					}
-				}
-			}
-		}
 		to := map[string]string{}
-		for p, via := range s.replayStages(file, since.Maps, false, emptied) {
-			switch {
-			case s.files[p]:
+		for p, via := range s.replay(file, since.Maps, false) {
+			if s.files[p] {
 				to[p] = via
-			case read && via != "":
-				missing = append(missing, Missing{Destination: p, Manifest: via, File: file})
 			}
 		}
 		if renamed, ok := since.Renames[file]; ok && s.files[renamed] {
@@ -269,22 +246,20 @@ func (s Scope) CarryFrom(since Since) (Carry, error) {
 		for p := range to {
 			reached[p] = true
 		}
-		if !read {
+		if !since.Base.Reads(file) {
 			continue
 		}
 		if len(to) == 0 {
 			carry.Lost = append(carry.Lost, file)
+			moved = append(moved, file)
 			continue
 		}
 		carry.To[file] = to
-		carry.Missing = append(carry.Missing, missing...)
+		if _, stays := to[file]; len(to) > 1 || !stays || to[file] != "" || slices.ContainsFunc(since.Maps, func(m move) bool { return m.takes(file) }) {
+			moved = append(moved, file)
+		}
 	}
-	slices.SortFunc(carry.Missing, func(a, b Missing) int {
-		return cmp.Or(strings.Compare(a.Destination, b.Destination), strings.Compare(a.Manifest, b.Manifest), strings.Compare(a.File, b.File))
-	})
-	if len(carry.Lost) == 0 && len(carry.Missing) == 0 {
-		return carry, nil
-	}
+	carry.Moved = moveGroups(carry.To, moved)
 	for _, file := range s.sorted {
 		if reached[file] || !strings.HasSuffix(file, ".go") || s.Reads(file) {
 			continue
@@ -293,15 +268,96 @@ func (s Scope) CarryFrom(since Since) (Carry, error) {
 		if via == "" && since.Base.files[file] {
 			continue
 		}
-		found, err := s.sleepsOf(file)
-		if err != nil {
-			return Carry{}, err
-		}
-		if len(found) > 0 {
-			carry.Untraced[file] = via
+		carry.Untraced[file] = via
+	}
+	return carry
+}
+
+// moveGroups answers the group of each file of moved, in its order: the files of the base that
+// to, the relation, joins with it through a path of the head they share, and those paths.
+func moveGroups(to map[string]map[string]string, moved []string) []MoveGroup {
+	from := map[string][]string{}
+	for file, paths := range to {
+		for p := range paths {
+			from[p] = append(from[p], file)
 		}
 	}
-	return carry, nil
+	seen, held := map[string]bool{}, map[string]bool{}
+	var groups []MoveGroup
+	for _, start := range moved {
+		if seen[start] {
+			continue
+		}
+		seen[start] = true
+		var group MoveGroup
+		for queue := []string{start}; len(queue) > 0; queue = queue[1:] {
+			group.Base = append(group.Base, queue[0])
+			for p := range to[queue[0]] {
+				if held[p] {
+					continue
+				}
+				held[p] = true
+				group.Head = append(group.Head, p)
+				for _, file := range from[p] {
+					if !seen[file] {
+						seen[file] = true
+						queue = append(queue, file)
+					}
+				}
+			}
+		}
+		slices.Sort(group.Base)
+		slices.Sort(group.Head)
+		groups = append(groups, group)
+	}
+	return groups
+}
+
+// Unrecorded answers a finding at each file of carry.Untraced that holds a real-clock sleep, when a
+// move group holds fewer real-clock sleeps at the head (census, by path) than at the base (base,
+// each file of carry.MovedFiles with its count there): the two together can be one move the
+// relation does not record. A sleep converted in a moved file passes where no such new file holds
+// a sleep, a new file the rule reads is counted as usual, and a sleep in a new file outside the
+// rule stays outside it where no move group lost one. A file it cannot parse is an error.
+func (s Scope) Unrecorded(carry Carry, base map[string]int, census map[string][]Sleep) ([]string, error) {
+	var losses, from []string
+	for _, group := range carry.Moved {
+		was, is := 0, 0
+		for _, file := range group.Base {
+			was += base[file]
+		}
+		for _, p := range group.Head {
+			is += len(census[p])
+		}
+		if is >= was {
+			continue
+		}
+		where := "the head holds nowhere"
+		if len(group.Head) > 0 {
+			where = "the relation puts at " + strings.Join(group.Head, ", ")
+		}
+		losses = append(losses, fmt.Sprintf("the move group of %s, which the rule read at the base and %s, lost %d of the %d real-clock sleeps it held there", strings.Join(group.Base, ", "), where, was-is, was))
+		from = append(from, group.Base...)
+	}
+	if len(losses) == 0 {
+		return nil, nil
+	}
+	var findings []string
+	for _, file := range slices.Sorted(maps.Keys(carry.Untraced)) {
+		found, err := s.sleepsOf(file)
+		if err != nil {
+			return nil, err
+		}
+		if len(found) == 0 {
+			continue
+		}
+		put := "the change adds " + file
+		if via := carry.Untraced[file]; via != "" {
+			put = fmt.Sprintf("the map %s puts %s", via, file)
+		}
+		findings = append(findings, fmt.Sprintf("%s:1: testsleep: %s, which no file of the base traces to and which the rule does not read, and it holds a real-clock sleep, while %s: record the move (a map in %s from %s, or a rename git detects), or split the change", file, put, strings.Join(losses, "; "), RegistryDir, strings.Join(from, " or ")))
+	}
+	return findings, nil
 }
 
 // mapOf answers the manifest of the latest map of moves that put file where it is, by moving it there

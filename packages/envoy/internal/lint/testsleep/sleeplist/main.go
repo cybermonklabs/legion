@@ -22,11 +22,13 @@
 // (Scope.Unread), and judges the list against the list and the seed at that commit, which
 // -base-list and -base-seed give as files (an absent -base-seed: the base holds no seed), and,
 // where the base holds #6934's list, the seed against the census of the base's tree
-// (testsleep.Compare). With -no-base, for a run that has no base, it judges the list against the
+// (testsleep.Compare). It reads the moved files' sleeps at the base with git, and refuses a change
+// whose move group lost a sleep while a new file the rule does not read holds one
+// (Scope.Unrecorded). With -no-base, for a run that has no base, it judges the list against the
 // seed alone and says that this proves no shrink-only result. Each finding is one line,
 // "<file>:<line>[:<column>]: testsleep: <detail>", on standard error. It exits 0 with no finding,
-// 1 with one, and 2 when it cannot read the trees, their maps' order, the base's list or seed, or
-// the renames, when the base holds no list, or when it is used wrongly.
+// 1 with one, and 2 when it cannot read the trees, their maps' order, the base's list, seed or
+// moved files, or the renames, when the base holds no list, or when it is used wrongly.
 // .github/scripts/check-test-sleeps.sh runs it, as the Bazel test //.github/scripts:check_test_sleeps.
 //
 // census prints each file the rule reads that holds a real-clock sleep, "<path> <count>", sorted by
@@ -123,11 +125,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		relation := testsleep.SinceBase(head, baseScope, renamed)
 		since = &relation
-		carry, err = head.CarryFrom(relation)
-		if err != nil {
-			fmt.Fprintln(stderr, "sleeplist: cannot read the tree:", err)
-			return 2
-		}
+		carry = head.CarryFrom(relation)
 		files = slices.Compact(slices.Sorted(slices.Values(append(files, carry.Carried()...))))
 	}
 	census, tests, err := head.Census(files)
@@ -158,7 +156,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			findings = append(findings, testsleep.SeedBound(list, seed, groups)...)
 		}
 	} else {
-		at := testsleep.Base{Commit: *base, Carry: carry}
+		at := testsleep.Base{Commit: *base}
 		for _, each := range []struct {
 			name string
 			text *string
@@ -191,6 +189,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		findings = append(findings, compared...)
+		moved, err := baseSleeps(*root, *base, carry.MovedFiles())
+		if err != nil {
+			fmt.Fprintln(stderr, "sleeplist: cannot read the base's moved files:", err)
+			return 2
+		}
+		unrecorded, err := head.Unrecorded(carry, moved, census)
+		if err != nil {
+			fmt.Fprintln(stderr, "sleeplist: cannot read the tree:", err)
+			return 2
+		}
+		findings = append(findings, unrecorded...)
 	}
 	for _, finding := range findings {
 		fmt.Fprintln(stderr, finding)
