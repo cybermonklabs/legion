@@ -434,12 +434,22 @@ For other exhaustive runs, `job` prints a Job manifest without contacting Kubern
 Use the digest-pinned Debian image shown by `job --help` or in the `NOTRUN` line:
 
 ```sh
-go -C tools run ./models/cmd/models job fixture --depth deep --stage exhaustive \
-  --image 'docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e' \
-  | kubectl -n '<the build namespace>' create -f -
+(
+  manifest=$(mktemp "${TMPDIR:-/tmp}/model-job.XXXXXX") && trap 'rm -f -- "$manifest"' EXIT &&
+  go -C tools run ./models/cmd/models job fixture --depth deep --stage exhaustive \
+    --image 'docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e' \
+    --label 'owner=<owner>' --label 'project=<project>' > "$manifest" &&
+  kubectl -n '<the build namespace>' create -f "$manifest"
+)
 ```
 
-Replace `<the build namespace>` with your build namespace before submitting the Job.
+Replace `<the build namespace>` with your build namespace, `<owner>` with the responsible person's login, and `<project>` with the project key before submitting the Job.
+The owner label is required and has no default.
+An explicit `--label project=KEY` takes precedence over `LEGION_PROJECT`; without that label, `LEGION_PROJECT` supplies the project.
+Both values must match `^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$`: a lowercase letter first, a lowercase letter or digit last, only lowercase letters, digits, `_` and `-` between, and at most 63 characters.
+The command refuses missing or invalid values before printing a manifest, without rewriting them.
+The recipe writes the manifest to a temporary file and starts `kubectl` only after `job` succeeds, because a pipe would start `kubectl` even when `job` refuses.
+Its subshell keeps the exit trap out of your shell, removes the file when it exits, and exits with the status of `job` when `job` refuses and of `kubectl` otherwise.
 The Job installs `python3 python3-yaml git curl ca-certificates patch jq` from signed distribution packages.
 It fetches the specified commit, installs the Go version named in that commit's `tools/go.mod` after checking the archive against Go's published SHA-256, and builds the command.
 It runs `--stage exhaustive --jobs 1` with `MODELS_JAVA=1`.
@@ -451,7 +461,8 @@ It rounds the sum up to a whole second and counts each run by kind without relyi
 The Job does not pass `--enforce-limit`. The runner reports the time against any limit for the selected depth.
 
 Use `--node-selector KEY=VALUE` to select nodes and `--runtime-class NAME` to choose the pod runtime.
-Use `--label KEY=VALUE` to add a label to the pod template. You can repeat `--node-selector` and `--label`.
+Use `--label KEY=VALUE` to add a label to the Job and its pod template.
+You can repeat `--node-selector` and `--label`; the last value for each key wins.
 If your build namespace requires a build class, pass `--node-selector 'cloud.google.com/compute-class=<a build class>'` with the class your namespace admits.
 
 ## Add a model

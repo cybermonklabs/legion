@@ -785,7 +785,7 @@ run_case() {
     unset LEAK_GUARD_NODE_SELECTOR
     export KUBECONFIG="$kubeconfig" LEAK_GUARD_TEST_STATE="$dir/state" TMPDIR="$dir/tmp"
     export PATH="${temporary_dir}/bin:$PATH"
-    exec timeout -k 10 120 bash "$harness" --namespace builds --node-selector example.com/class=stand-in "$@"
+    exec timeout -k 10 120 bash "$harness" --namespace builds --node-selector example.com/class=stand-in --owner alice --project acme "$@"
   ) > "$dir/out" 2>&1 < /dev/null || status=$?
 }
 
