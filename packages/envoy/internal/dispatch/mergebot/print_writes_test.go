@@ -57,7 +57,7 @@ func newRecordingGitHub(t *testing.T) (*recordingGitHub, *githubapp.Client) {
 		jobs: map[int64][]map[string]any{}, targets: map[int64][]byte{}, files: map[int][]map[string]any{}, removals: map[int][]map[string]any{}}
 	g.base = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
 	_, pemText := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebot", PEM: pemText}, g.base)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebot", PEM: pemText}, g.base, githubapp.WithHTTPClient(githubtest.HTTPClient(t)))
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
 	}

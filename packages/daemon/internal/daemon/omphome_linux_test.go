@@ -37,8 +37,10 @@ import (
 //
 // What it ends is every process whose HOME is this home, read from the process itself
 // (/proc/<pid>/environ) rather than from a list of what was started: a pane's environment names
-// it (localRuntime.paneEnvironment), and so does anything a pane starts, however it detaches, so
-// the set is closed under detachment and needs no name of what Oh My Pi runs.
+// it (localRuntime.paneEnvironment), and so does anything a pane starts, however it detaches. A
+// process can still carry no readable HOME: it may drop it, or hide its environment by not being
+// dumpable, as the headless browser's helpers are. So every descendant of a process HOME names is
+// ended too, read from each process's parent (/proc/<pid>/status), which any process can read.
 func takeDownOmpHome(t *testing.T, home string) {
 	t.Helper()
 	left, err := endProcessesUnderHome(home, 10*time.Second)
@@ -53,13 +55,13 @@ func takeDownOmpHome(t *testing.T, home string) {
 	}
 }
 
-// endProcessesUnderHome SIGKILLs every live process whose HOME is home, this one aside, and waits
-// up to within for each to exit, then looks again, since a process killed while it started
-// another leaves that one behind. Each is signalled and waited on through the pidfd it was held
-// by when its HOME was read (holdProcessesUnderHome), so the signal reaches that process or none:
-// a pid the kernel gave another process since the read is never signalled. It answers the pids
-// still alive at the end, none for a home nothing runs under, and an error only where /proc
-// cannot be read at all.
+// endProcessesUnderHome SIGKILLs every live process whose HOME is home and every descendant of
+// one, this one aside, and waits up to within for each to exit, then looks again, since a process
+// killed while it started another leaves that one behind. Each is signalled and waited on through
+// the pidfd it was held by when it was read (holdProcessesUnderHome), so the signal reaches that
+// process or none: a pid the kernel gave another process since the read is never signalled. It
+// answers the pids still alive at the end, none for a home nothing runs under, and an error only
+// where /proc cannot be read at all.
 func endProcessesUnderHome(home string, within time.Duration) ([]int, error) {
 	deadline := time.Now().Add(within)
 	for {
@@ -94,17 +96,23 @@ type heldProcess struct {
 }
 
 // holdProcessesUnderHome holds by a pidfd every live process whose environment holds exactly
-// HOME=home, this process aside, and the caller closes each fd. The pidfd is opened before the
-// environment is read, and the process is asked whether it has exited after the read: one that
-// has not held its pid from the open to that answer, so the environment read was its own. One
-// that exited, one of another user and one whose environment cannot be read are not held.
+// HOME=home, and every live descendant of one, this process aside; the caller closes each fd.
+// Each pidfd is opened before the process's parent and environment are read, and the process is
+// asked whether it has exited after the reads: one that has not held its pid from the open to that
+// answer, so the reads were its own. The descendants are found from the parents read in this one
+// pass, before anything is signalled, so a child is held while its parent still names it. One
+// that exited, and one whose parent cannot be read, are not held.
 func holdProcessesUnderHome(home string) ([]heldProcess, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil, err
 	}
 	want := []byte("HOME=" + home)
-	var held []heldProcess
+	type process struct {
+		fd, parent int
+		home       bool
+	}
+	live := map[int]process{}
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || pid == os.Getpid() {
@@ -114,12 +122,37 @@ func holdProcessesUnderHome(home string) ([]heldProcess, error) {
 		if err != nil {
 			continue
 		}
-		environ, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
-		if err != nil || !hasEnvPair(environ, want) || pidfdExitedBy(fd, time.Time{}) {
+		status, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "status"))
+		environ, _ := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
+		if err != nil || pidfdExitedBy(fd, time.Time{}) {
 			_ = unix.Close(fd)
 			continue
 		}
-		held = append(held, heldProcess{pid: pid, fd: fd})
+		parent := parentOf(string(status))
+		live[pid] = process{fd: fd, parent: parent, home: hasEnvPair(environ, want)}
+	}
+	under := map[int]bool{}
+	for pid, p := range live {
+		if p.home {
+			under[pid] = true
+		}
+	}
+	for grew := true; grew; {
+		grew = false
+		for pid, p := range live {
+			if !under[pid] && under[p.parent] {
+				under[pid] = true
+				grew = true
+			}
+		}
+	}
+	var held []heldProcess
+	for pid, p := range live {
+		if under[pid] {
+			held = append(held, heldProcess{pid: pid, fd: p.fd})
+		} else {
+			_ = unix.Close(p.fd)
+		}
 	}
 	return held, nil
 }
@@ -247,5 +280,88 @@ func TestAProcessOutsideEveryPaneGroupDoesNotOutliveTheProofsOmpHome(t *testing.
 	}
 	if err := os.RemoveAll(home); err != nil {
 		t.Fatalf("removing the home after the teardown = %v, want it to succeed as t.TempDir's own removal must", err)
+	}
+}
+
+// A process the broker starts can carry no HOME of the home in an environment this process can
+// read: it may have dropped HOME, or hidden its environment by not being dumpable, as Chromium's
+// sandboxed helpers are, so /proc/<pid>/environ cannot be read. The headless browser's helpers
+// write the profile's Default directory; on GitHub's runner one outlived the teardown and left the
+// proof's home `directory not empty` (omp.browser.headless.profile/Default, run 49837790783) after
+// every check had passed. Such a process is still a descendant of a process whose HOME is the
+// home. This test starts that shape: a parent whose HOME is the home, in a session of its own, and
+// its child, with an environment naming no HOME, writing under the profile without pause. The
+// teardown must end the child as well as the parent.
+func TestADescendantWithoutTheHomeDoesNotOutliveTheProofsOmpHome(t *testing.T) {
+	// It runs beside the others: what it ends is matched on this test's own t.TempDir, and the
+	// child it starts descends from a process whose HOME is that directory.
+	t.Parallel()
+	dir := t.TempDir()
+	home := filepath.Join(dir, "omp-home")
+	profile := filepath.Join(home, ".omp", "profiles", "legion-proof")
+	if err := os.MkdirAll(profile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pidFile := filepath.Join(dir, "child.pid")
+	parent := exec.Command("bash", "-c",
+		`env -i PATH="$PATH" bash -c 'while :; do d="$1/run/daemons/$RANDOM"; mkdir -p "$d" && : >"$d/meta.json"; done' writer "$PROFILE" & echo $! >"$PIDFILE"; wait`)
+	parent.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "PROFILE=" + profile, "PIDFILE=" + pidFile}
+	parent.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := parent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = parent.Process.Kill()
+		_ = parent.Wait()
+	})
+
+	var child int
+	for deadline := time.Now().Add(30 * time.Second); child == 0; {
+		if raw, err := os.ReadFile(pidFile); err == nil {
+			child, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+		}
+		if child == 0 {
+			if !time.Now().Before(deadline) {
+				t.Fatal("the parent never wrote its child's pid: the control cannot run, and nothing here is proved")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	childFD, err := unix.PidfdOpen(child, 0)
+	if err != nil {
+		t.Fatalf("hold the child %d: %v", child, err)
+	}
+	t.Cleanup(func() {
+		// Through the pidfd held above, so the signal reaches the child or nothing.
+		_ = unix.PidfdSendSignal(childFD, unix.SIGKILL, nil, 0)
+		_ = unix.Close(childFD)
+	})
+
+	// Control: the child must be writing, and invisible to a match on HOME, before the teardown
+	// runs; otherwise this test proves nothing about what the teardown ends.
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		if entries, err := os.ReadDir(filepath.Join(profile, "run", "daemons")); err == nil && len(entries) > 0 {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatal("control: the child never wrote under the profile in 30 s")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	environ, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(child), "environ"))
+	if err != nil {
+		t.Fatalf("control: read the child's environment: %v", err)
+	}
+	if hasEnvPair(environ, []byte("HOME="+home)) {
+		t.Fatalf("control: the child's environment names HOME=%s, so it is no process without the home", home)
+	}
+
+	takeDownOmpHome(t, home)
+
+	if !pidfdExitedBy(childFD, time.Now().Add(5*time.Second)) {
+		t.Fatalf("the child %d, whose environment names no HOME, still runs after the teardown", child)
+	}
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Fatalf("stat %s after the teardown = %v, want it gone", home, err)
 	}
 }

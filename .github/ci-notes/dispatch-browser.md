@@ -113,8 +113,9 @@ run's jobs through the API). No job of this file posts a check run.
 
 ## Bazel budgets
 
-Every job runs its rows as Bazel targets. The jobs set up Bazel and publish the declared Bun
-checkout install. The shard job's legs build each group's data in their test invocation; the other
+Every job runs its rows as Bazel targets. The jobs set up Bazel, and each but the multiprocess,
+verified GitHub and two-process witness jobs publishes the declared Bun checkout install ([one install](#one-install)).
+The shard job's legs build each group's data in their test invocation; the other
 jobs build `//packages/dispatch:e2e_harness_data` before running their targets.
 "Set up Bazel" restores the shared repository cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
 Builds and test results use the R2 remote cache when the call passes its secrets, which the nightly's call does not; there is no Bazel disk cache.
@@ -140,23 +141,24 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
   shard                  1,599 s                31 min     34   2,832 s, 47 min 12 s        56, 528 s left for 2 unread steps
   alone                    367 s                8 min      8     1,273 s, 21 min 13 s        22, 47 s left
   layout                   743 s                15 min     15    1,702 s, 28 min 22 s        29, 38 s left
-  multiprocess             431 s                9 min     10   1,899 s, 31 min 39 s        33, 81 s left
-  multiprocess-witness   1,079 s                21 min     21   2,115 s, 35 min 15 s        37, 105 s left
+  multiprocess             431 s                9 min     10   1,203 s, 20 min 3 s         33, 777 s left
+  multiprocess-witness   1,079 s                21 min     21   1,723 s, 28 min 43 s        37, 497 s left
   embedder                  94 s                2 min      3     1,035 s, 17 min 15 s        19, 105 s left
   visual                   183 s                4 min      4       992 s, 16 min 32 s        17, 28 s left
 
 The browser step's longest is the most over the runs its own section reads, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs above.
-Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the three steps added at their maxima, 32 + 32 + 296 = 360 s; each job's head comment writes it out.
+Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the three steps added at their maxima, 32 + 32 + 296 = 360 s; the multiprocess, verified GitHub and two-process witness jobs, which publish no install, add the other two, 32 + 296 = 328 s; each job's head comment writes it out.
 A job's `bun install` step, which the publish replaced, stays inside the figure its section counts for the steps without a budget, so each sum counts both, as an upper bound.
 The alone and visual ceilings are 22 and 17 minutes for the cold data build.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts` and `deep-documents.e2e.ts`, and also the Dismissed timing row: its 367 s, which [the alone job's budget](#alone-budget) derives from the 333 s of job 151060783510 of run 49107222212 and the timing row's thirty-two counted pairs; the other legs' bound stays 3 minutes, from 141 s.
 Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 8 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
 The layout row is the nesting-layout target's: its browser step's longest is read as its 681 s attempt in run 50108911372 and the 62 s Bazel spent before that leg's first attempt ([its section](#layout-budget)).
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
-The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test … e2e/signin.multiprocess.e2e.ts`).
-The multiprocess, two-process witness and embedder steps pass HOME too, and the verified GitHub target inherits it: the Chromium their jobs' install steps put there is under the runner's HOME.
-Its bound is 10 minutes, under the 11 those sections derive, and the embedder job's is 3 minutes, under the 4 its section derives: a change that only lowers a job's sum leaves its bound as it leaves its ceiling, and each bound is above its step's longest run plus 15 per cent.
-The multiprocess job's sum counts the fetch, the retention and the install steps at their budgets (2 + 3 + 4 min) and the steps without a budget at 279 s, as its section counts them.
+The two-builds rows run first (`bun run e2e:multiprocess:run -- … two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous release the target declares (`//packages/envoy/scripts:dispatch_previous_release`) and the retention tool's build, if any, on DISPATCH_E2E_RETENTION_BUILD, both of which e2e/multiprocess-run.sh sets; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test … e2e/signin.multiprocess.e2e.ts`).
+The embedder step passes HOME too: the Chromium its job's install step puts there is under the runner's HOME.
+The multiprocess, verified GitHub and two-process witness targets install and inherit nothing of the kind: each launches the declared Chromium and starts its stacks' Postgres from the declared PostgreSQL 18 tree (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS`), so their jobs carry no install or pull step.
+The multiprocess job's browser-step bound is 10 minutes, under the 11 those sections derive, and the embedder job's is 3 minutes, under the 4 its section derives: a change that only lowers a job's sum leaves its bound as it leaves its ceiling, and each bound is above its step's longest run plus 15 per cent.
+The multiprocess job's sum counts the browser step's 10 minutes, 135 s for its other steps, 32 s for the set-up and 296 + 140 s for the data step, which also builds the previous release, as its section counts them.
 The verified GitHub job's budgets are estimates, which [its section](#verified-github-budget) derives and reads against the job's green runs.
 The two-process witness job's browser step runs the two-process witness file's rows in one target (//packages/dispatch:e2e_multiprocess_witness); its longest, 1,079 s, is a pod figure, and its bound is that longest plus 15 per cent, 21 minutes, which its ceiling leaves ([its section](#two-process-witness-job) derives both and counts its sum).
 Every job's sum fits its ceiling; the shard job's leaves room for two steps no census has read yet ([its section](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)).
@@ -232,13 +234,13 @@ The remote cache keeps each build, so a job reads one from it where an earlier j
 
 Other browser jobs build or fetch `:e2e_harness_data` before their tests. Shard groups build only their own declared data when Bazel runs them.
 The Go programs are built with cgo off, as `CGO_ENABLED=0 go build` builds, so each links no C library: one built on a runner or read from the remote cache runs in the shard and alone jobs' container, which carries no Go.
-The multiprocess job's retention step reads the web app outside a target.
-Its step "Find this tree's web dist, which the build above downloaded" names the directory the data build left under Bazel's execution root (`bazel info execution_root` with `bazel cquery --output=files`), which a hit downloads since it is a top-level output (`.github/actions/setup-bazel/remote-cache.sh`), and the retention step hands it to `retention-pair.ts --a` ([retention pair](#retention-pair)).
+The multiprocess target runs the retention tool itself, over the web app it takes from its runfiles ([retention pair](#retention-pair)), so no step reads the web app outside a target.
 
 ## One install
 
-Each job installs the workspace's packages once.
+Each job that reads the workspace's packages outside Bazel installs them once.
 `bazel run //bazel/tools:publish_bun_checkout` publishes `@bun_checkout`, the canonical archive of `@bun_deps`' install, into the checkout's `node_modules`, for the steps that read it outside Bazel (the contracts build, the API types).
+The multiprocess, verified GitHub and two-process witness jobs run no such step, so they publish nothing: their targets read the declared install in the copy each runs in (`bazel/bun/runner.sh`), and build their contracts there.
 The data build reads the same install: `//packages/dispatch:web_dist` builds from that archive (`bazel/bun/build.sh`), and the targets that declare the `bun_checkout` tool verify the checkout against it before they run.
 A `bun install` of the job's own would be a second install, since `:e2e_harness_data` reaches `@bun_deps` through `:web_dist` and Bazel fetches a repository to know the digests of an action's inputs even where the action is a hit.
 The publish took 20 to 32 s in the runs [the Bazel budgets](#bazel-budgets) read, against 4 to 15 s for the `bun install` it replaced, beside which the data build no longer runs a second install.
@@ -492,6 +494,7 @@ Playwright loads packages/dispatch/e2e/playwright.config.ts before it runs anyth
 Playwright's runner is Node, which takes that package's `default` export condition - `dist/`, which is gitignored - so a checkout that has never built it dies while the config loads, with `Cannot find module @legion/contracts/dist/index.js`.
 No hook of the suite can be early enough: `globalSetup` runs after the config has loaded.
 A workstation gets the build from `bun run e2e`, which carries `build:contracts`; every job of this workflow that runs Playwright itself builds the contracts before its browser step.
+The verified GitHub and two-process witness targets build them themselves, in the copy of their declared files they run in, before their command (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_BEFORE`, packages/dispatch's `build:contracts`), so their jobs build none.
 It runs `build:dispatch`, the contracts entries Dispatch imports and no other.
 `packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts` holds that list to every contracts
 subpath the dashboard and the proof editor import, so it compiles no contracts module Dispatch does not import.
@@ -1257,8 +1260,7 @@ job of its own so the default suite's job does not wait on the previous release'
 more servers. The two-process witness file is the one such spec it leaves out, which runs in a job
 of its own as well ([its section](#two-process-witness-job)).
 
-That Postgres is the harness's own, a `docker run` of the image the job's "Pull the multiprocess stack's Postgres image" step pulls, per Playwright run
-(e2e/harness-postgres.ts), as the visual job's is, and not a `services:` container. The
+That Postgres is the harness's own, started per Playwright run from the PostgreSQL 18 tree the target declares (e2e/harness-postgres.ts's binaries provider, `packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS`), and not a `services:` container. The
 harness starts its servers with crash safety off, so no commit waits for the runner's disk.
 With it on, merge-group run 44456291758 (job 135332117623) failed here: the disk stopped
 answering for about 5 s, the read mark a closed page left in flight could neither commit nor
@@ -1316,31 +1318,24 @@ In job 144795569993 (run 47255389186, main, 2026-12-04, 4 min 23 s whole) a `bun
 of this tree took 47 s, beside 73 s for the dashboard step, 13 s for the sign-in step, 10 s for
 the install and 13 s for the pull.
 
-The job also fetches main's history, resolves, restores and builds the previous release, and
-runs the retention tool and the two-builds rows. In the measured runs the fetch
-took at most 5 s, inside the 2 minutes its loop carries, the resolve at most 1 s and the restore
-at most 3 s. The build took 0 or 1 s on the 11 runs whose restore hit, and 77 s and 84 s on the
-two that missed (jobs 144851068039 and 144852503953). A miss counts at 140 s, the build of one
-release (legion-envoy-v35.108.1) in a two-CPU pod on 2026-12-04, which is above both misses and
-above the 107 s median of 2026-11-22 (.github/ci-notes/ci-caches.md#the-two-dispatch-builds).
-Run 47309483970 (job 144978598086, 2026-12-04) measured this job's build on a miss at 88 s, below
-that figure as well, and the rule in this file's head takes the measured maximum, so the 140 s
-stays while no run measures a miss above it.
-The retention step's 3 minutes and the two-builds step's 5 minutes rest on pod figures too, which
-their own sections give.
+The job no longer runs the install, the history fetch, the Go set-up and restore, the resolve,
+restore and build of the previous release, the contracts build, the web-dist and retention steps or
+the image pull: the target declares its Chromium, its Postgres and the previous release, builds its
+contracts in its own copy of its files and runs the retention tool itself (e2e/multiprocess-run.sh).
+The previous release is a Bazel output, `//packages/envoy/scripts:dispatch_previous_release`, which
+the data step builds beside `:e2e_harness_data` ([previous release](#previous-release)). No run of
+this job has measured that build. It counts at 140 s, the build of one release
+(legion-envoy-v35.108.1) in a two-CPU pod on 2026-12-04, at which the job counted its missed build
+before, above every CI reading of that build (77 s, 84 s and 88 s on a miss); the fetch of the
+release's source, install and modules that comes before it has no reading yet, and the next nightly
+run reads it.
 
-So the steps without a budget count at 135 + 1 + 3 + 140 = 279 s: every other step, the
-resolve, the restore and a missed build. The 135 s is the most every other step took together
-when the table above was read, which no reading splits by step, so it stays whole. The step that
-finds this tree's web dist ([what the legs take from Bazel](#what-the-legs-take-from-bazel)) has
-no reading yet and is in no sum. The job is 2 + 3 + 4 + 5 + 4 + 2 min - the fetch, the
-retention, the install, the two-builds, the dashboard and the sign-in steps - plus 279 s and
-120 s, 26 min 39 s, under its 33 minutes; [the Bazel budgets](#bazel-budgets) count the three
-browser steps as the one target's 10 minutes, beside the three steps before it, and leave 81 s of the
-33 minutes. The pod figures - the missed build, the retention walk and the two-builds rows -
-are measurements of another machine, two CPUs against the runner's four. Each is above every CI
-reading of its step, and the rule takes the measured maximum, so a CI run replaces one only by
-measuring its step above it.
+So the job is the browser step's 10 minutes, the one target's bound ([the Bazel
+budgets](#bazel-budgets)), plus 135 s for the checkout (every other step's figure when the table
+above was read, an upper bound now that those steps are gone), 32 s for the set-up and 296 + 140 s
+for the data step: 1,203 s, 20 min 3 s, under its 33 minutes, 777 s left. The pod figures - the
+release build and the two-builds rows - are measurements of another machine, two CPUs against the
+runner's four, and a CI run replaces one only by measuring its step above it.
 
 The dashboard step keeps the 4 minutes its 202 s derives from. It ran the two-builds spec's walk
 and focus rows until the two-builds step took that spec, and it now runs the cross-build spec's
@@ -1348,97 +1343,62 @@ two kept-write rows. Run 47309483970 (job 144978598086) measured the step at 40 
 rows in it, and the 202 s is still the step's measured maximum, so by the rule in this file's head
 the budget stays at 4 minutes.
 
-## Why the two-process job fetches main's history and the release tags
-
-The two-process job runs .github/scripts/fetch-main-history.sh before packages/envoy/scripts/build-dispatch-build.sh.
-That build reads origin/main, the legion-envoy-v* tags and the history that joins them to HEAD, while the checkout takes this
-commit alone. The step fetches main and the release tags with their history but no file contents
-(--filter=blob:none, and --unshallow on the one-commit checkout), and git archive fetches a
-release's files only when a build reads them, which a restored build does not. The repository is
-public, so the fetch needs no token and the checkout keeps none. Each attempt carries 30 s and
-the step 2 minutes, and between attempts it ends every git process and deletes the locks a killed
-git can leave. e2e/tools/retention-pair.ts reads the same history and tags
-(`git merge-base HEAD origin/main`).
-
-## Multiprocess cache
-
-go-envoy-test, restored only, for the go commands packages/envoy/scripts/build-dispatch-build.sh
-runs: the previous release's build where its restore misses ([previous build](#previous-build)),
-and each candidate the retention step builds ([retention pair](#retention-pair)). Each builds
-./cmd/dispatch with cgo on, as go-envoy-test's fill builds, so a release's packages that match
-main's are in that entry: measured in a 4-CPU build-cluster pod at main 1cd586b462b, a cgo build
-of this tree's ./cmd/dispatch took 6.2 s and compiled one package on a go-envoy-test entry. It
-saves none.
-
 ## Previous release
 
-The newest legion-envoy-v* release in the history of `git merge-base HEAD origin/main`, the release
-production ran before this change, which `build-dispatch-build.sh --previous-release --resolve`
-prints without building it, so the restore after it can key the entry on its commit. It is the
-release the two-build tests take as their previous build on every run that names none. This
-job names no other: a dispatch of ci.yaml that names another previous build runs the release
-comparison ([the release route](ci-job-test-x86_64.md#earlier-dispatch-builds)).
-
-## Previous build
-
-Restored only, under the key and the path the x86_64 test legs of ci.yaml restore, written the same:
-.github/workflows/ci-caches.yaml's dispatch-builds job fills that entry in main's scope on each
-push to main and again once a release is tagged, and every pull request and merge group reads it
-(.github/ci-notes/ci-caches.md#the-two-dispatch-builds). check_cache_round_trip in
-.github/scripts/ci_workflow_rules.py holds this restore to that save as it holds that job's. A save
-here would land in the run's own ref, which no later run reads. The build step after it leaves a
-complete restored build as it is, and builds the release on a miss, a release tagged since the
-last push to main among them. Both stand after the go-envoy-test restore, since the build runs go.
-The build's `web/` is the dist the two-builds step serves as B; the job runs neither the release's
-server nor its `dispatch` command, which the script builds with it, so a miss pays for those too.
+The release dispatch-build-pins.txt pins as PREVIOUS_RELEASE_COMMIT, which
+release-envoy-listener.yaml's release_publish moves to each release it tags (on the branch
+release-pin), the release the cacheable two-build targets of //packages/envoy/cmd/dispatch hold as
+their previous build. //packages/envoy/scripts:dispatch_previous_release fetches that commit, its
+install and its Go modules in one action, refuses a commit older than the floor release, and builds
+build-dispatch-build.sh's directory from that alone with no network
+(packages/envoy/scripts/defs.bzl, dispatch_release_source and dispatch_release_build); the remote
+cache keeps both, so a run fetches and builds it only when the pin moves. The target reads its
+`web/` as B from its runfiles, outside the copy its runner makes (`BUN_RUNNER_RUNFILE_ONLY_`), and
+reads no git history, no DISPATCH_BUILD_CACHE entry and no build of the job's. The newest
+legion-envoy-v* release in main's history, which may be newer than the pin until release_publish
+moves it, is no longer the B of these rows; the scheduled `dispatch_twobuild_newest_release_test`
+compares this tree's server with that release.
 
 ## Multiprocess contracts
 
-The shard job's step of this name, for the reason it gives: Playwright's Node runner
-reads `@legion/contracts` out of a build this checkout has to make before the config
-loads, and the entries Dispatch imports are all it needs. The steps
-"Browser-test the two-builds rows against the previous release's dashboard" and
-"Browser-test dispatch dashboard against two server processes" run `bun run e2e:multiprocess:run`,
-which makes that build no second time; `bun run e2e:multiprocess`, the command a person runs,
-makes it (packages/dispatch's build:contracts).
+The target builds the contracts entries Dispatch imports in its own copy of its files before its
+command (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_BEFORE`), for the reason the shard job's step
+of this name gives: Playwright's Node runner reads `@legion/contracts` out of a build that no file
+of the tree holds, before the config loads. `bun run e2e:multiprocess`, the command a person runs,
+makes it too (packages/dispatch's build:contracts).
 
 ## Retention pair
 
-packages/dispatch/e2e/tools/retention-pair.ts reads the pair the two-builds step is given, this
+packages/dispatch/e2e/tools/retention-pair.ts reads the pair the two-builds rows are given, this
 tree's web dist as A and the previous release's `web/` as B, file by file (e2e/two-builds-pair.ts).
 Where each holds a lazily loaded file the other does not hold with the same bytes, a witness each
-way, it builds nothing and its last line is empty. Otherwise it builds the release tags newest
-first, below B's own release, with build-dispatch-build.sh into $RUNNER_TEMP/dispatch-retention,
-and takes the first whose web dist holds witnesses both ways with A; its last line is then that
-build's directory. The step prints the tool's report and hands its last line to the two-builds
-step as DISPATCH_E2E_RETENTION_BUILD, so that step's retention rows roll over the build this step
-took and build nothing inside the browser step's budget, and where the line is empty they skip
-with the pair's verdict as their reason. A walk the tool cannot finish - a candidate whose build
-failed, or none down to legion-envoy-v30.11.0 that qualifies - exits 1, which fails the step,
-and the tool's stderr names each candidate it tried. It stands after the step that finds this
-tree's web dist, which it reads, and after the go-envoy-test restore, since a build it starts runs
-go.
+way, it builds nothing and its last line is empty. Otherwise it walks the release tags newest
+first, below B's own release, building each with build-dispatch-build.sh, and takes the first whose
+web dist holds witnesses both ways with A; its last line is then that build's directory.
+e2e/multiprocess-run.sh runs the tool under the target's $TEST_TMPDIR, prints its report and hands
+its last line to the two-builds rows as DISPATCH_E2E_RETENTION_BUILD, and where the line is empty
+the retention rows skip with the pair's verdict as their reason. A walk the tool cannot finish exits
+1, which fails the target, and the tool's stderr names each candidate it tried. The walk reads the
+release tags of the repository's history, which the target's copy of its files does not hold, so a
+walk in the target fails at once, by name (`UNKNOWN: this repository has no origin/main`), and never
+passes on a history it did not read.
 
-The budget: the previous release paired with this tree measured witnesses both ways, so the tool
+The cost: the previous release paired with this tree measured witnesses both ways, so the tool
 built nothing and ended in under a second (legion-envoy-v35.108.1's dist against this tree's, in
-a two-CPU pod on 2026-12-04). One candidate's build took 140 s in that pod, and 140 s x 1.15 =
-161 s -> 3 min. The tool walks down to its floor and counts no candidates of its own (its header
-says why), so this budget is its bound in CI: a walk that has to pass over a candidate runs past
-it and fails the step by name. No CI run has had to build a candidate, so the pod's 140 s is the
-step's measured maximum, and a run whose walk builds one measures the step.
+a two-CPU pod on 2026-12-04), inside the browser step's bound. No CI run has had to build a
+candidate.
 
 A build stamps its entry chunk with `DISPATCH_BUILD`, then GITHUB_SHA, then the clock
 (`packages/dispatch/web/vite.config.ts#__DISPATCH_BUILD__`), and every chunk that imports the
 entry carries that stamp in its hash. build-dispatch-build.sh sets `DISPATCH_BUILD` to the commit
-it builds, so a release builds to the same bytes in the push to main that fills the cache, in this
-job on a miss, and in each candidate the tool builds. A's dashboard, `//packages/dispatch:web_dist`,
+it builds, so a release builds to the same bytes wherever it is built. A's dashboard, `//packages/dispatch:web_dist`,
 carries the constant stamp `bazel` (`packages/dispatch/BUILD.bazel#web_dist`), which no release
 carries, so a release that reads the same sources as this tree still pairs with A as two builds
-with witnesses both ways, and the tool builds nothing, on a hit and on a miss. That holds only
+with witnesses both ways, and the tool builds nothing. That holds only
 while the stamp exists: a release and this tree
 with the same sources are one build once a change removes `__DISPATCH_BUILD__`, and the tool then
-walks down to the newest release whose lazily loaded files differ, which can take many builds. The
-budget above re-derives from the first runs after that change.
+walks the release tags, which the target cannot read: that change must give the target the
+retention build some other way.
 
 ## Chromium install
 
@@ -1451,15 +1411,18 @@ of that is gone, and with it this step's removal of the runner image's chrome-st
 apt source, which it carried only because that source's index intermittently failed
 `apt-get update`.
 
-The fonts are not needed: the specs of the two jobs that run this step for two processes are every *.multiprocess.e2e.ts there is --
-coedit, cross-build, read-marker-disk-stall, signin and two-builds today in the multiprocess job, and
-concurrent-witness in the two-process witness job
-(`packages/dispatch/e2e/configurations.ts#multiprocessSpecs` matches them by that suffix, so a new
-one joins without an edit here) -- and they run
-headless Chromium and compare no screenshot (none holds `toHaveScreenshot` or
-`toMatchSnapshot`), and fonts-liberation and fonts-noto-color-emoji are on the image
-already. A row that later needs CJK or Thai glyphs would fail visibly. The verified GitHub job's
-three specs, which carry this step too, compare no screenshot either.
+The fonts are not needed: the one job that still runs this step is the embedder job, whose spec,
+e2e/search-tiers.e2e.ts, runs headless Chromium and compares no screenshot (it holds no
+`toHaveScreenshot` or `toMatchSnapshot`), and fonts-liberation and fonts-noto-color-emoji are on
+the image already. A row that later needs CJK or Thai glyphs would fail visibly.
+
+The multiprocess, verified GitHub and two-process witness jobs carry no such step. Their targets
+launch Playwright's Chromium as `playwright install chromium` lays it out - Chrome for Testing, its
+headless shell and ffmpeg at the revisions bun.lock's Playwright names - from a repository Bazel
+fetches and holds each archive of to its sha256 (`bazel/chromium.bzl`, the `playwright_chromium`
+tool of `bazel/tools/defs.bzl`), so their keys hold the browser's bytes. The repository's
+`host-runtime.json` holds the digests of the host libraries Chrome and its headless shell load and
+of the host's fonts, so a runner image that changes either gives those targets other keys.
 
 The 4-minute budget: this step downloads browsers only, and Playwright makes up to
 five attempts, across its download hosts, inside it. Of the 339 s maximum above,
@@ -1495,12 +1458,12 @@ binaries: `.github/scripts/dispatch-browser-built-inputs.sh` runs it before the 
 
 Runs e2e/two-builds.multiprocess.e2e.ts alone, with Dispatch A serving this tree's web dist and
 Dispatch B, on this tree's server, the previous release's web dist (DISPATCH_E2E_WEB_DIST_B, the
-`web/` of $RUNNER_TEMP/dispatch-previous). B is a release, never a second build of this tree.
+`web/` of //packages/envoy/scripts:dispatch_previous_release). B is a release, never a second build of this tree.
 Before any row the spec reads the pair file by file and prints its verdict: one build, where the
 two dists hold the same files with the same bytes, or two builds, with each direction's witnesses.
 Its roll rows stop every process of one build through the stack's control
 (e2e/process-control.ts) and have a tab of that build load each of its lazy files from the process
-left. Its retention rows roll over the build the retention step took
+left. Its retention rows roll over the build the retention tool took
 (DISPATCH_E2E_RETENTION_BUILD) where the pair lacks a witness, and skip otherwise.
 
 It is a step of its own because only this spec reads a B of the previous release. The other
@@ -1511,7 +1474,7 @@ step after it runs them with B serving A's dist, and e2e/playwright.config.ts ru
 spec only in a run that names a B. The cross-build targets run against a previous release's
 server and dist.
 
-Its Postgres image and connection limit are the dashboard step's, for the reasons the two sections
+Its Postgres and connection limit are the dashboard rows', for the reasons the two sections
 above give. It sets no DISPATCH_E2E_PG_STALL_DIR, which only
 e2e/read-marker-disk-stall.multiprocess.e2e.ts reads.
 
@@ -1563,8 +1526,8 @@ and leave the job green.
 The verified GitHub specs (`packages/dispatch/e2e/configurations.ts#verifiedGithubSpecNames`):
 UI (e2e/github-line-snippets.e2e.ts), ACCOUNT (e2e/github-account-link.multiprocess.e2e.ts) and
 CACHE (e2e/github-snippet-cache.multiprocess.e2e.ts), in a job of their own beside the two-process
-job. They are not a step of that job: its 33 minutes leave 81 s
-([the Bazel budgets](#bazel-budgets)), less than the verified rows take, and no change raises a ceiling.
+job, as a target of their own: one target a job keeps each browser step's bound that target's, and
+the verified rows need binaries no other target builds ([its binaries](#verified-github-binaries)).
 
 The job's target, //packages/dispatch:e2e_verified_github, makes two Playwright runs, each
 `DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc` with `--project=chromium --workers=1`, as the
@@ -1583,12 +1546,14 @@ input is a red row and never a skipped one. Their project retries no row
 The target lists each selection with `--list` before it executes that selection.
 
 Where the target runs.
-In ci.yaml it is a `test-x86_64` test the graph selects, with the tags of //packages/dispatch:e2e_multiprocess: `x86_64`, `exclusive`, `leg-prepare:dispatch-host`, `no-sandbox` and `requires-network`.
+In ci.yaml it is a `test-x86_64` test the graph selects, tagged `x86_64`, `exclusive`, `no-sandbox` and `requires-network`.
 It carries neither `slow` nor `merge-group-placement`, so a pull request whose change reaches it runs it, and so do the merge-group and full routes: its runs are under the 600 s above which a suite is tagged `slow` ([its budget](#verified-github-budget) reads them).
 Its data are :e2e_data, the run identity script, `_BUILT_DATA` (:web_dist, the built-inputs script and //packages/envoy:dispatch_e2e_binaries) and //packages/envoy:dispatch_e2e_verified_github_binaries, which Bazel builds from the listener, fixturebuckets and cmd/dispatch's Go test binary, //packages/envoy/cmd/dispatch:dispatch_test_inner, which `dispatch_test`'s deadline wraps (its test files, iap_fixture_entry_test.go among them, and every package they import).
+Its tools are the declared Chromium and the PostgreSQL 18 tree its stacks start from (`_HOST_BROWSER_TOOLS`), so it carries no `leg-prepare:dispatch-host`, and a leg runs no preparation for it.
+It runs through bazel/bun/runner.sh, in a copy of those files with the declared install, and builds the API documents and contracts' dist there first ([why](#why-every-job-that-runs-the-suite-builds-contracts-first)).
 Only this target names those binaries, so a change to cmd/listener, internal/testnats/cmd/fixturebuckets or cmd/dispatch's tests reaches it and none of the shard, alone, multiprocess, embedder or visual targets.
 In this file's nightly run the verified-github job runs it by name, and the merge job's verdict reads that job's result ([Verdict](#verdict)).
-Its traces upload on a failure as the two-process job's do ([why](#multiprocess-traces)).
+Each run writes its traces under the target's undeclared outputs (`--output "$TEST_UNDECLARED_OUTPUTS_DIR/test-results/<run>"`), which Bazel keeps with the result and a `test-x86_64` leg keeps in its bazel-bep artifact; the nightly job uploads that directory on a failure ([why](#multiprocess-traces)).
 
 ## Verified GitHub budget
 
@@ -1620,23 +1585,21 @@ and its first green run of all 62 rows took 253 s, of which the target took 230.
 on runs of all the rows, and changes this step's and the job's `timeout-minutes` and this section
 together. The build of the three programs above runs inside this step's bound.
 
-The steps with a budget: the Chromium install at its 4 ([why](#chromium-install)) and the browser
-step at 14: 18 min. The steps without one count as the two-process job counts them: 135 s for the
-checkout, Bun and contracts (that job's figure, which also holds its Go set-up and restore), 120 s
-for the image's pull, and the three steps before the browser step at the maxima
-[the Bazel budgets](#bazel-budgets) read, 32 + 32 + 296 s: 615 s. 18 min plus 615 s is 28 min 15 s,
-under the job's 35 minutes, which a change that only lowers the sum leaves as it is.
+The steps with a budget: the browser step at 14 minutes. The steps without one count as the
+two-process job counts them: 135 s for the checkout (that job's figure, which also holds its Bun,
+contracts, Go set-up and restore, steps this job no longer runs, so an upper bound), and the two
+steps before the browser step at the maxima [the Bazel budgets](#bazel-budgets) read, 32 + 296 s:
+463 s. 14 min plus 463 s is 21 min 43 s, under the job's 35 minutes, which a change that only
+lowers the sum leaves as it is. The Chromium the target launches is fetched inside the browser
+step's `bazel test` where the repository cache does not hold it, about 313 MB: the three archives
+of a Chromium install, 191, 120 and 2 MiB.
 
 ## Verified GitHub environment
 
-The browser step's `env:` names what it hands the target beside what the target takes from Bazel:
-
-- DISPATCH_E2E_PG_IMAGE, the stack's Postgres image, which the pull step writes again as a
-  literal ([why](#postgres-image)).
-
-The target inherits it (`env_inherit`, `packages/dispatch/BUILD.bazel#e2e_verified_github`), with HOME, under which the Chromium install step puts the browser, LANG, LC_ALL, DISPATCH_E2E_PG_CONNECTIONS and the run identity's file, LEGION_BROWSER_IDENTITY_FILE, which a `test-x86_64` leg names.
-In such a leg the preparation its tag `leg-prepare:dispatch-host` asks for installs the Chromium and sets DISPATCH_E2E_PG_IMAGE (.github/scripts/dispatch-e2e-prepare.sh).
-The browser step passes through `--test_env` only what the target does not inherit: RUNNER_TEMP, from which the run identity's reader takes the identity where no LEGION_BROWSER_IDENTITY_FILE names it (.github/scripts/dispatch-browser-run-identity.sh), and GITHUB_WORKSPACE, as this file's other browser steps pass it.
+The browser step sets no `env:`: the target needs no image reference and no browser install of the job's.
+The target inherits LANG, LC_ALL and the run identity's file, LEGION_BROWSER_IDENTITY_FILE, which a
+`test-x86_64` leg names (`env_inherit`, `packages/dispatch/BUILD.bazel#e2e_verified_github`).
+The browser step passes through `--test_env` RUNNER_TEMP, from which the run identity's reader takes the identity where no LEGION_BROWSER_IDENTITY_FILE names it (.github/scripts/dispatch-browser-run-identity.sh), and GITHUB_WORKSPACE, as this file's other browser steps pass it.
 
 The rest the target's command takes from its runfiles, as every browser target's does
 ([what the legs take from Bazel](#what-the-legs-take-from-bazel)): its command starts with
@@ -1649,10 +1612,13 @@ DISPATCH_E2E_PG_CONNECTIONS, what its `connections` prints; from
 listener CACHE's run starts (e2e/harness-github-events.ts), and DISPATCH_E2E_IAP_SERVER_BIN, the
 signed-IAP pair ACCOUNT's rows start (e2e/iap-pair.ts); and DISPATCH_E2E_WEB_DIST, the
 //packages/dispatch:web_dist both processes serve.
-
-The job hands the target DISPATCH_E2E_PG_IMAGE where packages/dispatch/e2e/README.md's command
-("The verified GitHub profile") hands it DISPATCH_E2E_PG_BIN, a Postgres installation: this runner
-has Docker, and the harness takes the image instead, as the two-process job's does.
+Its tools (`bazel/tools/with-tools.sh`) set PLAYWRIGHT_BROWSERS_PATH to the declared Chromium
+install and PGBIN to the bin/ of the declared PostgreSQL 18 tree, which its script,
+e2e/verified-github-run.sh, hands the harness as DISPATCH_E2E_PG_BIN, so each run's stack starts its
+Postgres with that tree's initdb and pg_ctl (e2e/harness-postgres.ts's binaries provider) and reads
+no image and no Docker. The command names the built-inputs options word by word, not through
+`_VERIFIED_GITHUB_BUILT`: packages/dispatch/web/scripts/census/bazel-steps.ts reads a
+`bun_script_test`'s command only as a literal list.
 
 ## Verified GitHub binaries
 
@@ -1687,8 +1653,9 @@ This job runs on the full lane alone, as the multiprocess job does, and needs no
 
 How the file is held to this job.
 e2e/playwright.config.ts runs the file only in a run that names it, `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode, `DISPATCH_E2E_WITNESS=1` (`packages/dispatch/e2e/playwright.config.ts#namesTwoProcessWitness`), as it runs the two-builds spec only where a B is named.
-//packages/dispatch:e2e_multiprocess_witness sets the first and names the file (`bun run e2e:multiprocess:run -- concurrent-witness.multiprocess`); //packages/dispatch:e2e_multiprocess names neither, so the multiprocess job leaves the file out.
-In ci.yaml the target is a `test-x86_64` test the graph selects; it carries `merge-group-placement`, so a pull request leaves it out and every other route runs it, as main held this job back from pull requests.
+//packages/dispatch:e2e_multiprocess_witness sets the first and names the file (e2e/multiprocess-witness-run.sh: `bun run e2e:multiprocess:run -- --output … concurrent-witness.multiprocess`); //packages/dispatch:e2e_multiprocess names neither, so the multiprocess job leaves the file out.
+In ci.yaml the target is a `test-x86_64` test the graph selects, tagged `x86_64`, `exclusive`, `no-sandbox` and `requires-network`; it carries `merge-group-placement`, so a pull request leaves it out and every other route runs it, as main held this job back from pull requests.
+Its tools are the declared Chromium and PostgreSQL 18 tree (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS`), as the [verified GitHub target's](#verified-github-environment) are, so it carries no `leg-prepare:dispatch-host`; it runs through bazel/bun/runner.sh in a copy of its declared files and builds the API documents and contracts' dist there first.
 In this file's nightly run the job runs it by name, with the 21-minute browser-step bound inside its 37-minute ceiling.
 The witness collection runs `DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1` with `--project=chromium`, the one project two-process mode declares, and so takes the file with no second variable.
 
@@ -1696,19 +1663,21 @@ What it reads, and the steps it leaves out.
 Both processes serve this tree's web app, the `//packages/dispatch:web_dist` the target takes from Bazel with the stack's Go programs ([what the legs take from Bazel](#what-the-legs-take-from-bazel)), so the step names no DISPATCH_E2E_WEB_DIST_B, and the rows read no previous release, no retention build and none of main's history.
 So the job has none of the multiprocess job's fetch, Go set-up and cache restore, resolve, restore and build of the previous release, nor its web-dist and retention steps.
 It sets no DISPATCH_E2E_PG_STALL_DIR, which only e2e/read-marker-disk-stall.multiprocess.e2e.ts reads.
-Each record names the commit it ran from by `git rev-parse HEAD` of the checkout, which the step runs in (`bazel/sh/defs.bzl#step_test`).
-Its other steps are the embedder job's, for the reasons their sections give: the checkout, Bun, the three steps [the Bazel budgets](#bazel-budgets) count before the browser step, the contracts build, the Chromium install and the pull of the Postgres image, whose name says this job's stack.
+Each record names the commit it ran from (`packages/dispatch/e2e/witness/run.ts#sourceCommit`): DISPATCH_E2E_WITNESS_SOURCE_COMMIT where the caller passes one through `--test_env`, else GITHUB_SHA, the commit of the run that executes the target, which .github/scripts/dispatch-browser-run-identity.sh exports from the job's identity file when the test runs and which is no input of its key.
+The copy the target runs in holds no git history, so `git rev-parse HEAD`, the record's fallback, answers nothing there, and a run with neither variable records the missing commit as an error.
+Its traces go to the target's undeclared outputs (`--output "$TEST_UNDECLARED_OUTPUTS_DIR/test-results"`).
+Its other steps are the checkout and the two steps [the Bazel budgets](#bazel-budgets) count before the browser step: it runs no contracts build, Chromium install or image pull, since the target builds its contracts and declares its browser and its Postgres.
 
 The budget, by the rule in this file's head.
-The Chromium install carries 4 minutes, as in the multiprocess and embedder jobs.
+No step but the browser step carries a budget.
 The browser step carries 21 minutes, its longest run, 1,079 s, plus 15 per cent, rounded up to whole minutes (1,079 x 1.15 = 1,241 s).
 That longest is not yet a GitHub run's: it is the longer of two runs of the witness file on two processes outside witness mode (`DISPATCH_E2E_PROCESSES=2 bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 e2e/concurrent-witness.multiprocess.e2e.ts`) on a build-cluster pod with a 10-CPU limit, 1,079 s and 775 s, the first of which started the stack cold, with all 16 rows passing in both; the job's own runs replace it when this budget is derived again.
-The steps without a budget count at 135 s, the multiprocess job's measured maximum for every step without one that [the embedder job](#embedder) counts for the same steps, and the image's pull at 120 s, as both those jobs count it.
-The three steps before the browser step count at their maxima, 32 + 32 + 296 s ([Bazel budgets](#bazel-budgets)).
-4 + 21 min plus 135 + 120 + 32 + 32 + 296 s = 2,115 s, 35 min 15 s, under the job's ceiling of 37 minutes, 105 s left.
+The checkout counts at 135 s, the multiprocess job's measured maximum for every step without one that [the embedder job](#embedder) counts for the same steps, which also holds the Bun, contracts, Go set-up and restore steps this job no longer runs, so an upper bound.
+The two steps before the browser step count at their maxima, 32 + 296 s ([Bazel budgets](#bazel-budgets)).
+21 min plus 135 + 32 + 296 s = 1,723 s, 28 min 43 s, under the job's ceiling of 37 minutes, 497 s left.
 That ceiling is the one this job was given before its data moved to Bazel, the sum of its steps then rounded up; the sum fell, and a ceiling rises only for a step whose measured maximum the sum cannot hold, so it stays.
 
-Its test results upload on `if: failure()`, for the reason [the multiprocess job's traces](#multiprocess-traces) give: the project sets `retries: 0`.
+Its test results upload on `if: failure()`, for the reason [the multiprocess job's traces](#multiprocess-traces) give: the project sets `retries: 0`. The upload takes the target's test outputs, the directory `bazel info bazel-testlogs` names for it, since the target's run writes nothing into the checkout.
 The merge job needs this job, as it needs every job of this workflow, and its verdict step reads no result of it, as it reads none of the embedder job's: this job uploads no blob report, and a failure of it fails the nightly workflow that calls this one.
 
 ## Embedder
