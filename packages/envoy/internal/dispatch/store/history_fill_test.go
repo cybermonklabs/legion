@@ -271,7 +271,7 @@ func TestPickTakesAnOwedFillWithNoPassBeforeADuePassedOne(t *testing.T) {
 		{"a due passed fill, and the fill with no pass done", []historyFillRow{passed(2 * retry), done}, 0, 0},
 		{"a passed fill not yet due, and nothing else owed", []historyFillRow{passed(retry / 4), done}, -1, retry * 3 / 4},
 		{"two due passed fills", []historyFillRow{passed(2 * retry), passed(3 * retry)}, 1, 0},
-		{"no fill owed", []historyFillRow{done, {}}, -1, 0},
+		{"no fill owed, and one whose progress table is absent", []historyFillRow{done, {}}, -1, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var rows [len(HistoryEntities)]historyFillRow
@@ -294,17 +294,17 @@ func TestPickTakesAnOwedFillWithNoPassBeforeADuePassedOne(t *testing.T) {
 // stopped and started again goes on from its cursor; two processes write each row once, pass over
 // no event when one finds the row held by the other's range under a small statement timeout, and
 // leave as long between two ranges as the first of them ran; a range past a small statement
-// timeout runs again at half its width and the fill finishes; a range whose write pgx refuses
-// before Postgres sees it runs again at half its width; a running fill logs that it is filling at
-// each interval, with its cursor, rows, ranges, time and slowest range; an event the fill cannot
-// write is logged by its id while the fill stays owed and its entity stays out of the gate, and
-// the next fill then runs; a passed fill is tried again once no other fill is owed and no sooner
-// than its retry, and the range that writes the event it passed over clears the pass; the next
-// fill's first range starts no sooner than the rest_until the last range of the fill before it
-// set; a process writes no range of a fill another process passed over after it read the rows;
-// the fill waits for the transactions older than its migration; a range that loses its connection
-// runs again whole; and so does a range whose socket closes under its write, which pgx answers
-// with a closed connection and no Postgres error.
+// timeout runs again at half its width, once it has rested as long as it ran, and the fill
+// finishes; a range whose write pgx refuses before Postgres sees it runs again at half its width;
+// a running fill logs that it is filling at each interval, with its cursor, rows, ranges, time and
+// slowest range; an event the fill cannot write is logged by its id while the fill stays owed and
+// its entity stays out of the gate, and the next fill then runs; a passed fill is tried again once
+// no other fill is owed and no sooner than its retry, and the range that writes the event it
+// passed over clears the pass; the next fill's first range starts no sooner than the rest_until
+// the last range of the fill before it set; a process writes no range of a fill another process
+// passed over after it read the rows; the fill waits for the transactions older than its
+// migration; a range that loses its connection runs again whole; and so does a range whose socket
+// closes under its write, which pgx answers with a closed connection and no Postgres error.
 func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), whose lines it reads, and so
 	// does each of its subtests.
@@ -605,6 +605,9 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 		}
 		if ranges[1].from != 1 || ranges[1].to != 2 || ranges[1].err != nil {
 			t.Errorf("after the range [1, 4] timed out the fill ran %+v, want [1, 2], half its width, written", ranges[1])
+		}
+		if gap, ran := ranges[1].started.Sub(ranges[0].ended), ranges[0].ended.Sub(ranges[0].started); gap < ran {
+			t.Errorf("the range [1, 2] started %v after the failed range [1, 4] ended, which ran %v; want it to rest at least as long as the failed range ran", gap, ran)
 		}
 		halved := oneLine(t, records, historyFillLine(entity, "failed a range, which runs again at half its width"))
 		if timedOut, width := loggedAttr(t, halved, "timed_out").Bool(), loggedAttr(t, halved, "width").Int64(); !timedOut || width != 2 {
