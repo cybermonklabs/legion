@@ -1,8 +1,10 @@
 /**
  * The check that no production body or credential is kept in a run's records: every member of a
  * Job's `artifacts.tar.gz` (a gzip tar archive), and plain files such as a `parity.json` or the
- * body of a pull request. A member or a file that is a gzip stream (a `.gz` attachment) or a zip
- * archive (a Playwright `trace.zip`) is read inflated, each zip entry with its name.
+ * body of a pull request. An input that is a gzip stream is read as such an archive. A member that
+ * is a gzip stream (a `.gz` attachment) or a zip archive (a Playwright `trace.zip`), and a plain
+ * file that is a zip archive, are read inflated, each zip entry with its name, and so is an archive
+ * or a stream they hold.
  *
  *   bun e2e/acceptance/artifact-leak-check.ts --forbidden <file outside the repository> \
  *     <artifacts.tar.gz | file>...

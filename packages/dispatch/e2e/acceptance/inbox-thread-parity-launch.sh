@@ -12,10 +12,10 @@
 #   packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --gather <dir>
 #
 # Every form refuses to run unless this checkout's sources that decide the verdict (the judge,
-# the comparator and what it imports, the seeded-delay rule, the fixed input file and the timing
-# launch path) are the launch's ref's. The first two also refuse unless the fixed input file as
-# --ref holds it has the sha256 --expect-sha256 names, so a launch runs the file that was posted
-# before it.
+# the comparator and the modules of this package they import, the seeded-delay rule, the fixed
+# input file and the timing launch path) are the launch's ref's. The first two also refuse unless
+# the fixed input file as --ref holds it has the sha256 --expect-sha256 names, so a launch runs the
+# file that was posted before it.
 # The first form writes, and prints, the positive control's seed and the indices of the pairs it
 # chooses to delay, of the fixed input file's positive-control pair count.
 # The second writes <dir>/launch.json, with the fixed input file, and <dir>/chosen.json, then
@@ -56,6 +56,10 @@ verdict_sources=(
   packages/dispatch/e2e/acceptance/inbox-thread-parity-stage-rules.ts
   packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.json
   packages/dispatch/e2e/inbox-thread-pair-observations.ts
+  packages/dispatch/e2e/inbox-open-press-record.ts
+  packages/dispatch/web/src/lib/inbox-open-end.ts
+  packages/dispatch/web/src/lib/timestamps.ts
+  packages/dispatch/web/src/lib/timing-contract.ts
   packages/dispatch/web/src/lib/seeded-delay.ts
   packages/dispatch/e2e/acceptance/timing-job-launch.sh
   packages/dispatch/e2e/acceptance/timing-placement.sh
@@ -178,9 +182,9 @@ dirs=()
 for ((j = 1; j <= jobs; j++)); do
   dirs+=("$out/job-$j")
   bash "$here/timing-job-launch.sh" launch --ref "$ref" --side candidate "${timing[@]}" \
-    --record builds.json --out "$out/job-$j" -- --namespace "$TIMING_NAMESPACE" --browser \
-    --class "$TIMING_CLASS" --cpus 6 --mem 12Gi "${sizes[@]}" --deadline "$deadline" \
-    --store-key "$id" --artifacts /work/out --title "thread parity $id job $j of $jobs" \
+    --record builds.json --out "$out/job-$j" -- --browser --cpus 6 --mem 12Gi "${sizes[@]}" \
+    --deadline "$deadline" --store-key "$id" --artifacts /work/out \
+    --title "thread parity $id job $j of $jobs" \
     --sh "packages/dispatch/e2e/acceptance/inbox-thread-parity-job.sh --job $j --jobs $jobs --rounds $rounds${pairs:+ --pairs $pairs}" ||
     exit
 done

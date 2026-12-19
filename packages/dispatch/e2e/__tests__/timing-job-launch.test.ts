@@ -66,13 +66,14 @@ const standIns = {
   "legion-remote-test": `#!/usr/bin/env bash
 # legion-remote-test.sh --dry-run: the stored Job, with this run's id, command, ref and artifacts.
 printf '%s\\n' "$*" >>"$STUB_STATE/runner-calls"
-ref="" out="" sh="" artifacts="" dry=false
+ref="" out="" sh="" artifacts="" namespace="" dry=false
 while (($#)); do
   case $1 in
     --ref) ref=$2; shift ;;
     --out) out=$2; shift ;;
     --sh) sh=$2; shift ;;
     --artifacts) artifacts=$2; shift ;;
+    --namespace) namespace=$2; shift ;;
     --dry-run) dry=true ;;
   esac
   shift
@@ -81,8 +82,9 @@ $dry || exit 70
 n=$(($(cat "$STUB_STATE/runs" 2>/dev/null || echo 0) + 1))
 echo "$n" >"$STUB_STATE/runs"
 run=20261216T050000Z-0123456789ab-000$n
-jq --arg ref "$ref" --arg sh "$sh" --arg artifacts "$artifacts" --arg run "$run" '
+jq --arg ref "$ref" --arg sh "$sh" --arg artifacts "$artifacts" --arg run "$run" --arg namespace "$namespace" '
   .metadata.labels["legion-remote-test/run"] = $run
+  | .metadata.namespace = $namespace
   | .metadata.annotations["legion-remote-test/ref"] = $ref
   | .spec.template.spec.containers |= map(.env |= (map(
       if .name == "RT_REF" then .value = $ref
@@ -176,6 +178,10 @@ const parityTree = {
       "packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts",
       "packages/dispatch/e2e/acceptance/inbox-thread-parity-stage-rules.ts",
       "packages/dispatch/e2e/inbox-thread-pair-observations.ts",
+      "packages/dispatch/e2e/inbox-open-press-record.ts",
+      "packages/dispatch/web/src/lib/inbox-open-end.ts",
+      "packages/dispatch/web/src/lib/timestamps.ts",
+      "packages/dispatch/web/src/lib/timing-contract.ts",
       "packages/dispatch/web/src/lib/seeded-delay.ts",
     ].map((path) => [path, "export {};\n"])
   ),
@@ -450,19 +456,7 @@ test(
   async () => {
     const r = await rig();
     const work = join(r.dir, "work");
-    const runner = [
-      "--browser",
-      "--namespace",
-      "builds-linux",
-      "--class",
-      "build-nosandbox-spot",
-      "--cpus",
-      "6",
-      "--cpu-request",
-      "6",
-      "--mem",
-      "12Gi",
-    ];
+    const runner = ["--browser", "--cpus", "6", "--cpu-request", "6", "--mem", "12Gi"];
     const press = join(work, "candidate/press");
     const candidate = await run(r, [
       "render",
@@ -728,6 +722,16 @@ test(
         "holds no",
       ],
       [
+        "a --namespace of the runner's",
+        launchArgs(join(r.dir, "k"), "candidate", r.head, ["--namespace", "x", ...sh]),
+        "name --namespace",
+      ],
+      [
+        "a --class of the runner's",
+        launchArgs(join(r.dir, "l"), "candidate", r.head, ["--class=x", ...sh]),
+        "name --class",
+      ],
+      [
         "an --out of the runner's",
         launchArgs(join(r.dir, "c"), "candidate", r.head, ["--out", "x", ...sh]),
         "name --out",
@@ -826,6 +830,48 @@ test(
   },
   rowLimit("short", "short")
 );
+
+for (const [variable, untimed] of [
+  ["TIMING_NAMESPACE", false],
+  ["TIMING_NAMESPACE", true],
+  ["TIMING_CLASS", false],
+  ["TIMING_CLASS", true],
+] as const) {
+  test(
+    `render refuses ${untimed ? "an --untimed" : "a timed"} Job when ${variable} is unset, before any dry run`,
+    async () => {
+      const r = await rig();
+      const { [variable]: _unset, ...env } = r.env;
+      const refused = await runBounded({
+        argv: [
+          "bash",
+          r.script,
+          "render",
+          ...launchArgs(
+            join(r.dir, "refused"),
+            "candidate",
+            r.head,
+            ["--artifacts", "/work/out", "--sh", "true"],
+            { untimed }
+          ),
+        ],
+        bound: "short",
+        cwd: r.dir,
+        env,
+        from: import.meta.url,
+      }).then(printed);
+      expect(
+        {
+          code: refused.code,
+          names: refused.stderr.includes(variable),
+          dryRun: existsSync(join(r.state, "runner-calls")),
+        },
+        said(refused)
+      ).toEqual({ code: 64, names: true, dryRun: false });
+    },
+    rowLimit("short")
+  );
+}
 
 /** What the store holds of a run: a file's text, or for artifacts.tar.gz the files of the
  *  --artifacts directory, which the runner packs by its own name (`-C <parent> <name>`). */
@@ -1139,7 +1185,9 @@ test(
   rowLimit("short")
 );
 
-const announced = expect.stringMatching(/^timing-job-launch: Job builds-linux\/legion-rt-1, run /);
+const announced = expect.stringMatching(
+  /^timing-job-launch: Job timing-namespace-example\/legion-rt-1, run /
+);
 for (const [name, answers, code, creates, lines, job] of [
   [
     "a create cut off after the manager made the Job finds that Job by its run label and makes no second",
@@ -1347,7 +1395,7 @@ async function launched(r: Rig): Promise<{ dir: string; pid: number }> {
     from: import.meta.url,
   }).then(printed);
   expect(launch.code, said(launch)).toBe(0);
-  expect(launch.lines[0]).toStartWith("timing-job-launch: Job builds-linux/legion-rt-1, run ");
+  expect(launch.lines[0]).toStartWith(`timing-job-launch: Job ${namespace}/legion-rt-1, run `);
   await eventually("the follower's pid", () => existsSync(join(dir, "follower.pid")));
   return { dir, pid: Number(readFileSync(join(dir, "follower.pid"), "utf8").trim()) };
 }
@@ -1382,7 +1430,7 @@ test(
         errors: realpathSync(join(dir, "follower.log")),
       });
       expect(readFileSync(join(r.state, "kubectl-calls"), "utf8")).toContain(
-        `KUBECONFIG=${r.env.TIMING_KUBECONFIG} -n builds-linux create -f ${join(dir, "launched.json")}`
+        `KUBECONFIG=${r.env.TIMING_KUBECONFIG} -n ${namespace} create -f ${join(dir, "launched.json")}`
       );
       process.kill(-pid, "SIGHUP");
       const archive = collect(r, dir);
