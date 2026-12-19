@@ -395,7 +395,6 @@ var rebuildFields = map[string]string{
 	"workAdvance":           built + ": reread reapplies any later invalidation after rebuilding",
 	"restoredDoubt":         built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
 	"carryPending":          built,
-	"confirmingByQuestion":  built,
 	"askFirst":              built,
 	"unansweredAsks":        built,
 	"staleRelaunch":         built,
