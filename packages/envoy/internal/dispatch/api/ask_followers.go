@@ -41,9 +41,9 @@ const (
 )
 
 // loadAskOwner returns the owner of an ask (its issue or unlinked document) or
-// pgx.ErrNoRows when the ask does not exist or its request's caller does not read it (hidesAsk).
+// pgx.ErrNoRows when the ask does not exist or its request's caller does not read it (hidesID).
 func (s *server) loadAskOwner(ctx context.Context, q queryer, askID string) (owner, error) {
-	if hidesAsk(ctx, askID) {
+	if hidesID(ctx, askID) {
 		return owner{}, pgx.ErrNoRows
 	}
 	var issueKey, artifactID *string
@@ -58,7 +58,7 @@ func (s *server) loadAskOwner(ctx context.Context, q queryer, askID string) (own
 // loadAskOwnerAndScope is loadAskOwner with the ask's scope (askScopeColumn), which a follower
 // event names, read in the same statement.
 func (s *server) loadAskOwnerAndScope(ctx context.Context, q queryer, askID string) (owner, string, error) {
-	if hidesAsk(ctx, askID) {
+	if hidesID(ctx, askID) {
 		return owner{}, "", pgx.ErrNoRows
 	}
 	var issueKey, artifactID, scope *string

@@ -96,21 +96,19 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 
 // readsDocumentProjectOf holds the documents r's path names to the rule readsProjectOf holds a
 // comment to: where resolve answers the project they belong to and the caller of r does not read it
-// now, it hands the request to hidden, the answer of a hidden document (withinSeenDocument), and
-// answers false. The caller is the request's own credential as optionalActor resolves it, whose
-// projects are the request's (requestViewer, read through access.Resolve where no layer outside read
-// them): a personal token or a broker token is held to what it reads, never to what its person reads
-// at a browser. A credential that does not resolve is refused first, as actingViewer refuses it,
-// before anything of the path is read: so it gets the same 401 or 503 whether the document,
-// issue or project the path names exists or not, and never a handler's refusal of its input that a
-// missing target would get and an existing one would not. A path that resolves to no project - a
-// file of an agent's conversation, which no project owns, or a document, an issue or a project that
-// no row holds - is the handler's to answer, as it always was, and reads no projects here. resolve
-// reads the rows as they stand now (asof.WithoutCut), since nothing moves a document between
-// projects, and the viewer is today's (viewerOf). A failed read of the project is a 500. The
-// request it answers carries the caller it resolved (withResolvedCaller); once the path resolves to
-// a project, that request and the one it hands hidden carry that caller's projects too
-// (withRequestViewer), so the handler resolves neither again.
+// now (projectHiddenFrom), it hands the request to hidden, the answer of a hidden document
+// (withinSeenDocument), and answers false. The caller is the request's own credential as
+// optionalActor resolves it, whose projects are the request's (requestViewer, read through
+// access.Resolve where no layer outside read them): a personal token or a broker token is held to
+// what it reads, never to what its person reads at a browser. A credential that does not resolve is
+// refused first, as actingViewer refuses it, before anything of the path is read: so it gets the
+// same 401 or 503 whether the document, issue or project the path names exists or not, and never a
+// handler's refusal of its input that a missing target would get and an existing one would not. A
+// path that resolves to no project - a file of an agent's conversation, which no project owns, or a
+// document, an issue or a project that no row holds - is the handler's to answer, as it always was,
+// and reads no projects here. A failed read of the project or of the caller's projects is a 500. The
+// request it answers carries the caller it resolved (withResolvedCaller), and once the path
+// resolves to a project that caller's projects too, so the handler resolves neither again.
 // withinSeenDocument asks it for every route whose path names a document.
 func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, hidden http.HandlerFunc) (*http.Request, bool) {
 	r = s.withResolvedCaller(r)
@@ -119,25 +117,41 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 		s.writeAuthenticationError(w, r, err)
 		return r, false
 	}
+	r, hides, err := s.projectHiddenFrom(r, caller, resolve)
+	switch {
+	case err != nil:
+		s.writeHandlerError(w, r, err)
+	case hides:
+		hidden(w, r)
+	default:
+		return r, true
+	}
+	return r, false
+}
+
+// projectHiddenFrom answers whether caller, r's credential as optionalActor resolves it, does not
+// read now the project of what r's path names (resolve), with r carrying caller's projects once the
+// path resolves to one (withRequestViewer), so no layer or handler behind reads them again. resolve
+// reads the rows as they stand now (asof.WithoutCut), since nothing moves an object between
+// projects, and the caller's projects are today's (requestViewer), whatever cut r reads at. A path
+// that resolves to no project - an object no project owns, or a name no row holds - hides nothing
+// and reads no projects. A failed read of either is the error. The hidden-document and hidden-target
+// checks share it (readsDocumentProjectOf, withinSeenTarget), each with its own answer of a
+// credential that does not resolve.
+func (s *server) projectHiddenFrom(r *http.Request, caller model.Actor, resolve projectResolver) (*http.Request, bool, error) {
 	project, _, err := resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r)
 	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
-		return r, false
+		return r, false, fmt.Errorf("read the project of %s: %w", r.URL.Path, err)
 	}
 	if project == "" {
-		return r, true
+		return r, false, nil
 	}
 	r = requestWithViewer(r, caller)
 	viewer, err := s.requestViewer(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return r, false
+		return r, false, err
 	}
-	if !viewerReads(viewer, project) {
-		hidden(w, r)
-		return r, false
-	}
-	return r, true
+	return r, !viewerReads(viewer, project), nil
 }
 
 func viewerReads(viewer model.Viewer, project string) bool {

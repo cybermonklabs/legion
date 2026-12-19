@@ -818,9 +818,10 @@ func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string)
 // DocumentID). A document its delete marked is 410 ARTIFACT_DELETED (artifactDeletedError), naming
 // who deleted it and when, before any model call, so nothing of it is defined and no definition is
 // stored. A document named by its id whose project caller, the request's credential, does not read
-// now (callerReads) is 404 ARTIFACT_NOT_FOUND before anything else of it is judged, by the rule
+// now (unreadAsMissing) is 404 ARTIFACT_NOT_FOUND before anything else of it is judged, by the rule
 // withinSeenDocument states, and an ask of such a project is 404 NOT_FOUND, the answer of an
-// ask_id no ask has, by the rule withinSeenAsk states: no model is called and nothing is stored.
+// ask_id no ask has, by the rule withinSeenTarget states, before its record is read: no model is
+// called and nothing is stored.
 func (s *server) defineSubject(ctx context.Context, input defineInput, person, caller model.Actor, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
@@ -833,19 +834,11 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person, c
 		if _, err := uuid.Parse(askID); err != nil {
 			return defineSubject{}, errorf(apicode.DefinitionInput, "ask_id is not an ask's id")
 		}
-		subject, err := reviewer.AskSubject(ctx, s.deps.Store, askID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return defineSubject{}, errorf(apicode.NotFound, "no ask has the id %s", askID)
-		}
-		if err != nil {
-			return defineSubject{}, err
-		}
 		project, err := readAskProject(ctx, s.deps.Store.Pool, askID)
-		if err == nil && project != "" {
-			var reads bool
-			if reads, err = s.callerReads(ctx, caller, project); err == nil && !reads {
-				err = pgx.ErrNoRows
-			}
+		err = s.unreadAsMissing(ctx, caller, project, err)
+		var subject reviewer.Subject
+		if err == nil {
+			subject, err = reviewer.AskSubject(ctx, s.deps.Store, askID)
 		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			return defineSubject{}, errorf(apicode.NotFound, "no ask has the id %s", askID)
@@ -899,12 +892,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person, c
 		left join artifact_deletions ad on ad.artifact_id = a.id
 		where a.id = $1::uuid`, document, input.Version).Scan(&kind, &agentOwned, &project, &version, &markdown,
 		&held.Slug, &held.Name, &deletedAt, &deletedBy)
-	if err == nil && project != "" {
-		var reads bool
-		if reads, err = s.callerReads(ctx, caller, project); err == nil && !reads {
-			err = pgx.ErrNoRows
-		}
-	}
+	err = s.unreadAsMissing(ctx, caller, project, err)
 	if err == nil {
 		if held.DeletedAt, held.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return defineSubject{}, fmt.Errorf("decode the actor that deleted document %s: %w", document, err)

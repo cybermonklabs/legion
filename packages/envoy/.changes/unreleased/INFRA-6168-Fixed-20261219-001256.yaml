@@ -5,10 +5,17 @@ body: |-
   nothing is written or started. This holds for every route whose path names an ask by its id, in
   both API versions: the ask's read, its followers, its edit, hand-on, answer, decline, resolve,
   state, agreement, follow and unfollow, snooze and Rewrite. It also holds for the caller's marks
-  on the ask and on its thread (`/api/v2/me/marks/ask/{id}`, `/api/v2/me/marks/thread/{id}`), and
-  for a Define whose `ask_id` names the ask, which calls no model and stores no definition. Before
-  this, such a person could read the ask and its thread, answer, resolve or reword it, follow it,
-  and start a Rewrite or a Define of it.
+  on the ask and on its thread (`/api/v2/me/marks/ask/{id}`, `/api/v2/me/marks/thread/{id}`, an
+  `ask` or `thread` item of `PATCH /api/v2/me/marks`, `PUT /api/v1/me/threads/{id}/read`, and a
+  `reply:` row of `POST /api/v1/me/inbox/dismiss`), and for a Define whose `ask_id` names the ask,
+  which calls no model and stores no definition. A comment on such a project's issue, a reply in
+  one of its asks' threads among them (`POST /api/v1/issues/{key}/comments`,
+  `POST /api/v2/issues/{key}/comments`), is answered as a comment on an issue that does not exist,
+  and is not stored. Before this, such a person could read the ask by its id, answer, resolve or
+  reword it, reply in its thread, follow or snooze it, mark its thread read or dismissed, and start
+  a Rewrite or a Define of it. The Inbox lists (`GET /api/v1/me/replies`, `GET /api/v2/me/threads`)
+  and `GET /api/v2/me/marks` still show a person who once wrote in a private ask's thread that
+  thread and their marks on it, until row security covers those lists.
 time: 2026-12-19T00:12:56Z
 custom:
     Issue: INFRA-6168

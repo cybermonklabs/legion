@@ -718,9 +718,9 @@ const askOwnerForTransitionQuery = `
 
 // loadAskOwnerForTransition refuses a missing identity before the owner's closed-state check.
 // readTransitionAsk resolves the canonical event id after the caller locks the owner. An ask its
-// request's caller does not read (hidesAsk) answers pgx.ErrNoRows, as an id no ask has.
+// request's caller does not read (hidesID) answers pgx.ErrNoRows, as an id no ask has.
 func (s *server) loadAskOwnerForTransition(ctx context.Context, tx pgx.Tx, askID string) (owner, error) {
-	if hidesAsk(ctx, askID) {
+	if hidesID(ctx, askID) {
 		return owner{}, pgx.ErrNoRows
 	}
 	var issueKey, artifactID, missingIdentityOf *string

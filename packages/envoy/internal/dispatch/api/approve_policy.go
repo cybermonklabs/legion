@@ -338,7 +338,7 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 
 // askKind reads the kind of the ask id names, and pgx.ErrNoRows where no ask has that id: the kind
 // alone, so a check that needs no more loads neither the ask's answer nor its content. An id that
-// is no uuid names no ask and is not read, and an ask its request's caller does not read (hidesAsk)
+// is no uuid names no ask and is not read, and an ask its request's caller does not read (hidesID)
 // answers as one no ask has, once the pool a missing ask is read on is ready.
 func (s *server) askKind(ctx context.Context, id string) (string, error) {
 	if _, err := uuid.Parse(id); err != nil {
@@ -348,7 +348,7 @@ func (s *server) askKind(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if hidesAsk(ctx, id) {
+	if hidesID(ctx, id) {
 		return "", pgx.ErrNoRows
 	}
 	var kind string

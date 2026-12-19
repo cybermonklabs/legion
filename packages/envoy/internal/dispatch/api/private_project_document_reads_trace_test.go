@@ -22,10 +22,10 @@ import (
 )
 
 // hiddenDocumentStatements is the statements a server sends on the context of a request the
-// document check marked with a document its caller does not read (hidesDocument), installed on
-// every connection of the server (testServerOptions.tracer): each statement sent on such a context,
-// and those of them whose text or any argument names the marked document, by its id in any
-// spelling or by its address (ref_key).
+// document check marked with a document its caller does not read (hidesID), installed on every
+// connection of the server (testServerOptions.tracer): each statement sent on such a context, and
+// those of them whose text or any argument names the marked document, by its id in any spelling or
+// by its address (ref_key).
 type hiddenDocumentStatements struct {
 	mu      sync.Mutex
 	address string
@@ -33,10 +33,20 @@ type hiddenDocumentStatements struct {
 	naming  []string
 }
 
+// markedID is the id ctx carries the hidden mark of (markPathIDHidden), and "" where it carries
+// none.
+func markedID(ctx context.Context) string {
+	held, _ := ctx.Value(hiddenKey{}).(hiddenNames)
+	if len(held.ids) == 0 {
+		return ""
+	}
+	return held.ids[0]
+}
+
 // heard records sql and its arguments where ctx carries the document check's mark.
 func (trace *hiddenDocumentStatements) heard(ctx context.Context, sql string, args []any) {
-	marked, ok := ctx.Value(hiddenDocumentKey{}).(string)
-	if !ok {
+	marked := markedID(ctx)
+	if marked == "" {
 		return
 	}
 	id := strings.ReplaceAll(marked, "-", "")
@@ -131,7 +141,7 @@ func (rig *privateDocumentRig) hiddenStatementFaults(t *testing.T, trace *hidden
 		handler, reached, marked := route.Handler, false, ""
 		route.Handler = func(w http.ResponseWriter, r *http.Request) {
 			reached = true
-			marked, _ = r.Context().Value(hiddenDocumentKey{}).(string)
+			marked = markedID(r.Context())
 			handler(w, r)
 		}
 		mux := http.NewServeMux()
@@ -196,7 +206,7 @@ func (rig *privateDocumentRig) hiddenStatementFaults(t *testing.T, trace *hidden
 // (targetWildcard), test hooks out, sent the private project's document by every credential that
 // does not read the project (deniedCallers, credentialCallers), its id in each spelling Postgres
 // reads as that id, with each of the walk's bodies (hiddenStatementFaults), reaches its handler,
-// marked (markDocumentHidden), exactly where the same request of a document that does not exist
+// marked (markPathIDHidden), exactly where the same request of a document that does not exist
 // reaches it, and on each route at least one request does; and no statement sent on that request's
 // context names the document, by its id in any spelling or by its address
 // (hiddenDocumentStatements): every read of the document the handler makes goes through the read by
@@ -277,7 +287,7 @@ func TestAHiddenDocumentsHandlerReadsNothingOfIt(t *testing.T) {
 // hands to the hidden document's answer (hiddenDocumentAnswer) with an {id} Postgres reads as no
 // uuid (postgresUUID) does not reach the handler and is answered 404, as that route answers a
 // missing document (missingDocumentAnswer). The check fails closed rather than hand the handler a
-// mark that names no id (markDocumentHidden), whose read by id would then find the document. The
+// mark that names no id (markedByID), whose read by id would then find the document. The
 // by-id text read answers 404 ARTIFACT_TEXT_NOT_FOUND in a removed document's words, never the
 // ARTIFACT_NOT_FOUND on which a page of the release before deletes its saved edits, and GET
 // /api/v1/artifacts/{id} keeps its own ARTIFACT_NOT_FOUND.
