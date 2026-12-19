@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # The dependency cache of the Jobs of scripts/e2e/structural-witness-job.sh: a restore of a cache
 # object, the content check of a checkout object, and a write of an object where it is absent.
-# Sourced, never run: it defines the structural_witness_cache_* functions,
-# structural_witness_verify_checkout, structural_witness_bun_cache_name and
+# Sourced, never run: it defines structural_witness_bounded, the structural_witness_cache_*
+# functions, structural_witness_verify_checkout, structural_witness_bun_cache_name and
 # structural_witness_browsers_name. The driver writes its text into each Job's script, after
 # scripts/e2e/lib/dispatch-driver.sh's and ahead of the script itself, since a Job restores the
 # cache before it holds a checkout; structural-witness-cache.test.ts runs it over crafted objects.
@@ -12,19 +12,20 @@
 # SWJ_CACHE_PREFIX, SWJ_CACHE_PINS and SWJ_CACHE_READ_UNPINNED, and the functions
 # structural_witness_storage_curl, structural_witness_storage_name and structural_witness_step.
 
-# structural_witness_cache_bounded <command...>: the command, stopped once it has run
-# CACHE_COMMAND_SECONDS, with its status, which is 124 or 137 where it was stopped; it logs the
-# stop. timeout --foreground stays in the caller's process group, which the step's stop signals,
-# and runs a shell there that starts the command in a group of its own. Any TERM that shell gets,
-# from timeout at the bound or from the step's stop, it passes to the command's group, with a KILL
-# 5 s later where the group still runs, so either ends what the command started too, as the zstd
-# that tar runs. A plain timeout leads a group of its own, which the step's stop never reaches.
-structural_witness_cache_bounded() {
-  local rc=0
+# structural_witness_bounded <seconds> <command...>: the command, stopped once it has run
+# <seconds>, with its status, which is 124 or 137 where it was stopped. timeout --foreground stays
+# in the caller's process group, which the step's stop signals, and runs a shell there that starts
+# the command in a group of its own. Any TERM that shell gets, from timeout at the bound or from
+# the step's stop, it passes to the command's group, with a KILL 5 s later where the group still
+# runs, so either ends what the command started too, as the zstd that tar runs or a git that go
+# runs. A plain timeout leads a group of its own, which the step's stop never reaches.
+structural_witness_bounded() {
+  local seconds=$1
+  shift
   # <&0 keeps the caller's stdin, which the command may read as a pipe, for the background job:
   # bash gives a background job /dev/null where job control is off.
   # shellcheck disable=SC2016 # the inner shell's own variables
-  timeout --foreground -k 10 "$CACHE_COMMAND_SECONDS" bash -c '
+  timeout --foreground -k 10 "$seconds" bash -c '
     end() {
       [ -n "$!" ] || exit 143
       kill -TERM -- "-$!" 2> /dev/null
@@ -38,7 +39,13 @@ structural_witness_cache_bounded() {
     trap end TERM
     set -m
     "$@" <&0 &
-    wait "$!"' bounded "$@" || rc=$?
+    wait "$!"' bounded "$@"
+}
+# structural_witness_cache_bounded <command...>: structural_witness_bounded at
+# CACHE_COMMAND_SECONDS, which logs the stop.
+structural_witness_cache_bounded() {
+  local rc=0
+  structural_witness_bounded "$CACHE_COMMAND_SECONDS" "$@" || rc=$?
   case "$rc" in
     124) echo "$1 did not end within $CACHE_COMMAND_SECONDS s, so it was stopped" >&2 ;;
     137) echo "$1 was killed" >&2 ;;

@@ -148,13 +148,16 @@ function leftRunning(file: string, name: string): boolean {
   return alive.length > 0;
 }
 
-type Fetch = "stalls" | "fetches" | "fails";
+type Fetch = "stalls" | "spawns" | "fetches" | "fails";
 /** A `go` whose `go list` calls answer in turn as `fetches` says, the last answer every call after,
  *  each call a line of <work>/go-lists with its directory and GOTOOLCHAIN, and a stalled one as
- *  `stallingGo`'s; and whose `go build` writes its -o file, each call a line of <work>/go-builds. */
+ *  `stallingGo`'s; one that spawns starts a child, as go starts a git, which adds its pid to
+ *  <work>/child.pid and stalls as `<name>-child`, and waits for it; and whose `go build` writes
+ *  its -o file, each call a line of <work>/go-builds. */
 function goFetching(work: string, name: string, fetches: Fetch[]): string {
   const answer: Record<Fetch, string> = {
     stalls: stallingGo(work, name).go.replace("\n", "; "),
+    spawns: `bash -c 'echo $$ >> ${join(work, "child.pid")}; exec -a ${name}-child sleep 600' & wait`,
     fetches: "echo 'go: downloading example.com/m v1.0.0' >&2; exit 0",
     fails: "echo 'verifying example.com/m@v1.0.0: checksum mismatch' >&2; exit 1",
   };
@@ -231,6 +234,20 @@ for (const step of builds) {
     expect(built(work, step)).toBe(true);
   });
 
+  test(`a ${step} whose fetch's go starts a child that stalls ends both at the attempt's bound`, () => {
+    const work = scratch(`${step}-fetch-child`);
+    const name = `fetch-go-${step}`;
+    const result = run(work, goFetching(work, name, ["spawns", "fetches"]), buildAt(step, 30, 2));
+    expect(lines(join(work, "child.pid"))).toHaveLength(1);
+    expect(leftRunning(join(work, "child.pid"), `${name}-child`)).toBe(false);
+    expect(result.out).toContain(`${step}=0`);
+    expect(result.log(step)).toContain(
+      "== the module fetch did not end within 2 s (attempt 1 of 3)"
+    );
+    expect(lines(join(work, "go-lists"))).toEqual([fetchLine(work, step), fetchLine(work, step)]);
+    expect(built(work, step)).toBe(true);
+  });
+
   test(`a ${step} whose module fetch stalls every time ends after three attempts, as 124, unbuilt`, () => {
     const work = scratch(`${step}-fetch-stalls`);
     const name = `stalled-fetch-${step}`;
@@ -265,6 +282,19 @@ for (const step of builds) {
     expect(built(work, step)).toBe(true);
   });
 }
+
+test("control: a bare timeout --foreground leaves the child that the stand-in go starts", () => {
+  const work = scratch("fetch-child-control");
+  const name = "fetch-go-control";
+  const result = run(
+    work,
+    goFetching(work, name, ["spawns"]),
+    'timeout --foreground -k 10 2 go list -deps ./cmd/dispatch > /dev/null 2>&1; echo "returned $?"'
+  );
+  expect(result.out).toContain("returned 124");
+  expect(lines(join(work, "child.pid"))).toHaveLength(1);
+  expect(leftRunning(join(work, "child.pid"), `${name}-child`)).toBe(true);
+});
 
 /** A bun whose installs print and exit as `answers` says, one a call, counted in <work>/bun-calls. */
 function bunAnswering(work: string, answers: { out: string; code: number }[]): string {

@@ -920,13 +920,14 @@ structural_witness_base_objects() {
 GO_FETCH_SECONDS=120
 GO_FETCH_ATTEMPTS=3
 # structural_witness_go_fetch: the modules of ./cmd/dispatch in the current directory fetched, or
-# 124 where every attempt ran out. --foreground keeps each attempt in the step's process group, so
-# that the step's own stop ends it too.
+# 124 where every attempt ran out. Each attempt runs under structural_witness_bounded
+# (lib/structural-witness-cache.sh), so its bound and the step's own stop each end it with what go
+# started, a git for a module the proxy does not hold among them.
 structural_witness_go_fetch() {
   local attempt=1 rc
   while :; do
     rc=0
-    timeout --foreground -k 10 "$GO_FETCH_SECONDS" go list -deps ./cmd/dispatch > /dev/null || rc=$?
+    structural_witness_bounded "$GO_FETCH_SECONDS" go list -deps ./cmd/dispatch > /dev/null || rc=$?
     case $rc in
       0) return 0 ;;
       124 | 137) echo "== the module fetch did not end within $GO_FETCH_SECONDS s (attempt $attempt of $GO_FETCH_ATTEMPTS)" ;;
