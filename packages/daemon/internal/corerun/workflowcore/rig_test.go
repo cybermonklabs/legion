@@ -49,7 +49,9 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	os.Exit(testpg.Main("legion_workflowcore_test", m.Run))
+	code := testpg.Main("legion_workflowcore_test", m.Run)
+	fmt.Fprintln(os.Stderr, workflowcore.SpikeStepReport())
+	os.Exit(code)
 }
 
 // issueKey is the one issue each test seeds, a root of its own tree, at generation 7 of the default

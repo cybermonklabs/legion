@@ -24,6 +24,13 @@ void lean_initialize_thread(void);
 lean_object* initialize_cores_Cores_Daemon_WorkflowLink(uint8_t builtin);
 lean_object* cores_daemon_workflow_load(lean_object* bytes);
 lean_object* cores_daemon_workflow_step(lean_object* run, lean_object* bytes);
+lean_object* cores_daemon_workflow_step_fault_no_owner_check(lean_object* run, lean_object* bytes);
+
+// ls_fault makes the composed step the planted comparison fault of Faults/WorkflowCompare.lean (no
+// owner check after a work point): spike control, LEANSTEP_STEP=no_owner_check, to show that a suite
+// run on the Lean step can see a Lean-side difference.
+static int ls_fault;
+static void ls_set_fault(int on) { ls_fault = on; }
 lean_object* cores_workflow_load(lean_object* bytes);
 lean_object* cores_workflow_step(lean_object* state, lean_object* bytes);
 
@@ -88,7 +95,7 @@ typedef lean_object* (*ls_step_fn)(lean_object*, lean_object*);
 static int ls_step(int composed, const void* s, size_t ns, const void* e, size_t ne, lean_object** out) {
 	ls_thread();
 	ls_load_fn load = composed ? cores_daemon_workflow_load : cores_workflow_load;
-	ls_step_fn step = composed ? cores_daemon_workflow_step : cores_workflow_step;
+	ls_step_fn step = composed ? (ls_fault ? cores_daemon_workflow_step_fault_no_owner_check : cores_daemon_workflow_step) : cores_workflow_step;
 	lean_object* loaded = load(ls_bytes(s, ns));
 	if (lean_is_scalar(loaded)) return 1;
 	lean_object* st = lean_ctor_get(loaded, 0);
@@ -115,6 +122,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/sjawhar/legion/daemon/internal/core/daemon"
@@ -126,7 +134,11 @@ import (
 var (
 	initOnce sync.Once
 	initErr  error
+	calls    atomic.Int64
 )
+
+// Calls is how many steps the Lean code answered in this process.
+func Calls() int64 { return calls.Load() }
 
 // Init initialises the Lean runtime and the module once per process.
 func Init() error {
@@ -134,6 +146,9 @@ func Init() error {
 		plain := C.int(0)
 		if os.Getenv("LEANSTEP_INIT") == "plain" {
 			plain = 1
+		}
+		if os.Getenv("LEANSTEP_STEP") == "no_owner_check" {
+			C.ls_set_fault(1)
 		}
 		if C.ls_init(plain) == 0 {
 			initErr = errors.New("leanstep: the initializer of Cores.Daemon.WorkflowLink failed")
@@ -167,6 +182,7 @@ func stepBytes(composed bool, state, event []byte) ([]byte, error) {
 	default:
 		return nil, errors.New("leanstep: the Lean step did not decode the event")
 	}
+	calls.Add(1)
 	b := C.GoBytes(unsafe.Pointer(C.ls_data(out)), C.int(C.ls_size(out)))
 	C.ls_dec(out)
 	return b, nil
