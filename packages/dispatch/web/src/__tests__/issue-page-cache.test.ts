@@ -2,7 +2,8 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
+import { http } from "msw";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import * as ts from "typescript";
@@ -14,12 +15,15 @@ import { issuePageQuery, issueQuery } from "../api/queries";
 import { DispatchQueryClient } from "../api/query-client";
 import { refreshQueries } from "../api/query-refresh";
 import type { ArchitectureTree, IssueDetails } from "../api/types";
+import { ThreadBody } from "../features/inbox/ThreadBody";
 import { answeredLooks, cachedLook, cacheOf, shownOn } from "../features/issue/issue-field-looks";
 import { IssuePageReadContext, useIssueRead } from "../features/issue/issue-page-read";
 import { useIssueComponents } from "../features/issue/useIssueComponents";
 import { issue as fixture, specArtifact } from "../features/margin/margin-fixture";
 import { useRecordRecents } from "../features/search/recents";
+import { replyRow } from "../features/threads/replies-fixture";
 import { listFiles } from "./composer-census/program";
+import { answerRequests } from "./network";
 import { answerIssuePatches } from "./send-answers";
 
 const WEB_SRC = join(import.meta.dir, "..");
@@ -949,6 +953,70 @@ describe("IssueCacheReaderWriterInventory", () => {
       })
     );
     expect(client.getQueryState(["references", "questions", docId])?.isInvalidated).toBe(true);
+  });
+
+  test("the Inbox's thread body sends no referenced_by_count parameter of any value", async () => {
+    // The issue read is answered where it reaches the network, so the request is read as the
+    // thread body sent it, whatever helper built it.
+    const issueReads: URL[] = [];
+    answerRequests(
+      http.get("/api/v1/issues/:key", ({ request }) => {
+        issueReads.push(new URL(request.url));
+        return Response.json(fixture);
+      })
+    );
+    const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+    const listIssueMessages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
+    const onIssue = { issue: { key: fixture.key, title: fixture.title } };
+
+    try {
+      for (const thread of [
+        replyRow("comment-1", onIssue),
+        replyRow("message-1", {
+          ...onIssue,
+          kind: "message",
+          ref: `/issues/${fixture.key}?message=message-1`,
+        }),
+      ]) {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+        const readsBefore = issueReads.length;
+        render(
+          createElement(
+            MemoryRouter,
+            null,
+            createElement(QueryClientProvider, { client }, createElement(ThreadBody, { thread }))
+          )
+        );
+        try {
+          await waitFor(() =>
+            expect(client.getQueryData<IssueDetails>(["issue", fixture.key])?.key).toBe(fixture.key)
+          );
+          expect(
+            issueReads.length,
+            `the ${thread.kind} thread body sent no read of ${fixture.key}`
+          ).toBeGreaterThan(readsBefore);
+          expect(
+            client
+              .getQueryCache()
+              .findAll({ queryKey: ["issue", fixture.key, "page"] })
+              .map((query) => query.queryKey),
+            `the ${thread.kind} thread body filled an issue page's cache entry`
+          ).toEqual([]);
+        } finally {
+          cleanup();
+        }
+      }
+      expect(
+        issueReads
+          .filter((url) => url.searchParams.has("referenced_by_count"))
+          .map((url) => `${url.pathname}${url.search}`),
+        "the Inbox's thread body sent its issue read with a referenced_by_count parameter"
+      ).toEqual([]);
+    } finally {
+      listComments.mockRestore();
+      listIssueMessages.mockRestore();
+    }
   });
 });
 
