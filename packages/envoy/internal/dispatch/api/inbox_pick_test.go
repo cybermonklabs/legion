@@ -115,7 +115,7 @@ func TestLandingNamesTheRowTheInboxOpens(t *testing.T) {
 		{"the address's item opens the row it names", url.Values{"assignee": {"everyone"}, "item": {older}, "column": {"1"}}, &older},
 		{"an agent's asks open the newest of them", url.Values{"assignee": {"everyone"}, "agent": {session}, "column": {"1"}}, &newer},
 		{"another agent's asks open none", url.Values{"assignee": {"everyone"}, "agent": {"session-fedcba9876543210"}, "column": {"1"}}, nil},
-		{"the Dismissed view of a reader who dismissed nothing opens none", url.Values{"assignee": {"everyone"}, "show": {"dismissed"}, "column": {"1"}}, nil},
+		{"Done of a reader who dismissed nothing opens none", url.Values{"assignee": {"everyone"}, "show": {"done"}, "column": {"1"}}, nil},
 		{"without column=1 the landing runs no pick", url.Values{"assignee": {"everyone"}}, nil},
 		{"without column=1 even an address with item opens nothing", url.Values{"assignee": {"everyone"}, "item": {older}}, nil},
 	} {
