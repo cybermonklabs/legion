@@ -5,7 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { ColumnsMenu } from "./ColumnsMenu";
 import { COLUMN_WIDTH_STEP, type ColumnsMenuEntry, ColumnWidthRows } from "./column-width-rows";
-import { createHeadlessTable, getCoreRowModel } from "./DataTable";
+import { getCoreRowModel } from "./DataTable";
+import { createHeadlessTable } from "./markdown-table-model";
 
 interface SampleRow {
   readonly id: string;

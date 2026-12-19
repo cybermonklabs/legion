@@ -1,4 +1,4 @@
-import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-marks";
+import { SHARED_FRAME_MARKS } from "@legion/proof-editor/table-frame-shared-marks";
 import { type RefObject, useEffect, useRef } from "react";
 
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
@@ -152,7 +152,7 @@ const KEYED_CONTROLS = [
  *  box of a Markdown table's frame (`components/MarkdownTableFrame.tsx`), which **Search and
  *  filter** opens in the line above the table. Typed keys are the field's own, `f` among them, so
  *  a field is the last stop, and Escape gives the row back, as from any control inside a row. */
-const ROW_FIELDS = `[${TABLE_FRAME_MARKS.bar}] input`;
+const ROW_FIELDS = `[${SHARED_FRAME_MARKS.bar}] input`;
 
 /** An option list's trigger, which the keymap reads as a control that takes typed keys
  *  (`isEditableTarget`). Inside a row - a Markdown table's column filter - it leaves a typed

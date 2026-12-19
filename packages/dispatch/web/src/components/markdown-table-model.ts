@@ -4,19 +4,14 @@ import type {
   ColumnFiltersState,
   FilterFn,
   OnChangeFn,
+  RowData,
   SortingState,
   Table,
   TableOptions,
 } from "@tanstack/react-table";
 import { useState } from "react";
 
-import {
-  createHeadlessTable,
-  getCoreRowModel,
-  getFilteredRowModel,
-  getSortedRowModel,
-  setHeadlessTableOptions,
-} from "./DataTable";
+import { createTable, getCoreRowModel, getFilteredRowModel, getSortedRowModel } from "./DataTable";
 import type { MarkdownTableRow, ParsedMarkdownTable } from "./markdown-table-cells";
 import type { MarkdownTableViewState } from "./markdown-table-state";
 
@@ -34,6 +29,35 @@ export const LIST_FILTER_LIMIT = 20;
 
 /** One collator for every sort: numbers in a text read as numbers, and case is not read. */
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+/** Sets a headless table's options as `useReactTable` sets them at each render: `options` over
+ *  the ones it had, and `options.state` over the table's initial state. */
+function setHeadlessTableOptions<TData extends RowData>(
+  table: Table<TData>,
+  options: TableOptions<TData>
+): void {
+  table.setOptions((previous) => ({
+    ...previous,
+    ...options,
+    state: { ...table.initialState, ...options.state },
+  }));
+}
+
+/** Creates a headless TanStack table instance outside React hooks, as this model builds one,
+ *  initializing its default state slices before applying `options.state`; the factory comes
+ *  through `DataTable.tsx`, the web app's one value-import seam for `@tanstack/react-table`. */
+export function createHeadlessTable<TData extends RowData>(
+  options: TableOptions<TData>
+): Table<TData> {
+  const table = createTable<TData>({
+    onStateChange: () => {},
+    renderFallbackValue: null,
+    state: {},
+    ...options,
+  });
+  setHeadlessTableOptions(table, options);
+  return table;
+}
 
 /** A body row as the model holds it: its cells, and the same cells in lower case for the search
  *  and the text filters. */

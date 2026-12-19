@@ -30,7 +30,8 @@ import {
   updateTableView,
   useMarkdownTableView,
 } from "./markdown-table-state";
-import { TableResizeEdge, TableSortButton } from "./TableHeaderControls";
+import { TableResizeEdge } from "./TableHeaderControls";
+import { TableSortButton } from "./TableSortButton";
 import { TABLE_SCROLL_LABEL } from "./table-scroll-label";
 
 /**
@@ -650,7 +651,6 @@ function LiveFrame({
                 <TableSortButton
                   ariaLabel={`Sort by ${column.label}`}
                   direction={sortColumn === column.key ? (sortDesc ? "desc" : "asc") : false}
-                  iconOnly
                   onClick={() =>
                     update((current) => ({ ...current, sort: nextSort(current.sort, column.key) }))
                   }

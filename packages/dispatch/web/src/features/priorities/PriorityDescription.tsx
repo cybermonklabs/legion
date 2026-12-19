@@ -380,7 +380,7 @@ export function PriorityDescription({
   const why = useId();
   // Each table in the frame of its controls. The description is drawn by a load that mints its
   // block ids afresh, so its tables' views are kept by their places in it.
-  const { editorOptions: tableFrameOptions, frames: tableFrames } = useEditorTableFrames({
+  const { frames: tableFrames, framesKey: tableFramesKey } = useEditorTableFrames({
     stableBlockIds: false,
     stateKeyPrefix: `priority:${priorityId}`,
     takesEdits: writes,
@@ -427,7 +427,7 @@ export function PriorityDescription({
         user: { color: colorForLogin(login), name: login },
         watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
         ydoc: doc,
-        ...tableFrameOptions(),
+        tableFrames: tableFramesKey,
       });
       handle = created;
       if (!mounted) {
@@ -476,7 +476,7 @@ export function PriorityDescription({
       ydoc?.destroy();
       setEditor(undefined);
     };
-  }, [createEditor, drawn, login, queryClient, tableFrameOptions]);
+  }, [createEditor, drawn, login, queryClient, tableFramesKey]);
 
   // The documents' editor is named "Document editor"; this one is named for the description it
   // holds, says it is read-only where the reader does not write in it, and is described by the

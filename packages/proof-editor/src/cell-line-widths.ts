@@ -31,7 +31,7 @@
  * composition's end: nothing is put in the editor's DOM meanwhile.
  */
 
-import { TABLE_FRAME_MARKS } from "./table-frame-marks";
+import { SHARED_FRAME_MARKS } from "./table-frame-shared-marks";
 
 /** The custom property a body's cell holds its one-line width in, in pixels. */
 const CELL_LINE = "--proof-cell-line";
@@ -98,7 +98,7 @@ export function editorCellLineBox(document: Document): HTMLElement {
 /** A framed header's controls are not authored blocks and must never enter the width copies. */
 function cellContent(cell: HTMLTableCellElement): Element {
   const text = cell.firstElementChild?.firstElementChild;
-  return text?.hasAttribute(TABLE_FRAME_MARKS.headerText) ? text : cell;
+  return text?.hasAttribute(SHARED_FRAME_MARKS.headerText) ? text : cell;
 }
 
 /** The editor's box at the end of a cell's authored content, where it drew one. */
@@ -113,7 +113,7 @@ function reads(lines: CellLines, cell: HTMLTableCellElement): boolean {
   return (
     lines.host === "body" ||
     editorBox(cellContent(cell)) !== undefined ||
-    cell.closest(`tbody[${TABLE_FRAME_MARKS.projected}]`) !== null
+    cell.closest(`tbody[${SHARED_FRAME_MARKS.projected}]`) !== null
   );
 }
 
@@ -269,7 +269,7 @@ function readWaitingCells(): void {
     if (
       editor === undefined &&
       lines.host === "editor" &&
-      cell.closest(`tbody[${TABLE_FRAME_MARKS.projected}]`) === null
+      cell.closest(`tbody[${SHARED_FRAME_MARKS.projected}]`) === null
     ) {
       continue;
     }

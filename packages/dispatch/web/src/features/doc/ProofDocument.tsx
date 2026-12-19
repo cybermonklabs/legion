@@ -557,7 +557,7 @@ export function ProofDocument({
   // Each table in the frame of its controls, its view kept by the table's block id, which the
   // document's collaborative blocks keep across a build of the editor, or, inside the block of
   // the row this editor is drawn for, by its place among that block's tables (`rowTables`).
-  const { editorOptions: tableFrameOptions, frames: tableFrames } = useEditorTableFrames({
+  const { frames: tableFrames, framesKey: tableFramesKey } = useEditorTableFrames({
     row: rowTables,
     stableBlockIds: true,
     stateKeyPrefix: `artifact:${artifact.id}:live`,
@@ -1446,7 +1446,7 @@ export function ProofDocument({
                 },
                 undo,
                 ydoc: connection.doc,
-                ...tableFrameOptions(),
+                tableFrames: tableFramesKey,
               })
                 .then((handle) => {
                   // An editor created for a connection a refusal has since torn down, or for an
@@ -1497,7 +1497,7 @@ export function ProofDocument({
     page,
     pendingWaiter,
     queryClient,
-    tableFrameOptions,
+    tableFramesKey,
     undo,
     whenSent,
   ]);

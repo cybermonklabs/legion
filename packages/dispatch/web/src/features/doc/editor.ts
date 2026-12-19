@@ -11,11 +11,12 @@ import type { BlockSchema } from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { requestCodeHighlighting } from "../refs/code-highlighting";
 import { gitHubSnippetPreviews } from "../refs/github-snippets";
-import { loadTablePart } from "../refs/markdown-engine";
+import { loadedTablePart, loadTablePart } from "../refs/markdown-engine";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { RequirementSlots } from "./ask-block";
 import { editorAttributes } from "./editor-attributes";
+import type { EditorFramesKey } from "./editor-table-frames";
 import type { WatchPicture } from "./picture-view";
 import type { AskBlockHost } from "./typed-block-drawing";
 
@@ -44,7 +45,7 @@ declare global {
 /** The editor as `createEditor` hands it to its host before the build (`onConstructed`); `bind`
  *  stays `createEditor`'s own. */
 export type EditorConstruction = Omit<ProofEditorConstruction, "bind">;
-export type EditorOptions = CreateProofEditorOptions & {
+export type EditorOptions = Omit<CreateProofEditorOptions, "tableFrame"> & {
   /** Which block hosts a thread, and who to tell when its slot comes and goes, for the
    *  `AnchoredBlockView` `installTypedBlocks` mounts below. The reading pane passes one; a
    *  document's own page passes none, and then no such view is installed at all. */
@@ -67,6 +68,10 @@ export type EditorOptions = CreateProofEditorOptions & {
    *  live spec are drawn in. The Spec panel's document passes one; every other editor passes
    *  none, and then a requirement draws as every other typed block does. */
   requirementSlots?: RequirementSlots;
+  /** The key of the frames of the editor's tables (`useEditorTableFrames`): each build reports
+   *  its tables there, through the `tableFrame` the table part makes for it
+   *  (`editorTableFrame`). An editor given none draws each table in ProseMirror's own view. */
+  tableFrames?: EditorFramesKey;
   /** What a version-less picture's latest version is read through, for the `image` node view
    *  `installTypedBlocks` mounts below. The reading is the page's (`watchPicturePath`, bound to
    *  its query client), so a picture shares one summary read with the links and cards beside it;
@@ -93,15 +98,18 @@ export const createEditor: CreateEditor = async (root, options) => {
         import("@legion/proof-editor"),
         import("./ask-block"),
         import("@legion/proof-editor/style.css"),
-        // The editor draws each table's resting line as it builds, from the table part.
+        // An editor's tables are framed by the table part as it builds (`editorTableFrame`).
         loadTablePart(),
       ])
     );
+  // Each build reports its tables to the frames of its host's hook (`useEditorTableFrames`).
+  const tableFrame = options.tableFrames && loadedTablePart().editorTableFrame(options.tableFrames);
   // `createProofEditor`'s two phases, run here so the caller holds the construction between
   // them (`onConstructed`).
   const construction = await constructProofEditor(root, {
     scrollerLabels: SCROLLER_LABELS,
     ...options,
+    tableFrame,
     beforeBuild: (view) => {
       installTypedBlocks(
         view,
@@ -113,7 +121,7 @@ export const createEditor: CreateEditor = async (root, options) => {
         options.requirementSlots,
         // The table frames' views go in the same direct map, so no view of the pane's thread
         // takes their place (`installTypedBlocks`).
-        options.tableFrame === undefined ? undefined : { views: tableFrameNodeViews(view) }
+        tableFrame === undefined ? undefined : { views: tableFrameNodeViews(view) }
       );
       options.beforeBuild?.(view);
     },

@@ -4,7 +4,6 @@ import {
   type ProseMirrorNode,
 } from "@legion/proof-editor/display";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
-import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-marks";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   lazy,
@@ -20,7 +19,6 @@ import { createPortal } from "react-dom";
 
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
-import type { MarkdownTableFrameHost } from "../../components/markdown-table-frame-host";
 import type { PaintedTables } from "../../components/markdown-table-paint";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import {
@@ -38,7 +36,6 @@ import { drawGitHubSnippets } from "./github-snippets";
 import { useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
-  loadedEngine,
   loadedTablePart,
   type MarkdownEngine,
   type MarkdownRendering,
@@ -75,9 +72,6 @@ const NO_ANCHORS: readonly ReferenceAnchor[] = [];
 const NO_PICTURES: readonly PictureAnchor[] = [];
 /** The same, for a body with no decision card to mount. */
 const NO_ASK_HOSTS: readonly AskBlockHost[] = [];
-
-/** The same, for a paint that framed no table. */
-const NO_TABLES: PaintedTables = { copies: [], hosts: [] };
 
 /** A running watch of an element's table cells' one-line widths (`drawCellLineWidths`). */
 interface CellLineWatch {
@@ -720,11 +714,9 @@ export function useRenderedMarkdown(
   const anchoredReferences = useRef<ReferenceLinking | undefined>(undefined);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
-  const [tables, setTables] = useState<PaintedTables>(NO_TABLES);
+  const [tables, setTables] = useState<PaintedTables>();
   /** The tables of the last complete paint, read when a repaint carries their containers over. */
-  const drawnTables = useRef<PaintedTables>(NO_TABLES);
-  /** How many paints have landed here, which each table host's `revision` is. */
-  const tablePaints = useRef(0);
+  const drawnTables = useRef<PaintedTables>(undefined);
   const [isFallback, setIsFallback] = useState(false);
   const [isPending, setIsPending] = useState(false);
   /** The last complete formatted source in the element. */
@@ -816,18 +808,17 @@ export function useRenderedMarkdown(
     function showSource(): void {
       element.replaceChildren(document.createTextNode(markdown));
       setAskHosts(NO_ASK_HOSTS);
-      drawnTables.current = NO_TABLES;
-      setTables(NO_TABLES);
+      drawnTables.current = undefined;
+      setTables(undefined);
       setAnchors(portalAnchors(element, decorate, references, host, { wholeText }));
     }
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
       drawing.current?.();
       drawing.current = undefined;
-      let focusedControl =
-        drawnTables.current.hosts.length === 0
-          ? null
-          : loadedTablePart().focusedFrameControl(drawnTables.current.hosts);
+      // Read before the paint takes a frame's controls off the page, so a repaint gives the focus
+      // back to the one that held it (`paintedTables`).
+      let focused = document.activeElement;
       const replacesPending = wasPending.current;
       if (runner === undefined) wasPending.current = owed();
       const first =
@@ -880,36 +871,22 @@ export function useRenderedMarkdown(
         // Collect reference and picture anchors before moving carried-over React frame controls
         // into the element, so the link pass and `decorate` never walk React's children in them.
         const anchors = prepared ?? portalAnchors(element, decorate, references, host);
-        // A host that is one control itself - a link, a button - holds no control of a frame's.
-        // The frames are read off the element itself once the paint is in it, the frames a
-        // preserving paint kept as well as those it put in.
-        tablePaints.current += 1;
-        const swapped = new Map<HTMLElement, HTMLElement>();
-        // Only a paint that framed a table reads the table's code (`loadedTablePart`).
-        const nextTables =
-          tableKey === undefined ||
-          !hostLinksReferences(host) ||
-          element.querySelector(`[${TABLE_FRAME_MARKS.frame}]`) === null
-            ? NO_TABLES
-            : (loadedTablePart().collectTables(
+        // The tables this paint framed, read off the element once the paint is in it, with the
+        // controls of the last paint's carried over (`paintedTables`, the table part's).
+        drawnTables.current =
+          tableKey === undefined
+            ? undefined
+            : loadedTablePart().paintedTables(
                 element,
                 parsed,
+                engine,
                 tableKey,
-                tablePaints.current,
-                drawnTables.current.hosts,
-                swapped
-              ) ?? NO_TABLES);
-        if (swapped.size > 0 && blockPaint.current?.element === element) {
-          blockPaint.current = {
-            ...blockPaint.current,
-            outlets: loadedTablePart().movedOutlets(blockPaint.current.outlets, swapped),
-          };
-        }
-        if (focusedControl !== null) {
-          loadedTablePart().restoreFrameFocus(focusedControl, element);
-        }
-        drawnTables.current = nextTables;
-        setTables(nextTables);
+                host,
+                drawnTables.current,
+                blockPaint,
+                focused
+              );
+        setTables(drawnTables.current);
         setAnchors(anchors);
         const stopHighlighting = drawCodeHighlights(element);
         // After the highlighter's pass, so a snippet that draws from a kept answer here colours
@@ -1005,14 +982,9 @@ export function useRenderedMarkdown(
         const outlets = paintOutlets(prepared);
         // A table frame's controls are React's, drawn into the frame's own parts: a frame this
         // paint keeps keeps them, and its rows are compared and patched as any other node.
-        for (const part of loadedTablePart().frameControlParts(draft)) {
-          outlets.set(part, { opaque: true });
-        }
+        loadedTablePart().opaqueFrameControls(draft, outlets);
         yield;
-        focusedControl =
-          drawnTables.current.hosts.length === 0
-            ? null
-            : loadedTablePart().focusedFrameControl(drawnTables.current.hosts);
+        focused = document.activeElement;
         reconciling = true;
         const kept = yield* reconcileMarkdown(
           element,
@@ -1127,18 +1099,6 @@ export function useRenderedMarkdown(
     return registerBodyReferences(element, referenceAnchors);
   }, [referenceAnchors, root]);
 
-  // Every table the element framed goes to the page's one copy handler for framed tables while
-  // the element is on the page (`copyShownTables`), so a copy that covers one writes what it
-  // shows wherever the selection starts, before the page's copy of references reads it.
-  useLayoutEffect(() => {
-    const element = root.current;
-    if (element === null || tables.copies.length === 0) {
-      return;
-    }
-    const { copies } = tables;
-    return loadedTablePart().registerFramedTables(element, () => copies, loadedEngine);
-  }, [root, tables]);
-
   const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
 
   return {
@@ -1146,47 +1106,52 @@ export function useRenderedMarkdown(
     isFallback,
     isPending,
     portals: [
-      ...anchorPortals(portals.references, portals.pictures, pictures, { retained: preserving }),
+      ...anchorPortals(portals.references, portals.pictures, pictures, preserving),
       ...(Card === undefined
         ? []
         : askHosts.map((host) => (
             <Card host={host} key={`ask-${preserving ? portalKey(host.header) : host.key}`} />
           ))),
-      ...(tables.hosts.length === 0 ? [] : [tableFrames(tables.hosts)]),
+      ...(tables === undefined ? [] : [paintedTableFrames(tables)]),
     ],
   };
 }
+
 /** The controls React draws into the frames of tables (`MarkdownTableFrame.tsx`): a chunk of
- *  their own, apart from the page's first load, loaded under the app's policy for a chunk that
- *  fails (`importWhenOnline`) once a page first draws a table. */
+ *  their own, apart from the page's first load and the table part, loaded under the app's policy
+ *  for a chunk that fails (`importWhenOnline`) once a page first draws a table. */
 const LazyTableFrames = lazy(() =>
   importWhenOnline(() => import("../../components/MarkdownTableFrame")).then((part) => ({
     default: part.MarkdownTableFrames,
   }))
 );
 
-/** The controls of a complete paint's frames (`hosts`). Until their chunk is in, each frame shows
- *  the line and the header slots its paint drew, and nothing in it mounts; the controls then
- *  mount into them. */
-function tableFrames(hosts: readonly MarkdownTableFrameHost[]): ReactNode {
+/** The frames of a complete paint's tables (`tables`), which the table part keeps on the page
+ *  (`PaintedTableFrames`), as it is in once a paint has framed a table. Until their controls'
+ *  chunk is in, each frame shows the line and the header slots its paint drew, and nothing in it
+ *  mounts; the controls then mount into them. */
+function paintedTableFrames(tables: PaintedTables): ReactNode {
+  const { PaintedTableFrames } = loadedTablePart();
   return (
-    <Suspense fallback={null} key="tables">
-      <LazyTableFrames hosts={hosts} />
-    </Suspense>
+    <PaintedTableFrames key="tables" tables={tables}>
+      <Suspense fallback={null}>
+        <LazyTableFrames hosts={tables.hosts} />
+      </Suspense>
+    </PaintedTableFrames>
   );
 }
 
 /** A `RefLink` portal into each reference anchor, and a `DispatchPicture` portal in the shape
  *  `variant` names into each Dispatch picture's placeholder: a painted body's
  *  (`useRenderedMarkdown`), and an editor table's copied rows'
- *  (`editor-table-frames-part.tsx`). Each is keyed by its anchor's key after `keyPrefix`, or,
- *  where the paint keeps its nodes (`retained`), by the element it mounts into, so a kept outlet
- *  keeps its component even when a new sibling changes its ordinal. */
+ *  (`editor-table-frames-part.tsx`). Each is keyed by its anchor's key, or, where the paint keeps
+ *  its nodes (`retained`), by the element it mounts into, so a kept outlet keeps its component
+ *  even when a new sibling changes its ordinal. */
 export function anchorPortals(
   references: readonly ReferenceAnchor[],
   pictures: readonly PictureAnchor[],
   variant: "block" | "inline",
-  { keyPrefix = "", retained = false }: { keyPrefix?: string; retained?: boolean } = {}
+  retained = false
 ): ReactNode[] {
   return [
     ...references.map(({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
@@ -1201,14 +1166,14 @@ export function anchorPortals(
           wordsKept={wordsKept}
         />,
         host,
-        retained ? `ref-${portalKey(host)}` : `${keyPrefix}${key}`
+        retained ? `ref-${portalKey(host)}` : key
       )
     ),
     ...pictures.map(({ anchor, caption, key, route }) =>
       createPortal(
         <DispatchPicture caption={caption} route={route} variant={variant} />,
         anchor,
-        retained ? `picture-${portalKey(anchor)}` : `${keyPrefix}${key}`
+        retained ? `picture-${portalKey(anchor)}` : key
       )
     ),
   ];

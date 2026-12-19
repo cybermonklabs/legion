@@ -127,7 +127,7 @@ export function VersionView({
   const followReference = useReferenceClick();
   // Each table in the frame of its controls. A version is drawn by a load that mints its block
   // ids afresh, so its tables' views are kept by their places in it.
-  const { editorOptions: tableFrameOptions, frames: tableFrames } = useEditorTableFrames({
+  const { frames: tableFrames, framesKey: tableFramesKey } = useEditorTableFrames({
     stableBlockIds: false,
     stateKeyPrefix: `artifact:${artifactId}:v${version}`,
     takesEdits: false,
@@ -193,7 +193,7 @@ export function VersionView({
         user: { color: colorForLogin(login), name: login },
         watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
         ydoc: doc,
-        ...tableFrameOptions(),
+        tableFrames: tableFramesKey,
       });
       handle = editor;
       if (!mounted) {
@@ -272,7 +272,7 @@ export function VersionView({
     login,
     markdown,
     queryClient,
-    tableFrameOptions,
+    tableFramesKey,
     tree,
   ]);
 

@@ -6,6 +6,7 @@ import type {
 import { frameHeaderCell, frameParts, tableParts } from "@legion/proof-editor/table-frame-dom";
 import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-marks";
 
+import type { PaintOutlet } from "../features/refs/reconcile-markdown";
 import type { MarkdownTableColumn, ParsedMarkdownTable } from "./markdown-table-cells";
 import type { MarkdownTableFrameHost } from "./markdown-table-frame-host";
 
@@ -115,23 +116,26 @@ export function frameTableElement(table: HTMLTableElement): HTMLElement {
   return frame;
 }
 
-/** The parts of each frame under `element` that the frame's controls write into
- *  (`MarkdownTableFrame.tsx`): the bar, the `<colgroup>` and each header's controls and resize
- *  slots. A paint that keeps its painted nodes (`useRenderedMarkdown`) keeps each such part of a
- *  frame it keeps whole, and never compares or patches what the controls put in it. */
-export function frameControlParts(element: HTMLElement): HTMLElement[] {
-  return [
-    ...element.querySelectorAll<HTMLElement>(
-      [
-        TABLE_FRAME_MARKS.bar,
-        TABLE_FRAME_MARKS.colgroup,
-        TABLE_FRAME_MARKS.headerControls,
-        TABLE_FRAME_MARKS.headerResize,
-      ]
-        .map((mark) => `[${TABLE_FRAME_MARKS.frame}] [${mark}]`)
-        .join(", ")
-    ),
-  ];
+/** Marks the parts of each frame under `element` that the frame's controls write into
+ *  (`MarkdownTableFrame.tsx`) opaque among a paint's `outlets`: the bar, the `<colgroup>` and each
+ *  header's controls and resize slots. A paint that keeps its painted nodes (`useRenderedMarkdown`)
+ *  then keeps each such part of a frame it keeps whole, and never compares or patches what the
+ *  controls put in it. */
+export function opaqueFrameControls(
+  element: HTMLElement,
+  outlets: Map<HTMLElement, PaintOutlet>
+): void {
+  const parts = element.querySelectorAll<HTMLElement>(
+    [
+      TABLE_FRAME_MARKS.bar,
+      TABLE_FRAME_MARKS.colgroup,
+      TABLE_FRAME_MARKS.headerControls,
+      TABLE_FRAME_MARKS.headerResize,
+    ]
+      .map((mark) => `[${TABLE_FRAME_MARKS.frame}] [${mark}]`)
+      .join(", ")
+  );
+  for (const part of parts) outlets.set(part, { opaque: true });
 }
 
 /** What a painted table's frame host needs besides its DOM. */

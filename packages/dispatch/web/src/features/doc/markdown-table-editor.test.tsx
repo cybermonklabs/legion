@@ -94,7 +94,7 @@ function TableEditor({
   readonly ydoc: Y.Doc;
 }): ReactNode {
   const root = useRef<HTMLDivElement>(null);
-  const { editorOptions, frames } = useEditorTableFrames({
+  const { frames, framesKey } = useEditorTableFrames({
     row,
     stableBlockIds: true,
     stateKeyPrefix: prefix,
@@ -113,7 +113,7 @@ function TableEditor({
       user: { color: "#f59e0b", name: "alice" },
       watchPicture: () => () => {},
       ydoc,
-      ...editorOptions(),
+      tableFrames: framesKey,
     }).then((built) => {
       handle = built;
       if (!mounted) {
@@ -127,7 +127,7 @@ function TableEditor({
       mounted = false;
       void handle?.destroy();
     };
-  }, [editorOptions, onHandle, ydoc]);
+  }, [framesKey, onHandle, ydoc]);
   return (
     <div className="dispatch-doc">
       <div ref={root} />

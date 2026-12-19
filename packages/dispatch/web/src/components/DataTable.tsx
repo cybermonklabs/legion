@@ -18,12 +18,10 @@ import {
   type Header,
   type OnChangeFn,
   type PaginationState,
-  type RowData,
   type RowModel,
   type RowSelectionState,
   type SortingState,
   type Table,
-  type TableOptions,
   type Row as TableRow,
   useReactTable,
 } from "@tanstack/react-table";
@@ -44,45 +42,18 @@ import { ColumnFilter } from "./ColumnFilter";
 import { CONTROL, type ControlSize } from "./control-names";
 import { ARM_ON_PRESS, focusableIn, inSightNow, landNearest, useFocusPlace } from "./focus-place";
 import { Pager, type PagerOptions } from "./Pager";
-import { TableResizeEdge, TableSortButton } from "./TableHeaderControls";
+import { TableResizeEdge } from "./TableHeaderControls";
+import { TruncatedText } from "./TruncatedText";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";
 
 /** TanStack's own renderer for a header or a cell, re-exported: the core is the one place the
  *  table library is imported as a value, and a page that draws its own rows needs this to turn
- *  a column's definition into what the row shows. The headless factory primitives are re-exported
- *  from this same seam for lazy table models such as Markdown tables. */
-export { flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel };
-
-/** Sets a headless table's options as `useReactTable` sets them at each render: `options` over
- *  the ones it had, and `options.state` over the table's initial state. */
-export function setHeadlessTableOptions<TData extends RowData>(
-  table: Table<TData>,
-  options: TableOptions<TData>
-): void {
-  table.setOptions((previous) => ({
-    ...previous,
-    ...options,
-    state: { ...table.initialState, ...options.state },
-  }));
-}
-
-/** Creates a headless TanStack table instance outside React hooks (for example, a Markdown
- *  table's lazy sort/filter model), initializing its default state slices before applying
- *  `options.state`. Keeps `components/DataTable.tsx` the web app's one value-import seam for
- *  `@tanstack/react-table`. */
-export function createHeadlessTable<TData extends RowData>(
-  options: TableOptions<TData>
-): Table<TData> {
-  const table = createTable<TData>({
-    onStateChange: () => {},
-    renderFallbackValue: null,
-    state: {},
-    ...options,
-  });
-  setHeadlessTableOptions(table, options);
-  return table;
-}
+ *  a column's definition into what the row shows. The factory of a headless table and the row
+ *  models a Markdown table's lazy model builds (`markdown-table-model.ts`) are re-exported from
+ *  this same seam; the first load holds each already, for `useReactTable` and the row models
+ *  every table here takes. */
+export { createTable, flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel };
 
 /** The extra rows drawn past each edge of a virtual window, here and in the Dismissed Inbox. */
 export const WINDOW_OVERSCAN = 12;
@@ -586,6 +557,12 @@ function TableHeaderCell<TData>({
   // every other header: the column scrolls inside the box, as wide as its header needs there.
   const { numeric = false, wrap = numeric } = (compact ? undefined : column.columnDef.meta) ?? {};
   const sorted = column.getIsSorted();
+  const mark =
+    wrap && sorted === false ? null : (
+      <span className={`shrink-0 ${textMutedOnCanvas}`}>
+        {{ asc: "▲", desc: "▼" }[sorted as string] ?? ""}
+      </span>
+    );
   return (
     <th
       aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : undefined}
@@ -608,20 +585,27 @@ function TableHeaderCell<TData>({
         className={`flex ${numeric ? "justify-end" : "justify-between"} ${stacked ? "flex-col items-center" : "items-center gap-0 md:gap-1"}`}
       >
         {column.getCanSort() ? (
-          <TableSortButton
-            direction={sorted}
+          <button
+            className={`flex min-w-0 items-center gap-1 ${numeric ? "text-right" : wrap ? "text-left" : "whitespace-nowrap"}`}
             draggable={!pinned}
-            numeric={numeric}
             onClick={column.getToggleSortingHandler()}
             onDragEnd={() => setDragColumn(undefined)}
             onDragStart={() => setDragColumn(column.id)}
-            // The title names the column even when its visible name is cut, and says when a
-            // sort applies while rows are loading.
+            // The hint opens with "Sort", as main's does, and names the column, which the name's
+            // ellipsis may have cut, and when the sort applies where it waits (`waits`).
             title={`Sort${typeof column.columnDef.header === "string" ? ` by ${column.columnDef.header}` : ""}${waits === undefined ? "" : ` ${waits}`} (shift-click to add a second sort)${pinned ? "" : "; drag to move the column"}`}
-            wrap={wrap}
+            type="button"
           >
-            {flexRender(column.columnDef.header, header.getContext())}
-          </TableSortButton>
+            {numeric ? mark : null}
+            {numeric || wrap ? (
+              flexRender(column.columnDef.header, header.getContext())
+            ) : (
+              <TruncatedText className="min-w-0">
+                {flexRender(column.columnDef.header, header.getContext())}
+              </TruncatedText>
+            )}
+            {numeric ? null : mark}
+          </button>
         ) : (
           flexRender(column.columnDef.header, header.getContext())
         )}

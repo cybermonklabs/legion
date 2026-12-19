@@ -1,19 +1,8 @@
-import type { EditorTableFrame, TableFrameOptions } from "@legion/proof-editor";
-import {
-  lazy,
-  type ReactNode,
-  Suspense,
-  useCallback,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { lazy, type ReactNode, Suspense, useMemo, useState } from "react";
 
 import type { PictureAnchor } from "../refs/DispatchPicture";
-import { loadedTablePart } from "../refs/markdown-engine";
 import type { ReferenceAnchor } from "../refs/RefLink";
 import { importWhenOnline } from "../shell/DeploymentResilience";
-import type { EditorOptions } from "./editor";
 
 /**
  * The frame of each table a document editor draws: the editor's tables (`@legion/proof-editor`'s
@@ -22,9 +11,11 @@ import type { EditorOptions } from "./editor";
  * (`MarkdownTableFrameHost`). While a sort, a search or a filter is on, the editor hides the
  * table's own rows, which take edits, and the host draws the rows that show into the frame's
  * second body, as copies painted the way a post paints a table; a copy of the table then writes
- * what shows. The hosts, the copied rows and the frames are a chunk of their own
- * (`editor-table-frames-part.tsx`), which loads once the editor first reports a table: this
- * module keeps only what the editor's build reads and the store the frames are drawn from.
+ * what shows. This module keeps only what the page's first load reads: the key each build of the
+ * editor reports its tables under, whether one has, and the load of the frames. The store of the
+ * reports and each build's `tableFrame` are the table part's (`editor-table-store.ts`, loaded with
+ * the editor), and the hosts, the copied rows and the frames a chunk of their own
+ * (`editor-table-frames-part.tsx`), which loads once the editor first reports a table.
  */
 
 /** The references and pictures the reference pass found in a frame's copied rows, which the
@@ -33,45 +24,6 @@ export interface Projection {
   readonly root: HTMLElement;
   readonly references: readonly ReferenceAnchor[];
   readonly pictures: readonly PictureAnchor[];
-}
-
-/** What one editor's frames are drawn from: the tables each build of the editor reports, by the
- *  build, and what the reference pass found in each frame's copied rows, by the table's `key`. */
-interface FramesState {
-  readonly reports: ReadonlyMap<object, readonly EditorTableFrame[]>;
-  readonly projections: ReadonlyMap<number, Projection>;
-}
-
-/**
- * The hook's store of its `FramesState`, which the frames' own component reads
- * (`EditorFrames`): a report of the editor - each keystroke in a cell - or a projection draws the
- * frames again, never the document component that calls the hook.
- */
-interface FramesStore {
-  readonly read: () => FramesState;
-  readonly subscribe: (listener: () => void) => () => void;
-  /** Changes the state and tells the frames, unless `change` answers the state as it was. */
-  readonly change: (change: (state: FramesState) => FramesState) => void;
-}
-
-function createFramesStore(): FramesStore {
-  let state: FramesState = { projections: new Map(), reports: new Map() };
-  const listeners = new Set<() => void>();
-  return {
-    change: (change) => {
-      const next = change(state);
-      if (next === state) return;
-      state = next;
-      for (const listener of [...listeners]) listener();
-    },
-    read: () => state,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-  };
 }
 
 /** One block of the document whose tables a reading elsewhere keeps under a key of its own: the
@@ -103,52 +55,45 @@ export interface EditorTableFramesOptions {
   readonly takesEdits: boolean;
 }
 
+/** The key one editor's tables are kept under in the table part (`editor-table-store.ts`), which
+ *  each build of the editor reports them to (`createEditor`'s `tableFrames`). */
+export interface EditorFramesKey {
+  /** Says whether some build of the editor holds a table now, which draws the frames. */
+  readonly report: (reported: boolean) => void;
+}
+
 /** What the frames' component (`EditorFrames`, `editor-table-frames-part.tsx`) takes: the hook's
- *  options and its store. */
-export type EditorFramesProps = EditorTableFramesOptions & { readonly store: FramesStore };
+ *  options and the key of its store. */
+export type EditorFramesProps = EditorTableFramesOptions & { readonly framesKey: EditorFramesKey };
 
 export interface EditorTableFrames {
-  /** What one build of the editor takes (`createEditor`): its `tableFrame`, which reports its
-   *  tables here. A new one for each build, so the last report of an editor torn down never takes
-   *  away the tables of the one built after it. */
-  readonly editorOptions: () => Required<Pick<EditorOptions, "tableFrame">>;
+  /** What each build of the editor takes (`createEditor`'s `tableFrames`), which it reports its
+   *  tables to. */
+  readonly framesKey: EditorFramesKey;
   /** The frames, and the names of the references in their copied rows: drawn under the same
    *  React tree as the document, so they have its providers. */
   readonly frames: ReactNode;
 }
 
 /** The frames' component (`editor-table-frames-part.tsx`): a chunk of its own, apart from the
- *  page's first load, loaded under the app's policy for a chunk that fails (`importWhenOnline`). */
+ *  page's first load and the table part, loaded under the app's policy for a chunk that fails
+ *  (`importWhenOnline`). */
 const LazyEditorFrames = lazy(() =>
   importWhenOnline(() => import("./editor-table-frames-part")).then((part) => ({
     default: part.EditorFrames,
   }))
 );
 
-/** The frames once some build of the editor reports a table, which loads their chunk: an editor
- *  of no table loads none of it. Until the chunk is in, each table shows the line and the header
- *  slots the editor drew, and nothing in its frame mounts; the controls then mount into them. */
-function FramesOnceReported(props: EditorFramesProps): ReactNode {
-  const { store } = props;
-  const snapshot = () => store.read().reports.size > 0;
-  const reported = useSyncExternalStore(store.subscribe, snapshot, snapshot);
-  return reported ? (
-    <Suspense fallback={null}>
-      <LazyEditorFrames {...props} />
-    </Suspense>
-  ) : null;
-}
-
 /**
- * Frames each table one editor draws: keeps the tables the editor reports
- * (`TableFrameOptions.onTablesChange`, one change of the hook's store for each report, whatever
- * the number of tables), hands each to the frame as its host, and draws the frames in a component
- * of their own (`EditorFrames`), so neither a report nor a projection draws the document again. A
- * table's view - its widths, its sort, its search and filters - is kept in the page's store under
- * `${stateKeyPrefix}:${blockId}`, or `${stateKeyPrefix}:#${n}` for the n-th table where the block
- * ids are minted at each load, so it stays while the editor is built again; a table inside `row`'s
- * block, under `${row.tableKey}:${n}` for the n-th of that block's tables, the key its reading
- * keeps it under.
+ * Frames each table one editor draws: each build of the editor reports its tables under the key
+ * this makes (`framesKey`), and once one holds a table, the frames are drawn in a component of
+ * their own (`EditorFrames`), so neither a report nor a projection draws the document again. Until
+ * their chunk is in, each table shows the line and the header slots the editor drew, and nothing
+ * in its frame mounts; the controls then mount into them. A table's view - its widths, its sort,
+ * its search and filters - is kept in the page's store under `${stateKeyPrefix}:${blockId}`, or
+ * `${stateKeyPrefix}:#${n}` for the n-th table where the block ids are minted at each load, so it
+ * stays while the editor is built again; a table inside `row`'s block, under
+ * `${row.tableKey}:${n}` for the n-th of that block's tables, the key its reading keeps it under.
  */
 export function useEditorTableFrames({
   row,
@@ -156,40 +101,24 @@ export function useEditorTableFrames({
   stableBlockIds,
   takesEdits,
 }: EditorTableFramesOptions): EditorTableFrames {
-  const [store] = useState(createFramesStore);
-
-  const editorOptions = useCallback(() => {
-    const build = {};
-    const onTablesChange = (tables: readonly EditorTableFrame[]) =>
-      store.change((state) => {
-        if (tables.length === 0 && !state.reports.has(build)) return state;
-        const reports = new Map(state.reports);
-        if (tables.length === 0) reports.delete(build);
-        else reports.set(build, tables);
-        return { ...state, reports };
-      });
-    // The line above each table at rest is drawn as the editor builds the table, so a page of
-    // many tables draws none of its frames until a person reaches one (`MarkdownTableFrame`).
-    const tableFrame: TableFrameOptions = {
-      drawBar: (bar, node) =>
-        loadedTablePart().drawRestingLine(bar, Math.max(node.childCount - 1, 0)),
-      onTablesChange,
-    };
-    return { tableFrame };
-  }, [store]);
-
-  // One element while what it reads stays, so a render of the document leaves the frames alone.
+  const [reported, setReported] = useState(false);
+  const [framesKey] = useState<EditorFramesKey>(() => ({ report: setReported }));
+  // One element while what it reads stays, so a render of the document leaves the frames alone;
+  // an editor of no table loads none of their chunk.
   const frames = useMemo(
-    () => (
-      <FramesOnceReported
-        row={row}
-        stableBlockIds={stableBlockIds}
-        stateKeyPrefix={stateKeyPrefix}
-        store={store}
-        takesEdits={takesEdits}
-      />
-    ),
-    [row, stableBlockIds, stateKeyPrefix, store, takesEdits]
+    () =>
+      reported ? (
+        <Suspense fallback={null}>
+          <LazyEditorFrames
+            framesKey={framesKey}
+            row={row}
+            stableBlockIds={stableBlockIds}
+            stateKeyPrefix={stateKeyPrefix}
+            takesEdits={takesEdits}
+          />
+        </Suspense>
+      ) : null,
+    [framesKey, reported, row, stableBlockIds, stateKeyPrefix, takesEdits]
   );
-  return { editorOptions, frames };
+  return { frames, framesKey };
 }

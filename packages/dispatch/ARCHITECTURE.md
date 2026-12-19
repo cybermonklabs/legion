@@ -33,7 +33,7 @@ Each concern goes through one module (paths under `web/src/`):
 - The address, in the features that `components/one-definition.test.ts` names in `ADDRESS_FEATURES`: `lib/page-address.ts`, so every parameter follows one rule.
 
 - `components/MarkdownTableFrame.tsx` and `components/markdown-table-*`: the controls, lazy model, clipboard and page-local view store of Markdown tables.
-  `features/doc/editor-table-frames.tsx` connects the editor's table views to that host, and loads the hosts and frames (`editor-table-frames-part.tsx`) as a chunk of their own once an editor reports a table; block paints use the same frame.
+  `features/doc/editor-table-frames.tsx` connects the editor's table views to that host: each build of an editor reports its tables to the table part (`editor-table-store.ts`), and the hosts and frames (`editor-table-frames-part.tsx`) load as a chunk of their own once an editor reports a table; block paints use the same frame.
   Sort, search, filter and width choices stay outside the stored text and shared document, so one reader's view does not change another's.
 
 - Controls: a page draws search, sort and filter controls, tables, panels, chips, radio or check menus and radio groups with the shared components of `components/`.

@@ -2,6 +2,8 @@ import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-marks";
 
 import type { MarkdownEngine } from "../features/refs/markdown-engine";
+import type { PaintOutlets } from "../features/refs/reconcile-markdown";
+import { hostLinksReferences, type ReferenceHost } from "../features/refs/reference-host";
 import { focusLost } from "./focus-place";
 import { readMarkdownTable, readTableColumns } from "./markdown-table-cells";
 import { copyFramedTables, type FramedTableCopy } from "./markdown-table-copy";
@@ -16,25 +18,29 @@ import { OUTLINE_ROW } from "./table-scroll-label";
  */
 
 /** The tables of a complete paint, each in its frame: the host the frame's controls are drawn
- *  into (`MarkdownTableFrames`), and what a copy of what they show reads (`copyFramedTables`). */
+ *  into (`MarkdownTableFrames`), what a copy of what they show reads (`copyFramedTables`), and the
+ *  engine of the paint, which paints the rows such a copy writes. */
 export interface PaintedTables {
   readonly hosts: readonly MarkdownTableFrameHost[];
   readonly copies: readonly FramedTableCopy[];
+  readonly engine: MarkdownEngine;
 }
 
-/** The element inside one of `hosts`'s portal containers that holds the focus now, or null:
- *  a repaint that replaces the body takes those containers off the page for the length of the
- *  paint before putting them into the new frames (`keepFrameControls`), and the browser drops
- *  focus from an element that leaves the page. */
-export function focusedFrameControl(hosts: readonly MarkdownTableFrameHost[]): HTMLElement | null {
-  const active = document.activeElement;
-  if (!(active instanceof HTMLElement)) return null;
+/** `focused` where it is inside one of `hosts`'s portal containers, else null: a repaint that
+ *  replaces the body takes those containers off the page for the length of the paint before
+ *  putting them into the new frames (`keepFrameControls`), and the browser drops focus from an
+ *  element that leaves the page. */
+function focusedFrameControl(
+  hosts: readonly MarkdownTableFrameHost[],
+  focused: Element | null
+): HTMLElement | null {
+  if (!(focused instanceof HTMLElement)) return null;
   for (const host of hosts) {
     if (
-      host.bar.contains(active) ||
-      host.headers.some(({ controls }) => controls.contains(active))
+      host.bar.contains(focused) ||
+      host.headers.some(({ controls }) => controls.contains(focused))
     ) {
-      return active;
+      return focused;
     }
   }
   return null;
@@ -42,7 +48,7 @@ export function focusedFrameControl(hosts: readonly MarkdownTableFrameHost[]): H
 
 /** Gives `control` its focus back (with its text selection where it is a field) once a paint has
  *  put its container back in `element`, and nothing else took the focus meanwhile. */
-export function restoreFrameFocus(control: HTMLElement, element: HTMLElement): void {
+function restoreFrameFocus(control: HTMLElement, element: HTMLElement): void {
   if (!control.isConnected || !element.contains(control) || !focusLost()) {
     return;
   }
@@ -68,8 +74,49 @@ export function restoreFrameFocus(control: HTMLElement, element: HTMLElement): v
   }
 }
 
+/** How many paints have framed tables on the page, which each host's `revision` is: a host is the
+ *  paint's, and a frame reads its table again only for a host of another paint. */
+let tablePaints = 0;
+
 /**
- * The tables `paint` framed under `element` (`MarkdownBody`'s `finishBlock`), each paired with
+ * The tables a complete paint framed under `element` (`MarkdownBody`'s `finishBlock`), read off
+ * the element once the paint is in it - the frames a preserving paint kept as well as those it put
+ * in - with the engine that painted them, under `tableKey` (`collectTables`). The portal
+ * containers of the last paint's tables (`previous`) that left the page move into their new
+ * frames; a preserving paint's outlets (`blockPaint`, where it is this element's) follow them; and
+ * the focus that was in one of them before the paint (`focused`) comes back. None where the paint
+ * framed no table, or where its host is one control itself - a link, a button -, which holds no
+ * control of a frame's.
+ */
+export function paintedTables(
+  element: HTMLElement,
+  parsed: ProseMirrorNode,
+  engine: MarkdownEngine,
+  tableKey: string,
+  host: ReferenceHost,
+  previous: PaintedTables | undefined,
+  blockPaint: {
+    current: { readonly element: HTMLElement; readonly outlets: PaintOutlets } | undefined;
+  },
+  focused: Element | null
+): PaintedTables | undefined {
+  const control = previous === undefined ? null : focusedFrameControl(previous.hosts, focused);
+  tablePaints += 1;
+  const swapped = new Map<HTMLElement, HTMLElement>();
+  const tables =
+    !hostLinksReferences(host) || element.querySelector(`[${TABLE_FRAME_MARKS.frame}]`) === null
+      ? undefined
+      : collectTables(element, parsed, tableKey, tablePaints, previous?.hosts ?? [], swapped);
+  const paint = blockPaint.current;
+  if (swapped.size > 0 && paint?.element === element) {
+    blockPaint.current = { ...paint, outlets: movedOutlets(paint.outlets, swapped) };
+  }
+  if (control !== null) restoreFrameFocus(control, element);
+  return tables === undefined ? undefined : { ...tables, engine };
+}
+
+/**
+ * The tables `paintedTables` reads off `element`, each paired with
  * the table node of the parsed document its frame names (`TABLE_FRAME_MARKS.node`, which the paint
  * wrote from the node itself), with its frame host (`domTableFrameHost`): its view kept in the
  * page's store under `${tableKey}:${n}` for the n-th table node, its columns and the table read
@@ -80,14 +127,14 @@ export function restoreFrameFocus(control: HTMLElement, element: HTMLElement): v
  * containers left the page with the replaced paint, those containers move into the new frame
  * (`keepFrameControls`), so no portal changes its container and nothing in the frame mounts again.
  */
-export function collectTables(
+function collectTables(
   element: HTMLElement,
   parsed: ProseMirrorNode,
   tableKey: string,
   revision: number,
   previous: readonly MarkdownTableFrameHost[],
-  swapped?: Map<HTMLElement, HTMLElement>
-): PaintedTables | undefined {
+  swapped: Map<HTMLElement, HTMLElement>
+): Omit<PaintedTables, "engine"> | undefined {
   const frames = element.querySelectorAll<HTMLElement>(`[${TABLE_FRAME_MARKS.frame}]`);
   const priorByKey =
     previous.length === 0
@@ -131,7 +178,7 @@ export function collectTables(
 /** `outlets` with each outlet of a fresh frame's portal container that `collectTables` swapped
  *  for the kept container (`swapped`, fresh to kept) under the kept one: a preserving paint's
  *  outlets then name the containers the page holds. */
-export function movedOutlets<Outlet>(
+function movedOutlets<Outlet>(
   outlets: ReadonlyMap<HTMLElement, Outlet>,
   swapped: ReadonlyMap<HTMLElement, HTMLElement>
 ): Map<HTMLElement, Outlet> {

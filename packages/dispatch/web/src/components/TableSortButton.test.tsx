@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 
-import { TableSortButton } from "./TableHeaderControls";
+import { TableSortButton } from "./TableSortButton";
 
 /** A header cell as a Markdown table draws it: its words, then its icon-only sort control. */
 function header(direction: "asc" | "desc" | false) {
@@ -11,12 +11,7 @@ function header(direction: "asc" | "desc" | false) {
         <tr>
           <th>
             Count
-            <TableSortButton
-              ariaLabel="Sort by Count"
-              direction={direction}
-              iconOnly
-              size="compact"
-            />
+            <TableSortButton ariaLabel="Sort by Count" direction={direction} size="compact" />
           </th>
         </tr>
       </thead>

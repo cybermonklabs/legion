@@ -28,12 +28,13 @@ import { collectReferenceAnchors, linkifyDispatchRefs, WordedLinksMarked } from 
 import { anchorPortals } from "../refs/useRenderedMarkdown";
 import { BLOCK_ID_ATTRIBUTE } from "./block-id";
 import type { EditorFramesProps, Projection } from "./editor-table-frames";
+import { framesStoreOf } from "./editor-table-store";
 
 /**
  * The frames of a document editor's tables, a chunk of its own apart from the page's first load
- * (`editor-table-frames.tsx` loads it once the editor reports its first table): the host of each
- * table the editor reports, the rows a sort, a search or a filter shows, painted as a post paints
- * them, and their copy.
+ * and the table part (`useEditorTableFrames` loads it once the editor reports its first table):
+ * the host of each table the editor reports, the rows a sort, a search or a filter shows, painted
+ * as a post paints them, and their copy.
  */
 
 /** The marks a post paints of the words its author wrote: the formatting a table's Markdown
@@ -110,17 +111,18 @@ interface Framed {
 }
 
 /**
- * The frames of one editor's tables, drawn from the hook's store (`FramesStore`): a host for each
- * table the editor reports, the frame of each, and a portal into each reference and picture of a
- * frame's copied rows.
+ * The frames of one editor's tables, drawn from its store (`framesStoreOf`, by the key of its
+ * hook): a host for each table the editor reports, the frame of each, and a portal into each
+ * reference and picture of a frame's copied rows.
  */
 export function EditorFrames({
+  framesKey,
   row,
   stableBlockIds,
   stateKeyPrefix,
-  store,
   takesEdits,
 }: EditorFramesProps): ReactNode {
+  const store = framesStoreOf(framesKey);
   const { projections, reports } = useSyncExternalStore(store.subscribe, store.read, store.read);
   const built = useRef(new Map<number, Framed>());
   /** The body rows each frozen table shows, in their order, by the table's `key`. */
@@ -293,7 +295,12 @@ export function EditorFrames({
           sort or a filter shows draw it so too: a column such a link sets keeps its width. */}
       <WordedLinksMarked.Provider value={false}>
         {[...projections].flatMap(([tableKey, { pictures, references }]) =>
-          anchorPortals(references, pictures, "block", { keyPrefix: `${tableKey}:` })
+          // Each portal keyed by its table and its anchor, apart from every other table's.
+          anchorPortals(
+            references.map((anchor) => ({ ...anchor, key: `${tableKey}:${anchor.key}` })),
+            pictures.map((anchor) => ({ ...anchor, key: `${tableKey}:${anchor.key}` })),
+            "block"
+          )
         )}
       </WordedLinksMarked.Provider>
     </>

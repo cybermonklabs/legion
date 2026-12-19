@@ -73,6 +73,11 @@
       "bun": "./src/table-frame-marks.ts",
       "default": "./src/table-frame-marks.ts"
     },
+    "./table-frame-shared-marks": {
+      "types": "./src/table-frame-shared-marks.ts",
+      "bun": "./src/table-frame-shared-marks.ts",
+      "default": "./src/table-frame-shared-marks.ts"
+    },
     "./testing": {
       "types": "./src/testing.ts",
       "bun": "./src/testing.ts",
