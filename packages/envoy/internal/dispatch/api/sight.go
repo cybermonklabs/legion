@@ -77,9 +77,14 @@ func (class sightClass) String() string {
 	return "sightUnset"
 }
 
+type controlOnlyAPIViewerKey struct{}
+
 // viewerFrom reads the effective viewer used by the request store. A carrier of a different type
 // fails closed; no carrier means the context has no effective viewer.
 func viewerFrom(ctx context.Context) (model.Viewer, bool) {
+	if held, ok := ctx.Value(controlOnlyAPIViewerKey{}).(model.Viewer); ok {
+		return held, true
+	}
 	viewer, carried := store.ViewerFrom(ctx)
 	if !carried {
 		return model.Viewer{}, false
@@ -103,7 +108,7 @@ func holdListedProject(r *http.Request, viewer model.Viewer, listed string) *htt
 	if slices.Contains(viewer.Hidden, listed) {
 		viewer.Hidden = slices.DeleteFunc(slices.Clone(viewer.Hidden), func(hidden string) bool { return hidden == listed })
 	}
-	return r
+	return r.WithContext(context.WithValue(r.Context(), controlOnlyAPIViewerKey{}, viewer))
 }
 
 // listedCredential is, for access.CredentialCovers, the credential of a request whose credential
