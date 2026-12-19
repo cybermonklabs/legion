@@ -661,14 +661,16 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   implements nothing, `:150-154`, as `passHead`, never empty, `record/attestations.go:247-260`), and nothing else of it
   changes. It goes back, stays, or goes one
   place on from a step that attests nothing (`EngineMoveAhead`); an unstarted task it starts only where each need is
-  done (`startReady`'s `needsDone`, `workflow/tasks.go:16-24, 101-105`). A passed, verifying or done task it moves only
-  from verifying to done where it stands (the close, `close_wait.go:1460-1473, 1495`): `PhaseAt` makes a passed, done
-  or left task stand in done (`record/plan.go:767-769`), no table has a row out of done (`table.go:145-232`), so
-  `transition` returns early (`engine_transition.go:81-88`). It moves to a step where it runs, its start left owed,
-  the handoff of that step's role cleared (G13); to done or verifying (the merge's take and the close,
-  `pullrequest.go:1498-1557`, `close_wait.go:506-525, 1473`), giving the start the merge left owed at its place, only
-  of a task that has started (the merge's take and the close move the task standing at its merge or verifying; the
-  leave and the end of a change with no pull request end every task in place, `endTasks`); or
+  done (`startReady`'s `needsDone`, `workflow/tasks.go:16-24, 101-105`). A passed, verifying or done task it never
+  moves: `PhaseAt` makes a passed, done or left task stand in done (`record/plan.go:767-769`), no table has a row out of
+  done (`table.go:145-232`), so `transition` returns early (`engine_transition.go:81-88`); the one move out of
+  verifying, the close on the checks, moves the merging task to done and leaves in one transaction (`arrive` then
+  `leave`, `close_wait.go:1474-1478`), which is the leave's `endTasks`; a lingering tree's member closes without
+  leaving (`closeLingeringMember`, `:1487-1499`), which `NoHolds` excludes (the linger). It moves to a step where it
+  runs, its start left owed, the handoff of that step's role cleared (G13); to done or verifying (the merge's take,
+  `pullrequest.go:1498-1557`, `close_wait.go:506-525`), giving the start the merge left owed at its place, only of a
+  task that has started (the merge's take moves the task standing at its merge; the leave, the close on the checks
+  and the end of a change with no pull request end every task in place, `endTasks`); or
   to passed, on an attesting plan for a task that does not merge (`engine_transition.go:390-392`), at its last step,
   which stays its place (`:125-126`, `Row.ToPlace`); where that step attests and the task implements, its own pass there
   stands, since an attesting step passes only through the approval that writes it (`attestation.go:165-211`,
@@ -691,8 +693,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       (isDone t = true → ¬ Unstarted (taskAt s i)) →
       (Unstarted (taskAt s i) → ¬ Unstarted t →
         ∀ n ∈ (taskAt s i).needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
-      ((taskAt s i).state = TaskPassed ∨ isDone (taskAt s i) = true →
-        (taskAt s i).state = TaskVerifying ∧ t.state = TaskDone ∧ t.«at» = (taskAt s i).«at») →
+      ¬ ((taskAt s i).state = TaskPassed ∨ isDone (taskAt s i) = true) →
       (isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∨
         t.state = TaskPassed ∧ t.wait = "" ∧ s.attests = true ∧ merges t = false ∧ 0 < t.line.length ∧
           t.«at» = Int64.ofNat t.line.length) →
@@ -709,8 +710,10 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `readmitCarried` are (copy fidelity, decided 2026-12-18; the over-wide return is `LeftNeed.wanted_route`). -/
   | wanted (s : State) : EngineWrite s { s with outOfWorkflow := true } [] []
   /-- The end of every task of the issue where it stands, in one transaction (`endTasks`, `workflow/linger.go:438-468`,
-  each task moved where it stands, `leaveState` `:414-427`), from Go's two callers. The leave (`leave = true`,
-  `endTaskWithLeave`): every task not done or left ends done or left, a passed one too, and the issue goes out of the
+  each task moved where it stands, `leaveState` `:414-427`), from Go's callers. The leave (`leave = true`,
+  `endTaskWithLeave`; also the close on the checks, whose `arrive` of the verifying merging task to done is followed
+  by the leave in its transaction, `close_wait.go:1474-1478`): every task not done or left ends done or left, a passed
+  one too, and the issue goes out of the
   workflow in the same write (`linger.go:419-445`; loaded out, `corerun/workflowcore/load.go:86`, `pods.go:781-783`, every
   task done, `line.go:211-219`). The end of a next change with no pull request (`leave = false`, `endChange`,
   `workflow/next_change.go:593-605`): every task ends done and the issue stands in verifying, so the loader reads its

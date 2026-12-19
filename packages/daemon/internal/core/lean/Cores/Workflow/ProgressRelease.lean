@@ -632,7 +632,10 @@ worktree's daemon: on the implementation pass or the last step's pass, `:138-140
 or the merge beside it, `workflow/line.go:328-335`, or to done; the head is the carried handoff's commit, or the
 reviewer's approved head on a reviewer's approving sign-off, else the pull request's head, `:141-149`; written where
 the task implements nothing or this is its implementation pass, `:150-154`; `engineMove`'s second head disjunct).
-`head` is that head, which `SetPassedHead` refuses empty (`record/attestations.go:247-250`). -/
+`head` is that head, which `SetPassedHead` refuses empty (`record/attestations.go:247-250`): an empty head fails the
+fact. **Named gap** (`head ≠ ""`, ClassifyB 21ff3a8e, with LEGION): a sink that implements nothing reaches a
+last-step acceptance with no head (a line `planner acceptance:owner` with no pull request, or `acceptance:owner`
+alone), and the owner's sign-off never moves it; a second class rides on a #10082 carry error being diagnosed. -/
 theorem acceptance_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
     (hidle : Idle (s.tasks.getD i default)) (hacc : phaseAt (s.tasks.getD i default) = Accepting)
     (hna : (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.attests = false)
@@ -767,8 +770,9 @@ theorem reviewRound_releases (s : State) (t : Task) («at» : Core.Time) (r : Re
     rwa [ValidReportAdvancesRuleSettleAt, ValidReportAdvancesRuleWithAt, step_report] at this⟩
 
 /-- **M8** and **M7**'s close held: the engine's own move takes the task out of its case, to finished (the take of the
-merge, the close), giving the start left owed at its place (`EngineWrite.engineMove`'s done branch, with the running
-steps kept and no merger's completion owed), of a task that has started. A finished task has recorded its head, so the
+merge; a finished task never moves again, the close on the checks being the leave), giving the start left owed at its
+place (`EngineWrite.engineMove`'s done branch, with the running steps kept and no merger's completion owed), of a task
+that has started; the task moved is not finished (`hfin`, the guard). A finished task has recorded its head, so the
 contract asks it not empty: the heads' invariant gives it of the task before the move (`hG`, `Heads.Good`) where that
 task stood past its recording places (`hP`), and a head the move writes is not empty by its own premise. -/
 theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.length)
@@ -781,9 +785,7 @@ theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.l
     (hA : EngineMoveAhead (s.tasks.getD i default) t)
     (hG : Heads.Good s.attests (s.tasks.getD i default)) (hS : Heads.Shape (s.tasks.getD i default))
     (hP : Heads.Prem (s.tasks.getD i default)) (hsU : ¬ Unstarted (s.tasks.getD i default))
-    (hfin : (s.tasks.getD i default).state = TaskPassed ∨ isDone (s.tasks.getD i default) = true →
-      (s.tasks.getD i default).state = TaskVerifying ∧ t.state = TaskDone ∧
-        t.«at» = (s.tasks.getD i default).«at»)
+    (hfin : ¬ ((s.tasks.getD i default).state = TaskPassed ∨ isDone (s.tasks.getD i default) = true))
     (hd : isDone t = true) (hw : t.wait = "") :
     EngineWrite s { moveWrite s i t false with runningAgents := s.runningAgents } []
       [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] := by
