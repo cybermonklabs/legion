@@ -144,7 +144,15 @@ func settledReplay(t *testing.T, ctx context.Context, p *dispatchProcess, databa
 	deadline := time.Now().Add(15 * time.Minute)
 	for {
 		time.Sleep(2 * oneAnswerSettleDelay)
-		p.call(t, http.MethodPost, "/api/v1/artifacts/_test/quiesce", "", http.StatusOK)
+		// A server still settling a document of many thousands of blocks answers the quiesce hook
+		// after the hook's own wait, which then times out; the loop asks again until its deadline.
+		answer := p.send(t, http.MethodPost, "/api/v1/artifacts/_test/quiesce", "", asUser(dispatchTestLogin))
+		if answer.status == http.StatusGatewayTimeout && answer.code() == "TEST_HOOK_TIMEOUT" && time.Now().Before(deadline) {
+			continue
+		}
+		if answer.status != http.StatusOK {
+			t.Fatalf("POST /api/v1/artifacts/_test/quiesce: %s, want 200", answer)
+		}
 		var owed bool
 		if err := database.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
 			t.Fatalf("read whether %s owes a settlement: %v", artifactID, err)
