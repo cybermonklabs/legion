@@ -2169,29 +2169,38 @@ const keptWriter: RowWriter = {
   login: "ada",
 };
 
+/** What a page of the rows below names on each row it writes: the count of the document's deletes
+ *  its connection carries (none by default) and its writer (`keptWriter` by default). */
+interface PageOptions {
+  deleteCount?: number;
+  writer?: RowWriter;
+}
+
 /**
  * A page of Yjs client `clientId` over `server`'s document, started as the transport starts one,
- * whose rows name `keptWriter`, with each update its sync sent and each report it gave.
- * `wrapStore` stands in for its store, as `scripted`'s does.
+ * whose rows name what its `PageOptions` name, with each update its sync sent and each report it
+ * gave. `wrapStore` stands in for its store, as `scripted`'s does.
  */
 async function writerPage(
   artifact: string,
   clientId: number,
   server: Y.Doc,
-  wrapStore: (store: PendingEdits) => PendingEdits = (store) => store
+  wrapStore: (store: PendingEdits) => PendingEdits = (store) => store,
+  { deleteCount, writer = keptWriter }: PageOptions = {}
 ): Promise<{ doc: Y.Doc; sent: Uint8Array[]; states: PendingState[]; sync: PendingSync }> {
   const doc = browserDoc(clientId, server);
-  const store = wrapStore(await storeFor(artifact, clientId, undefined, keptWriter));
+  const store = wrapStore(await storeFor(artifact, clientId, deleteCount, writer));
   const sent: Uint8Array[] = [];
   const states: PendingState[] = [];
   const sync = startPendingSync({
     artifactId: artifact,
+    deleteCount,
     doc,
     onChange: (state) => states.push(state),
     remoteOrigin: SERVER,
     send: (update) => sent.push(update),
     store: Promise.resolve(store),
-    writer: keptWriter,
+    writer,
   });
   cleanups.push(() => sync.destroy());
   return { doc, sent, states, sync };
@@ -2366,10 +2375,15 @@ async function withClosableConnections<T>(
 }
 
 /** A writable page of client `clientId` over `server`'s document whose store's connections
- *  `close` closes. */
-async function closablePage(artifact: string, clientId: number, server: Y.Doc) {
+ *  `close` closes, its rows naming what `options` names (`writerPage`). */
+async function closablePage(
+  artifact: string,
+  clientId: number,
+  server: Y.Doc,
+  options: PageOptions = {}
+) {
   const { opened: page, close } = await withClosableConnections(() =>
-    writerPage(artifact, clientId, server)
+    writerPage(artifact, clientId, server, undefined, options)
   );
   await admit(page.sync, false);
   return { close, page };
@@ -2605,9 +2619,15 @@ for (const unrefused of ["its write failed", "its row was deleted with the site'
 
 /** Refuses, on a page of client `client` whose store's connections closed, a SyncStep2 that holds
  *  an unrefused edit whose write failed and a refused edit after it: the refusal keeps in this
- *  tab's memory a recovery update that carries the unrefused edit. */
-async function refusedBesideAFailedWrite(artifact: string, server: Y.Doc, client: number) {
-  const { close, page } = await closablePage(artifact, client, server);
+ *  tab's memory a recovery update that carries the unrefused edit, for the login and the count of
+ *  deletes the page's `options` name. */
+async function refusedBesideAFailedWrite(
+  artifact: string,
+  server: Y.Doc,
+  client: number,
+  options: PageOptions = {}
+) {
+  const { close, page } = await closablePage(artifact, client, server, options);
   close();
   const unrefusedAt = Y.getState(page.doc.store, client);
   changeOf(page.doc, (doc) => typeInto(doc, " unrefused"));
@@ -2663,6 +2683,66 @@ test("a read-only admission leaves the recovery a refusal kept in this tab, and 
 
     expect(provided.some((update) => carries(update, client, unrefusedAt))).toBe(true);
     expect(shown(next.doc)).toContain("shared unrefused");
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+// A recovery a refusal kept in this tab carries the typing of the login whose page kept it: a
+// writable admission of another login in this tab leaves it, and the next writable admission of
+// its own login sends what it carries.
+test("a recovery a refusal kept in this tab for one login is applied only by that login's next writable admission", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const client = 9681;
+    const { unrefusedAt } = await refusedBesideAFailedWrite(artifact, server, client);
+    const other = await writerPage(artifact, 9682, server, undefined, {
+      writer: { ...keptWriter, login: "bea" },
+    });
+    const providedToOther = sentByProvider(other.doc);
+    await admit(other.sync, false);
+
+    expect(providedToOther.some((update) => carries(update, client, unrefusedAt))).toBe(false);
+    expect(shown(other.doc)).not.toContain("unrefused");
+
+    const own = await writerPage(artifact, 9683, server);
+    const providedToOwn = sentByProvider(own.doc);
+    await admit(own.sync, false);
+
+    expect(providedToOwn.some((update) => carries(update, client, unrefusedAt))).toBe(true);
+    expect(shown(own.doc)).toContain("shared unrefused");
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+// A recovery a refusal kept in this tab holds the document as it stood at the count of deletes the
+// page's connection carried: an admission at another count, after the document was deleted and
+// restored, leaves it, and the next writable admission at its own count sends what it carries.
+test("a recovery a refusal kept in this tab at one delete count is not applied by an admission at another", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const client = 9691;
+    const { unrefusedAt } = await refusedBesideAFailedWrite(artifact, server, client, {
+      deleteCount: 0,
+    });
+    const later = await writerPage(artifact, 9692, server, undefined, { deleteCount: 1 });
+    const providedToLater = sentByProvider(later.doc);
+    await admit(later.sync, false);
+
+    expect(providedToLater.some((update) => carries(update, client, unrefusedAt))).toBe(false);
+    expect(shown(later.doc)).not.toContain("unrefused");
+
+    const same = await writerPage(artifact, 9693, server, undefined, { deleteCount: 0 });
+    const providedToSame = sentByProvider(same.doc);
+    await admit(same.sync, false);
+
+    expect(providedToSame.some((update) => carries(update, client, unrefusedAt))).toBe(true);
+    expect(shown(same.doc)).toContain("shared unrefused");
   } finally {
     logged.mockRestore();
   }
