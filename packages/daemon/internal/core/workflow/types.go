@@ -186,6 +186,10 @@ type Task struct {
 	// order, so that no step starts before the steps before it passed again"; LEGION's Q2, Q3, Q9 and
 	// points 1-4 of 2026-12-17 23:31Z). The first runs.
 	Reruns []int64
+	// Round is the episode of the task's open round obligation, as the core asked it (openRound: the round
+	// effect's id); 0 where none is open. INFRA-6532 spec R7, revised 2026-12-19: the round's obligation is open
+	// only while the round runs unanswered (the copy's Task.round; the Go behaviour is LEGION's port).
+	Round int64
 }
 
 type LineStep struct {
@@ -507,11 +511,14 @@ const (
 const EffectJudgeClose EffectKind = "judge_close"
 
 // EffectRound asks for the obligation of a review round the reviewer's completion left moving
-// nothing (openRound): Owe names the reviewer's claim, the task, its place and phase and the run's
-// entry, and Message.Body is what the obligation's work point tells the reviewer later. It sends
-// nothing at once: the composed route opens the obligation on it (kind round), and the architect is
-// told at its deadline only where no taken report of that task by that role, nor a join, owe or wait
-// of the task, closed it first.
+// nothing, where the round does not wait on GitHub's merge state (openRound): Owe names the
+// reviewer's claim, the task, its place and phase and the run's entry, and Message.Body is what the
+// obligation's work point tells the reviewer later. It sends nothing at once: the composed route
+// opens the obligation on it (kind round, subject <issue>/<task>/reviewer/round, episode the
+// effect's id, which the core keeps as Task.Round) and closes it on the reviewer's next report of
+// that task. The core moots it (EffectMoot, kind round, NoLongerWanted) when the round comes to wait
+// on GitHub or a decision at the head moves the task out of its round (INFRA-6532 spec R7, revised
+// 2026-12-19); the architect is told at its deadline only where nothing ended it first.
 const EffectRound EffectKind = "round"
 
 const EffectReadMergeState EffectKind = "read_merge_state"

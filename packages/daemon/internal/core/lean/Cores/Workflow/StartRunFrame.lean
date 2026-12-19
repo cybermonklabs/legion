@@ -543,6 +543,17 @@ theorem Rf.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
 
 theorem Rf.clearReruns {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (clearReruns st ti) := h
 
+/-- The task's round obligation cleared (`clearRound`) writes a task only. -/
+theorem Rf.clearRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (clearRound st ti) := h
+
+/-- The round obligation ended (`endRound`) writes a moot and the task's `round`. -/
+theorem Rf.endRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (endRound st ti) := by
+  unfold Workflow.endRound
+  dsimp only
+  split
+  · exact ⟨h.1, h.2⟩
+  · exact h
+
 theorem Rf.rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : Rf X G st) :
     Rf X G (rerunPassed st ti place w) := by
   ok_unfold [Workflow.rerunPassed]
@@ -562,12 +573,14 @@ theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at
 
 /-! ### S3's pull request event: the review, the change, and the round after them -/
 
-/-- The round's read of GitHub's merge state (`read_merge_state`) writes no state. -/
+/-- The round's read of GitHub's merge state (`read_merge_state`), its round obligation ended first (`endRound`),
+writes no open run. -/
 theorem Rf.waitOnGitHub {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (waitOnGitHub st ti) := by
   unfold Workflow.waitOnGitHub
+  dsimp only
   split
-  · exact rf_emit h
-  · exact h
+  · exact rf_emit (Rf.endRound h)
+  · exact Rf.endRound h
 
 theorem Rf.resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} (h : Rf X G st) :
     Rf X G (resetApproval st ti why stale) := by
@@ -663,6 +676,7 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | moveOn _ _ _ _ _ ih => exact Rf.moveOn ih
   | returnWork _ _ _ _ _ _ _ ih => exact Rf.returnWork ih
   | settleRound _ _ _ _ _ _ _ _ ih => exact Rf.settleRound ih
+  | clearRound _ _ ih => exact Rf.clearRound ih
   | rerunPassed _ _ _ _ ih => exact Rf.rerunPassed ih
   | clearReruns _ _ ih => exact Rf.clearReruns ih
   | waitOnGitHub _ _ ih => exact Rf.waitOnGitHub ih

@@ -530,6 +530,7 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.Bool(t.AgentHeldByChildren)
 	w.Bool(t.PassedHeadOnMain)
 	leancodec.List(w, t.Reruns, (*leancodec.Writer).Int64)
+	w.Int64(t.Round)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -541,7 +542,7 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), PassedHeadOnMain: r.Bool(),
-		Reruns: leancodec.ReadList(r, (*leancodec.Reader).Int64)}
+		Reruns: leancodec.ReadList(r, (*leancodec.Reader).Int64), Round: r.Int64()}
 }
 
 func MarkTask(at int64, t workflow.Task) workflow.Task {
@@ -560,7 +561,8 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		PullMergedIntoIssueBase: leancodec.MarkBool(at+19, t.PullMergedIntoIssueBase),
 		AgentHeldByChildren:     leancodec.MarkBool(at+20, t.AgentHeldByChildren),
 		PassedHeadOnMain:        leancodec.MarkBool(at+21, t.PassedHeadOnMain),
-		Reruns:                  leancodec.MarkList(at+22, t.Reruns, leancodec.MarkInt64)}
+		Reruns:                  leancodec.MarkList(at+22, t.Reruns, leancodec.MarkInt64),
+		Round:                   leancodec.MarkInt64(at+23, t.Round)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {

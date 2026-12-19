@@ -555,14 +555,19 @@ def roundDue (st : Stepping) (ti : Nat) : Bool :=
   let t := st.s.tasks.getD ti default
   t.state == TaskRunning && t.wait == "" && st.s.owed.all (fun o => o.task != t.id)
 
-/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): a reviewer's completion whose review round answers
-nothing, its task running at its review, waiting for nothing and owed to no one, emits the round effect
-(`roundEffect`); the composed route opens an obligation on it to tell the reviewer, the architect told at its deadline.
-`settleRound` calls it at each exit that moves no task, through `roundOpens`. The round effect names no work limit of
-its own, whether or not the round waits on GitHub (`roundWaits`): the owner's ask d5dc55fd (INFRA-6532, 2026-12-19)
-removed the program wait on GitHub's merge state, so a waiting round's next move is GitHub's answer, which it asks
-(`waitOnGitHub`), and its obligation keeps the start limit. -/
+/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570), with INFRA-6532 spec R7 revised 2026-12-19: a
+reviewer's completion whose review round answers nothing, its task running at its review, waiting for nothing, owed to
+no one, its round standing (`roundStands`) and not waiting on GitHub (`roundWaits`), emits the round effect
+(`roundEffect`) and records its id as the task's `round`; the composed route opens the round obligation on it (kind
+round, start limit, the issue's architect told at its deadline) and closes it on the reviewer's next report. A round
+that waits on GitHub asks none: it holds no obligation, and its next move is GitHub's answer, which it asks
+(`waitOnGitHub`); nor does a completion with no round standing (a rerun at the merge of a review-phase step of another
+role). `settleRound` calls it at each exit that moves no task, through `roundOpens`. -/
 def openRound (st : Stepping) (ti : Nat) (worked : StepRecord) : Stepping :=
-  if roundDue st ti then (emit st (roundEffect (st.s.tasks.getD ti default) worked)).2 else st
+  let t := st.s.tasks.getD ti default
+  if roundDue st ti && roundStands t && !roundWaits st.s t then
+    let (id, st) := emit st (roundEffect t worked)
+    { st with s.tasks := putTask st.s.tasks ti { t with round := id } }
+  else st
 
 end Workflow

@@ -738,12 +738,20 @@ theorem KeepsMerged.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : S
   · exact KeepsMerged.openRound h
   · exact h
 
+/-- INFRA-6532 spec R7 (revised 2026-12-19): the completion's clear of the task's round obligation writes only the
+task's `round`. -/
+theorem KeepsMerged.clearRound {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) : KeepsMerged a (clearRound x ti) :=
+  KeepsMerged.put (i := ti) h rfl (TaskOK.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
+
+/-- The end of the round obligation emits its moot and writes only the task's `round`. -/
+theorem KeepsMerged.endRound {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) : KeepsMerged a (endRound x ti) := by
+  ok_unfold [Workflow.endRound]
+  repeat' km_step
+
 theorem KeepsMerged.waitOnGitHub {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
     KeepsMerged a (waitOnGitHub x ti) := by
-  unfold Workflow.waitOnGitHub
-  split
-  · exact KeepsMerged.emit h
-  · exact h
+  ok_unfold [Workflow.waitOnGitHub]
+  repeat' km_step
 
 /-- S3: telling the merger writes no task. -/
 theorem KeepsMerged.tellMerger {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) : KeepsMerged a (tellMerger x ti) := by

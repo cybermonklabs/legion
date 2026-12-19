@@ -94,7 +94,9 @@ def Moves (s : State) (r : Report) : Prop :=
 
 /-- `C5Reach.ReachAt` with what each move needs: the task runs at a step of its line, and a return names a task not
 merged to main. Since S3 a report of a stale step that runs again at the merge passes it (`rerunPassed`) or, on work not
-on main, clears the task's reruns and returns it (`rerunReturn`); a reviewer's round ends with its wait on GitHub. -/
+on main, clears the task's reruns and returns it (`rerunReturn`); a reviewer's round settles once the completion has
+cleared the task's round obligation (`clearRound`, INFRA-6532 spec R7 revised 2026-12-19) and ends with its wait on
+GitHub. -/
 inductive MReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | pre {st : Stepping} : C5Reach.Pre s t r st → MReach s t r st
   | moveOn {st : Stepping} (c : Handoff) (n : Notice) (w : StepRecord) : Moves s r → C5Reach.Pre s t r st →
@@ -104,7 +106,7 @@ inductive MReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       MReach s t r (returnWork st (Case.index s r) r.returnTo c reason n w)
   | settleRound {st : Stepping} (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : Moves s r → C5Reach.Pre s t r st →
-      MReach s t r (settleRound st (Case.index s r) row by_ at' c n w)
+      MReach s t r (settleRound (clearRound st (Case.index s r)) (Case.index s r) row by_ at' c n w)
   | rerunPassed {st : Stepping} (place : Int64) (w : StepRecord) : C5Reach.Pre s t r st →
       MReach s t r (rerunPassed st (Case.index s r) place w)
   | rerunReturn {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
@@ -387,6 +389,14 @@ theorem move_facts {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc 
   · rw [hat, Rows.stepAt_congr hline]; exact hm.2
   · rw [hline]; exact hc.2.2 _ (Rows.getD_mem hti)
 
+/-- The completion's clear of the round obligation (`clearRound`) writes only the task's `round`: the task a move reads
+keeps its place and line. -/
+theorem clearRound_getD_self {st : Stepping} {i : Nat} (hi : i < st.s.tasks.length) :
+    (clearRound st i).s.tasks.getD i default = { st.s.tasks.getD i default with round := 0 } := by
+  show (putTask st.s.tasks i _).getD i default = _
+  unfold putTask
+  simp [List.getD_eq_getElem?_getD, hi]
+
 /-- An `MReach` stepping is one the walk reached from the report's input. -/
 theorem mreach_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc : Rows.Contract s)
     (hO : (taskIndex s.tasks (scopeTask s r)).2 = true) (h : MReach s t r st) :
@@ -401,8 +411,13 @@ theorem mreach_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
     have hk := pre_keeps hc.1 hp
     exact KeepsMerged.returnWork hk hti (by rw [onMain_kept (hk.task _).1]; exact hnm)
   | settleRound row by_ at' c n w hm hp =>
+    rename_i X
     obtain ⟨hti, hl, hok, hN⟩ := move_facts hc hO hm hp
-    exact KeepsMerged.settleRound (pre_keeps hc.1 hp) hti hl hok hN
+    have hC := KeepsMerged.clearRound (ti := Case.index s r) (pre_keeps hc.1 hp)
+    have hti' : Case.index s r < (clearRound X (Case.index s r)).s.tasks.length := by
+      simp only [Workflow.clearRound, putTask, List.length_set]; exact hti
+    have hg := clearRound_getD_self hti
+    exact KeepsMerged.settleRound hC hti' hl (by rw [hg]; exact hok) (by rw [hg]; exact hN)
   | rerunPassed place w hp => exact KeepsMerged.rerunPassed (pre_keeps hc.1 hp)
   | rerunReturn c reason n w hnm hp =>
     have hk := pre_keeps hc.1 hp

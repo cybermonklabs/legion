@@ -130,10 +130,12 @@ def answerAt (e : WorkflowEvent) : Time := (answeredEvent e).«at»
 def answerOwner (s : WorkflowState) (e : WorkflowEvent) : String :=
   (s.issues.getD (issueIndex s.issues (answeredIssue e)).1 default).owner
 
-/-- A Close or a Moot of the core's answer in the route of `e` names `id`. -/
+/-- A Close or a Moot of the core's answer in the route of `e` names `id`: a Moot the route gives the table, so not
+one of kind `round` (INFRA-6532 spec R7 revised 2026-12-19: the composed route keeps the round obligation outside the
+table and passes its Moot on, `coreEffect`). -/
 def CoreEnds (s : WorkflowState) (e : WorkflowEvent) (id : ID) : Prop :=
   ∃ f ∈ answer s e, (f.kind = Workflow.EffectClose ∧ closeID f.close = id) ∨
-    (f.kind = Workflow.EffectMoot ∧ mootID f.moot = id)
+    ((f.kind = Workflow.EffectMoot ∧ f.moot.kind ≠ "round") ∧ mootID f.moot = id)
 
 /-- An Open of `k` and `s`: the effects that set the table's Highest of that kind and subject. -/
 def opensOf (k s : String) (g : Workflow.Effect) : Bool :=
@@ -178,11 +180,12 @@ def MadeBy (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (id : ID) (x : E
 
 /-- The core's answer in the route of `e` ends `id` as R7 "Discharge" permits: a Close of it at one
 of R7's work outcomes of its kind (`R7Outcome`), or a Moot of it by one of the withdrawals the
-workflow core lists (`WorkflowWithdrawal`, workflow `doc.go:313-314`). -/
+workflow core lists (`WorkflowWithdrawal`, workflow `doc.go:313-314`), a Moot the route gives the table (not of kind
+`round`). -/
 def EndedByCore (s : WorkflowState) (e : WorkflowEvent) (id : ID) : Prop :=
   ∃ f ∈ answer s e,
     (f.kind = Workflow.EffectClose ∧ closeID f.close = id ∧ R7Outcome id.kind f.close.outcome) ∨
-    (f.kind = Workflow.EffectMoot ∧ mootID f.moot = id ∧ WorkflowWithdrawal f.moot.by_)
+    ((f.kind = Workflow.EffectMoot ∧ f.moot.kind ≠ "round") ∧ mootID f.moot = id ∧ WorkflowWithdrawal f.moot.by_)
 
 instance (s : WorkflowState) (e : WorkflowEvent) (id : ID) : Decidable (EndedByCore s e id) := by
   unfold EndedByCore; infer_instance
@@ -322,9 +325,11 @@ def WorkflowOutageHolds (R : RouteFn) : Prop :=
       x'.outage ≠ s.table.lastOutage ∧ (R l s e).1.table.lastOutage = x'.outage)
 
 /-- Whether a core effect is one of the three through which a core tells the composed step about
-its obligations (`core.Open`, `core.Close`, `core.Moot`, R11). -/
+its obligations (`core.Open`, `core.Close`, `core.Moot`, R11) that the route gives the table: a Moot of kind `round`
+is passed on (INFRA-6532 spec R7 revised 2026-12-19, `coreEffect`). -/
 def isC5 (g : Workflow.Effect) : Bool :=
-  g.kind == Workflow.EffectOpen || g.kind == Workflow.EffectClose || g.kind == Workflow.EffectMoot
+  g.kind == Workflow.EffectOpen || g.kind == Workflow.EffectClose ||
+    g.kind == Workflow.EffectMoot && g.moot.kind != "round"
 
 /-- The core effect `g` of issue `issue` passed on as an effect of the composed step. -/
 def forwarded (issue : String) (g : Workflow.Effect) : WorkflowEffect :=
@@ -333,7 +338,8 @@ def forwarded (issue : String) (g : Workflow.Effect) : WorkflowEffect :=
 /-- R8: "The composed step gives each event to the core that owns it, and applies each request of
 one core to another in the same commit ... A request to a core that does not exist yet is an effect
 to today's Go". The workflow-part effects of the step are exactly the effects of the core's answer
-that are not an Open, Close or Moot, in their order, each with the issue whose core answered. -/
+that the route does not give the table (`isC5`: an Open, a Close, a Moot but a round obligation's), in their order,
+each with the issue whose core answered. -/
 def WorkflowForwards (R : RouteFn) : Prop :=
   ∀ l s e, (R l s e).2.filter (·.part == partWorkflow) =
     ((answer s e).filter (fun g => !isC5 g)).map (forwarded (answeredIssue e))
@@ -389,14 +395,15 @@ theorem core_close_valid {si : Workflow.State} {ev : Workflow.Event} {f : Workfl
   · simp [hkind, hout, validOutcome, Started]
 
 /-- Each Moot the workflow core emits names a withdrawing event: a step's by entry superseded or run
-end, a held start's by a start withdrawal word. -/
+end, a held start's by a start withdrawal word, a round obligation's as no longer wanted. -/
 theorem core_moot {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effect}
     (hf : f ∈ (Workflow.step si ev).2) (hk : f.kind = Workflow.EffectMoot) :
     withdrawing f.moot.by_ = true := by
-  obtain ⟨hstep, hstart⟩ := Workflow.workflow_moot_reason si ev f hf hk
-  rcases Workflow.workflow_moot_kind si ev f hf hk with hkind | hkind
+  obtain ⟨hstep, hstart, hround⟩ := Workflow.workflow_moot_reason si ev f hf hk
+  rcases Workflow.workflow_moot_kind si ev f hf hk with hkind | hkind | hkind
   · rcases hstep hkind with hb | hb <;> rw [hb] <;> decide
   · rcases hstart hkind with hb | hb | hb | hb <;> rw [hb] <;> decide
+  · rw [hround hkind]; decide
 
 theorem work_deliver (l : Limits) : l.work DeliverBound = (l.workDeliver, true) := by
   simp [Limits.work, DeliverBound, StartBound]
@@ -582,11 +589,12 @@ theorem work_point_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEff
 /-! ## The route as a run of the table -/
 
 /-- The table event the route gives for an effect of the workflow core: its Open, its Close or its
-Moot, at the event's runner time. -/
+Moot, at the event's runner time; a Moot of kind `round` gives none (INFRA-6532 spec R7 revised 2026-12-19: the route
+passes it on, `coreEffect`). -/
 def c5Event (at_ : Time) (f : Workflow.Effect) : Option TableEvent :=
   if f.kind = Workflow.EffectOpen then some (openEvent at_ f.open)
   else if f.kind = Workflow.EffectClose then some (closeEvent at_ f.close)
-  else if f.kind = Workflow.EffectMoot then some (mootEvent at_ f.moot)
+  else if f.kind = Workflow.EffectMoot ∧ f.moot.kind ≠ "round" then some (mootEvent at_ f.moot)
   else none
 
 /-- `st'` is `st` after the table events `evs`: its table is `st`'s run through them, and each effect
@@ -754,7 +762,7 @@ theorem reaches_work_point (l : Limits) (t : Table) (e : TableEvent) (h : reache
 theorem c5Event_some {at_ : Time} {f : Workflow.Effect} {ev : TableEvent} (h : c5Event at_ f = some ev) :
     (f.kind = Workflow.EffectOpen ∧ ev = openEvent at_ f.open) ∨
     (f.kind = Workflow.EffectClose ∧ ev = closeEvent at_ f.close) ∨
-    (f.kind = Workflow.EffectMoot ∧ ev = mootEvent at_ f.moot) := by
+    ((f.kind = Workflow.EffectMoot ∧ f.moot.kind ≠ "round") ∧ ev = mootEvent at_ f.moot) := by
   unfold c5Event at h
   split at h
   · exact Or.inl ⟨by assumption, (Option.some.inj h).symm⟩
@@ -1804,16 +1812,17 @@ theorem coreEnds_ended {s : WorkflowState} {e : WorkflowEvent} {id : ID} (h : Co
   obtain ⟨f, hf, hend⟩ := h
   have hstep := (mem_answer hf).2
   refine ⟨f, hf, ?_⟩
-  rcases hend with ⟨hk, hid⟩ | ⟨hk, hid⟩
+  rcases hend with ⟨hk, hid⟩ | ⟨⟨hk, hkr⟩, hid⟩
   · refine Or.inl ⟨hk, hid, ?_⟩
     have hknd : f.close.kind = id.kind := congrArg ID.kind hid
     rw [← hknd]
     exact (validOutcome_iff_r7 _ _).1 (core_close_valid hstep hk)
-  · refine Or.inr ⟨hk, hid, ?_⟩
-    obtain ⟨hstp, hstart⟩ := Workflow.workflow_moot_reason _ _ f hstep hk
-    rcases Workflow.workflow_moot_kind _ _ f hstep hk with hkind | hkind
+  · refine Or.inr ⟨⟨hk, hkr⟩, hid, ?_⟩
+    obtain ⟨hstp, hstart, -⟩ := Workflow.workflow_moot_reason _ _ f hstep hk
+    rcases Workflow.workflow_moot_kind _ _ f hstep hk with hkind | hkind | hkind
     · rcases hstp hkind with hb | hb <;> rw [hb] <;> decide
     · rcases hstart hkind with hb | hb | hb | hb <;> rw [hb] <;> decide
+    · exact absurd hkind hkr
 
 theorem ended_coreEnds {s : WorkflowState} {e : WorkflowEvent} {id : ID} (h : EndedByCore s e id) :
     CoreEnds s e id := by
@@ -1827,13 +1836,13 @@ theorem ended_event {s : WorkflowState} {e : WorkflowEvent} {id : ID} (h : Ended
     ∃ g ∈ answer s e, ∃ ev, c5Event (answerAt e) g = some ev ∧
       ((ev.kind = "close" ∧ closeID ev.close = id ∧ validOutcome id.kind ev.close.outcome = true) ∨
         (ev.kind = "moot" ∧ mootID ev.moot = id ∧ withdrawing ev.moot.by_ = true)) := by
-  obtain ⟨f, hf, ⟨hk, hid, hout⟩ | ⟨hk, hid, hw⟩⟩ := h
+  obtain ⟨f, hf, ⟨hk, hid, hout⟩ | ⟨⟨hk, hkr⟩, hid, hw⟩⟩ := h
   · refine ⟨f, hf, closeEvent (answerAt e) f.close,
       by simp [c5Event, hk, show Workflow.EffectClose ≠ Workflow.EffectOpen by decide],
       Or.inl ⟨rfl, hid, ?_⟩⟩
     exact (validOutcome_iff_r7 _ _).2 hout
   · exact ⟨f, hf, mootEvent (answerAt e) f.moot,
-      by simp [c5Event, hk, show Workflow.EffectMoot ≠ Workflow.EffectOpen by decide,
+      by simp [c5Event, hk, hkr, show Workflow.EffectMoot ≠ Workflow.EffectOpen by decide,
         show Workflow.EffectMoot ≠ Workflow.EffectClose by decide],
       Or.inr ⟨rfl, hid, (withdrawing_iff_leaf _).2 (workflowWithdrawal_leaf _ hw)⟩⟩
 
@@ -2012,23 +2021,24 @@ theorem workflow_obligation_created : WorkflowCreated stepWorkflow := by
       · exact absurd (hko.symm.trans hs) (by decide)
       · rw [hko] at hoc; exact absurd hoc (by decide)
 
-/-- The workflow core's Close and Moot name only the kinds it opens (`OpenedKind`), a step or a held
-start (C5 (b) `Workflow.close_only_at_outcome`, (c) `Workflow.workflow_moot_kind`): its answer ends no
-entry of any other kind, a notice's among them. -/
+/-- The workflow core's Close and Moot that the route gives the table name only the kinds it opens (`OpenedKind`), a
+step or a held start (C5 (b) `Workflow.close_only_at_outcome`, (c) `Workflow.workflow_moot_kind`; a round obligation's
+Moot is passed on, not given to the table): its answer ends no entry of any other kind, a notice's among them. -/
 theorem workflow_no_notice_end (s : WorkflowState) (e : WorkflowEvent) (id : ID)
     (hn : ¬ OpenedKind id.kind) : ¬ CoreEnds s e id := by
   rintro ⟨f, hf, hend⟩
   have hstep := (mem_answer hf).2
-  rcases hend with ⟨hk, hid⟩ | ⟨hk, hid⟩
+  rcases hend with ⟨hk, hid⟩ | ⟨⟨hk, hkr⟩, hid⟩
   · have heq : f.close.kind = id.kind := congrArg ID.kind hid
     rcases Workflow.close_only_at_outcome _ _ f hstep hk with ⟨o, _, hc, _⟩ | ⟨hkind, -⟩
     · have hkind : f.close.kind = Workflow.ObligationStep := by rw [hc]
       exact hn (Or.inl (heq.symm.trans hkind))
     · exact hn (Or.inr (heq.symm.trans hkind))
   · have heq : f.moot.kind = id.kind := congrArg ID.kind hid
-    rcases Workflow.workflow_moot_kind _ _ f hstep hk with hkind | hkind
+    rcases Workflow.workflow_moot_kind _ _ f hstep hk with hkind | hkind | hkind
     · exact hn (Or.inl (heq.symm.trans hkind))
     · exact hn (Or.inr (heq.symm.trans hkind))
+    · exact hkr hkind
 
 /-- What the core's answer ends as R7 permits is gone after the step, and never made again. -/
 theorem ended_gone (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (hinv : Inv s.table) (id : ID)

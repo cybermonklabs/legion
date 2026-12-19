@@ -919,16 +919,16 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
     · exact ⟨hF.same (same_emit _ _), Or.inr (end_frame_worked hF w).2⟩
     · exact ⟨hF, Or.inl (hH rfl hj)⟩
 
-/-- A rejoin's leaf: owed tasks mooted, task `j` put back, and the `join` of its id emitted. -/
-theorem rejoin_leaf (st : Stepping) (j : Nat) (m : Owed → Bool) (by_ : Core.Withdrawal) (x : Task) (e : Effect)
+/-- A rejoin's leaf: owed tasks mooted (and since INFRA-6532 spec R7 revised 2026-12-19 an open round obligation
+mooted), task `j` put back, and the `join` of its id emitted, from a stepping `M` that keeps `st`'s tasks. -/
+theorem rejoin_leaf (st M : Stepping) (j : Nat) (hM : Same st M) (x : Task) (e : Effect)
     (hx : (st.s.tasks.getD j default).id = x.id) (hk : e.kind = EffectJoin)
     (ht : e.join.task = (st.s.tasks.getD j default).id) {P : Prop} (hp : P) :
-    Frame j st (emit { mootOwed st m by_ with s.tasks := putTask (mootOwed st m by_).s.tasks j x } e).2 ∧
-    ((emit { mootOwed st m by_ with s.tasks := putTask (mootOwed st m by_).s.tasks j x } e).2 = st ∨
-      P ∧ ∃ l, (emit { mootOwed st m by_ with s.tasks := putTask (mootOwed st m by_).s.tasks j x } e).2.effects =
+    Frame j st (emit { M with s.tasks := putTask M.s.tasks j x } e).2 ∧
+    ((emit { M with s.tasks := putTask M.s.tasks j x } e).2 = st ∨
+      P ∧ ∃ l, (emit { M with s.tasks := putTask M.s.tasks j x } e).2.effects =
         st.effects ++ l ∧ ∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id) := by
-  have hM := same_mootOwed st m by_
-  have hX : Frame j st { mootOwed st m by_ with s.tasks := putTask (mootOwed st m by_).s.tasks j x } :=
+  have hX : Frame j st { M with s.tasks := putTask M.s.tasks j x } :=
     (hM.whole.frame j).trans (frame_set _ _ _ (by rw [hM.1]; exact hx))
   obtain ⟨l, hl, hm⟩ := emit_effect hX.1.2.2.2 e
   exact ⟨hX.same (same_emit _ _), Or.inr ⟨hp, l, hl, _, hm, hk, ht⟩⟩
@@ -946,7 +946,9 @@ theorem rejoin_frame (st : Stepping) (j : Nat) :
     have hi : implements (st.s.tasks.getD j default) = false := by
       simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hc
       simpa using hc.1
-    refine rejoin_leaf st j _ _ _ _ ?_ ?_ ?_ hi <;> rfl
+    split
+    · refine rejoin_leaf st _ j ((same_mootOwed _ _ _).trans (same_emit _ _)) _ _ ?_ ?_ ?_ hi <;> rfl
+    · refine rejoin_leaf st _ j (same_mootOwed _ _ _) _ _ ?_ ?_ ?_ hi <;> rfl
 
 /-! ## The settle's loop -/
 

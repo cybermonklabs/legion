@@ -18,7 +18,8 @@ namespace Workflow.Faults.RoundRejoinKeeps
 
 open Workflow Workflow.MergeKept Workflow.Rows.Fixtures
 
-/-- The copy's `rejoinAttester` before 16:54Z: the task's reruns kept. -/
+/-- The copy's `rejoinAttester` before 16:54Z: the task's reruns kept. The rest follows the copy, the end of an open
+round obligation included (INFRA-6532 spec R7, revised 2026-12-19). -/
 def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
@@ -28,8 +29,13 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
     return st
   let «from» := standing t
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
+  if t.round != 0 then
+    st := (emit st { (default : Effect) with
+      kind := EffectMoot
+      moot := { kind := "round", subject := roundSubject st.s.issue t.id, episode := t.round,
+                by_ := Core.NoLongerWanted } }).2
   t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
-                joinAttempt := t.joinAttempt + 1 }
+                joinAttempt := t.joinAttempt + 1, round := 0 }
   st := { st with s.tasks := putTask st.s.tasks ti t }
   st := (emit st { (default : Effect) with
     kind := EffectJoin
@@ -66,13 +72,13 @@ theorem control : RejoinKeepsMerge Workflow.rejoinAttester := rejoinAttester_kee
 theorem control_here : ((Workflow.rejoinAttester atMerge 0).s.tasks.getD 0 default).reruns = [] := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.RoundRejoinKeeps.fires' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.RoundRejoinKeeps.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.RoundRejoinKeeps.refutes' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.RoundRejoinKeeps.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.RoundRejoinKeeps.control' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Workflow.Faults.RoundRejoinKeeps.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.RoundRejoinKeeps.control_here' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.RoundRejoinKeeps.control_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control_here
 
 end Workflow.Faults.RoundRejoinKeeps

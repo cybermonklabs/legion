@@ -171,7 +171,7 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
-		PassedHeadOnMain: g.flag(), Reruns: codecList(g, (*codecGen).num)}
+		PassedHeadOnMain: g.flag(), Reruns: codecList(g, (*codecGen).num), Round: g.num()}
 }
 
 func (g *codecGen) input() workflow.Input {

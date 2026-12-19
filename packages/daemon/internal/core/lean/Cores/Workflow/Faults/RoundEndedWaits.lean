@@ -11,7 +11,9 @@ Two planted faults of G4 (INFRA-6532 R7, "Every wait has a time limit"; the owne
   R13: "That step runs again at the new head while the task stays at its merge").
 - `openRound` names a program wait on GitHub's merge state as the work limit of a waiting round's effect (S3's removed
   `review_wait` bound). `RoundNamesNoLimit` refuses the settle that reaches it (`refutes_limit`; the owner's ask
-  d5dc55fd, INFRA-6532 2026-12-19: no program wait on GitHub's merge state).
+  d5dc55fd, INFRA-6532 2026-12-19: no program wait on GitHub's merge state). Since INFRA-6532 spec R7, revised
+  2026-12-19, the copy asks no round effect at all for a round that waits on GitHub, so its control on the same round
+  reads no effect.
 
 Each `control` is the copy's theorem; each `control_*_here` reads the copy on the same state.
 -/
@@ -28,14 +30,16 @@ def resetApproval (st : Stepping) (ti : Nat) (why : String) (stale : List Int64)
   let st := { st with s.tasks := putTask st.s.tasks ti { t with reruns := joinReruns t stale } }
   return tellMerger st ti
 
-/-- The copy's `openRound` before the owner's ask d5dc55fd: where the round waits on GitHub, its round effect names
-S3's removed `review_wait` bound as its work limit. -/
+/-- The copy's `openRound` before the owner's ask d5dc55fd and spec R7's revision of 2026-12-19: where the round waits
+on GitHub it asks the round all the same, and its round effect names S3's removed `review_wait` bound as its work
+limit. The rest follows the copy: the guard on a standing round and the record of the episode. -/
 def openRound (st : Stepping) (ti : Nat) (worked : StepRecord) : Stepping :=
-  if roundDue st ti then
-    let t := st.s.tasks.getD ti default
+  let t := st.s.tasks.getD ti default
+  if roundDue st ti && roundStands t then
     let f := roundEffect t worked
-    (emit st (if roundWaits st.s t then { f with «open» := { (default : Core.Open) with workLimit := "review_wait" } }
-              else f)).2
+    let (id, st) := emit st (if roundWaits st.s t then
+      { f with «open» := { (default : Core.Open) with workLimit := "review_wait" } } else f)
+    { st with s.tasks := putTask st.s.tasks ti { t with round := id } }
   else st
 
 def roundOpens (st : Stepping) (ti : Nat) (by_ : String) (worked : StepRecord) : Stepping :=
@@ -123,12 +127,6 @@ def Bounded (effects : List Effect) : Prop :=
 
 instance (effects : List Effect) : Decidable (Bounded effects) := by unfold Bounded; infer_instance
 
-/-- A round effect that names no work limit, among `effects`. -/
-def Unbounded (effects : List Effect) : Prop :=
-  ∃ f ∈ effects, f.kind = EffectRound ∧ f.«open».workLimit = ""
-
-instance (effects : List Effect) : Decidable (Unbounded effects) := by unfold Unbounded; infer_instance
-
 /-- What the planted settle leaves at the reviewer's completion. -/
 def settled : Stepping := settleRound waiting 0 row byCompletion 300 default default default
 
@@ -147,10 +145,14 @@ theorem refutes_limit : ¬ RoundNamesNoLimit settleRound := fun h => by
 
 theorem control_limit : RoundNamesNoLimit Workflow.settleRound := settleRound_round_names_no_limit
 
-/-- The control on the same round, which waits on GitHub: the copy's round effect names no work limit. -/
+/-- The control on the same round, which waits on GitHub: the copy asks no round effect (spec R7, revised 2026-12-19),
+so none names a program wait; the settle adds no effect. Restated from c2's control, where the copy's round effect named
+no work limit (changed by the rule). -/
 theorem control_limit_here :
-    Unbounded ((Workflow.settleRound waiting 0 row byCompletion 300 default default default).effects.drop
-      waiting.effects.length) := by
+    ¬ Bounded ((Workflow.settleRound waiting 0 row byCompletion 300 default default default).effects.drop
+      waiting.effects.length) ∧
+    (Workflow.settleRound waiting 0 row byCompletion 300 default default default).effects.drop
+      waiting.effects.length = [] := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.RoundEndedWaits.fires_owes' depends on axioms: [propext, Classical.choice, Quot.sound] -/

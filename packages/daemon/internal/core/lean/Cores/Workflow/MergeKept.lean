@@ -232,6 +232,9 @@ theorem noReruns_clear {l : List Task} {ti : Nat} (hN : (l.map (·.id)).Nodup) (
 /-- A task written back with only its reruns changed stands where it stood. -/
 theorem standing_reruns (t : Task) (l : List Int64) : standing { t with reruns := l } = standing t := rfl
 
+/-- A task written back with only its round changed stands where it stood. -/
+theorem standing_round (t : Task) (r : Int64) : standing { t with round := r } = standing t := rfl
+
 /-- LEGION 2026-12-18 15:32Z over the settle: the round settled at a review step that runs again at the task's merge
 (`reviewRerun`) leaves the task at `ti` standing at its merge, or owing no rerun. The task ids are distinct (the
 loader's contract, `TestLoadOnlyIncludesTasksOfTheCurrentGeneration`). -/
@@ -272,25 +275,29 @@ def RejoinKeepsMerge (rejoin : Stepping → Nat → Stepping) : Prop :=
   ∀ st ti, standing (st.s.tasks.getD ti default) = Merging → (st.s.tasks.getD ti default).reruns ≠ [] →
     KeepsMerge ((rejoin st ti).s.tasks.getD ti default)
 
-/-- The copy's rejoin drops the owed reruns with the rest of the task's return fields. -/
+/-- The copy's rejoin drops the owed reruns with the rest of the task's return fields (and its open round, INFRA-6532
+spec R7 revised 2026-12-19, which writes no task beyond it). -/
 theorem rejoinAttester_keeps_merge : RejoinKeepsMerge rejoinAttester := by
   intro st ti hstand _
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
   · exact Or.inl hstand
-  · simp only [emit_tasks, mootOwed_tasks, putTask]
-    rcases Nat.lt_or_ge ti st.s.tasks.length with hi | hi
-    · right
-      rw [List.getD_eq_getElem?_getD, List.getElem?_set_self (by simpa using hi), Option.getD_some]
-    · rw [List.set_eq_of_length_le (by simpa using hi)]
-      exact Or.inl hstand
+  · split
+    all_goals
+      simp only [emit_tasks, mootOwed_tasks, putTask]
+      rcases Nat.lt_or_ge ti st.s.tasks.length with hi | hi
+      · right
+        rw [List.getD_eq_getElem?_getD, List.getElem?_set_self (by simpa using hi), Option.getD_some]
+      · rw [List.set_eq_of_length_le (by simpa using hi)]
+        exact Or.inl hstand
 
 set_option maxHeartbeats 4000000 in
 set_option backward.split false in
 /-- The copy's settle keeps a task at its merge while a rerun is owed: an approval, or a request for changes on work
 already on main, passes the rerun (`rerunPassed`, which keeps the task's place); a request for changes that returns the
-task drops its reruns first (`clearReruns`); every other round writes no task. -/
+task drops its reruns first (`clearReruns`); every other round writes at most the task's round (`roundOpens`, INFRA-6532
+spec R7 revised 2026-12-19), which keeps where it stands. -/
 theorem settleRound_keeps_merge : SettleKeepsMerge settleRound := by
   intro st ti row by_ at_ c n w hN hti hrr
   have hstand : standing (st.s.tasks.getD ti default) = Merging := by
@@ -310,6 +317,12 @@ theorem settleRound_keeps_merge : SettleKeepsMerge settleRound := by
   have happ := (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
   have hrt : (rejectedAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by rw [hrej.2]
   have hat : (approveAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by rw [happ.2]
+  have keepO : ∀ (Y : Stepping) (b : String), Y.s.tasks = st.s.tasks →
+      KeepsMerge ((roundOpens Y ti b w).s.tasks.getD ti default) := by
+    intro Y b hY
+    obtain ⟨y, hy⟩ := (roundOpens_tasks Y ti b w).getD ti
+    rw [hy, hY]
+    exact Or.inl ((standing_round _ _).trans hstand)
   have back : ∀ (X : Stepping) (rt : Int64) (reason : String), X.s.tasks = st.s.tasks →
       KeepsMerge ((returnWork (clearReruns X ti) ti rt c reason n w).s.tasks.getD ti default) :=
     fun X rt reason hX => Or.inr (returnWork_cleared X ti rt c reason n w (by rw [hX]; exact hN)
@@ -321,11 +334,11 @@ theorem settleRound_keeps_merge : SettleKeepsMerge settleRound := by
     | with_reducible exact keepP _ _ (tellRejection_tasks _ _ _ _)
     | with_reducible exact keepP _ _ rfl
     | with_reducible exact back _ _ _ hrt
-    | (with_reducible refine keep _ ?_; rw [roundOpens_tasks, tellRejection_tasks, hrt]; done)
-    | (with_reducible refine keep _ ?_; rw [roundOpens_tasks, tellStuckMergeState_tasks]; done)
-    | (with_reducible refine keep _ ?_; rw [roundOpens_tasks, stuckRound_tasks]; done)
-    | (with_reducible refine keep _ ?_; rw [roundOpens_tasks, hat]; done)
-    | (with_reducible refine keep _ ?_; rw [roundOpens_tasks]; done)
+    | (with_reducible refine keepO _ _ ?_; rw [tellRejection_tasks, hrt]; done)
+    | (with_reducible refine keepO _ _ ?_; rw [tellStuckMergeState_tasks]; done)
+    | (with_reducible refine keepO _ _ ?_; rw [stuckRound_tasks]; done)
+    | (with_reducible refine keepO _ _ ?_; rw [hat]; done)
+    | (with_reducible refine keepO _ _ ?_; rfl)
     | (rename_i h; exfalso; simp only [hrr, Bool.not_true, Bool.false_eq_true, not_true_eq_false] at h)
 
 /-- LEGION 2026-12-18 16:27Z (decision (b)) over an entry: an entry (`enterReady`) of a task at its merge that owes a
@@ -347,8 +360,8 @@ theorem enterReady_tasks_rerun (st : Stepping) (t : Task) (step : LineStep) (cla
     (enterReady st t step claim mb c reason n fromAgent failed).s.tasks = st.s.tasks := by
   have hno : ∀ s : State, takesMergeNow s t = false := fun s => by simp [takesMergeNow, h]
   unfold enterReady
-  simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, Rows.id_bind, hno, Bool.and_false,
-    Bool.false_eq_true, ↓reduceIte, Rows.ite_s_tasks, Rows.ite_id_s_tasks, ite_self, emit_tasks, tellEnded_tasks,
+  simp only [Rows.id_pure, Rows.id_run, hno, Bool.and_false,
+    Bool.false_eq_true, ↓reduceIte, Rows.ite_id_s_tasks, ite_self, emit_tasks, tellEnded_tasks,
     owe_tasks, Rows.rememberRunningAgent_tasks, mootOwed_tasks, Rows.mootAgentTask_tasks]
 
 /-- The copy's entry keeps a task that owes a rerun at its merge (decision (b), `takesMergeNow`). -/
@@ -393,6 +406,8 @@ theorem enterReady_keeps_merge : EntryKeepsMerge enterReady := by
 #guard_msgs in #print axioms noReruns_clear
 /-- info: 'Workflow.MergeKept.standing_reruns' depends on axioms: [propext] -/
 #guard_msgs in #print axioms standing_reruns
+/-- info: 'Workflow.MergeKept.standing_round' depends on axioms: [propext] -/
+#guard_msgs in #print axioms standing_round
 /-- info: 'Workflow.MergeKept.settleRound_keeps_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleRound_keeps_merge
 /-- info: 'Workflow.MergeKept.enterReady_tasks_rerun' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -401,7 +416,7 @@ theorem enterReady_keeps_merge : EntryKeepsMerge enterReady := by
 #guard_msgs in #print axioms enterReady_keeps_merge
 /-- info: 'Workflow.MergeKept.returnWork_cleared' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnWork_cleared
-/-- info: 'Workflow.MergeKept.rejoinAttester_keeps_merge' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Workflow.MergeKept.rejoinAttester_keeps_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rejoinAttester_keeps_merge
 
 end Workflow.MergeKept

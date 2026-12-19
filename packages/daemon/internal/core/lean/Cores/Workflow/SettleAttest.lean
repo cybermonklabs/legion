@@ -754,7 +754,7 @@ theorem rows_rejoin (st : Stepping) (j : Nat) : (rejoinAttester st j).s.rows = s
   dsimp only [Id.run, pure, bind]
   split
   · rfl
-  · simp only [emit, rows_mootOwed]
+  · split <;> simp only [emit, rows_mootOwed]
 
 theorem rowAt_of {a b : List Row} {id : String} (h : ∀ p r, rowOf b id p r = rowOf a id p r) (p : Int64)
     (r : String) : rowAt b id p r = rowAt a id p r := by
@@ -1418,7 +1418,7 @@ theorem rejoin_attests (st : Stepping) (j : Nat) : (rejoinAttester st j).s.attes
   dsimp only [Id.run, pure, bind]
   split
   · rfl
-  · simp only [emit, mootOwed_eq]
+  · split <;> simp only [emit, mootOwed_eq]
 
 theorem finishAttested_attests (st : Stepping) : (finishAttested st).s.attests = st.s.attests := by
   refine finishRounds_inv (fun x => x.s.attests = st.s.attests) ?_ _ _ rfl
@@ -1566,45 +1566,29 @@ theorem Good.frame {st x y : Stepping} {k n : Nat} (h : Good st k x) (hF : Frame
     have hy := hdk.of_ne hs
     exact ⟨by rw [hy]; exact hw, by rw [hy]; exact hs⟩
 
-theorem rejoin_exact (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
-    (hi : implements (x.s.tasks.getD n default) = false)
-    (hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true) :
-    (rejoinAttester x n).s.tasks.getD n default = Rejoined (x.s.tasks.getD n default) ∧
-    ∃ l, (rejoinAttester x n).effects = x.effects ++ l ∧ AsksJoin (x.s.tasks.getD n default) l := by
-  unfold rejoinAttester
-  dsimp only [Id.run, pure, bind]
-  generalize hT : x.s.tasks.getD n default = T at hi hok
-  generalize hS : stepAt T (firstAttesting T) = p at hok
-  obtain ⟨step, ok⟩ := p
-  dsimp only at hok
-  subst hok
-  simp only [hi, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
-  have hl : n < (mootOwed x (fun o => o.task == T.id) Core.EntrySuperseded).s.tasks.length := by
-    rw [mootOwed_tasks]; exact hn
-  refine ⟨?_, ?_⟩
-  · simp only [emit, putTask]
-    rw [getD_set_self hl]
-    rfl
-  · obtain ⟨l, hl', hf⟩ := emit_effect (a := x) (b := { mootOwed x (fun o => o.task == T.id) Core.EntrySuperseded with
-      s.tasks := putTask (mootOwed x (fun o => o.task == T.id) Core.EntrySuperseded).s.tasks n
-        { T with «at» := firstAttesting T, state := TaskRunning, wait := WaitJoin, pass := T.pass + 1,
-                 joinAttempt := T.joinAttempt + 1 } })
-      (by rw [mootOwed_eq]; exact ⟨_, rfl⟩) _
-    exact ⟨l, hl', _, hf, rfl, rfl, rfl, rfl⟩
-
 /-- doc.go lines 654-656, the rejoin of the task at index `k` from the stepping `X`: each task owed for it mooted as
-entry superseded; then it is back at its first attesting place, running, waiting for its join, its Pass and
-JoinAttempt raised; then its join is asked at that place, from where it stood. -/
+entry superseded; its open round obligation, where it holds one, mooted as no longer wanted (INFRA-6532 spec R7,
+revised 2026-12-19); then it is back at its first attesting place, running, waiting for its join, its Pass and
+JoinAttempt raised, its round cleared (`Rejoined`); then its join is asked at that place, from where it stood.
+Restated for the round (changed by the rule): S3's rejoin had no round moot and kept the task's round. -/
 def rejoinedFrom (X : Stepping) (k : Nat) : Stepping :=
   let T := X.s.tasks.getD k default
   let owedT := X.s.owed.filter fun o => o.task == T.id
   let L := lastAfter X.s.lastEffect owedT
+  let R : List Effect := if T.round != 0 then
+      [{ (default : Effect) with
+          id := L + 1, kind := EffectMoot,
+          moot := { kind := "round", subject := roundSubject X.s.issue T.id, episode := T.round,
+                    by_ := Core.NoLongerWanted } }]
+    else []
+  let L' := if T.round != 0 then L + 1 else L
   let step := (stepAt T (firstAttesting T)).1
   { s := { X.s with
-      tasks := X.s.tasks.set k (Rejoined T), owed := X.s.owed.filter (fun o => !(o.task == T.id)), lastEffect := L + 1 },
-    effects := X.effects ++ emitted (mootOf X.s.issue Core.EntrySuperseded) X.s.lastEffect owedT ++
+      tasks := X.s.tasks.set k (Rejoined T), owed := X.s.owed.filter (fun o => !(o.task == T.id)),
+      lastEffect := L' + 1 },
+    effects := X.effects ++ emitted (mootOf X.s.issue Core.EntrySuperseded) X.s.lastEffect owedT ++ R ++
       [{ (default : Effect) with
-          id := L + 1, kind := EffectJoin,
+          id := L' + 1, kind := EffectJoin,
           join := { task := T.id, attempt := T.joinAttempt + 1, role := step.role, place := firstAttesting T,
                     phase := step.phase, «from» := standing T, reason := rejoinReason } }],
     «at» := X.«at» }
@@ -1619,9 +1603,27 @@ theorem rejoin_full (x : Stepping) (n : Nat) (hi : implements (x.s.tasks.getD n 
   obtain ⟨step, ok⟩ := p
   dsimp only at hok ⊢
   subst hok
-  simp only [hi, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte, emit_eq, mootOwed_eq, putTask,
-    List.append_assoc, List.singleton_append]
-  rfl
+  simp only [hi, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+  by_cases hr : (T.round != 0) = true
+  · simp only [hr, ↓reduceIte, emit_eq, mootOwed_eq, putTask, List.append_assoc, List.singleton_append]
+    rfl
+  · simp only [hr, Bool.false_eq_true, ↓reduceIte, emit_eq, mootOwed_eq, putTask, List.append_assoc,
+      List.singleton_append, List.nil_append]
+    rfl
+
+/-- The rejoin of a task that implements nothing, its first attesting place on its line: the task as `Rejoined` says
+(its round cleared since INFRA-6532 spec R7, revised 2026-12-19: changed by the rule), and its join asked among the new
+effects (after the moot of an open round, where it held one). -/
+theorem rejoin_exact (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
+    (hi : implements (x.s.tasks.getD n default) = false)
+    (hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true) :
+    (rejoinAttester x n).s.tasks.getD n default = Rejoined (x.s.tasks.getD n default) ∧
+    ∃ l, (rejoinAttester x n).effects = x.effects ++ l ∧ AsksJoin (x.s.tasks.getD n default) l := by
+  rw [rejoin_full x n hi hok]
+  unfold rejoinedFrom
+  dsimp only
+  refine ⟨getD_set_self hn, _, (List.append_assoc _ _ _).trans (List.append_assoc _ _ _), ?_⟩
+  exact ⟨_, List.mem_append_right _ (List.mem_append_right _ (List.mem_singleton_self _)), rfl, rfl, rfl, rfl⟩
 
 theorem rejoin_noop (x : Stepping) (n : Nat)
     (hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = false) :
@@ -2411,7 +2413,9 @@ theorem grows_rejoin (x : Stepping) (n : Nat) : Grows x (rejoinAttester x n) := 
   dsimp only [Id.run, pure, bind]
   split
   · exact Grows.refl _
-  · exact ((grows_mootOwed _ _ _).trans (grows_with_tasks _ _)).trans (grows_emit _ _)
+  · split
+    · exact (((grows_mootOwed _ _ _).trans (grows_emit _ _)).trans (grows_with_tasks _ _)).trans (grows_emit _ _)
+    · exact ((grows_mootOwed _ _ _).trans (grows_with_tasks _ _)).trans (grows_emit _ _)
 
 theorem settleBody_grows (settled : State) (t : Task) (x : Stepping) :
     ∀ y, settleBody settled t x = ForInStep.yield y → Grows x y := by
@@ -2931,7 +2935,7 @@ info: 'Workflow.SettleAttest.finishAttested_keeps' depends on axioms: [propext, 
 #guard_msgs in #print axioms SettleAttest.entry_rows
 /-- info: 'Workflow.SettleAttest.moveOn_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.moveOn_ends
-/-- info: 'Workflow.SettleAttest.rejoin_exact' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Workflow.SettleAttest.rejoin_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.rejoin_exact
 /--
 info: 'Workflow.SettleAttest.finishAttested_tasks' depends on axioms: [propext, Classical.choice, Quot.sound]

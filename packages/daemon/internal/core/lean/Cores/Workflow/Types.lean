@@ -262,6 +262,10 @@ structure Task where
   place while the task stands at its merge (INFRA-3570 R13; R24: "in order, so that no step starts before the steps
   before it passed again"; LEGION's Q2, Q3, Q9 and points 1-4 of 2026-12-17 23:31Z). The first runs. -/
   reruns : List Int64 := []
+  /-- The episode of the task's open round obligation, as the core asked it (`openRound`: the round effect's id); 0
+  where none is open (INFRA-6532 spec R7, revised 2026-12-19: the round's obligation is open only while the round runs
+  unanswered). -/
+  round : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where

@@ -169,6 +169,9 @@ import Cores.Workflow.ApprovalKept
 import Cores.Workflow.ApprovalBool
 import Cores.Workflow.Witnesses.ApprovalBool
 import Cores.Workflow.Faults.ApprovalBool
+import Cores.Workflow.RoundObligation
+import Cores.Workflow.Faults.RoundObligation
+import Cores.Workflow.Faults.RerunReportRefused
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

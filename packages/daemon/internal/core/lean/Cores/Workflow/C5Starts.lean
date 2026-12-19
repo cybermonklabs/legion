@@ -963,6 +963,17 @@ theorem KeepsStarts.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : S
   ok_unfold [Workflow.roundOpens]
   repeat' keeps_step
 
+/-- INFRA-6532 spec R7 (revised 2026-12-19): the completion's clear of the task's round obligation writes no held
+start. -/
+theorem KeepsStarts.clearRound {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) : KeepsStarts a (clearRound x ti) := by
+  ok_unfold [Workflow.clearRound]
+  repeat' keeps_step
+
+/-- The end of the round obligation emits its moot (of kind `round`, no start) and writes no held start. -/
+theorem KeepsStarts.endRound {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) : KeepsStarts a (endRound x ti) := by
+  ok_unfold [Workflow.endRound]
+  repeat' keeps_step
+
 theorem KeepsStarts.waitOnGitHub {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
     KeepsStarts a (waitOnGitHub x ti) := by
   ok_unfold [Workflow.waitOnGitHub]
@@ -1062,7 +1073,8 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
   | pre hp => exact pre_keepsStarts hp
   | moveOn c n w hp => exact KeepsStarts.moveOn (pre_keepsStarts hp)
   | returnWork c reason n w hp => exact KeepsStarts.returnWork (pre_keepsStarts hp)
-  | settleRound row by_ at' c n w hp => exact KeepsStarts.settleRound (pre_keepsStarts hp)
+  | settleRound row by_ at' c n w hp =>
+    exact KeepsStarts.settleRound (KeepsStarts.clearRound (pre_keepsStarts hp))
   | rerunPassed place w hp => exact KeepsStarts.rerunPassed (pre_keepsStarts hp)
   | rerunReturn c reason n w hp => exact KeepsStarts.returnWork (KeepsStarts.clearReruns (pre_keepsStarts hp))
   | waitOnGitHub _ ih => exact KeepsStarts.waitOnGitHub ih

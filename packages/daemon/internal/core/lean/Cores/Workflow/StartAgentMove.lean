@@ -758,22 +758,47 @@ theorem fixed_tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat)
   rw [hs]
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
-/-- The round's read of GitHub's merge state (`waitOnGitHub`, R3) emits one effect and writes nothing else. -/
-theorem fixed_waitOnGitHub (st : Stepping) (ti : Nat) : Fixed st.s (waitOnGitHub st ti).s := by
-  unfold waitOnGitHub
-  split
-  · exact fixed_emit _ _
-  · exact Fixed.refl _
+/-- The task at `ti` with its round obligation cleared (`clearRound`, INFRA-6532 spec R7 revised 2026-12-19) keeps the
+invariant: the task is alike, its `round` read by nothing the invariant reads. -/
+theorem clearRound_keeps (st : Stepping) (ti : Nat) (h : AgentInv st.s) : AgentInv (clearRound st ti).s :=
+  keeps_alikeAll (X := st.s) rfl rfl rfl (fun _ ho => ho)
+    (alikeAll_set _ _ ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) h
 
-/-- The round opened at the reviewer's completion (`roundOpens`) writes only the effect allocator. -/
-theorem fixed_roundOpens (st : Stepping) (ti : Nat) (by_ : String) (w : StepRecord) :
-    Fixed st.s (roundOpens st ti by_ w).s := by
+/-- The round obligation ended (`endRound`): a moot of its episode, and the task alike with its `round` cleared. -/
+theorem endRound_keeps (st : Stepping) (ti : Nat) (h : AgentInv st.s) : AgentInv (endRound st ti).s := by
+  unfold endRound
+  simp only [emit_eq]
+  split
+  · exact keeps_alikeAll (X := st.s) rfl rfl rfl (fun _ ho => ho)
+      (alikeAll_set _ _ ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) h
+  · exact h
+
+/-- The round's read of GitHub's merge state (`waitOnGitHub`, R3): the round obligation ended where the round no longer
+runs unanswered (`endRound_keeps`), then one effect. -/
+theorem waitOnGitHub_keeps (st : Stepping) (ti : Nat) (h : AgentInv st.s) : AgentInv (waitOnGitHub st ti).s := by
+  unfold waitOnGitHub
+  dsimp only
+  split
+  · exact keeps_emit _ (endRound_keeps st ti h)
+  · exact endRound_keeps st ti h
+
+/-- The round effect (`openRound`) and the task's `round` set to its id: the task is alike. -/
+theorem openRound_keeps (st : Stepping) (ti : Nat) (w : StepRecord) (h : AgentInv st.s) :
+    AgentInv (openRound st ti w).s := by
+  unfold openRound
+  simp only [emit_eq]
+  split
+  · exact keeps_alikeAll (X := st.s) rfl rfl rfl (fun _ ho => ho)
+      (alikeAll_set _ _ ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) h
+  · exact h
+
+/-- The round opened at the reviewer's completion (`roundOpens`) keeps the invariant (`openRound_keeps`). -/
+theorem roundOpens_keeps (st : Stepping) (ti : Nat) (by_ : String) (w : StepRecord) (h : AgentInv st.s) :
+    AgentInv (roundOpens st ti by_ w).s := by
   unfold roundOpens
   split
-  · obtain ⟨last, he⟩ := openRound_state st ti w
-    rw [he]
-    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-  · exact Fixed.refl _
+  · exact openRound_keeps st ti w h
+  · exact h
 
 /-- S3: leaving a task's reruns (`clearReruns`) keeps the invariant: the task is alike. -/
 theorem clearReruns_keeps (st : Stepping) (ti : Nat) (h : AgentInv st.s) : AgentInv (clearReruns st ti).s :=
@@ -811,7 +836,7 @@ theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (by_ : String) 
     simp only [clearReruns, putTask, List.length_set]
     exact hrejL
   have hO : ∀ X : Stepping, Fixed st.s X.s → AgentInv (roundOpens X ti by_ worked).s := fun X hf =>
-    (hf.trans (fixed_roundOpens X ti by_ worked)).keeps h
+    roundOpens_keeps X ti by_ worked (hf.keeps h)
   have hT : ∀ (other : Nat), Fixed st.s (tellRejection st (st.s.tasks.getD ti default) row other).s := fun other =>
     fixed_tellRejection _ _ _ _
   have hTL : ∀ (other : Nat), ti < (tellRejection st (st.s.tasks.getD ti default) row other).s.tasks.length :=

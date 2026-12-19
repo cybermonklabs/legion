@@ -13,7 +13,9 @@ is taken with no effect at all and nothing ever wakes the round (ProgressProof's
 current text (S3: the fact that caused the settle, `by_`; the work on main; a review step's rerun at the merge).
 `RoundOpens` states the rule over any such function: at the reviewer's completion (`byCompletion`; S3: a round settled
 at another fact opens nothing, the completion's round already stands for it), where the task runs, waits for nothing
-and is owed to no one (`roundDue`), a round that answers nothing emits an effect.
+and is owed to no one (`roundDue`), its round stands (`roundStands`) and does not wait on GitHub (`roundWaits`;
+INFRA-6532 spec R7, revised 2026-12-19: a round waiting on GitHub's merge-state answer holds no obligation, so it asks
+none), a round that answers nothing emits an effect.
 
 `openRoundRule` proves it of the copy; `refutes_open` refutes the plant at a reachable stepping, `controls` shows the
 copy emits the round there and after a linked rejection's tell, and that neither emits one while the task is owed.
@@ -57,23 +59,26 @@ def settleRoundSilent (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («a
   return st
 
 /-- At the reviewer's completion, a round that answers nothing emits an effect, where its task runs, waits for nothing
-and is owed to no one. -/
+and is owed to no one, and its round stands and does not wait on GitHub. Restated for INFRA-6532 spec R7, revised
+2026-12-19 (changed by the rule): a round that waits on GitHub, or a task whose round no longer stands, asks no round
+effect. -/
 def RoundOpens (f : Stepping → Nat → Row → String → Core.Time → Handoff → Notice → StepRecord → Stepping) : Prop :=
-  ∀ st ti row at' c n w, roundDue st ti = true →
+  ∀ st ti row at' c n w, roundDue st ti = true → roundStands (st.s.tasks.getD ti default) = true →
+    roundWaits st.s (st.s.tasks.getD ti default) = false →
     (reviewRound st.s (st.s.tasks.getD ti default) row at').outcome = .roundOpen →
       (f st ti row byCompletion at' c n w).effects ≠ st.effects
 
 /-- The copy keeps the rule: an open round emits exactly its round effect. -/
 theorem openRoundRule : RoundOpens settleRound := by
-  intro st ti row at' c n w hdue hopen
+  intro st ti row at' c n w hdue hstands hwait hopen
   rw [settleRound_open hopen, roundOpens_completion]
   unfold openRound
-  split
-  · show st.effects ++ [_] ≠ st.effects
-    intro he
-    have := congrArg List.length he
-    simp at this
-  · contradiction
+  dsimp only
+  simp only [hdue, hstands, hwait, Bool.not_false, Bool.and_self, ↓reduceIte]
+  show st.effects ++ [_] ≠ st.effects
+  intro he
+  have := congrArg List.length he
+  simp at this
 
 /-! ## The steppings -/
 
@@ -129,7 +134,7 @@ def worked : StepRecord :=
 /-! ## The facts, the controls and the refutation -/
 
 theorem facts :
-    roundDue openCase 1 = true ∧
+    roundDue openCase 1 = true ∧ roundStands cTask = true ∧ roundWaits openCase.s cTask = false ∧
     (reviewRound openCase.s cTask (reviewerRow default) 200).outcome = .roundOpen ∧
     roundDue undecidedCase 1 = true ∧
     (reviewRound undecidedCase.s cTask (reviewerRow default) 200).outcome = .roundRejected ∧
@@ -155,7 +160,8 @@ theorem controls :
 
 theorem refutes_open : ¬ RoundOpens settleRoundSilent := by
   intro h
-  exact h openCase 1 (reviewerRow default) 200 default default worked facts.1 facts.2.1 controls.2.2.1
+  exact h openCase 1 (reviewerRow default) 200 default default worked facts.1 facts.2.1 facts.2.2.1 facts.2.2.2.1
+    controls.2.2.1
 
 /-- info: 'Workflow.Faults.SilentRound.openRoundRule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms openRoundRule

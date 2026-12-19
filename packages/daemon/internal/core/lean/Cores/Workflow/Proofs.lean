@@ -351,6 +351,7 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
           st := clearReruns st ti
         st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
+    st := clearRound st ti
     st := settleRound st ti row byCompletion «at» carried ended worked
     st := waitOnGitHub st ti
   if stands == Retro && r.rating != 0 then
@@ -536,15 +537,36 @@ def waitRead (s : State) (r : Report) (x : State) : List Effect :=
   if Case.stands s r = Reviewing ∧ roundWaits x (x.tasks.getD (Case.index s r) default) = true then [readMergeOf x]
   else []
 
-/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): the round a review round that answers nothing opens
-(`openRound`), where `T` stands at its review, runs, waits for nothing and is owed to no one once rule 17 closed the
-run's waits: the reviewer's claim, `T`'s task, place and entry, and the words to the reviewer; none otherwise. It names
-no work limit of its own, whether or not the round waits on GitHub (the owner's ask d5dc55fd). -/
-def roundOf (s : State) (t : Core.Time) (r : Report) (_x : State) : List Effect :=
+/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570), with INFRA-6532 spec R7 revised 2026-12-19: the round
+a review round that answers nothing asks (`openRound`), where `T` stands at its review, runs, waits for nothing and is
+owed to no one once rule 17 closed the run's waits, and its round, read in the state `x` the step leaves, stands
+(`roundStands`) and does not wait on GitHub (`roundWaits`): the reviewer's claim, `T`'s task, place and entry, and the
+words to the reviewer; none otherwise. A round that waits on GitHub asks none: its next move is GitHub's answer. It
+names no work limit of its own (the owner's ask d5dc55fd). -/
+def roundOf (s : State) (t : Core.Time) (r : Report) (x : State) : List Effect :=
   if Case.stands s r = Reviewing ∧ (Case.task s r).state = TaskRunning ∧ (Case.task s r).wait = "" ∧
-      (owedLeft s r).all (fun o => o.task != (Case.task s r).id) = true then
+      (owedLeft s r).all (fun o => o.task != (Case.task s r).id) = true ∧
+      roundStands (x.tasks.getD (Case.index s r) default) = true ∧
+      roundWaits x (x.tasks.getD (Case.index s r) default) = false then
     [roundEffect (Case.task s r) (worked s t r)]
   else []
+
+/-- `T` as a reviewer's completion settles its round from it: since INFRA-6532 spec R7 (revised 2026-12-19) the
+composed route closes the episode the task held on this report, so the completion clears its `round` (`clearRound`);
+any other report's task as it stands. -/
+def roundTask (s : State) (r : Report) : Task :=
+  if Case.stands s r = Reviewing then { Case.task s r with round := 0 } else Case.task s r
+
+/-- The tasks a report that moves no task leaves from `ts` (INFRA-6532 spec R7, revised 2026-12-19): `ts`, but at a
+reviewer's completion the `round` of its task, which the completion clears (the composed route closes that episode on
+this report, `clearRound`) and the round it asks writes (`openRound`, the round effect's id): 0 where the step asks no
+round (`roundOf`, read in the state `s'` the step leaves). The round's value where it asks one is stated by
+`RoundObligation.lean`. -/
+def RoundOn (s : State) (t : Core.Time) (r : Report) (ts : List Task) (s' : State) : Prop :=
+  if Case.stands s r = Reviewing then
+    ∃ k, (roundOf s t r s' = [] → k = 0) ∧
+      s'.tasks = putTask ts (Case.index s r) { ts.getD (Case.index s r) default with round := k }
+  else s'.tasks = ts
 
 /-- The retro-held notice of the hold `hold` on `T`'s retro. -/
 def retroHeldOf (s : State) (T : Task) (hold : RetroHold) : Effect :=
@@ -562,6 +584,11 @@ def taken0 (s : State) (t : Core.Time) (r : Report) : Stepping :=
       applied := putApplied s.applied { key := r.key, report := r.body }, rows := takenRows s t r, movedAt := t,
       owed := owedLeft s r, lastEffect := lastAfter s.lastEffect (s.owed.filter (runMatch s r)) },
     effects := closes s r, «at» := t }
+
+/-- The stepping a current report moves from on a plan that does not attest: rule 17's taken step, at a reviewer's
+completion with its task's round cleared (`clearRound`, INFRA-6532 spec R7 revised 2026-12-19). -/
+def takenR (s : State) (t : Core.Time) (r : Report) : Stepping :=
+  if Case.stands s r = Reviewing then clearRound (taken0 s t r) (Case.index s r) else taken0 s t r
 
 /-- The work after the entry holds: the owner's acceptance, a busy agent's held start, or the ready entry, then since S3
 what the entry of a merge does once the task's stale steps run again there (`afterEntry`). -/
@@ -836,14 +863,16 @@ def AdvancesFrom (B : Stepping) (T : Task) (s : State) (t : Core.Time) (r : Repo
     (effs : List Effect) : Prop :=
   MovesOnFrom B T s t r { worked s t r with result := ResultPassed } s' effs
 
-/-- The move puts `T` as `T'` at its place and enters it, from the step rule 17 took. -/
+/-- The move puts `T` as `T'` at its place and enters it, from the step rule 17 took (at a reviewer's completion, its
+task's round cleared: `takenR`). -/
 def Enters (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) (T' : Task) (movedBack : Bool)
     (reason : String) (tail : List Effect) : Prop :=
-  EntersFrom (taken0 s t r) s t r s' effs T' movedBack reason tail
+  EntersFrom (takenR s t r) s t r s' effs T' movedBack reason tail
 
-/-- Clause 7's outcome: the move on of a valid passing report, from the step rule 17 took, `T` with its wait left. -/
+/-- Clause 7's outcome: the move on of a valid passing report, from the step rule 17 took, `T` with its wait left (at a
+reviewer's completion its round cleared, INFRA-6532 spec R7 revised 2026-12-19: `takenR`, `roundTask`). -/
 def Advances (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) : Prop :=
-  AdvancesFrom (taken0 s t r) { Case.task s r with wait := "" } s t r s' effs
+  AdvancesFrom (takenR s t r) { roundTask s r with wait := "" } s t r s' effs
 
 /-- The review round of the reviewer's completion `r` (doc.go "The review round"), on the row it completes. -/
 def round (s : State) (t : Core.Time) (r : Report) : Round := reviewRound s (Case.task s r) (completedRow s t r) t
@@ -1057,11 +1086,12 @@ def reconciled (s : State) (at_ : Core.Time) : Stepping :=
       lastEffect := s.lastEffect + Int64.ofNat ms.length },
     effects := ms, «at» := at_ }
 
-/-- Clause 8's outcome: the return of a valid failed report (doc.go "To return"): `T`, its wait cleared, returns to
-its place (`target`), its pass count raised, and the place entered moved back; after the run's end, at a review, the
-round's wait on GitHub in the state the return leaves (`waitRead`, R3). -/
+/-- Clause 8's outcome: the return of a valid failed report (doc.go "To return"): `T`, its wait cleared (at a review its
+round cleared, INFRA-6532 spec R7 revised 2026-12-19: `roundTask`), returns to its place (`target`), its pass count
+raised, and the place entered moved back; after the run's end, at a review, the round's wait on GitHub in the state the
+return leaves (`waitRead`, R3). -/
 def Returns (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) : Prop :=
-  let T := Case.task s r
+  let T := roundTask s r
   let n := target s r
   let tail := endStepOf { worked s t r with result := ResultFailed, returnedTo := n } :: rated s t r ++ waitRead s r s'
   Enters s t r s' effs { T with wait := "", «at» := n, pass := T.pass + 1 } true (returnReason s t r) tail
@@ -1149,12 +1179,28 @@ was: MergerOwed, Receipts, the agent waits (doc.go:112-113) and the rest. -/
 def AttestTaken (s : State) (t : Core.Time) (r : Report) (s' : State) : Prop :=
   ∃ L ev, s' = { TakenState s t r L with evidence := ev, tasks := joinedTasks s r }
 
-/-- Nothing moves: every task, run and owed task as rule 17 left them, and `notices`, read in the state the step leaves,
-after the closes, then the round's wait on GitHub (`waitRead`, R3); the state is rule 17's taken state. -/
+/-- `AttestTaken`, with the tasks as a report that moves no task leaves them (`RoundOn`, INFRA-6532 spec R7 revised
+2026-12-19: at a reviewer's completion its task's round cleared, or written by the round it asks). -/
+def AttestTakenR (s : State) (t : Core.Time) (r : Report) (s' : State) : Prop :=
+  (∃ L ev, { s' with tasks := joinedTasks s r } = { TakenState s t r L with evidence := ev, tasks := joinedTasks s r }) ∧
+    RoundOn s t r (joinedTasks s r) s'
+
+/-- Off a reviewer's completion `AttestTaken` is `AttestTakenR`: the tasks are `joinedTasks` (`RoundOn`). -/
+theorem AttestTaken.toR {s : State} {t : Core.Time} {r : Report} {x : State} (hnv : Case.stands s r ≠ Reviewing)
+    (h : AttestTaken s t r x) : AttestTakenR s t r x := by
+  obtain ⟨L, ev, rfl⟩ := h
+  refine ⟨⟨L, ev, rfl⟩, ?_⟩
+  unfold RoundOn
+  rw [if_neg hnv]
+
+/-- Nothing moves: every run and owed task as rule 17 left them, every task too but at a reviewer's completion its
+task's round (`RoundOn`, INFRA-6532 spec R7 revised 2026-12-19), and `notices`, read in the state the step leaves,
+after the closes, then the round's wait on GitHub (`waitRead`, R3); but for its tasks the state is rule 17's taken
+state. -/
 def Stays (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) (notices : State → List Effect) :
     Prop :=
-  s'.tasks = s.tasks ∧ s'.runs = s.runs ∧ s'.rows = takenRows s t r ∧ s'.owed = owedLeft s r ∧
-    Same effs (closes s r ++ notices s' ++ waitRead s r s') ∧ ∃ L, s' = TakenState s t r L
+  RoundOn s t r s.tasks s' ∧ s'.runs = s.runs ∧ s'.rows = takenRows s t r ∧ s'.owed = owedLeft s r ∧
+    Same effs (closes s r ++ notices s' ++ waitRead s r s') ∧ ∃ L, { s' with tasks := s.tasks } = TakenState s t r L
 
 section Cases
 
@@ -1683,8 +1729,8 @@ theorem afterTaken_reviewing (hc : Case.current s r = true)
     (ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = false)
     (hv : (Case.stands s r == Reviewing) = true) :
     afterTaken s t r = readStep s t r (rateStep s t r
-      (settleRound (takenSt s t r) (Case.index s r) (completedRow s t r) byCompletion t (carried s t r) (ended s t r)
-        (worked s t r))) := by
+      (settleRound (clearRound (takenSt s t r) (Case.index s r)) (Case.index s r) (completedRow s t r) byCompletion t
+        (carried s t r) (ended s t r) (worked s t r))) := by
   have hs : Case.stands s r = Reviewing := by simpa using hv
   have hret : (Case.stands s r == Retro) = false := by rw [hs]; decide
   have hpl : (Case.stands s r == Planning) = false := by rw [hs]; decide
@@ -1731,11 +1777,12 @@ theorem afterTaken_rerun_test (hl : lateReviewReport s (Case.task s r) (Case.row
     simp only [hp1, hf1, hm, ↓reduceIte, Bool.false_eq_true, Id.run_pure]
 
 /-- The step after rule 17 of a reviewer's completion at its review step that runs again in place at its task's merge:
-its round settles there, then the round's wait on GitHub (R5, R3). -/
+the task's round cleared (the composed route closes its episode on this report, INFRA-6532 spec R7 revised
+2026-12-19), its round settles there, then the round's wait on GitHub (R5, R3). -/
 theorem afterTaken_rerun_review (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false)
     (hr : Case.rerun s r = true) (hv : (phaseOf s r == Reviewing) = true) :
-    afterTaken s t r = waitOnGitHub (settleRound (takenSt s t r) (Case.index s r) (completedRow s t r) byCompletion t
-      (carried s t r) (ended s t r) (worked s t r)) (Case.index s r) := by
+    afterTaken s t r = waitOnGitHub (settleRound (clearRound (takenSt s t r) (Case.index s r)) (Case.index s r)
+      (completedRow s t r) byCompletion t (carried s t r) (ended s t r) (worked s t r)) (Case.index s r) := by
   have hc := rerun_current hr
   have hst : (Case.stands s r == Retro) = false := by rw [rerun_stands hr]; decide
   have hp : (phaseOf s r == Planning || phaseOf s r == Retro) = false := by
@@ -2768,9 +2815,83 @@ theorem emit_unId (st : Stepping) (e : Effect) :
 /-- The round's wait on GitHub reads no effect counter. -/
 theorem waitRead_last (x : State) (L : Core.EffectID) : waitRead s r { x with lastEffect := L } = waitRead s r x := rfl
 
+/-- The round reads no effect counter. -/
+theorem roundOf_last (s : State) (t : Core.Time) (r : Report) (x : State) (L : Core.EffectID) :
+    roundOf s t r { x with lastEffect := L } = roundOf s t r x := rfl
+
+theorem getD_putTask_self {l : List Task} {k : Nat} {u : Task} (h : k < l.length) : (putTask l k u).getD k default = u :=
+  getD_set_self_proof h
+
+theorem putTask_out {l : List Task} {k : Nat} {u : Task} (h : ¬ k < l.length) : putTask l k u = l :=
+  List.set_eq_of_length_le (Nat.le_of_not_lt h)
+
+/-- The tasks with the round of the task at `k` set to `x`: `putTask` at `k` of that task, its round written. -/
+theorem putTask_round_twice (l : List Task) (k : Nat) (x y : Int64) :
+    putTask (putTask l k { l.getD k default with round := x }) k
+      { (putTask l k { l.getD k default with round := x }).getD k default with round := y } =
+      putTask l k { l.getD k default with round := y } := by
+  by_cases h : k < l.length
+  · rw [getD_putTask_self h]
+    unfold putTask
+    rw [List.set_set]
+  · rw [putTask_out h, putTask_out h]
+
+/-- The round's wait on GitHub, read where the round of the report's task alone was written, reads as before:
+`roundWaits` reads no round (INFRA-6532 spec R7, revised 2026-12-19). -/
+theorem waitRead_round (x : State) (k : Int64) :
+    waitRead s r { x with tasks := (putTask x.tasks (Case.index s r)
+      { x.tasks.getD (Case.index s r) default with round := k }) } = waitRead s r x := by
+  by_cases hlt : Case.index s r < x.tasks.length
+  · unfold waitRead
+    dsimp only
+    rw [getD_putTask_self hlt]
+    rfl
+  · rw [putTask_out hlt]
+
+/-- The round `roundOf` reads, read where the round of the report's task alone was written, reads as before. -/
+theorem roundOf_round (x : State) (k : Int64) :
+    roundOf s t r { x with tasks := (putTask x.tasks (Case.index s r)
+      { x.tasks.getD (Case.index s r) default with round := k }) } = roundOf s t r x := by
+  by_cases hlt : Case.index s r < x.tasks.length
+  · unfold roundOf
+    dsimp only
+    rw [getD_putTask_self hlt]
+    rfl
+  · rw [putTask_out hlt]
+
+/-- The guard `openRound` asks its round under and `endRound` keeps an open round under (INFRA-6532 spec R7, revised
+2026-12-19): the task at `ti` runs, waits for nothing, is owed to no one (`roundDue`), and its round stands and does not
+wait on GitHub. -/
+def roundGuard (st : Stepping) (ti : Nat) : Bool :=
+  roundDue st ti && roundStands (st.s.tasks.getD ti default) && !roundWaits st.s (st.s.tasks.getD ti default)
+
+/-- The round's wait on GitHub ends no round obligation from `st` (`endRound` leaves it as it is): off a reviewer's
+completion, or where the task's `round` is 0, or where the round still runs unanswered (`roundGuard`, INFRA-6532 spec
+R7, revised 2026-12-19). -/
+def EndsNoRound (s : State) (r : Report) (st : Stepping) : Prop :=
+  Case.stands s r = Reviewing →
+    ((st.s.tasks.getD (Case.index s r) default).round != 0 && !roundGuard st (Case.index s r)) = false
+
+theorem endsNoRound_off (h : Case.stands s r ≠ Reviewing) (st : Stepping) : EndsNoRound s r st :=
+  fun hv => absurd hv h
+
+theorem endsNoRound_zero {st : Stepping}
+    (h : Case.stands s r = Reviewing → (st.s.tasks.getD (Case.index s r) default).round = 0) : EndsNoRound s r st :=
+  fun hv => by simp only [h hv, bne_self_eq_false, Bool.false_and]
+
+theorem endsNoRound_emit {st : Stepping} (h : EndsNoRound s r st) (e : Effect) : EndsNoRound s r (emit st e).2 := h
+
+theorem endRound_of_ends {st : Stepping} (h : EndsNoRound s r st) (hv : Case.stands s r = Reviewing) :
+    endRound st (Case.index s r) = st := by
+  have h' := h hv
+  unfold roundGuard at h'
+  unfold endRound
+  dsimp only
+  rw [if_neg (by rw [h']; decide)]
+
 /-- rate_retro and the round's wait on GitHub (R3) are `rated` and `waitRead` emitted, the wait read in the state the
-move leaves. -/
-theorem tail_emitAll (st : Stepping) :
+move leaves, where the wait ends no round obligation (`EndsNoRound`). -/
+theorem tail_emitAll (st : Stepping) (h0 : EndsNoRound s r st) :
     readStep s t r (rateStep s t r st) = emitAll st (rated s t r ++ waitRead s r st.s) := by
   by_cases h2 : Case.stands s r = Reviewing
   · have hb : (Case.stands s r == Retro && r.rating != 0) = false := by
@@ -2782,7 +2903,10 @@ theorem tail_emitAll (st : Stepping) :
       unfold rated; rw [if_neg (by rw [hb]; decide)]
     unfold readStep
     rw [if_pos hv, hrate, hrated, List.nil_append]
-    unfold waitOnGitHub waitRead
+    unfold waitOnGitHub
+    dsimp only
+    rw [endRound_of_ends h0 h2]
+    unfold waitRead
     by_cases h3 : roundWaits st.s (st.s.tasks.getD (Case.index s r) default) = true
     · rw [if_pos h3, if_pos (And.intro h2 h3)]; rfl
     · rw [if_neg h3, if_neg (show ¬ (Case.stands s r = Reviewing ∧
@@ -2797,12 +2921,12 @@ theorem tail_emitAll (st : Stepping) :
     · rw [if_neg h1, if_neg h1]; rfl
 
 /-- rate_retro and the round's wait on GitHub, after the move. -/
-theorem tail_eq (st : Stepping) :
+theorem tail_eq (st : Stepping) (h0 : EndsNoRound s r st) :
     (∃ L, (readStep s t r (rateStep s t r st)).s = { st.s with lastEffect := L }) ∧
     (readStep s t r (rateStep s t r st)).effects.map unId =
       st.effects.map unId ++ (rated s t r ++ waitRead s r st.s).map unId ∧
     (readStep s t r (rateStep s t r st)).«at» = st.«at» := by
-  rw [tail_emitAll]
+  rw [tail_emitAll st h0]
   exact emitAll_eq st _
 
 theorem settle_off {st : Stepping} (h : st.s.attests = false) : settleAttestations st = st := by
@@ -2825,11 +2949,11 @@ def finish (s : State) (t : Core.Time) (r : Report) (E : Stepping) (endE : Effec
 
 theorem waitRead_emit (st : Stepping) (e : Effect) : waitRead s r (emit st e).2.s = waitRead s r st.s := rfl
 
-theorem finish_eq (E : Stepping) (endE : Effect) (h : E.s.attests = false) :
+theorem finish_eq (E : Stepping) (endE : Effect) (h : E.s.attests = false) (h0 : EndsNoRound s r E) :
     (∃ L, (finish s t r E endE).1 = { E.s with lastEffect := L }) ∧
     (finish s t r E endE).2.map unId =
       E.effects.map unId ++ [unId endE] ++ (rated s t r ++ waitRead s r E.s).map unId := by
-  obtain ⟨⟨L2, h4⟩, h5, h6⟩ := tail_eq (s := s) (t := t) (r := r) (emit E endE).2
+  obtain ⟨⟨L2, h4⟩, h5, h6⟩ := tail_eq (s := s) (t := t) (r := r) (emit E endE).2 (endsNoRound_emit h0 endE)
   have hatt : (readStep s t r (rateStep s t r (emit E endE).2)).s.attests = false := by
     rw [h4]; exact h
   rw [waitRead_emit] at h5
@@ -2851,17 +2975,91 @@ theorem emitAll_app (st : Stepping) (es : List Effect) :
       simp [emit_eq]
     · simp [h2, unId]
 
-/-- The round `openRound` emits from `X` for the task at `ti`, the run `w`: one where the task runs, waits for nothing
-and is owed to no one (`roundDue`), none otherwise. -/
+/-- The round `openRound` asks from `X` for the task at `ti`, the run `w`: one under its guard (`roundGuard`: the task
+runs, waits for nothing, is owed to no one, and its round stands and does not wait on GitHub; INFRA-6532 spec R7,
+revised 2026-12-19); none otherwise. -/
 def roundList (X : Stepping) (ti : Nat) (w : StepRecord) : List Effect :=
-  if roundDue X ti = true then [roundEffect (X.s.tasks.getD ti default) w] else []
+  if roundGuard X ti = true then [roundEffect (X.s.tasks.getD ti default) w] else []
 
+theorem roundGuard_emitAll (X : Stepping) (l : List Effect) (ti : Nat) :
+    roundGuard (emitAll X l) ti = roundGuard X ti := by
+  obtain ⟨⟨L, hL⟩, -, -⟩ := emitAll_eq X l
+  unfold roundGuard roundDue
+  rw [hL]
+  rfl
+
+/-- `X` with the round of its task at `ti` set to `k`. -/
+def withRound (X : Stepping) (ti : Nat) (k : Int64) : Stepping :=
+  { X with s.tasks := putTask X.s.tasks ti { X.s.tasks.getD ti default with round := k } }
+
+/-- The round `openRound` writes: the round effect's id where it asks one, else the round as it was. -/
+def roundIdOf (X : Stepping) (ti : Nat) (w : StepRecord) : Int64 :=
+  if roundList X ti w = [] then (X.s.tasks.getD ti default).round else X.s.lastEffect + 1
+
+/-- `openRound` emits `roundList` and records the round effect's id, if any, as the task's round. -/
 theorem openRound_emitAll (X : Stepping) (ti : Nat) (w : StepRecord) :
-    openRound X ti w = emitAll X (roundList X ti w) := by
-  unfold openRound roundList
+    openRound X ti w = withRound (emitAll X (roundList X ti w)) ti (roundIdOf X ti w) := by
+  unfold openRound roundIdOf roundList roundGuard
+  dsimp only
   split
-  · rfl
-  · rfl
+  · rename_i hg
+    simp only [hg, ↓reduceIte, reduceCtorEq]
+    rfl
+  · rename_i hg
+    simp only [hg, Bool.false_eq_true, ↓reduceIte]
+    show X = { X with s.tasks := putTask X.s.tasks ti (X.s.tasks.getD ti default) }
+    unfold putTask
+    rw [tasks_set_getD_self]
+
+/-- `X` with the round of its task alone written keeps the round's guard: the guard reads no round. -/
+theorem roundGuard_withRound {X : Stepping} {ti : Nat} (hlt : ti < X.s.tasks.length) (k : Int64) :
+    roundGuard (withRound X ti k) ti = roundGuard X ti := by
+  unfold roundGuard roundDue withRound
+  dsimp only
+  rw [getD_putTask_self hlt]
+  rfl
+
+/-- The round's wait on GitHub ends no round obligation after the round `openRound` asks: where it asks one, the round
+still runs unanswered (its guard holds); where it asks none, the round is as it was. -/
+theorem endsNoRound_openRound {X : Stepping} {w : StepRecord}
+    (h : Case.stands s r = Reviewing → roundList X (Case.index s r) w = [] →
+      (X.s.tasks.getD (Case.index s r) default).round = 0) :
+    EndsNoRound s r (withRound (emitAll X (roundList X (Case.index s r) w)) (Case.index s r)
+      (roundIdOf X (Case.index s r) w)) := by
+  intro hv
+  obtain ⟨⟨L, hL⟩, -, -⟩ := emitAll_eq X (roundList X (Case.index s r) w)
+  by_cases hlt : Case.index s r < X.s.tasks.length
+  · have hlt2 : Case.index s r < (emitAll X (roundList X (Case.index s r) w)).s.tasks.length := by
+      rw [hL]; exact hlt
+    have hg : ((withRound (emitAll X (roundList X (Case.index s r) w)) (Case.index s r)
+        (roundIdOf X (Case.index s r) w)).s.tasks.getD (Case.index s r) default).round =
+        roundIdOf X (Case.index s r) w := by
+      unfold withRound
+      dsimp only
+      rw [getD_putTask_self hlt2]
+    rw [hg, roundGuard_withRound hlt2, roundGuard_emitAll]
+    by_cases hl : roundList X (Case.index s r) w = []
+    · have h0 := h hv hl
+      have hk : roundIdOf X (Case.index s r) w = 0 := by
+        unfold roundIdOf
+        rw [if_pos hl]
+        exact h0
+      rw [hk]
+      simp only [bne_self_eq_false, Bool.false_and]
+    · have hgd : roundGuard X (Case.index s r) = true := by
+        unfold roundList at hl
+        split at hl
+        · assumption
+        · exact absurd rfl hl
+      simp [hgd]
+  · have hlt' : ¬ Case.index s r < (withRound (emitAll X (roundList X (Case.index s r) w)) (Case.index s r)
+        (roundIdOf X (Case.index s r) w)).s.tasks.length := by
+      unfold withRound
+      dsimp only
+      rw [hL]
+      simpa [putTask] using hlt
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_lt hlt')]
+    rfl
 
 theorem roundOf_nil {s : State} {t : Core.Time} {r : Report} (h : Case.stands s r ≠ Reviewing) :
     roundOf s t r = fun _ => [] := by
@@ -2869,45 +3067,19 @@ theorem roundOf_nil {s : State} {t : Core.Time} {r : Report} (h : Case.stands s 
   unfold roundOf
   simp [h]
 
-/-- Where the stepping's tasks are the input's and its owed tasks rule 17's, the round `openRound` emits for the
-report's task is `roundOf`'s, read in the stepping's state. -/
-theorem roundList_of_tasks {s : State} {t : Core.Time} {r : Report} {X : Stepping} (ht : X.s.tasks = s.tasks)
-    (ho : X.s.owed = owedLeft s r) (hv : Case.stands s r = Reviewing) :
-    roundList X (Case.index s r) (worked s t r) = roundOf s t r X.s := by
-  by_cases hc : (Case.task s r).state = TaskRunning ∧ (Case.task s r).wait = "" ∧
-      (owedLeft s r).all (fun o => o.task != (Case.task s r).id) = true
-  · have h1 : roundDue X (Case.index s r) = true := by
-      unfold roundDue
-      rw [ht, ho]
-      simp only [Bool.and_eq_true, beq_iff_eq]
-      exact ⟨⟨hc.1, hc.2.1⟩, hc.2.2⟩
-    have hcond : Case.stands s r = Reviewing ∧ (Case.task s r).state = TaskRunning ∧ (Case.task s r).wait = "" ∧
-        (owedLeft s r).all (fun o => o.task != (Case.task s r).id) = true := ⟨hv, hc⟩
-    unfold roundList roundOf
-    rw [if_pos h1, if_pos hcond, ht]
-  · have h1 : ¬ roundDue X (Case.index s r) = true := by
-      unfold roundDue
-      rw [ht, ho]
-      simp only [Bool.and_eq_true, beq_iff_eq]
-      exact fun ⟨⟨a, b⟩, c⟩ => hc ⟨a, b, c⟩
-    have hcond : ¬ (Case.stands s r = Reviewing ∧ (Case.task s r).state = TaskRunning ∧ (Case.task s r).wait = "" ∧
-        (owedLeft s r).all (fun o => o.task != (Case.task s r).id) = true) := fun h => hc h.2
-    unfold roundList roundOf
-    rw [if_neg h1, if_neg hcond]
-
-theorem tail_app (st : Stepping) :
+theorem tail_app (st : Stepping) (h0 : EndsNoRound s r st) :
     ∃ l, (readStep s t r (rateStep s t r st)).effects = st.effects ++ l ∧
       l.map unId = (rated s t r ++ waitRead s r st.s).map unId := by
-  rw [tail_emitAll]
+  rw [tail_emitAll st h0]
   exact emitAll_app st _
 
-theorem finish_app (E : Stepping) (endE : Effect) (h : E.s.attests = false) :
+theorem finish_app (E : Stepping) (endE : Effect) (h : E.s.attests = false) (h0 : EndsNoRound s r E) :
     ∃ rest, (finish s t r E endE).2 = E.effects ++ rest ∧
       rest.map unId = [unId endE] ++ (rated s t r ++ waitRead s r E.s).map unId := by
-  obtain ⟨⟨L2, h4⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (emit E endE).2
+  obtain ⟨⟨L2, h4⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (emit E endE).2 (endsNoRound_emit h0 endE)
   have hatt : (readStep s t r (rateStep s t r (emit E endE).2)).s.attests = false := by
     rw [h4]; exact h
-  obtain ⟨l2, e2, m2⟩ := tail_app (s := s) (t := t) (r := r) (emit E endE).2
+  obtain ⟨l2, e2, m2⟩ := tail_app (s := s) (t := t) (r := r) (emit E endE).2 (endsNoRound_emit h0 endE)
   rw [waitRead_emit] at m2
   unfold finish
   rw [settleStep_off hatt]
@@ -2993,12 +3165,12 @@ theorem heldRow_mem (hc : Case.current s r = true) :
     exact mem_putRow_self _ _
 
 theorem finish_of {out : State × List Effect} {E : Stepping} {endE : Effect}
-    (h : out = finish s t r E endE) (ha : E.s.attests = false) :
+    (h : out = finish s t r E endE) (ha : E.s.attests = false) (h0 : EndsNoRound s r E) :
     (∃ L, out.1 = { E.s with lastEffect := L }) ∧
     ∃ rest, out.2 = E.effects ++ rest ∧
       rest.map unId = [unId endE] ++ (rated s t r ++ waitRead s r E.s).map unId := by
   subst h
-  exact ⟨(finish_eq E endE ha).1, finish_app E endE ha⟩
+  exact ⟨(finish_eq E endE ha h0).1, finish_app E endE ha h0⟩
 
 /-- A move's end before the attestations settle: the run's end, rate_retro and the round's wait on GitHub. -/
 def preSettle (s : State) (t : Core.Time) (r : Report) (E : Stepping) (endE : Effect) : Stepping :=
@@ -3017,19 +3189,19 @@ theorem emitAll_stamped (st : Stepping) (es : List Effect) :
 
 /-- A move's end before the attestations settle is the run's end, rate_retro and the round's wait on GitHub emitted
 one after another, the wait read in the state the move leaves. -/
-theorem preSettle_eq (E : Stepping) (endE : Effect) :
+theorem preSettle_eq (E : Stepping) (endE : Effect) (h0 : EndsNoRound s r E) :
     preSettle s t r E endE = emitAll E (endE :: rated s t r ++ waitRead s r E.s) := by
   unfold preSettle
-  rw [tail_emitAll, waitRead_emit]
+  rw [tail_emitAll _ (endsNoRound_emit h0 endE), waitRead_emit]
   simp [emitAll, List.foldl_append]
 
-theorem pre_of {S E : Stepping} {endE : Effect} (h : S = preSettle s t r E endE) :
+theorem pre_of {S E : Stepping} {endE : Effect} (h : S = preSettle s t r E endE) (h0 : EndsNoRound s r E) :
     (∃ L, S.s = { E.s with lastEffect := L }) ∧
     ∃ rest, S.effects = E.effects ++ rest ∧
       rest.map unId = [unId endE] ++ (rated s t r ++ waitRead s r E.s).map unId := by
   subst h
-  obtain ⟨⟨L2, h4⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (emit E endE).2
-  obtain ⟨l2, e2, m2⟩ := tail_app (s := s) (t := t) (r := r) (emit E endE).2
+  obtain ⟨⟨L2, h4⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (emit E endE).2 (endsNoRound_emit h0 endE)
+  obtain ⟨l2, e2, m2⟩ := tail_app (s := s) (t := t) (r := r) (emit E endE).2 (endsNoRound_emit h0 endE)
   rw [waitRead_emit] at m2
   refine ⟨⟨L2, ?_⟩, [{ endE with id := E.s.lastEffect + 1 }] ++ l2, ?_, ?_⟩
   · show (readStep s t r (rateStep s t r (emit E endE).2)).s = _
@@ -3275,6 +3447,138 @@ macro "entry_close" h:term : tactic => `(tactic| first
 macro "entry_state" h:term : tactic => `(tactic| first
   | rfl
   | (simp only [emit_eq, putTask, $h:term, List.set_set]; rfl))
+
+/-! ### `enter` writes no round
+
+INFRA-6532 spec R7 (revised 2026-12-19): only `openRound`, `endRound` and `clearRound` write a task's `round`. `enter`,
+and each function it calls, writes the task it enters from the task it is given (`Rows.enter_frame`), so each task's
+round stays where the entered one's is its given task's (`enter_rounds`). -/
+
+/-- Each task keeps its round. -/
+def RoundsKept (a b : List Task) : Prop := ∀ j, (b.getD j default).round = (a.getD j default).round
+
+theorem RoundsKept.refl (a : List Task) : RoundsKept a a := fun _ => rfl
+
+theorem RoundsKept.of_eq {a b : List Task} (h : b = a) : RoundsKept a b := h ▸ RoundsKept.refl a
+
+theorem RoundsKept.trans {a b c : List Task} (h1 : RoundsKept a b) (h2 : RoundsKept b c) : RoundsKept a c :=
+  fun j => (h2 j).trans (h1 j)
+
+theorem RoundsKept.ite {a b d : List Task} {c : Prop} [Decidable c] (h1 : RoundsKept a b) (h2 : RoundsKept a d) :
+    RoundsKept a (if c then b else d) := by
+  split
+  · exact h1
+  · exact h2
+
+theorem RoundsKept.put {a : List Task} {k : Nat} {u : Task} (h : u.round = (a.getD k default).round) :
+    RoundsKept a (putTask a k u) := by
+  intro j
+  by_cases hj : j = k
+  · subst hj
+    by_cases hlt : j < a.length
+    · rw [getD_putTask_self hlt]; exact h
+    · rw [show putTask a j u = a from List.set_eq_of_length_le (Nat.le_of_not_lt hlt)]
+  · simp [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj)]
+
+theorem holdRetro_round (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice) :
+    ∃ u : Task, u.round = t.round ∧ (holdRetro st ti t hold ended).s.tasks = putTask st.s.tasks ti u := by
+  unfold holdRetro
+  simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
+  split
+  · exact ⟨{ t with state := TaskHeldForChildren, retroHeldTold := sortStrings (t.retroHeldTold ++ [hold.code]) },
+      rfl, by tasks_kept⟩
+  · exact ⟨{ t with state := TaskHeldForChildren }, rfl, by tasks_kept⟩
+
+theorem awaitChildren_round (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
+    ∃ u : Task, u.round = t.round ∧ (awaitChildren st ti t mb c ended).s.tasks = putTask st.s.tasks ti u := by
+  refine ⟨{ t with state := TaskAwaitingChildren }, rfl, ?_⟩
+  unfold awaitChildren
+  simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
+  tasks_kept
+
+theorem holdsStart_rounds (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
+    (hr : t.round = (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).round) :
+    RoundsKept st.s.tasks (holdsStart st t mb c ended).2.s.tasks := by
+  unfold holdsStart
+  simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
+  split
+  · obtain ⟨u, hu, h⟩ := holdRetro_round st (taskIndex st.s.tasks t.id).1 t _ ended
+    rw [h]
+    exact RoundsKept.put (hu.trans hr)
+  · split
+    · obtain ⟨u, hu, h⟩ := awaitChildren_round st (taskIndex st.s.tasks t.id).1 t mb c ended
+      rw [h]
+      exact RoundsKept.put (hu.trans hr)
+    · split
+      · exact RoundsKept.put hr
+      · exact RoundsKept.refl _
+
+theorem enterReady_rounds (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)
+    (hr : t.round = (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).round) :
+    RoundsKept st.s.tasks (enterReady st t step claim mb c reason ended fromAgent failed).s.tasks := by
+  unfold enterReady
+  simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, Rows.id_bind, Rows.ite_s_tasks,
+    Rows.ite_id_s_tasks, ite_self, Rows.emit_tasks, Rows.tellEnded_tasks, Rows.owe_tasks,
+    Rows.rememberRunningAgent_tasks, Rows.mootOwed_tasks, Rows.mootAgentTask_tasks, Rows.takeMerge_tasks]
+  repeat' (first | apply RoundsKept.ite | exact RoundsKept.refl _ | exact RoundsKept.put hr)
+
+/-- `enter` keeps each task's round where the task it enters is given with its round (`Rows.enter_frame`'s
+counterpart for the round). -/
+theorem enter_rounds (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
+    (hk : Rows.key t = Rows.key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default))
+    (hr : t.round = (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).round) :
+    RoundsKept st.s.tasks (enter st t mb c reason ended).s.tasks := by
+  have h1 := Rows.holdsStart_frame (forgetRunningAgent st t.id) t mb c ended
+    (by rw [Rows.forgetRunningAgent_tasks]; exact hk)
+  have h1r := holdsStart_rounds (forgetRunningAgent st t.id) t mb c ended
+    (by rw [Rows.forgetRunningAgent_tasks]; exact hr)
+  rw [Rows.forgetRunningAgent_tasks] at h1 h1r
+  unfold enter
+  simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at h1 h1r ⊢
+  obtain ⟨holds, st2⟩ := p
+  dsimp only at h1 h1r ⊢
+  have hi : taskIndex st2.s.tasks t.id = taskIndex st.s.tasks t.id := h1.taskIndex t.id
+  have hself := Rows.taskIndex_getD_self st2.s.tasks t.id
+  rw [hi] at hself
+  rw [hi]
+  split
+  · rw [Rows.rememberHeldRetroAgent_tasks]; exact h1r
+  · apply h1r.trans
+    split
+    · apply RoundsKept.of_eq
+      simp only [Rows.tellEnded_tasks]
+    · split
+      · split
+        all_goals
+          simp only [Rows.tellEnded_tasks, Rows.waitAgent_tasks, Rows.mootOwed_tasks]
+          rw [hself]
+          exact RoundsKept.put rfl
+      · have := enterReady_rounds st2 (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
+          (stepAt (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
+            (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»).1
+          (claimOf st2.s (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
+            (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»)
+          mb c reason ended false default (by rw [hself])
+        rw [Rows.afterEntry_tasks]; exact this
+
+/-- The task `enter` enters, put at its index `i` of `B`, keeps the round it is given. -/
+theorem enter_round_at {B : Stepping} {i : Nat} {T' : Task} (hidB : (B.s.tasks.getD i default).id = T'.id)
+    (hti : (taskIndex B.s.tasks T'.id).1 = i) (hlt : i < B.s.tasks.length) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) :
+    ((enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended).s.tasks.getD i default).round =
+      T'.round := by
+  have hti' : (taskIndex (B.s.tasks.set i T') T'.id).1 = i := by
+    rw [taskIndex_set hidB, hti]
+  have h := enter_rounds { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended
+    (by show Rows.key T' = Rows.key ((B.s.tasks.set i T').getD (taskIndex (B.s.tasks.set i T') T'.id).1 default)
+        rw [hti', getD_set_self_proof hlt])
+    (by show T'.round = ((B.s.tasks.set i T').getD (taskIndex (B.s.tasks.set i T') T'.id).1 default).round
+        rw [hti', getD_set_self_proof hlt]) i
+  rw [h]
+  show ((B.s.tasks.set i T').getD i default).round = T'.round
+  rw [getD_set_self_proof hlt]
 
 set_option maxHeartbeats 4000000 in
 /-- What `enter` makes of the stepping `B` when it puts `T'` at index `i` and enters its place. -/
@@ -3537,19 +3841,23 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
         | (simp only [X, List.set_set, List.append_nil]; rfl)
 
 /-- What `enter` makes of the stepping `B` a move starts at, at the end of the move, before the attestations
-settle. -/
+settle. At a reviewer's completion the task it enters holds no round (`T'.round = 0`, the completion cleared it), so
+the round's wait on GitHub ends no round obligation (`EndsNoRound`). -/
 theorem enters_from {B : Stepping} {T' : Task}
     (hidB : (B.s.tasks.getD (Case.index s r) default).id = T'.id)
     (hti : (taskIndex B.s.tasks T'.id).1 = Case.index s r) (hlt : Case.index s r < B.s.tasks.length)
-    (mb : Bool) (reason : String) (endE : Effect) :
+    (mb : Bool) (reason : String) (endE : Effect) (hT0 : Case.stands s r = Reviewing → T'.round = 0) :
     let X : Stepping := { B with s.tasks := B.s.tasks.set (Case.index s r) T' }
     let S := preSettle s t r (enter X T' mb (carried s t r) reason (ended s t r)) endE
     S.s.applied = B.s.applied ∧ S.s.movedAt = B.s.movedAt ∧ S.s.attests = B.s.attests ∧
       EntersFrom B s t r S.s S.effects T' mb reason (endE :: rated s t r ++ waitRead s r S.s) := by
   intro X S
   obtain ⟨ha, hm, hat, hE⟩ := enters (B := B) hidB hti hlt mb (carried s t r) reason (ended s t r)
+  have h0 : EndsNoRound s r (enter X T' mb (carried s t r) reason (ended s t r)) := endsNoRound_zero fun hv =>
+    (enter_round_at hidB hti hlt mb (carried s t r) reason (ended s t r)).trans (hT0 hv)
   have hS : S = emitAll (enter X T' mb (carried s t r) reason (ended s t r))
-      (endE :: rated s t r ++ waitRead s r (enter X T' mb (carried s t r) reason (ended s t r)).s) := preSettle_eq _ _
+      (endE :: rated s t r ++ waitRead s r (enter X T' mb (carried s t r) reason (ended s t r)).s) :=
+    preSettle_eq _ _ h0
   rw [emitAll_stamped] at hS
   have hw : waitRead s r S.s = waitRead s r (enter X T' mb (carried s t r) reason (ended s t r)).s := by
     rw [hS]; rfl
@@ -3573,20 +3881,90 @@ theorem lateReview_off (ha : s.attests = false) :
 theorem stands_beq {X : Phase} (h : Case.stands s r = X) (Y : Phase) : (Case.stands s r == Y) = (X == Y) := by
   rw [h]
 
-/-- A valid passing report moves on from the taken step (rule 17). -/
+theorem takenR_off (h : Case.stands s r ≠ Reviewing) : takenR s t r = taken0 s t r := by
+  simp [takenR, h]
+
+theorem takenR_rev (h : Case.stands s r = Reviewing) :
+    takenR s t r = clearRound (taken0 s t r) (Case.index s r) := by
+  simp [takenR, h]
+
+theorem takenR_getD (hlt : Case.index s r < s.tasks.length) :
+    (takenR s t r).s.tasks.getD (Case.index s r) default = roundTask s r := by
+  unfold takenR roundTask
+  by_cases h : Case.stands s r = Reviewing
+  · simp only [h, ↓reduceIte]
+    exact getD_set_self_proof hlt
+  · simp only [h, ↓reduceIte]
+    rfl
+
+theorem takenR_ids : (takenR s t r).s.tasks.map (·.id) = s.tasks.map (·.id) := by
+  unfold takenR
+  split
+  · exact (clearRound_tasks (taken0 s t r) (Case.index s r)).ids
+  · rfl
+
+theorem takenR_length : (takenR s t r).s.tasks.length = s.tasks.length := by
+  simpa using congrArg List.length (takenR_ids (s := s) (t := t) (r := r))
+
+theorem takenR_taskIndex (id : String) : taskIndex (takenR s t r).s.tasks id = taskIndex s.tasks id :=
+  Rows.taskIndex_of_ids id takenR_ids
+
+theorem takenR_s : (takenR s t r).s = { (taken0 s t r).s with tasks := (takenR s t r).s.tasks } ∧
+    (takenR s t r).effects = closes s r ∧ (takenR s t r).«at» = t := by
+  unfold takenR
+  split <;> exact ⟨rfl, rfl, rfl⟩
+
+theorem takenR_attests : (takenR s t r).s.attests = s.attests := by
+  rw [takenR_s.1]
+  rfl
+
+theorem roundTask_id : (roundTask s r).id = (Case.task s r).id := by
+  unfold roundTask; split <;> rfl
+
+theorem roundTask_round (h : Case.stands s r = Reviewing) : (roundTask s r).round = 0 := by
+  simp [roundTask, h]
+
+theorem roundTask_standing : standing (roundTask s r) = Case.stands s r := by
+  unfold roundTask; split <;> rfl
+
+theorem roundTask_onMain : onMain (roundTask s r) = onMain (Case.task s r) := by
+  unfold roundTask; split <;> rfl
+
+theorem roundTask_targetOf (rt : Int64) : targetOf (roundTask s r) rt = targetOf (Case.task s r) rt := by
+  unfold roundTask; split <;> rfl
+
+/-- The review round reads no task's round, on the taken step with the task's round cleared. -/
+theorem reviewRound_clear (row : Row) (at' : Core.Time) :
+    reviewRound (clearRound (taken0 s t r) (Case.index s r)).s { Case.task s r with round := 0 } row at' =
+      reviewRound s (Case.task s r) row at' := rfl
+
+/-- The review round reads no task's round: on the taken step with the task's round cleared it reads as on the input. -/
+theorem reviewRound_takenR (h : Case.stands s r = Reviewing) (hlt : Case.index s r < s.tasks.length) (row : Row)
+    (at' : Core.Time) :
+    reviewRound (takenR s t r).s ((takenR s t r).s.tasks.getD (Case.index s r) default) row at' =
+      reviewRound s (Case.task s r) row at' := by
+  rw [takenR_getD hlt, takenR_rev h]
+  unfold roundTask
+  rw [if_pos h]
+  rfl
+
+/-- A valid passing report moves on from the taken step (rule 17), at a reviewer's completion with its task's round
+cleared (`takenR`). -/
 theorem afterTaken_moves (hv : Valid s r) (ha : s.attests = false) (hp : Passing s t r) :
     afterTaken s t r = readStep s t r (rateStep s t r
-      (moveOn (taken0 s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r))) := by
+      (moveOn (takenR s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r))) := by
   have hc : Case.current s r = true := hv.2
   have hl := lateReview_off (r := r) ha
   rcases hp with h | h | ⟨h, hlm, hg⟩ | ⟨h, hpass⟩ | ⟨h, hround⟩
   · rw [afterTaken_planning hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h]; decide)
-      (by rw [stands_beq h, stands_beq h]; decide), takenSt_off ha (by rw [stands_beq h]; decide)]
+      (by rw [stands_beq h, stands_beq h]; decide), takenSt_off ha (by rw [stands_beq h]; decide),
+      takenR_off (by rw [h]; decide)]
   · rw [afterTaken_planning hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h]; decide)
-      (by rw [stands_beq h, stands_beq h]; decide), takenSt_off ha (by rw [stands_beq h]; decide)]
+      (by rw [stands_beq h, stands_beq h]; decide), takenSt_off ha (by rw [stands_beq h]; decide),
+      takenR_off (by rw [h]; decide)]
   · rw [afterTaken_implementing hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h]; decide)
       (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
-      takenSt_off ha (by rw [stands_beq h]; decide)]
+      takenSt_off ha (by rw [stands_beq h]; decide), takenR_off (by rw [h]; decide)]
     have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
       simpa [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] using hg
     simp only [hg', hlm, Bool.false_eq_true, ↓reduceIte]
@@ -3600,13 +3978,15 @@ theorem afterTaken_moves (hv : Valid s r) (ha : s.attests = false) (hp : Passing
       rcases h with h | h <;> exact rerun_of_stands h (by decide)
     have hnv : (Case.stands s r == Reviewing) = false := by
       rcases h with h | h <;> rw [stands_beq h] <;> decide
-    rw [afterTaken_testing hc hl hr hnv hpl hi ht, stepTaken_off ha hc]
+    rw [afterTaken_testing hc hl hr hnv hpl hi ht, stepTaken_off ha hc, takenR_off (by simpa using hnv)]
     simp only [hpass, beq_self_eq_true, ↓reduceIte]
-  · rw [afterTaken_reviewing hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h, stands_beq h]; decide)
+  · obtain ⟨hlt, -⟩ := hv.found
+    rw [afterTaken_reviewing hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h, stands_beq h]; decide)
       (by rw [stands_beq h]; decide) (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
-      takenSt_off ha (by rw [stands_beq h]; decide),
-      settleRound_approved (by exact ha) (by exact reviewRerun_of_reviewing h)
-        (by exact RoundRules.copy_outcome hround)]
+      takenSt_off ha (by rw [stands_beq h]; decide), ← takenR_rev h,
+      settleRound_approved (by rw [takenR_attests]; exact ha)
+        (by rw [takenR_getD hlt]; exact reviewRerun_of_reviewing (roundTask_standing.trans h))
+        (by rw [reviewRound_takenR h hlt]; exact RoundRules.copy_outcome hround)]
 
 theorem report_finish0 {E : Stepping} {endE : Effect}
     (h : afterTaken s t r = readStep s t r (rateStep s t r (emit E endE).2)) (hv : Valid s r) :
@@ -3619,6 +3999,7 @@ attest: what clause 7 states, from `B`. -/
 theorem advancesFrom_of {B : Stepping} (hv : Valid s r) (hlt : Case.index s r < B.s.tasks.length)
     (hid : (B.s.tasks.getD (Case.index s r) default).id = (Case.task s r).id)
     (hti : (taskIndex B.s.tasks (Case.task s r).id).1 = Case.index s r) (ha : B.s.attests = false)
+    (hr0 : Case.stands s r = Reviewing → (B.s.tasks.getD (Case.index s r) default).round = 0)
     (hm : afterTaken s t r = readStep s t r (rateStep s t r
       (moveOn B (Case.index s r) (carried s t r) (ended s t r) (worked s t r)))) :
     (report s t r).1.applied = B.s.applied ∧ (report s t r).1.movedAt = B.s.movedAt ∧
@@ -3633,6 +4014,10 @@ theorem advancesFrom_of {B : Stepping} (hv : Valid s r) (hlt : Case.index s r < 
     rw [forgetRunningAgent_spec] at hm
     have hr := report_finish0 hm hv
     obtain ⟨⟨L, hL⟩, rest, hrest, hmap⟩ := finish_of hr (by exact ha)
+      (endsNoRound_zero fun hv' => by
+        show ((B.s.tasks.set (Case.index s r) _).getD (Case.index s r) default).round = 0
+        rw [getD_set_self_proof hlt]
+        exact hr0 hv')
     rw [hL]
     refine ⟨rfl, rfl, fun _ => ⟨?_, rfl, rfl, rfl, ?_⟩, fun h => absurd hd h⟩
     · have hdone : doneState B.s { B.s.tasks.getD (Case.index s r) default with wait := "" } = TaskDone := by
@@ -3649,6 +4034,7 @@ theorem advancesFrom_of {B : Stepping} (hv : Valid s r) (hlt : Case.index s r < 
                wait := "", «at» := (B.s.tasks.getD (Case.index s r) default).«at» + 1 }) rfl
       (by show (taskIndex B.s.tasks (B.s.tasks.getD (Case.index s r) default).id).1 = _; rw [hid, hti]) hlt false ""
       { (default : Effect) with kind := EffectEndStep, step := { worked s t r with result := ResultPassed } }
+      (fun hv' => hr0 hv')
     have hr' := hr.trans (settleStep_pre (by exact h3.trans ha))
     rw [hr']
     exact ⟨h1, h2, fun h => absurd h hd, fun _ => he⟩
@@ -3657,14 +4043,18 @@ theorem advancesFrom_of {B : Stepping} (hv : Valid s r) (hlt : Case.index s r < 
 theorem clause7 (hv : Valid s r) (ha : s.attests = false) (hp : Passing s t r) :
     TakenBase s t r (report s t r).1 ∧ Advances s t r (report s t r).1 (report s t r).2 := by
   obtain ⟨hlt, hti⟩ := hv.found
-  obtain ⟨h1, h2, h3⟩ := advancesFrom_of (B := taken0 s t r) hv hlt rfl
-    (by show (taskIndex s.tasks (Case.task s r).id).1 = _; rw [hti]) ha (afterTaken_moves hv ha hp)
-  exact ⟨⟨h1, h2⟩, h3⟩
+  obtain ⟨h1, h2, h3⟩ := advancesFrom_of (B := takenR s t r) hv (by rw [takenR_length]; exact hlt)
+    (by rw [takenR_getD hlt]; exact roundTask_id)
+    (by rw [takenR_taskIndex, hti]) (by rw [takenR_attests]; exact ha)
+    (fun hv' => by rw [takenR_getD hlt]; exact roundTask_round hv') (afterTaken_moves hv ha hp)
+  rw [takenR_getD hlt] at h3
+  exact ⟨⟨h1.trans (by rw [takenR_s.1]; rfl), h2.trans (by rw [takenR_s.1]; rfl)⟩, h3⟩
 
-/-- A valid failed report returns its task's work from the taken step (rule 17, "To return"). -/
+/-- A valid failed report returns its task's work from the taken step (rule 17, "To return"), at a reviewer's
+completion with its task's round cleared (`takenR`). -/
 theorem afterTaken_fails (hv : Valid s r) (ha : s.attests = false) (hf : Failed s t r) :
     afterTaken s t r = readStep s t r (rateStep s t r
-      (returnWork (taken0 s t r) (Case.index s r) (failRt s r) (carried s t r) (returnReason s t r)
+      (returnWork (takenR s t r) (Case.index s r) (failRt s r) (carried s t r) (returnReason s t r)
         (ended s t r) (worked s t r))) := by
   have hc : Case.current s r = true := hv.2
   have hl := lateReview_off (r := r) ha
@@ -3681,16 +4071,18 @@ theorem afterTaken_fails (hv : Valid s r) (ha : s.attests = false) (hf : Failed 
       rcases h with h | h <;> exact rerun_of_stands h (by decide)
     have hnv : (Case.stands s r == Reviewing) = false := by simpa using hnr
     rw [show failRt s r = r.returnTo by simp [failRt, hnr], afterTaken_testing hc hl hr hnv hpl hi ht,
-      stepTaken_off ha hc]
+      stepTaken_off ha hc, takenR_off hnr]
     have hfp : (VerdictFail == VerdictPass) = false := by decide
     simp only [hfail, hfp, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, returnReason, hnr]
-  · rw [show failRt s r = 0 by simp [failRt, h],
+  · obtain ⟨hlt, -⟩ := hv.found
+    rw [show failRt s r = 0 by simp [failRt, h],
       afterTaken_reviewing hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h, stands_beq h]; decide)
         (by rw [stands_beq h]; decide) (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
-      takenSt_off ha (by rw [stands_beq h]; decide),
-      settleRound_rejected (by exact ha) (by exact hm) (by exact reviewRerun_of_reviewing h)
-        (by exact RoundRules.copy_outcome hround)]
-    simp only [returnReason, h, ↓reduceIte] <;> rfl
+      takenSt_off ha (by rw [stands_beq h]; decide), ← takenR_rev h,
+      settleRound_rejected (by rw [takenR_attests]; exact ha) (by rw [takenR_getD hlt]; exact roundTask_onMain.trans hm)
+        (by rw [takenR_getD hlt]; exact reviewRerun_of_reviewing (roundTask_standing.trans h))
+        (by rw [reviewRound_takenR h hlt]; exact RoundRules.copy_outcome hround)]
+    simp only [returnReason, h, ↓reduceIte, reviewRound_takenR h hlt, round]
 
 /-- A step that stands at a phase of a step stands at a place of its line. -/
 theorem stepAt_ok_of_standing {T : Task} {X : Phase} (h : standing T = X) (hX : X ≠ Admitted) (hH : X ≠ Held)
@@ -3733,27 +4125,33 @@ theorem target_ne (hf : Failed s t r) : target s r ≠ 0 := by
   refine targetOf_ne _ (at_ne_zero_of_stepAt (stepAt_ok_of_standing (X := Case.stands s r) rfl ?_ ?_ ?_ ?_ ?_))
   all_goals rcases hf with ⟨h | h, -⟩ | ⟨h, -⟩ <;> rw [h] <;> decide
 
-/-- The task a return puts at its target, its wait cleared and its pass count raised. -/
+/-- The task a return puts at its target, its wait cleared and its pass count raised (at a review its round cleared,
+`roundTask`). -/
 def returned (s : State) (r : Report) : Task :=
-  { Case.task s r with wait := "", «at» := target s r, pass := (Case.task s r).pass + 1 }
+  { roundTask s r with wait := "", «at» := target s r, pass := (roundTask s r).pass + 1 }
 
 /-- A return to a place, from the taken step, in the statement's terms. -/
-theorem returnWork_taken0 (ha : s.attests = false) (h0 : target s r ≠ 0) {c : Handoff} {reason : String}
-    {n : Notice} {w : StepRecord} :
-    returnWork (taken0 s t r) (Case.index s r) (failRt s r) c reason n w =
-      (emit (enter { taken0 s t r with
-            s.tasks := (taken0 s t r).s.tasks.set (Case.index s r) (returned s r) } (returned s r) true c reason n)
+theorem returnWork_takenR (ha : s.attests = false) (hlt : Case.index s r < s.tasks.length) (h0 : target s r ≠ 0)
+    {c : Handoff} {reason : String} {n : Notice} {w : StepRecord} :
+    returnWork (takenR s t r) (Case.index s r) (failRt s r) c reason n w =
+      (emit (enter { takenR s t r with
+            s.tasks := (takenR s t r).s.tasks.set (Case.index s r) (returned s r) } (returned s r) true c reason n)
         (endStepOf { w with result := ResultFailed, returnedTo := target s r })).2 := by
-  rw [returnWork_back (st := taken0 s t r) (ti := Case.index s r) (rt := failRt s r)
-    (returnAttested_off (by exact ha)) h0]
+  have hT := takenR_getD (t := t) hlt
+  have ht0 : targetOf ((takenR s t r).s.tasks.getD (Case.index s r) default) (failRt s r) ≠ 0 := by
+    rw [hT]; unfold roundTask; split <;> exact h0
+  rw [returnWork_back (st := takenR s t r) (ti := Case.index s r) (rt := failRt s r)
+    (returnAttested_off (by rw [takenR_attests]; exact ha)) ht0]
+  simp only [hT, roundTask_targetOf]
+  unfold returned target
   rfl
 
 theorem report_tail {st : Stepping} (h : afterTaken s t r = readStep s t r (rateStep s t r st)) (hv : Valid s r)
-    (ha : st.s.attests = false) :
+    (ha : st.s.attests = false) (h0 : EndsNoRound s r st) :
     (∃ L, (report s t r).1 = { st.s with lastEffect := L }) ∧
     ∃ l, (report s t r).2 = st.effects ++ l ∧ l.map unId = (rated s t r ++ waitRead s r st.s).map unId := by
-  obtain ⟨⟨L, h4⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) st
-  obtain ⟨l, e, m⟩ := tail_app (s := s) (t := t) (r := r) st
+  obtain ⟨⟨L, h4⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) st h0
+  obtain ⟨l, e, m⟩ := tail_app (s := s) (t := t) (r := r) st h0
   have hatt : (readStep s t r (rateStep s t r st)).s.attests = false := by rw [h4]; exact ha
   rw [report_afterTaken hv.1, h, settleStep_off hatt]
   exact ⟨⟨L, h4⟩, l, e, m⟩
@@ -3777,15 +4175,17 @@ theorem clause8 (hv : Valid s r) (ha : s.attests = false) (hf : Failed s t r) :
   have hm := afterTaken_fails hv ha hf
   unfold Returns
   dsimp only
-  rw [returnWork_taken0 ha (target_ne hf)] at hm
+  rw [returnWork_takenR ha hlt (target_ne hf)] at hm
   have hr := report_finish0 hm hv
-  have hid : (returned s r).id = (Case.task s r).id := rfl
-  obtain ⟨h1, h2, h3, he⟩ := enters_from (t := t) (B := taken0 s t r) (T' := returned s r) hid.symm
-    (by show (taskIndex s.tasks (returned s r).id).1 = _; rw [hid, hti]) hlt true (returnReason s t r)
+  have hid : (returned s r).id = (Case.task s r).id := roundTask_id
+  obtain ⟨h1, h2, h3, he⟩ := enters_from (t := t) (B := takenR s t r) (T' := returned s r)
+    (by rw [takenR_getD hlt, hid]; exact roundTask_id)
+    (by rw [takenR_taskIndex, hid, hti]) (by rw [takenR_length]; exact hlt) true (returnReason s t r)
     (endStepOf { worked s t r with result := ResultFailed, returnedTo := target s r })
-  have hr' := hr.trans (settleStep_pre (by exact h3.trans ha))
+    (fun hv' => roundTask_round hv')
+  have hr' := hr.trans (settleStep_pre (by exact h3.trans (takenR_attests.trans ha)))
   rw [hr']
-  exact ⟨⟨h1, h2⟩, he⟩
+  exact ⟨⟨h1.trans (by rw [takenR_s.1]; rfl), h2.trans (by rw [takenR_s.1]; rfl)⟩, he⟩
 
 end
 
@@ -3817,24 +4217,156 @@ theorem afterTaken_other (hc : Case.current s r = true)
   simp only [hc, hl, hp, hi, ht, hv, hr, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Id.run_pure,
     Bool.and_false]
 
-/-- The outcome of a report whose step leaves `taken0` as it is but for `notices`, emitted in order, which read no
-effect counter. -/
+/-- No task moves: each task's id, place, state, wait and pass as they were. -/
+def NoTaskMoves (a b : List Task) : Prop :=
+  b.map (fun u => (u.id, u.«at», u.state, u.wait, u.pass)) = a.map (fun u => (u.id, u.«at», u.state, u.wait, u.pass))
+
+theorem noTaskMoves_getD {a b : List Task} (h : NoTaskMoves a b) (i : Nat) :
+    (b.getD i default).id = (a.getD i default).id ∧ (b.getD i default).«at» = (a.getD i default).«at» ∧
+      (b.getD i default).state = (a.getD i default).state ∧ (b.getD i default).wait = (a.getD i default).wait := by
+  have h' := congrArg (fun m => m[i]?) h
+  simp only [List.getElem?_map] at h'
+  simp only [List.getD_eq_getElem?_getD]
+  cases hb : b[i]? <;> cases ha : a[i]? <;> simp_all
+
+/-- A write of one task's round moves no task. -/
+theorem noTaskMoves_round (l : List Task) (i : Nat) (k : Int64) :
+    NoTaskMoves l (putTask l i { l.getD i default with round := k }) := by
+  unfold NoTaskMoves putTask
+  conv => rhs; rw [← tasks_set_getD_self l i]
+  rw [List.map_set, List.map_set]
+
+/-- No task moves where, past a step that moves none, one task's round alone is written. -/
+theorem NoTaskMoves.round {a b : List Task} (h : NoTaskMoves a b) (i : Nat) (k : Int64) :
+    NoTaskMoves a (putTask b i { b.getD i default with round := k }) :=
+  Eq.trans (noTaskMoves_round b i k) h
+
+theorem noTaskMoves_length {a b : List Task} (h : NoTaskMoves a b) : b.length = a.length := by
+  simpa using congrArg List.length h
+
+/-- Where no task moved from the input and the owed tasks are rule 17's, the round `openRound` asks for the report's
+task is `roundOf`'s, read in the stepping's state. -/
+theorem roundList_of {s : State} {t : Core.Time} {r : Report} {X : Stepping} (hN : NoTaskMoves s.tasks X.s.tasks)
+    (ho : X.s.owed = owedLeft s r) (hv : Case.stands s r = Reviewing) :
+    roundList X (Case.index s r) (worked s t r) = roundOf s t r X.s := by
+  obtain ⟨hid, hat, hst, hw⟩ := noTaskMoves_getD hN (Case.index s r)
+  have he : roundEffect (X.s.tasks.getD (Case.index s r) default) (worked s t r) =
+      roundEffect (Case.task s r) (worked s t r) := by
+    unfold roundEffect
+    rw [hid, hat]
+  have hd : roundDue X (Case.index s r) = true ↔ ((Case.task s r).state = TaskRunning ∧ (Case.task s r).wait = "" ∧
+      (owedLeft s r).all (fun o => o.task != (Case.task s r).id) = true) := by
+    unfold roundDue
+    rw [ho]
+    simp only [hid, hst, hw, Bool.and_eq_true, beq_iff_eq]
+    exact ⟨fun ⟨⟨a, b⟩, c⟩ => ⟨a, b, c⟩, fun ⟨a, b, c⟩ => ⟨⟨a, b⟩, c⟩⟩
+  unfold roundList roundGuard roundOf
+  by_cases hc : (Case.task s r).state = TaskRunning ∧ (Case.task s r).wait = "" ∧
+      (owedLeft s r).all (fun o => o.task != (Case.task s r).id) = true ∧
+      roundStands (X.s.tasks.getD (Case.index s r) default) = true ∧
+      roundWaits X.s (X.s.tasks.getD (Case.index s r) default) = false
+  · have h1 : (roundDue X (Case.index s r) && roundStands (X.s.tasks.getD (Case.index s r) default) &&
+        !roundWaits X.s (X.s.tasks.getD (Case.index s r) default)) = true := by
+      simp only [Bool.and_eq_true, Bool.not_eq_true']
+      exact ⟨⟨hd.2 ⟨hc.1, hc.2.1, hc.2.2.1⟩, hc.2.2.2.1⟩, hc.2.2.2.2⟩
+    rw [if_pos h1, if_pos ⟨hv, hc⟩, he]
+  · have h1 : ¬ (roundDue X (Case.index s r) && roundStands (X.s.tasks.getD (Case.index s r) default) &&
+        !roundWaits X.s (X.s.tasks.getD (Case.index s r) default)) = true := by
+      simp only [Bool.and_eq_true, Bool.not_eq_true']
+      exact fun ⟨⟨a, b⟩, c⟩ => hc ⟨(hd.1 a).1, (hd.1 a).2.1, (hd.1 a).2.2, b, c⟩
+    rw [if_neg h1, if_neg (fun h => hc h.2)]
+
+/-- The outcome of a report off a reviewer's completion whose step leaves `taken0` as it is but for `notices`, emitted
+in order, which read no effect counter. -/
 theorem stays_of {notices : State → List Effect} (hv : Valid s r) (ha : s.attests = false)
-    (hret : (Case.stands s r == Retro) = false)
+    (hret : (Case.stands s r == Retro) = false) (hnv : Case.stands s r ≠ Reviewing)
     (hn : ∀ L, notices { (taken0 s t r).s with lastEffect := L } = notices (taken0 s t r).s)
     (h : afterTaken s t r = readStep s t r (rateStep s t r (emitAll (taken0 s t r) (notices (taken0 s t r).s)))) :
     TakenBase s t r (report s t r).1 ∧ Stays s t r (report s t r).1 (report s t r).2 notices := by
   obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq (taken0 s t r) (notices (taken0 s t r).s)
   obtain ⟨l1, e1, m1⟩ := emitAll_app (taken0 s t r) (notices (taken0 s t r).s)
-  obtain ⟨⟨L, hL⟩, l, hl1, hl2⟩ := report_tail h hv (by rw [h1]; exact ha)
+  obtain ⟨⟨L, hL⟩, l, hl1, hl2⟩ := report_tail h hv (by rw [h1]; exact ha) (endsNoRound_off hnv _)
   have hs' : (report s t r).1 = { (taken0 s t r).s with lastEffect := L } := by rw [hL, h1]
   rw [h1, waitRead_last] at hl2
   rw [hs']
-  refine ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, ?_, L, rfl⟩
+  refine ⟨⟨rfl, rfl⟩, ?_, rfl, rfl, rfl, ?_, L, rfl⟩
+  · unfold RoundOn
+    rw [if_neg hnv]
+    rfl
   unfold Same
   rw [hl1, e1, hn, waitRead_last]
   simp only [List.map_append, m1, hl2, rated_nil hret, List.nil_append]
   rfl
+
+/-- The outcome of a reviewer's completion whose round answers nothing: the step leaves rule 17's taken step with its
+task's round cleared (`takenR`), but for the round it asks (`openRound`, which records the round effect's id as the
+task's round, `RoundOn`). -/
+theorem stays_round (hv : Valid s r) (ha : s.attests = false) (hV : Case.stands s r = Reviewing)
+    (h : afterTaken s t r = readStep s t r (rateStep s t r
+      (openRound (takenR s t r) (Case.index s r) (worked s t r)))) :
+    TakenBase s t r (report s t r).1 ∧ Stays s t r (report s t r).1 (report s t r).2 (roundOf s t r) := by
+  obtain ⟨hlt, -⟩ := hv.found
+  have hXs := takenR_s (s := s) (t := t) (r := r)
+  have hXt : (takenR s t r).s.tasks =
+      putTask s.tasks (Case.index s r) { s.tasks.getD (Case.index s r) default with round := 0 } := by
+    rw [takenR_rev hV]; rfl
+  have hN : NoTaskMoves s.tasks (takenR s t r).s.tasks := by
+    rw [hXt]; exact noTaskMoves_round s.tasks _ 0
+  have hRL : roundList (takenR s t r) (Case.index s r) (worked s t r) = roundOf s t r (takenR s t r).s :=
+    roundList_of hN (by rw [hXs.1]; rfl) hV
+  have h0 := endsNoRound_openRound (s := s) (r := r) (X := takenR s t r) (w := worked s t r)
+    (fun _ _ => by rw [takenR_getD hlt]; exact roundTask_round hV)
+  have hk0 : roundOf s t r (takenR s t r).s = [] →
+      roundIdOf (takenR s t r) (Case.index s r) (worked s t r) = 0 := fun he => by
+    unfold roundIdOf
+    rw [hRL, if_pos he, takenR_getD hlt]
+    exact roundTask_round hV
+  rw [openRound_emitAll] at h
+  rw [hRL] at h h0
+  generalize roundIdOf (takenR s t r) (Case.index s r) (worked s t r) = k at h h0 hk0
+  obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq (takenR s t r) (roundOf s t r (takenR s t r).s)
+  obtain ⟨l1, e1, m1⟩ := emitAll_app (takenR s t r) (roundOf s t r (takenR s t r).s)
+  generalize emitAll (takenR s t r) (roundOf s t r (takenR s t r).s) = Y at h h0 h1 e1
+  have ha' : (withRound Y (Case.index s r) k).s.attests = false := by
+    show Y.s.attests = false
+    rw [h1]
+    exact takenR_attests.trans ha
+  obtain ⟨⟨L, hL⟩, l, hl1, hl2⟩ := report_tail h hv ha' h0
+  have hYt : Y.s.tasks = (takenR s t r).s.tasks := by rw [h1]
+  have hro : roundOf s t r (report s t r).1 = roundOf s t r (takenR s t r).s := by
+    rw [hL, roundOf_last]
+    show roundOf s t r { Y.s with tasks := (putTask Y.s.tasks (Case.index s r)
+      { Y.s.tasks.getD (Case.index s r) default with round := k }) } = _
+    rw [roundOf_round, h1, roundOf_last]
+  have hwr : waitRead s r (report s t r).1 = waitRead s r (withRound Y (Case.index s r) k).s := by
+    rw [hL, waitRead_last]
+  have hfield : ∀ {α : Type} (f : State → α), f { Y.s with tasks := s.tasks } = f { (taken0 s t r).s with
+      lastEffect := L1 } := fun f => by
+    rw [h1, hXs.1]
+    rfl
+  refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, L, ?_⟩
+  · rw [hL]; exact hfield State.applied
+  · rw [hL]; exact hfield State.movedAt
+  · unfold RoundOn
+    rw [if_pos hV]
+    refine ⟨k, fun he => hk0 (hro ▸ he), ?_⟩
+    rw [hL]
+    show putTask Y.s.tasks (Case.index s r) { Y.s.tasks.getD (Case.index s r) default with round := k } = _
+    rw [hYt, hXt, putTask_round_twice]
+  · rw [hL]; exact hfield State.runs
+  · rw [hL]; exact hfield State.rows
+  · rw [hL]; exact hfield State.owed
+  · unfold Same
+    rw [hl1]
+    show (Y.effects ++ l).map unId = _
+    rw [e1, hXs.2.1, hro, hwr]
+    simp only [List.map_append, m1, hl2, rated_nil (t := t) (by rw [stands_beq hV]; decide), List.nil_append,
+      List.append_assoc]
+  · rw [hL]
+    show { { Y.s with tasks := (putTask Y.s.tasks (Case.index s r)
+      { Y.s.tasks.getD (Case.index s r) default with round := k }), lastEffect := L } with tasks := s.tasks } = _
+    rw [h1, hXs.1]
+    rfl
 
 /-- Group 5: a held implementation moves nothing and tells the owner the pull request is at another head. -/
 theorem clause_held (hv : Valid s r) (ha : s.attests = false) (hh : HeldImplementation s r) :
@@ -3844,7 +4376,7 @@ theorem clause_held (hv : Valid s r) (ha : s.attests = false) (hh : HeldImplemen
   have hc : Case.current s r = true := hv.2
   have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true := by
     simp [hg, ho, hd]
-  refine stays_of hv ha (by rw [stands_beq h]; decide) (fun _ => rfl) ?_
+  refine stays_of hv ha (by rw [stands_beq h]; decide) (by rw [h]; decide) (fun _ => rfl) ?_
   rw [afterTaken_implementing hc (lateReview_off ha) (rerun_of_stands h (by decide)) (by rw [stands_beq h]; decide)
     (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
     takenSt_off ha (by rw [stands_beq h]; decide)]
@@ -3865,9 +4397,9 @@ theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hs : Still s t r
   · exact absurd (Or.inr (Or.inl hR)) hnp
   have hpr : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by simp [hP, hR]
   have hret : (Case.stands s r == Retro) = false := by simp [hR]
-  refine stays_of hv ha hret (fun _ => rfl) ?_
   by_cases hI : Case.stands s r = Implementing
-  · rw [roundOf_nil (by rw [hI]; decide)]
+  · refine stays_of hv ha hret (by rw [hI]; decide) (fun _ => rfl) ?_
+    rw [roundOf_nil (by rw [hI]; decide)]
     have hlm : letsImplementationMove s.pullRequest = false := by
       cases h : letsImplementationMove s.pullRequest
       · rfl
@@ -3882,7 +4414,8 @@ theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hs : Still s t r
     simp only [hg, hlm, Bool.false_eq_true, ↓reduceIte]
     rfl
   by_cases hT : Case.stands s r = Testing ∨ Case.stands s r = StepPhase
-  · rw [roundOf_nil (by rcases hT with h | h <;> rw [h] <;> decide)]
+  · refine stays_of hv ha hret (by rcases hT with h | h <;> rw [h] <;> decide) (fun _ => rfl) ?_
+    rw [roundOf_nil (by rcases hT with h | h <;> rw [h] <;> decide)]
     have hpass : (r.verdict == VerdictPass) = false := by
       simpa using fun h => hnp (Or.inr (Or.inr (Or.inr (Or.inl ⟨hT, h⟩))))
     have hfail : (r.verdict == VerdictFail) = false := by
@@ -3897,7 +4430,8 @@ theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hs : Still s t r
   have ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = false := by
     simp only [not_or] at hT; simp [hT.1, hT.2]
   by_cases hV : Case.stands s r = Reviewing
-  · have hopen : (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundOpen := by
+  · obtain ⟨hlt, -⟩ := hv.found
+    have hopen : (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundOpen := by
       cases h : (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1
       · rfl
       · exact absurd (Or.inr (Or.inr (Or.inr (Or.inr ⟨hV, h⟩)))) hnp
@@ -3905,10 +4439,12 @@ theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hs : Still s t r
         · exact absurd (Or.inr ⟨hV, h, hm⟩) hnf
         · exact absurd ⟨hV, h, hm⟩ hnm
       · exact absurd ⟨hV, h⟩ hns
+    refine stays_round hv ha hV ?_
     rw [afterTaken_reviewing hc hl hr hpr (by simpa using hI) ht (by simp [hV]),
-      takenSt_off ha (by rw [stands_beq hV]; decide), settleRound_open (by exact RoundRules.copy_outcome hopen),
-      roundOpens_completion, openRound_emitAll,
-      roundList_of_tasks (s := s) (t := t) (r := r) (X := taken0 s t r) rfl rfl hV]
+      takenSt_off ha (by rw [stands_beq hV]; decide), ← takenR_rev hV,
+      settleRound_open (by rw [reviewRound_takenR hV hlt]; exact RoundRules.copy_outcome hopen),
+      roundOpens_completion]
+  refine stays_of hv ha hret hV (fun _ => rfl) ?_
   rw [afterTaken_other hc hl hr hpr (by simpa using hI) ht (by simpa using hV),
     takenSt_off ha (by simp only [beq_eq_false_iff_ne]; exact fun h => hT (Or.inr h)), roundOf_nil hV]
   rfl
@@ -3918,10 +4454,11 @@ fact `onMain`, 00:51Z and 03:00Z): the rejected review round of a task whose wor
 that the failure is main's (`TellsOnly`), and then its step passes: `T` moves on as clause 7 states, from the stepping
 that told. -/
 def MovesOnMain (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) : Prop :=
-  ∃ X, TellsOnly (taken0 s t r) X ∧ AdvancesFrom X { X.s.tasks.getD (Case.index s r) default with wait := "" } s t r s' effs
+  ∃ X, TellsOnly (takenR s t r) X ∧ AdvancesFrom X { X.s.tasks.getD (Case.index s r) default with wait := "" } s t r s' effs
 
 /-- R6 on a plan that does not attest: the rejected review round of a task whose work is on main moves on after the
-reviewer is told (N4, LEGION 2026-12-17 23:05Z, confirmed 2026-12-18 07:39Z; R7: "its step passes"). -/
+reviewer is told (N4, LEGION 2026-12-17 23:05Z, confirmed 2026-12-18 07:39Z; R7: "its step passes"), from the taken
+step with the task's round cleared (`takenR`). -/
 theorem clause_mergedRejected (hv : Valid s r) (ha : s.attests = false) (hm : MergedRejected s t r) :
     TakenBase s t r (report s t r).1 ∧ MovesOnMain s t r (report s t r).1 (report s t r).2 := by
   obtain ⟨h, hround, hmain⟩ := hm
@@ -3931,20 +4468,22 @@ theorem clause_mergedRejected (hv : Valid s r) (ha : s.attests = false) (hm : Me
   have hA := afterTaken_reviewing (t := t) hc hl (rerun_of_stands h (by decide))
     (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
     (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
-  rw [takenSt_off ha (by rw [stands_beq h]; decide),
-    settleRound_mergedRejected (by exact hmain) (by exact reviewRerun_of_reviewing h)
-      (by exact RoundRules.copy_outcome hround)] at hA
-  have hT := tellRejection_shape (taken0 s t r) ((taken0 s t r).s.tasks.getD (Case.index s r) default)
-    (completedRow s t r) (reviewRound (taken0 s t r).s ((taken0 s t r).s.tasks.getD (Case.index s r) default)
+  rw [takenSt_off ha (by rw [stands_beq h]; decide), ← takenR_rev h,
+    settleRound_mergedRejected (by rw [takenR_getD hlt]; exact roundTask_onMain.trans hmain)
+      (by rw [takenR_getD hlt]; exact reviewRerun_of_reviewing (roundTask_standing.trans h))
+      (by rw [reviewRound_takenR h hlt]; exact RoundRules.copy_outcome hround)] at hA
+  have hT := tellRejection_shape (takenR s t r) ((takenR s t r).s.tasks.getD (Case.index s r) default)
+    (completedRow s t r) (reviewRound (takenR s t r).s ((takenR s t r).s.tasks.getD (Case.index s r) default)
       (completedRow s t r) t).other
-  generalize tellRejection (taken0 s t r) ((taken0 s t r).s.tasks.getD (Case.index s r) default) (completedRow s t r)
-    (reviewRound (taken0 s t r).s ((taken0 s t r).s.tasks.getD (Case.index s r) default) (completedRow s t r) t).other
+  generalize tellRejection (takenR s t r) ((takenR s t r).s.tasks.getD (Case.index s r) default) (completedRow s t r)
+    (reviewRound (takenR s t r).s ((takenR s t r).s.tasks.getD (Case.index s r) default) (completedRow s t r) t).other
     = X at hA hT
   obtain ⟨⟨told, last, hs⟩, -, -⟩ := id hT
-  have hXt : X.s.tasks = s.tasks := by rw [hs]; rfl
-  obtain ⟨h1, h2, h3⟩ := advancesFrom_of (B := X) hv (by rw [hXt]; exact hlt) (by rw [hXt])
-    (by rw [hXt, hti]) (by rw [hs]; exact ha) hA
-  exact ⟨⟨h1.trans (by rw [hs]; rfl), h2.trans (by rw [hs]; rfl)⟩, X, hT, h3⟩
+  have hXt : X.s.tasks = (takenR s t r).s.tasks := by rw [hs]
+  obtain ⟨h1, h2, h3⟩ := advancesFrom_of (B := X) hv (by rw [hXt, takenR_length]; exact hlt)
+    (by rw [hXt, takenR_getD hlt]; exact roundTask_id) (by rw [hXt, takenR_taskIndex, hti])
+    (by rw [hs]; exact takenR_attests.trans ha) (fun _ => by rw [hXt, takenR_getD hlt]; exact roundTask_round h) hA
+  exact ⟨⟨h1.trans (by rw [hs, takenR_s.1]; rfl), h2.trans (by rw [hs, takenR_s.1]; rfl)⟩, X, hT, h3⟩
 
 /-- The step once rule 17 took a report that is not current. -/
 theorem takenSt_left (hc : Case.current s r = false) : takenSt s t r = taken0 s t r := by
@@ -4130,6 +4669,59 @@ def stuckOtherSends (st : Stepping) (row : Row) (rd : Round) : Bool :=
 
 theorem owedMergeForward_rows (s : State) (rows : List Row) (pr : PullRequest) (p : Phase) :
     owedMergeForward { s with rows } pr p = owedMergeForward s pr p := rfl
+
+/-- A `for` loop over tasks whose body reads no task's round runs alike where one task's round alone was written. -/
+theorem forIn_putTask_round {β : Type} (f : Task → β → Id (ForInStep β))
+    (hf : ∀ (u : Task) (k : Int64) (b : β), f { u with round := k } b = f u b) :
+    ∀ (l : List Task) (i : Nat) (k : Int64) (b : β),
+      forIn (putTask l i { l.getD i default with round := k }) b f = forIn l b f
+  | [], _, _, _ => by simp [putTask]
+  | x :: xs, 0, k, b => by
+    simp only [putTask, List.set_cons_zero, List.getD_cons_zero, List.forIn_cons, hf]
+  | x :: xs, i + 1, k, b => by
+    simp only [putTask, List.set_cons_succ, List.getD_cons_succ, List.forIn_cons]
+    congr 1
+    funext x'
+    cases x' with
+    | done b' => rfl
+    | yield b' => exact forIn_putTask_round f hf xs i k b'
+
+/-- `workerAt` reads no task's round. -/
+theorem workerAt_round (l : List Task) (i : Nat) (k : Int64) (task : String) (p : Phase) :
+    workerAt (putTask l i { l.getD i default with round := k }) task p = workerAt l task p := by
+  unfold workerAt
+  rw [forIn_putTask_round]
+  intro u k' b
+  rfl
+
+/-- `owedMergeForward` reads no task's round. -/
+theorem owedMergeForward_round (s : State) (ti : Nat) (k : Int64) (pr : PullRequest) (p : Phase) :
+    owedMergeForward { s with tasks := putTask s.tasks ti { s.tasks.getD ti default with round := k } } pr p =
+      owedMergeForward s pr p := by
+  unfold owedMergeForward
+  dsimp only
+  rw [workerAt_round]
+
+/-- Whether a stuck round tells reads no task's round. -/
+theorem stuckOtherSends_clear (X : Stepping) (ti : Nat) (row : Row) (rd : Round) :
+    stuckOtherSends (clearRound X ti) row rd = stuckOtherSends X row rd := by
+  have h : owedMergeForward (clearRound X ti).s = owedMergeForward X.s := by
+    funext pr p
+    exact owedMergeForward_round X.s ti 0 pr p
+  unfold stuckOtherSends
+  rw [h]
+  rfl
+
+/-- Whether a round stuck on the merge state was told before reads no task's round. -/
+theorem toldBefore_clear (X : Stepping) (ti : Nat) (row : Row) (rd : Round) :
+    toldBefore (clearRound X ti).s row rd = toldBefore X.s row rd := rfl
+
+/-- What a stuck round tells reads no task's round. -/
+theorem stuckTell_clear (X : Stepping) (ti : Nat) (T : Task) (f : Effect) :
+    StuckTell (clearRound X ti).s T f = StuckTell X.s T f := rfl
+
+theorem isStuckNotice_clear (X : Stepping) (ti : Nat) (T : Task) (f : Effect) :
+    IsStuckNotice (clearRound X ti).s T f = IsStuckNotice X.s T f := rfl
 
 theorem byCompletion_answer : (byCompletion == byAnswer) = false := by decide
 
@@ -4616,21 +5208,18 @@ theorem stuckOther_marks (st : Stepping) (T : Task) (row : Row) (rd : Round) (hr
         split <;> exact ⟨_, _, _, rfl,
           rowsMarkedFrom_putRow (Or.inl hat) (rowAt_keyOf _ _) (stuckMarked_append _ _), Or.inl rfl⟩
 
-/-- Group 2's outcome: no task moves, and the round tells only the reviewer's message and the owner's review-stuck
-notice; nothing where it was stuck the same way before (R4: on a cause other than the merge state, told from the marks),
-the notice where it tells; then the round and the round's wait on GitHub (`waitRead`, R3). The state is rule 17's taken
-state but for the decisions the stuck round marks (doc.go lines 736-746) and the last effect id: a stuck report writes no
-review into a decision. -/
+/-- Group 2's outcome: no task moves (the task's round as `RoundOn` states, INFRA-6532 spec R7 revised 2026-12-19),
+and the round tells only the reviewer's message and the owner's review-stuck notice; nothing where it was stuck the
+same way before (R4: on a cause other than the merge state, told from the marks), the notice where it tells; then the
+round and the round's wait on GitHub (`waitRead`, R3). But for its tasks the state is rule 17's taken state but for the
+decisions the stuck round marks (doc.go lines 736-746) and the last effect id: a stuck report writes no review into a
+decision. -/
 def StuckOutcome (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) : Prop :=
-  TakenBase s t r s' ∧ s'.tasks = s.tasks ∧ s'.runs = s.runs ∧ s'.owed = owedLeft s r ∧
+  TakenBase s t r s' ∧ RoundOn s t r s.tasks s' ∧ s'.runs = s.runs ∧ s'.owed = owedLeft s r ∧
   (∃ l, Same effs (closes s r ++ l ++ roundOf s t r s' ++ waitRead s r s') ∧ (∀ f ∈ l, StuckTell s (Case.task s r) f) ∧
     (StuckToldBefore s t r → l = []) ∧ (StuckTells s t r → ∃ f ∈ l, IsStuckNotice s (Case.task s r) f)) ∧
-  ∃ L rows linked, s' = { TakenState s t r L with rows := rows, linked := linked } ∧ RowsMarked s t r rows ∧
-    LinkedMarked s.linked linked
-
-/-- The round reads no effect counter. -/
-theorem roundOf_last (s : State) (t : Core.Time) (r : Report) (x : State) (L : Core.EffectID) :
-    roundOf s t r { x with lastEffect := L } = roundOf s t r x := rfl
+  ∃ L rows linked, { s' with tasks := s.tasks } = { TakenState s t r L with rows := rows, linked := linked } ∧
+    RowsMarked s t r rows ∧ LinkedMarked s.linked linked
 
 section
 variable {s : State} {t : Core.Time} {r : Report}
@@ -4640,58 +5229,109 @@ the round (LEGION 2026-12-17 23:07Z) and the round's wait on GitHub. -/
 theorem clause_stuck (hv : Valid s r) (ha : s.attests = false) (hs : Stuck s t r) :
     StuckOutcome s t r (report s t r).1 (report s t r).2 := by
   obtain ⟨h, hround⟩ := hs
+  obtain ⟨hlt, -⟩ := hv.found
   have hc : Case.current s r = true := hv.2
   have hm := afterTaken_reviewing (t := t) hc (lateReview_off ha) (rerun_of_stands h (by decide))
     (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
     (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
-  rw [takenSt_off ha (by rw [stands_beq h]; decide), settleRound_stuck (by exact RoundRules.copy_outcome hround),
-    roundOpens_completion] at hm
+  have hg : (clearRound (taken0 s t r) (Case.index s r)).s.tasks.getD (Case.index s r) default =
+      { Case.task s r with round := 0 } := getD_set_self_proof hlt
+  rw [takenSt_off ha (by rw [stands_beq h]; decide),
+    settleRound_stuck (by rw [hg, reviewRound_clear]; exact RoundRules.copy_outcome hround), roundOpens_completion,
+    hg, reviewRound_clear] at hm
   have hm' : afterTaken s t r = readStep s t r (rateStep s t r (openRound
       (if (round s t r).cause = .stuckMergeState then
-        tellStuckMergeState (taken0 s t r) (Case.task s r) (completedRow s t r) (round s t r) byCompletion
-      else stuckRound (taken0 s t r) (Case.task s r) (completedRow s t r) (round s t r) byCompletion)
+        tellStuckMergeState (clearRound (taken0 s t r) (Case.index s r)) { Case.task s r with round := 0 }
+          (completedRow s t r) (round s t r) byCompletion
+      else stuckRound (clearRound (taken0 s t r) (Case.index s r)) { Case.task s r with round := 0 }
+          (completedRow s t r) (round s t r) byCompletion)
         (Case.index s r) (worked s t r))) := hm
-  have hrow : completedRow s t r ∈ (taken0 s t r).s.rows := by
+  have hrow : completedRow s t r ∈ (clearRound (taken0 s t r) (Case.index s r)).s.rows := by
     have := heldRow_mem (s := s) (t := t) (r := r) hc
     rw [if_neg (show Case.stands s r ≠ StepPhase by rw [h]; decide)] at this
     exact this
-  have hS : StuckSettles (taken0 s t r) (Case.task s r)
+  have hS : StuckSettles (clearRound (taken0 s t r) (Case.index s r)) { Case.task s r with round := 0 }
       (if (round s t r).cause = .stuckMergeState then
-        tellStuckMergeState (taken0 s t r) (Case.task s r) (completedRow s t r) (round s t r) byCompletion
-      else stuckRound (taken0 s t r) (Case.task s r) (completedRow s t r) (round s t r) byCompletion)
+        tellStuckMergeState (clearRound (taken0 s t r) (Case.index s r)) { Case.task s r with round := 0 }
+          (completedRow s t r) (round s t r) byCompletion
+      else stuckRound (clearRound (taken0 s t r) (Case.index s r)) { Case.task s r with round := 0 }
+          (completedRow s t r) (round s t r) byCompletion)
       (StuckToldBefore s t r) (StuckTells s t r) := by
     unfold StuckToldBefore StuckTells
     split
     · exact tellStuckMergeState_tells _ _ _ _
-    · exact stuckOther_exact _ _ _ _
-  have hY : SettlesMarked (taken0 s t r)
+    · rw [← stuckOtherSends_clear (taken0 s t r) (Case.index s r)]
+      exact stuckOther_exact _ _ _ _
+  have hY : SettlesMarked (clearRound (taken0 s t r) (Case.index s r))
       (if (round s t r).cause = .stuckMergeState then
-        tellStuckMergeState (taken0 s t r) (Case.task s r) (completedRow s t r) (round s t r) byCompletion
-      else stuckRound (taken0 s t r) (Case.task s r) (completedRow s t r) (round s t r) byCompletion)
+        tellStuckMergeState (clearRound (taken0 s t r) (Case.index s r)) { Case.task s r with round := 0 }
+          (completedRow s t r) (round s t r) byCompletion
+      else stuckRound (clearRound (taken0 s t r) (Case.index s r)) { Case.task s r with round := 0 }
+          (completedRow s t r) (round s t r) byCompletion)
       (completedRow s t r) := by
     split
     · exact tellStuckMergeState_marks _ _ _ _
     · exact stuckOther_marks _ _ _ _ hrow
   generalize (if (round s t r).cause = .stuckMergeState then
-        tellStuckMergeState (taken0 s t r) (Case.task s r) (completedRow s t r) (round s t r) byCompletion
-      else stuckRound (taken0 s t r) (Case.task s r) (completedRow s t r) (round s t r) byCompletion) = Y
+        tellStuckMergeState (clearRound (taken0 s t r) (Case.index s r)) { Case.task s r with round := 0 }
+          (completedRow s t r) (round s t r) byCompletion
+      else stuckRound (clearRound (taken0 s t r) (Case.index s r)) { Case.task s r with round := 0 }
+          (completedRow s t r) (round s t r) byCompletion) = Y
     at hm' hS hY
   obtain ⟨⟨hT, hR, hO, hA, hAp, hM, -⟩, l, hl1, hall, htold, hnot⟩ := hS
   obtain ⟨L0, rows, linked, hYs, hrows, hlinked⟩ := hY
-  rw [openRound_emitAll, roundList_of_tasks (s := s) (t := t) (r := r) (X := Y) hT hO h] at hm'
+  have hCt : (clearRound (taken0 s t r) (Case.index s r)).s.tasks =
+      putTask s.tasks (Case.index s r) { s.tasks.getD (Case.index s r) default with round := 0 } := rfl
+  have hN : NoTaskMoves s.tasks Y.s.tasks := by
+    rw [hT, hCt]; exact noTaskMoves_round s.tasks _ 0
+  have hRL : roundList Y (Case.index s r) (worked s t r) = roundOf s t r Y.s := roundList_of hN hO h
+  have h0 := endsNoRound_openRound (s := s) (r := r) (X := Y) (w := worked s t r)
+    (fun _ _ => by rw [hT, hg])
+  have hk0 : roundOf s t r Y.s = [] → roundIdOf Y (Case.index s r) (worked s t r) = 0 := fun he => by
+    unfold roundIdOf
+    rw [hRL, if_pos he, hT, hg]
+  rw [openRound_emitAll] at hm'
+  rw [hRL] at hm' h0
+  generalize roundIdOf Y (Case.index s r) (worked s t r) = k at hm' h0 hk0
   obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq Y (roundOf s t r Y.s)
   obtain ⟨l1, e1, m1⟩ := emitAll_app Y (roundOf s t r Y.s)
-  obtain ⟨⟨L, hL⟩, l2, e2, m2⟩ := report_tail hm' hv (by rw [h1]; exact hA.trans ha)
-  rw [h1, waitRead_last] at m2
+  generalize emitAll Y (roundOf s t r Y.s) = Z at hm' h0 h1 e1
+  have ha' : (withRound Z (Case.index s r) k).s.attests = false := by
+    show Z.s.attests = false
+    rw [h1]
+    exact hA.trans ha
+  obtain ⟨⟨L, hL⟩, l2, e2, m2⟩ := report_tail hm' hv ha' h0
+  have hro : roundOf s t r (report s t r).1 = roundOf s t r Y.s := by
+    rw [hL, roundOf_last]
+    show roundOf s t r { Z.s with tasks := (putTask Z.s.tasks (Case.index s r)
+      { Z.s.tasks.getD (Case.index s r) default with round := k }) } = _
+    rw [roundOf_round, h1, roundOf_last]
+  have hwr : waitRead s r (report s t r).1 = waitRead s r (withRound Z (Case.index s r) k).s := by
+    rw [hL, waitRead_last]
   have hx : (report s t r).2 = closes s r ++ l ++ l1 ++ l2 := by
-    rw [e2, e1, hl1]
-    all_goals rfl
-  have hs' : (report s t r).1 = { Y.s with lastEffect := L } := by rw [hL, h1]
-  rw [hs']
-  refine ⟨⟨hAp, hM⟩, hT, hR, hO, ⟨l, ?_, hall, htold, hnot⟩, L, rows, linked, by rw [hYs]; rfl, hrows, hlinked⟩
-  rw [roundOf_last, waitRead_last]
-  simp only [Same, hx, List.map_append, m1, m2, rated_nil (t := t) (by rw [stands_beq h]; decide), List.nil_append,
-    List.append_assoc]
+    rw [e2]
+    show Z.effects ++ l2 = _
+    rw [e1, hl1]
+    rfl
+  refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ⟨l, ?_, hall, htold, hnot⟩, L, rows, linked, ?_, hrows, hlinked⟩
+  · rw [hL]; show Z.s.applied = _; rw [h1]; exact hAp
+  · rw [hL]; show Z.s.movedAt = _; rw [h1]; exact hM
+  · unfold RoundOn
+    rw [if_pos h]
+    refine ⟨k, fun he => hk0 (hro ▸ he), ?_⟩
+    rw [hL]
+    show putTask Z.s.tasks (Case.index s r) { Z.s.tasks.getD (Case.index s r) default with round := k } = _
+    rw [show Z.s.tasks = Y.s.tasks by rw [h1], hT, hCt, putTask_round_twice]
+  · rw [hL]; show Z.s.runs = _; rw [h1]; exact hR
+  · rw [hL]; show Z.s.owed = _; rw [h1]; exact hO
+  · rw [hro, hwr]
+    simp only [Same, hx, List.map_append, m1, m2, rated_nil (t := t) (by rw [stands_beq h]; decide), List.nil_append,
+      List.append_assoc]
+  · rw [hL]
+    show { { Z.s with tasks := (putTask Z.s.tasks (Case.index s r)
+      { Z.s.tasks.getD (Case.index s r) default with round := k }), lastEffect := L } with tasks := s.tasks } = _
+    rw [h1, hYs]
+    rfl
 
 end
 
@@ -4715,49 +5355,6 @@ theorem forIn_yields {α β : Type} (I : β → Prop) (f : α → β → Id (For
 def LateTell (s : State) (t : Core.Time) (r : Report) (f : Effect) : Prop :=
   f.kind = EffectLateReview ∧ f.late.reviewed = (Case.task s r).id ∧ f.late.report = carried s t r ∧
     f.late.reviewHead = (completedRow s t r).decision.head ∧ f.late.reviewBody = (completedRow s t r).decision.body
-
-/-- No task moves: each task's id, place, state, wait and pass as they were. -/
-def NoTaskMoves (a b : List Task) : Prop :=
-  b.map (fun u => (u.id, u.«at», u.state, u.wait, u.pass)) = a.map (fun u => (u.id, u.«at», u.state, u.wait, u.pass))
-
-theorem noTaskMoves_getD {a b : List Task} (h : NoTaskMoves a b) (i : Nat) :
-    (b.getD i default).id = (a.getD i default).id ∧ (b.getD i default).«at» = (a.getD i default).«at» ∧
-      (b.getD i default).state = (a.getD i default).state ∧ (b.getD i default).wait = (a.getD i default).wait := by
-  have h' := congrArg (fun m => m[i]?) h
-  simp only [List.getElem?_map] at h'
-  simp only [List.getD_eq_getElem?_getD]
-  cases hb : b[i]? <;> cases ha : a[i]? <;> simp_all
-
-/-- Where no task moved from the input and the owed tasks are rule 17's, the round `openRound` emits for the report's
-task is `roundOf`'s, read in the stepping's state. -/
-theorem roundList_of {s : State} {t : Core.Time} {r : Report} {X : Stepping} (hN : NoTaskMoves s.tasks X.s.tasks)
-    (ho : X.s.owed = owedLeft s r) (hv : Case.stands s r = Reviewing) :
-    roundList X (Case.index s r) (worked s t r) = roundOf s t r X.s := by
-  obtain ⟨hid, hat, hst, hw⟩ := noTaskMoves_getD hN (Case.index s r)
-  have he : roundEffect (X.s.tasks.getD (Case.index s r) default) (worked s t r) =
-      roundEffect (Case.task s r) (worked s t r) := by
-    unfold roundEffect
-    rw [hid, hat]
-  by_cases hc : (Case.task s r).state = TaskRunning ∧ (Case.task s r).wait = "" ∧
-      (owedLeft s r).all (fun o => o.task != (Case.task s r).id) = true
-  · have h1 : roundDue X (Case.index s r) = true := by
-      unfold roundDue
-      rw [ho]
-      simp only [hid, hst, hw, Bool.and_eq_true, beq_iff_eq]
-      exact ⟨⟨hc.1, hc.2.1⟩, hc.2.2⟩
-    have hcond : Case.stands s r = Reviewing ∧ (Case.task s r).state = TaskRunning ∧ (Case.task s r).wait = "" ∧
-        (owedLeft s r).all (fun o => o.task != (Case.task s r).id) = true := ⟨hv, hc⟩
-    unfold roundList roundOf
-    rw [if_pos h1, if_pos hcond, he]
-  · have h1 : ¬ roundDue X (Case.index s r) = true := by
-      unfold roundDue
-      rw [ho]
-      simp only [hid, hst, hw, Bool.and_eq_true, beq_iff_eq]
-      exact fun ⟨⟨a, b⟩, c⟩ => hc ⟨a, b, c⟩
-    have hcond : ¬ (Case.stands s r = Reviewing ∧ (Case.task s r).state = TaskRunning ∧ (Case.task s r).wait = "" ∧
-        (owedLeft s r).all (fun o => o.task != (Case.task s r).id) = true) := fun h => hc h.2
-    unfold roundList roundOf
-    rw [if_neg h1, if_neg hcond]
 
 /-- `out` is the stepping `st` once the attestations settle (doc.go rule 17: "Last, whatever r moved, the
 attestations settle"). -/
@@ -5113,12 +5710,13 @@ end
 
 /-- Group 3's outcome where the round is stuck undecided on the issue's own pull request (doc.go rule 17, "Current at
 reviewing, a technical read is owed"): the row keeps the deferral, the round tells no review-stuck notice for it,
-no task moves, the step ends with the round and the round's wait on GitHub (`waitRead`, R3: N1 and N11, LEGION
-2026-12-17 23:05Z; LEGION 2026-12-18 07:39Z), and the state is rule 17's taken state. -/
+no task moves (the task's round as `RoundOn` states, INFRA-6532 spec R7 revised 2026-12-19), the step ends with the
+round and the round's wait on GitHub (`waitRead`, R3: N1 and N11, LEGION 2026-12-17 23:05Z; LEGION 2026-12-18
+07:39Z), and but for its tasks the state is rule 17's taken state. -/
 def DeferOutcome (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) : Prop :=
-  TakenBase s t r s' ∧ s'.tasks = s.tasks ∧ s'.runs = s.runs ∧ s'.owed = owedLeft s r ∧
+  TakenBase s t r s' ∧ RoundOn s t r s.tasks s' ∧ s'.runs = s.runs ∧ s'.owed = owedLeft s r ∧
     completedRow s t r ∈ s'.rows ∧ (completedRow s t r).decision.deferred = deferredStuck s.pullRequest (ratedRow s t r) ∧
-    Same effs (closes s r ++ roundOf s t r s' ++ waitRead s r s') ∧ ∃ L, s' = TakenState s t r L
+    Same effs (closes s r ++ roundOf s t r s' ++ waitRead s r s') ∧ ∃ L, { s' with tasks := s.tasks } = TakenState s t r L
 
 /-- The round of a deferred technical read stuck undecided on the issue's own pull request. -/
 def DeferredRound (s : State) (t : Core.Time) (r : Report) : Prop :=
@@ -5141,6 +5739,7 @@ theorem clause_defer (hv : Valid s r) (ha : s.attests = false) (hd : DeferredRou
   replace hcause : (round s t r).cause = .stuckUndecided := RoundRules.copy_cause hcause
   replace hother : (round s t r).other = 0 := RoundRules.copy_other hother
   have hc : Case.current s r = true := hv.2
+  obtain ⟨hlt, -⟩ := hv.found
   have hdr' := hdr
   simp only [deferredRead, technicalReadOwed, reviewedConflictingHead, hc, Bool.true_and, Bool.and_eq_true,
     Bool.not_eq_true', beq_iff_eq, bne_iff_ne, ne_eq] at hdr'
@@ -5149,20 +5748,25 @@ theorem clause_defer (hv : Valid s r) (ha : s.attests = false) (hd : DeferredRou
   have hm := afterTaken_reviewing (t := t) hc (lateReview_off ha) (rerun_of_stands h (by decide))
     (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
     (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
-  rw [takenSt_off ha (by rw [stands_beq h]; decide), settleRound_stuck (by exact hround), roundOpens_completion] at hm
+  have hg : (clearRound (taken0 s t r) (Case.index s r)).s.tasks.getD (Case.index s r) default =
+      { Case.task s r with round := 0 } := getD_set_self_proof hlt
+  rw [takenSt_off ha (by rw [stands_beq h]; decide), settleRound_stuck (by rw [hg, reviewRound_clear]; exact hround),
+    roundOpens_completion, hg, reviewRound_clear] at hm
   have hm' : afterTaken s t r = readStep s t r (rateStep s t r (openRound
       (if (round s t r).cause = .stuckMergeState then
-        tellStuckMergeState (taken0 s t r) (Case.task s r) (completedRow s t r) (round s t r) byCompletion
-      else stuckRound (taken0 s t r) (Case.task s r) (completedRow s t r) (round s t r) byCompletion)
+        tellStuckMergeState (clearRound (taken0 s t r) (Case.index s r)) { Case.task s r with round := 0 }
+          (completedRow s t r) (round s t r) byCompletion
+      else stuckRound (clearRound (taken0 s t r) (Case.index s r)) { Case.task s r with round := 0 }
+          (completedRow s t r) (round s t r) byCompletion)
         (Case.index s r) (worked s t r))) := hm
   have hnm : (round s t r).cause ≠ .stuckMergeState := by rw [hcause]; decide
   simp only [hnm, ↓reduceIte] at hm'
   have hdef : (completedRow s t r).decision.deferred = deferredStuck s.pullRequest (ratedRow s t r) := by
     simp only [completedRow, hdr, ↓reduceIte]
-  have hso : stuckRound (taken0 s t r) (Case.task s r) (completedRow s t r) (round s t r) byCompletion =
-      taken0 s t r := by
+  have hso : stuckRound (clearRound (taken0 s t r) (Case.index s r)) { Case.task s r with round := 0 }
+      (completedRow s t r) (round s t r) byCompletion = clearRound (taken0 s t r) (Case.index s r) := by
     have h1 : ¬ (round s t r).other > 0 := by omega
-    have h2 : ((taken0 s t r).s.pullRequest.state != "") = true := by
+    have h2 : ((clearRound (taken0 s t r) (Case.index s r)).s.pullRequest.state != "") = true := by
       show (s.pullRequest.state != "") = true
       rw [hopen]; decide
     have h3 : ((completedRow s t r).decision.deferred != default) = true := by
@@ -5170,7 +5774,7 @@ theorem clause_defer (hv : Valid s r) (ha : s.attests = false) (hd : DeferredRou
       intro he
       have := congrArg DeferredStuck.record he
       exact hrec this
-    have h4 : deferredFor (completedRow s t r) (taken0 s t r).s.pullRequest = true := by
+    have h4 : deferredFor (completedRow s t r) (clearRound (taken0 s t r) (Case.index s r)).s.pullRequest = true := by
       show deferredFor (completedRow s t r) s.pullRequest = true
       simp only [deferredFor, hdef, deferredStuck, hopen, beq_self_eq_true, Bool.and_true]
       simp only [completedRow, hdr, ↓reduceIte, beq_self_eq_true, Bool.and_self]
@@ -5178,23 +5782,16 @@ theorem clause_defer (hv : Valid s r) (ha : s.attests = false) (hd : DeferredRou
     unfold stuckRound
     simp only [h1, h2, h3, h4, h5, byCompletion_answer, Bool.not_false, Bool.true_and, Bool.and_true, ↓reduceIte,
       Id.run_pure, Id.run_bind]
-  rw [hso, openRound_emitAll, roundList_of_tasks (s := s) (t := t) (r := r) (X := taken0 s t r) rfl rfl h] at hm'
-  obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq (taken0 s t r) (roundOf s t r (taken0 s t r).s)
-  obtain ⟨l1, e1, m1⟩ := emitAll_app (taken0 s t r) (roundOf s t r (taken0 s t r).s)
-  obtain ⟨⟨L, hL⟩, l2, e2, m2⟩ := report_tail hm' hv (by rw [h1]; exact ha)
-  rw [h1, waitRead_last] at m2
+  have hm'' : afterTaken s t r = readStep s t r (rateStep s t r
+      (openRound (takenR s t r) (Case.index s r) (worked s t r))) := by
+    rw [hm', hso, takenR_rev h]
   have hst : ¬ (Case.current s r = true ∧ Case.stands s r = StepPhase) := by
     rintro ⟨-, h'⟩; rw [h] at h'; exact absurd h' (by decide)
-  have hs' : (report s t r).1 = { (taken0 s t r).s with lastEffect := L } := by rw [hL, h1]
-  rw [hs']
-  refine ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, ?_, hdef, ?_, L, rfl⟩
-  · show completedRow s t r ∈ takenRows s t r
-    simp only [takenRows, hst, ↓reduceIte]
-    exact mem_putRow_self _ _
-  · rw [roundOf_last, waitRead_last]
-    simp only [Same, e2, e1, List.map_append, m1, m2, rated_nil (t := t) (by rw [stands_beq h]; decide),
-      List.nil_append, List.append_assoc]
-    all_goals rfl
+  obtain ⟨hb, hro, hru, hrw, how, hsm, L, hL⟩ := stays_round hv ha h hm''
+  refine ⟨hb, hro, hru, how, ?_, hdef, hsm, L, hL⟩
+  rw [hrw]
+  simp only [takenRows, hst, ↓reduceIte]
+  exact mem_putRow_self _ _
 
 end
 
@@ -5505,6 +6102,14 @@ theorem passRecorded_id (st : Stepping) (ti : Nat) :
   · split <;> split <;> split <;> rfl
   · rfl
 
+theorem passRecorded_round (st : Stepping) (ti : Nat) :
+    (passRecorded st ti).1.round = (st.s.tasks.getD ti default).round := by
+  unfold passRecorded
+  dsimp only
+  split
+  · split <;> split <;> split <;> rfl
+  · rfl
+
 /-- A pass the merge's gate holds (doc.go "To record a pass"): the gate's part keeps every task's place, owes and runs
 nothing, and emits only tells and reads of attestations (`AttestFrame`); then the task waits for its attestation
 (`waitAttestation`), which withdraws the starts still owed at its place. -/
@@ -5661,6 +6266,15 @@ theorem HeldTaken.of_frame {s : State} {t : Core.Time} {r : Report} {x p : Stepp
   obtain ⟨L0, ev, hx⟩ := h
   obtain ⟨tasks, told, ra, L, O, hp⟩ := hf
   exact ⟨L, ev, tasks, told, ra, O, by rw [hp, hx]; rfl⟩
+
+theorem HeldTaken.of_frameR {s : State} {t : Core.Time} {r : Report} {x p : Stepping} (h : AttestTakenR s t r x.s)
+    (hf : HeldFrameW x p) : HeldTaken s t r p.s := by
+  obtain ⟨⟨L0, ev, hx⟩, -⟩ := h
+  obtain ⟨tasks, told, ra, L, O, hp⟩ := hf
+  refine ⟨L, ev, tasks, told, ra, O, ?_⟩
+  rw [hp]
+  exact (congrArg (fun y : State =>
+    { y with tasks := tasks, told := told, runningAgents := ra, lastEffect := L, owed := O }) hx).trans rfl
 
 theorem HeldTaken.last {s : State} {t : Core.Time} {r : Report} {x : State} (h : HeldTaken s t r x)
     (L : Core.EffectID) : HeldTaken s t r { x with lastEffect := L } := by
@@ -5992,7 +6606,9 @@ theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) : KeepsAt i st
   dsimp only [Id.run, pure, bind]
   split
   · exact KeepsAt.refl i st
-  · exact keeps_end (Grows.trans (grows_mootOwed _ _ _) (grows_with_tasks _ _)) _
+  · split
+    · exact keeps_end (Grows.trans (Grows.trans (grows_mootOwed _ _ _) (grows_emit _ _)) (grows_with_tasks _ _)) _
+    · exact keeps_end (Grows.trans (grows_mootOwed _ _ _) (grows_with_tasks _ _)) _
 
 theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
     KeepsAt i st (moveOn st ti c n w) := by
@@ -6664,11 +7280,19 @@ theorem Al.roundOpens {st : Stepping} {ti : Nat} {by_ : String} {w : StepRecord}
 
 theorem Al.clearReruns {st : Stepping} {ti : Nat} (h : Al L st) : Al L (clearReruns st ti) := h
 
+theorem Al.clearRound {st : Stepping} {ti : Nat} (h : Al L st) : Al L (clearRound st ti) := h
+
+theorem Al.endRound {st : Stepping} {ti : Nat} (h : Al L st) : Al L (endRound st ti) := by
+  ok_unfold [Workflow.endRound]
+  repeat' al_step
+
 theorem Al.waitOnGitHub {st : Stepping} {ti : Nat} (h : Al L st) : Al L (waitOnGitHub st ti) := by
+  have h1 : Al L (Workflow.endRound st ti) := Al.endRound h
   unfold Workflow.waitOnGitHub
+  dsimp only
   split
-  · exact al_emit h
-  · exact h
+  · exact al_emit h1
+  · exact h1
 
 theorem Al.tellMerger {st : Stepping} {ti : Nat} (h : Al L st) : Al L (tellMerger st ti) := by
   ok_unfold [Workflow.tellMerger]
@@ -6827,6 +7451,7 @@ theorem Reach.al {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | settleRound _ _ _ _ _ _ _ _ ih => exact Al.settleRound ih
   | rerunPassed _ _ _ _ ih => exact Al.rerunPassed ih
   | clearReruns _ _ ih => exact Al.clearReruns ih
+  | clearRound _ _ ih => exact Al.clearRound ih
   | waitOnGitHub _ _ ih => exact Al.waitOnGitHub ih
   | lateReview _ _ _ _ _ ih => exact Al.tellLateReview ih
   | pullRequest _ _ _ _ ih => exact Al.tellPullRequestAtAnotherHead ih
@@ -6879,6 +7504,45 @@ theorem passRecorded_unchanged (st : Stepping) (ti : Nat) (h : (passRecorded st 
   · intro h
     refine ⟨rfl, ?_⟩
     simpa using h
+
+attribute [local irreducible] mergeAttested in
+/-- The merge's gate keeps the round of the task it reads: it writes its pass marks and its wait, and makes tasks done
+(`finishAttested`), none of which writes a round. -/
+theorem passGate_round {st : Stepping} {j : Nat} {ls : Bool} {t : Task} {ch : Bool} (hj : j < st.s.tasks.length)
+    (hch : ch = false → t = st.s.tasks.getD j default) :
+    ((passGate st j ls t ch).2.s.tasks.getD j default).round = t.round := by
+  have hlen : j < (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2.s.tasks.length := by
+    rw [(mergeAttested_tasks _ j).1]; simpa [putTask] using hj
+  have hMr : ((mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2.s.tasks.getD j default).round =
+      t.round := by
+    rcases (mergeAttested_tasks { st with s.tasks := putTask st.s.tasks j t } j).2.2 j with hd | hd
+    · rw [hd]; show ((st.s.tasks.set j t).getD j default).round = _; rw [getD_set_self_proof hj]
+    · rw [hd]; show ((st.s.tasks.set j t).getD j default).round = _; rw [getD_set_self_proof hj]
+  rw [passGate_eq]
+  generalize mergeAttested { st with s.tasks := putTask st.s.tasks j t } j = M at hlen hMr ⊢
+  split
+  · split
+    · obtain ⟨-, -, -, -, ht, -⟩ := waitAttestation_withdraws M.2 j
+      show ((waitAttestation M.2 j).s.tasks.getD j default).round = _
+      rw [ht, getD_set_self_proof hlen]
+      exact hMr
+    · split
+      · show ((M.2.s.tasks.set j { M.2.s.tasks.getD j default with wait := "" }).getD j default).round = _
+        rw [getD_set_self_proof hlen]
+        exact hMr
+      · exact hMr
+  · split
+    · show ((st.s.tasks.set j { t with wait := "" }).getD j default).round = _
+      rw [getD_set_self_proof hj]
+    · rename_i hc
+      show (st.s.tasks.getD j default).round = _
+      rw [hch (by simpa using hc)]
+
+/-- The merge's gate keeps the round of the task it passes. -/
+theorem passAttested_round {st : Stepping} {ti : Nat} (hi : ti < st.s.tasks.length) :
+    ((passAttested st ti).2.s.tasks.getD ti default).round = (st.s.tasks.getD ti default).round := by
+  rw [passAttested_eq, recordThen_eq]
+  exact (passGate_round hi (fun hc => (passRecorded_unchanged st ti hc).1)).trans (passRecorded_round st ti)
 
 theorem attestFrame_putTask (st : Stepping) (j : Nat) (x : Task) (hx : x.«at» = (st.s.tasks.getD j default).«at») :
     AttestFrame st { st with s.tasks := putTask st.s.tasks j x } :=
@@ -6983,12 +7647,41 @@ theorem moveOn_through {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w 
     rfl
   · rfl
 
-/-- The task the review round reads once rule 17 took the report (its attestations kept). -/
-def reviewTask (s : State) (t : Core.Time) (r : Report) : Task := (takenSt s t r).s.tasks.getD (Case.index s r) default
+/-- The stepping a reviewer's completion settles its round from, on an attesting plan: rule 17's taken step, its
+task's round cleared (`clearRound`, INFRA-6532 spec R7 revised 2026-12-19: the composed route closes that episode on
+this report). -/
+abbrev reviewBase (s : State) (t : Core.Time) (r : Report) : Stepping := clearRound (takenSt s t r) (Case.index s r)
+
+/-- The review round reads no task's round: on `reviewBase` it reads as on rule 17's taken step. -/
+theorem reviewRound_reviewBase (s : State) (t : Core.Time) (r : Report) (T : Task) (row : Row) (at' : Core.Time) :
+    reviewRound (reviewBase s t r).s T row at' = reviewRound (takenSt s t r).s T row at' := rfl
+
+theorem reviewBase_s (s : State) (t : Core.Time) (r : Report) :
+    (reviewBase s t r).s = { (takenSt s t r).s with tasks := (putTask (takenSt s t r).s.tasks (Case.index s r)
+      { (takenSt s t r).s.tasks.getD (Case.index s r) default with round := 0 }) } := rfl
+
+theorem reviewBase_effects (s : State) (t : Core.Time) (r : Report) :
+    (reviewBase s t r).effects = (takenSt s t r).effects := rfl
+
+/-- The task the review round reads once rule 17 took the report (its attestations kept, its round cleared). -/
+def reviewTask (s : State) (t : Core.Time) (r : Report) : Task := (reviewBase s t r).s.tasks.getD (Case.index s r) default
+
+/-- The task the review round reads is rule 17's taken task with its round cleared. -/
+theorem reviewTask_eq {s : State} {t : Core.Time} {r : Report}
+    (hlt : Case.index s r < (takenSt s t r).s.tasks.length) :
+    reviewTask s t r = { (takenSt s t r).s.tasks.getD (Case.index s r) default with round := 0 } :=
+  getD_set_self_proof hlt
+
+theorem standing_round (T : Task) (k : Int64) : standing { T with round := k } = standing T := rfl
+
+theorem onMain_round (T : Task) (k : Int64) : onMain { T with round := k } = onMain T := rfl
+
+theorem reviewRound_round (x : State) (T : Task) (k : Int64) (row : Row) (at' : Core.Time) :
+    reviewRound x { T with round := k } row at' = reviewRound x T row at' := rfl
 
 /-- The review's attestation of its inputs (doc.go "The review round": an approval records a pass of each input). -/
 def reviewApproves (s : State) (t : Core.Time) (r : Report) : Bool × Stepping :=
-  approveAttestation (takenSt s t r) (reviewTask s t r) (completedRow s t r)
+  approveAttestation (reviewBase s t r) (reviewTask s t r) (completedRow s t r)
 
 /-- The stepping a pass moves on from (doc.go rule 17): the taken step, with the head a step read, or the review's
 attestation recorded. -/
@@ -7071,16 +7764,17 @@ theorem passBase_attests (hc : Case.current s r = true) (ha : s.attests = true) 
   split
   · exact stepTaken_attests hc ha
   · split
-    · obtain ⟨⟨he, hs⟩, -, -⟩ := approveAttestation_shape (takenSt s t r) (reviewTask s t r) (completedRow s t r)
+    · obtain ⟨⟨he, hs⟩, -, -⟩ := approveAttestation_shape (reviewBase s t r) (reviewTask s t r) (completedRow s t r)
       obtain ⟨k1, k2, k3, k4, k5, k6⟩ := hK
-      have hs' : (reviewApproves s t r).2.s = { (takenSt s t r).s with evidence := (reviewApproves s t r).2.s.evidence } :=
-        hs
-      refine ⟨?_, ?_, ?_, ?_, he.trans k5, ?_⟩
-      · rw [hs']; exact k1
-      · rw [hs']; exact k2
-      · rw [hs']; exact k3
-      · rw [hs']; exact k4
-      · rw [hs']; exact k6
+      have hs' : (reviewApproves s t r).2.s =
+          { (reviewBase s t r).s with evidence := (reviewApproves s t r).2.s.evidence } := hs
+      have he' : (reviewApproves s t r).2.effects = (takenSt s t r).effects := he.trans (reviewBase_effects s t r)
+      refine ⟨?_, ?_, ?_, ?_, he'.trans k5, ?_⟩
+      · rw [hs', reviewBase_s]; exact k1
+      · rw [hs', reviewBase_s]; exact k2
+      · rw [hs', reviewBase_s]; exact k3
+      · rw [hs', reviewBase_s]; exact k4
+      · rw [hs', reviewBase_s]; exact NoTaskMoves.round k6 _ _
     · exact hK
 
 theorem joinedOf_line (u : Task) (r : Report) : (joinedOf u r).line = u.line := by
@@ -7101,21 +7795,28 @@ theorem keepAttestations_line (st : Stepping) (ti : Nat) (r : Report) (kept : Li
         (joinedOf ((keepEvidence st kept).s.tasks.getD ti default) r)).getD ti default).line = _
     rw [putTask, getD_set_self_proof (by rw [hE]; exact hi), joinedOf_line, hE]
 
+/-- Rule 17's taken step on an attesting plan moves no task. -/
+theorem takenSt_noTaskMoves (hc : Case.current s r = true) (ha : s.attests = true) :
+    NoTaskMoves s.tasks (takenSt s t r).s.tasks := by
+  obtain ⟨k1, -, -, -, -, -⟩ := keepAttestations_frame (taken1 s t r) (Case.index s r) r (keptOf s r)
+  rw [takenSt_attests hc ha]
+  exact k1
+
+theorem takenSt_lt (hv : Valid s r) (ha : s.attests = true) : Case.index s r < (takenSt s t r).s.tasks.length := by
+  rw [noTaskMoves_length (takenSt_noTaskMoves hv.2 ha)]
+  exact hv.found.1
+
 /-- The task the review round reads stands where the report's task stands (attestation keeping moves no task and
-keeps its line). -/
+keeps its line; the cleared round is no place). -/
 theorem reviewTask_standing (hv : Valid s r) (ha : s.attests = true) :
     standing (reviewTask s t r) = standing (Case.task s r) := by
   obtain ⟨hlt, _⟩ := hv.found
-  have hN : NoTaskMoves s.tasks (takenSt s t r).s.tasks := by
-    obtain ⟨k1, -, -, -, -, -⟩ := keepAttestations_frame (taken1 s t r) (Case.index s r) r (keptOf s r)
-    rw [takenSt_attests hv.2 ha]
-    exact k1
+  have hN := takenSt_noTaskMoves (t := t) hv.2 ha
   obtain ⟨-, hat, hst, -⟩ := noTaskMoves_getD hN (Case.index s r)
-  have hline : (reviewTask s t r).line = (Case.task s r).line := by
-    unfold reviewTask
+  have hline : ((takenSt s t r).s.tasks.getD (Case.index s r) default).line = (Case.task s r).line := by
     rw [takenSt_attests hv.2 ha]
     exact keepAttestations_line _ _ _ _ hlt
-  unfold reviewTask at hline ⊢
+  rw [reviewTask_eq (takenSt_lt hv ha), standing_round]
   unfold standing stepAt
   rw [hst, hat, hline]
 
@@ -7124,22 +7825,58 @@ theorem reviewTask_rerun (hv : Valid s r) (ha : s.attests = true) (h : Case.stan
     reviewRerun (reviewTask s t r) = false :=
   reviewRerun_of_reviewing ((reviewTask_standing hv ha).trans h)
 
-/-- The stepping a pass moves on from is rule 17's taken state on an attesting plan, an approval's attestation kept. -/
+/-- At a reviewer's completion, rule 17's taken state with its task's round cleared (`reviewBase`), then only the
+evidence written, is `AttestTakenR` with the round 0. -/
+theorem attestTakenR_review {p : Stepping} (hR : Case.stands s r = Reviewing)
+    (h : AttestTaken s t r (takenSt s t r).s) (hp : EvidenceOnly (reviewBase s t r) p) : AttestTakenR s t r p.s := by
+  obtain ⟨L, ev, hx⟩ := h
+  have hp2 : p.s = { (reviewBase s t r).s with evidence := p.s.evidence } := hp.2
+  refine ⟨⟨L, p.s.evidence, ?_⟩, ?_⟩
+  · rw [hp2, reviewBase_s, hx]
+  · unfold RoundOn
+    rw [if_pos hR]
+    refine ⟨0, fun _ => rfl, ?_⟩
+    rw [hp2, reviewBase_s, hx]
+
+/-- The stepping a pass moves on from is rule 17's taken state on an attesting plan, an approval's attestation kept;
+at a reviewer's completion its task's round cleared (`reviewBase`, INFRA-6532 spec R7 revised 2026-12-19). -/
 theorem passBase_attestTaken (hc : Case.current s r = true) (ha : s.attests = true) :
-    AttestTaken s t r (passBase s t r).s := by
+    AttestTakenR s t r (passBase s t r).s := by
   unfold passBase
   split
-  · exact stepTaken_attestTaken hc ha
+  · rename_i h1
+    have hnv : Case.stands s r ≠ Reviewing := by
+      intro hR
+      rw [stands_beq hR, stands_beq hR] at h1
+      exact absurd h1 (by decide)
+    exact AttestTaken.toR hnv (stepTaken_attestTaken hc ha)
   · rename_i h1
     split
     · rename_i h2
       have hR : Case.stands s r = Reviewing := by simpa using h2
-      exact AttestTaken.evidence (takenSt_attestTaken hc ha (by rw [stands_beq hR]; decide))
-        (approveAttestation_shape (takenSt s t r) (reviewTask s t r) (completedRow s t r)).1
-    · have hst : (Case.stands s r == StepPhase) = false := by
+      exact attestTakenR_review hR (takenSt_attestTaken hc ha (by rw [stands_beq hR]; decide))
+        (approveAttestation_shape (reviewBase s t r) (reviewTask s t r) (completedRow s t r)).1
+    · rename_i h2
+      have hst : (Case.stands s r == StepPhase) = false := by
         simp only [Bool.or_eq_true, beq_iff_eq, not_or] at h1
         simpa using h1.2
-      exact takenSt_attestTaken hc ha hst
+      exact AttestTaken.toR (by simpa using h2) (takenSt_attestTaken hc ha hst)
+
+/-- At a reviewer's completion the stepping a pass moves on from holds no round on its task: the completion cleared it
+(`reviewBase`). -/
+theorem passBase_round (hv : Valid s r) (ha : s.attests = true) (hR : Case.stands s r = Reviewing) :
+    ((passBase s t r).s.tasks.getD (Case.index s r) default).round = 0 := by
+  have h1 : (Case.stands s r == Testing || Case.stands s r == StepPhase) = false := by
+    rw [stands_beq hR, stands_beq hR]; decide
+  have h2 : (Case.stands s r == Reviewing) = true := by rw [stands_beq hR]; decide
+  have hs : (reviewApproves s t r).2.s =
+      { (reviewBase s t r).s with evidence := (reviewApproves s t r).2.s.evidence } :=
+    (approveAttestation_shape (reviewBase s t r) (reviewTask s t r) (completedRow s t r)).1.2
+  unfold passBase
+  rw [if_neg (by rw [h1]; decide), if_pos h2, hs, reviewBase_s]
+  show ((putTask (takenSt s t r).s.tasks (Case.index s r)
+    { (takenSt s t r).s.tasks.getD (Case.index s r) default with round := 0 }).getD (Case.index s r) default).round = 0
+  rw [getD_putTask_self (takenSt_lt hv ha)]
 
 /-- An approved round of a task that runs no review step again at its merge, on an attesting plan: the move on where
 the approval's attestation holds, else the round opens (`roundOpens`). -/
@@ -7187,10 +7924,15 @@ theorem afterTaken_passBase (hv : Valid s r) (ha : s.attests = true)
     rw [afterTaken_testing hc hl hr hnv hpl hi ht]
     have hps : (r.verdict == VerdictPass) = true := by rw [hpass]; rfl
     simp only [hps, ↓reduceIte, passBase, ht]
-  · rw [afterTaken_reviewing hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h, stands_beq h]; decide)
+  · have hrr : reviewRerun ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = false :=
+      reviewTask_rerun hv ha h
+    have hout : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+        (completedRow s t r) t).outcome = .roundApproved := by
+      rw [reviewRound_reviewBase]; exact RoundRules.copy_outcome hround
+    rw [afterTaken_reviewing hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h, stands_beq h]; decide)
       (by rw [stands_beq h]; decide) (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
-      settleRound_approvedK (reviewTask_rerun hv ha h) (RoundRules.copy_outcome hround)]
-    have hap' : (approveAttestation (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
+      settleRound_approvedK hrr hout]
+    have hap' : (approveAttestation (reviewBase s t r) ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
         (completedRow s t r)).1 = true := hap
     simp only [hap', ↓reduceIte, passBase, stands_beq h]
     rfl
@@ -7200,6 +7942,8 @@ states, from the stepping the gate leaves, in the stepping the step leaves befor
 theorem advancesFrom_through {X : Stepping} (hv : Valid s r)
     (hids : (passAttested X (Case.index s r)).2.s.tasks.map (·.id) = s.tasks.map (·.id))
     (hg : (passAttested X (Case.index s r)).1 = false)
+    (hr0 : Case.stands s r = Reviewing →
+      ((passAttested X (Case.index s r)).2.s.tasks.getD (Case.index s r) default).round = 0)
     (hm : afterTaken s t r = readStep s t r (rateStep s t r
       (moveOn X (Case.index s r) (carried s t r) (ended s t r) (worked s t r)))) :
     AdvancesFrom (passAttested X (Case.index s r)).2
@@ -7207,15 +7951,22 @@ theorem advancesFrom_through {X : Stepping} (hv : Valid s r)
       (afterTaken s t r).s (afterTaken s t r).effects := by
   obtain ⟨hlt, hti⟩ := hv.found
   rw [moveOn_through hg, workedEnd_worked] at hm
-  generalize (passAttested X (Case.index s r)).2 = B at hm hids ⊢
+  generalize (passAttested X (Case.index s r)).2 = B at hm hids hr0 ⊢
   have hT := getD_id_of_map hids (Case.index s r)
+  have hlenB : Case.index s r < B.s.tasks.length := by
+    have := congrArg List.length hids
+    simp only [List.length_map] at this
+    rw [this]; exact hlt
   unfold AdvancesFrom MovesOnFrom
   dsimp only
   by_cases hd : (B.s.tasks.getD (Case.index s r) default).«at» + 1 >
       Int64.ofNat (B.s.tasks.getD (Case.index s r) default).line.length
   · simp only [hd, ↓reduceIte, tellEnded_eq _ ended_kind] at hm
     rw [forgetRunningAgent_spec] at hm
-    obtain ⟨⟨L, hL⟩, rest, hrest, hmap⟩ := pre_of (s := s) (t := t) (r := r) hm
+    obtain ⟨⟨L, hL⟩, rest, hrest, hmap⟩ := pre_of (s := s) (t := t) (r := r) hm (endsNoRound_zero fun hv' => by
+      show ((B.s.tasks.set (Case.index s r) _).getD (Case.index s r) default).round = 0
+      rw [getD_set_self_proof hlenB]
+      exact hr0 hv')
     refine ⟨fun _ => ⟨?_, ?_, ?_, ?_, ?_⟩, fun h => absurd hd h⟩
     · rw [hL]; rfl
     · rw [hL]; rfl
@@ -7229,14 +7980,11 @@ theorem advancesFrom_through {X : Stepping} (hv : Valid s r)
       rw [taskIndex_map hids, hT]
       show (taskIndex s.tasks (Case.task s r).id).1 = _
       rw [hti]
-    have hlenB : Case.index s r < B.s.tasks.length := by
-      have := congrArg List.length hids
-      simp only [List.length_map] at this
-      rw [this]; exact hlt
     obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := B)
       (T' := { B.s.tasks.getD (Case.index s r) default with
         «at» := (B.s.tasks.getD (Case.index s r) default).«at» + 1 }) rfl hti' hlenB false ""
       { (default : Effect) with kind := EffectEndStep, step := { worked s t r with result := ResultPassed } }
+      (fun hv' => hr0 hv')
     unfold preSettle at he
     refine ⟨fun h => absurd h hd, fun _ => ?_⟩
     rw [hm]
@@ -7265,7 +8013,11 @@ theorem clause7_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRe
   have hThrough : ThroughFrom s t r (passAttested (passBase s t r) (Case.index s r)).2 :=
     ⟨f1.trans p1, f2.trans p2, f3.trans p3, f4.trans p4, f5.trans (map_at_of_noTaskMoves p6), hids, hW,
       l, by rw [hl1, p5], hall⟩
-  exact ⟨_, afterTaken s t r, hThrough, advancesFrom_through hv hids hg (afterTaken_passBase (t := t) hv ha hl hp),
+  have hr0 : Case.stands s r = Reviewing →
+      ((passAttested (passBase s t r) (Case.index s r)).2.s.tasks.getD (Case.index s r) default).round = 0 :=
+    fun hR => (passAttested_round hlen).trans (passBase_round hv ha hR)
+  exact ⟨_, afterTaken s t r, hThrough,
+    advancesFrom_through hv hids hg hr0 (afterTaken_passBase (t := t) hv ha hl hp),
     by rw [report_afterTaken hv.1]; rfl⟩
 
 theorem KeepsAt.grows {i : Nat} {a b : Stepping} (h : KeepsAt i a b) : Grows a b := by
@@ -7432,14 +8184,15 @@ theorem clause_left_any (hT : Taken s r) (hnc : ¬ Current s r) :
       simp [Same, reportStep, hrec, taken0]
 
 /-- Nothing moves but `notices`, read in the stepping the step leaves: the stepping before the settle is rule 17's taken
-state on an attesting plan (`AttestTaken`: the key applied, the row written, `movedAt` the time, the run's owed tasks
+state on an attesting plan (`AttestTakenR`: the key applied, the row written, `movedAt` the time, the run's owed tasks
 closed, the evidence kept, `T`'s joined head and inputs, every other field as it was, MergerOwed, Receipts and the agent
-waits among them), no task moved, and after the closes `notices`, then the round's wait on GitHub (`waitRead`, R3: N1 and
-N11, LEGION 2026-12-17 23:05Z; LEGION 2026-12-18 07:39Z); then the attestations settle, which (the tasks' ids distinct)
-only append effects and move a task only as `SettleFacts` states. -/
+waits among them; at a reviewer's completion its task's round cleared or written by the round it asks, `RoundOn`,
+INFRA-6532 spec R7 revised 2026-12-19), no task moved, and after the closes `notices`, then the round's wait on GitHub
+(`waitRead`, R3: N1 and N11, LEGION 2026-12-17 23:05Z; LEGION 2026-12-18 07:39Z); then the attestations settle, which
+(the tasks' ids distinct) only append effects and move a task only as `SettleFacts` states. -/
 def StaysAttestWith (S : Stepping → State × List Effect → Prop) (s : State) (t : Core.Time) (r : Report)
     (out : State × List Effect) (notices : State → List Effect) : Prop :=
-  ∃ pre : Stepping, S pre out ∧ AttestTaken s t r pre.s ∧
+  ∃ pre : Stepping, S pre out ∧ AttestTakenR s t r pre.s ∧
     pre.s.movedAt = t ∧ pre.s.runs = s.runs ∧ pre.s.owed = owedLeft s r ∧ NoTaskMoves s.tasks pre.s.tasks ∧
     Same pre.effects (closes s r ++ notices pre.s ++ waitRead s r pre.s) ∧
     ((s.tasks.map (·.id)).Nodup → SettleFacts pre out)
@@ -7447,9 +8200,11 @@ def StaysAttestWith (S : Stepping → State × List Effect → Prop) (s : State)
 /-- `StaysAttestWith` with the copy's settle (`Settles`). -/
 abbrev StaysAttest := StaysAttestWith Settles
 
-/-- `AttestTaken` but for the told records (LEGION's reviewer tell of 2026-12-17 22:48Z writes one). -/
+/-- `AttestTakenR` but for the told records (LEGION's reviewer tell of 2026-12-17 22:48Z writes one). -/
 def AttestTakenTold (s : State) (t : Core.Time) (r : Report) (s' : State) : Prop :=
-  ∃ L ev told, s' = { TakenState s t r L with evidence := ev, tasks := joinedTasks s r, told }
+  (∃ L ev told, { s' with tasks := joinedTasks s r } =
+    { TakenState s t r L with evidence := ev, tasks := joinedTasks s r, told }) ∧
+    RoundOn s t r (joinedTasks s r) s'
 
 /-- Nothing moves but the reviewer's tell (LEGION 2026-12-17 22:48Z (i)(b), (iii), (iv) and 22:52Z): as
 `StaysAttestWith` with no notice, but the stepping before the settle may hold a told record more, and after the closes
@@ -7488,10 +8243,10 @@ theorem takenSt_fields (hc : Case.current s r = true) (ha : s.attests = true) :
   rw [takenSt_attests hc ha]
   exact keepAttestations_fields _ _ _ _
 
-/-- A current report on an attesting plan whose step leaves a stepping `X` that keeps the taken step's frame as it
-is but for `notices`, which read no effect counter. -/
+/-- A current report on an attesting plan off a reviewer's completion whose step leaves a stepping `X` that keeps the
+taken step's frame as it is but for `notices`, which read no effect counter. -/
 theorem stays_attest_from {notices : State → List Effect} {X : Stepping} (hv : Valid s r)
-    (hret : (Case.stands s r == Retro) = false)
+    (hret : (Case.stands s r == Retro) = false) (hnv : Case.stands s r ≠ Reviewing)
     (hn : ∀ (x : State) (L : Core.EffectID), notices { x with lastEffect := L } = notices x)
     (k1 : X.s.runs = s.runs) (k2 : X.s.owed = owedLeft s r)
     (k3 : AttestTaken s t r X.s) (k4 : X.s.movedAt = t)
@@ -7500,13 +8255,13 @@ theorem stays_attest_from {notices : State → List Effect} {X : Stepping} (hv :
     StaysAttest s t r (report s t r) notices := by
   obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq X (notices X.s)
   obtain ⟨l1, e1, m1⟩ := emitAll_app X (notices X.s)
-  obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (emitAll X (notices X.s))
-  obtain ⟨l, hl1, hl2⟩ := tail_app (s := s) (t := t) (r := r) (emitAll X (notices X.s))
+  obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (emitAll X (notices X.s)) (endsNoRound_off hnv _)
+  obtain ⟨l, hl1, hl2⟩ := tail_app (s := s) (t := t) (r := r) (emitAll X (notices X.s)) (endsNoRound_off hnv _)
   rw [h1, waitRead_last] at hl2
   have hNT : NoTaskMoves s.tasks (afterTaken s t r).s.tasks := by rw [h, hL, h1]; exact k6
   have hS : Settles (afterTaken s t r) (report s t r) := by rw [report_afterTaken hv.1]; rfl
   refine ⟨afterTaken s t r, hS, ?_, ?_, ?_, ?_, hNT, ?_, fun hN => settleFacts_of hS (nodup_of_noTaskMoves hNT hN)⟩
-  · rw [h, hL, h1]; exact (k3.last _).last _
+  · rw [h, hL, h1]; exact AttestTaken.toR hnv ((k3.last _).last _)
   · rw [h, hL, h1]; exact k4
   · rw [h, hL, h1]; exact k1
   · rw [h, hL, h1]; exact k2
@@ -7518,43 +8273,152 @@ theorem stays_attest_from {notices : State → List Effect} {X : Stepping} (hv :
 
 theorem stays_attest {notices : State → List Effect} (hv : Valid s r) (ha : s.attests = true)
     (hret : (Case.stands s r == Retro) = false) (hst : (Case.stands s r == StepPhase) = false)
+    (hnv : Case.stands s r ≠ Reviewing)
     (hn : ∀ (x : State) (L : Core.EffectID), notices { x with lastEffect := L } = notices x)
     (h : afterTaken s t r = readStep s t r (rateStep s t r (emitAll (takenSt s t r) (notices (takenSt s t r).s)))) :
     StaysAttest s t r (report s t r) notices := by
   obtain ⟨k1, k2, -, k4, k5, k6⟩ := takenSt_frame (t := t) hv.2 ha
-  exact stays_attest_from hv hret hn k1 k2 (takenSt_attestTaken hv.2 ha hst) k4 k5 k6 h
+  exact stays_attest_from hv hret hnv hn k1 k2 (takenSt_attestTaken hv.2 ha hst) k4 k5 k6 h
 
-/-- A current report on an attesting plan whose step leaves a stepping `X` that keeps the taken step's frame, then
-tells only the reviewer (`TellsOnly`), then opens the round (`roundOf`, LEGION 2026-12-17 23:07Z). -/
-theorem stays_told_attest_from {X Y : Stepping} (hv : Valid s r)
-    (hret : (Case.stands s r == Retro) = false)
-    (k1 : X.s.runs = s.runs) (k2 : X.s.owed = owedLeft s r)
-    (k3 : AttestTaken s t r X.s) (k4 : X.s.movedAt = t)
-    (k5 : X.effects = closes s r) (k6 : NoTaskMoves s.tasks X.s.tasks) (hY : TellsOnly X Y)
-    (h : afterTaken s t r = readStep s t r (rateStep s t r (emitAll Y (roundOf s t r Y.s)))) :
-    StaysToldAttest s t r (report s t r) := by
-  obtain ⟨⟨told, last, hs⟩, ⟨msgs, he, hm⟩, -⟩ := hY
+/-- A reviewer's completion on an attesting plan whose round answers nothing: the step leaves `Y`, rule 17's taken state
+with its task's round cleared (`reviewBase`) but for the evidence, then the round it asks (`openRound`, which records
+the round effect's id as the task's round, `RoundOn`). -/
+theorem stays_attest_round {Y : Stepping} (hv : Valid s r) (ha : s.attests = true) (hV : Case.stands s r = Reviewing)
+    (hY : EvidenceOnly (reviewBase s t r) Y)
+    (h : afterTaken s t r = readStep s t r (rateStep s t r (openRound Y (Case.index s r) (worked s t r)))) :
+    StaysAttest s t r (report s t r) (roundOf s t r) := by
+  have hc : Case.current s r = true := hv.2
+  obtain ⟨k1, k2, -, k4, k5, k6⟩ := takenSt_frame (t := t) hc ha
+  obtain ⟨L0, ev, hx⟩ := takenSt_attestTaken (t := t) hc ha (by rw [stands_beq hV]; decide)
+  obtain ⟨hYe, hYs⟩ := hY
+  have hlt' := takenSt_lt (t := t) hv ha
+  have hYt : Y.s.tasks = putTask (takenSt s t r).s.tasks (Case.index s r)
+      { (takenSt s t r).s.tasks.getD (Case.index s r) default with round := 0 } := by
+    rw [hYs, reviewBase_s]
+  have hN : NoTaskMoves s.tasks Y.s.tasks := by rw [hYt]; exact NoTaskMoves.round k6 _ _
+  have hYo : Y.s.owed = owedLeft s r := by rw [hYs, reviewBase_s]; exact k2
+  have hRL : roundList Y (Case.index s r) (worked s t r) = roundOf s t r Y.s := roundList_of hN hYo hV
+  have hY0 : (Y.s.tasks.getD (Case.index s r) default).round = 0 := by rw [hYt, getD_putTask_self hlt']
+  have h0 := endsNoRound_openRound (s := s) (r := r) (X := Y) (w := worked s t r) (fun _ _ => hY0)
+  have hk0 : roundOf s t r Y.s = [] → roundIdOf Y (Case.index s r) (worked s t r) = 0 := fun he => by
+    unfold roundIdOf
+    rw [hRL, if_pos he]
+    exact hY0
+  rw [openRound_emitAll] at h
+  rw [hRL] at h h0
+  generalize roundIdOf Y (Case.index s r) (worked s t r) = k at h h0 hk0
   obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq Y (roundOf s t r Y.s)
   obtain ⟨l1, e1, m1⟩ := emitAll_app Y (roundOf s t r Y.s)
-  obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (emitAll Y (roundOf s t r Y.s))
-  obtain ⟨l, hl1, hl2⟩ := tail_app (s := s) (t := t) (r := r) (emitAll Y (roundOf s t r Y.s))
-  rw [h1, waitRead_last] at hl2
-  have hNT : NoTaskMoves s.tasks (afterTaken s t r).s.tasks := by rw [h, hL, h1, hs]; exact k6
+  generalize emitAll Y (roundOf s t r Y.s) = Z at h h0 h1 e1
+  obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (withRound Z (Case.index s r) k) h0
+  obtain ⟨l, hl1, hl2⟩ := tail_app (s := s) (t := t) (r := r) (withRound Z (Case.index s r) k) h0
   have hS : Settles (afterTaken s t r) (report s t r) := by rw [report_afterTaken hv.1]; rfl
-  refine ⟨afterTaken s t r, hS, ?_, ?_, ?_, ?_, hNT, ⟨msgs, ?_, hm⟩,
-    fun hN => settleFacts_of hS (nodup_of_noTaskMoves hNT hN)⟩
-  · rw [h, hL, h1, hs]
-    obtain ⟨L0, ev, hx⟩ := k3
-    rw [hx]
-    exact ⟨L, ev, told, rfl⟩
-  · rw [h, hL, h1, hs]; exact k4
-  · rw [h, hL, h1, hs]; exact k1
-  · rw [h, hL, h1, hs]; exact k2
-  · have hs' : (afterTaken s t r).s = { { Y.s with lastEffect := L1 } with lastEffect := L } := by rw [h, hL, h1]
-    unfold Same
-    rw [hs', roundOf_last, roundOf_last, waitRead_last, waitRead_last, h, hl1, e1, he, k5, List.map_append,
-      List.map_append, List.map_append, m1, hl2, rated_nil (t := t) hret]
-    simp only [List.map_append, List.nil_append, List.append_assoc]
+  have hZt : Z.s.tasks = Y.s.tasks := by rw [h1]
+  have hpre : (afterTaken s t r).s = { Z.s with tasks := (putTask Z.s.tasks (Case.index s r)
+      { Z.s.tasks.getD (Case.index s r) default with round := k }), lastEffect := L } := by
+    rw [h, hL]; rfl
+  have hNT : NoTaskMoves s.tasks (afterTaken s t r).s.tasks := by
+    rw [hpre]
+    show NoTaskMoves s.tasks
+      (putTask Z.s.tasks (Case.index s r) { Z.s.tasks.getD (Case.index s r) default with round := k })
+    rw [hZt]
+    exact NoTaskMoves.round hN _ _
+  have hro : roundOf s t r (afterTaken s t r).s = roundOf s t r Y.s := by
+    rw [h, hL, roundOf_last]
+    show roundOf s t r { Z.s with tasks := (putTask Z.s.tasks (Case.index s r)
+      { Z.s.tasks.getD (Case.index s r) default with round := k }) } = _
+    rw [roundOf_round, h1, roundOf_last]
+  have hwr : waitRead s r (afterTaken s t r).s = waitRead s r (withRound Z (Case.index s r) k).s := by
+    rw [h, hL, waitRead_last]
+  refine ⟨afterTaken s t r, hS, ⟨⟨L, Y.s.evidence, ?_⟩, ?_⟩, ?_, ?_, ?_, hNT, ?_,
+    fun hN' => settleFacts_of hS (nodup_of_noTaskMoves hNT hN')⟩
+  · rw [hpre, h1, hYs, reviewBase_s, hx]
+    rfl
+  · unfold RoundOn
+    rw [if_pos hV]
+    refine ⟨k, fun he => hk0 (hro ▸ he), ?_⟩
+    rw [hpre]
+    show putTask Z.s.tasks (Case.index s r) { Z.s.tasks.getD (Case.index s r) default with round := k } = _
+    rw [hZt, hYt, putTask_round_twice, hx]
+  · rw [hpre, h1, hYs, reviewBase_s]; exact k4
+  · rw [hpre, h1, hYs, reviewBase_s]; exact k1
+  · rw [hpre, h1, hYs, reviewBase_s]; exact k2
+  · unfold Same
+    rw [hro, hwr, h, hl1]
+    show (Z.effects ++ l).map unId = _
+    rw [e1, hYe, reviewBase_effects, k5]
+    simp only [List.map_append, m1, hl2, rated_nil (t := t) (by rw [stands_beq hV]; decide), List.nil_append,
+      List.append_assoc]
+
+/-- A reviewer's completion on an attesting plan whose round answers nothing after the reviewer's tell (`TellsOnly`):
+the step leaves `X`, rule 17's taken state with its task's round cleared (`reviewBase`) but for the told records, then
+the round it asks (`openRound`, `RoundOn`). -/
+theorem stays_told_attest_round {X : Stepping} (hv : Valid s r) (ha : s.attests = true)
+    (hV : Case.stands s r = Reviewing) (hX : TellsOnly (reviewBase s t r) X)
+    (h : afterTaken s t r = readStep s t r (rateStep s t r (openRound X (Case.index s r) (worked s t r)))) :
+    StaysToldAttest s t r (report s t r) := by
+  have hc : Case.current s r = true := hv.2
+  obtain ⟨k1, k2, -, k4, k5, k6⟩ := takenSt_frame (t := t) hc ha
+  obtain ⟨L0, ev, hx⟩ := takenSt_attestTaken (t := t) hc ha (by rw [stands_beq hV]; decide)
+  obtain ⟨⟨told, last, hXs⟩, ⟨msgs, hXe, hm⟩, -⟩ := hX
+  have hlt' := takenSt_lt (t := t) hv ha
+  have hXt : X.s.tasks = putTask (takenSt s t r).s.tasks (Case.index s r)
+      { (takenSt s t r).s.tasks.getD (Case.index s r) default with round := 0 } := by
+    rw [hXs, reviewBase_s]
+  have hN : NoTaskMoves s.tasks X.s.tasks := by rw [hXt]; exact NoTaskMoves.round k6 _ _
+  have hXo : X.s.owed = owedLeft s r := by rw [hXs, reviewBase_s]; exact k2
+  have hRL : roundList X (Case.index s r) (worked s t r) = roundOf s t r X.s := roundList_of hN hXo hV
+  have hX0 : (X.s.tasks.getD (Case.index s r) default).round = 0 := by rw [hXt, getD_putTask_self hlt']
+  have h0 := endsNoRound_openRound (s := s) (r := r) (X := X) (w := worked s t r) (fun _ _ => hX0)
+  have hk0 : roundOf s t r X.s = [] → roundIdOf X (Case.index s r) (worked s t r) = 0 := fun he => by
+    unfold roundIdOf
+    rw [hRL, if_pos he]
+    exact hX0
+  rw [openRound_emitAll] at h
+  rw [hRL] at h h0
+  generalize roundIdOf X (Case.index s r) (worked s t r) = k at h h0 hk0
+  obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq X (roundOf s t r X.s)
+  obtain ⟨l1, e1, m1⟩ := emitAll_app X (roundOf s t r X.s)
+  generalize emitAll X (roundOf s t r X.s) = Z at h h0 h1 e1
+  obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (withRound Z (Case.index s r) k) h0
+  obtain ⟨l, hl1, hl2⟩ := tail_app (s := s) (t := t) (r := r) (withRound Z (Case.index s r) k) h0
+  have hS : Settles (afterTaken s t r) (report s t r) := by rw [report_afterTaken hv.1]; rfl
+  have hZt : Z.s.tasks = X.s.tasks := by rw [h1]
+  have hpre : (afterTaken s t r).s = { Z.s with tasks := (putTask Z.s.tasks (Case.index s r)
+      { Z.s.tasks.getD (Case.index s r) default with round := k }), lastEffect := L } := by
+    rw [h, hL]; rfl
+  have hNT : NoTaskMoves s.tasks (afterTaken s t r).s.tasks := by
+    rw [hpre]
+    show NoTaskMoves s.tasks
+      (putTask Z.s.tasks (Case.index s r) { Z.s.tasks.getD (Case.index s r) default with round := k })
+    rw [hZt]
+    exact NoTaskMoves.round hN _ _
+  have hro : roundOf s t r (afterTaken s t r).s = roundOf s t r X.s := by
+    rw [h, hL, roundOf_last]
+    show roundOf s t r { Z.s with tasks := (putTask Z.s.tasks (Case.index s r)
+      { Z.s.tasks.getD (Case.index s r) default with round := k }) } = _
+    rw [roundOf_round, h1, roundOf_last]
+  have hwr : waitRead s r (afterTaken s t r).s = waitRead s r (withRound Z (Case.index s r) k).s := by
+    rw [h, hL, waitRead_last]
+  refine ⟨afterTaken s t r, hS, ⟨⟨L, ev, told, ?_⟩, ?_⟩, ?_, ?_, ?_, hNT, ⟨msgs, ?_, hm⟩,
+    fun hN' => settleFacts_of hS (nodup_of_noTaskMoves hNT hN')⟩
+  · rw [hpre, h1, hXs, reviewBase_s, hx]
+    rfl
+  · unfold RoundOn
+    rw [if_pos hV]
+    refine ⟨k, fun he => hk0 (hro ▸ he), ?_⟩
+    rw [hpre]
+    show putTask Z.s.tasks (Case.index s r) { Z.s.tasks.getD (Case.index s r) default with round := k } = _
+    rw [hZt, hXt, putTask_round_twice, hx]
+  · rw [hpre, h1, hXs, reviewBase_s]; exact k4
+  · rw [hpre, h1, hXs, reviewBase_s]; exact k1
+  · rw [hpre, h1, hXs, reviewBase_s]; exact k2
+  · unfold Same
+    rw [hro, hwr, h, hl1]
+    show (Z.effects ++ l).map unId = _
+    rw [e1, hXe, reviewBase_effects, k5]
+    simp only [List.map_append, m1, hl2, rated_nil (t := t) (by rw [stands_beq hV]; decide), List.nil_append,
+      List.append_assoc]
 
 /-- Group 5 on an attesting plan: a held implementation moves no task and tells the owner the pull request is at
 another head. -/
@@ -7569,7 +8433,8 @@ theorem clause_held_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ La
   have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true := by
     simp [hg, ho, hd]
   obtain ⟨fo, fi, fm, -⟩ := takenSt_fields (t := t) hc ha
-  refine stays_attest hv ha (by rw [stands_beq h]; decide) (by rw [stands_beq h]; decide) (fun _ _ => rfl) ?_
+  refine stays_attest hv ha (by rw [stands_beq h]; decide) (by rw [stands_beq h]; decide) (by rw [h]; decide)
+    (fun _ _ => rfl) ?_
   rw [afterTaken_implementing hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h]; decide)
     (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)]
   simp only [hg', ↓reduceIte]
@@ -7604,7 +8469,8 @@ theorem clause_still_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     · exact absurd ⟨hv.2, h'⟩ hnl
   rcases hs with ⟨h, hlm, hg⟩ | ⟨hT, hnp, hnf⟩ | ⟨h, hopen⟩ | ⟨hP, hR, hI, hTe, hSt, hV, hrr⟩
   · rw [roundOf_nil (by rw [h]; decide)]
-    refine stays_attest hv ha (by rw [stands_beq h]; decide) (by rw [stands_beq h]; decide) (fun _ _ => rfl) ?_
+    refine stays_attest hv ha (by rw [stands_beq h]; decide) (by rw [stands_beq h]; decide) (by rw [h]; decide)
+      (fun _ _ => rfl) ?_
     rw [afterTaken_implementing hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h]; decide)
       (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)]
     have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
@@ -7621,7 +8487,8 @@ theorem clause_still_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     have hret : (Case.stands s r == Retro) = false := by
       rcases hT with h | h <;> rw [stands_beq h] <;> decide
     obtain ⟨k1, k2, -, k4, k5, k6⟩ := stepTaken_attests (t := t) hc ha
-    refine stays_attest_from hv hret (fun _ _ => rfl) k1 k2 (stepTaken_attestTaken hc ha) k4 k5 k6 ?_
+    refine stays_attest_from hv hret (by rcases hT with h | h <;> rw [h] <;> decide) (fun _ _ => rfl) k1 k2
+      (stepTaken_attestTaken hc ha) k4 k5 k6 ?_
     have hr : Case.rerun s r = false := by rcases hT with h | h <;> exact rerun_of_stands h (by decide)
     have hnv : (Case.stands s r == Reviewing) = false := by rcases hT with h | h <;> rw [stands_beq h] <;> decide
     rw [afterTaken_testing hc hl hr hnv hpl hi ht]
@@ -7629,14 +8496,15 @@ theorem clause_still_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     have hf' : (r.verdict == VerdictFail) = false := by simpa using hnf
     simp only [hp', hf', Bool.false_eq_true, ↓reduceIte]
     rfl
-  · obtain ⟨-, k2, -, -, -, k6⟩ := takenSt_frame (t := t) hc ha
-    refine stays_attest hv ha (by rw [stands_beq h]; decide) (by rw [stands_beq h]; decide) (roundOf_last s t r) ?_
+  · have hout : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+        (completedRow s t r) t).outcome = .roundOpen := by
+      rw [reviewRound_reviewBase]; exact RoundRules.copy_outcome hopen
+    refine stays_attest_round hv ha h ⟨rfl, rfl⟩ ?_
     rw [afterTaken_reviewing hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h, stands_beq h]; decide)
       (by rw [stands_beq h]; decide) (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
-      settleRound_open (RoundRules.copy_outcome hopen), roundOpens_completion, openRound_emitAll,
-      roundList_of k6 k2 h]
+      settleRound_open hout, roundOpens_completion]
   · rw [roundOf_nil hV]
-    refine stays_attest hv ha (by simpa using hR) (by simpa using hSt) (fun _ _ => rfl) ?_
+    refine stays_attest hv ha (by simpa using hR) (by simpa using hSt) hV (fun _ _ => rfl) ?_
     rw [afterTaken_other hc hl hrr (by simp [hP, hR]) (by simpa using hI) (by simp [hTe, hSt]) (by simpa using hV)]
     rfl
 
@@ -7658,16 +8526,18 @@ def AttestingStuckTells (s : State) (t : Core.Time) (r : Report) : Prop :=
 
 /-- On an attesting plan, the reviewer's completion whose round is stuck: what clause 11 states, before the
 attestations settle, then they settle. The stepping before the settle is rule 17's taken state on an attesting plan
-(`AttestTaken`) but for the decisions the stuck round marks (doc.go:744-755, `RowsMarked`, `LinkedMarked`) and the last
-effect id: every other field is as it was, MergerOwed, Receipts and the agent waits among them (doc.go:112-113). After
-the stuck tells come the round and the round's wait on GitHub, read in the stepping the step leaves (`roundOf`,
-`waitRead`, R3). -/
+(`AttestTaken`) but for the decisions the stuck round marks (doc.go:744-755, `RowsMarked`, `LinkedMarked`), the last
+effect id and its task's round, which the completion cleared and the round it asks writes (`RoundOn`, INFRA-6532 spec
+R7 revised 2026-12-19): every other field is as it was, MergerOwed, Receipts and the agent waits among them
+(doc.go:112-113). After the stuck tells come the round and the round's wait on GitHub, read in the stepping the step
+leaves (`roundOf`, `waitRead`, R3). -/
 def StuckAttestWith (S : Stepping → State × List Effect → Prop) (s : State) (t : Core.Time) (r : Report)
     (out : State × List Effect) : Prop :=
   ∃ pre : Stepping, S pre out ∧
-    (∃ L ev rows linked,
-      pre.s = { TakenState s t r L with evidence := ev, tasks := joinedTasks s r, rows := rows, linked := linked } ∧
-      RowsMarked s t r rows ∧ LinkedMarked s.linked linked) ∧
+    ((∃ L ev rows linked,
+      { pre.s with tasks := joinedTasks s r } =
+        { TakenState s t r L with evidence := ev, tasks := joinedTasks s r, rows := rows, linked := linked } ∧
+      RowsMarked s t r rows ∧ LinkedMarked s.linked linked) ∧ RoundOn s t r (joinedTasks s r) pre.s) ∧
     pre.s.movedAt = t ∧ pre.s.runs = s.runs ∧ pre.s.owed = owedLeft s r ∧ NoTaskMoves s.tasks pre.s.tasks ∧
     (∃ l, Same pre.effects (closes s r ++ l ++ roundOf s t r pre.s ++ waitRead s r pre.s) ∧
       (∀ f ∈ l, StuckTell (takenSt s t r).s (reviewTask s t r) f) ∧
@@ -7695,7 +8565,8 @@ theorem takenSt_rows_review (hc : Case.current s r = true) (ha : s.attests = tru
   exact mem_putRow_self _ _
 
 /-- On an attesting plan, the reviewer's completion whose round is stuck tells only the reviewer's message and the
-owner's review-stuck notice; no task moves. -/
+owner's review-stuck notice; no task moves. Its round settles from rule 17's taken step with its task's round cleared
+(`reviewBase`). -/
 theorem clause_stuck_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
     (hR : Case.stands s r = Reviewing)
     (hround : (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome = .roundStuck) :
@@ -7708,65 +8579,116 @@ theorem clause_stuck_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
   have hm := afterTaken_reviewing (t := t) hc hl (rerun_of_stands hR (by decide))
     (by rw [stands_beq hR, stands_beq hR]; decide) (by rw [stands_beq hR]; decide)
     (by rw [stands_beq hR, stands_beq hR]; decide) (by rw [stands_beq hR]; decide)
-  rw [settleRound_stuck hround, roundOpens_completion] at hm
+  have hout : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+      (completedRow s t r) t).outcome = .roundStuck := by
+    rw [reviewRound_reviewBase]; exact hround
+  rw [settleRound_stuck hout, roundOpens_completion, reviewRound_reviewBase] at hm
   obtain ⟨k1, k2, -, k4, k5, k6⟩ := takenSt_frame (t := t) hc ha
   obtain ⟨ev, hE⟩ := takenSt_state (t := t) hc ha
   obtain ⟨hR', hrow⟩ := takenSt_rows_review (t := t) hc ha hR
-  have hS : StuckSettles (takenSt s t r) (reviewTask s t r)
+  have hlt' := takenSt_lt (t := t) hv ha
+  have hS : StuckSettles (reviewBase s t r) (reviewTask s t r)
       (if (attestingRound s t r).cause = .stuckMergeState then
-        tellStuckMergeState (takenSt s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r) byCompletion
-      else stuckRound (takenSt s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r) byCompletion)
+        tellStuckMergeState (reviewBase s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r)
+          byCompletion
+      else stuckRound (reviewBase s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r) byCompletion)
       (AttestingStuckToldBefore s t r) (AttestingStuckTells s t r) := by
     unfold AttestingStuckToldBefore AttestingStuckTells
     by_cases hcm : (attestingRound s t r).cause = .stuckMergeState
     · simp only [hcm, ↓reduceIte]
+      rw [← toldBefore_clear (takenSt s t r) (Case.index s r)]
       exact tellStuckMergeState_tells _ _ _ _
     · simp only [hcm, ↓reduceIte]
+      rw [← stuckOtherSends_clear (takenSt s t r) (Case.index s r)]
       exact stuckOther_exact _ _ _ _
-  have hY : SettlesMarked (takenSt s t r)
+  have hY : SettlesMarked (reviewBase s t r)
       (if (attestingRound s t r).cause = .stuckMergeState then
-        tellStuckMergeState (takenSt s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r) byCompletion
-      else stuckRound (takenSt s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r) byCompletion)
+        tellStuckMergeState (reviewBase s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r)
+          byCompletion
+      else stuckRound (reviewBase s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r) byCompletion)
       (completedRow s t r) := by
     split
     · exact tellStuckMergeState_marks _ _ _ _
-    · exact stuckOther_marks _ _ _ _ hrow
+    · exact stuckOther_marks _ _ _ _ (by rw [reviewBase_s]; exact hrow)
   replace hm : afterTaken s t r = readStep s t r (rateStep s t r (openRound
       (if (attestingRound s t r).cause = .stuckMergeState then
-        tellStuckMergeState (takenSt s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r) byCompletion
-      else stuckRound (takenSt s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r) byCompletion)
+        tellStuckMergeState (reviewBase s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r)
+          byCompletion
+      else stuckRound (reviewBase s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r) byCompletion)
         (Case.index s r) (worked s t r))) := hm
   generalize (if (attestingRound s t r).cause = .stuckMergeState then
-        tellStuckMergeState (takenSt s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r) byCompletion
-      else stuckRound (takenSt s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r) byCompletion) = Y
+        tellStuckMergeState (reviewBase s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r)
+          byCompletion
+      else stuckRound (reviewBase s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r) byCompletion) = Y
     at hm hS hY
-  obtain ⟨⟨f1, f2, f3, -, -, f6, -⟩, l, hl1, hall, hsilence, hnotice⟩ := hS
+  obtain ⟨⟨f1, -, f3, -, -, -, -⟩, l, hl1, hall, hsilence, hnotice⟩ := hS
   obtain ⟨L0, rows, linked, hYs, hrows, hlinked⟩ := hY
-  have hlk : (takenSt s t r).s.linked = s.linked := by rw [hE]; rfl
-  rw [hR'] at hrows
-  rw [hlk] at hlinked
-  have hT : NoTaskMoves s.tasks Y.s.tasks := by unfold NoTaskMoves; rw [f1]; exact k6
-  rw [openRound_emitAll, roundList_of hT (f3.trans k2) hR] at hm
+  have hBrows : (reviewBase s t r).s.rows = takenRows s t r := by rw [reviewBase_s]; exact hR'
+  have hBlinked : (reviewBase s t r).s.linked = s.linked := by rw [reviewBase_s, hE]; rfl
+  rw [hBrows] at hrows
+  rw [hBlinked] at hlinked
+  have hYt : Y.s.tasks = putTask (takenSt s t r).s.tasks (Case.index s r)
+      { (takenSt s t r).s.tasks.getD (Case.index s r) default with round := 0 } := by
+    rw [f1, reviewBase_s]
+  have hN : NoTaskMoves s.tasks Y.s.tasks := by rw [hYt]; exact NoTaskMoves.round k6 _ _
+  have hYo : Y.s.owed = owedLeft s r := by rw [f3, reviewBase_s]; exact k2
+  have hRL : roundList Y (Case.index s r) (worked s t r) = roundOf s t r Y.s := roundList_of hN hYo hR
+  have hY0 : (Y.s.tasks.getD (Case.index s r) default).round = 0 := by rw [hYt, getD_putTask_self hlt']
+  have h0 := endsNoRound_openRound (s := s) (r := r) (X := Y) (w := worked s t r) (fun _ _ => hY0)
+  have hk0 : roundOf s t r Y.s = [] → roundIdOf Y (Case.index s r) (worked s t r) = 0 := fun he => by
+    unfold roundIdOf
+    rw [hRL, if_pos he]
+    exact hY0
+  rw [openRound_emitAll] at hm
+  rw [hRL] at hm h0
+  generalize roundIdOf Y (Case.index s r) (worked s t r) = k at hm h0 hk0
   obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq Y (roundOf s t r Y.s)
   obtain ⟨l1, e1, m1⟩ := emitAll_app Y (roundOf s t r Y.s)
-  obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (emitAll Y (roundOf s t r Y.s))
-  obtain ⟨l2, e2, m2⟩ := tail_app (s := s) (t := t) (r := r) (emitAll Y (roundOf s t r Y.s))
-  rw [h1, waitRead_last] at m2
+  generalize emitAll Y (roundOf s t r Y.s) = Z at hm h0 h1 e1
+  obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (withRound Z (Case.index s r) k) h0
+  obtain ⟨l2, e2, m2⟩ := tail_app (s := s) (t := t) (r := r) (withRound Z (Case.index s r) k) h0
   have hS' : Settles (afterTaken s t r) (report s t r) := by rw [report_afterTaken hv.1]; rfl
-  have hNT : NoTaskMoves s.tasks (afterTaken s t r).s.tasks := by rw [hm, hL, h1]; exact hT
-  have hs' : (afterTaken s t r).s = { { Y.s with lastEffect := L1 } with lastEffect := L } := by rw [hm, hL, h1]
-  refine ⟨afterTaken s t r, hS', ?_, ?_, ?_, ?_, hNT, ⟨l, ?_, hall, hsilence, hnotice⟩,
-    fun hN => settleFacts_of hS' (nodup_of_noTaskMoves hNT hN)⟩
-  · refine ⟨L, ev, rows, linked, ?_, hrows, hlinked⟩
-    rw [hs', hYs, hE]
+  have hZt : Z.s.tasks = Y.s.tasks := by rw [h1]
+  have hpre : (afterTaken s t r).s = { Z.s with tasks := (putTask Z.s.tasks (Case.index s r)
+      { Z.s.tasks.getD (Case.index s r) default with round := k }), lastEffect := L } := by
+    rw [hm, hL]; rfl
+  have hNT : NoTaskMoves s.tasks (afterTaken s t r).s.tasks := by
+    rw [hpre]
+    show NoTaskMoves s.tasks
+      (putTask Z.s.tasks (Case.index s r) { Z.s.tasks.getD (Case.index s r) default with round := k })
+    rw [hZt]
+    exact NoTaskMoves.round hN _ _
+  have hro : roundOf s t r (afterTaken s t r).s = roundOf s t r Y.s := by
+    rw [hm, hL, roundOf_last]
+    show roundOf s t r { Z.s with tasks := (putTask Z.s.tasks (Case.index s r)
+      { Z.s.tasks.getD (Case.index s r) default with round := k }) } = _
+    rw [roundOf_round, h1, roundOf_last]
+  have hwr : waitRead s r (afterTaken s t r).s = waitRead s r (withRound Z (Case.index s r) k).s := by
+    rw [hm, hL, waitRead_last]
+  refine ⟨afterTaken s t r, hS', ⟨⟨L, ev, rows, linked, ?_, hrows, hlinked⟩, ?_⟩, ?_, ?_, ?_, hNT,
+    ⟨l, ?_, fun f hf => ?_, hsilence, fun hT => ?_⟩, fun hN' => settleFacts_of hS' (nodup_of_noTaskMoves hNT hN')⟩
+  · rw [hpre, h1, hYs, reviewBase_s, hE]
     rfl
-  · rw [hs']; exact f6.trans k4
-  · rw [hs']; exact f2.trans k1
-  · rw [hs']; exact f3.trans k2
+  · unfold RoundOn
+    rw [if_pos hR]
+    refine ⟨k, fun he => hk0 (hro ▸ he), ?_⟩
+    rw [hpre]
+    show putTask Z.s.tasks (Case.index s r) { Z.s.tasks.getD (Case.index s r) default with round := k } = _
+    rw [hZt, hYt, putTask_round_twice, hE]
+  · rw [hpre, h1, hYs, reviewBase_s]; exact k4
+  · rw [hpre, h1, hYs, reviewBase_s]; exact k1
+  · rw [hpre, h1, hYs, reviewBase_s]; exact k2
   · unfold Same
-    have hrn := rated_nil (s := s) (t := t) (r := r) (by rw [stands_beq hR]; decide)
-    rw [hs', roundOf_last, roundOf_last, waitRead_last, waitRead_last, hm, e2, e1, hl1, k5]
-    simp only [List.map_append, m1, m2, hrn, List.nil_append, List.append_assoc]
+    rw [hro, hwr, hm, e2]
+    show (Z.effects ++ l2).map unId = _
+    rw [e1, hl1, reviewBase_effects, k5]
+    simp only [List.map_append, m1, m2, rated_nil (t := t) (by rw [stands_beq hR]; decide), List.nil_append,
+      List.append_assoc]
+  · have h' := hall f hf
+    rwa [stuckTell_clear] at h'
+  · obtain ⟨f, hf, h'⟩ := hnotice hT
+    rw [isStuckNotice_clear] at h'
+    exact ⟨f, hf, h'⟩
 
 /-- On an attesting plan, a deferred technical read whose round, as the step reads it once rule 17 took the report,
 is stuck undecided on the issue's own pull request. -/
@@ -7800,12 +8722,15 @@ theorem clause_defer_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
   have hm := afterTaken_reviewing (t := t) hc hl (rerun_of_stands h (by decide))
     (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
     (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
-  rw [settleRound_stuck hround, roundOpens_completion] at hm
+  have hout : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+      (completedRow s t r) t).outcome = .roundStuck := by
+    rw [reviewRound_reviewBase]; exact hround
+  rw [settleRound_stuck hout, roundOpens_completion, reviewRound_reviewBase] at hm
   replace hm : afterTaken s t r = readStep s t r (rateStep s t r (openRound
       (if (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).cause = .stuckMergeState then
-        tellStuckMergeState (takenSt s t r) (reviewTask s t r) (completedRow s t r)
+        tellStuckMergeState (reviewBase s t r) (reviewTask s t r) (completedRow s t r)
           (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t) byCompletion
-      else stuckRound (takenSt s t r) (reviewTask s t r) (completedRow s t r)
+      else stuckRound (reviewBase s t r) (reviewTask s t r) (completedRow s t r)
         (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t) byCompletion)
         (Case.index s r) (worked s t r))) := hm
   have hnm : (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).cause ≠ .stuckMergeState := by
@@ -7814,17 +8739,21 @@ theorem clause_defer_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
   obtain ⟨-, -, -, hpr⟩ := takenSt_fields (t := t) hc ha
   have hdef : (completedRow s t r).decision.deferred = deferredStuck s.pullRequest (ratedRow s t r) := by
     simp only [completedRow, hdr, ↓reduceIte]
-  have hso : stuckRound (takenSt s t r) (reviewTask s t r) (completedRow s t r)
-      (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t) byCompletion = takenSt s t r := by
+  have hso : stuckRound (reviewBase s t r) (reviewTask s t r) (completedRow s t r)
+      (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t) byCompletion = reviewBase s t r := by
     have h1 : ¬ (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).other > 0 := by omega
-    have h2 : ((takenSt s t r).s.pullRequest.state != "") = true := by
+    have h2 : ((reviewBase s t r).s.pullRequest.state != "") = true := by
+      rw [reviewBase_s]
+      show ((takenSt s t r).s.pullRequest.state != "") = true
       rw [hpr, hopen]; decide
     have h3 : ((completedRow s t r).decision.deferred != default) = true := by
       rw [hdef, bne_iff_ne]
       intro he
       have := congrArg DeferredStuck.record he
       exact hrec this
-    have h4 : deferredFor (completedRow s t r) (takenSt s t r).s.pullRequest = true := by
+    have h4 : deferredFor (completedRow s t r) (reviewBase s t r).s.pullRequest = true := by
+      rw [reviewBase_s]
+      show deferredFor (completedRow s t r) (takenSt s t r).s.pullRequest = true
       rw [hpr]
       simp only [deferredFor, hdef, deferredStuck, hopen, beq_self_eq_true, Bool.and_true]
       simp only [completedRow, hdr, ↓reduceIte, beq_self_eq_true, Bool.and_self]
@@ -7833,9 +8762,8 @@ theorem clause_defer_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     unfold stuckRound
     simp only [h1, h2, h3, h4, h5, byCompletion_answer, Bool.not_false, Bool.true_and, Bool.and_true, ↓reduceIte,
       Id.run_pure, Id.run_bind]
-  obtain ⟨-, k2, -, -, -, k6⟩ := takenSt_frame (t := t) hc ha
-  rw [hso, openRound_emitAll, roundList_of k6 k2 h] at hm
-  exact stays_attest hv ha (by rw [stands_beq h]; decide) (by rw [stands_beq h]; decide) (roundOf_last s t r) hm
+  rw [hso] at hm
+  exact stays_attest_round hv ha h ⟨rfl, rfl⟩ hm
 
 end
 
@@ -7843,9 +8771,10 @@ end
 
 /-! ## Attesting plans: a fail -/
 
-/-- The review's rejection of its round, recorded on the attesting plan (`rejectedAttestation`). -/
+/-- The review's rejection of its round, recorded on the attesting plan (`rejectedAttestation`), from the taken step
+with the task's round cleared (`reviewBase`). -/
 def reviewRejects (s : State) (t : Core.Time) (r : Report) : Bool × Stepping :=
-  rejectedAttestation (takenSt s t r) (reviewTask s t r) (completedRow s t r)
+  rejectedAttestation (reviewBase s t r) (reviewTask s t r) (completedRow s t r)
 
 theorem keepAttestations_attests (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation) :
     (keepAttestations st ti r kept).s.attests = st.s.attests := by
@@ -8162,17 +9091,18 @@ theorem failBase_frame (hc : Case.current s r = true) (ha : s.attests = true) :
     rw [takenSt_attests hc ha, keepAttestations_attests]; exact ha
   unfold failBase
   split
-  · obtain ⟨⟨he, hs⟩, -, -⟩ := rejectedAttestation_shape (takenSt s t r) (reviewTask s t r) (completedRow s t r)
+  · obtain ⟨⟨he, hs⟩, -, -⟩ := rejectedAttestation_shape (reviewBase s t r) (reviewTask s t r) (completedRow s t r)
     obtain ⟨k1, k2, k3, k4, k5, k6⟩ := takenSt_frame (t := t) hc ha
-    have hs' : (reviewRejects s t r).2.s = { (takenSt s t r).s with evidence := (reviewRejects s t r).2.s.evidence } :=
-      hs
-    refine ⟨?_, ?_, ?_, ?_, he.trans k5, ?_, ?_⟩
-    · rw [hs']; exact k1
-    · rw [hs']; exact k2
-    · rw [hs']; exact k3
-    · rw [hs']; exact k4
-    · rw [hs']; exact k6
-    · rw [hs']; exact hT
+    have hs' : (reviewRejects s t r).2.s =
+        { (reviewBase s t r).s with evidence := (reviewRejects s t r).2.s.evidence } := hs
+    have he' : (reviewRejects s t r).2.effects = (takenSt s t r).effects := he.trans (reviewBase_effects s t r)
+    refine ⟨?_, ?_, ?_, ?_, he'.trans k5, ?_, ?_⟩
+    · rw [hs', reviewBase_s]; exact k1
+    · rw [hs', reviewBase_s]; exact k2
+    · rw [hs', reviewBase_s]; exact k3
+    · rw [hs', reviewBase_s]; exact k4
+    · rw [hs', reviewBase_s]; exact NoTaskMoves.round k6 _ _
+    · rw [hs', reviewBase_s]; exact hT
   · obtain ⟨k1, k2, k3, k4, k5, k6⟩ := stepTaken_attests (t := t) hc ha
     refine ⟨k1, k2, k3, k4, k5, k6, ?_⟩
     unfold stepTaken
@@ -8180,15 +9110,29 @@ theorem failBase_frame (hc : Case.current s r = true) (ha : s.attests = true) :
     · exact hT
     · exact hT
 
-/-- The fail's base is rule 17's taken state on an attesting plan, a rejection's attestation kept. -/
+/-- The fail's base is rule 17's taken state on an attesting plan, a rejection's attestation kept; at a reviewer's
+completion its task's round cleared (`reviewBase`, INFRA-6532 spec R7 revised 2026-12-19). -/
 theorem failBase_attestTaken (hc : Case.current s r = true) (ha : s.attests = true) :
-    AttestTaken s t r (failBase s t r).s := by
+    AttestTakenR s t r (failBase s t r).s := by
   unfold failBase
   split
   · rename_i h
-    exact AttestTaken.evidence (takenSt_attestTaken hc ha (by rw [stands_beq h]; decide))
-      (rejectedAttestation_shape (takenSt s t r) (reviewTask s t r) (completedRow s t r)).1
-  · exact stepTaken_attestTaken hc ha
+    exact attestTakenR_review h (takenSt_attestTaken hc ha (by rw [stands_beq h]; decide))
+      (rejectedAttestation_shape (reviewBase s t r) (reviewTask s t r) (completedRow s t r)).1
+  · rename_i h
+    exact AttestTaken.toR h (stepTaken_attestTaken hc ha)
+
+/-- At a reviewer's completion the fail's base holds no round on its task: the completion cleared it (`reviewBase`). -/
+theorem failBase_round (hv : Valid s r) (ha : s.attests = true) (hR : Case.stands s r = Reviewing) :
+    ((failBase s t r).s.tasks.getD (Case.index s r) default).round = 0 := by
+  have hs : (reviewRejects s t r).2.s =
+      { (reviewBase s t r).s with evidence := (reviewRejects s t r).2.s.evidence } :=
+    (rejectedAttestation_shape (reviewBase s t r) (reviewTask s t r) (completedRow s t r)).1.2
+  unfold failBase
+  rw [if_pos hR, hs, reviewBase_s]
+  show ((putTask (takenSt s t r).s.tasks (Case.index s r)
+    { (takenSt s t r).s.tasks.getD (Case.index s r) default with round := 0 }).getD (Case.index s r) default).round = 0
+  rw [getD_putTask_self (takenSt_lt hv ha)]
 
 theorem afterTaken_failAttest (hv : Valid s r) (_ha : s.attests = true) (hnl : ¬ LateReviewed s r)
     (hF : FailedAttest s t r) :
@@ -8214,17 +9158,22 @@ theorem afterTaken_failAttest (hv : Valid s r) (_ha : s.attests = true) (hnl : �
     have hp' : (r.verdict == VerdictPass) = false := by rw [hfail]; decide
     have hf' : (r.verdict == VerdictFail) = true := by rw [hfail]; rfl
     simp only [hp', hf', Bool.false_eq_true, ↓reduceIte, failBase, failRt, failReason, hnr]
-  · have hmn : onMain (reviewTask s t r) = false := by
+  · have hrr : reviewRerun ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = false :=
+      reviewTask_rerun hv _ha h
+    have hmn : onMain ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = false := by
       cases hmn : onMain (reviewTask s t r)
-      · rfl
-      · have := rejectedAttestation_merged (st := takenSt s t r) (row := completedRow s t r) hmn
+      · exact hmn
+      · have := rejectedAttestation_merged (st := reviewBase s t r) (row := completedRow s t r) hmn
         unfold reviewRejects at hrej
         rw [this] at hrej
         cases hrej
+    have hout : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+        (completedRow s t r) t).outcome = .roundRejected := by
+      rw [reviewRound_reviewBase]; exact RoundRules.copy_outcome hround
     rw [afterTaken_reviewing hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h, stands_beq h]; decide)
       (by rw [stands_beq h]; decide) (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
-      settleRound_rejectedK hmn (reviewTask_rerun hv _ha h) (RoundRules.copy_outcome hround)]
-    have hrej' : (rejectedAttestation (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
+      settleRound_rejectedK hmn hrr hout, reviewRound_reviewBase]
+    have hrej' : (rejectedAttestation (reviewBase s t r) ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
         (completedRow s t r)).1 = true := hrej
     simp only [hrej', ↓reduceIte, failBase, failRt, failReason, h]
     rfl
@@ -8235,6 +9184,51 @@ theorem getD_at_of_noTaskMoves_base {a b : List Task} (h : NoTaskMoves a b) (i :
   simp only [List.getElem?_map, Option.map_map] at h'
   simp only [List.getD_eq_getElem?_getD]
   cases hb : b[i]? <;> cases ha : a[i]? <;> simp_all [Function.comp]
+
+/-- The return of a revocable failed input with an implementing place is a `ReturnStep` at the input's index. -/
+theorem returnInputStep_returns {q : Stepping} {id : String} (hfound : id ∈ q.s.tasks.map (·.id))
+    (t : Task) (row : Row) (carried : Handoff)
+    (hmove : (!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) ||
+      lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = false) :
+    ReturnStep q (returnInputStep q t row carried id) (taskIndex q.s.tasks id).1 id := by
+  rw [returnInputStep_moved q t row carried id hmove]
+  exact returnStep_shape hfound (returnedInput q.s id) carried (returnWhy q.s t row id) rfl rfl rfl
+
+/-- Where some input failed, the return of the inputs leaves the task at `ti` as `waitAttestation` left it: no input
+it returns stands at its index (a task that implements nothing is no input with an implementing place). -/
+theorem returnAttested_taskAt (st : Stepping) (ti : Nat) (c : Handoff)
+    (hi : ti < st.s.tasks.length) (ha : st.s.attests = true)
+    (himp : implements (st.s.tasks.getD ti default) = false)
+    (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
+    (hf : failedFor st ti ≠ []) :
+    (returnAttested st ti c).2.s.tasks.getD ti default = (waitAttestation st ti).s.tasks.getD ti default := by
+  have hfound := failedInputs_found (s := st.s) (place := (st.s.tasks.getD ti default).«at»)
+    (entry := (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) himp
+  obtain ⟨-, -, -, wids, -, -, -⟩ := waitAttestation_shape st ti hi
+  have hwline := waitAttestation_line st ti hi
+  have htells : (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti)).s.tasks =
+      (waitAttestation st ti).s.tasks :=
+    (returnAttested_tells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti)).1
+  rw [returnAttested_input_trace st ti c ha himp hin hf, returnInputTrace_loop]
+  refine (forIn_invariant_mem _ _ _
+    (fun q => ReturnShape st (waitAttestation st ti).s.tasks (failedFor st ti) q ∧
+      q.s.tasks.getD ti default = (waitAttestation st ti).s.tasks.getD ti default)
+    ⟨returnTells_shape st ti _ _ _ hi, congrArg (·.getD ti default) htells⟩ ?_).2
+  intro id hid q hq
+  have hfW : id ∈ (waitAttestation st ti).s.tasks.map (·.id) := wids ▸ hfound id hid
+  have hfq : id ∈ q.s.tasks.map (·.id) := hq.1.2.2.1 ▸ hfW
+  by_cases hc : ((!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default)) ||
+      lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
+  · show ReturnShape st (waitAttestation st ti).s.tasks (failedFor st ti) (returnInputStep q _ _ _ id) ∧ _
+    rw [returnInputStep_skipped q _ _ _ id hc]
+    exact hq
+  · have hne : (taskIndex q.s.tasks id).1 ≠ ti := by
+      intro heq
+      apply hc
+      rw [heq, hq.2, lastImplementation_line hwline, lastImplementation_of_implements himp]
+      simp
+    exact returnShape_keep hq hid hfW hne (returnInputStep_returns hfq _ _ _ (Bool.of_not_eq_true hc))
 
 /-- A failed attestation returns its inputs before the attestations settle, wherever some input failed: each
 revocable failed input goes back, and the task waits for attestation at its place (no rerun at the failing head). -/
@@ -8273,8 +9267,18 @@ theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
            id := (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s.lastEffect + 1 }]) :=
     hYE
   have hmoves := afterTaken_failAttest hv ha hnl hF
-  obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) Y
-  obtain ⟨l, hl, hl2⟩ := tail_app (s := s) (t := t) (r := r) Y
+  have hY0 : Case.stands s r = Reviewing → (Y.s.tasks.getD (Case.index s r) default).round = 0 := fun hR => by
+    have hYS' : Y.s = { (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s with
+        lastEffect := last } := hYS
+    rw [hYS']
+    show ((returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s.tasks.getD (Case.index s r)
+      default).round = 0
+    rw [returnAttested_taskAt _ _ _ hlen katt himp hin hf]
+    obtain ⟨-, -, -, -, hwt, -⟩ := waitAttestation_withdraws (failBase s t r) (Case.index s r)
+    rw [hwt, getD_set_self_proof hlen]
+    exact failBase_round hv ha hR
+  obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) Y (endsNoRound_zero hY0)
+  obtain ⟨l, hl, hl2⟩ := tail_app (s := s) (t := t) (r := r) Y (endsNoRound_zero hY0)
   refine ⟨afterTaken s t r, by rw [report_afterTaken hv.1]; rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [hmoves, hL, hYS]; exact hap.trans k3
   · rw [hmoves, hL, hYS]; exact hmat.trans k4
@@ -8331,7 +9335,8 @@ theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
 theorem returns_from {B : Stepping} {i : Nat} {rt : Int64} {reason : String}
     (hret : returnAttested B i (carried s t r) = (false, B))
     (hidx : (taskIndex B.s.tasks (B.s.tasks.getD i default).id).1 = i) (hlt : i < B.s.tasks.length)
-    (hat : (B.s.tasks.getD i default).«at» ≠ 0) (hi : i = Case.index s r) :
+    (hat : (B.s.tasks.getD i default).«at» ≠ 0) (hi : i = Case.index s r)
+    (hB0 : Case.stands s r = Reviewing → (B.s.tasks.getD i default).round = 0) :
     let pre := readStep s t r (rateStep s t r
       (returnWork B i rt (carried s t r) reason (ended s t r) (worked s t r)))
     ReturnsFrom B i rt reason s t r pre.s pre.effects := by
@@ -8342,7 +9347,7 @@ theorem returns_from {B : Stepping} {i : Nat} {rt : Int64} {reason : String}
   let T := B.s.tasks.getD (Case.index s r) default
   obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := B)
     (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
-    (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt })
+    (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt }) hB0
   unfold preSettle at he
   exact he
 
@@ -8399,6 +9404,7 @@ theorem normalReturn_of_ret (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     simp only [List.length_map] at this
     rw [this]; exact hlt
   exact returns_from hret hidx hlenB (by rw [getD_at_of_noTaskMoves_base hNT]; exact failedAttest_at hf) rfl
+    (failBase_round hv ha)
 
 theorem clause_normalReturnAttest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
     (hf : FailedAttest s t r) (hn : NormalReturnAttest s t r) : NormalReturnOutcome s t r (report s t r) := by
@@ -8522,8 +9528,11 @@ theorem clause_heldAny (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRe
       simp only [hw', Bool.false_eq_true, ↓reduceIte, emit_eq]
       rw [hq]
       simp [Same, unId, List.map_append, List.append_assoc, endE]
-  obtain ⟨⟨L, hL⟩, _, _⟩ := tail_eq (s := s) (t := t) (r := r) held
-  obtain ⟨l2, he, hmap⟩ := tail_app (s := s) (t := t) (r := r) held
+  have hheld0 : Case.stands s r = Reviewing → (held.s.tasks.getD (Case.index s r) default).round = 0 := fun hR => by
+    rw [hheldS]
+    exact (passAttested_round hlen).trans (passBase_round hv ha hR)
+  obtain ⟨⟨L, hL⟩, _, _⟩ := tail_eq (s := s) (t := t) (r := r) held (endsNoRound_zero hheld0)
+  obtain ⟨l2, he, hmap⟩ := tail_app (s := s) (t := t) (r := r) held (endsNoRound_zero hheld0)
   have hW' : ((afterTaken s t r).s.tasks.getD (Case.index s r) default).wait = WaitAttestation := by
     rw [hm', hL, hheldS]; exact hW
   have hSF : ∃ m, (report s t r).2 = (afterTaken s t r).effects ++ m ∧
@@ -8545,7 +9554,7 @@ theorem clause_heldAny (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRe
       WithdrawsAt (Case.task s r) (owedLeft s r) q.s.owed moots := ⟨hmov, hruns, hats, hwd'⟩
   refine ⟨afterTaken s t r, by rw [report_afterTaken hv.1]; rfl, ?_, ?_, ?_, ?_, hW', ⟨l, moots, ?_, hall, ?_⟩, hSF⟩
   · rw [hm', hL, hheldS]
-    exact ((HeldTaken.of_frame (passBase_attestTaken hc ha) (passAttested_heldFrame hgate)).last _).last _
+    exact ((HeldTaken.of_frameR (passBase_attestTaken hc ha) (passAttested_heldFrame hgate)).last _).last _
   · rw [hm', hL, hheldS]; exact hqS.1
   · rw [hm', hL, hheldS]; exact hqS.2.1
   · rw [hm', hL, hheldS]; exact hqS.2.2.1
@@ -8581,15 +9590,18 @@ theorem clause_reviewAttestRefused (hv : Valid s r) (ha : s.attests = true) (hnl
   have hm := afterTaken_reviewing (t := t) hc hl (rerun_of_stands h (by decide))
     (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
     (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
-  rw [settleRound_approvedK (reviewTask_rerun hv ha h) (RoundRules.copy_outcome hround)] at hm
-  have hap' : (approveAttestation (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
+  have hrr : reviewRerun ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = false :=
+    reviewTask_rerun hv ha h
+  have hout : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+      (completedRow s t r) t).outcome = .roundApproved := by
+    rw [reviewRound_reviewBase]; exact RoundRules.copy_outcome hround
+  rw [settleRound_approvedK hrr hout] at hm
+  have hap' : (approveAttestation (reviewBase s t r) ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
       (completedRow s t r)).1 = false := hap
-  have hst := (approveAttestation_shape (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
-      (completedRow s t r)).2.1 hap'
+  have hst := (approveAttestation_shape (reviewBase s t r)
+    ((reviewBase s t r).s.tasks.getD (Case.index s r) default) (completedRow s t r)).2.1 hap'
   simp only [hap', Bool.false_eq_true, ↓reduceIte, hst, roundOpens_completion] at hm
-  obtain ⟨-, k2, -, -, -, k6⟩ := takenSt_frame (t := t) hc ha
-  rw [openRound_emitAll, roundList_of k6 k2 h] at hm
-  exact stays_attest hv ha (by rw [stands_beq h]; decide) (by rw [stands_beq h]; decide) (roundOf_last s t r) hm
+  exact stays_attest_round hv ha h ⟨rfl, rfl⟩ hm
 
 end
 
@@ -8617,8 +9629,7 @@ theorem keepAttestations_onMain (st : Stepping) (ti : Nat) (r : Report) (kept : 
 theorem reviewTask_onMain (hv : Valid s r) (ha : s.attests = true) :
     onMain (reviewTask s t r) = onMain (Case.task s r) := by
   obtain ⟨hlt, _⟩ := hv.found
-  unfold reviewTask
-  rw [takenSt_attests hv.2 ha]
+  rw [reviewTask_eq (takenSt_lt hv ha), onMain_round, takenSt_attests hv.2 ha]
   exact keepAttestations_onMain _ _ _ _ hlt
 
 theorem keepAttestations_linked (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation) :
@@ -8672,30 +9683,28 @@ theorem reviewRound_taken (hv : Valid s r) (ha : s.attests = true) :
   have hstate := getD_state_of_noTaskMoves_a8 hNT (Case.index s r)
   have hat := getD_at_of_noTaskMoves_a8 hNT (Case.index s r)
   have hid := getD_id_of_noTaskMoves hNT (Case.index s r)
-  have hline : (reviewTask s t r).line = (Case.task s r).line := by
-    unfold reviewTask
+  rw [reviewTask_eq (takenSt_lt hv ha), reviewRound_round]
+  have hline : ((takenSt s t r).s.tasks.getD (Case.index s r) default).line = (Case.task s r).line := by
     rw [takenSt_attests hc ha]
     exact keepAttestations_line _ _ _ _ hlt
   have hpr := (takenSt_fields (t := t) hc ha).2.2.2
   have hlinked : (takenSt s t r).s.linked = s.linked := by
     rw [takenSt_attests hc ha, keepAttestations_linked]
     rfl
-  have hs : standing (reviewTask s t r) = standing (Case.task s r) := by
-    unfold reviewTask at hline ⊢
+  have hs : standing ((takenSt s t r).s.tasks.getD (Case.index s r) default) = standing (Case.task s r) := by
     unfold standing stepAt
     rw [hstate, hat, hline]
-  have hw : worksLinks (reviewTask s t r) = worksLinks (Case.task s r) := by
-    unfold worksLinks reviewTask at *
+  have hw : worksLinks ((takenSt s t r).s.tasks.getD (Case.index s r) default) = worksLinks (Case.task s r) := by
+    unfold worksLinks
     rw [hid, hline]
-  have hrr : (reviewTask s t r).reruns = (Case.task s r).reruns := by
-    unfold reviewTask
+  have hrr : ((takenSt s t r).s.tasks.getD (Case.index s r) default).reruns = (Case.task s r).reruns := by
     rw [takenSt_attests hc ha]
     exact keepAttestations_reruns _ _ _ _ hlt
-  have hrp : rolePlace (reviewTask s t r) Reviewer = rolePlace (Case.task s r) Reviewer := by
-    unfold reviewTask at hline ⊢
+  have hrp : rolePlace ((takenSt s t r).s.tasks.getD (Case.index s r) default) Reviewer =
+      rolePlace (Case.task s r) Reviewer := by
     unfold rolePlace stepAt
     rw [hat, hline]
-  have hst : roundStands (reviewTask s t r) = roundStands (Case.task s r) := by
+  have hst : roundStands ((takenSt s t r).s.tasks.getD (Case.index s r) default) = roundStands (Case.task s r) := by
     simp only [roundStands, reviewRerun, hs, hrr, hrp]
   unfold round reviewRound
   simp only [hs, hpr, hlinked, hw, hst]
@@ -8709,15 +9718,16 @@ theorem roundRule_taken (hv : Valid s r) (ha : s.attests = true) :
 
 /-- R6 on an attesting plan (N4, LEGION 2026-12-17 23:05Z, confirmed 2026-12-18 07:39Z; the on-main fact `onMain`,
 00:51Z and 03:00Z; R7: "its step passes"): the rejected review round of a task whose work is on main tells the reviewer
-once that the failure is main's (`TellsOnly`), from rule 17's taken step, and then its step passes as an attesting pass
-does: where the merge's gate lets it through (`passAttested`), `T` moves on from the stepping the gate leaves, as clause
-7 states; where the gate holds, the stepping before the settle is the gate's but for the last effect id, `T` waits for
-its attestation, and its effects are the closes, the reviewer's tell, the gate's tells and reads, the moots of the
-starts its wait withdraws (`WithdrawsAt`), the held pass's end and the round's wait on GitHub, as `HeldAnyOutcome`
-states them; then the attestations settle. -/
+once that the failure is main's (`TellsOnly`), from rule 17's taken step with its task's round cleared (`reviewBase`,
+INFRA-6532 spec R7 revised 2026-12-19), and then its step passes as an attesting pass does: where the merge's gate lets
+it through (`passAttested`), `T` moves on from the stepping the gate leaves, as clause 7 states; where the gate holds,
+the stepping before the settle is the gate's but for the last effect id, `T` waits for its attestation, and its effects
+are the closes, the reviewer's tell, the gate's tells and reads, the moots of the starts its wait withdraws
+(`WithdrawsAt`), the held pass's end and the round's wait on GitHub, as `HeldAnyOutcome` states them; then the
+attestations settle. -/
 def MovesOnMainAttestWith (S : Stepping → State × List Effect → Prop) (s : State) (t : Core.Time) (r : Report)
     (out : State × List Effect) : Prop :=
-  ∃ X pre : Stepping, TellsOnly (takenSt s t r) X ∧ S pre out ∧
+  ∃ X pre : Stepping, TellsOnly (reviewBase s t r) X ∧ S pre out ∧
     ((passAttested X (Case.index s r)).1 = false →
       AdvancesFrom (passAttested X (Case.index s r)).2
         ((passAttested X (Case.index s r)).2.s.tasks.getD (Case.index s r) default) s t r pre.s pre.effects) ∧
@@ -8746,35 +9756,47 @@ theorem clause_mergedRejected_attest (hv : Valid s r) (ha : s.attests = true) (h
   have hA := afterTaken_reviewing (t := t) hc hl (rerun_of_stands h (by decide))
     (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
     (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
-  have hout : (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome = .roundRejected := by
+  have hmn : onMain ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = true :=
+    (reviewTask_onMain hv ha).trans hmain
+  have hrr : reviewRerun ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = false :=
+    reviewTask_rerun hv ha h
+  have hout : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+      (completedRow s t r) t).outcome = .roundRejected := by
+    rw [reviewRound_reviewBase]
+    show (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome = _
     rw [reviewRound_taken hv ha]; exact RoundRules.copy_outcome hround
-  rw [settleRound_mergedRejected (by exact (reviewTask_onMain hv ha).trans hmain) (reviewTask_rerun hv ha h)
-    (by exact hout)] at hA
-  have hT := tellRejection_shape (takenSt s t r) (reviewTask s t r) (completedRow s t r)
+  rw [settleRound_mergedRejected hmn hrr hout, reviewRound_reviewBase] at hA
+  have hT := tellRejection_shape (reviewBase s t r) (reviewTask s t r) (completedRow s t r)
     (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).other
   replace hA : afterTaken s t r = readStep s t r (rateStep s t r (moveOn
-      (tellRejection (takenSt s t r) (reviewTask s t r) (completedRow s t r)
+      (tellRejection (reviewBase s t r) (reviewTask s t r) (completedRow s t r)
         (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).other)
       (Case.index s r) (carried s t r) (ended s t r) (worked s t r))) := hA
-  generalize tellRejection (takenSt s t r) (reviewTask s t r) (completedRow s t r)
+  generalize tellRejection (reviewBase s t r) (reviewTask s t r) (completedRow s t r)
     (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).other = X at hA hT
   obtain ⟨⟨told, last, hs⟩, ⟨msgs, he, hmsgs⟩, -⟩ := id hT
   obtain ⟨-, k2, -, -, k5, k6⟩ := takenSt_frame (t := t) hc ha
-  have hXids : X.s.tasks.map (·.id) = s.tasks.map (·.id) := by rw [hs]; exact ids_of_noTaskMoves k6
+  have hlt' := takenSt_lt (t := t) hv ha
+  have hXt : X.s.tasks = putTask (takenSt s t r).s.tasks (Case.index s r)
+      { (takenSt s t r).s.tasks.getD (Case.index s r) default with round := 0 } := by
+    rw [hs, reviewBase_s]
+  have hXids : X.s.tasks.map (·.id) = s.tasks.map (·.id) := by
+    rw [hXt]; exact ids_of_noTaskMoves (NoTaskMoves.round k6 _ _)
+  have hlen : Case.index s r < X.s.tasks.length := by
+    have := congrArg List.length hXids
+    simp only [List.length_map] at this
+    rw [this]; exact hlt
+  have hX0 : ((passAttested X (Case.index s r)).2.s.tasks.getD (Case.index s r) default).round = 0 := by
+    rw [passAttested_round hlen, hXt, getD_putTask_self hlt']
   refine ⟨X, afterTaken s t r, hT, by rw [report_afterTaken hv.1]; rfl, fun hg => ?_, fun hg => ?_⟩
-  · exact advancesFrom_through hv (((passAttested_frameAt _ _).2.1).trans hXids) hg hA
-  · have hlen : Case.index s r < X.s.tasks.length := by
-      have := congrArg List.length hXids
-      simp only [List.length_map] at this
-      rw [this]; exact hlt
-    have hW := passAttested_held_wait hlen hg
+  · exact advancesFrom_through hv (((passAttested_frameAt _ _).2.1).trans hXids) hg (fun _ => hX0) hA
+  · have hW := passAttested_held_wait hlen hg
     obtain ⟨M, hF, hP, hlM, hidM, hatM⟩ := passAttested_held hlen hg
     obtain ⟨f1, f2, f3, f4, f5, l, hl1, hall⟩ := hF
     obtain ⟨moots, hme, hwd, -, -, -⟩ := waitAttestation_withdraws M (Case.index s r)
-    have hXt : X.s.tasks = (takenSt s t r).s.tasks := by rw [hs]
-    have hXo : X.s.owed = owedLeft s r := by rw [hs]; exact k2
+    have hXo : X.s.owed = owedLeft s r := by rw [hs, reviewBase_s]; exact k2
     have hwait : (X.s.tasks.getD (Case.index s r) default).wait = (Case.task s r).wait := by
-      rw [hXt]; exact getD_wait_of_noTaskMoves k6 _
+      rw [hXt, getD_putTask_self hlt']; exact getD_wait_of_noTaskMoves k6 _
     rw [moveOn_held hg, workedEnd_worked, hwait] at hA
     let q := (passAttested X (Case.index s r)).2
     let endE := endStepOf { worked s t r with result := ResultPassed }
@@ -8794,7 +9816,7 @@ theorem clause_mergedRejected_attest (hv : Valid s r) (ha : s.attests = true) (h
     have hheldE : Same held.effects (closes s r ++ msgs ++ l ++ moots ++ heldPassEnd s t r) := by
       have hq : q.effects = closes s r ++ msgs ++ l ++ moots := by
         show (passAttested X (Case.index s r)).2.effects = _
-        rw [hP, hme, hl1, he, k5]
+        rw [hP, hme, hl1, he, reviewBase_effects, k5]
       by_cases hw : ((Case.task s r).wait == WaitAttestation) = true
       · dsimp only [held, heldPassEnd]
         simp only [hw, ↓reduceIte, List.append_nil]
@@ -8805,8 +9827,9 @@ theorem clause_mergedRejected_attest (hv : Valid s r) (ha : s.attests = true) (h
         simp only [hw', Bool.false_eq_true, ↓reduceIte, emit_eq]
         rw [hq]
         simp [Same, unId, List.map_append, List.append_assoc, endE]
-    obtain ⟨⟨L, hL⟩, _, _⟩ := tail_eq (s := s) (t := t) (r := r) held
-    obtain ⟨l2, he2, hmap⟩ := tail_app (s := s) (t := t) (r := r) held
+    have hheld0 : (held.s.tasks.getD (Case.index s r) default).round = 0 := by rw [hheldS]; exact hX0
+    obtain ⟨⟨L, hL⟩, _, _⟩ := tail_eq (s := s) (t := t) (r := r) held (endsNoRound_zero fun _ => hheld0)
+    obtain ⟨l2, he2, hmap⟩ := tail_app (s := s) (t := t) (r := r) held (endsNoRound_zero fun _ => hheld0)
     have hqP : q = waitAttestation M (Case.index s r) := hP
     refine ⟨⟨L, ?_⟩, ?_, msgs, l, moots, hmsgs, ?_, hall, ?_⟩
     · rw [hm', hL, hheldS]
@@ -8817,7 +9840,7 @@ theorem clause_mergedRejected_attest (hv : Valid s r) (ha : s.attests = true) (h
     · rw [hm', hL, hheldS]
       show WithdrawsAt (Case.task s r) (owedLeft s r) q.s.owed moots
       rw [hqP, ← hXo, ← f2]
-      rw [hXt] at hidM hatM
+      rw [hXt, getD_putTask_self hlt'] at hidM hatM
       exact hwd.congr ((getD_id_of_noTaskMoves k6 _).symm.trans hidM.symm)
         ((getD_at_of_noTaskMoves0 k6 _).symm.trans hatM.symm)
 
@@ -8849,25 +9872,20 @@ theorem clause_reviewRejectRefused (hv : Valid s r) (ha : s.attests = true) (hnl
   have hm := afterTaken_reviewing (t := t) hc hl (rerun_of_stands h (by decide))
     (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
     (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
-  rw [settleRound_rejectedK (by exact (reviewTask_onMain hv ha).trans hmain) (reviewTask_rerun hv ha h)
-    (RoundRules.copy_outcome hround), roundOpens_completion] at hm
-  have hrej' : (rejectedAttestation (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
+  have hmn : onMain ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = false :=
+    (reviewTask_onMain hv ha).trans hmain
+  have hrr : reviewRerun ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = false :=
+    reviewTask_rerun hv ha h
+  have hout : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+      (completedRow s t r) t).outcome = .roundRejected := by
+    rw [reviewRound_reviewBase]; exact RoundRules.copy_outcome hround
+  rw [settleRound_rejectedK hmn hrr hout, roundOpens_completion] at hm
+  have hrej' : (rejectedAttestation (reviewBase s t r) ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
       (completedRow s t r)).1 = false := hrej
-  have hsame := (rejectedAttestation_shape (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
-      (completedRow s t r)).2.1 hrej'
+  have hsame := (rejectedAttestation_shape (reviewBase s t r)
+    ((reviewBase s t r).s.tasks.getD (Case.index s r) default) (completedRow s t r)).2.1 hrej'
   simp only [hrej', Bool.false_eq_true, ↓reduceIte, hsame] at hm
-  obtain ⟨k1, k2, -, k4, k5, k6⟩ := takenSt_frame (t := t) hc ha
-  have hT := tellRejection_shape (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
-    (completedRow s t r) (reviewRound (takenSt s t r).s ((takenSt s t r).s.tasks.getD (Case.index s r) default)
-      (completedRow s t r) t).other
-  obtain ⟨⟨told, last, hs⟩, -, -⟩ := id hT
-  have hNY : NoTaskMoves s.tasks (tellRejection (takenSt s t r)
-      ((takenSt s t r).s.tasks.getD (Case.index s r) default) (completedRow s t r)
-      (reviewRound (takenSt s t r).s ((takenSt s t r).s.tasks.getD (Case.index s r) default)
-        (completedRow s t r) t).other).s.tasks := by rw [hs]; exact k6
-  rw [openRound_emitAll, roundList_of hNY (by rw [hs]; exact k2) h] at hm
-  exact stays_told_attest_from hv (by rw [stands_beq h]; decide) k1 k2
-    (takenSt_attestTaken hc ha (by rw [stands_beq h]; decide)) k4 k5 k6 hT hm
+  exact stays_told_attest_round hv ha h (tellRejection_shape _ _ _ _) hm
 
 end
 
@@ -9078,19 +10096,20 @@ def RerunOutcomeWith (S : Stepping → State × List Effect → Prop) (s : State
     (phaseOf s r = Reviewing →
       let T := (takenSt s t r).s.tasks.getD (Case.index s r) default
       let rd := reviewRound (takenSt s t r).s T (completedRow s t r) t
-      (reviewRerun T = false → pre.s.tasks = (takenSt s t r).s.tasks) ∧
+      (reviewRerun T = false → RoundSet (takenSt s t r).s.tasks pre.s.tasks (Case.index s r)) ∧
       (reviewRerun T = true → rd.outcome = .roundApproved →
-        RerunPassesFrom (takenSt s t r) (Case.index s r) (rolePlace T Reviewer) (worked s t r) pre) ∧
+        RerunPassesFrom (reviewBase s t r) (Case.index s r) (rolePlace T Reviewer) (worked s t r) pre) ∧
       (reviewRerun T = true → rd.outcome = .roundRejected → onMain T = true →
-        ∃ X, TellsOnly (takenSt s t r) X ∧
+        ∃ X, TellsOnly (reviewBase s t r) X ∧
           RerunPassesFrom X (Case.index s r) (rolePlace T Reviewer) (worked s t r) pre) ∧
       (reviewRerun T = true → rd.outcome = .roundRejected → onMain T = false →
-        (rejectedAttestation (takenSt s t r) T (completedRow s t r)).1 = true →
+        (reviewRejects s t r).1 = true →
         (s.tasks.map (·.id)).Nodup → RerunReturns (Case.index s r) pre) ∧
       (reviewRerun T = true → rd.outcome = .roundRejected → onMain T = false →
-        (rejectedAttestation (takenSt s t r) T (completedRow s t r)).1 = false →
-        pre.s.tasks = (takenSt s t r).s.tasks) ∧
-      (rd.outcome ≠ .roundApproved → rd.outcome ≠ .roundRejected → pre.s.tasks = (takenSt s t r).s.tasks))
+        (reviewRejects s t r).1 = false →
+        RoundSet (takenSt s t r).s.tasks pre.s.tasks (Case.index s r)) ∧
+      (rd.outcome ≠ .roundApproved → rd.outcome ≠ .roundRejected →
+        RoundSet (takenSt s t r).s.tasks pre.s.tasks (Case.index s r)))
 
 /-- `RerunOutcomeWith` with the copy's settle (`Settles`). -/
 abbrev RerunOutcome := RerunOutcomeWith Settles
@@ -9116,10 +10135,72 @@ theorem rerunPassed_passes {B Y : Stepping} {i : Nat} {p : Int64} {w : StepRecor
     exact ⟨ht, he⟩
 
 theorem waitOnGitHub_prefix (st : Stepping) (ti : Nat) : st.effects <+: (waitOnGitHub st ti).effects := by
+  have he : st.effects <+: (endRound st ti).effects := by
+    unfold endRound
+    dsimp only
+    split
+    · exact Rows.ext_emit _ _ (List.prefix_refl _)
+    · exact List.prefix_refl _
   unfold waitOnGitHub
+  dsimp only
   split
-  · exact Rows.ext_emit _ _ (List.prefix_refl _)
-  · exact List.prefix_refl _
+  · exact Rows.ext_emit _ _ he
+  · exact he
+
+/-- Where its task holds no round, the round's wait on GitHub ends none: it writes no task. -/
+theorem waitOnGitHub_tasks_zero {X : Stepping} {ti : Nat} (h : (X.s.tasks.getD ti default).round = 0) :
+    (waitOnGitHub X ti).s.tasks = X.s.tasks := by
+  have he : endRound X ti = X := by
+    unfold endRound
+    dsimp only
+    rw [if_neg (by rw [h]; simp)]
+  unfold waitOnGitHub
+  dsimp only
+  rw [he]
+  split <;> rfl
+
+/-- The round's wait on GitHub keeps the reruns of its task: it writes at most its round. -/
+theorem waitOnGitHub_reruns (X : Stepping) (ti : Nat) :
+    ((waitOnGitHub X ti).s.tasks.getD ti default).reruns = (X.s.tasks.getD ti default).reruns := by
+  obtain ⟨y, hy⟩ := (C5Reach.waitOnGitHub_tasks X ti).getD ti
+  rw [hy]
+
+/-- A stale step's pass keeps the round of its task. -/
+theorem rerunPassed_round {B : Stepping} {i : Nat} {p : Int64} {w : StepRecord} (hi : i < B.s.tasks.length) :
+    ((rerunPassed B i p w).s.tasks.getD i default).round = (B.s.tasks.getD i default).round := by
+  unfold rerunPassed
+  by_cases hc : ((B.s.tasks.getD i default).reruns.head? != some p) = true
+  · simp only [Id.run_pure, Id.run_bind, hc, ↓reduceIte]
+  · simp only [Id.run_pure, Id.run_bind, hc, Bool.false_eq_true, ↓reduceIte]
+    rw [Rows.tellMerger_tasks, Rows.oweRerun_tasks]
+    show ((putTask B.s.tasks i _).getD i default).round = _
+    rw [getD_putTask_self hi]
+
+theorem roundSet_roundOpens {a : List Task} {X : Stepping} {ti : Nat} (h : X.s.tasks = a) (by_ : String)
+    (w : StepRecord) : RoundSet a (roundOpens X ti by_ w).s.tasks ti := by
+  rw [← h]
+  exact C5Reach.roundOpens_tasks X ti by_ w
+
+/-- A round neither approved nor rejected moves no task: it writes at most the round of its task (`roundOpens`). -/
+theorem settleRound_roundSet {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time} {c : Handoff}
+    {n : Notice} {w : StepRecord}
+    (h1 : (reviewRound st.s (st.s.tasks.getD ti default) row at').outcome ≠ .roundApproved)
+    (h2 : (reviewRound st.s (st.s.tasks.getD ti default) row at').outcome ≠ .roundRejected) :
+    RoundSet st.s.tasks (settleRound st ti row by_ at' c n w).s.tasks ti := by
+  unfold settleRound
+  dsimp only [Id.run, pure, bind]
+  generalize hrd : reviewRound st.s (st.s.tasks.getD ti default) row at' = rd at h1 h2
+  obtain ⟨o, c', hd, oth, b⟩ := rd
+  cases o <;> simp_all <;> first
+    | exact C5Reach.roundOpens_tasks _ _ _ _
+    | (split
+       · exact roundSet_roundOpens (C5Reach.tellStuckMergeState_tasks _ _ _ _ _) _ _
+       · exact roundSet_roundOpens (C5Reach.stuckRound_tasks _ _ _ _ _) _ _)
+
+theorem rolePlace_round (T : Task) (k : Int64) (role : String) :
+    rolePlace { T with round := k } role = rolePlace T role := rfl
+
+theorem reviewRerun_round (T : Task) (k : Int64) : reviewRerun { T with round := k } = reviewRerun T := rfl
 
 theorem rerunTaken_tasks : (rerunTaken s t r).s.tasks = (takenSt s t r).s.tasks := by
   unfold rerunTaken
@@ -9132,13 +10213,15 @@ theorem takenSt_ids (hc : Case.current s r = true) :
     simp only [hc, ha, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind, closeOwed_eq, spend]
   · exact ids_of_noTaskMoves (takenSt_frame (t := t) hc ha).2.2.2.2.2
 
-/-- The task the review round reads stands where the report's task stands, on either kind of plan. -/
-theorem reviewTask_standing' (hv : Valid s r) : standing (reviewTask s t r) = standing (Case.task s r) := by
+/-- Rule 17's taken task stands where the report's task stands, on either kind of plan. -/
+theorem takenTask_standing (hv : Valid s r) :
+    standing ((takenSt s t r).s.tasks.getD (Case.index s r) default) = standing (Case.task s r) := by
   cases ha : s.attests
-  · unfold reviewTask takenSt
+  · unfold takenSt
     simp only [hv.2, ha, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind, closeOwed_eq,
       spend]
-  · exact reviewTask_standing hv ha
+  · exact (standing_round _ 0).symm.trans
+      ((congrArg standing (reviewTask_eq (t := t) (takenSt_lt hv ha))).symm.trans (reviewTask_standing hv ha))
 
 /-- R5: the report of a stale step that runs again in place at its task's merge, on either kind of plan. -/
 theorem clause_rerun (hv : Valid s r) (hnl : ¬ LateReviewed s r) (hr : Case.rerun s r = true) :
@@ -9197,67 +10280,92 @@ theorem clause_rerun (hv : Valid s r) (hnl : ¬ LateReviewed s r) (hr : Case.rer
     rw [afterTaken_rerun_implementing hl hr h1 h2]
     simp only [hg, ↓reduceIte]
     rfl
-  · rw [afterTaken_rerun_review hl hr (by rw [hR]; decide)]
+  · rw [afterTaken_rerun_review hl hr (by rw [hR]; decide),
+      show clearRound (takenSt s t r) (Case.index s r) = reviewBase s t r from rfl]
     dsimp only
-    generalize hT : (takenSt s t r).s.tasks.getD (Case.index s r) default = T
-    have hW : ∀ X : Stepping, (waitOnGitHub X (Case.index s r)).s.tasks = X.s.tasks := fun X =>
-      C5Reach.waitOnGitHub_tasks X _
-    have hWP : ∀ X : Stepping, X.effects <+: (waitOnGitHub X (Case.index s r)).effects := fun X =>
-      waitOnGitHub_prefix X _
-    have hrej := (rejectedAttestation_shape (takenSt s t r) T (completedRow s t r)).1
-    have hrt : (rejectedAttestation (takenSt s t r) T (completedRow s t r)).2.s.tasks = (takenSt s t r).s.tasks := by
-      rw [hrej.2]
+    have hBR : RoundSet (takenSt s t r).s.tasks (reviewBase s t r).s.tasks (Case.index s r) :=
+      clearRound_tasks _ _
+    have hBlen : Case.index s r < (reviewBase s t r).s.tasks.length := by rw [hBR.length]; exact hlen
+    have hNB : (s.tasks.map (·.id)).Nodup → ((reviewBase s t r).s.tasks.map (·.id)).Nodup := fun hN => by
+      rw [hBR.ids, hids]; exact hN
+    have hrej := (rejectedAttestation_shape (reviewBase s t r)
+      ((reviewBase s t r).s.tasks.getD (Case.index s r) default) (completedRow s t r)).1
+    have hrt : (rejectedAttestation (reviewBase s t r) ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+        (completedRow s t r)).2.s.tasks = (reviewBase s t r).s.tasks := by rw [hrej.2]
+    have hBT : (reviewBase s t r).s.tasks.getD (Case.index s r) default =
+        { (takenSt s t r).s.tasks.getD (Case.index s r) default with round := 0 } := getD_putTask_self hlen
+    generalize hT : (takenSt s t r).s.tasks.getD (Case.index s r) default = T at hBT ⊢
+    have hX0 : ∀ X : Stepping, X.s.tasks = (reviewBase s t r).s.tasks → ∀ p,
+        ((rerunPassed X (Case.index s r) p (worked s t r)).s.tasks.getD (Case.index s r) default).round = 0 :=
+      fun X hX p => by rw [rerunPassed_round (by rw [hX]; exact hBlen), hX, hBT]
     refine ⟨fun hrr => ?_, fun hrr ho => ?_, fun hrr ho hm => ?_, fun hrr ho hm hj hN => ?_,
       fun hrr ho hm hj => ?_, fun h1 h2 => ?_⟩
-    · rw [hW]
-      unfold settleRound
-      dsimp only [Id.run, pure, bind]
-      rw [hT]
-      have hrd : (reviewRound (takenSt s t r).s T (completedRow s t r) t) = default := by
-        unfold reviewRound roundStands
-        have hsm : (standing T == Reviewing) = false := by
-          have h1 : standing T = Merging := by
-            rw [← hT]
-            exact (reviewTask_standing' (t := t) hv).trans (rerun_stands hr)
-          rw [h1]
-          decide
-        simp [hsm, hrr]
-      rw [hrd]
-      simp only [show (default : Round).outcome = RoundOutcome.roundOpen from rfl,
-        show (RoundOutcome.roundOpen == RoundOutcome.roundRejected) = false from rfl,
-        show (RoundOutcome.roundOpen == RoundOutcome.roundApproved) = false from rfl,
-        show (RoundOutcome.roundOpen == RoundOutcome.roundStuck) = false from rfl, Bool.false_eq_true, ↓reduceIte]
-      exact C5Reach.roundOpens_tasks _ _ _ _
-    · rw [← hT] at hrr ho
-      rw [← hT, settleRound_rerunApproved hrr ho]
-      exact rerunPassed_passes (hW _) (hWP _)
-    · rw [← hT] at hrr ho hm
-      rw [← hT, settleRound_rerunMergedRejected hm hrr ho]
-      exact ⟨_, tellRejection_shape _ _ _ _, rerunPassed_passes (hW _) (hWP _)⟩
-    · rw [← hT] at hrr ho hm hj
-      rw [← hT] at hrej hrt
-      rw [settleRound_rerunRejected hm hrr ho]
-      simp only [hj, ↓reduceIte]
+    · have hrd : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+          (completedRow s t r) t).outcome = .roundOpen := by
+        rw [hBT, reviewRound_reviewBase, reviewRound_round]
+        have hrd0 : reviewRound (takenSt s t r).s T (completedRow s t r) t = default := by
+          unfold reviewRound roundStands
+          have hsm : (standing T == Reviewing) = false := by
+            have h1 : standing T = Merging := by
+              rw [← hT]
+              exact (takenTask_standing (t := t) hv).trans (rerun_stands hr)
+            rw [h1]
+            decide
+          simp [hsm, hrr]
+        exact (congrArg Round.outcome hrd0).trans rfl
+      exact hBR.trans (RoundSet.trans (settleRound_roundSet (by rw [hrd]; decide) (by rw [hrd]; decide))
+        (C5Reach.waitOnGitHub_tasks _ _))
+    · have hrr' : reviewRerun ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = true := by
+        rw [hBT, reviewRerun_round]; exact hrr
+      have ho' : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+          (completedRow s t r) t).outcome = .roundApproved := by
+        rw [hBT, reviewRound_reviewBase, reviewRound_round]; exact ho
+      rw [settleRound_rerunApproved hrr' ho', hBT, rolePlace_round]
+      exact rerunPassed_passes (waitOnGitHub_tasks_zero (hX0 _ rfl _)) (waitOnGitHub_prefix _ _)
+    · have hrr' : reviewRerun ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = true := by
+        rw [hBT, reviewRerun_round]; exact hrr
+      have ho' : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+          (completedRow s t r) t).outcome = .roundRejected := by
+        rw [hBT, reviewRound_reviewBase, reviewRound_round]; exact ho
+      have hm' : onMain ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = true := by
+        rw [hBT, onMain_round]; exact hm
+      rw [settleRound_rerunMergedRejected hm' hrr' ho', hBT, rolePlace_round]
+      exact ⟨_, tellRejection_shape _ _ _ _, rerunPassed_passes
+        (waitOnGitHub_tasks_zero (hX0 _ (tellRejection_tasks _ _ _ _) _)) (waitOnGitHub_prefix _ _)⟩
+    · have hrr' : reviewRerun ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = true := by
+        rw [hBT, reviewRerun_round]; exact hrr
+      have ho' : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+          (completedRow s t r) t).outcome = .roundRejected := by
+        rw [hBT, reviewRound_reviewBase, reviewRound_round]; exact ho
+      have hm' : onMain ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = false := by
+        rw [hBT, onMain_round]; exact hm
+      have hj' : (rejectedAttestation (reviewBase s t r) ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+          (completedRow s t r)).1 = true := hj
+      rw [settleRound_rerunRejected hm' hrr' ho']
+      simp only [hj', ↓reduceIte]
       unfold RerunReturns
-      rw [hW]
-      exact MergeKept.returnWork_cleared _ _ _ _ _ _ _ (hN' _ hrt hN) (by rw [hrt]; exact hlen)
-    · rw [← hT] at hrr ho hm hj
-      rw [← hT] at hrej hrt
-      rw [settleRound_rerunRejected hm hrr ho]
-      simp only [hj, Bool.false_eq_true, ↓reduceIte]
-      rw [hW, C5Reach.roundOpens_tasks, tellRejection_tasks, hrt]
-    · rw [hW]
-      unfold settleRound
-      dsimp only [Id.run, pure, bind]
-      rw [hT]
-      have h1' : (reviewRound (takenSt s t r).s T (completedRow s t r) t).outcome ≠ .roundApproved := h1
-      have h2' : (reviewRound (takenSt s t r).s T (completedRow s t r) t).outcome ≠ .roundRejected := h2
-      generalize hrd : reviewRound (takenSt s t r).s T (completedRow s t r) t = rd at h1' h2'
-      obtain ⟨o, c, hd, oth, b⟩ := rd
-      cases o <;> simp_all <;> first
-        | exact C5Reach.roundOpens_tasks _ _ _ _
-        | (split <;> simp only [C5Reach.roundOpens_tasks, C5Reach.tellStuckMergeState_tasks,
-            C5Reach.stuckRound_tasks])
+      rw [waitOnGitHub_reruns]
+      exact MergeKept.returnWork_cleared _ _ _ _ _ _ _ (by rw [hrt]; exact hNB hN) (by rw [hrt]; exact hBlen)
+    · have hrr' : reviewRerun ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = true := by
+        rw [hBT, reviewRerun_round]; exact hrr
+      have ho' : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+          (completedRow s t r) t).outcome = .roundRejected := by
+        rw [hBT, reviewRound_reviewBase, reviewRound_round]; exact ho
+      have hm' : onMain ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = false := by
+        rw [hBT, onMain_round]; exact hm
+      have hj' : (rejectedAttestation (reviewBase s t r) ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+          (completedRow s t r)).1 = false := hj
+      rw [settleRound_rerunRejected hm' hrr' ho']
+      simp only [hj', Bool.false_eq_true, ↓reduceIte]
+      exact hBR.trans ((roundSet_roundOpens ((tellRejection_tasks _ _ _ _).trans hrt) _ _).trans
+        (C5Reach.waitOnGitHub_tasks _ _))
+    · have h1' : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+          (completedRow s t r) t).outcome ≠ .roundApproved := by
+        rw [hBT, reviewRound_reviewBase, reviewRound_round]; exact h1
+      have h2' : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
+          (completedRow s t r) t).outcome ≠ .roundRejected := by
+        rw [hBT, reviewRound_reviewBase, reviewRound_round]; exact h2
+      exact hBR.trans (RoundSet.trans (settleRound_roundSet h1' h2') (C5Reach.waitOnGitHub_tasks _ _))
 end
 
 
@@ -9776,10 +10884,12 @@ def conflicting : State :=
     pullRequest := { (reviewing default).pullRequest with conflictingHead := "h2" } }
 
 /-- Group 3: the reviewer's completion at the conflicting head defers a technical read; its round is stuck undecided
-on the issue's own pull request, so the step opens the round (LEGION 2026-12-17 23:07Z) and reads the merge state. -/
+on the issue's own pull request and waits on GitHub's merge state, so the step reads the merge state and asks no round
+(INFRA-6532 spec R7 revised 2026-12-19: a round that waits on GitHub holds no obligation; changed by that rule from
+`[EffectRound, EffectReadMergeState]`). -/
 theorem valid_report_advances_coverage_13 :
     Valid conflicting reviewer ∧ DeferredRound conflicting 200 reviewer ∧
-    ((step conflicting (NewReport 200 reviewer)).2.map fun f => f.kind) = [EffectRound, EffectReadMergeState] := by
+    ((step conflicting (NewReport 200 reviewer)).2.map fun f => f.kind) = [EffectReadMergeState] := by
   decide
 
 /-- Group 4: on the attesting plan `gated`, the tester's valid pass at the last step of a task that merges is held
@@ -9855,12 +10965,13 @@ theorem valid_report_advances_coverage_19 :
   decide +kernel
 
 /-- Clause 21: on an attesting plan, the reviewer's completion at the head GitHub reports conflicting defers a
-technical read, so the step opens the round (LEGION 2026-12-17 23:07Z) and reads the merge state. -/
+technical read, so the step reads the merge state; the round waits on GitHub and asks no round (INFRA-6532 spec R7
+revised 2026-12-19; changed by that rule from `[EffectRound, EffectReadMergeState]`). -/
 theorem valid_report_advances_coverage_21 :
     Valid { conflicting with attests := true } reviewer ∧ ¬ LateReviewed { conflicting with attests := true } reviewer ∧
     DeferredRoundAttest { conflicting with attests := true } 200 reviewer ∧
     ((step { conflicting with attests := true } (NewReport 200 reviewer)).2.map fun f => f.kind) =
-      [EffectRound, EffectReadMergeState] := by
+      [EffectReadMergeState] := by
   decide +kernel
 
 /-- An attesting task `d` tests input `a`, which passed after implementation and testing. -/
@@ -9936,28 +11047,32 @@ def reviewHeadGap : State :=
 
 def reviewHeadGapReport : Report := { reviewer with task := "d", commit := "h1" }
 
-/-- Clause 26: a valid approved review whose input attestation does not hold. -/
+/-- Clause 26: a valid approved review whose input attestation does not hold: the round opens, and the settle rejoins
+`d`, whose join is not current, which moots the round it just opened (`rejoinAttester`, INFRA-6532 spec R7 revised
+2026-12-19; changed by that rule from `[EffectRound, EffectReadInputs, EffectJoin]`). -/
 theorem valid_report_advances_coverage_26 :
     Valid reviewHeadGap reviewHeadGapReport ∧ Passing reviewHeadGap 200 reviewHeadGapReport ∧
     ¬ LateReviewed reviewHeadGap reviewHeadGapReport ∧
     ReviewAttestRefused reviewHeadGap 200 reviewHeadGapReport ∧
     ¬ PassingStep reviewHeadGap 200 reviewHeadGapReport ∧
     ((step reviewHeadGap (NewReport 200 reviewHeadGapReport)).2.map (·.kind)) =
-      [EffectRound, EffectReadInputs, EffectJoin] := by
+      [EffectRound, EffectReadInputs, EffectMoot, EffectJoin] := by
   decide +kernel
 
 /-- The same heads and inputs, but the reviewer requests changes at h2. -/
 def rejectHeadGap : State := { reviewHeadGap with rows :=
   [{ (default : Row) with task := "d", place := 1, role := Reviewer, decision := changes }] }
 
-/-- Clause 27: a valid rejected review whose input rejection does not hold. -/
+/-- Clause 27: a valid rejected review whose input rejection does not hold: the round opens, and the settle's rejoin of
+`d` moots it (INFRA-6532 spec R7 revised 2026-12-19; changed by that rule from
+`[EffectRound, EffectReadInputs, EffectJoin]`). -/
 theorem valid_report_advances_coverage_27 :
     Valid rejectHeadGap reviewHeadGapReport ∧ Failed rejectHeadGap 200 reviewHeadGapReport ∧
     ¬ LateReviewed rejectHeadGap reviewHeadGapReport ∧
     ReviewRejectRefused rejectHeadGap 200 reviewHeadGapReport ∧
     ¬ FailedAttest rejectHeadGap 200 reviewHeadGapReport ∧
     ((step rejectHeadGap (NewReport 200 reviewHeadGapReport)).2.map (·.kind)) =
-      [EffectRound, EffectReadInputs, EffectJoin] := by
+      [EffectRound, EffectReadInputs, EffectMoot, EffectJoin] := by
   decide +kernel
 
 end Coverage

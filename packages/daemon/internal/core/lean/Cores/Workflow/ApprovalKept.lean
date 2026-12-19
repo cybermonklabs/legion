@@ -593,12 +593,26 @@ theorem Ak.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at
 
 /-! ### S3's pull request event: the frame lemmas beside the approval's writers -/
 
-/-- The round's read of GitHub's merge state (`read_merge_state`) writes no state. -/
+/-- The end of the round obligation (`endRound`: a Moot of kind round, the task's `round` cleared) writes no pull
+request. -/
+theorem Ak.endRound {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (endRound st ti) := by
+  ok_unfold [Workflow.endRound]
+  repeat' ak_step
+
+/-- The clear of the task's `round` at the reviewer's completion writes no pull request. -/
+theorem Ak.clearRound {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (clearRound st ti) := by
+  ok_unfold [Workflow.clearRound]
+  repeat' ak_step
+
+/-- The round's wait on GitHub: the end of the round obligation, then the read of GitHub's merge state
+(`read_merge_state`); neither writes the pull request. -/
 theorem Ak.waitOnGitHub {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (waitOnGitHub st ti) := by
+  have h1 := Ak.endRound (ti := ti) h
   unfold Workflow.waitOnGitHub
+  dsimp only
   split
-  · exact ak_emit h
-  · exact h
+  · exact ak_emit h1
+  · exact h1
 
 theorem Ak.decideEach {st : Stepping} {t : Task} {rv : Review} {d : ReviewDecision} {own : Bool} {li : Nat}
     {linked : Bool} {entry : Run} (h : Ak A st) : Ak A (decideEach st t rv d own li linked entry) := by
@@ -684,6 +698,7 @@ theorem Reach.ak {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | settleRound _ _ _ _ _ _ _ _ ih => exact Ak.settleRound ih
   | rerunPassed _ _ _ _ ih => exact Ak.rerunPassed ih
   | clearReruns _ _ ih => exact Ak.clearReruns ih
+  | clearRound _ _ ih => exact Ak.clearRound ih
   | waitOnGitHub _ _ ih => exact Ak.waitOnGitHub ih
   | lateReview _ _ _ _ _ ih => exact Ak.tellLateReview ih
   | pullRequest _ _ _ _ ih => exact Ak.tellPullRequestAtAnotherHead ih

@@ -1,0 +1,254 @@
+//go:build leancopy && cgo
+
+package leancopy
+
+import (
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
+)
+
+// The rerun's report refused (INFRA-6532 R9, R5): a planted report without `|| rerun` in `current`, refuted by
+// ValidReportAdvancesRuleSettle's RerunOutcomeWith case, with a same-state control.
+
+var rerunReportRefused = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RerunReportRefused",
+	"Workflow.Faults.RerunReportRefused.fires",
+	"Workflow.Faults.RerunReportRefused.refutes",
+	"Workflow.Faults.RerunReportRefused.control",
+	"Workflow.Faults.RerunReportRefused.control_here",
+	"Workflow.Faults.RerunReportRefused.fires_rerunning")
+
+func TestLean_Faults_RerunReportRefused_fires(t *testing.T) {
+	rerunReportRefused.Check(t, "Workflow.Faults.RerunReportRefused.fires")
+}
+func TestLean_Faults_RerunReportRefused_refutes(t *testing.T) {
+	rerunReportRefused.Check(t, "Workflow.Faults.RerunReportRefused.refutes")
+}
+func TestLean_Faults_RerunReportRefused_control(t *testing.T) {
+	rerunReportRefused.Check(t, "Workflow.Faults.RerunReportRefused.control")
+}
+func TestLean_Faults_RerunReportRefused_control_here(t *testing.T) {
+	rerunReportRefused.Check(t, "Workflow.Faults.RerunReportRefused.control_here")
+}
+func TestLean_Faults_RerunReportRefused_fires_rerunning(t *testing.T) {
+	rerunReportRefused.Check(t, "Workflow.Faults.RerunReportRefused.fires_rerunning")
+}
+
+var roundObligation = leanlink.NewTheorems("../../lean", "Cores.Workflow.RoundObligation",
+	"Workflow.RoundObligation.openRound_no_round_while_waiting",
+	"Workflow.RoundObligation.unanswered_eq",
+	"Workflow.RoundObligation.not_unanswered",
+	"Workflow.RoundObligation.waitOnGitHub_round",
+	"Workflow.RoundObligation.waitOnGitHub_round_main",
+	"Workflow.RoundObligation.pullRequestStep_round",
+	"Workflow.RoundObligation.completion_round",
+	"Workflow.RoundObligation.completion_settled",
+	"Workflow.RoundObligation.settle_round",
+	"Workflow.RoundObligation.rejoinAttester_round",
+	"Workflow.RoundObligation.step_round_open_only_while_unanswered",
+	"Workflow.RoundObligation.witness_completion_waits",
+	"Workflow.RoundObligation.completion_clears_without_moot",
+	"Workflow.RoundObligation.witness_completion_opens",
+	"Workflow.RoundObligation.witness_review_waits",
+	"Workflow.RoundObligation.witness_review_returns",
+	"Workflow.RoundObligation.witness_running_keeps",
+	"Workflow.RoundObligation.rejoin_moots_episode",
+	"Workflow.RoundObligation.settle_moots_episode",
+	"Workflow.RoundObligation.witness_asked_then_rejoined")
+
+func TestLean_RoundObligation_openRound_no_round_while_waiting(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.openRound_no_round_while_waiting")
+}
+
+func TestLean_RoundObligation_unanswered_eq(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.unanswered_eq")
+}
+
+func TestLean_RoundObligation_not_unanswered(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.not_unanswered")
+}
+
+func TestLean_RoundObligation_waitOnGitHub_round(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.waitOnGitHub_round")
+}
+
+func TestLean_RoundObligation_waitOnGitHub_round_main(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.waitOnGitHub_round_main")
+}
+
+func TestLean_RoundObligation_pullRequestStep_round(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.pullRequestStep_round")
+}
+
+func TestLean_RoundObligation_completion_round(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.completion_round")
+}
+
+func TestLean_RoundObligation_completion_settled(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.completion_settled")
+}
+
+func TestLean_RoundObligation_settle_round(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.settle_round")
+}
+
+func TestLean_RoundObligation_rejoinAttester_round(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.rejoinAttester_round")
+}
+
+func TestLean_RoundObligation_step_round_open_only_while_unanswered(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.step_round_open_only_while_unanswered")
+}
+
+func TestLean_RoundObligation_witness_completion_waits(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.witness_completion_waits")
+}
+
+func TestLean_RoundObligation_completion_clears_without_moot(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.completion_clears_without_moot")
+}
+
+func TestLean_RoundObligation_witness_completion_opens(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.witness_completion_opens")
+}
+
+func TestLean_RoundObligation_witness_review_waits(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.witness_review_waits")
+}
+
+func TestLean_RoundObligation_witness_review_returns(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.witness_review_returns")
+}
+
+func TestLean_RoundObligation_witness_running_keeps(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.witness_running_keeps")
+}
+
+func TestLean_RoundObligation_rejoin_moots_episode(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.rejoin_moots_episode")
+}
+
+func TestLean_RoundObligation_settle_moots_episode(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.settle_moots_episode")
+}
+
+func TestLean_RoundObligation_witness_asked_then_rejoined(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.witness_asked_then_rejoined")
+}
+
+var roundObligationFaults = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RoundObligation",
+	"Workflow.Faults.RoundObligation.control_a",
+	"Workflow.Faults.RoundObligation.control_b",
+	"Workflow.Faults.RoundObligation.control_completion",
+	"Workflow.Faults.RoundObligation.control_pull",
+	"Workflow.Faults.RoundObligation.AsksWhileWaiting.fires_a",
+	"Workflow.Faults.RoundObligation.AsksWhileWaiting.refutes_a",
+	"Workflow.Faults.RoundObligation.AsksWhileWaiting.control_a_here",
+	"Workflow.Faults.RoundObligation.AsksWhileWaiting.fires_completion",
+	"Workflow.Faults.RoundObligation.AsksWhileWaiting.refutes_completion",
+	"Workflow.Faults.RoundObligation.AsksWhileWaiting.control_completion_here",
+	"Workflow.Faults.RoundObligation.KeptWhileWaiting.fires_b",
+	"Workflow.Faults.RoundObligation.KeptWhileWaiting.refutes_b",
+	"Workflow.Faults.RoundObligation.KeptWhileWaiting.control_b_here",
+	"Workflow.Faults.RoundObligation.KeptWhileWaiting.fires_pull",
+	"Workflow.Faults.RoundObligation.KeptWhileWaiting.refutes_pull",
+	"Workflow.Faults.RoundObligation.KeptWhileWaiting.control_pull_here",
+	"Workflow.Faults.RoundObligation.KeptAfterDecision.fires_b",
+	"Workflow.Faults.RoundObligation.KeptAfterDecision.refutes_b",
+	"Workflow.Faults.RoundObligation.KeptAfterDecision.control_b_here",
+	"Workflow.Faults.RoundObligation.KeptAfterDecision.fires_pull",
+	"Workflow.Faults.RoundObligation.KeptAfterDecision.refutes_pull",
+	"Workflow.Faults.RoundObligation.KeptAfterDecision.control_pull_here",
+	"Workflow.Faults.RoundObligation.KeptAfterDecision.control_running_here")
+
+func TestLean_Faults_RoundObligation_control_a(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.control_a")
+}
+
+func TestLean_Faults_RoundObligation_control_b(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.control_b")
+}
+
+func TestLean_Faults_RoundObligation_control_completion(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.control_completion")
+}
+
+func TestLean_Faults_RoundObligation_control_pull(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.control_pull")
+}
+
+func TestLean_Faults_RoundObligation_AsksWhileWaiting_fires_a(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.AsksWhileWaiting.fires_a")
+}
+
+func TestLean_Faults_RoundObligation_AsksWhileWaiting_refutes_a(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.AsksWhileWaiting.refutes_a")
+}
+
+func TestLean_Faults_RoundObligation_AsksWhileWaiting_control_a_here(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.AsksWhileWaiting.control_a_here")
+}
+
+func TestLean_Faults_RoundObligation_AsksWhileWaiting_fires_completion(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.AsksWhileWaiting.fires_completion")
+}
+
+func TestLean_Faults_RoundObligation_AsksWhileWaiting_refutes_completion(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.AsksWhileWaiting.refutes_completion")
+}
+
+func TestLean_Faults_RoundObligation_AsksWhileWaiting_control_completion_here(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.AsksWhileWaiting.control_completion_here")
+}
+
+func TestLean_Faults_RoundObligation_KeptWhileWaiting_fires_b(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.KeptWhileWaiting.fires_b")
+}
+
+func TestLean_Faults_RoundObligation_KeptWhileWaiting_refutes_b(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.KeptWhileWaiting.refutes_b")
+}
+
+func TestLean_Faults_RoundObligation_KeptWhileWaiting_control_b_here(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.KeptWhileWaiting.control_b_here")
+}
+
+func TestLean_Faults_RoundObligation_KeptWhileWaiting_fires_pull(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.KeptWhileWaiting.fires_pull")
+}
+
+func TestLean_Faults_RoundObligation_KeptWhileWaiting_refutes_pull(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.KeptWhileWaiting.refutes_pull")
+}
+
+func TestLean_Faults_RoundObligation_KeptWhileWaiting_control_pull_here(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.KeptWhileWaiting.control_pull_here")
+}
+
+func TestLean_Faults_RoundObligation_KeptAfterDecision_fires_b(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.KeptAfterDecision.fires_b")
+}
+
+func TestLean_Faults_RoundObligation_KeptAfterDecision_refutes_b(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.KeptAfterDecision.refutes_b")
+}
+
+func TestLean_Faults_RoundObligation_KeptAfterDecision_control_b_here(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.KeptAfterDecision.control_b_here")
+}
+
+func TestLean_Faults_RoundObligation_KeptAfterDecision_fires_pull(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.KeptAfterDecision.fires_pull")
+}
+
+func TestLean_Faults_RoundObligation_KeptAfterDecision_refutes_pull(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.KeptAfterDecision.refutes_pull")
+}
+
+func TestLean_Faults_RoundObligation_KeptAfterDecision_control_pull_here(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.KeptAfterDecision.control_pull_here")
+}
+
+func TestLean_Faults_RoundObligation_KeptAfterDecision_control_running_here(t *testing.T) {
+	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.KeptAfterDecision.control_running_here")
+}

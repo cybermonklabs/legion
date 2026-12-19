@@ -88,13 +88,14 @@ theorem not_entered (task : String) (place : Int64) : ¬ C5Frames.EnteredByEvent
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
 
-/-- The moot is no `MootOK` at the planted input: no owe, held start or merge of `a` answers for it, and a pull request
-event rejoins nothing. Restated when the forward-merge comparison was deleted (INFRA-3570 spec v117, R13, with the
-owner's answer to D7): `MootOK` lost its comparison arm, so the case "it is no comparison's moot" is gone. -/
+/-- The moot is no `MootOK` at the planted input: no owe, held start or merge of `a` answers for it, a pull request
+event rejoins nothing, and it is no round's moot (its kind is the step obligation's). Restated when the forward-merge
+comparison was deleted (INFRA-3570 spec v117, R13, with the owner's answer to D7: `MootOK` lost its comparison arm) and
+again when INFRA-6532 spec R7, revised 2026-12-19, gave `MootOK` its round arm (`RoundMootOK`). -/
 theorem moot_refused : ¬ MootOK s0 e0 [moot, join] moot := by
   have hno : ∀ g ∈ [moot, join], ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectTakeMerge) := by
     decide
-  rintro (⟨o, -, -, hc⟩ | ⟨hk, -⟩)
+  rintro (⟨o, -, -, hc⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · rcases hc with ⟨-, ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ | ⟨⟨hb, -⟩, -⟩ |
       ⟨hen, -⟩⟩ | ⟨h1, -⟩
     · exact hno g hg (Or.inl hk)
@@ -104,6 +105,7 @@ theorem moot_refused : ¬ MootOK s0 e0 [moot, join] moot := by
     · exact absurd hb (by decide +kernel)
     · exact not_entered _ _ (hen (by unfold C5Frames.DistinctTasks; decide +kernel))
     · exact absurd h1 (by decide)
+  · exact absurd hk (by decide)
   · exact absurd hk (by decide)
 
 /-- `broken` does not meet `MootOnlyAtWithdrawal`: its moot at `e0` is no `MootOK`. -/
