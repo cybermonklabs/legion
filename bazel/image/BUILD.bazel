@@ -242,7 +242,9 @@ harness_test(
 
 # deb-layer.sh, deb_layer's action, over a data tar the harness writes, under the slim path filters,
 # under an include with a trailing slash and under an exclude broader than its include: the layer
-# holds what dpkg installs of the tar, with the directories a kept entry is in.
+# holds what dpkg installs of the tar, with the directories a kept entry is in. Over two packages
+# that share paths, the layer holds each path once, as dpkg leaves it; and a path `modes` names
+# takes that mode, and the owner and group where the value gives them.
 harness_test(
     name = "deb_layer_test",
     src = "deb-layer.test.sh",

@@ -251,10 +251,13 @@
 #            (bazel/image/relock/<entry>.json; what one holds is
 #            tools/bazelci/cmd/relock-verify/entry.go's): the run's snapshot, the
 #            upload's snapshot.txt, which must be YYYYMMDDTHHMMSSZ, written into
-#            each line of MODULE.bazel that ends with ` # relock:<marker>`, each
-#            holding one snapshot.debian.org address; each row of the entry's
-#            rows record, the upload's <entry>.rows.json, written into its row of
-#            the entry's rows file, its `urls` and `sha256` lines alone, after
+#            each line of MODULE.bazel marked for the entry, each holding one
+#            snapshot.debian.org address (a line of MODULE.bazel is marked for an
+#            entry when it ends with ` # relock:<marker>[,<marker>...]`, a list
+#            of entry markers joined by `,` with no space, that holds the
+#            entry's marker); each row of the entry's rows record, the upload's
+#            <entry>.rows.json, written into its row of the entry's rows file,
+#            its `urls` and `sha256` lines alone, after
 #            checking each value's form: the URL a pool file under the entry's
 #            archive suite address, of the committed row's package and
 #            architecture, so the run chooses only the version, and the sha256
@@ -273,9 +276,12 @@
 #            nothing changes those files but the marked lines and the named
 #            rows; no snapshot.txt, a record of an entry HEAD lacks or one that
 #            names no rows, a missing record for an entry that names rows, a
-#            record row the entry does not name and a value of another form; and
-#            an entry of another shape, or a marker no line of MODULE.bazel ends
-#            with.
+#            record row the entry does not name and a value of another form; an
+#            entry of another shape, or one no line of MODULE.bazel is marked
+#            for; and a marked line whose list names one marker twice, or a
+#            line marked for an entry HEAD holds whose list names a marker of no
+#            entry HEAD holds, since the commit would move that line without
+#            relocking the other entry.
 # check-built: check <tar>, a build of the Claude Envoy plugin, for what
 #            extract-built and the plugin's release accept, holding no
 #            credential and writing nothing.
@@ -1344,6 +1350,7 @@ version_args() {
 
 readonly relock_entries=bazel/image/relock
 readonly relock_source='https://snapshot\.debian\.org/archive/[a-z0-9-]+/[0-9]{8}T[0-9]{6}Z'
+readonly relock_mark=' # relock:([a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*)$'
 readonly relock_blank=$'[ \t]*'
 
 # relock_path <path>: true when <path> is a clean path from the repository's root, the form every
@@ -1387,13 +1394,16 @@ join_lines() {
   "$ended" || text=${text%$'\n'}
 }
 
-# relock_dates <marker>: write snapshot into each line of module_lines that ends with
-# ` # relock:<marker>`, each of which must hold exactly one snapshot.debian.org address.
+# relock_dates <marker>: write snapshot into each line of module_lines marked for <marker>, each of
+# which must hold exactly one snapshot.debian.org address. A line of MODULE.bazel is marked for an
+# entry when it ends with ` # relock:<marker>[,<marker>...]`, a list of entry markers joined by `,`
+# with no space, that holds the entry's marker.
 relock_dates() {
   local marker=$1 i line rest count found=false
   for i in "${!module_lines[@]}"; do
     line=${module_lines[i]}
-    [[ $line == *" # relock:$marker" ]] || continue
+    [[ $line =~ $relock_mark ]] || continue
+    [[ ,${BASH_REMATCH[1]}, == *",$marker,"* ]] || continue
     found=true
     rest=$line
     count=0
@@ -1407,6 +1417,30 @@ relock_dates() {
     module_lines[i]=${BASH_REMATCH[1]}$snapshot${BASH_REMATCH[2]}
   done
   "$found" || fail_error "no line of MODULE.bazel is marked # relock:$marker"
+}
+
+# relock_check_marks: refuse a marked line of module_lines whose list names one marker twice, or
+# names the marker of an entry HEAD holds beside one of no entry HEAD holds (seen_marker).
+relock_check_marks() {
+  local i list mark seen ours stranger
+  local -a marks
+  for i in "${!module_lines[@]}"; do
+    [[ ${module_lines[i]} =~ $relock_mark ]] || continue
+    list=${BASH_REMATCH[1]}
+    IFS=, read -ra marks <<<"$list"
+    seen=, ours='' stranger=''
+    for mark in "${marks[@]}"; do
+      [[ $seen != *",$mark,"* ]] || fail_error "MODULE.bazel:$((i + 1)) is marked # relock:$list, which names $mark twice"
+      seen+=$mark,
+      if [ -n "${seen_marker[$mark]:-}" ]; then
+        ours=${ours:-$mark}
+      else
+        stranger=${stranger:-$mark}
+      fi
+    done
+    [ -z "$ours" ] || [ -z "$stranger" ] ||
+      fail_error "MODULE.bazel:$((i + 1)) is marked # relock:$list, and HEAD holds the relock entry ${seen_marker[$ours]}, marked $ours, but no entry marked $stranger: the commit would move the line without relocking $stranger"
+  done
 }
 
 # relock_row <rows file> <archive uri> <row> <url> <sha256>: write one row of a rows record into
@@ -1642,6 +1676,7 @@ relock_tree() {
   for name in "${entry_names[@]}"; do
     relock_dates "${marker_of[$name]}"
   done
+  relock_check_marks
   lines=("${module_lines[@]}")
   ended=$module_ended
   join_lines

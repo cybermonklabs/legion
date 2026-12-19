@@ -65,6 +65,9 @@ func relock(o options, d deps, log io.Writer) (date string, err error) {
 		}
 		committedDates = append(committedDates, sources[0].date)
 	}
+	if err := checkMarks(module, markers); err != nil {
+		return "", err
+	}
 
 	files := []string{"MODULE.bazel"}
 	for _, e := range entries {

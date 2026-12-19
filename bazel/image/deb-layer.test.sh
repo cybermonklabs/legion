@@ -21,6 +21,11 @@
 # since dpkg overwrites a file of a package that a later one Replaces. a's ./lib/a/, which the
 # merged-/usr rewrite names ./usr/lib/a/, and its own ./usr/lib/a/ are one directory too.
 #
+# Over package c, whose entries are root's as dpkg-deb writes them, modes gives a mode and an owner
+# to ./etc/private/, a directory that holds a file, and a mode alone to the file ./usr/bin/c: the
+# layer holds each path once, the directory with that mode and owner, ./usr/bin/c with that mode
+# and its package's owner, and the directory's file as the package gives it.
+#
 # Usage: deb-layer.test.sh <bsdtar> <path filters>, bsdtar as an rlocation path and the filters from
 # the harness's root.
 set -uo pipefail
@@ -107,6 +112,10 @@ check() {
 listed() { [ "$("$bsdtar" -tvf "$work/layer.tar.gz" | awk -v name="$2" '$9 == name { print $1 }')" = "$1" ]; }
 # holds <text> <name>: that entry of the last layer holds the text alone.
 holds() { [ "$("$bsdtar" -xOf "$work/layer.tar.gz" "$2")" = "$1" ]; }
+# owned <mode> <uid>:<gid> <name>: the last layer lists that entry once, with that mode and owner.
+owned() {
+  [ "$("$bsdtar" --numeric-owner -tvf "$work/layer.tar.gz" | awk -v name="$3" '$9 == name { print $1, $3 ":" $4 }')" = "$1 $2" ]
+}
 
 for pkg in a b; do
   mkdir -p "$work/$pkg/usr/share"
@@ -124,6 +133,20 @@ layer "the paths two packages share, and two names the rewrite joins, are each i
   '- ./usr/share/a' '- ./usr/share/b' '- ./usr/share/shared'
 check "a directory two packages hold is as the first gives it" listed drwxr-x--- ./usr/share/
 check "a file two packages hold is as the later gives it" holds b ./usr/share/shared
+
+mkdir -p "$work/c/etc/private" "$work/c/usr/bin"
+echo key > "$work/c/etc/private/key"
+echo c > "$work/c/usr/bin/c"
+"$bsdtar" -cf "$work/c.tar" --format=gnutar --uid 0 --gid 0 --uname root --gname root -C "$work/c" .
+printf 'c\t1.0\t%s\tcontrol\n' "$work/c.tar" > "$work/c.tsv"
+printf '/etc/private\t0710 101:102\n/usr/bin/c\t2755\n' > "$work/modes"
+layer "each path modes names is in the layer once, and a moded directory's file stays" \
+  "$work/c.tsv" - 'd ./' 'd ./etc/' 'd ./etc/private/' '- ./etc/private/key' 'd ./usr/' \
+  'd ./usr/bin/' '- ./usr/bin/c'
+check "a directory modes gives a mode and an owner has them" owned drwx--x--- 101:102 ./etc/private/
+check "a file modes gives a mode alone has it and its package's owner" owned -rwxr-sr-x 0:0 ./usr/bin/c
+check "a file in a moded directory has its package's mode and owner" owned -rw-r--r-- 0:0 ./etc/private/key
+: > "$work/modes"
 
 [ "$failures" = 0 ] || { echo "deb-layer.test.sh: $failures case(s) failed"; exit 1; }
 echo "deb-layer.test.sh: every case passed"
