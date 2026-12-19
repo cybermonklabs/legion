@@ -21,19 +21,17 @@ import (
 // keeps no userinfo, and no query but a `file:` URL's: no command can print a credential a URL
 // carries, such as a remote's URL `git remote -v` lists, a flag's value or an error quoting
 // either. Standard output stays as written, since it carries what a caller parses (`legion gh`'s
-// answer, `legion git-credential`'s token to git). Three commands get stderr as it is as well,
+// answer, `legion git-credential`'s token to git). Two commands get stderr as it is as well,
 // because they hand it to a child process as that child's own stream, which the rule must not
-// touch: the launcher hands its streams to each role's shim (launcher.RoleInitConfig.Stderr),
-// `legion claude-bridge` hands its stderr to Claude Code, and `legion controller start` hands it
-// to its Oh My Pi probe's foreground attempts, where a launch prefix writes its prompt. Each of the
-// three passes its own lines through the rule itself (the launcher's roleLog and its subcommands'
-// writers, the bridge's log and redact.PrintRefusal, and the controller's lines through this writer).
+// touch: the launcher hands its streams to each role's shim (launcher.RoleInitConfig.Stderr), and
+// `legion claude-bridge` hands its stderr to Claude Code. Each of the two passes its own lines
+// through the rule itself (the launcher's roleLog and its subcommands' writers, and the bridge's
+// log and redact.PrintRefusal).
 // Other streams that go to a child untouched: `legion gh`, `legion git` and `legion jj` give the
 // real command they run this process's own os.Stdout and os.Stderr (what `legion jj`'s push step
-// reads of a jj it runs first, and prints again, passes the rule); `legion worker-shim` gives Oh
-// My Pi its os.Stderr (internal/shim) and agent-secrets the same os.Stderr for both of its
-// streams; and `legion controller start` gives its foreground Oh My Pi session os.Stdin,
-// os.Stdout and os.Stderr. `legion workspace-init` reads ws instead of this process (runIn).
+// reads of a jj it runs first, and prints again, passes the rule); and `legion worker-shim` gives
+// Oh My Pi its os.Stderr (internal/shim) and agent-secrets the same os.Stderr for both of its
+// streams. `legion workspace-init` reads ws instead of this process (runIn).
 func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 	own := redact.Writer(stderr)
 	root := clicmd.Group(&cobra.Command{
@@ -65,7 +63,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		clicmd.Group(&cobra.Command{Use: "sessions", Short: "copy recorded session files into Oh My Pi's session database (runtime.kubernetes.session_store postgres)"},
 			newSessionsImportCommand(stdout, own),
 		),
-		clicmd.Group(&cobra.Command{Use: "controller", Short: "start the operator's controller, the interactive Oh My Pi session an operator talks to"}),
+		clicmd.Group(&cobra.Command{Use: "controller", Short: clicmd.ControllerShort}),
 		newWorkerShimCommand(stdout, own),
 		newLauncherCommand(stdout, stderr),
 		newClaudeBridgeCommand(stdout, stderr),

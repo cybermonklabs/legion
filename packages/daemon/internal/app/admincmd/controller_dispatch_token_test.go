@@ -295,7 +295,7 @@ func TestControllerStartPrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 // carried nor its path. The record keeps its stamps in a directory of the test's own and gives each
 // probe a second, as tlsRecordEnv has a run of `legion` do, and runs no curl (TestMain).
 func TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process, the package variables tlsTimeoutStampDir and tlsTimeoutBound, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through daemon.RecordBrokerTLSTimeouts in controllerDispatchBroker).
+	// Not parallel: it sets environment variables of the whole process, the package variables clicmd.TLSTimeoutStampDir and clicmd.TLSTimeoutBound, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through daemon.RecordBrokerTLSTimeouts in controllerDispatchBroker).
 	host := tlstimeouttest.Silent(t)
 	broker := "https://" + host
 	const subjectToken = "projected.service.account.token"
@@ -338,7 +338,7 @@ func TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 // line on stderr naming legion, the silent host and port alone and the handshake timeout as its
 // event, with neither the request token nor the path of the exchange.
 func TestControllerStartsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process, the package variables tlsTimeoutStampDir and tlsTimeoutBound, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through daemon.RecordBrokerTLSTimeouts in controllerDispatchBroker).
+	// Not parallel: it sets environment variables of the whole process, the package variables clicmd.TLSTimeoutStampDir and clicmd.TLSTimeoutBound, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through daemon.RecordBrokerTLSTimeouts in controllerDispatchBroker).
 	host := tlstimeouttest.Silent(t)
 	const (
 		broker       = "https://broker.example.test"

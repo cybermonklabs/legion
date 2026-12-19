@@ -35,20 +35,12 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	root := clicmd.Root(name, stdin, stdout, stderr)
 	startCmd := &cobra.Command{Use: "start", Short: "run the Legion daemon from legion.yaml in the foreground", Args: clicmd.ConfigOnly}
 	startConfig := startCmd.Flags().String("config", clicmd.DefaultConfigPath, "path to legion.yaml")
-	startCmd.RunE = func(cmd *cobra.Command, _ []string) error {
-		if code := start(cmd.Context(), *startConfig, redact.Writer(stderr)); code != 0 {
-			return clicmd.ExitCode(code)
-		}
-		return nil
-	}
+	startCmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int { return start(ctx, *startConfig, redact.Writer(stderr)) })
 	checkCmd := &cobra.Command{Use: "check", Short: "check legion.yaml without starting", Args: clicmd.ConfigOnly}
 	checkConfigPath := checkCmd.Flags().String("config", clicmd.DefaultConfigPath, "path to legion.yaml")
-	checkCmd.RunE = func(_ *cobra.Command, _ []string) error {
-		if code := checkConfig(*checkConfigPath, stdout, redact.Writer(stderr)); code != 0 {
-			return clicmd.ExitCode(code)
-		}
-		return nil
-	}
+	checkCmd.RunE = clicmd.Runs(func(context.Context, []string) int {
+		return checkConfig(*checkConfigPath, stdout, redact.Writer(stderr))
+	})
 	configCmd := &cobra.Command{Use: "config"}
 	configCmd.AddCommand(checkCmd)
 	versionCmd := &cobra.Command{Use: "version", Args: cobra.NoArgs}

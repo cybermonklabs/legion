@@ -1,4 +1,3 @@
-// Package admincmd defines the administrative commands run by legiond.
 package admincmd
 
 import (
@@ -13,6 +12,6 @@ import (
 // receives stderr directly; the commands' own diagnostics use the URL redaction writer.
 func Commands(stdout, stderr io.Writer) []*cobra.Command {
 	own := redact.Writer(stderr)
-	controller := clicmd.Group(&cobra.Command{Use: "controller", Short: "start the operator's controller, the interactive Oh My Pi session an operator talks to"}, NewControllerStartCommand(own, stderr))
-	return []*cobra.Command{controller, newProbeBootCommand(stdout, own), NewMergeHistoryReportCommand(stdout, own)}
+	controller := clicmd.Group(&cobra.Command{Use: "controller", Short: clicmd.ControllerShort}, newControllerStartCommand(own, stderr))
+	return []*cobra.Command{controller, newProbeBootCommand(stdout, own), newMergeHistoryReportCommand(stdout, own)}
 }

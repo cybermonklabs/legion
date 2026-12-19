@@ -52,12 +52,12 @@ const controllerSecretVariable = "LEGION_CONTROLLER_SECRET"
 var controllerLegionExecutable = func() (string, error) { return clikit.Sibling("legion") }
 
 // newControllerStartCommand is `legion controller start` (controllerStart). stderr takes the
-// command's own lines, through the URL rule (newRoot), and attempts is the process's stderr as it
+// command's own lines, through the URL rule (Commands), and attempts is the process's stderr as it
 // is, which the Oh My Pi probe hands each foreground attempt as that child's own.
-func NewControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
+func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "start --config <controller.yaml>",
-		Short: "start the operator's controller from controller.yaml",
+		Short: clicmd.ControllerStartShort,
 		Args:  clicmd.NoArguments,
 	}
 	configPath := cmd.Flags().String("config", "", "path to the operator-side controller.yaml (required)")
@@ -500,7 +500,7 @@ func probeAndMint(ctx context.Context, daemonURL string, probe daemon.Controller
 // capability mint, so a daemon that does not answer as a conforming one does, or refuses the
 // operator's bearer, is found before the mint revokes a running controller for a replacement that
 // will not start. Bounded by clicmd.RequestTimeout, as every other CLI read of the daemon's API is
-// (main.go's get).
+// (legion's get).
 //
 // The block decides nothing of the controller's addressing, which names the owners of the gh
 // bundle the daemon answers after the mint (controllerStartGitHubCredential): the review App's

@@ -20,13 +20,21 @@ import (
 )
 
 // TLSTimeoutCurl, TLSTimeoutStampDir and TLSTimeoutBound are the seams of every record of a TLS
-// handshake timeout. Each caller builds its own Recorder from them. A var, not a const, so a
-// test's TestMain can set them.
+// handshake timeout (TLSTimeoutRecorder). A var, not a const, so a test's TestMain can set them.
 var (
 	TLSTimeoutCurl     string
 	TLSTimeoutStampDir string
 	TLSTimeoutBound    time.Duration
 )
+
+// TLSTimeoutRecorder's curl starts through procgroup.NoReaper: a command reaps no child it did not
+// start.
+func TLSTimeoutRecorder(client string, stderr io.Writer) *tlstimeout.Recorder {
+	return &tlstimeout.Recorder{
+		Client: client, Stderr: stderr, Start: procgroup.NoReaper,
+		Curl: TLSTimeoutCurl, StampDir: TLSTimeoutStampDir, Bound: TLSTimeoutBound,
+	}
+}
 
 // DaemonServer is how a request's refusal names the daemon when its address does not parse.
 const DaemonServer = "the daemon"
@@ -34,13 +42,9 @@ const DaemonServer = "the daemon"
 // DaemonClient is the client of every read and request of a daemon's API. The client is made at
 // its first use, so the record takes the TLS seams set at that moment.
 var DaemonClient = sync.OnceValue(func() *http.Client {
-	return &http.Client{Transport: tlstimeout.Transport(http.DefaultTransport, &tlstimeout.Recorder{
-		Client: "legion", Stderr: os.Stderr, Start: procgroup.NoReaper,
-		Curl: TLSTimeoutCurl, StampDir: TLSTimeoutStampDir, Bound: TLSTimeoutBound,
-	})}
+	return &http.Client{Transport: tlstimeout.Transport(http.DefaultTransport, TLSTimeoutRecorder("legion", os.Stderr))}
 })
 
-// Operator makes requests to a daemon's API: the base URL and optionally a bearer token.
 type Operator struct {
 	Base   string
 	Bearer string
@@ -50,7 +54,10 @@ type Operator struct {
 }
 
 // Do is one request to the daemon: body as JSON when it is not nil, the bearer as its
-// Authorization when op carries one.
+// Authorization when op carries one. It answers the status and the body the daemon served; only a
+// request that got no answer is an error, which names the route and its error through
+// redact.RequestError: op.Base is LEGION_DAEMON_URL's when it is set, user name and password and
+// all, and Go's *url.Error quotes the URL with only the password masked.
 func (op Operator) Do(ctx context.Context, method, path string, body any) (int, []byte, error) {
 	var reader io.Reader
 	if body != nil {
@@ -83,7 +90,6 @@ func (op Operator) Do(ctx context.Context, method, path string, body any) (int, 
 	return response.StatusCode, answer, nil
 }
 
-// Refusal is an answer outside 2xx as the operator reads it.
 func Refusal(status int, body []byte) string {
 	var refused api.Failure
 	if err := json.Unmarshal(body, &refused); err != nil {

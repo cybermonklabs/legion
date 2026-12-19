@@ -29,7 +29,7 @@ import (
 func newProbeBootCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "probe-boot",
-		Short: "run a Kubernetes daemon's cluster check and worker image probe from legion.yaml, with no workflow, and exit",
+		Short: clicmd.ProbeBootShort,
 		Args:  clicmd.ConfigOnly,
 	}
 	configPath := cmd.Flags().String("config", clicmd.DefaultConfigPath, "path to legion.yaml")

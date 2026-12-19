@@ -37,10 +37,10 @@ import (
 // deployment's database, whose schema may be the release before this one. It prints the selection,
 // the snapshot's time, the keys it counted, and for each class the issues, the done ones, those a
 // request stands on and those whose known merge misses branch metadata.
-func NewMergeHistoryReportCommand(stdout, stderr io.Writer) *cobra.Command {
+func newMergeHistoryReportCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "merge-history-report",
-		Short: "count a project's recorded issues by what the record shows of each merge (ANSWERED, PARTIAL or NONE), reading the database only",
+		Short: clicmd.MergeHistoryReportShort,
 		Args:  clicmd.ConfigOnly,
 	}
 	configPath := cmd.Flags().String("config", clicmd.DefaultConfigPath, "path to legion.yaml, whose postgres_dsn names the database to read")

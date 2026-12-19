@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -11,37 +12,37 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var forwarded = []string{"start", "config check", "controller start", "probe-boot", "merge-history-report"}
+// forwarded is each command legion runs by executing legiond, by its words, with the help line
+// legion lists for it.
+var forwarded = []struct {
+	words []string
+	short string
+}{
+	{[]string{"start"}, "run the Legion daemon from legion.yaml in the foreground"},
+	{[]string{"config", "check"}, "check legion.yaml as `legion start` reads it, running none of its key commands, and exit without starting"},
+	{[]string{"controller", "start"}, clicmd.ControllerStartShort},
+	{[]string{"probe-boot"}, clicmd.ProbeBootShort},
+	{[]string{"merge-history-report"}, clicmd.MergeHistoryReportShort},
+}
 
 // forwardAtStartup names the daemon commands that can exec before installing signal handlers.
 func forwardAtStartup(args []string) string {
-	if len(args) == 0 {
-		return ""
-	}
-	switch args[0] {
-	case "start":
-		if _, moved := movedForm(args); !moved {
-			return "start"
+	for _, forward := range forwarded {
+		if len(args) < len(forward.words) || !slices.Equal(args[:len(forward.words)], forward.words) {
+			continue
 		}
-	case "config":
-		if len(args) > 1 && args[1] == "check" {
-			return "config check"
+		if _, moved := movedForm(args); moved {
+			return ""
 		}
-	case "controller":
-		if len(args) > 1 && args[1] == "start" {
-			return "controller start"
-		}
-	case "probe-boot", "merge-history-report":
-		return args[0]
+		return strings.Join(forward.words, " ")
 	}
 	return ""
 }
 
 func addDaemonForwards(root *cobra.Command) {
-	for _, route := range forwarded {
-		words := strings.Fields(route)
+	for _, forward := range forwarded {
 		parent := root
-		for _, word := range words[:len(words)-1] {
+		for _, word := range forward.words[:len(forward.words)-1] {
 			for _, child := range parent.Commands() {
 				if child.Name() == word {
 					parent = child
@@ -49,18 +50,7 @@ func addDaemonForwards(root *cobra.Command) {
 				}
 			}
 		}
-		short := "run the Legion daemon from legion.yaml in the foreground"
-		switch route {
-		case "config check":
-			short = "check legion.yaml as `legion start` reads it, running none of its key commands, and exit without starting"
-		case "controller start":
-			short = "start the operator's controller from controller.yaml"
-		case "probe-boot":
-			short = "run the boot probe: build the daemon, start it and check its health"
-		case "merge-history-report":
-			short = "read the merge history of this project's repositories from GitHub and report it"
-		}
-		cmd := &cobra.Command{Use: words[len(words)-1], Short: short, DisableFlagParsing: true}
+		cmd := &cobra.Command{Use: forward.words[len(forward.words)-1], Short: forward.short, DisableFlagParsing: true}
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 			signal.Reset(os.Interrupt, syscall.SIGTERM)
 			if status, ok := signalled(cmd.Context()); ok {

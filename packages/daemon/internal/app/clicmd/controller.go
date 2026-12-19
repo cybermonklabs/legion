@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 )
 
-// LoadControllerConfig reads the controller's file at configPath with the strict operator-side
-// loader (config.LoadController), daemonURL as the start's --daemon-url: the path with its symbolic
-// links resolved and made absolute first, a path that does not resolve refused as a file that
-// could not be read. `legion controller start` (admincmd's controllerStart) and `legion
-// reopened-report` (reopenedReportReader) read it so.
 func LoadControllerConfig(configPath, daemonURL string) (config.ControllerConfig, error) {
 	absolute, err := filepath.EvalSymlinks(configPath)
 	if err == nil {
@@ -29,8 +24,6 @@ func LoadControllerConfig(configPath, daemonURL string) (config.ControllerConfig
 	return config.LoadController(absolute, daemonURL)
 }
 
-// BrokerTrade is a token client that trades this machine's own identity at the secrets broker,
-// with the broker's address and the identity it proves, which its caller names in what it prints.
 type BrokerTrade struct {
 	Client   *cipherclient.Client
 	Broker   cipheraddr.Address

@@ -7,17 +7,12 @@ import (
 	"github.com/sjawhar/envoy/tlstimeout"
 
 	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
 // ghTLSTimeouts records a TLS handshake timeout of the request relay, or a guard read
-// told through guardTLSTimeout. Neither has a child CPU measurement. Its curl starts through
-// procgroup.NoReaper: legion gh reaps no child it did not start.
+// told through guardTLSTimeout. Neither has a child CPU measurement.
 func ghTLSTimeouts(stderr io.Writer) *tlstimeout.Recorder {
-	return &tlstimeout.Recorder{
-		Client: "legion-gh", Stderr: stderr, Start: procgroup.NoReaper,
-		Curl: clicmd.TLSTimeoutCurl, StampDir: clicmd.TLSTimeoutStampDir, Bound: clicmd.TLSTimeoutBound,
-	}
+	return clicmd.TLSTimeoutRecorder("legion-gh", stderr)
 }
 
 // guardTLSTimeout is what the leak guard's own gh read told of a stall of its TLS handshake

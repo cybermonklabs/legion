@@ -57,7 +57,7 @@ const testMainEnv = "LEGION_CMD_TEST_MAIN"
 
 // testCurlEnv names, to this package's test binary run as `legion` (TestMain), the stand-in curl
 // the leak guard's curl reads run (leakguardCurl), and the curl probe of the record of a TLS
-// handshake timeout (tlsTimeoutCurl). A run that names none has leakguardtest.NoCurl, a path with
+// handshake timeout (clicmd.TLSTimeoutCurl). A run that names none has leakguardtest.NoCurl, a path with
 // no file, for both, and so has every guard and record of this binary's own process unless its
 // test sets leakguardCurl: no guard here runs the system's /usr/bin/curl (INFRA-3904). The `legion`
 // these tests build links the same path (legionBuild).
@@ -65,7 +65,7 @@ const testCurlEnv = "LEGION_CMD_TEST_CURL"
 
 // testTLSStampsEnv and testTLSBoundEnv name, to this package's test binary run as `legion`
 // (TestMain), the directory the record of a TLS handshake timeout keeps its stamps in
-// (tlsTimeoutStampDir) and the bound of its probes, a Go duration (tlsTimeoutBound). A run that
+// (clicmd.TLSTimeoutStampDir) and the bound of its probes, a Go duration (clicmd.TLSTimeoutBound). A run that
 // names no stamps directory has legiontest.TLSTimeoutStamps, a path with no directory, and so has every
 // record of this binary's own process: no record of these tests keeps a stamp of the machine's or
 // probes a host a test did not name, api.github.com among them, which the guard's reads of the
