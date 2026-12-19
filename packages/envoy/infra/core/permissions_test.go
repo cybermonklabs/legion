@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/routing"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -379,39 +380,38 @@ func withoutStreamCalls(t *testing.T, entries []string) []string {
 }
 
 // Of the sets a hub renders, only those of the users whose listeners own the notification stream
-// hold the create, the update or the restore of a stream: ListenerPermissions,
-// ListenerHostPermissions, WebhookListenerHostPermissions and DispatchPermissions, each a user that
-// its own listener holds and no session shares. HostPermissions, which every session on a host
-// shares, SessionPermissions, DaemonPermissions and EdgePermissions hold none, read from each set
-// as a hub renders it (renderedRules) by nats-server's own rule for two subjects one literal subject
-// could both match (SubjectsCollide): a create, update or restore carries a stream's whole
-// configuration, whose republish into notifications.ci. the server acts on with no client. The
-// control is the reader: a wildcard over the call's token counts, a stream's info does not.
+// hold the create, the update or the restore of a stream (testnats.StreamConfigurations):
+// ListenerPermissions, ListenerHostPermissions, WebhookListenerHostPermissions and
+// DispatchPermissions, each a user that its own listener holds and no session shares.
+// HostPermissions, which every session on a host shares, SessionPermissions, DaemonPermissions and
+// EdgePermissions hold none, read from each set as a hub renders it (renderedRules): a create,
+// update or restore carries a stream's whole configuration, whose republish into notifications.ci.
+// the server acts on with no client.
 func TestOnlyAStreamOwnersSetCreatesUpdatesOrRestoresAStream(t *testing.T) {
 	t.Parallel()
-	configures := func(entries []string) []string {
-		var found []string
-		for _, entry := range entries {
-			if slices.ContainsFunc([]string{"CREATE", "UPDATE", "RESTORE"}, func(call string) bool {
-				return natsserver.SubjectsCollide(entry, "$JS.API.STREAM."+call+".*")
-			}) {
-				found = append(found, entry)
-			}
-		}
-		return found
-	}
 	owners := map[string]bool{"listener": true, "listener host": true, "webhook listener host": true, "dispatch": true}
 	for name, p := range permissionSets(t) {
 		publish, _ := renderedRules(t, p)
-		found := configures(publish)
+		found := testnats.StreamConfigurations(publish, p.Publish.Deny)
 		if owners[name] {
 			require.NotEmpty(t, found, "the %s set owns a stream and renders no create, update or restore of one", name)
 			continue
 		}
 		require.Empty(t, found, "the %s set renders a stream's create, update or restore, so its user can give a stream a republish into notifications.ci.", name)
 	}
-	require.Equal(t, []string{"$JS.API.STREAM.*.KV_example", "$JS.API.STREAM.RESTORE.KV_example"},
-		configures([]string{"$JS.API.STREAM.*.KV_example", "$JS.API.STREAM.RESTORE.KV_example", "$JS.API.STREAM.INFO.KV_example"}))
+}
+
+// No set a hub renders may subscribe any subject of the CI lane: no subscribe entry of a rendered
+// set could match a subject of notifications.ci.> that its subscribe deny leaves open
+// (testnats.LaneSubscriptions), so no user of them can give a push consumer aimed at the lane a
+// subscriber. A hub's operator user, which `envoy-infra buckets` runs as, subscribes every subject
+// and is outside these sets.
+func TestNoRenderedSetSubscribesTheCILane(t *testing.T) {
+	t.Parallel()
+	for name, p := range permissionSets(t) {
+		_, subscribe := renderedRules(t, p)
+		require.Empty(t, testnats.LaneSubscriptions(subscribe, p.Subscribe.Deny, "notifications.ci.>"), "the %s set may subscribe a subject of the CI lane", name)
+	}
 }
 
 // Narrowing the session's set to its relay subject does not take notifications.> from the host's
@@ -456,12 +456,15 @@ func TestDispatchPermissions(t *testing.T) {
 		"agentstream.*.control",
 		"dispatch.rooms.>",
 	)
+	// Dispatch's subscribe holds no deny: its allow list reaches no subject of the CI lane, and the
+	// pin mover moves the broker only to a release whose Dispatch grant contains every serving
+	// Dispatch build's, which a new subscribe deny breaks (natsgrant.Dispatch).
 	want := core.Permissions{
 		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.envoy.resume.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),
 			"agentstream.*.frames",
 			"dispatch.rooms.>",
-		), Deny: listenerSubscribeDeny},
+		)},
 	}
 	got := core.DispatchPermissions("example-host-a")
 	require.Equal(t, want, got)

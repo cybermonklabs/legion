@@ -979,9 +979,9 @@ hub to it replaces its VM once, with the outage below, and a hub with none of th
 clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that takes every stream's create and update out of `HostPermissions`, and adds a
 subscribe deny of `notifications.ci.>` to every set built on the listener grant but the edge
-listener's (`ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
-`DispatchPermissions`; `HostPermissions` had it), changes the rendered users of every hub with a
-`listener`, a `machineId`, a `listenerMachineId` or a `dispatchMachineId` user:
+listener's and Dispatch's (`ListenerPermissions`, `ListenerHostPermissions`,
+`WebhookListenerHostPermissions`; `HostPermissions` had it), changes the rendered users of every
+hub with a `listener`, a `machineId` or a `listenerMachineId` user:
 upgrading such a hub to it replaces its VM once, with the outage below, and a hub with none of them
 keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). Its host listener then starts only

@@ -122,19 +122,15 @@ func makeCIEventsStream(t *testing.T, js natsgo.JetStreamContext) {
 	t.Fatalf("topology.Declared() holds no row of %s", topology.CIEventsStream)
 }
 
-// ciEventsBodies are the bodies the CI events stream holds, oldest first, as js reads them, and
-// whether the read answered.
+// ciEventsBodies are the bodies the CI events stream holds, oldest first, as js reads them
+// (testnats.StoredMessages), and whether the read answered.
 func ciEventsBodies(js natsgo.JetStreamContext) ([]string, bool) {
-	info, err := js.StreamInfo(topology.CIEventsStream)
+	stored, err := testnats.StoredMessages(js, topology.CIEventsStream)
 	if err != nil {
 		return nil, false
 	}
 	var held []string
-	for seq := info.State.FirstSeq; seq <= info.State.LastSeq && info.State.Msgs > 0; seq++ {
-		msg, err := js.GetMsg(topology.CIEventsStream, seq)
-		if err != nil {
-			return nil, false
-		}
+	for _, msg := range stored {
 		held = append(held, string(msg.Data))
 	}
 	return held, true

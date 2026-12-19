@@ -17,9 +17,10 @@ type Permissions struct {
 // list. Every set built on natsgrant's listener grant denies a publish on Dispatch's lane, on
 // GitHub's lane and on the CI lane, but the lanes its own user publishes, and Dispatch's set keeps
 // the CI lane open too (the comment on natsgrant's dispatchLane says which). Dispatch's set also
-// denies the listener's resume lane. Every set built on the listener grant but EdgePermissions,
-// whose subscribe allow names only its own subjects, denies a subscription to the CI lane, which
-// no program reads but through JetStream. HostPermissions and EdgePermissions hold
+// denies the listener's resume lane. Every set built on the listener grant whose subscribe can
+// reach the CI lane denies a subscription to it, which no program reads but through JetStream;
+// EdgePermissions and DispatchPermissions subscribe no lane subject and carry no such deny.
+// HostPermissions and EdgePermissions hold
 // no stream's create or update, which the other sets built on the listener grant keep for the
 // listener that owns the notification stream.
 func rules(grant natsgrant.Permissions) Permissions {

@@ -6367,11 +6367,16 @@ listener takes it, and in the machine's own group, `notifications.role.> envoy-l
 a listener of an earlier release subscribes in and a listener refused the shared group falls back
 to. It denies a subscription to the CI lane, `notifications.ci.>`, in every set built on it, the
 `notifications.>` subscribe of `ListenerHostPermissions` and `WebhookListenerHostPermissions`
-included, but `EdgePermissions`, whose subscribe names only its own subjects: no program reads the
+included, but `EdgePermissions` and `DispatchPermissions`, whose subscribe names no lane subject
+(`DispatchPermissions` takes no new deny, since the pin mover moves the broker only to a release
+whose Dispatch grant contains every serving Dispatch build's): no program reads the
 lane but through JetStream (the webhook listener publishes it, and its readers pull a durable of
 `ENVOY_CI_EVENTS`). nats-server delivers a push consumer's messages on its deliver subject only
-while a client holds a subscription to that very subject, and no set here admits one on the lane,
-so a push consumer that any user aims at the lane finds no subscriber and delivers nothing there.
+while a client holds a subscription to that very subject. No set here and no grant `natsgrant`
+builds admits a subscription to any lane subject, so a push consumer that one of their users aims
+at the lane finds no subscriber. A hub's operator user, which `envoy-infra buckets` runs as,
+subscribes every subject: a push consumer aimed at the lane delivers there while an operator holds
+an exact subscription to its deliver subject.
 
 The server sends some messages through its own client, which no permission of a user's holds back,
 so any user that holds a JetStream request, every set here but `SessionPermissions`, can have

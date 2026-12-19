@@ -112,9 +112,12 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 // entries alone, so these are the deny's own assertions: the listener grant's deny in every grant
 // built on it, Edge's included, the lanes of each lane's one publisher taken off its own, the CI
 // lane taken off Dispatch's too and the resume lane added to it, the CI lane denied in the
-// subscribe of every grant built on the listener grant but Edge's, whose subscribe allow names
-// only its own subjects, and no deny in a session's, the daemon's, the measurement job's, the
-// JetStream reader's, the leader step-down service's, the OSS Verify find-index runner's or the
+// subscribe of every grant built on the listener grant but Edge's and Dispatch's, neither of whose
+// subscribe allows reaches the lane (Dispatch's may not gain a deny before its pins pass this
+// release: the pin mover holds the broker at a release whose Dispatch grant does not contain every
+// serving Dispatch build's, natsgrant.Dispatch), and no deny in a session's, the daemon's, the
+// measurement job's, the JetStream reader's, the leader step-down service's, the OSS Verify
+// find-index runner's or the
 // grant of the Job that makes its durable. The webhook listener's grants differ from the
 // listener's in that deny and in the CI events stream's calls after the listener's publish list
 // (webhook_ci_stream_test.go holds those).
@@ -132,7 +135,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"Host":                {natsgrant.Host(id), listenerDeny, ci},
 			"WebhookListener":     {natsgrant.WebhookListener(id), []string{"notifications.dispatch.>"}, ci},
 			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), []string{"notifications.dispatch.>"}, ci},
-			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.github.>", "notifications.envoy.resume.>"}, ci},
+			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.github.>", "notifications.envoy.resume.>"}, nil},
 			"Edge":                {edge, listenerDeny, nil},
 		} {
 			require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)

@@ -462,24 +462,14 @@ func startSplitServer(t *testing.T, image string) (string, natsServer, string) {
 
 // startSplitGrantServer runs image with two users: the listener's, holding grant with a seed, and
 // the session user, holding SessionPermissions with no seed, as the server's no_auth_user, as a
-// hub renders them, and the operator who provisions it (provisionAsOperator). grant is the set the
+// hub renders them, and the operator who provisions it (startGrantServer). grant is the set the
 // hub's user carries: ListenerPermissions for its own listener, ListenerHostPermissions for a
 // listener's own user elsewhere.
 func startSplitGrantServer(t *testing.T, image string, grant core.Permissions) (string, natsServer, string) {
 	t.Helper()
-	seed, public := testnats.User(t)
 	_, sessionKey := testnats.User(t)
-	operatorSeed, operator := liveOperator(t)
 	session := core.SessionPermissions()
-	config, err := core.Authorization{Users: []core.User{
-		{Name: liveMachineID, NKey: public, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
-		{Name: "example-sessions", NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe},
-		operator,
-	}, NoAuthUser: "example-sessions"}.Render(nil)
-	require.NoError(t, err)
-	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, true)
-	provisionAsOperator(t, uri, operatorSeed)
-	return seed, server, uri
+	return startGrantServer(t, image, grant, core.User{Name: "example-sessions", NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe})
 }
 
 // buildEnvoyCommand builds packages/envoy/cmd/<name> from this branch as Envoy's own jobs do, in
@@ -489,22 +479,27 @@ func buildEnvoyCommand(t *testing.T, name string) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-" + name, Dir: filepath.Join("..", "..", "cmd", name)})
 }
 
-// startGrantServer runs image with one nkey user holding grant as the server's whole authorization
-// a listener or a session connects as, beside the operator who provisions it (provisionAsOperator),
-// and returns the user's seed, the server and its client URL.
-func startGrantServer(t *testing.T, image string, grant core.Permissions) (string, natsServer, string) {
+// startGrantServer runs image with an nkey user holding grant, the user a listener or a session
+// connects as, beside the operator who provisions it (provisionAsOperator) and each user of extra,
+// rendered as a hub renders its users. A user of extra with no seed is the server's no_auth_user,
+// which a client that presents nothing becomes, as a hub's shared session user is. It returns the
+// seed of the user holding grant, the server and its client URL.
+func startGrantServer(t *testing.T, image string, grant core.Permissions, extra ...core.User) (string, natsServer, string) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	operatorSeed, operator := liveOperator(t)
-	config, err := core.Authorization{Users: []core.User{{
-		Name:      liveMachineID,
-		NKey:      public,
-		Publish:   &grant.Publish,
-		Subscribe: &grant.Subscribe,
-		HasSeed:   true,
-	}, operator}}.Render(nil)
+	auth := core.Authorization{Users: append([]core.User{
+		{Name: liveMachineID, NKey: public, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
+		operator,
+	}, extra...)}
+	for _, user := range extra {
+		if !user.HasSeed {
+			auth.NoAuthUser = user.Name
+		}
+	}
+	config, err := auth.Render(nil)
 	require.NoError(t, err)
-	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, false)
+	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, auth.NoAuthUser != "")
 	provisionAsOperator(t, uri, operatorSeed)
 	return seed, server, uri
 }
@@ -517,18 +512,9 @@ func startGrantServer(t *testing.T, image string, grant core.Permissions) (strin
 // server and its client URL.
 func startHostGrantServer(t *testing.T, image, listener string, grant core.Permissions) (string, natsServer, string) {
 	t.Helper()
-	seed, public := testnats.User(t)
 	hubSeed, hubPublic := testnats.User(t)
-	operatorSeed, operator := liveOperator(t)
 	hub := core.ListenerPermissions(liveHubMachineID)
-	config, err := core.Authorization{Users: []core.User{
-		{Name: liveMachineID, NKey: public, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
-		{Name: liveHubMachineID, NKey: hubPublic, Publish: &hub.Publish, Subscribe: &hub.Subscribe, HasSeed: true},
-		operator,
-	}}.Render(nil)
-	require.NoError(t, err)
-	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, false)
-	provisionAsOperator(t, uri, operatorSeed)
+	seed, server, uri := startGrantServer(t, image, grant, core.User{Name: liveHubMachineID, NKey: hubPublic, Publish: &hub.Publish, Subscribe: &hub.Subscribe, HasSeed: true})
 	held := cmdtest.HoldPort(t)
 	owner := startListenerConfig(t, listener, uri, hubSeed, held, core.ListenerConfig{MachineID: liveHubMachineID})
 	requireHealthy(t, owner, held.Port, listenerHealthy)

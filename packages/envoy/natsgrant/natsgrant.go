@@ -113,9 +113,10 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 // both groups. The subscribe deny names the CI lane (ciLane): no program reads the lane but
 // through JetStream (the webhook listener publishes it, and its readers pull a durable of the CI
 // events stream), and nats-server delivers a push consumer's messages on its deliver subject only
-// while a client holds a subscription to that very subject, which the deny refuses to every user
-// built on this grant, ListenerHost's notifications.> subscribe among them. So a user that aims a
-// push consumer at the lane finds no subscriber for it.
+// while a client holds a subscription to that very subject, which the deny refuses to the users
+// that keep it, ListenerHost's notifications.> subscribe among them. Edge and Dispatch drop it:
+// neither subscribes a subject of the lane. So a user that aims a push consumer at the lane finds
+// no subscriber for it.
 func listenerGrant(machineID string) Permissions {
 	durable := bus.ListenerDurable(machineID)
 	publish := []string{
@@ -423,13 +424,9 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	if err := oauthwire.ValidProjects(projects); err != nil {
 		return Permissions{}, fmt.Errorf("natsgrant: the edge's projects %q are no list of project keys: %w", projects, err)
 	}
-	removed := []string{
-		bus.NotificationTopicPrefix + ">",
-		jsAPI + "STREAM.CREATE." + bus.Stream,
-		jsAPI + "STREAM.UPDATE." + bus.Stream,
-	}
+	removed := []string{bus.NotificationTopicPrefix + ">"}
 	for _, bucket := range bus.ListenerBuckets() {
-		removed = append(removed, jsAPI+"STREAM.CREATE."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket, jsAPI+"DIRECT.GET."+kvStream+bucket+".>")
+		removed = append(removed, jsAPI+"DIRECT.GET."+kvStream+bucket+".>")
 	}
 	removed = append(removed, ListenerState(machineID)...)
 	removed = append(removed, LastSeen()...)
@@ -449,7 +446,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	listener := Listener(machineID)
 	for _, entry := range listener.Publish {
 		switch {
-		case slices.Contains(removed, entry):
+		case slices.Contains(removed, entry), configuresStream(entry):
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
 			publish = append(publish, edgeSelectionWrites(machineID)...)
 		default:
@@ -679,7 +676,10 @@ func DispatchDurables() []string {
 // session connects as this user, so no session publishes on the CI lane through it. It still
 // denies GitHub's lane, which Dispatch never publishes: its redelivery sweep asks GitHub to send a
 // missed delivery to the webhook listener again. It also denies the listener's resume lane
-// (resumeLane).
+// (resumeLane). It holds no subscribe deny: its subscribe reaches no subject of the CI lane, and
+// the pin mover's rule above holds the broker at a release before one whose Dispatch grant adds a
+// subscribe deny, until Dispatch's server and listener pins pass it, so add one only after they
+// have.
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
 // takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),
@@ -713,10 +713,9 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
 	return Permissions{
-		Publish:       publish,
-		Subscribe:     append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
-		PublishDeny:   append(listener.PublishDeny, resumeLane),
-		SubscribeDeny: listener.SubscribeDeny,
+		Publish:     publish,
+		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
+		PublishDeny: append(listener.PublishDeny, resumeLane),
 	}
 }
 

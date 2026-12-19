@@ -1353,6 +1353,19 @@ func undeclaredStreamChanges(grant natsgrant.Permissions, declared []string) []s
 	return found
 }
 
+// listenerStreamOwners are the rows of grantTable built on the listener grant that keep its stream
+// creates and updates, for each machine id grantTable names: Listener, ListenerHost,
+// WebhookListener, WebhookListenerHost and Dispatch. Host and Edge take those calls off.
+func listenerStreamOwners() []string {
+	var names []string
+	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
+		for _, grant := range []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"} {
+			names = append(names, grant+"("+id+")")
+		}
+	}
+	return names
+}
+
 // A grant that holds the create or the update of a stream outside topology.Declared() can give
 // that stream a configuration whose source is ENVOY_CI_REVISIONS, and read the copies through any
 // read of that stream it holds (the comment on natsgrant.Measure). This indirect read stays open
@@ -1378,10 +1391,8 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 		kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
 	)
 	want := map[string]string{"Operator(held)": kept}
-	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
-		for _, grant := range []string{"Listener", "WebhookListener", "WebhookListenerHost", "ListenerHost", "Dispatch"} {
-			want[grant+"("+id+")"] = cut
-		}
+	for _, name := range listenerStreamOwners() {
+		want[name] = cut
 	}
 	grants := grantTable(t)
 	_, walked := grants["Topology()"]
