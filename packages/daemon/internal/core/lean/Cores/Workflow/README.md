@@ -152,16 +152,19 @@ is the only run of its task, place and role, and stands at the place its task st
 its task left would read as of the phase the task stands at). The order by start is the loader's: `State` carries no
 start. The copy reads the run of the highest entry as current, which is the loader's current run under the contract
 (`entryRun_entry_zero`, `entryRun_later`), and reads a passed task whose only run has entry 0, rather than returning it
-(`unreadable_of_run`). Today's loader keeps no entry-0 run (`corerun/workflowcore/load.go:489`; `record.Postgres.EntryRuns`
-reads `entry > 0`), so that task reads as having no run and the settle returns it (`Witnesses/EntryZeroRuns.lean`).
+(`unreadable_of_run`). The loader keeps the contract (`corerun/workflowcore/load.go`, `Core.runs`): beside the runs
+`record.Postgres.EntryRuns` gives, each of a positive entry, it reads each entry-0 run that is the latest run of the
+place its task stands at, in place of an earlier run of the same task, place and role. A loader that dropped such a run
+would give a task that reads as having no run, which the settle returns (`Witnesses/EntryZeroRuns.lean`).
 
 Known limit (LEGION 2026-12-17 13:10Z): a report naming a positive entry older than an entry-0 current run is taken.
 It is reachable only after a retro after a close, where the later run of a task, place and role is the retro's,
-holding no entry. Rule 8 (`EntryDiffers`) stays as it is: it mirrors Go's `record.EntriesDiffer`, which compares only
-where both entries are above 0, and which the completion route's entry fence (`intake.EntryFence`), the upgrade path
-and the `phase_entry` migration share. It becomes its own change across that shared rule only if someone sees it
-happen. `Witnesses/EntryZeroRuns.lean`'s `stale_entry_beside_entry_zero_taken` documents it on S2's stale-entry fixture:
-the late report of entry 1 is refused against an entry-2 run and taken against a later entry-0 run.
+holding no entry. Rule 8 (`EntryDiffers`) stays as it is: it mirrors the Go core's rule 8 (`internal/core/workflow`),
+which compares only where both entries are above 0. Go's `record.EntriesDiffer` compares the same way for the owed
+answer (`record.PhaseOwed`), the daemon's wakes and the completion route's merger exception (api's `claimServes`), and
+the `phase_entry` migration's fill relies on it. It becomes its own change across that shared rule only if someone
+sees it happen. `Witnesses/EntryZeroRuns.lean`'s `stale_entry_beside_entry_zero_taken` documents it on S2's stale-entry
+fixture: the late report of entry 1 is refused against an entry-2 run and taken against a later entry-0 run.
 
 ## The daemon's mechanics, and the element that holds each
 
