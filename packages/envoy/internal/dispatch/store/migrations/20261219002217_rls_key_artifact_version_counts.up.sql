@@ -1,4 +1,4 @@
--- 20261218184360_rls_key_artifact_version_counts.up.sql — artifact_version_counts' key:
+-- 20261219002217_rls_key_artifact_version_counts.up.sql — artifact_version_counts' key:
 -- project_key, owner and parties, its document's.
 --
 -- main added the table (20261203071000), one row a document, after this slice's list of the tables
