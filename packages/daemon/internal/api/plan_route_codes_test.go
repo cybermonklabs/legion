@@ -105,11 +105,14 @@ type censusFunc struct {
 // together (testtypes.CheckPackages), so a call from plan.go into the workflow names the
 // workflow's own declaration, against the compiled types of everything else the three import
 // (testtypes.CompiledDependenciesOf: the target's go_export_data under Bazel, the go command under
-// go test).
+// go test). The workflow core's adapter (corerun/workflowcore) is checked from source too, and
+// not walked: this package hands its intake.Handler to intake's types, and its compiled types
+// would name the compiled intake, which is not the checked one.
 func loadCodeCensus(t *testing.T) codeCensus {
 	t.Helper()
 	const workflowPackage, intakePackage = "github.com/sjawhar/legion/daemon/internal/workflow", "github.com/sjawhar/legion/daemon/internal/intake"
-	compiled, err := testtypes.CompiledDependenciesOf(planRoutePackage, workflowPackage, intakePackage)
+	const adapterPackage = "github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	compiled, err := testtypes.CompiledDependenciesOf(planRoutePackage, workflowPackage, intakePackage, adapterPackage)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,6 +121,7 @@ func loadCodeCensus(t *testing.T) codeCensus {
 		{Path: planRoutePackage, Dir: "."},
 		{Path: workflowPackage, Dir: planRouteWorkflow},
 		{Path: intakePackage, Dir: planRouteIntake},
+		{Path: adapterPackage, Dir: "../corerun/workflowcore"},
 	}, nil)
 	if err != nil {
 		t.Fatalf("the census could not type-check the source it reads: %v", err)
@@ -126,6 +130,9 @@ func loadCodeCensus(t *testing.T) codeCensus {
 	read := map[string]int{}
 	for _, pkg := range pkgs {
 		name := pkg.Types.Name()
+		if pkg.Types.Path() == adapterPackage {
+			continue
+		}
 		for _, file := range pkg.Files {
 			if name == "api" && filepath.Base(fset.Position(file.Pos()).Filename) != planRouteFile {
 				continue
