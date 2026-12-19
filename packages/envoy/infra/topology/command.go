@@ -27,7 +27,10 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
        envoy-infra topology list --json
   apply makes missing stores and their declared consumers, but in fresh consumer-name mode no
     consumer Dispatch names afresh, and updates toward the declared settings without deleting
-    anything or lowering a limit.
+    anything or lowering a limit. While a run's only failure is a create, or an update that
+    raises a stream's replicas, answered "no suitable peers for placement, peer offline" (error
+    code 10005), as a hub answers for a moment after a member's route pool registers again, apply
+    runs again each second for up to 11 seconds, logging each such answer with the time.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key. In fresh consumer-name mode a missing consumer Dispatch names afresh is reported as owed
@@ -226,22 +229,19 @@ func awaitAdmission(ctx context.Context, servers, tokenFile, seedFile string, wa
 // server/events.go:1152-1183). The server marks it "make configurable", and no option sets it.
 const statszInterval = 10 * time.Second
 
-// statszRateLimit is defaultStatszRateLimit (server/events.go:105): a server sends at most one
-// STATSZ in it, and a heartbeat due sooner after the last one waits until it has passed.
-const statszRateLimit = time.Second
-
-// peerOfflinePause is the pause between two applies while the hub answers a create
+// peerOfflinePause is the pause between two applies while a run's only error is
 // reconcile.IsPeerOffline: the meta leader's record of a server changes only with that server's
-// STATSZ, which comes at most once in each statszRateLimit.
-const peerOfflinePause = statszRateLimit
+// STATSZ, and a server sends at most one STATSZ a second (defaultStatszRateLimit and limitStatsz,
+// server/events.go:105 and 1135-1147).
+const peerOfflinePause = time.Second
 
 // peerOfflineWait is how long after the first apply that ended on reconcile.IsPeerOffline the
-// command applies again. A server whose route pool registers again on the meta leader has the
-// leader's record of it held with no statistics until its next STATSZ, at most statszInterval
-// later. The margin is statszRateLimit, by which a STATSZ can be put off, and one peerOfflinePause,
-// within which the next apply follows the STATSZ. The topology user holds no grant on $SYS, so a
-// create's own answer is the one fact of that record it can read, and applying again is the wait.
-const peerOfflineWait = statszInterval + statszRateLimit + peerOfflinePause
+// command applies again. A server whose record the meta leader reset (reconcile.IsPeerOffline)
+// sends its next STATSZ within statszInterval of the reset, which came before that first answer,
+// and the last apply runs one peerOfflinePause after the latest moment that STATSZ can come. The
+// topology user holds no grant on $SYS, so a request's own answer is the one fact of that record
+// it can read, and applying again is the wait.
+const peerOfflineWait = statszInterval + peerOfflinePause
 
 // waitClock is the part of clock.Clock that applyWhilePeerOffline reads.
 type waitClock interface {
@@ -250,8 +250,9 @@ type waitClock interface {
 }
 
 // applyWhilePeerOffline runs apply, and while a run ends on reconcile.IsPeerOffline it logs the
-// answer on stderr and runs apply again after peerOfflinePause on c, until peerOfflineWait has
-// passed on c since the first such end, a last pause ending where that wait does. It returns the
+// answer with the time on stderr and runs apply again after peerOfflinePause on c, until
+// peerOfflineWait has passed on c since the first such end, a last pause ending where that wait
+// does. It returns the
 // changes of every run, each once, in the order they were first made, and the last run's error,
 // its refusals among them; a ctx that ends during a pause adds ctx's error to that one.
 //
@@ -263,7 +264,7 @@ type waitClock interface {
 func applyWhilePeerOffline(ctx context.Context, c waitClock, stderr io.Writer, apply func(context.Context) ([]reconcile.Change, error)) ([]reconcile.Change, error) {
 	var changes []reconcile.Change
 	var end time.Time
-	for waiting := false; ; waiting = true {
+	for {
 		made, err := apply(ctx)
 		for _, change := range made {
 			if !slices.Contains(changes, change) {
@@ -274,15 +275,13 @@ func applyWhilePeerOffline(ctx context.Context, c waitClock, stderr io.Writer, a
 			return changes, err
 		}
 		now := c.Now()
-		if !waiting {
+		if end.IsZero() {
 			end = now.Add(peerOfflineWait)
 		}
 		if !now.Before(end) {
 			return changes, err
 		}
-		var answer *reconcile.APIError
-		errors.As(err, &answer)
-		fmt.Fprintf(stderr, "%s refused: %v; applying again until %s\n", now.Format(time.RFC3339Nano), answer, end.Format(time.RFC3339Nano))
+		fmt.Fprintf(stderr, "%s %v; applying again until %s\n", now.Format(time.RFC3339Nano), err, end.Format(time.RFC3339Nano))
 		if ended := c.Sleep(ctx, min(peerOfflinePause, end.Sub(now))); ended != nil {
 			return changes, errors.Join(err, ended)
 		}

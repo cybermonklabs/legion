@@ -596,28 +596,40 @@ func TestTopologyRefusesAnUnknownConsumerNamesMode(t *testing.T) {
 	}
 }
 
-// applyRun is one run of an apply stand-in: the changes it made and the error it ended on.
+// applyRun is one run of an apply stand-in, or what the apply command's wait returned: the
+// changes made and the error it ended on.
 type applyRun struct {
 	made []reconcile.Change
 	err  error
 }
 
 // standIn is an apply that answers its runs in order, and every run past them as the last one;
-// runs counts its runs.
+// runs counts its runs. Where clock is set, each run advances it by runTime, as a run against a
+// hub takes time.
 type standIn struct {
 	answers []applyRun
+	clock   *clocktest.Fake
+	runTime time.Duration
 	runs    atomic.Int32
 }
 
 func (s *standIn) apply(context.Context) ([]reconcile.Change, error) {
 	run := s.answers[min(int(s.runs.Add(1)), len(s.answers))-1]
+	if s.clock != nil {
+		s.clock.Advance(s.runTime)
+	}
 	return run.made, run.err
 }
 
-// applied is what the apply's wait returned.
-type applied struct {
-	changes []reconcile.Change
-	err     error
+// startWait runs the apply command's wait over apply on c in a goroutine of its own, and returns
+// the channel that receives what the wait returned.
+func startWait(ctx context.Context, c *clocktest.Fake, stderr io.Writer, apply *standIn) <-chan applyRun {
+	returned := make(chan applyRun, 1)
+	go func() {
+		made, err := command.ApplyWhilePeerOffline(ctx, c, stderr, apply.apply)
+		returned <- applyRun{made, err}
+	}()
+	return returned
 }
 
 // noPlacement is a create of the revisions stream refused with nats-server's "no suitable peers
@@ -628,11 +640,12 @@ func noPlacement(description string) error {
 }
 
 // The apply command applies again while a run's only error is the meta leader's "peer offline"
-// answer, after each pause, and fails with that answer once its wait has passed since the first
-// such end, and not before. A "peer offline" that clears within the wait ends in success, listing
-// every change any run made once, in order. A context that ends during a pause ends the wait with
-// the context's error beside the answer. "No suitable peers" for another reason, or with a second
-// reason, a "peer offline" beside another refusal and any other error end it at the first run.
+// answer, after each pause, and fails with the last run's answer once its wait has passed since
+// the first such end, its last pause cut short to end there. A "peer offline" that clears within
+// the wait ends in success, listing every change any run made once, in order. A context that ends
+// during a pause ends the wait with the context's error beside the answer. "No suitable peers" for
+// another reason, or with a second reason, a "peer offline" beside another refusal and any other
+// error end it at the first run.
 func TestTopologyApplyAppliesAgainWhileAPeerIsOffline(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.December, 19, 5, 0, 0, 0, time.UTC)
@@ -644,20 +657,18 @@ func TestTopologyApplyAppliesAgainWhileAPeerIsOffline(t *testing.T) {
 
 	t.Run("a peer that stays offline", func(t *testing.T) {
 		t.Parallel()
+		const runTime = 300 * time.Millisecond
 		fake := clocktest.New(start)
+		laterPeerOffline := noPlacement("no suitable peers for placement, peer offline")
 		apply := &standIn{answers: []applyRun{
 			{made: []reconcile.Change{revisions, durable}, err: errors.Join(peerOffline)},
-			{err: errors.Join(peerOffline)},
-		}}
+			{err: errors.Join(laterPeerOffline)},
+		}, clock: fake, runTime: runTime}
 		var stderr bytes.Buffer
-		returned := make(chan applied, 1)
-		go func() {
-			changes, err := command.ApplyWhilePeerOffline(testwait.Context(t), fake, &stderr, apply.apply)
-			returned <- applied{changes, err}
-		}()
-		bound := start.Add(command.PeerOfflineWait)
+		returned := startWait(testwait.Context(t), fake, &stderr, apply)
+		bound := start.Add(runTime + command.PeerOfflineWait)
 		pauses := 0
-		for at := start; ; {
+		for at := start.Add(runTime); ; at = at.Add(command.PeerOfflinePause + runTime) {
 			armed := fake.AwaitArmed(t, "the pause before the next apply", 1)
 			want := at.Add(command.PeerOfflinePause)
 			if want.After(bound) {
@@ -668,27 +679,21 @@ func TestTopologyApplyAppliesAgainWhileAPeerIsOffline(t *testing.T) {
 			}
 			pauses++
 			if want.Equal(bound) {
+				require.True(t, at.Add(command.PeerOfflinePause).After(bound), "the last pause was a whole one, so this case shows no cut")
 				break
 			}
 			fake.Set(want)
-			at = want
-		}
-		fake.Set(bound.Add(-time.Nanosecond))
-		select {
-		case got := <-returned:
-			t.Fatalf("the wait returned %v and %v a nanosecond before its bound, want it still waiting", got.changes, got.err)
-		default:
 		}
 		fake.Set(bound)
 		got := testwait.Receive(t, "the wait's return at its bound", returned)
-		if !reconcile.IsPeerOffline(got.err) || !strings.Contains(got.err.Error(), "error code 10005") {
-			t.Fatalf("the wait at its bound returned %v, want the peer-offline answer", got.err)
+		if !errors.Is(got.err, laterPeerOffline) || errors.Is(got.err, peerOffline) {
+			t.Fatalf("the wait at its bound returned %v, want the last run's peer-offline answer", got.err)
 		}
-		require.Equal(t, []reconcile.Change{revisions, durable}, got.changes)
+		require.Equal(t, []reconcile.Change{revisions, durable}, got.made)
 		require.EqualValues(t, pauses+1, apply.runs.Load())
 		logged := lines(stderr.String())
 		require.Len(t, logged, pauses)
-		require.Contains(t, logged[0], "refused: no suitable peers for placement, peer offline (status 400, error code 10005); applying again until "+bound.Format(time.RFC3339Nano))
+		require.Contains(t, logged[0], peerOffline.Error()+"; applying again until "+bound.Format(time.RFC3339Nano))
 	})
 	t.Run("a peer offline that clears within the wait", func(t *testing.T) {
 		t.Parallel()
@@ -697,16 +702,12 @@ func TestTopologyApplyAppliesAgainWhileAPeerIsOffline(t *testing.T) {
 			{made: []reconcile.Change{revisions, durable}, err: peerOffline},
 			{made: []reconcile.Change{revisions, listener}},
 		}}
-		returned := make(chan applied, 1)
-		go func() {
-			changes, err := command.ApplyWhilePeerOffline(testwait.Context(t), fake, io.Discard, apply.apply)
-			returned <- applied{changes, err}
-		}()
+		returned := startWait(testwait.Context(t), fake, io.Discard, apply)
 		fake.AwaitArmedAt(t, "the pause before the second apply", start.Add(command.PeerOfflinePause))
 		fake.Set(start.Add(command.PeerOfflinePause))
 		got := testwait.Receive(t, "the wait's return after the second apply", returned)
 		require.NoError(t, got.err)
-		require.Equal(t, []reconcile.Change{revisions, durable, listener}, got.changes)
+		require.Equal(t, []reconcile.Change{revisions, durable, listener}, got.made)
 		require.EqualValues(t, 2, apply.runs.Load())
 	})
 	t.Run("a context that ends during a pause", func(t *testing.T) {
@@ -715,11 +716,7 @@ func TestTopologyApplyAppliesAgainWhileAPeerIsOffline(t *testing.T) {
 		apply := &standIn{answers: []applyRun{{err: peerOffline}}}
 		ctx, cancel := context.WithCancel(testwait.Context(t))
 		defer cancel()
-		returned := make(chan applied, 1)
-		go func() {
-			changes, err := command.ApplyWhilePeerOffline(ctx, fake, io.Discard, apply.apply)
-			returned <- applied{changes, err}
-		}()
+		returned := startWait(ctx, fake, io.Discard, apply)
 		fake.AwaitArmed(t, "the pause before the second apply", 1)
 		cancel()
 		got := testwait.Receive(t, "the wait's return at its context's end", returned)

@@ -5255,7 +5255,7 @@ It refuses to lower a byte limit, message limit, bucket history, age, replica co
 An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
 It prints each refusal on its own line and exits 1.
-When a run's only failure is a stream create's `no suitable peers for placement, peer offline` (error code 10005), as a hub answers for a moment after a member's route pool registers again, `apply` runs again each second for up to 12 seconds, one nats-server STATSZ interval and a margin (`peerOfflineWait` in `infra/topology/command.go`), logging each such answer on stderr; it prints each item made once, and past that wait exits 1 with the answer.
+When a run's only failure is a stream create, or an update that raises a stream's replicas, answered `no suitable peers for placement, peer offline` (error code 10005), as a hub answers for a moment after a member's route pool registers again, `apply` runs again each second for up to 11 seconds, one nats-server STATSZ interval and one pause (`peerOfflineWait` in `infra/topology/command.go`), logging each such answer with the time on stderr; it prints each item made once, and past that wait exits 1 with the answer.
 "No suitable peers" for any other reason, every other failed request, and that answer beside another refusal end `apply` at once.
 
 `apply` and `check` read `ENVOY_CONSUMER_NAMES` once.

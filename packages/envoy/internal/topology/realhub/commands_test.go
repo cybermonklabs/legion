@@ -104,19 +104,14 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		require.Contains(t, invalid.stderr, `"Fresh"`)
 	})
 	// The apply's three-copy creates come right after n2's route pools register again on its
-	// peers, while each of them holds n2's record, or n2 theirs, with no statistics, so the meta
-	// leader answers "no suitable peers for placement, peer offline" until that member's next
-	// STATSZ (reloadPoolSize). Each peer holds the larger of the two pool sizes (effectivePoolSize,
-	// server/route.go:2196), so 4, against nats-server's default of 3 (DEFAULT_ROUTE_POOL_SIZE).
+	// peers, while each holds n2's record with no statistics (internal/topology's IsPeerOffline).
+	// Each peer holds the larger of the two pool sizes (effectivePoolSize, server/route.go:2196 of
+	// v2.15.4), so 4, against nats-server's default of 3 (DEFAULT_ROUTE_POOL_SIZE).
 	t.Run("step_12_apply_waits_while_a_peers_route_pool_registers_again", func(t *testing.T) {
 		const n2, poolSize = 1, 4
 		h := newHub(t, bin, false)
-		before := h.poolsTo(t, n2)
 		h.reloadPoolSize(t, n2, poolSize)
-		h.awaitPoolsRegisteredAgain(t, n2, poolSize, before)
-		got := h.topology(t, "apply", user("topology"), "")
-		t.Logf("the apply right after n2's route pools registered again took %s", got.elapsed)
-		got.want(t, 0, madeLines...)
+		h.topology(t, "apply", user("topology"), "").want(t, 0, madeLines...)
 	})
 
 	for _, control := range []struct {
