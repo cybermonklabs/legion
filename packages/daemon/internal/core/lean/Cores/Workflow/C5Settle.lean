@@ -558,18 +558,31 @@ theorem AddsOwes.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {why
   rw [hw]
   exact AddsOwes.mk h rfl rfl
 
-/-- The settle's return of a task: its entry, the failure written into its owe, the search for its start. -/
+/-- A task's leaving of its place (`leftFrom`) moots by `no_longer_wanted`, no run end, and owes nothing. -/
+theorem AddsOwes.leftFrom {a x : Stepping} {t : Task} {d : Int64} (h : AddsOwes a x) :
+    AddsOwes a (leftFrom x t d) := by
+  unfold Workflow.leftFrom
+  split
+  · exact AddsOwes.mootOwed (by decide) h
+  · exact h
+
+/-- The settle's return of a task: the withdrawal of the place it leaves, its entry, the failure written into its owe,
+the search for its start. -/
 theorem AddsOwes.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : AddsOwes a p) :
     AddsOwes a (returnMoved p id why) := by
   unfold Workflow.returnMoved
   dsimp only
-  have hlen : a.effects.length ≤ p.effects.length := by
-    obtain ⟨l, el, -, -⟩ := h
+  have hq := AddsOwes.leftFrom (t := p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+    (d := lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) h
+  generalize Workflow.leftFrom p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+    (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) = q at hq ⊢
+  have hlen : a.effects.length ≤ q.effects.length := by
+    obtain ⟨l, el, -, -⟩ := hq
     rw [el, List.length_append]
     exact Nat.le_add_right _ _
   have h1 : AddsOwes a
-      { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
-    AddsOwes.mk h rfl rfl
+      { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
+    AddsOwes.mk hq rfl rfl
   exact AddsOwes.markAgentWait (AddsOwes.oweFailedFrom (AddsOwes.enter h1) hlen)
 
 /-- The return pass of a `Settle` emits no run-end effect and owes a task only by an owe; its rejoin owes none. -/

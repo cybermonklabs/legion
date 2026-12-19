@@ -180,6 +180,13 @@ theorem KeepsStarts.mootOwed {a x : Stepping} {m : Owed → Bool} {by_ : Core.Wi
     KeepsStarts a (mootOwed x m by_) :=
   h.trans (KeepsStarts.of_eq (by rw [mootOwed_eq]) (by rw [mootOwed_eq]) ⟨_, by rw [mootOwed_eq]⟩)
 
+theorem KeepsStarts.leftFrom {a x : Stepping} {t : Task} {d : Int64} (h : KeepsStarts a x) :
+    KeepsStarts a (leftFrom x t d) := by
+  unfold Workflow.leftFrom
+  split
+  · exact KeepsStarts.mootOwed h
+  · exact h
+
 theorem KeepsStarts.closeOwed {a x : Stepping} {m : Owed → Bool} {outcome : Core.Outcome} (h : KeepsStarts a x) :
     KeepsStarts a (closeOwed x m outcome) :=
   h.trans (KeepsStarts.of_eq (by rw [closeOwed_eq]) (by rw [closeOwed_eq]) ⟨_, by rw [closeOwed_eq]⟩)
@@ -863,14 +870,16 @@ theorem KeepsStarts.returnInputStep {a p : Stepping} {t : Task} {row : Row} {car
   dsimp only
   split
   · exact h
-  · exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter (KeepsStarts.mk h rfl rfl rfl)))
+  · exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter
+      (KeepsStarts.mk (KeepsStarts.leftFrom h) rfl rfl rfl)))
 
 /-- The settle's return of a task: its entry, the rewrite of its owe's failed input, then the search for its start. -/
 theorem KeepsStarts.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsStarts a p) :
     KeepsStarts a (returnMoved p id why) := by
   unfold Workflow.returnMoved
   dsimp only
-  exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter (KeepsStarts.mk h rfl rfl rfl)))
+  exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter
+    (KeepsStarts.mk (KeepsStarts.leftFrom h) rfl rfl rfl)))
 
 /-- The settle's last pass. -/
 theorem KeepsStarts.returnLacking {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (returnLacking x) := by

@@ -314,6 +314,12 @@ theorem Rf.mootOwed {st : Stepping} {m : Owed → Bool} {by_ : Core.Withdrawal} 
   ok_unfold [Workflow.mootOwed]
   repeat' rf_step
 
+theorem Rf.leftFrom {st : Stepping} {t : Task} {d : Int64} (h : Rf X G st) : Rf X G (leftFrom st t d) := by
+  unfold Workflow.leftFrom
+  split
+  · exact Rf.mootOwed h
+  · exact h
+
 theorem Rf.closeOwed {st : Stepping} {m : Owed → Bool} {outcome : String} (h : Rf X G st) :
     Rf X G (closeOwed st m outcome) := by
   ok_unfold [Workflow.closeOwed]

@@ -61,6 +61,19 @@ theorem fixed_tellInputHead (st : Stepping) (input source verdict head : String)
   rw [h]
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+/-- A withdrawal of owed tasks is calm: it keeps the tasks, the occupants, the agents known and the architect, and owes
+no task that was not owed. -/
+theorem mootOwed_calm (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) : Calm st.s (mootOwed st m by_).s := by
+  rw [mootOwed_eq]
+  exact calm_of_tasks rfl rfl rfl rfl (fun _ ho => (List.mem_filter.1 ho).1)
+
+/-- A task's leaving of its place (`leftFrom`) is calm. -/
+theorem leftFrom_calm (st : Stepping) (t : Task) (d : Int64) : Calm st.s (leftFrom st t d).s := by
+  unfold leftFrom
+  split
+  · exact mootOwed_calm _ _ _
+  · exact calm_of_tasks rfl rfl rfl rfl (fun _ ho => ho)
+
 theorem keeps_refuse (st : Stepping) (status : Int64) (code words : String) (h : AgentInv st.s) :
     AgentInv (refuse st status code words).1 :=
   (show Fixed st.s (refuse st status code words).1 from ⟨rfl, rfl, rfl, rfl, rfl⟩).keeps h
@@ -586,10 +599,16 @@ theorem moveOn_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Not
     have hid1 : (st1.s.tasks.getD ti default).id = (st.s.tasks.getD ti default).id := hA.2.1 ti
     rw [← hid1] at hB
     generalize hT : st1.s.tasks.getD ti default = T at hB ⊢
+    have hB2 : AgentInvBut (mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted).s T.id :=
+      calm_keeps_but' (StartAgentMove.mootOwed_calm _ _ _) hB
+    have hMt := C5Reach.mootOwed_tasks st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
+    generalize mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2 at hB2 hMt ⊢
+    have hl2 : ti < st2.s.tasks.length := by rw [hMt]; exact hl1
+    have hT2 : st2.s.tasks.getD ti default = T := by rw [hMt, hT]
     split
     · exact keeps_emit _ ((fixed_tellEnded _ _).keeps
-        (finish_keeps st1 ti { T with state := doneState st1.s T } hl1 (by rw [hT]) hB (doneState_ne_running _ _)))
-    · exact keeps_emit _ (move_entry_inv st1 ti { T with «at» := T.«at» + 1 } hl1 (by rw [hT]) hB false carried ""
+        (finish_keeps st2 ti { T with state := doneState st2.s T } hl2 (by rw [hT2]) hB2 (doneState_ne_running _ _)))
+    · exact keeps_emit _ (move_entry_inv st2 ti { T with «at» := T.«at» + 1 } hl2 (by rw [hT2]) hB2 false carried ""
         ended)
   · simp only [↓reduceIte]
     split
@@ -613,11 +632,12 @@ def returnEntered (st : Stepping) (id : String) (place : Int64) (carried : Hando
 
 theorem returnInput_unfold (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
     returnInput st id place why carried =
-      markAgentWait { returnEntered st id place carried with
-        effects := oweFailedFrom (returnEntered st id place carried).effects st.effects.length id why }
-        st.effects.length id why := by
+      let q := leftFrom st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place
+      markAgentWait { returnEntered q id place carried with
+        effects := oweFailedFrom (returnEntered q id place carried).effects q.effects.length id why }
+        q.effects.length id why := by
   unfold returnInput returnEntered returnedTask
-  simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep]
+  simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep, C5Reach.leftFrom_tasks]
 
 end StartAgentMove
 
@@ -625,12 +645,17 @@ end StartAgentMove
 theorem returnInput_keeps (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff)
     (hlt : (taskIndex st.s.tasks id).1 < st.s.tasks.length) (h : AgentInv st.s) :
     AgentInv (returnInput st id place why carried).s := by
-  have hEk : AgentInv (returnEntered st id place carried).s :=
-    move_entry_inv st _ (returnedTask st id place) hlt (by rfl) (h.but _) true carried "" default
   rw [returnInput_unfold]
-  obtain ⟨ws, hws⟩ := markAgentWait_eq { returnEntered st id place carried with
-    effects := oweFailedFrom (returnEntered st id place carried).effects st.effects.length id why }
-    st.effects.length id why
+  dsimp only
+  have hq := calm_keeps (StartAgentMove.leftFrom_calm st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place) h
+  have hqt := C5Reach.leftFrom_tasks st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place
+  generalize leftFrom st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place = q at hq hqt ⊢
+  have hlt' : (taskIndex q.s.tasks id).1 < q.s.tasks.length := by rw [hqt]; exact hlt
+  have hEk : AgentInv (returnEntered q id place carried).s :=
+    move_entry_inv q _ (returnedTask q id place) hlt' (by rfl) (hq.but _) true carried "" default
+  obtain ⟨ws, hws⟩ := markAgentWait_eq { returnEntered q id place carried with
+    effects := oweFailedFrom (returnEntered q id place carried).effects q.effects.length id why }
+    q.effects.length id why
   rw [hws]
   exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) hEk
 
@@ -708,7 +733,11 @@ theorem returnWork_keeps (st : Stepping) (ti : Nat) (returnTo : Int64) (carried 
     simp only [Bool.false_eq_true, ↓reduceIte]
     split
     · exact h
-    · exact keeps_emit _ (move_entry_inv P ti _ hti (by rfl) (h.but _) true carried reason ended)
+    · refine keeps_emit _ (move_entry_inv _ ti _ ?_ ?_ ?_ true carried reason ended)
+      · rw [C5Reach.leftFrom_tasks]; exact hti
+      · rw [C5Reach.leftFrom_tasks]
+        try rfl
+      · exact (calm_keeps (StartAgentMove.leftFrom_calm _ _ _) h).but _
   · simp only [↓reduceIte]
     split
     · exact keeps_emit _ hR

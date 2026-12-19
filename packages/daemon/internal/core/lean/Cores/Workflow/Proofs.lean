@@ -786,6 +786,20 @@ def Leaves (B : Stepping) (id : String) (place : Int64) : Stepping :=
     effects := B.effects ++ emitted (mootOf B.s.issue Core.NoLongerWanted) B.s.lastEffect (leavingOwed B.s.owed id place),
     «at» := B.«at» }
 
+/-- Once the task `id` left `place` (`Leaves`), Owed holds no start of it at `place`, and every other start as before:
+the move writes the task's place only after this (`MovesOnFrom`, `Returns`, `ReturnsFrom`, `InputReturn`). -/
+theorem Leaves_owed (B : Stepping) (id : String) (place : Int64) (o : Owed) :
+    o ∈ (Leaves B id place).s.owed ↔ o ∈ B.s.owed ∧ ¬ (o.task = id ∧ o.place = place) := by
+  show o ∈ B.s.owed.filter _ ↔ _
+  rw [List.mem_filter]
+  constructor
+  · rintro ⟨h1, h2⟩
+    refine ⟨h1, fun ⟨ht, hp⟩ => ?_⟩
+    simp [ht, hp] at h2
+  · rintro ⟨h1, h2⟩
+    refine ⟨h1, ?_⟩
+    cases ht : (o.task == id) <;> cases hp : (o.place == place) <;> simp_all
+
 theorem Leaves_tasks (B : Stepping) (id : String) (place : Int64) : (Leaves B id place).s.tasks = B.s.tasks := rfl
 
 theorem Leaves_attests (B : Stepping) (id : String) (place : Int64) : (Leaves B id place).s.attests = B.s.attests :=
@@ -8168,7 +8182,6 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
     (NoRun s r → ¬ RepeatsReceipt s r → Refused s 409 "HANDOFF_NO_RUN" out) ∧
     (StaleAttempt s r → RefusedSpent s r "HANDOFF_STALE_GENERATION" out) ∧
     (AnotherAuthor s r → Refused s 409 "HANDOFF_NOT_THE_STEPS_WORKER" out) ∧
-    (RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out) ∧
     (StaleEntryAhead s r → ∃ code, Refused s 409 code out) ∧
     (StaleEntryBehind s r → BehindOutcome s r out) ∧
     (Invalid s r → InvalidOutcome s r out) ∧
@@ -8234,7 +8247,8 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
     (Valid s r → s.attests = true → ¬ LateReviewed s r → ReviewRejectRefused s t r → StaysToldAttest s t r out) ∧
     (Valid s r → MergedRejected s t r →
       PlanCases s (TakenBase s t r s' ∧ StaysTold s t r s' effs)
-        (LateReviewOutcome s t r out ∨ StaysToldAttest s t r out))
+        (LateReviewOutcome s t r out ∨ StaysToldAttest s t r out)) ∧
+    (RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out)
 
 /-- INFRA-6532 R9 over a step function, at `NewReport t r`. -/
 def ValidReportAdvancesAt (stepFn : State → Event → State × List Effect)
@@ -9366,8 +9380,7 @@ theorem valid_report_advances : ValidReportAdvances step := by
   intro s e he
   unfold ValidReportAdvancesOn
   simp only [step_report_eq he]
-  exact ⟨clause0, clause_spends, clause_unspent, clause3_repeats, clause3_noRun, clause3_stale, clause4, clause4a,
-    clause5a,
+  exact ⟨clause0, clause_spends, clause_unspent, clause3_repeats, clause3_noRun, clause3_stale, clause4, clause5a,
     clause5b, clause6, clause_fenced,
     fun h => AttestRules.attestationOf_code _ _ _ _ _ _ _ ▸ clause_attestRefused h, clause7_any, clause8_any,
     clauseHeld_any, clauseStill_any,
@@ -9377,7 +9390,7 @@ theorem valid_report_advances : ValidReportAdvances step := by
     clause_still_attest, fun hv ha hl hR h => clause_stuck_attest hv ha hl hR (RoundRules.copy_outcome h),
     clause_defer_attest, clause_normalReturnAttest, clause_inputsReturn,
     clause_emptyFailedAttest, clause_heldAny, clause_reviewAttestRefused, clause_reviewRejectRefused,
-    clauseMergedRejected_any⟩
+    clauseMergedRejected_any, clause4a⟩
 
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
@@ -10024,7 +10037,6 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
     (ReportRule.NoRun s r → ¬ ReportRule.RepeatsReceipt s r → Refused s 409 "HANDOFF_NO_RUN" out) ∧
     (StaleAttempt s r → RefusedSpent s r "HANDOFF_STALE_GENERATION" out) ∧
     (ReportRule.AnotherAuthor s r → Refused s 409 "HANDOFF_NOT_THE_STEPS_WORKER" out) ∧
-    (ReportRule.RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out) ∧
     (ReportRule.StaleEntryAhead s r → ∃ code, Refused s 409 code out) ∧
     (ReportRule.StaleEntryBehind s r → BehindOutcome s r out) ∧
     (ReportRule.Invalid s r → ReportRule.InvalidOutcome s r out) ∧
@@ -10093,7 +10105,8 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
       StaysToldAttestWith S s t r out) ∧
     (ReportRule.Valid s r → ReportRule.MergedRejected s t r →
       PlanCases s (TakenBase s t r s' ∧ StaysTold s t r s' effs)
-        (LateReviewOutcomeWith S s t r out ∨ StaysToldAttestWith S s t r out))
+        (LateReviewOutcomeWith S s t r out ∨ StaysToldAttestWith S s t r out)) ∧
+    (ReportRule.RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out)
 
 /-- `ValidReportAdvancesRuleWithOn` over a step function, at `NewReport t r`. -/
 def ValidReportAdvancesRuleWithAt (S : Stepping → State × List Effect → Prop)

@@ -198,6 +198,23 @@ theorem retroHold_held {s : State} {t : Task} (h : (retroHoldOf s t).2 = true) :
   obtain ⟨before, at_⟩ := p
   cases at_ <;> simp
 
+/-- A task's leaving of its place (`leftFrom`, LEGION 2026-12-19 04:37:14Z) withdraws only that task's starts: every
+other task is owed as before. -/
+theorem owedAt_leftFrom_other (q : Stepping) (X : Task) (d : Int64) (u : Task) (hu : u.id ≠ X.id) :
+    OwedAt (leftFrom q X d).s u ↔ OwedAt q.s u := by
+  unfold leftFrom
+  split
+  · rw [mootOwed_eq]
+    unfold OwedAt
+    constructor
+    · rintro ⟨o, ho, h1, h2, h3⟩
+      exact ⟨o, (List.mem_filter.1 ho).1, h1, h2, h3⟩
+    · rintro ⟨o, ho, h1, h2, h3⟩
+      refine ⟨o, List.mem_filter.2 ⟨ho, ?_⟩, h1, h2, h3⟩
+      have hb : (o.task == X.id) = false := by rw [h1]; exact beq_false_of_ne hu
+      simp [hb]
+  · exact Iff.rfl
+
 /-- An entry changes the owed starts of the entered task alone: every other task is owed at its place and role as
 before. -/
 theorem entry_owedAt_other {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
@@ -417,28 +434,36 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
     rintro (h | ⟨h, -⟩)
     · exact hR h
     · exact hM h
-  have hti' : (taskIndex q.s.tasks (returnedInput q.s a).id).1 = (taskIndex q.s.tasks a).1 := by
-    show (taskIndex q.s.tasks (q.s.tasks.getD (taskIndex q.s.tasks a).1 default).id).1 = _
-    rw [C5Frames.taskIndex_nodup hNq hlt]
-  have hEn : Entry q (taskIndex q.s.tasks a).1 (returnedInput q.s a) true c "" default []
-      (enter { q with s.tasks := putTask q.s.tasks (taskIndex q.s.tasks a).1 (returnedInput q.s a) }
-        (returnedInput q.s a) true c "" default).s
-      (enter { q with s.tasks := putTask q.s.tasks (taskIndex q.s.tasks a).1 (returnedInput q.s a) }
-        (returnedInput q.s a) true c "" default).effects :=
-    (enters (B := q) (i := (taskIndex q.s.tasks a).1) (T' := returnedInput q.s a) rfl hti' hlt true c ""
-      default).2.2.2
-  have hS := entry_started hEn hlt hhp (by rw [hstepm]; exact hA) (by rw [hstepm]; exact hM)
-  have hO := fun j (hj : (taskIndex q.s.tasks a).1 ≠ j) => entry_others hEn hj
-  have hOw := entry_owedAt_other hEn
   have hids' := C5Reach.ids_returnInputStep q T row c a
     (by show a ∈ q.s.tasks.map (·.id); rw [hids]; exact ha) hNq
   rw [returnInputStep_moved q T row c a hc'] at hids' ⊢
   dsimp only at hids' ⊢
-  generalize enter { q with s.tasks := putTask q.s.tasks (taskIndex q.s.tasks a).1 (returnedInput q.s a) }
+  -- the input leaves its place first (`leftFrom`): the tasks as they were, another task owed as before
+  generalize hL : leftFrom q (q.s.tasks.getD (taskIndex q.s.tasks a).1 default)
+    (lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks a).1 default)) = L at hids' ⊢
+  have hLt : L.s.tasks = q.s.tasks := by rw [← hL]; exact C5Reach.leftFrom_tasks _ _ _
+  have hLo : ∀ u : Task, u.id ≠ (q.s.tasks.getD (taskIndex q.s.tasks a).1 default).id →
+      (OwedAt L.s u ↔ OwedAt q.s u) := fun u hu => by rw [← hL]; exact owedAt_leftFrom_other _ _ _ u hu
+  have hltL : (taskIndex q.s.tasks a).1 < L.s.tasks.length := by rw [hLt]; exact hlt
+  have hti' : (taskIndex L.s.tasks (returnedInput q.s a).id).1 = (taskIndex q.s.tasks a).1 := by
+    rw [hLt]
+    show (taskIndex q.s.tasks (q.s.tasks.getD (taskIndex q.s.tasks a).1 default).id).1 = _
+    rw [C5Frames.taskIndex_nodup hNq hlt]
+  have hEn : Entry L (taskIndex q.s.tasks a).1 (returnedInput q.s a) true c "" default []
+      (enter { L with s.tasks := putTask L.s.tasks (taskIndex q.s.tasks a).1 (returnedInput q.s a) }
+        (returnedInput q.s a) true c "" default).s
+      (enter { L with s.tasks := putTask L.s.tasks (taskIndex q.s.tasks a).1 (returnedInput q.s a) }
+        (returnedInput q.s a) true c "" default).effects :=
+    (enters (B := L) (i := (taskIndex q.s.tasks a).1) (T' := returnedInput q.s a) (by rw [hLt]; rfl) hti' hltL true c ""
+      default).2.2.2
+  have hS := entry_started hEn hltL hhp (by rw [hstepm]; exact hA) (by rw [hstepm]; exact hM)
+  have hO := fun j (hj : (taskIndex q.s.tasks a).1 ≠ j) => entry_others hEn hj
+  have hOw := entry_owedAt_other hEn
+  generalize enter { L with s.tasks := putTask L.s.tasks (taskIndex q.s.tasks a).1 (returnedInput q.s a) }
     (returnedInput q.s a) true c "" default = E at hEn hS hO hOw hids' ⊢
   obtain ⟨ws, hws⟩ := markAgentWait_eq
-    { E with effects := (oweFailedFrom E.effects q.effects.length a (returnWhy q.s T row a)) }
-    q.effects.length a (returnWhy q.s T row a)
+    { E with effects := (oweFailedFrom E.effects L.effects.length a (returnWhy q.s T row a)) }
+    L.effects.length a (returnWhy q.s T row a)
   rw [hws] at hids' ⊢
   have hmid : (returnedInput q.s a).id = (q.s.tasks.getD (taskIndex q.s.tasks a).1 default).id := rfl
   have hYk : Started (W.s.tasks.getD (taskIndex q.s.tasks a).1 default) { E.s with agentWaiters := ws }
@@ -452,8 +477,8 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
       ∀ X, Started X q.s (q.s.tasks.getD j default) →
       Started X { E.s with agentWaiters := ws } (E.s.tasks.getD j default) := by
     intro j hj hne X hX
-    rw [hO j (Ne.symm hne)]
-    exact hX.owed ((hOw _ (by rw [hmid]; exact hdist j _ hj hlt hne)))
+    rw [hO j (Ne.symm hne), hLt]
+    exact hX.owed ((hOw _ (by rw [hmid]; exact hdist j _ hj hlt hne)).trans (hLo _ (hdist j _ hj hlt hne)))
   refine ⟨hids'.trans hids, fun j => ?_, fun id hid hr hl => ?_, fun hw ho => ?_⟩
   · by_cases hj : j = (taskIndex q.s.tasks a).1
     · subst hj
@@ -461,11 +486,11 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
     by_cases hjl : j < q.s.tasks.length
     · rcases hall j with he | hs
       · left
-        rw [hO j (Ne.symm hj)]
+        rw [hO j (Ne.symm hj), hLt]
         exact he
       · exact Or.inr (htransport j hjl hj _ hs)
     · left
-      rw [hO j (Ne.symm hj), List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none,
+      rw [hO j (Ne.symm hj), hLt, List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none,
         List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none]
   · rcases List.mem_append.1 hid with hid | hid
     · have hd := hdone' id hid hr hl
@@ -483,7 +508,7 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
   · have hTid : T.id ≠ (returnedInput q.s a).id := by
       rw [hmid, ← hT, ← getD_id_of_map hids ti]
       exact hdist ti _ (hlq ▸ hti) hlt (Ne.symm hkti)
-    exact hT0 hw ((hOw T hTid).1 ho)
+    exact hT0 hw ((hLo T hTid).1 ((hOw T hTid).1 ho))
 
 /-- The revoke at `returnAttested`, from a stepping whose tasks meet the rows' contract: the attester, where it did
 not wait for its attestation already, is owed no start at its place and role, and each revocable failed input with an

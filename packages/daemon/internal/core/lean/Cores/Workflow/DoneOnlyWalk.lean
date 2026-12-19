@@ -200,6 +200,13 @@ theorem KeepsDone.mootOwed {a x : Stepping} {m : Owed → Bool} {by_ : Core.With
     KeepsDone a (mootOwed x m by_) := by
   rw [mootOwed_eq]; exact KeepsDone.mk h rfl rfl rfl
 
+theorem KeepsDone.leftFrom {a x : Stepping} {t : Task} {d : Int64} (h : KeepsDone a x) :
+    KeepsDone a (leftFrom x t d) := by
+  unfold Workflow.leftFrom
+  split
+  · exact KeepsDone.mootOwed h
+  · exact h
+
 theorem KeepsDone.closeOwed {a x : Stepping} {m : Owed → Bool} {outcome : Core.Outcome} (h : KeepsDone a x) :
     KeepsDone a (closeOwed x m outcome) := by
   rw [closeOwed_eq]; exact KeepsDone.mk h rfl rfl rfl
@@ -785,11 +792,9 @@ theorem KeepsDone.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carri
   split
   · exact h
   · have hs : (returnedInput p.s id).state ≠ TaskDone := by simp only [returnedInput]; decide
-    have hput : KeepsDone a
-        { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
-      KeepsDone.put h rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs)
     exact KeepsDone.markAgentWait (KeepsDone.oweFailedFrom
-      (KeepsDone.enter hput (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))
+      (KeepsDone.enter (KeepsDone.put (KeepsDone.leftFrom h) rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs))
+        (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))
 
 /-- The settle's return of a task: written running at its last implementation step, then entered. -/
 theorem KeepsDone.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsDone a p) :
@@ -797,11 +802,9 @@ theorem KeepsDone.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
   unfold Workflow.returnMoved
   dsimp only
   have hs : (returnedInput p.s id).state ≠ TaskDone := by simp only [returnedInput]; decide
-  have hput : KeepsDone a
-      { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
-    KeepsDone.put h rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs)
   exact KeepsDone.markAgentWait (KeepsDone.oweFailedFrom
-    (KeepsDone.enter hput (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))
+    (KeepsDone.enter (KeepsDone.put (KeepsDone.leftFrom h) rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs))
+      (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))
 
 /-- The settle's last pass returns or rejoins tasks, and makes none done. -/
 theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (returnLacking x) := by
@@ -957,9 +960,10 @@ theorem DoneOnly.moveOn_doneBefore {a x : Stepping} {ti : Nat} {c : Handoff} {n 
       simp only [hmB, Bool.not_false, Bool.and_true, Bool.not_eq_true] at hc
       exact Or.inr (Or.inr (hp.2.1.symm.trans hc))
   · rw [hemit] at hdone
-    have hE := (enters (B := B) (i := ti)
+    have hE := (enters (B := Leaves B (B.s.tasks.getD ti default).id (B.s.tasks.getD ti default).«at») (i := ti)
       (T' := { B.s.tasks.getD ti default with «at» := (B.s.tasks.getD ti default).«at» + 1 }) rfl
       (Rows.taskIndex_nodup hp.nodup hlt) hlt false c "" n).2.2.2
+    simp only [Leaves_tasks] at hE
     rcases DoneOnly.entry_state hE hlt with hs | hs
     · have hx : (x.s.tasks.getD ti default).state = TaskDone := hst ▸ (hs.symm.trans hdone)
       rcases hd hx with h1 | h1 | h1

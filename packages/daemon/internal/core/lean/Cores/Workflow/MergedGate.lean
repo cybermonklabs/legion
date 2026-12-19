@@ -227,27 +227,27 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
   dsimp only at hE'
   obtain ⟨-, -, -, -, h5, -, -⟩ := hE'
   have hph : (stepAt { { T with wait := "" } with «at» := T.«at» + 1 } (T.«at» + 1)).1.phase = Merging := hmerge
-  have hout := h5 (by rw [hrh]; exact hhold)
+  have hout := h5 (by show (retroHoldOf (passAttested x j).2.s _).2 = false; rw [hrh]; exact hhold)
     (by
       unfold childrenHold
-      simp [hpr, hpst, hpib, hm'.1, hm'.2])
+      simp [Leaves, hpr, hpst, hpib, hm'.1, hm'.2])
     (by rw [hph]; decide)
     (fun hb => hb.2.2.1 hph)
     (by
       rw [hph]
       unfold takesMergeAtMove onMainByOwnPullRequest
-      split <;> simp [hpr, hcl, hpst, hpib, hm'.1, hm'.2, hc])
+      split <;> simp [Leaves, hpr, hcl, hpst, hpib, hm'.1, hm'.2, hc])
   obtain ⟨hs', he'⟩ := hout
   refine ⟨?_, ?_, ?_⟩
   · rw [hs']
-    simp only [List.getD_eq_getElem?_getD, List.getElem?_set_self hlen, Option.getD_some]
+    simp only [Leaves_tasks, List.getD_eq_getElem?_getD, List.getElem?_set_self hlen, Option.getD_some]
   · rw [he']
     exact ⟨_, List.mem_append_left _ (List.mem_append_right _ (List.mem_singleton_self _)), rfl⟩
   · intro o ho'
     rw [hs'] at ho'
     simp only [List.mem_filter] at ho'
     rw [← how]
-    exact ho'.1
+    exact ((Leaves_owed _ _ _ o).1 ho'.1).1
 
 /-! ## The revoke never returns a task that stands as on main -/
 

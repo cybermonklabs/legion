@@ -389,6 +389,13 @@ theorem KeepsMerged.mootOwed {a x : Stepping} {m : Owed → Bool} {by_ : Core.Wi
     KeepsMerged a (mootOwed x m by_) := by
   rw [mootOwed_eq]; exact KeepsMerged.mk h rfl
 
+theorem KeepsMerged.leftFrom {a x : Stepping} {t : Task} {d : Int64} (h : KeepsMerged a x) :
+    KeepsMerged a (leftFrom x t d) := by
+  unfold Workflow.leftFrom
+  split
+  · exact KeepsMerged.mootOwed h
+  · exact h
+
 theorem KeepsMerged.closeOwed {a x : Stepping} {m : Owed → Bool} {outcome : Core.Outcome} (h : KeepsMerged a x) :
     KeepsMerged a (closeOwed x m outcome) := by
   rw [closeOwed_eq]; exact KeepsMerged.mk h rfl
@@ -1042,7 +1049,8 @@ theorem KeepsMerged.returnInputStep {a p : Stepping} {t : Task} {row : Row} {car
     simp only [Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq, not_or] at hc
     obtain ⟨hput, hst⟩ := KeepsMerged.putReturned (id := id) h
       (MergedNeverBack.not_onMain_of_revocable (by simpa using hc.1))
-    exact KeepsMerged.markAgentWait (KeepsMerged.oweFailedFrom (KeepsMerged.enter hput hst))
+    refine KeepsMerged.markAgentWait (KeepsMerged.oweFailedFrom (KeepsMerged.enter (KeepsMerged.mk hput ?_) hst))
+    simp only [SettleFrame.leftFrom_tasks]
 
 /-- The settle's return of a task not on main. -/
 theorem KeepsMerged.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsMerged a p)
@@ -1051,7 +1059,8 @@ theorem KeepsMerged.returnMoved {a p : Stepping} {id : String} {why : FailedInpu
   unfold Workflow.returnMoved
   dsimp only
   obtain ⟨hput, hst⟩ := KeepsMerged.putReturned h hm
-  exact KeepsMerged.markAgentWait (KeepsMerged.oweFailedFrom (KeepsMerged.enter hput hst))
+  refine KeepsMerged.markAgentWait (KeepsMerged.oweFailedFrom (KeepsMerged.enter (KeepsMerged.mk hput ?_) hst))
+  simp only [SettleFrame.leftFrom_tasks]
 
 /-- A rejoin of a task not on main. -/
 theorem KeepsMerged.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsMerged a x)

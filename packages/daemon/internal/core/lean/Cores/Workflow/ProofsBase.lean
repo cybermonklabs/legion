@@ -447,6 +447,15 @@ theorem leftFrom_eq (st : Stepping) (t : Task) (d : Int64) :
     exact ⟨_, _, _, rfl, fun e he => mem_emitted_moot he⟩
   · exact ⟨st.s.owed, st.s.lastEffect, [], by rw [List.append_nil], by simp⟩
 
+/-- A task's leaving reads and writes no task: it commutes with writing one. -/
+theorem leftFrom_put (p : Stepping) (t : Task) (d : Int64) (k : Nat) (u : Task) :
+    { leftFrom p t d with s.tasks := putTask (leftFrom p t d).s.tasks k u } =
+      leftFrom { p with s.tasks := putTask p.s.tasks k u } t d := by
+  unfold leftFrom
+  split
+  · rw [mootOwed_eq, mootOwed_eq]
+  · rfl
+
 /-! ### The step's methods -/
 
 theorem emit_eq (st : Stepping) (e : Effect) :
