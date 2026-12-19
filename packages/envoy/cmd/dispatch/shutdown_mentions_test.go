@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -425,6 +427,66 @@ const rollingSweepMargin = rollingSweep + 15*time.Second
 // a tenth as long and proves the same.
 const rollingSettle = 200 * time.Millisecond
 
+// The application_name of the old process and of its successor in the rolling update row
+// (namedApplication), so the row reads the old process's backends apart from its successor's.
+const (
+	rollingOldApplication       = "dispatch-rolling-old"
+	rollingSuccessorApplication = "dispatch-rolling-successor"
+)
+
+// rollingQuietLeases are the leases of the loops that can take an issue's owner lock in the owner
+// lock's read-phase statement (store.OwnerLockStatement) while the rolling update row waits for its
+// comment to queue on that lock, with no request of the row's own: the block-index tick
+// (docs.BlockIndexLease), which locks the owner of each comment it reads from the event log and of
+// each document it windows - the row posts two comments on the issue just before; the reference
+// forms drain (docs.RefsFormsLease), which locks the owner of each source it re-indexes; and the
+// edit-notice sweep (docs.EditNoticesLease), which locks the owner of each document whose notice is
+// due. The row holds them while it waits (holdLeases), so none of those passes runs then.
+var rollingQuietLeases = []string{docs.BlockIndexLease, docs.RefsFormsLease, docs.EditNoticesLease}
+
+// holdLeases takes each lease of names in a pass of the test's own, as a process that runs the
+// loop holds it, so no process's pass under any of them runs until release is called or the test
+// ends. A lease is a session lock of the one database every process serves (duty.Exclusive), so
+// one holding keeps every process's pass off. A try the database reports held is a pass of a
+// process running now: it is a skip, and the wait tries again until that pass has given the lease
+// back, through the shared wait.
+func holdLeases(t *testing.T, database *store.Store, names ...string) (release func()) {
+	t.Helper()
+	done := make(chan struct{})
+	held := make([]chan struct{}, 0, len(names))
+	var once sync.Once
+	release = func() {
+		once.Do(func() { close(done) })
+		for _, finished := range held {
+			<-finished
+		}
+	}
+	t.Cleanup(release)
+	for _, name := range names {
+		leases := storetest.Leases(t, database.Pool)
+		var finished chan struct{}
+		testwait.Until(t, fmt.Sprintf("the test's pass to take the lease %s (the last try)", name), func() (string, bool) {
+			entered, ended := make(chan struct{}), make(chan struct{})
+			finished = ended
+			go func() {
+				defer close(ended)
+				duty.Exclusive(context.Background(), nil, leases, name, time.Time{}, 0, func(context.Context) {
+					close(entered)
+					<-done
+				})
+			}()
+			select {
+			case <-entered:
+				return "taken", true
+			case <-ended:
+				return "skipped: a process's pass holds it", false
+			}
+		})
+		held = append(held, finished)
+	}
+	return release
+}
+
 // A rolling update (gcp:Dispatch with more than one replica rolls with maxSurge 1 and
 // maxUnavailable 0) starts the successor and waits for it to be ready before it stops the old
 // process. The old process gets SIGTERM with a mention's send in flight - its session's listener
@@ -460,9 +522,14 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 		"ENVOY_URL": listener.url,
 		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": rollingSweep.String(),
 	}}
-	old := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
+	// Each process's connections carry a name of their own (namedApplication), so the wait below
+	// for the comment held on the issue's lock watches the old process's backends alone.
+	oldOptions, successorOptions := options, options
+	oldOptions.Env = namedApplication(options.Env, rollingOldApplication)
+	successorOptions.Env = namedApplication(options.Env, rollingSuccessorApplication)
+	old := startDispatchProcessWith(t, database.Pool.Config().ConnString(), oldOptions)
 	old.waitHealthy(t)
-	successor := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
+	successor := startDispatchProcessWith(t, database.Pool.Config().ConnString(), successorOptions)
 	successor.waitHealthy(t)
 	key, artifactID := old.createIssue(t)
 	// The issue's spec settles on its own timer, which would queue behind the lock too.
@@ -471,6 +538,8 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	inFlight := old.mention(t, key, "In flight at SIGTERM.", "session:s1")
 	listener.awaitSends(t, old, 1)
 	queued := old.mention(t, key, "Queued behind it.", "session:s1")
+	// Taken before the issue's lock, so a pass that already locked the issue has ended.
+	releaseLeases := holdLeases(t, database, rollingQuietLeases...)
 	holder := lockIssue(t, database, key)
 	type posted struct {
 		id  string
@@ -487,7 +556,22 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 			t.Logf("the successor's output:\n%s", successor.Output.String())
 		}
 	})
-	storetest.WaitForLockWaiters(t, holder, 1)
+	// The comment's backend: the old process's, waiting on the issue's lock in the owner-lock
+	// statement a comment's write sends first (lockCommentOwner in
+	// internal/dispatch/api/comment_create.go). Nothing else of the old process can wait there now.
+	// A settlement sends that statement too, but names its transaction
+	// docs.SettlementApplicationName while it runs, and the successor's backends carry its own name.
+	// The loops that can take the issue's owner lock in that statement with no request of the row's
+	// are held off (rollingQuietLeases). The others cannot reach this issue now: the delivery sweep
+	// locks the owner of an attempt only once it is owed, undeliverable or superseded, and these are
+	// seconds old and claimed; the mention sender only once the listener answers, which it holds;
+	// the reference excerpts only for a document that holds a mention, which the issue's spec does
+	// not; the issue ask repair and the decision step only for an issue holding asks, which it does
+	// not; the task progress pass tries its locks and never waits; the pull request and deploy
+	// loops only for an issue with a pull request or a deploy, which it has none of; and the outbox
+	// and the GitHub App's loops do not run in a process with no NATS and no App.
+	storetest.WaitForSessionBehind(t, database, holder, rollingOldApplication, store.OwnerLockStatement)
+	releaseLeases()
 
 	old.Terminate(t)
 	old.WaitForOutput(t, `msg="dispatch: shutting down"`)

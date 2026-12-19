@@ -23,7 +23,8 @@ import (
 // read does (recordObservations), the intake's two writers.
 //
 // Without the lock BRAVO commits at once while ALPHA's row is open: a reader at that moment reads
-// BRAVO's row alone, and its cursor passes ALPHA's id, which commits after it.
+// BRAVO's row alone, and its cursor passes ALPHA's id, which commits after it. The wait watches
+// BRAVO's own backend queue behind ALPHA (storetest.WaitForQueuedBehind).
 func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -62,13 +63,14 @@ func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 		t.Fatalf("ALPHA's batch: %v", err)
 	}
 
+	bravo, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin BRAVO's write: %v", err)
+	}
+	bravoPID := bravo.Conn().PgConn().PID()
 	bravoDone := make(chan error, 1)
 	go func() {
 		bravoDone <- func() error {
-			bravo, err := database.Pool.Begin(ctx)
-			if err != nil {
-				return err
-			}
 			defer func() { _ = bravo.Rollback(context.Background()) }()
 			if _, err := recordObservations(ctx, bravo, "BRAVO", at, phase("BRAVO-1", "testing")); err != nil {
 				return err
@@ -79,30 +81,9 @@ func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 
 	// BRAVO's write either waits on the observations' lock while ALPHA's transaction is open, or
 	// has committed past it.
-	type moment struct {
-		committed bool
-		err       error
-		read      []string
-	}
-	seen := testwait.Until(t, "BRAVO's write to wait on the observations' lock while ALPHA's transaction is open", func() (moment, bool) {
-		select {
-		case err := <-bravoDone:
-			return moment{committed: true, err: err, read: written()}, true
-		default:
-		}
-		var waiting int
-		if err := database.Pool.QueryRow(ctx, `
-			select count(*) from pg_locks
-			where locktype = 'advisory' and not granted and classid::bigint = $1 and objid = 0 and objsubid = 2
-				and database = (select oid from pg_database where datname = current_database())
-		`, ObservationsLockKey).Scan(&waiting); err != nil {
-			t.Fatalf("count the waits on the observations' lock: %v", err)
-		}
-		return moment{}, waiting == 1
-	})
-	if seen.committed {
+	if err, committed := storetest.WaitForQueuedBehind(t, alpha, bravoPID, bravoDone); committed {
 		t.Fatalf("BRAVO's write ended (error %v) while ALPHA's transaction was open: a reader at that moment read %v, and its cursor passed ALPHA's id, which commits after it",
-			seen.err, seen.read)
+			err, written())
 	}
 	if read := written(); len(read) != 0 {
 		t.Fatalf("a reader read %v while ALPHA's transaction was open and BRAVO's write waited, want nothing", read)
