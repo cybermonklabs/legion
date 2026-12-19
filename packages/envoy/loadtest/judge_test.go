@@ -766,9 +766,10 @@ func githubRequests(delta map[string]float64, caller string, n float64) {
 
 // The GitHub requests of each results read are the server's count under the caller kind results
 // over the family's reads. The counter's family and the caller kind results came in one change, so
-// a window whose metrics hold the family with no results series counts 0, a pass at the limit 0;
-// 3 a read fails; and a server with no call counter at all is unmeasured, never a 0. A run that
-// names no GitHub fake has a server with no App and holds no such line.
+// a window whose metrics hold the family with no results series, or a results series that rose by
+// none in the window, counts 0, a pass at the limit 0; 3 a read fails; and a server with no call
+// counter at all is unmeasured, never a 0. A run that names no GitHub fake has a server with no App
+// and holds no such line.
 func TestTheGitHubRequestsForEachReadAreUnmeasuredWithoutTheResultsCallerKind(t *testing.T) {
 	named := &githubFakeWindow{URL: "http://github-fake:9022"}
 	reads := func() map[string]float64 {
@@ -782,6 +783,13 @@ func TestTheGitHubRequestsForEachReadAreUnmeasuredWithoutTheResultsCallerKind(t 
 	m := measureByID(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: kindAPIAlone}, GitHubFake: named}), "results.github_requests_per_read")
 	if m.State != measurePass || !m.Gated || m.Value == nil || *m.Value != 0 || m.Limit == nil || *m.Limit != 0 {
 		t.Errorf("a counter with no results series over 1,000 reads: %+v, want a gated pass of 0 at the limit 0", m)
+	}
+	zeroResults := reads()
+	githubRequests(zeroResults, "api", 400)
+	githubRequests(zeroResults, "results", 0)
+	m = measureByID(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: zeroResults}, GitHubFake: named}), "results.github_requests_per_read")
+	if m.State != measurePass || !m.Gated || m.Value == nil || *m.Value != 0 || m.Limit == nil || *m.Limit != 0 {
+		t.Errorf("a results series with no request in the window over 1,000 reads: %+v, want a gated pass of 0 at the limit 0", m)
 	}
 	three := reads()
 	githubRequests(three, "api", 400)
@@ -821,7 +829,7 @@ func TestTheGitHubBudgetMeasuresJudgeHalfOfEachLimitAndEightyInTheBusiestHour(t 
 	hour := reportWindow{From: winStart, To: winStart.Add(time.Hour)}
 	in := judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Measured: hour, GitHubFake: &githubFakeWindow{
 		From: budgetCounts(1000, 100, 0, 0, 10, 0),
-		To:   budgetCounts(1000+7500, 100+6251, 12001, 0, 70, 0),
+		To:   budgetCounts(1000+7500, 100+6251, 12001, 6250, 70, 0),
 	}}
 	ms := runJudgeMeasures(in)
 	for _, c := range []struct {
@@ -837,8 +845,8 @@ func TestTheGitHubBudgetMeasuresJudgeHalfOfEachLimitAndEightyInTheBusiestHour(t 
 		{"github.inst-1.graphql.f349", 6251, measureFail, false},
 		{"github.inst-2.core.calls_per_hour", 12001, measureFail, true},
 		{"github.inst-2.core.busiest_hour", 12001, measureFail, true},
-		{"github.inst-2.graphql.calls_per_hour", 0, measurePass, true},
-		{"github.inst-2.graphql.f349", 0, measurePass, false},
+		{"github.inst-2.graphql.calls_per_hour", 6250, measurePass, true},
+		{"github.inst-2.graphql.f349", 6250, measureFail, false},
 		{"github.fake.unhandled", 0, measurePass, true},
 	} {
 		m := measureByID(t, ms, c.id)
