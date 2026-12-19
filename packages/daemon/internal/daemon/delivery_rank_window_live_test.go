@@ -50,6 +50,10 @@ const (
 	// rankWindowWait bounds a wait for the window's verdicts: a restart of Dispatch, its first
 	// reconcile and an evaluator pass after it.
 	rankWindowWait = 90 * time.Second
+	// rankWindowPeriod is the window reconcile's period (Dispatch's delivery.WindowReconcileInterval):
+	// a process serves each period with one complete read of GitHub, and a process that starts in
+	// a period another process served makes its first complete read at the next period.
+	rankWindowPeriod = 5 * time.Minute
 )
 
 // rankWindow is one step's merge window: its git origin, the conflict worker over it, the fake
@@ -337,6 +341,12 @@ func (v rankVerdict) waitsForCap(number, cap, above int) bool {
 // by number, and fails the step with what it posted when it does not within rankWindowWait.
 func (w *rankWindow) verdicts(what string, want func(map[int]rankVerdict) bool, pulls ...rankWindowPull) map[int]rankVerdict {
 	w.t.Helper()
+	return w.verdictsWithin(rankWindowWait, what, want, pulls...)
+}
+
+// verdictsWithin is verdicts with a bound of its own.
+func (w *rankWindow) verdictsWithin(bound time.Duration, what string, want func(map[int]rankVerdict) bool, pulls ...rankWindowPull) map[int]rankVerdict {
+	w.t.Helper()
 	read := func() map[int]rankVerdict {
 		got := map[int]rankVerdict{}
 		for _, pull := range pulls {
@@ -345,8 +355,8 @@ func (w *rankWindow) verdicts(what string, want func(map[int]rankVerdict) bool, 
 		return got
 	}
 	var got map[int]rankVerdict
-	if !testwait.Holds(rankWindowWait, 200*time.Millisecond, func() bool { got = read(); return want(got) }) {
-		w.t.Fatalf("waited %s for %s: the window posted %s", rankWindowWait, what, rankVerdictsText(got))
+	if !testwait.Holds(bound, 200*time.Millisecond, func() bool { got = read(); return want(got) }) {
+		w.t.Fatalf("waited %s for %s: the window posted %s", bound, what, rankVerdictsText(got))
 	}
 	w.board.note("%s: the window posted %s", what, rankVerdictsText(got))
 	return got

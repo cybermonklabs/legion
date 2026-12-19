@@ -734,7 +734,11 @@ func (p *deliveryRankProof) noSettingWindowStandDown() {
 	}
 	board.note("the earlier process's window pass after the cutover stood down and posted nothing")
 	win.turnOn(branch)
-	win.verdicts("W5 held by W6, and W6 not held by W5", func(v map[int]rankVerdict) bool { return v[1].held(2) && v[2].free() }, pr5, pr6)
+	// The earlier release served the reconcile's period at its pass, and it reads no review rules
+	// of the base, so the branch process judges no pull request until its own first complete read
+	// records them, at the next period: until then it posts "Not judged: the review rules of #N's
+	// base". The step waits that period beside the window's own wait.
+	win.verdictsWithin(rankWindowPeriod+rankWindowWait, "W5 held by W6, and W6 not held by W5", func(v map[int]rankVerdict) bool { return v[1].held(2) && v[2].free() }, pr5, pr6)
 	for _, run := range win.github.created(pr5.Head) {
 		if run.Conclusion == "success" {
 			p.t.Fatalf("W5's head got a success after the cutover: %+v", run)
