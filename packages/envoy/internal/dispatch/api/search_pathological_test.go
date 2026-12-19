@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/insncount"
+	"github.com/sjawhar/envoy/internal/insncounttest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -87,19 +88,22 @@ import (
 // instructions the save executes, which a loaded machine does not move. A save's window runs from
 // just before the handler's ServeHTTP is called to its return, on the test's goroutine, and is
 // counted under QEMU's user mode with the insnwin plugin, in a child of this test that
-// internal/insncount starts (a test that cannot find the counter fails); the collector is collected
-// before each window and held off inside it until the window has allocated insncount's headroom,
-// and the count is every thread's, so work a save hands to another goroutine is counted too.
-// growsLinearly reads each ladder as main's check reads its
-// times: the first rung three times before the second and three times after, the least of the six
-// kept, and each later rung held to growthAllowance times the first per unit of input growth. The
-// ladders are main's: documents of `a_`, `a_b*` and `)_`, a comment at a thirty-second, a quarter
-// and all of the block bound, and a quote of 2,184, 10,922 and 21,844 headings replaced with as
-// many rules, each seed written and its base read before the replacement's window opens. In the
-// child the mention sender's claim refreshes run on a held clock and the compaction queue is
-// paused with its worker's own word that it waits, so no background work runs in a window. A race
-// build's instrumentation would be counted, so a race build saves those ladders natively and
-// checks each answer alone; the bound is checked in the race-off part api_pathological_counted_test.
+// internal/insncounttest starts (a test that cannot find the counter fails); the collector is
+// collected before each window and held off inside it until the window has allocated the helper's
+// headroom, and the count is every thread's, so work a save hands to another goroutine is counted
+// too.
+// growsLinearly reads each ladder as main's check reads its times: the first rung three times
+// before the second and three times after, the least of the six kept, and each later rung held to
+// growthAllowance times the first per unit of input growth. The largest rung must also exceed the
+// first by more than the square root of the input's growth, which a count that does not follow
+// the save cannot (checkGrowsWithItsInput). The ladders are main's: documents of `a_`, `a_b*` and
+// `)_`, a comment at a thirty-second, a quarter and all of the block bound, and a quote of 2,184,
+// 10,922 and 21,844 headings replaced with as many rules, each seed written and its base read
+// before the replacement's window opens. In the child the mention sender's claim refreshes run on
+// a held clock and the compaction queue is paused with its worker's own word that it waits, so no
+// background work runs in a window. A race build's instrumentation would be counted, so a race
+// build saves those ladders natively and checks each answer alone; the bound is checked in the
+// race-off part api_pathological_counted_test.
 //
 // Settlement is held off, so no settlement writes a document while a save is read; the test
 // server's shutdown settles each document still loaded, after every count is read. A related-terms
@@ -266,15 +270,15 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 			t.Logf("a race build's instrumentation would be counted, so this run saves main's ladders natively and checks each answer alone: " +
 				"their growth bound is checked under the counter by the race-off part api_pathological_counted_test")
 			countedSaves(t, handler, issue, nil)
-		case !insncount.Child():
-			insncount.Run(t, "^TestSavingAPathologicalBodyIsBounded$/^counted_saves$")
+		case !insncounttest.Child():
+			insncounttest.Run(t, "^TestSavingAPathologicalBodyIsBounded$/^counted_saves$")
 		default:
 			resume, err := deps.Docs.(*docs.Service).PauseCompactionForTest(testwait.Context(t))
 			if err != nil {
 				t.Fatalf("pause the compaction queue until its worker waits: %v", err)
 			}
 			defer resume()
-			countedSaves(t, handler, issue, func(save func()) uint64 { return insncount.Count(t, save).All })
+			countedSaves(t, handler, issue, func(save func()) uint64 { return insncounttest.Count(t, save).All })
 		}
 	})
 }
@@ -374,7 +378,8 @@ const growthAllowance = 4
 // check compares times. The first size, where the request's own work is most of the count, is
 // counted three times before the second size and three times after it, and the least of the six
 // kept, so the first save's one-time work does not count as that work. A rung over the bound is
-// counted again and keeps the lesser count.
+// counted again and keeps the lesser count. The largest rung is then held to a floor as well
+// (checkGrowsWithItsInput).
 func growsLinearly(t *testing.T, what string, sizes []int, counted func(size int) uint64) {
 	t.Helper()
 	firstSize, secondSize, thirdSize := sizes[0], sizes[1], sizes[2]
@@ -385,11 +390,13 @@ func growsLinearly(t *testing.T, what string, sizes []int, counted func(size int
 	firstCount = min(firstCount, first())
 	checkLinearGrowth(t, what, firstSize, firstCount, secondSize, secondCount, counted)
 
-	thirdCount := counted(thirdSize)
-	checkLinearGrowth(t, what, firstSize, firstCount, thirdSize, thirdCount, counted)
+	thirdCount := checkLinearGrowth(t, what, firstSize, firstCount, thirdSize, counted(thirdSize), counted)
+	checkGrowsWithItsInput(t, what, firstSize, firstCount, thirdSize, thirdCount)
 }
 
-func checkLinearGrowth(t *testing.T, what string, firstSize int, firstCount uint64, size int, count uint64, counted func(size int) uint64) {
+// checkLinearGrowth holds count, at size, to growthAllowance times the first rung's count per unit
+// of input growth, and answers the count it kept.
+func checkLinearGrowth(t *testing.T, what string, firstSize int, firstCount uint64, size int, count uint64, counted func(size int) uint64) uint64 {
 	t.Helper()
 	growth := size / firstSize
 	bound := uint64(growthAllowance*growth) * firstCount
@@ -403,6 +410,24 @@ func checkLinearGrowth(t *testing.T, what string, firstSize int, firstCount uint
 			what, count, sizeText(size), ratio, firstCount, sizeText(firstSize), growth, growthAllowance*growth)
 	}
 	t.Logf("%s: %d instructions at %s, %d at %s, %.1f times for an input %d times larger (at most %d)", what, firstCount, sizeText(firstSize), count, sizeText(size), ratio, growth, growthAllowance*growth)
+	return count
+}
+
+// checkGrowsWithItsInput holds the largest rung's count above the first rung's times the square
+// root of the input's growth. Under a counter that answers a constant, or counts nothing, every
+// ratio passes growthAllowance's bound, so that bound alone would pass a count that does not
+// follow the save; this floor fails it. The floor is far below linear, so a save that does the
+// work of its input clears it with room: the ladder nearest it, the `)_` document, whose first
+// rung is mostly the request's fixed work, read 78 to 81 times the first rung on arm64 and 99 to
+// 105 on x86_64 for 1,024 times the input, against a floor of 32.
+func checkGrowsWithItsInput(t *testing.T, what string, firstSize int, firstCount uint64, size int, count uint64) {
+	t.Helper()
+	growth := size / firstSize
+	floor := math.Sqrt(float64(growth))
+	if float64(count) <= floor*float64(firstCount) {
+		t.Fatalf("%s executed %d instructions at %s and %d at %s, %.1f times: the input grew %d times, and a save that does the work of its input executes more than %.1f times as many (the square root of the growth), so this count does not follow the save",
+			what, count, sizeText(size), firstCount, sizeText(firstSize), float64(count)/float64(firstCount), growth, floor)
+	}
 }
 
 // manyBlocksMarker is the text of the paragraph that begins the row's document number n of many

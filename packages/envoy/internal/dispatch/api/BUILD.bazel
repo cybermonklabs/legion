@@ -2252,7 +2252,7 @@ go_test(
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
-        "//packages/envoy/internal/insncount",
+        "//packages/envoy/internal/insncounttest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
@@ -2456,8 +2456,8 @@ go_test_part(
 )
 
 # The growth bound of TestSavingAPathologicalBodyIsBounded's counted saves, on the instructions
-# each save executes under the counter (internal/insncount), which the test fails without. It is
-# race-off on every CPU: a race build's instrumentation would be counted, and on arm64 its
+# each save executes under the counter (internal/insncounttest), which the test fails without. It
+# is race-off on every CPU: a race build's instrumentation would be counted, and on arm64 its
 # ThreadSanitizer refuses qemu-aarch64's 39-bit address space at start. api_test's race-on parts
 # run the same saves natively and check their answers alone.
 # keep
