@@ -676,10 +676,10 @@ test("safe delete: flush: chunk failure: a chunk that fails to download while th
       link.href = `/assets/replaced-${Date.now()}.js`;
       document.head.append(link);
     });
+    await failed;
     // While the save is held the page must not reload. A reload that skips the save follows the
     // failed preload within milliseconds, and the held save keeps it back for up to 5 s, so a
     // second with no load shows the page waiting for the save, not a reload still on its way.
-    await failed;
     await sleep(1_000);
     expect(navigations, "the page asks for no navigation while the save is held").toBe(0);
     await page.evaluate(() => {
@@ -1041,10 +1041,12 @@ test("safe delete: flush: two tabs of one document that load together with kept 
       "the stored document holds the input once"
     ).toBe(1);
   } finally {
-    // No request shortens a hold an append already waits out, so the row waits it out here and
-    // leaves the next row's reset no held append.
     const left = heldUntil - Date.now();
-    if (left > 0) await sleep(left + 2_000);
+    if (left > 0) {
+      // No request shortens a hold an append already waits out; wait past it so the next row's
+      // reset does not meet a held append.
+      await sleep(left + 2_000);
+    }
     await alice.close();
   }
 });
