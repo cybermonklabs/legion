@@ -103,7 +103,7 @@ describe("the fake broker's trade", () => {
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ token: String(body.access_token) }),
     });
-    expect(await introspected.json()).toEqual(answer as Record<string, unknown>);
+    expect(await introspected.json()).toEqual(answer);
   });
 
   test("mints any other session's token with no project and no legion-status", async () => {
