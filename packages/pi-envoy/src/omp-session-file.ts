@@ -2,7 +2,7 @@
 import { open } from "node:fs/promises";
 import path from "node:path";
 import type { AgentWork } from "@legion/pi-shared/agent-work";
-import { type BranchCall, BranchCalls, type ChildTimes } from "./omp-jobs";
+import { type BranchCall, BranchCalls, type ChildKeeper, type ChildTimes } from "./omp-jobs";
 import { fields, text } from "./omp-tool-kinds";
 
 /** The entries of an Oh My Pi session file a branch is made of, in file order: each with an id,
@@ -57,19 +57,22 @@ export function childSessionFile(sessionFile: string, id: string): string | unde
  * The calls of a session file's active branch (`BranchCalls`), each read reading only
  * what the file gained since the last: an entry that follows the branch's newest goes on the
  * branch. An entry that starts another branch, or a file that shrank, has the whole file read
- * again.
+ * again. Each child the branch's calls start is kept as `keeper` keeps it.
  */
-export class SessionFileCalls {
+export class SessionFileCalls<T extends ChildTimes> {
   readonly #file: string;
+  readonly #keeper: ChildKeeper<T>;
   #offset = 0;
   /** The bytes after the last line break read: a line still being written. */
   #rest = Buffer.alloc(0);
   readonly #ids = new Set<string>();
   #leaf: string | undefined;
-  #walk = new BranchCalls();
+  #walk: BranchCalls<T>;
 
-  constructor(file: string) {
+  constructor(file: string, keeper: ChildKeeper<T>) {
     this.#file = file;
+    this.#keeper = keeper;
+    this.#walk = new BranchCalls(keeper);
   }
 
   /** The newest `count` calls, once what the file gained is read. */
@@ -79,7 +82,7 @@ export class SessionFileCalls {
       this.#offset = 0;
       this.#rest = Buffer.alloc(0);
       this.#ids.clear();
-      this.#walk = new BranchCalls();
+      this.#walk = new BranchCalls(this.#keeper);
       const entries = journalEntries((await this.#gained()) ?? "");
       for (const entry of branchOf(entries)) this.#walk.add(entry);
       for (const entry of entries) this.#ids.add(text(entry.id) ?? "");
@@ -89,7 +92,7 @@ export class SessionFileCalls {
   }
 
   /** What the file's branch says of the work its calls started, as last read. */
-  get work(): AgentWork<ChildTimes> {
+  get work(): AgentWork<T> {
     return this.#walk.work;
   }
 

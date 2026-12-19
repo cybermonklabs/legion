@@ -34,6 +34,7 @@ claude-envoy is the same design for Claude Code.
 
 - The live view's adapter only maps Oh My Pi's records to lifecycle events of work, the start, progress and end of a child or a background job and the end of the session's process, with one mapping for the session's own records and a child's own file alike, and pi-shared alone derives the state of that work and the status of each call that started it from those events.
   So a call, a `task` call included, reads alike in the session's rows, on a child's page and on its card.
+  A child's own children are kept from that child's own file, each in the work that file records, and listed with the session's children under the call that started them, since a subagent can call `task` too and only its own file records the children it starts.
   No record of a child written before its end undoes that end.
 
 - The adapter reports a turn boundary only where Oh My Pi itself ends a turn, never at a message a person or a card adds to a running turn, and pi-shared alone gives a call left with no result at a boundary `incomplete`.

@@ -391,17 +391,22 @@ interface CallRecord {
 /** The calls of a session's branch, oldest first, as its entries are added root first: each call
  *  its assistant messages name, and each result of one they do not, with the status and end the
  *  session's own rows give such a call, by the same events (`noteWork`) and rule
- *  (`AgentWork.result`). */
-export class BranchCalls {
+ *  (`AgentWork.result`). Each child the branch's calls start is kept as `keeper` keeps it. */
+export class BranchCalls<T extends ChildTimes> {
   /** The work the branch's calls started. */
-  readonly #work = new AgentWork<ChildTimes>();
+  readonly #work = new AgentWork<T>();
+  readonly #keeper: ChildKeeper<T>;
   readonly #calls: CallRecord[] = [];
   readonly #byId = new Map<string, CallRecord>();
+
+  constructor(keeper: ChildKeeper<T>) {
+    this.#keeper = keeper;
+  }
 
   add(raw: unknown): void {
     const record = jobRecord(raw);
     if (record !== undefined) {
-      noteWork(this.#work, record, TIMES);
+      noteWork(this.#work, record, this.#keeper);
       if (record.kind === "call") {
         this.#call(record.toolCallId).returned = {
           at: record.at,
@@ -431,7 +436,7 @@ export class BranchCalls {
   }
 
   /** What the branch's records say of the work its calls started. */
-  get work(): AgentWork<ChildTimes> {
+  get work(): AgentWork<T> {
     return this.#work;
   }
 
@@ -469,7 +474,7 @@ export class BranchCalls {
 
 /** Each call of `branch`, oldest first (`BranchCalls`). */
 export function branchCalls(branch: readonly unknown[]): BranchCall[] {
-  const walk = new BranchCalls();
+  const walk = new BranchCalls(TIMES);
   for (const raw of branch) walk.add(raw);
   return walk.calls();
 }

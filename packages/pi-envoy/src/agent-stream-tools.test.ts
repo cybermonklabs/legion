@@ -24,6 +24,14 @@ import { transcriptMessages } from "./transcript-messages";
 const FIXTURE = path.join(import.meta.dir, "../test/fixtures/omp-subagents");
 const SESSION_FILE = path.join(FIXTURE, "session.jsonl");
 
+// Cut from a recorded Oh My Pi 18.18.6 session whose `task` call started BadCaterpillar in the
+// background, which made one `task` call of its own that started BadCaterpillar.UpsetTahr and
+// waited for it: each child's own file beside its parent's, the grandchild's in the child's
+// directory.
+const NESTED = path.join(import.meta.dir, "../test/fixtures/omp-nested");
+const CHILD_TASK = "toolu_01S1qn7kTzywbHTawEPnrXpV";
+const GRANDCHILD = "BadCaterpillar.UpsetTahr";
+
 const scratch = temporaryDirectories("omp-child-calls");
 
 const TODO_INIT = "toolu_01Qp61yCmycChJ46FaGLHY6P";
@@ -972,6 +980,59 @@ describe("Oh My Pi's tool calls in the live view", () => {
     tools.entry({ customType: "session_exit", type: "custom" });
     expect(tools.subagents()[0]?.state).toBe("incomplete");
     expect(await statuses()).toEqual({ card: ["incomplete"], page: "incomplete" });
+  });
+
+  test("a child's own task call's child is listed under that call while it runs and once it ended, its page read from its file in the child's directory", async () => {
+    const root = scratch();
+    const sessionFile = path.join(root, "session.jsonl");
+    const childFile = path.join(root, "session", "BadCaterpillar.jsonl");
+    const grandchildFile = path.join(root, "session", "BadCaterpillar", `${GRANDCHILD}.jsonl`);
+    mkdirSync(path.dirname(grandchildFile), { recursive: true });
+    const entries = (file: string) =>
+      readFileSync(path.join(NESTED, file), "utf8")
+        .split("\n")
+        .filter((line) => line !== "");
+    const sessionEntries = entries("session.jsonl").map((line) => JSON.parse(line) as unknown);
+    const childLines = entries("session/BadCaterpillar.jsonl");
+    writeFileSync(
+      grandchildFile,
+      readFileSync(path.join(NESTED, "session", "BadCaterpillar", `${GRANDCHILD}.jsonl`))
+    );
+    // The child's file up to its first `wait` result, which lists its own child running.
+    writeFileSync(childFile, `${childLines.slice(0, 7).join("\n")}\n`);
+    const branch = sessionEntries.slice(0, 5);
+    const { publisher, tools } = session(branch, sessionFile);
+    tools.restore(branch, 0);
+    publisher.noteViewer();
+    const grandchild = () => tools.subagents().find(({ id }) => id === GRANDCHILD);
+    await until("the grandchild running", () => grandchild()?.state === "running");
+    expect(grandchild()).toMatchObject({ toolCallId: CHILD_TASK });
+
+    writeFileSync(childFile, `${childLines.join("\n")}\n`);
+    tools.entry(sessionEntries[5]);
+    await until("the grandchild ended", () => grandchild()?.state === "completed");
+    expect(grandchild()).toMatchObject({ endedAt: 1797718883876, toolCallId: CHILD_TASK });
+
+    const page = async (id: string) => {
+      const cursor = publisher.mintCursor(JSON.stringify(["c", id]));
+      if (cursor === undefined) throw new Error(`no cursor for ${id}'s page`);
+      return ((await publisher.answerHistory("s1", cursor)) as AgentStreamHistoryPage).frames;
+    };
+    const childPage = await page("BadCaterpillar");
+    expect(calls(childPage).has(CHILD_TASK)).toBe(true);
+    // Each child the child's task call names is one the session lists under that call, so the
+    // call leaves none out.
+    const view = results(childPage).get(CHILD_TASK)?.view;
+    const under = tools
+      .subagents()
+      .filter(({ toolCallId }) => toolCallId === CHILD_TASK)
+      .map(({ id }) => id);
+    expect(view?.kind === "subagent" ? view.children : []).toEqual([GRANDCHILD]);
+    expect(under).toEqual([GRANDCHILD]);
+    expect(grandchild()?.transcript).toBeDefined();
+    expect(JSON.stringify(await page(GRANDCHILD))).toContain(
+      "Run `sleep 90`, then reply only gc-done"
+    );
   });
 
   test("past the cap the session forgets an ended child before a running one and counts it, and a task's result counts the children past its view", () => {

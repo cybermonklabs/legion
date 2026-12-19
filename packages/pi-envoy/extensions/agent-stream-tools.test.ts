@@ -669,6 +669,66 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("a child's own subagent rides the subagents frame under the child's task call while it runs and once it ended", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-nested"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_nested";
+    // The tester's recording (`src/agent-stream-tools.test.ts`): the child's file up to its first
+    // `wait` result, and the session's up to before the child's end.
+    const nested = path.join(import.meta.dir, "../test/fixtures/omp-nested");
+    const grandchild = "BadCaterpillar.UpsetTahr";
+    const childTask = "toolu_01S1qn7kTzywbHTawEPnrXpV";
+    const lines = (file: string) =>
+      readFileSync(path.join(nested, file), "utf8")
+        .split("\n")
+        .filter((line) => line !== "");
+    const directory = scratch();
+    const file = path.join(directory, "session.jsonl");
+    const childFile = path.join(directory, "session", "BadCaterpillar.jsonl");
+    mkdirSync(path.join(directory, "session", "BadCaterpillar"), { recursive: true });
+    writeFileSync(
+      path.join(directory, "session", "BadCaterpillar", `${grandchild}.jsonl`),
+      readFileSync(path.join(nested, "session", "BadCaterpillar", `${grandchild}.jsonl`))
+    );
+    const childLines = lines("session/BadCaterpillar.jsonl");
+    writeFileSync(childFile, `${childLines.slice(0, 7).join("\n")}\n`);
+    const recorded = lines("session.jsonl").map((line) => JSON.parse(line) as BranchEntry);
+    let branch = recorded.slice(0, 5);
+    const base = managed(session, () => branch);
+    const context = {
+      ...base,
+      sessionManager: { ...base.sessionManager, getSessionFile: () => file },
+    };
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const listed = (state: string) =>
+      until(`the grandchild ${state} in a subagents frame`, () =>
+        published(session).findLast(
+          (frame) =>
+            frame.kind === "subagents" &&
+            frame.subagents.some(
+              (child) =>
+                child.id === grandchild && child.state === state && child.toolCallId === childTask
+            )
+        )
+      );
+    try {
+      await replay(session, "inbox-tools-nested-watch", ["subagents"]);
+      expect(await listed("running")).toBeDefined();
+
+      writeFileSync(childFile, `${childLines.join("\n")}\n`);
+      branch = recorded;
+      await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+      expect(await listed("completed")).toBeDefined();
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
   test("a move to another branch publishes each of its calls with the status that branch's records give it", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     // A fresh module reads this test's NATS fixture rather than a prior test's cached module.

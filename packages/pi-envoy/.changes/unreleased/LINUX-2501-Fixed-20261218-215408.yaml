@@ -34,7 +34,10 @@ body: |-
   call. A viewer watching the session sees each call in progress with its start time while it
   runs, and its status as it ends. A result an earlier page drew goes out again when the work its
   call started ends after the result left the live replay, so a viewer holding that page draws the
-  new status and end.
+  new status and end. A subagent's own subagents, those its own `task` calls start, are listed
+  under that call with the session's subagents, read from the subagent's own file, so they count
+  in the pinned bar while they run and show as cards on their parent's page, each with its own
+  transcript from its file in its parent's directory.
 time: 2026-12-18T21:54:08Z
 custom:
     Issue: LINUX-2501
