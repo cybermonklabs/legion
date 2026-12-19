@@ -4,7 +4,8 @@ body: >-
   ended with no pull request, no longer starts the added task at the generation that ended with a
   join that reads nothing. It starts one next change of the issue, and the plan goes on in it with
   its run state; where the issue's tree is not live the request is kept, and the judge of the close
-  carries the plan the same way when it starts the change. A task of the ended change whose work did
+  carries the plan the same way when it starts the change. While the request is kept, a later version
+  is written and starts nothing, and the change carries it too. A task of the ended change whose work did
   not merge is marked (`plan_tasks.ended_unmerged`): no join and no attester reads it as an input, so
   a task that needs it joins only what merged, the base where nothing did. The version in force
   given again writes nothing, and a version over an issue out of the workflow starts nothing. The

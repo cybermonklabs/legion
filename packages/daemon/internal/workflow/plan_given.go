@@ -122,7 +122,7 @@ func (e *Engine) pendingVersion(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil || stored == nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.State == record.TaskWaiting }) {
+	if !holdsWaitingTask(stored) {
 		return nil, nil
 	}
 	carry := &versionCarry{from: issue.Generation}
@@ -139,6 +139,13 @@ func (e *Engine) pendingVersion(ctx context.Context, tx pgx.Tx, issue record.Iss
 		}
 	}
 	return carry, nil
+}
+
+// holdsWaitingTask says whether stored holds a task that waits at no act (record.TaskWaiting). In
+// verifying only a version written after the run's work ended adds one, and while it waits that
+// version's request is kept (versionChange, KeepRequest): its change has not opened yet.
+func holdsWaitingTask(stored *record.StoredPlan) bool {
+	return stored != nil && slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.State == record.TaskWaiting })
 }
 
 // carryVersion carries the plan of carry (pendingVersion) into started, the next change that just
@@ -749,11 +756,21 @@ func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.Pl
 // label removed, or it is done) is taken and starts nothing, no stop ended and no ready task, until
 // the issue is back in work, as the owner's stop rule says (rule (3) of LEGION's ruling of
 // 2026-12-19, INFRA-3570): the start of the run that takes it back in reads the plan in force then.
+// A version over an issue in verifying whose plan in force holds a task waiting at no act, a kept
+// version request standing (holdsWaitingTask), is taken and starts nothing too (LEGION's ruling of
+// 2026-12-19 09:17:15Z, on ProgressProof's FactNext): the waiting task would start at the
+// generation that ended, its join reading a done need at an empty head. The change the judge opens
+// carries the plan then in force (pendingVersion, carryVersion), so this version's text joins it.
 func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion) error {
 	issue := *given.issue
 	if !record.InWorkflow(issue) {
 		e.logOnCommit(ctx, "workflow: a version of an issue out of the workflow starts nothing", "issue", issue.Key,
 			"generation", issue.Generation, "version", fact.Plan.Version, "phase", issue.Phase, "status", issue.Status)
+		return nil
+	}
+	if issue.Phase == phase.Verifying && holdsWaitingTask(given.stored) {
+		e.logOnCommit(ctx, "workflow: a version over a kept version request starts nothing until its change opens", "issue", issue.Key,
+			"generation", issue.Generation, "version", fact.Plan.Version)
 		return nil
 	}
 	ended := stopsEnded(fact, given, written)
