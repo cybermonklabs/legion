@@ -509,22 +509,6 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
 export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
 
 /**
- * The code of the `503` a write answers whose transaction the bound of one server transaction (5 s)
- * stopped before its commit: the transaction rolled back, nothing was written, and sending the
- * write again is safe. It is Dispatch's verdict, though its keyed layer keeps it under no key, so a
- * keyed write asks again under its key. Go's `apicode.TransactionTimeout`.
- */
-export const TRANSACTION_TIMEOUT = "TRANSACTION_TIMEOUT";
-
-/**
- * The code of the `503` a write answers whose bound of one server transaction ended while its
- * commit ran: Postgres may have written it all, so its outcome is unknown, and a read shows whether
- * it was applied. Every route that answers it makes no second change when the same write is sent
- * again, so sending it again is safe. Go's `apicode.TransactionOutcomeUnknown`.
- */
-export const TRANSACTION_OUTCOME_UNKNOWN = "TRANSACTION_OUTCOME_UNKNOWN";
-
-/**
  * Whether an attempt Dispatch answered with `status` (and `code`, its error body's) ended without
  * Dispatch's verdict on the key, so a client asks again under the same key: an outage (`outage`: a
  * 5xx, a 408 or a 429, which Dispatch does not store, `IDEMPOTENCY_KEY_HEADER`), or

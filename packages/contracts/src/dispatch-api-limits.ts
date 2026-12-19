@@ -423,6 +423,22 @@ export const DOCUMENT_DELETED_CLOSE_CODE = 4410;
 export const DOCUMENT_DELETED_CLOSE_REASON = "DOC_DELETED_SINCE_OPENED";
 
 /**
+ * The code of the `503` a write answers whose transaction the bound of one server transaction (5 s)
+ * stopped before its commit: the transaction rolled back, nothing was written, and sending the
+ * write again is safe. It is Dispatch's verdict, though its keyed layer keeps it under no key, so a
+ * keyed write asks again under its key. Go's `apicode.TransactionTimeout`.
+ */
+export const TRANSACTION_TIMEOUT = "TRANSACTION_TIMEOUT";
+
+/**
+ * The code of the `503` a write answers whose bound of one server transaction ended while its
+ * commit ran: Postgres may have written it all, so its outcome is unknown, and a read shows whether
+ * it was applied. Every route that answers it makes no second change when the same write is sent
+ * again, so sending it again is safe. Go's `apicode.TransactionOutcomeUnknown`.
+ */
+export const TRANSACTION_OUTCOME_UNKNOWN = "TRANSACTION_OUTCOME_UNKNOWN";
+
+/**
  * The close code the document websocket (`/ws/doc/{room}`) uses to refuse one page's update.
  * The server sends it with `DOCUMENT_UPDATE_REFUSED_CLOSE_REASON` when the update's own apply
  * inserts a node, mark or attribute the Proof schema never admits at its place, including the

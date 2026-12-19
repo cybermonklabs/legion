@@ -275,7 +275,7 @@ function deleteCountArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
     .number({ int: true, min: 0 })
     .describe(
       "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. " +
-        "Without it the command reads the document's text for the count just before it writes, which a write made from an older read should not rely on."
+        "Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on."
     )
     .optional();
 }

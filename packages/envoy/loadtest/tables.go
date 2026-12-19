@@ -893,7 +893,11 @@ func editorsTable(md *markdown, steps []stepData) {
 		}
 		durable := "-"
 		if e.DurableNote == "" {
-			durable = fmt.Sprintf("%s / %s (%s / %s)", pair(e.DurableMs, p50, p99, 0), num(e.DurableMs.Max, 0), num(float64(e.MarkersFound), 0), num(float64(e.Markers), 0))
+			max := "-"
+			if e.DurableMs.Count > 0 {
+				max = num(e.DurableMs.Max, 0)
+			}
+			durable = fmt.Sprintf("%s / %s (%s / %s)", pair(e.DurableMs, p50, p99, 0), max, num(float64(e.MarkersFound), 0), num(float64(e.Markers), 0))
 		} else {
 			notes = append(notes, fmt.Sprintf("%s: durable latency %s", s.label(), e.DurableNote))
 		}
