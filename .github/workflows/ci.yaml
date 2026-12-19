@@ -822,12 +822,6 @@ jobs:
       - *history
       - *selection
       - *restores
-      # The digest of the registry cache //packages/daemon:worker_image reads, which the target
-      # inherits as WORKER_IMAGE_CACHE_DIGEST. The entry is one line, so every leg that runs a test
-      # restores it.
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-only-a-digest-main-saved
-      - if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/worker-image-cache
       - *setup-go
       # go-daemon, then go-envoy-test, for the x86_64 tests that build Go with the host go:
       # forced_order_daemon_test's `go test -C packages/daemon` (go-daemon), and the two-build

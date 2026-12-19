@@ -435,8 +435,8 @@ exports_files(
 )
 
 # Files the tests of other packages read, each named in the data of that test: among them the image
-# targets' context files (.dockerignore, which shapes the root context, and .omp-pin, which the
-# worker image copies), and actionlint's configuration (//.github/scripts:actionlint).
+# targets' context file (.dockerignore, which shapes the root context), the pin of Oh My Pi
+# (.omp-pin), and actionlint's configuration (//.github/scripts:actionlint).
 # keep
 exports_files(
     [
@@ -449,7 +449,6 @@ exports_files(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
-        "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
         "//tools/notices-lock:__pkg__",
     ],
@@ -503,26 +502,15 @@ filegroup(
     ],
 )
 
-# The tar-build image's complete context, hashed by ci_images.recipe_sha256.
-# keep
-filegroup(
-    name = "github_tar_build",
-    srcs = glob([".github/tar-build/**"]),
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
-
 # No test builds the images of .github/ci-images.yaml's `built:` rows
-# (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-# and .github/tar-build/tar-build.Dockerfile). .github/workflows/ci-image-build.yaml, which
-# .github/workflows/image-publish.yaml calls, builds each one and pushes it.
-# //.github/scripts:check_ci_images_package (rule 10 of .github/scripts/check-ci-images.sh) refuses
-# a tree whose recipe hash differs from the label of the image at its row's digest, so a recipe
-# change lands with the row of an image built from it; each job pins a digest of the package, the
-# worker image's tar stage names its row, and the change that moves the row moves the pins that
-# must run the new image. A build here would download from apt, PGDG, Alpine and GitHub on every
-# merge group, and no job would run what it built.
+# (.github/docker/browser.Dockerfile and .github/pgvector-textsearch/pgvector-textsearch.Dockerfile).
+# .github/workflows/ci-image-build.yaml, which .github/workflows/image-publish.yaml calls, builds
+# each one and pushes it. //.github/scripts:check_ci_images_package (rule 10 of
+# .github/scripts/check-ci-images.sh) refuses a tree whose recipe hash differs from the label of
+# the image at its row's digest, so a recipe change lands with the row of an image built from it;
+# each job pins a digest of the package, and the change that moves the row moves the pins that
+# must run the new image. A build here would download from apt, PGDG and GitHub on every merge
+# group, and no job would run what it built.
 
 # Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
 # check's and actionlint's among them) and the spec-check guard
@@ -1295,8 +1283,8 @@ filegroup(
 )
 
 # The workspace files go list reads, for the test that runs it with the host go
-# (pg_source_walk_test), and the worker image's builds: the Dockerfile's, which copies them, and its
-# warm module cache (//packages/daemon/image/go:worker_module_cache).
+# (pg_source_walk_test), and the worker image's warm module cache
+# (//packages/daemon/image/go:worker_module_cache).
 # keep
 exports_files(
     [
@@ -1305,7 +1293,6 @@ exports_files(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
-        "//packages/daemon:__pkg__",
         "//packages/daemon/image/go:__pkg__",
         "//packages/daemon/internal/platform/pg:__pkg__",
         "//tools/notices-lock:__pkg__",

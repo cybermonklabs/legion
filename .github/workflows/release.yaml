@@ -1151,8 +1151,6 @@ jobs:
       attestations: write
     with:
       attest_digest: ${{ needs.worker_image.outputs.digest }}
-      # why: .github/ci-notes/release.md#why-the-attest-call-is-handed-the-image-repository
-      image: ${{ needs.worker_image.outputs.image }}
       # why: .github/ci-notes/release.md#why-the-image-attestation-is-a-second-call-of-worker-imageyaml
       skip_attest: ${{ needs.publish.outputs.pair_ok != 'true' || needs.worker_image.outputs.kept == 'true' }}
 

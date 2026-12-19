@@ -476,7 +476,6 @@ REACH = (
     # test-x86_64 leg of ci.yaml and release-envoy-listener.yaml releases.
     "packages/envoy/docker/merge-window.Dockerfile",
     "packages/envoy/infra/host/heldportwrapper/Dockerfile",
-    "packages/daemon/docker/worker.Dockerfile",
     "packages/envoy/internal/testnats/nats.go",
     "packages/envoy/internal/testpg/testpg.go",
     "packages/envoy/internal/tests3/seaweedfs.go",

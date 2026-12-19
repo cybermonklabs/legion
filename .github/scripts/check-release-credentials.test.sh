@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Tests for `check-release-credentials.sh`: a job of the three release workflows, the Dispatch grant
-# backfill, the image candidate promoter or the relock workflow that holds a
-# credential runs no dependency code, uses only allow-listed actions, restores no cache and holds
-# the deploy key only in the env of a step that runs a push command (push-tag, or push-pin) and
-# nothing but release-push.sh's tag and push commands and an echo of a warning;
-# a job that runs dependency code (Bazel among it, as the relock job runs it) holds no credential,
-# packages: write among them, and ends in the
+# backfill, the image candidate promoter, the relock workflow or the worker image's workflow that
+# holds a credential runs no dependency code, uses only allow-listed actions, restores no cache and
+# holds the deploy key only in the env of a step that runs a push command (push-tag, or push-pin)
+# and nothing but release-push.sh's tag and push commands and an echo of a warning;
+# a job that runs dependency code (Bazel among it, as the relock job and the worker image's build
+# job run it) holds no credential, packages: write among them, and ends in the
 # no-credential tripwire; every checkout persists no credential, and a checkout comes before the
 # step that runs release-push.sh;
 # a step's local composite actions are read once each per walk, and one outside the checkout is
@@ -18,8 +18,8 @@
 # those patterns, on each side of each line.
 #
 # Each case builds a miniature repository under a temporary directory, with the real script and
-# the shell_commands.py and workflow_conditions.py modules it imports symlinked into it and the six
-# workflows written green, and mutates one file.
+# the shell_commands.py and workflow_conditions.py modules it imports symlinked into it and the
+# seven workflows written green, and mutates one file.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.test.sh
 # CI runs it as //.github/scripts:check_release_credentials_test, in a test leg of ci.yaml.
@@ -34,8 +34,8 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree with the script and its two modules linked in and the six green workflows
-# written. Echoes its root.
+# fixture <name>: a tree with the script and its two modules linked in and the seven green
+# workflows written. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -89,8 +89,9 @@ LISTENER=.github/workflows/release-envoy-listener.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
 CANDIDATE=.github/workflows/image-candidate.yaml
 BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
+WORKER=.github/workflows/worker-image.yaml
 
-# write_green <workflows dir>: the six workflows in a shape every rule passes, not a copy of the
+# write_green <workflows dir>: the seven workflows in a shape every rule passes, not a copy of the
 # real files. release.yaml: a build job (install, setup-bun, a `go build` behind `&&`,
 # install-changie, `release-push.sh fold-notes`, upload, tripwire) with an `if:` of its own, two
 # credentialed publish jobs (setup-node, `npm publish` of the handed tarball, the tag push and a
@@ -111,6 +112,11 @@ BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
 # `if:` admits only another branch's run of this repository from a dispatch,
 # and that downloads that run's archive, logs in, and pushes it with skopeo and imagetools.
 # The relock: one build job (contents: read, the relock script and `bazel`, upload, tripwire).
+# The worker image: a targets job (contents: read, repo-paths.sh, tripwire), a build job that needs
+# it with an `if:` of its own (read scopes alone, the registry login, the kept step, setup-bazel,
+# `bazel test` and `bazel build`, upload, tripwire), a push job (`packages: write`, download, login,
+# skopeo) and an attest job, each of the two with `cache-mode: none` and an `if:` that calls
+# `always()` and tests the result of the build whose outputs it reads.
 write_green() {
   local dir=$1
   cat > "$dir/release.yaml" <<'YAML'
@@ -551,6 +557,114 @@ jobs:
           path: ${{ runner.temp }}/relock
       - run: .github/scripts/release-push.sh no-credential
 YAML
+  cat > "$dir/worker-image.yaml" <<'YAML'
+name: Worker Image
+on:
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        default: true
+      skip_attest:
+        type: boolean
+        default: false
+      attest_digest:
+        type: string
+        default: ""
+  workflow_dispatch:
+permissions: {}
+jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      image: ${{ steps.read.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: read
+        run: |
+          image=$(.github/scripts/repo-paths.sh worker_image)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+      - run: .github/scripts/release-push.sh no-credential
+  build:
+    needs: targets
+    if: ${{ inputs.attest_digest == '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      attestations: read
+      packages: read
+    outputs:
+      kept: ${{ steps.kept.outputs.kept }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: kept
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/scripts/worker-image-keep-tag.sh
+      - uses: ./.github/actions/setup-bazel
+        with:
+          test-docker: "true"
+      - name: Test and build the release image
+        run: |
+          bazel test --stamp //packages/daemon/image:probes_test
+          bazel build --stamp //packages/daemon/image:image
+      - uses: actions/upload-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: worker-image-oci
+          path: ${{ runner.temp }}/worker-image.oci.tar
+      - run: .github/scripts/release-push.sh no-credential
+  push:
+    needs: [build, targets]
+    if: ${{ always() && inputs.publish && needs.build.result == 'success' && needs.targets.result == 'success' && needs.build.outputs.kept != 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      packages: write
+    cache-mode: none
+    env:
+      IMAGE: ${{ needs.targets.outputs.image }}
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: worker-image-oci
+          path: ${{ runner.temp }}/oci
+      - uses: docker/login-action@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the archive by its digest
+        id: push
+        run: |
+          skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/worker-image.oci.tar" "docker://$IMAGE@sha256:$HEX"
+          skopeo copy --all --preserve-digests "docker://$IMAGE@sha256:$HEX" "docker://$IMAGE:sha-${GITHUB_SHA::12}"
+  attest:
+    needs: [build, targets, push]
+    if: ${{ always() && inputs.publish && !inputs.skip_attest && needs.targets.result == 'success' && ((needs.build.result == 'success' && needs.build.outputs.kept != 'true' && needs.push.result == 'success') || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+      attestations: write
+    cache-mode: none
+    steps:
+      - uses: actions/attest-build-provenance@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          subject-name: ${{ needs.targets.outputs.image }}
+          subject-digest: ${{ inputs.attest_digest || needs.push.outputs.digest }}
+YAML
 }
 
 add_publish_step() {
@@ -564,12 +678,65 @@ add_run_step() {
   add_publish_step "$1" "      - name: $2"$'\n        run: |\n'"$3"
 }
 
-echo "case: the six workflows in a shape every rule passes, the relock workflow among them"
+echo "case: the seven workflows in a shape every rule passes, the relock and worker image workflows among them"
 root=$(fixture green)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 7 credentialed job(s) and 5 build job(s) across 6 workflows keep credentials out of jobs that run dependency code')"
+  "$(contains "$out" 'check-release-credentials: 9 credentialed job(s) and 7 build job(s) across 7 workflows keep credentials out of jobs that run dependency code')"
+
+echo "case: the worker image's build job, which runs Bazel, holds no packages: write"
+root=$(fixture worker-build-packages-write)
+mutate "$root/$WORKER" $'      attestations: read\n      packages: read\n' $'      attestations: read\n      packages: write\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+build_permissions=$(grep -n -- '^    permissions:$' "$root/$WORKER" | sed -n 2p | cut -d: -f1)
+check "names the job and the scope at its permissions, the second job's" \
+  "$(contains "$out" "^::error::$WORKER:$build_permissions: job 'build' runs dependency code (.*), but holds 'packages: write'$")"
+
+echo "case: the worker image's build job, which runs Bazel, is handed no remote-cache secret"
+root=$(fixture worker-build-cache-secret)
+mutate "$root/$WORKER" $'          test-docker: "true"\n' $'          test-docker: "true"\n          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the job and the secret it is handed" \
+  "$(contains "$out" "job 'build' runs dependency code (.*), but its text names secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY; a build job holds no secret but GITHUB_TOKEN$")"
+
+echo "case: the worker image's push job runs no Bazel and no script of the checkout"
+root=$(fixture worker-push-bazel)
+mutate "$root/$WORKER" $'      - name: Push the archive by its digest\n' $'      - name: Build\n        run: bazel build //packages/daemon/image:image\n      - name: Push the archive by its digest\n'
+run_check "$root"
+check "a bazel step: exits 1" "$(is "$status" 1)"
+check "  naming the job, the step and bazel at the step's line" \
+  "$(contains "$out" "^::error::$WORKER:$(line_of "$root/$WORKER" '^      - name: Build$'): job 'push' holds a credential, but step 'Build' runs 'bazel'; dependency code runs only in a job that holds none$")"
+root=$(fixture worker-push-script)
+mutate "$root/$WORKER" $'      - name: Push the archive by its digest\n' $'      - name: Derive the image\n        run: .github/scripts/repo-paths.sh worker_image\n      - name: Push the archive by its digest\n'
+run_check "$root"
+check "a step that runs .github/scripts/repo-paths.sh: exits 1" "$(is "$status" 1)"
+check "  naming the job, the step and the script at the step's line" \
+  "$(contains "$out" "^::error::$WORKER:$(line_of "$root/$WORKER" '^      - name: Derive the image$'): job 'push' holds a credential, but step 'Derive the image' runs '.github/scripts/repo-paths.sh'; dependency code runs only in a job that holds none$")"
+
+echo "case: the worker image's attest job restores no cache"
+root=$(fixture worker-attest-cache)
+mutate "$root/$WORKER" $'      attestations: write\n    cache-mode: none\n' $'      attestations: write\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the job and the missing cache-mode" \
+  "$(contains "$out" "^::error::$WORKER:[0-9]*: job 'attest' holds a credential, so it must set 'cache-mode: none' to restore no cache (it is not set)$")"
+
+echo "case: the worker image's push and attest conditions call always() below the build job's if:"
+root=$(fixture worker-push-no-always)
+mutate "$root/$WORKER" "always() && inputs.publish && needs.build.result" "inputs.publish && needs.build.result"
+run_check "$root"
+check "the push job's: exits 1" "$(is "$status" 1)"
+check "  naming the job and the skippable job upstream of it" \
+  "$(contains "$out" "^::error::$WORKER:[0-9]*: job 'push' has an if: that calls no always(), but job 'build' upstream of it through needs carries an if: of its own")"
+root=$(fixture worker-attest-no-always)
+mutate "$root/$WORKER" "always() && inputs.publish && !inputs.skip_attest" "inputs.publish && !inputs.skip_attest"
+run_check "$root"
+check "the attest job's: exits 1" "$(is "$status" 1)"
+check "  naming the job and the skippable jobs upstream of it" \
+  "$(contains "$out" "^::error::$WORKER:[0-9]*: job 'attest' has an if: that calls no always(), but jobs 'build', 'push' upstream of it through needs carry an if: of their own")"
 
 echo "case: the relock job, which runs Bazel, holds no write scope"
 root=$(fixture relock-write)

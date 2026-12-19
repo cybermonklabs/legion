@@ -549,15 +549,6 @@ The rule is in .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-i
 This call needs the same scopes as worker_image.
 The grant must cover every permissions block in worker-image.yaml, including the build job that this call skips.
 
-## Why the attest call is handed the image repository
-
-The image repository the attestation names. worker-image.yaml derives it from
-$GITHUB_REPOSITORY in its build job, which this call skips (attest_digest), and its attest
-job holds id-token and attestations: write, so it runs no script to derive it for itself.
-The build-only call, the worker_image job, reported the pushed or kept image's repository as its `image` output, so
-this call hands that value back: both calls name one image, whatever the repository is
-called.
-
 ## What names the worker image on the legion release
 
 Names the worker image on the legion release this run made: tags the image's digest with the

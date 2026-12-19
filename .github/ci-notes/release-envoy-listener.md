@@ -19,6 +19,27 @@ only one of them would otherwise publish no image, so no pin could name it.
 build reads. The envoy-infra plugin's module (packages/envoy/infra) is no input of the image or of
 this release's binaries, and release-envoy-infra.yaml releases it.
 
+## Why the root .dockerignore leaves out testdata
+
+The listener image, the held-port wrapper and the merge window worker's image
+(packages/envoy/docker/merge-window.Dockerfile) build from the root context, which the root
+.dockerignore shapes. Its line `**/testdata/**` drops every testdata directory, as its
+`packages/envoy/**/*_test.go` line drops Envoy's Go test files, and no build of that context reads
+either kind of file. `go build` compiles no `_test.go` file into a binary. On 2026-12-05
+`go list -deps` read the closure of each Go binary an image of the root context then built, and
+listed no package that embeds a testdata path and no `packages/envoy/internal/testnats`, the
+test-helper package whose `packages/envoy/internal/testnats/grant.go` embeds two testdata files: 646
+packages for `./cmd/cipher`, 1,079 for the Envoy image's `./cmd/listener`, `./cmd/dispatch` and
+`./cmd/cipherd` together, and 207 for the merge window image's `./cmd/merge-window`. That read
+covers the embed patterns and the imports of those closures; it is no survey of every file of the
+repository. .github/scripts/check-image-build-inputs.sh (//.github/scripts:check_image_build_inputs,
+which a test leg runs on every change) fails a Bun build of an image stage that imports a file the
+root .dockerignore drops, the Envoy image's web stage among them; it does not read a file a build
+opens by path at run time. The merge window image's target holds its packages by their
+`context_files`, every file but the Go test files and the testdata (bazel/go/defs.bzl's
+`CONTEXT_EXCLUDED`), so a change to those files alone starts no build of it, and
+.github/scripts/check-image-trigger-paths.sh holds each image target's data to the context.
+
 ## Why only the newest waiting push builds, and why a dispatch is never replaced
 
 One build at a time per ref, and of the pushes waiting in the group only the newest builds: the
@@ -462,17 +483,17 @@ write it is [above](#why-no-pull-requests-content-reaches-a-release-through-the-
 
 ## Why the agent-secrets archives are static and wrapped in one directory
 
-CGO_ENABLED=0 matches the existing agent-secrets builds (packages/envoy/docker/Dockerfile,
-packages/daemon/docker/worker.Dockerfile): without it, a same-arch build (amd64 on release_build's
-ubuntu-24.04 runner) links dynamically against the runner's glibc instead of producing a static
-binary. Each archive is wrapped in one top-level "agent-secrets" directory (agent-secrets/bin/...)
-rather than bin/... directly: mise's github backend auto-strips exactly one leading directory from
-an asset shaped like that, so the installed tree still ends up bin/agent-secrets (and
-bin/agent-secrets-helper on linux); a bare bin/... top level would itself be the one directory mise
-strips, flattening the binaries to the install root instead. agent-secrets/THIRD_PARTY_NOTICES,
-beside bin/, is the license of every Go module the archive's binaries compile in
-(scripts/go-third-party-notices.sh, run with the build's own environment), and fails the build when
-one cannot be determined.
+CGO_ENABLED=0 matches the existing agent-secrets builds (packages/envoy/docker/Dockerfile, and the
+worker image's static_binaries in packages/daemon/image/go): without it, a same-arch build (amd64 on
+release_build's ubuntu-24.04 runner) links dynamically against the runner's glibc instead of
+producing a static binary. Each archive is wrapped in one top-level "agent-secrets" directory
+(agent-secrets/bin/...) rather than bin/... directly: mise's github backend auto-strips exactly one
+leading directory from an asset shaped like that, so the installed tree still ends up
+bin/agent-secrets (and bin/agent-secrets-helper on linux); a bare bin/... top level would itself be
+the one directory mise strips, flattening the binaries to the install root instead.
+agent-secrets/THIRD_PARTY_NOTICES, beside bin/, is the license of every Go module the archive's
+binaries compile in (scripts/go-third-party-notices.sh, run with the build's own environment), and
+fails the build when one cannot be determined.
 
 ## What dispatch_grant renders, and why it is a build job of its own
 

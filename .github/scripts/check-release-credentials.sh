@@ -144,8 +144,9 @@
 # variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
 # debug run`) is accepted on that ground.
 # Scope: the three release workflows, dispatch-grant-backfill.yaml, which puts a file on releases
-# already published, image-candidate.yaml, and relock.yaml, whose one job runs Bazel and holds no
-# credential, listed in WORKFLOWS. Rules 1–3 and 6 read jobs with
+# already published, image-candidate.yaml, relock.yaml, whose one job runs Bazel and holds no
+# credential, and worker-image.yaml, whose build job runs Bazel and whose push and attest jobs
+# publish what it built, listed in WORKFLOWS. Rules 1–3 and 6 read jobs with
 # steps, not reusable workflow calls such as release.yaml's worker_image. Rule 4 reads the job it
 # names. Rule 5 reads every job's `if:`, steps or not. Rule 9 reads every job of a workflow_run
 # workflow.
@@ -198,6 +199,7 @@ INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 CANDIDATE = Path(".github/workflows/image-candidate.yaml")
 BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
 RELOCK = Path(".github/workflows/relock.yaml")
+WORKER_IMAGE = Path(".github/workflows/worker-image.yaml")
 # The repository's checkout, where the script cds before Python runs.
 CHECKOUT = Path.cwd().resolve()
 
@@ -231,7 +233,7 @@ KEY_STEP = (
     "push-pin and an echo of ::warning:: lines"
 )
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE, RELOCK]
+WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE, RELOCK, WORKER_IMAGE]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,

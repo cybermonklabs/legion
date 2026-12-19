@@ -24,37 +24,6 @@ The steps are few and kept by hand; what each build reads is derived. A new RUN 
 build in any Dockerfile and is no step here fails the check until a row names it.
 """
 
-PI_PLUGIN_ARGS = ["--target", "bun"] + [
-    word
-    for package in ["@oh-my-pi/pi-ai", "@oh-my-pi/pi-coding-agent", "@oh-my-pi/pi-tui", "@oh-my-pi/pi-utils"]
-    for word in ("--external", package)
-]
-PI_PLUGIN_NOTICES = ("bundle", ".", "scripts/third-party-notices.ts", ["--target", "bun"])
-
-# pi-plugin-prepack.sh, which `bun pm pack` runs, builds the Envoy plugin's bundle
-# (`scripts/pi-plugin-prepack.sh#bun build extensions/envoy.ts`), the dispatch command beside it
-# (`packages/envoy-client/scripts/build-dispatch-cli.sh#dispatch.js`) and their notices.
-PI_ENVOY_BUILDS = [
-    ("bundle", "packages/pi-envoy", "extensions/envoy.ts", PI_PLUGIN_ARGS),
-    ("bundle", "packages/envoy-client", "bin/dispatch.ts", ["--target", "bun"]),
-    PI_PLUGIN_NOTICES,
-]
-
-PI_LEGION_BUILDS = [
-    ("bundle", "packages/pi-legion", "extensions/legion.ts", PI_PLUGIN_ARGS),
-    PI_PLUGIN_NOTICES,
-]
-
-# `bun scripts/build.ts --out` runs the script itself, its bundles (BUNDLE_ENTRYPOINTS, through
-# buildBundles) and the Legion plugins it generates for each role (buildLegionPlugin, which reads
-# the skills and the agents as files, and reports the lockfile and manifest that pin the community
-# skills it copies). Both functions return what they read: tests/build-inputs.test.ts reads them
-# the same way.
-CLAUDE_ENVOY_BUILDS = [
-    ("bundle", "packages/claude-envoy", "scripts/build.ts", ["--target", "bun"]),
-    ("reported", "packages/claude-envoy", "scripts/build.ts", ["buildBundles", "buildLegionPlugin"]),
-]
-
 # The listener image's web stage: the contracts' Go code generator, then Vite's build of the
 # dashboard. Vite resolves `@legion/contracts` and the proof editor to their sources through each
 # package's own exports (`packages/contracts/package.json#browser` for the first), and the `bun`
@@ -71,15 +40,7 @@ WEB_BUILDS = [
     ("bundle", "packages/dispatch", "web/vite.config.ts", ["--target", "bun", "--packages", "external"]),
 ]
 
-# gen-api's bundle follows imports; buildApi runs the generator into scratch and reports the
-# committed OpenAPI entries it opens while assembling both versions.
 STAGES = [
-    ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "bun packages/contracts/scripts/gen-api.ts",
-     [("bundle", "packages/contracts", "scripts/gen-api.ts", ["--target", "bun"]),
-      ("reported", "packages/contracts", "scripts/gen-api.ts", ["buildApi"])]),
-    ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/envoy.js", PI_ENVOY_BUILDS),
-    ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/legion.js", PI_LEGION_BUILDS),
-    ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "scripts/build.ts --out", CLAUDE_ENVOY_BUILDS),
     ("packages/envoy/docker/Dockerfile", "web", "/repo", "bun run gen:go",
      [("bundle", "packages/contracts", "scripts/gen-go.ts", ["--target", "bun"])]),
     ("packages/envoy/docker/Dockerfile", "web", "/repo", "bun run build:web", WEB_BUILDS),
