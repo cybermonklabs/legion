@@ -149,6 +149,7 @@ go_test(
         "parent_waits_no_slot_test.go",
         "parked_decision_test.go",
         "parked_owed_start_test.go",
+        "parked_tree_member_test.go",
         "pass_record_test.go",
         "pause_test.go",
         "pending_basis_awaiting_test.go",
