@@ -89,7 +89,32 @@ type goingToolRoute struct {
 	// /api/v2/asks/{id}/state. No member of it is an argument of the tool, which
 	// buildGoingCatalogue holds the table to.
 	Body map[string]any
+	// Members says what the row does with each argument of the tool its route's body does not
+	// read under the argument's own name (goingMember). An argument it names nowhere is sent as
+	// the member of its own name, which the route's body declares.
+	Members map[string]goingMember
 }
+
+// goingMember is what a row does with one argument of its tool, exactly one of: To, the member of
+// the route's body it sends the argument as, dotted for a member of an object (anchor.quote), with
+// Joins where the argument fills only an object another argument of the call started, as a
+// quote's document joins the anchor the quote starts, so a call with no quote sends no anchor and
+// no document (a path argument mapped so is sent at To too); or Unsent, why the route takes no
+// member for it, so it is sent nowhere. A capability check answers each argument a call names and
+// its body leaves out, an Unsent one or a joining one that joined nothing, with an input no step
+// reads (INPUT_NOT_DECLARED, goingSteps), as it would a member the decoder ignores.
+type goingMember struct {
+	To     string
+	Joins  bool
+	Unsent string
+}
+
+// goingPathNamed is an argument whose object the row's path already names, such as the issue or
+// the project of a document the path names by its id.
+var goingPathNamed = goingMember{Unsent: "the row's path names the object it names"}
+
+// goingNoPictures is a tool's images, which a client uploads and links in the text itself.
+var goingNoPictures = goingMember{Unsent: "a call carries no file bytes: a client uploads its pictures and links each in the text itself"}
 
 // goingToolsLeftOut is every dispatch tool that writes and that the catalogue leaves out on
 // purpose, each with its reason, in the order the descriptions name them: the loop that proposes
@@ -448,6 +473,13 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 		Method: http.MethodPatch, Pattern: "/api/v2/issues/{key}",
 		Path:      map[string]string{"key": "issue"},
 		Relations: []string{"child_of", "affects"},
+		Members: map[string]goingMember{
+			"before": {Unsent: "the route takes a board move inside rank (rank.before), which this row does not send"},
+			"after":  {Unsent: "the route takes a board move inside rank (rank.after), which this row does not send"},
+			"reason": {Unsent: "the route's body declares no reason"},
+			"remove_external_link": {Unsent: "the command line keeps it: it reads, filters and fences the remaining links, " +
+				"and GoingCaller.Do refuses it 400 GOING_INPUT"},
+		},
 	}},
 	"dispatch_claim": {
 		{
@@ -464,11 +496,16 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/asks",
 			Path:      map[string]string{"key": "issue"},
 			Relations: []string{"owned_by", "anchored_to", "followed_by", "mentions"},
+			Members: map[string]goingMember{
+				"artifact": {Unsent: "an issue's ask names its document in its anchor, which this row does not build from the tool's artifact"},
+				"project":  goingPathNamed, "ref": goingPathNamed, "images": goingNoPictures,
+			},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/asks",
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"owned_by", "anchored_to", "followed_by", "mentions"},
+			Members:   map[string]goingMember{"project": goingPathNamed, "ref": goingPathNamed, "images": goingNoPictures},
 		},
 	},
 	"dispatch_edit_ask": {{
@@ -509,11 +546,13 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/comments",
 			Path:      map[string]string{"key": "issue"},
 			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
+			Members:   goingCommentMembers,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/comments",
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
+			Members:   goingCommentMembers,
 		},
 	},
 	"dispatch_suggest": {
@@ -521,11 +560,13 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/comments",
 			Path:      map[string]string{"key": "issue"},
 			Relations: []string{"owned_by", "anchored_to", "mentions"},
+			Members:   goingSuggestMembers,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/comments",
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"owned_by", "anchored_to", "mentions"},
+			Members:   goingSuggestMembers,
 		},
 	},
 	// The corrections of a post, each at the /api/v2 route its /api/v1 row names.
@@ -542,11 +583,13 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/messages",
 			Path:      map[string]string{"key": "issue"},
 			Relations: []string{"replies_to", "mentions"},
+			Members:   map[string]goingMember{"images": goingNoPictures},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/messages/{id}/replies",
 			Path:      map[string]string{"id": "in_reply_to"},
 			Relations: []string{"replies_to", "mentions"},
+			Members:   map[string]goingMember{"images": goingNoPictures},
 		},
 	},
 	"dispatch_edit_message": {{
@@ -565,26 +608,35 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/edits",
 		Path:      map[string]string{"id": "artifact"},
 		Relations: []string{"mentions", "needs", "serves"},
+		Members:   map[string]goingMember{"issue": goingPathNamed, "project": goingPathNamed, "ref": goingPathNamed},
 	}},
 	"dispatch_request_approval": {{
 		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/approval-requests",
 		Path: map[string]string{"id": "artifact"}, Relations: []string{"owned_by"},
+		Members: map[string]goingMember{"issue": goingPathNamed, "project": goingPathNamed},
 	}},
 	"dispatch_plan_approve": {{
 		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/plan-reviews",
-		Path: map[string]string{"id": "artifact"},
+		Path:    map[string]string{"id": "artifact"},
+		Members: map[string]goingMember{"issue": goingPathNamed},
 	}},
 	"dispatch_result": {
 		{
 			Method: http.MethodPut, Pattern: "/api/v2/results/{id}/state",
 			Path: map[string]string{"id": "retract"}, Body: map[string]any{"state": "retracted"},
+			Members: goingRetractMembers,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/results",
 			Path: map[string]string{"key": "issue"},
+			Members: map[string]goingMember{
+				"project": goingPathNamed,
+				"reason":  {Unsent: "a record carries no reason: the tool's reason is its retract's"},
+			},
 		},
 	},
-	"dispatch_deploy": {{Method: http.MethodPost, Pattern: "/api/v2/deploys"}},
+	"dispatch_deploy": {{Method: http.MethodPost, Pattern: "/api/v2/deploys",
+		Members: map[string]goingMember{"json": {Unsent: "a command-line output flag, which no route takes"}}}},
 	"dispatch_artifact": {
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/artifacts",
@@ -603,11 +655,13 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	},
 	"dispatch_artifact_delete": {{
 		Method: http.MethodDelete, Pattern: "/api/v2/artifacts/{id}",
-		Path: map[string]string{"id": "artifact"},
+		Path:    map[string]string{"id": "artifact"},
+		Members: map[string]goingMember{"issue": goingPathNamed, "project": goingPathNamed},
 	}},
 	"dispatch_artifact_restore": {{
 		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/restores",
-		Path: map[string]string{"id": "artifact"},
+		Path:    map[string]string{"id": "artifact"},
+		Members: map[string]goingMember{"issue": goingPathNamed, "project": goingPathNamed},
 	}},
 	"dispatch_project": {{
 		Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{},
@@ -615,6 +669,7 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_architecture_sync": {{
 		Method: http.MethodPost, Pattern: "/api/v2/projects/{key}/architecture-syncs",
 		Path: map[string]string{"key": "project"}, Relations: []string{"depends_on", "affects"},
+		Members: map[string]goingMember{"repo": {Unsent: "the route takes repos, a list, which this row does not build from one repo"}},
 	}},
 	// The phase is a member of the v2 body rather than a segment of the path, so the tool's own
 	// phase argument is sent in the body with the handoff's text.
@@ -634,6 +689,43 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_pointer":    nil,
 }
 
+// goingCommentMembers is what a comment's rows do with the arguments of dispatch_comment that the
+// comment body does not read under their own names: a quote, with its occurrence and its document,
+// is the comment's anchor, and reply_to_ask its ask_id; project and ref name the owner the row's
+// path already names; and the images a client uploads are no member of a call.
+var goingCommentMembers = map[string]goingMember{
+	"quote":        {To: "anchor.quote"},
+	"occurrence":   {To: "anchor.occurrence", Joins: true},
+	"artifact":     {To: "anchor.artifact", Joins: true},
+	"reply_to_ask": {To: "ask_id"},
+	"project":      goingPathNamed,
+	"ref":          goingPathNamed,
+	"images":       goingNoPictures,
+}
+
+// goingSuggestMembers is goingCommentMembers for dispatch_suggest, whose replace_with is the
+// suggestion the comment carries.
+var goingSuggestMembers = map[string]goingMember{
+	"quote":        {To: "anchor.quote"},
+	"occurrence":   {To: "anchor.occurrence", Joins: true},
+	"artifact":     {To: "anchor.artifact", Joins: true},
+	"replace_with": {To: "suggestion.replace_with"},
+	"project":      goingPathNamed,
+	"ref":          goingPathNamed,
+}
+
+// goingRetractMembers is what dispatch_result's retract row does with the tool's arguments that
+// record a check, which a retract, naming the result by its id, carries none of; the issue and the
+// project name the owner of the result the path names.
+var goingRetractMembers = func() map[string]goingMember {
+	members := map[string]goingMember{"issue": goingPathNamed, "project": goingPathNamed}
+	for _, argument := range []string{"check", "commit", "excluded", "failed", "negative_control", "observed", "role", "run",
+		"screenshots", "skipped", "surface", "verdict"} {
+		members[argument] = goingMember{Unsent: "a retract records no check: only the record row takes it"}
+	}
+	return members
+}()
+
 // goingToolTables is each version's table of the rows its catalogue names.
 var goingToolTables = map[apiVersion]map[string][]goingToolRoute{apiV1: goingToolRoutes, apiV2: goingToolRoutesV2}
 
@@ -650,6 +742,7 @@ type GoingRoute struct {
 	whenArgument string
 	whenValue    any
 	body         map[string]any
+	members      map[string]goingMember
 }
 
 // GoingAction is one action an agent may propose: a dispatch tool that writes, with the
@@ -821,6 +914,15 @@ func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue,
 			if row.WhenArgument != "" && !takes[row.WhenArgument] {
 				refusals = append(refusals, fmt.Sprintf("%s: %s is picked by %q, which is no argument of the tool", tool.Name, name, row.WhenArgument))
 			}
+			for argument, member := range row.Members {
+				if !takes[argument] {
+					refusals = append(refusals, fmt.Sprintf("%s: %s maps %q to a body member, which is no argument of the tool", tool.Name, name, argument))
+				}
+				if (member.To == "") == (member.Unsent == "") || (member.Joins && !strings.Contains(member.To, ".")) {
+					refusals = append(refusals, fmt.Sprintf("%s: %s says of %q neither or both of a member it is sent as and why it is unsent, "+
+						"or joins it to no object's member", tool.Name, name, argument))
+				}
+			}
 			for member := range row.Body {
 				if takes[member] {
 					refusals = append(refusals, fmt.Sprintf("%s: %s fixes the body member %q, which is an argument of the tool", tool.Name, name, member))
@@ -842,6 +944,7 @@ func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue,
 				whenArgument: row.WhenArgument,
 				whenValue:    row.WhenValue,
 				body:         row.Body,
+				members:      row.Members,
 			})
 		}
 		catalogue.byAction[tool.Name] = len(catalogue.actions)
@@ -1029,9 +1132,10 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 
 // goingRequestBody is the JSON body a call of entry with arguments sends to route, the row it
 // chose (chooseGoingRoute), at version: every argument the row's path does not take, and on the
-// /api/v2 catalogue no argument that picks among the action's rows (WhenArgument), beside the
-// row's fixed body part. GoingCaller.Do sends it, and a capability check judges the step the call
-// takes on it, so the two cannot build different requests.
+// /api/v2 catalogue no argument that picks among the action's rows (WhenArgument), each at the
+// member the row maps it to (goingMember), beside the row's fixed body part. GoingCaller.Do sends
+// it, and a capability check judges the step the call takes on it, so the two cannot build
+// different requests.
 func goingRequestBody(entry GoingAction, route GoingRoute, arguments map[string]any, version apiVersion) map[string]any {
 	unsent := make(map[string]bool, len(route.path))
 	for _, argument := range route.path {
@@ -1045,16 +1149,53 @@ func goingRequestBody(entry GoingAction, route GoingRoute, arguments map[string]
 		}
 	}
 	body := map[string]any{}
+	var joining []string
 	for name, value := range arguments {
-		if unsent[name] {
-			continue
+		member, mapped := route.members[name]
+		switch {
+		case mapped && member.Joins:
+			joining = append(joining, name)
+		case mapped && member.To != "":
+			setGoingMember(body, member.To, value)
+		case !mapped && !unsent[name]:
+			body[name] = value
 		}
-		body[name] = value
+	}
+	for _, name := range joining {
+		if to := route.members[name].To; goingJoinStarted(body, to) {
+			setGoingMember(body, to, arguments[name])
+		}
 	}
 	for member, value := range route.body {
 		body[member] = value
 	}
 	return body
+}
+
+// goingJoinStarted is whether body holds the object a joining member's path (goingMember.Joins)
+// names a member of, one another argument of the call started.
+func goingJoinStarted(body map[string]any, to string) bool {
+	parent, _, _ := strings.Cut(to, ".")
+	_, started := body[parent].(map[string]any)
+	return started
+}
+
+// setGoingMember sets the member path names in body to value, path dotted for a member of an
+// object, making each object on the way that body does not hold yet.
+func setGoingMember(body map[string]any, path string, value any) {
+	for {
+		name, rest, nested := strings.Cut(path, ".")
+		if !nested {
+			body[name] = value
+			return
+		}
+		object, held := body[name].(map[string]any)
+		if !held {
+			object = map[string]any{}
+			body[name] = object
+		}
+		body, path = object, rest
+	}
 }
 
 // goingOneOfArguments names, for a tool whose spec refuses a call that names more or fewer than

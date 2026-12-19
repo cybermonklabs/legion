@@ -140,15 +140,7 @@ func correctionActorOf(caller model.Actor, human bool, supplied *model.Actor, se
 // twin of lockedMessageForCorrection (message_corrections.go): the prologue that does not refuse
 // a closed owner - a wrong post nobody can correct after the issue closes is the defect these
 // two routes exist for, and a correction adds no new work to a closed issue - and then the
-// refusals in the order every write of this change takes them: the author first, so a caller
-// that is not the author learns nothing else about the post; then a post already deleted, since
-// a delete is final. A comment has no kind to refuse on, which the message twin refuses between
-// the two. verb names the write in each refusal.
-//
-// The author is compared as a writer and not field by field: a person's actor carries the
-// credential that acted beside them (model.ActorAct), so an agent correcting its person's
-// comment carries an Act the stored author has not, and the person is who the authorship is
-// about.
+// refusals of commentCorrectionRefusal. verb names the write in each refusal.
 //
 // ok is false once it has written the refusal.
 func (s *server) lockedCommentForCorrection(
@@ -159,15 +151,31 @@ func (s *server) lockedCommentForCorrection(
 		s.writeHandlerError(w, r, err)
 		return model.Comment{}, false
 	}
-	if err := notTheAuthorRefusal("comment", verb, comment.Author, actor); err != nil {
+	if err := commentCorrectionRefusal(comment, actor, verb); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Comment{}, false
 	}
-	if comment.DeletedAt != nil {
-		s.writeHandlerError(w, r, deletedPostError(refs.ItemComment))
-		return model.Comment{}, false
-	}
 	return comment, true
+}
+
+// commentCorrectionRefusal is the refusal of a correction of comment by writer, in the order every
+// write of this change takes them, which a capability check of a correction makes too: the author
+// first, so a caller that is not the author learns nothing else about the post; then a post
+// already deleted, since a delete is final. A comment has no kind to refuse on, which the message
+// twin refuses between the two. verb names the write in each refusal.
+//
+// The author is compared as a writer and not field by field: a person's actor carries the
+// credential that acted beside them (model.ActorAct), so an agent correcting its person's
+// comment carries an Act the stored author has not, and the person is who the authorship is
+// about.
+func commentCorrectionRefusal(comment model.Comment, writer model.Actor, verb string) error {
+	if err := notTheAuthorRefusal("comment", verb, comment.Author, writer); err != nil {
+		return err
+	}
+	if comment.DeletedAt != nil {
+		return deletedPostError(refs.ItemComment)
+	}
+	return nil
 }
 
 // notTheAuthorRefusal is the refusal of a correction of a post - kind is "comment" or "message" -
@@ -247,8 +255,8 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if comment.ReplyTo != nil || comment.AskID != nil {
-		writeError(w, r, apicode.InvalidComment, "reopen the thread root")
+	if err := reopenRefusal(comment); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
@@ -300,6 +308,16 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	}
 	s.publish(r.Context(), *event)
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+}
+
+// reopenRefusal is reopenCommentAs's refusal of comment as its owner's lock leaves it, which a
+// capability check of a reopen makes too: a reply's thread and an ask's are reopened by their root,
+// so a reopen of their comment is 400 INVALID_COMMENT.
+func reopenRefusal(comment model.Comment) error {
+	if comment.ReplyTo != nil || comment.AskID != nil {
+		return errorf(apicode.InvalidComment, "reopen the thread root")
+	}
+	return nil
 }
 
 // editCommentInput is the body of PATCH /api/v1/comments/{id} and of PATCH /api/v2/comments/{id}
@@ -357,16 +375,8 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	// dashboard editor's, and a ProseMirror document holds no carriage return, so no offset this
 	// normalisation shortens is one a caller sent.
 	input.Body = pmdoc.LineFeeds(input.Body)
-	if strings.TrimSpace(input.Body) == "" {
-		writeError(w, r, apicode.InvalidComment, "comment body is required")
-		return
-	}
-	if err := blockBoundError(itemblocks.Check("body", input.Body)); err != nil {
+	if err := editCommentRefusal(input, match != nil); err != nil {
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	if input.Blocks != nil && input.BaseRevision == nil && match == nil {
-		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
 		return
 	}
 	tx, err := s.begin(r.Context())
@@ -437,12 +447,8 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, refs.ItemComment, comment.ID, previousBody, comment.Body, editedAt, carried)
-	if carriedErr := (*itemblocks.CarriedError)(nil); errors.As(err, &carriedErr) {
-		writeError(w, r, apicode.InvalidComment, carriedErr.Error())
-		return
-	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeHandlerError(w, r, carriedBlocksRefusal(err))
 		return
 	}
 	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
@@ -520,6 +526,33 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	s.publish(r.Context(), *event)
 	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+}
+
+// editCommentRefusal is editCommentAs's refusal of input's own members, made before it reads
+// anything, which a capability check of an edit makes too: a blank body, a body a block bound or
+// an ask block refuses (itemblocks.Check), and carried blocks with no revision they were read at,
+// where no If-Match names one (preconditioned).
+func editCommentRefusal(input editCommentInput, preconditioned bool) error {
+	if strings.TrimSpace(input.Body) == "" {
+		return errorf(apicode.InvalidComment, "comment body is required")
+	}
+	if err := blockBoundError(itemblocks.Check("body", input.Body)); err != nil {
+		return err
+	}
+	if input.Blocks != nil && input.BaseRevision == nil && !preconditioned {
+		return errorf(apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
+	}
+	return nil
+}
+
+// carriedBlocksRefusal is the refusal of an edit whose carried block ids the index refuses (an
+// *itemblocks.CarriedError of refs.PlanItemIndex), 400 INVALID_COMMENT in its words, which a
+// capability check of the edit answers too; any other error is err itself.
+func carriedBlocksRefusal(err error) error {
+	if carriedErr := (*itemblocks.CarriedError)(nil); errors.As(err, &carriedErr) {
+		return errorf(apicode.InvalidComment, "%s", carriedErr.Error())
+	}
+	return err
 }
 
 // planCommentChangedForRun plans the write of comment's node that names it changed at at by by,
@@ -689,33 +722,8 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		comment.ResolvedBy = &actor
 		comment.ResolvedAt = timestampPtr(&resolvedAt)
 	case "accept", "reject":
-		// Both move the suggestion's replacement text into the document, and the delete cleared
-		// that text with the body, so neither has anything left to move. It is refused before
-		// the suggestion itself is read, since the delete took that too. A resolve of a deleted
-		// thread stands: it moves no text.
-		if comment.DeletedAt != nil {
-			s.writeHandlerError(w, r, deletedPostError(refs.ItemComment))
-			return
-		}
-		if comment.Suggestion == nil {
-			writeError(w, r, apicode.InvalidSuggestion, "accept and reject require a suggestion")
-			return
-		}
-		// Both write the suggestion's document, so a document an earlier build's delete marked
-		// refuses both, 410 ARTIFACT_DELETED, before the suggestion's own state is read. No route
-		// of this build writes or clears the mark. A resolve writes no document text and stands.
-		if comment.Anchor != nil {
-			if _, err := loadLiveArtifactRowByID(r.Context(), tx, comment.Anchor.ArtifactID); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-		}
-		if comment.Suggestion.Accepted != nil {
-			writeError(w, r, apicode.AlreadyActioned, "suggestion has already been actioned")
-			return
-		}
-		if action == "accept" && comment.Anchor == nil {
-			writeError(w, r, apicode.InvalidSuggestion, "accept requires an anchored suggestion")
+		if err := suggestionActionRefusal(r.Context(), tx, comment, action); err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		kind, kindErr := s.commentProjectionKind(documentCtx, comment)
@@ -890,6 +898,37 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+}
+
+// suggestionActionRefusal is the refusal commentActionAs makes of an accept or a reject (action)
+// of comment as its owner's lock leaves it, read on q, in its order, which a capability check of
+// either makes too.
+func suggestionActionRefusal(ctx context.Context, q queryer, comment model.Comment, action string) error {
+	// Both move the suggestion's replacement text into the document, and the delete cleared
+	// that text with the body, so neither has anything left to move. It is refused before
+	// the suggestion itself is read, since the delete took that too. A resolve of a deleted
+	// thread stands: it moves no text.
+	if comment.DeletedAt != nil {
+		return deletedPostError(refs.ItemComment)
+	}
+	if comment.Suggestion == nil {
+		return errorf(apicode.InvalidSuggestion, "accept and reject require a suggestion")
+	}
+	// Both write the suggestion's document, so a document an earlier build's delete marked
+	// refuses both, 410 ARTIFACT_DELETED, before the suggestion's own state is read. No route
+	// of this build writes or clears the mark. A resolve writes no document text and stands.
+	if comment.Anchor != nil {
+		if _, err := loadLiveArtifactRowByID(ctx, q, comment.Anchor.ArtifactID); err != nil {
+			return err
+		}
+	}
+	if comment.Suggestion.Accepted != nil {
+		return errorf(apicode.AlreadyActioned, "suggestion has already been actioned")
+	}
+	if action == "accept" && comment.Anchor == nil {
+		return errorf(apicode.InvalidSuggestion, "accept requires an anchored suggestion")
+	}
+	return nil
 }
 
 // acceptedComment is the accept route's response: the comment, plus whether the live document

@@ -493,13 +493,13 @@ var capabilityCensusLiteralStops = []struct{ in, code, reason string }{
 var capabilityCensusRouteStops = map[string]map[string]routeStop{
 	"PATCH /api/v2/issues/{key}":           censusIssuePatchStops,
 	"PATCH /api/v2/asks/{id}":              withStops(censusRunOnlyWrites, censusAskRewordStops),
-	"PATCH /api/v2/comments/{id}":          censusRunOnlyWrites,
-	"DELETE /api/v2/comments/{id}":         censusRunOnlyWrites,
+	"PATCH /api/v2/comments/{id}":          withStops(censusRunOnlyWrites, censusCommentEditStops),
+	"DELETE /api/v2/comments/{id}":         withStops(censusRunOnlyWrites, censusCommentDeleteStops),
 	"PATCH /api/v2/messages/{id}":          withStops(censusRunOnlyWrites, censusMessageCorrectionStops),
 	"DELETE /api/v2/messages/{id}":         withStops(censusRunOnlyWrites, censusMessageCorrectionStops, censusMessageDeleteStops),
-	"POST /api/v2/issues/{key}/comments":   withStops(censusCommentNodeWrites, censusAnchorWrites),
+	"POST /api/v2/issues/{key}/comments":   withStops(censusCommentNodeWrites, censusAnchorWrites, censusCommentCreateStops),
 	"POST /api/v2/issues":                  censusIssueCreateStops,
-	"POST /api/v2/artifacts/{id}/comments": withStops(censusCommentNodeWrites, censusAnchorWrites),
+	"POST /api/v2/artifacts/{id}/comments": withStops(censusCommentNodeWrites, censusAnchorWrites, censusCommentCreateStops),
 	"POST /api/v2/issues/{key}/asks":       withStops(censusAnchorWrites, censusAskCreateStops),
 	"POST /api/v2/artifacts/{id}/asks":     withStops(censusAnchorWrites, censusAskCreateStops),
 	"PUT /api/v2/asks/{id}/state": {
@@ -550,6 +550,10 @@ var capabilityCensusRouteStops = map[string]map[string]routeStop{
 	"PUT /api/v2/comments/{id}/state": {
 		"docs.Service.NamedVersion":   {reason: "the accepted suggestion's named version, which the write reaches only after AcceptSuggestion, named at-call", atCall: "docs.Service.AcceptSuggestion"},
 		"docs.Service.SuggestionKind": {reason: "stored state: both branches ignore its ErrAnchorMissing, and its other refusals are DOC_SCHEMA and the document read's own, which no write of this server produces"},
+		"graphstore.QueueCaused": {reason: "the accepted version's block index (commitArtifactVersionEvent), which the write reaches only after AcceptSuggestion, named at-call",
+			atCall: "docs.Service.AcceptSuggestion"},
+		"docs.Ledger.Commit": {reason: "the ledger's commit refuses only the document writes it applies: on this route an accept's, a reject's and the margin record's, " +
+			"which the judge names at-call (AcceptSuggestion, RejectSuggestion, ProjectMark); a state of a thread anchored nowhere commits no document write"},
 	},
 	"POST /api/v2/issues/{key}/messages":         censusMessageCreateStops,
 	"POST /api/v2/agents/{session_id}/messages":  censusMessageCreateStops,
@@ -595,6 +599,48 @@ func withStops(stops ...map[string]routeStop) map[string]routeStop {
 	}
 	return union
 }
+
+// censusCommentCreateStops are the entries of a comment's create that no input of a step and no row
+// a write of this server stores can make refuse: the follow a session's reply in an ask's thread
+// writes, the ledger's commit of the document writes the judge names at-call, and the suggestion
+// kind of a stored mark.
+var censusCommentCreateStops = map[string]routeStop{
+	"asks.PlannedFollow.Queue": {reason: "the follow of the ask a session's reply joins (asks.PlanFollowAuthor): the writer's own follow, over nodes the server builds"},
+	"docs.Ledger.Commit": {reason: "the ledger's commit refuses only the document writes it applies: on this route an anchor's mark and the margin records, which the judge " +
+		"names at-call (MarkQuote, VerifyMark, ProjectMark); a comment no anchor ties to a document, replying to no anchored root, commits no document write"},
+	"docs.Service.SuggestionKind": {reason: censusSuggestionKindReason},
+}
+
+// censusCommentEditStops are the entries and rules of PATCH /api/v2/comments/{id} that no input of
+// a step and no row a write of this server stores can make refuse: the If-Match an edit of the body
+// alone is held to, the ledger's commit of the margin record the judge names at-call, and the
+// suggestion kind of a stored mark.
+var censusCommentEditStops = map[string]routeStop{
+	"api.commentBodyPrecondition": {reason: censusIfMatchReason},
+	"api.readCommentBody":         {reason: censusIfMatchReason},
+	"docs.Ledger.CommitReading":   {reason: censusIfMatchReason},
+	"docs.Ledger.Commit": {reason: "the ledger's commit refuses only the document writes it applies: on this route the margin record, which the judge names at-call " +
+		"(ProjectMark) for an anchored thread; an edit of a thread anchored nowhere commits no document write"},
+	"docs.Service.SuggestionKind": {reason: censusSuggestionKindReason},
+}
+
+// censusCommentDeleteStops are the entries of DELETE /api/v2/comments/{id} that no input of a step
+// and no row a write of this server stores can make refuse, or that the delete reaches only past
+// the reject of a pending suggestion, which its judge names at-call.
+var censusCommentDeleteStops = map[string]routeStop{
+	"docs.Service.SettleVersion": {reason: "the version a delete writes once its reject took a pending insert's words out, which it reaches only after " +
+		"RejectDeletedCommentSuggestion, named at-call", atCall: "docs.Service.RejectDeletedCommentSuggestion"},
+	"refs.PlanItemIndex": {reason: "the delete's clear indexes the empty body it leaves (clearDeletedPostBody), which it cannot refuse"},
+	"docs.Ledger.Commit": {reason: "the ledger's commit refuses only the document writes it applies: on this route the reject of a pending suggestion and the margin " +
+		"record, which the judge names at-call (RejectDeletedCommentSuggestion, ProjectMark); a delete of a thread anchored nowhere commits no document write"},
+	"docs.Service.SuggestionKind": {reason: censusSuggestionKindReason},
+}
+
+const (
+	censusIfMatchReason        = "PATCH passes editCommentAs no If-Match, so only PUT /api/v2/comments/{id}/body holds the edit to the body read under one"
+	censusSuggestionKindReason = "stored state: each caller ignores its ErrAnchorMissing, and its other refusals are DOC_SCHEMA and the document read's own, " +
+		"which no write of this server produces"
+)
 
 // censusAnchorWrites are the live-document entries an anchored comment or ask reaches past the one
 // the judge names at-call for its anchor (resolveAnchor): a quote's mark (docs.Service.MarkQuote)

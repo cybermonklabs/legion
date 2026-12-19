@@ -574,13 +574,9 @@ func commentStateSetter(comment model.Comment) putSetter {
 
 // putCommentStateV2 answers PUT /api/v2/comments/{id}/state: each state's arm runs its /api/v1
 // route's work - the reopen (reopenCommentAs), the resolve, the accept or the reject
-// (commentActionAs) - once the no-op rule of dispatch://INFRA-4071/spec R8 has found the body is a
-// change. A body equal to the comment's present state from the caller who set it answers the
-// comment and writes nothing (putChangesNothing), an accept's answer with lost null, since nothing
-// was applied that could have lost text. A suggestion accepted or rejected is a thread resolved by
-// whoever decided it, so {state: resolved} on it is that equal body from them, and from anyone
-// else 409 ALREADY_ACTIONED, as an accept or a reject of it is: a resolve would record somebody
-// else as the one who decided it.
+// (commentActionAs) - once commentStateChange has found the body is a change. A body that
+// changes nothing answers the comment and writes nothing, an accept's answer with lost null, since
+// nothing was applied that could have lost text.
 func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -591,25 +587,14 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var actor model.Actor
 	var ok bool
-	var unchanged func(current string, setter putSetter) bool
-	var state string
+	var sent commentStateInput
 	switch body := v2BodyArm(r).(type) {
 	case resolveCommentStateInput:
-		state = body.State
+		sent = commentStateInput(body)
 		actor, ok = s.requireActor(w, r, body.Actor)
-		unchanged = func(current string, setter putSetter) bool {
-			present := body
-			present.State = current
-			return putChangesNothing(body, present, setter, actorIdentity(actor))
-		}
 	case commentStateInput:
-		state = body.State
+		sent = body
 		actor, ok = s.correctionActor(w, r, body.Actor)
-		unchanged = func(current string, setter putSetter) bool {
-			present := body
-			present.State = current
-			return putChangesNothing(body, present, setter, actorIdentity(actor))
-		}
 	default:
 		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a comment is", r.URL.Path, body))
 		return
@@ -622,25 +607,21 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	current := commentStateOf(comment)
-	decided := current == "accepted" || current == "rejected"
-	if state == "resolved" && decided {
-		current = "resolved"
+	unchanged, err := commentStateChange(comment, sent, actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
-	if unchanged(current, commentStateSetter(comment)) {
+	if unchanged {
 		shaped := newShapedComment(comment, wantsDisplayTrees(r))
-		if state == "accepted" {
+		if sent.State == "accepted" {
 			WriteJSON(w, http.StatusOK, acceptedComment{shapedComment: shaped})
 			return
 		}
 		WriteJSON(w, http.StatusOK, shaped)
 		return
 	}
-	if state == "resolved" && decided {
-		writeError(w, r, apicode.AlreadyActioned, "suggestion has already been actioned")
-		return
-	}
-	switch state {
+	switch sent.State {
 	case "open":
 		s.reopenCommentAs(w, r, actor)
 	case "resolved":
@@ -650,8 +631,33 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	case "rejected":
 		s.commentActionAs(w, r, actor, "reject")
 	default:
-		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, state))
+		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, sent.State))
 	}
+}
+
+// commentStateChange is what PUT /api/v2/comments/{id}/state makes of a body sent by actor on
+// comment as it stands, which a capability check of the write decides too, before any rule after
+// it: unchanged for a body equal to the comment's present state from the caller who set it, the
+// no-op rule of dispatch://INFRA-4071/spec R8 (putChangesNothing against commentStateSetter). A
+// suggestion accepted or rejected is a thread resolved by whoever decided it, so {state: resolved}
+// on it is that equal body from them, and from anyone else 409 ALREADY_ACTIONED, as an accept or a
+// reject of it is: a resolve would record somebody else as the one who decided it. Every other
+// body is a change.
+func commentStateChange(comment model.Comment, sent commentStateInput, actor model.Actor) (unchanged bool, err error) {
+	current := commentStateOf(comment)
+	decided := current == "accepted" || current == "rejected"
+	if sent.State == "resolved" && decided {
+		current = "resolved"
+	}
+	present := sent
+	present.State = current
+	if putChangesNothing(sent, present, commentStateSetter(comment), actorIdentity(actor)) {
+		return true, nil
+	}
+	if sent.State == "resolved" && decided {
+		return false, errorf(apicode.AlreadyActioned, "suggestion has already been actioned")
+	}
+	return false, nil
 }
 
 // issueCommentsV2ETag is commentListETag for one page of an issue's /api/v2 comment list: the

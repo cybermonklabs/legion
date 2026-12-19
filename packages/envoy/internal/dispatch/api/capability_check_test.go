@@ -862,7 +862,9 @@ func TestACallWithoutItsProseIsJudged(t *testing.T) {
 	if step.Method != http.MethodPost || step.Route != "/api/v2/issues/{key}/comments" || step.Verdict != "allowed" {
 		t.Errorf("a comment with no body answered %+v, want POST /api/v2/issues/{key}/comments allowed", step)
 	}
-	requirePairedWithCall(t, "a comment with no body", step, rig.makeCall(t, writer, "dispatch_comment", callArguments(targets, nil), map[string]any{"body": "The prose the client never sends to a check."}))
+	// body is a required argument of dispatch_comment, which the going caller refuses a call without.
+	arguments := callArguments(targets, map[string]any{"body": "The prose the client never sends to a check."})
+	requirePairedWithCall(t, "a comment with no body", step, rig.makeCall(t, writer, "dispatch_comment", arguments, nil))
 }
 
 func TestAMappingTheStepsDecoderRefusesIsNeverAllowed(t *testing.T) {

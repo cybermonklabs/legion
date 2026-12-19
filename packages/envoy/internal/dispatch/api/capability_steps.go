@@ -139,8 +139,9 @@ func noDeclarationReason(command string) string {
 // checkGoingOneOf refuses, are 400 INVALID_BODY, as Do refuses them before it sends anything; a
 // required argument left out is no refusal, since a client sends no prose and no file bytes to a
 // check. The arguments that fill no row are a ROUTE_NOT_CHOSEN gap. The step's body is
-// goingRequestBody's, and each member of it the step's decoder does not declare is an
-// INPUT_NOT_DECLARED gap.
+// goingRequestBody's; each argument it leaves out, one the row sends nowhere (goingMember.Unsent)
+// or one that joins an object no other argument of the call started (goingMember.Joins), is an
+// INPUT_NOT_DECLARED gap, and so is each member of the body the step's decoder does not declare.
 func goingSteps(routes []apiRoute, entry GoingAction, arguments map[string]any, session string) ([]plannedStep, []capabilityGap, error) {
 	declared := make(map[string]toolspec.ToolField, len(entry.Request))
 	for _, field := range entry.Request {
@@ -176,6 +177,12 @@ func goingSteps(routes []apiRoute, entry GoingAction, arguments map[string]any, 
 	}
 	mounted := routeMountedAt(routes, route.Method, route.Pattern)
 	body := goingRequestBody(entry, route, called, apiV2)
+	for _, name := range slices.Sorted(maps.Keys(called)) {
+		member := route.members[name]
+		if member.Unsent != "" || (member.Joins && !goingJoinStarted(body, member.To)) {
+			gaps = append(gaps, inputNotDeclaredGap(name))
+		}
+	}
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return nil, nil, fmt.Errorf("encode the body of %s: %w", entry.Action, err)

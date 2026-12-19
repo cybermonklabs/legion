@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -969,4 +970,179 @@ func jsonMembersOf(body requestBody) map[string]bool {
 		}
 	}
 	return members
+}
+
+// TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares holds each /api/v2 row of the going
+// catalogue to the body its route decodes: every argument of the action that the row sends lands
+// on a member the route's body type declares, at the nested place the row maps it to
+// (goingToolRoute.Members), so a capability check and the call judge and perform what the tool
+// means, and no argument a call names is dropped by the decoder as an undeclared member.
+func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
+	t.Parallel()
+	served := (&server{}).routes()
+	catalogue, err := buildGoingCatalogue(served, apiV2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := map[string]*apiRoute{}
+	for index := range served {
+		if route := &served[index]; route.Version == apiV2 {
+			routes[route.Method+" "+route.Pattern] = route
+		}
+	}
+	var faults []string
+	for _, action := range catalogue.Actions() {
+		// A call takes the first row whose path it fills, so a call that takes a later row names
+		// no argument an earlier row's path takes, and a call names one argument of a set the
+		// tool takes one of (goingOneOfArguments).
+		taken := map[string]bool{}
+		for _, row := range action.Routes {
+			route := routes[row.Method+" "+row.Pattern]
+			arguments := map[string]any{}
+			for _, field := range action.Request {
+				if !taken[field.Name] {
+					arguments[field.Name] = field.Name
+				}
+			}
+			for _, argument := range row.path {
+				taken[argument] = true
+			}
+			if set := goingOneOfArguments[action.Action]; set != nil {
+				for _, argument := range set {
+					if !slices.Contains(slices.Collect(maps.Values(row.path)), argument) {
+						delete(arguments, argument)
+					}
+				}
+			}
+			if route == nil || !route.decoded() || route.Body.Kind == bodyUpload {
+				continue
+			}
+			encoded, err := json.Marshal(goingRequestBody(action, row, arguments, apiV2))
+			if err != nil {
+				t.Fatal(err)
+			}
+			arm, err := armOf(route, stepPath{}, encoded)
+			if err != nil {
+				t.Fatalf("%s %s %s: %v", action.Action, row.Method, row.Pattern, err)
+			}
+			var body map[string]any
+			if err := json.Unmarshal(encoded, &body); err != nil {
+				t.Fatal(err)
+			}
+			for _, member := range undeclaredGoingMembers(body, arm, "") {
+				faults = append(faults, fmt.Sprintf("%s %s %s sends %s, which %s declares no member for", action.Action, row.Method, row.Pattern, member, arm))
+			}
+		}
+	}
+	sort.Strings(faults)
+	if len(faults) > 0 {
+		t.Errorf("a /api/v2 row of the going catalogue sends an argument its route's body drops:\n\t%s\n"+
+			"Map each to the member its route reads (goingToolRoute.Members).", strings.Join(faults, "\n\t"))
+	}
+}
+
+// undeclaredGoingMembers is each member of body, by its dotted path under prefix, that the struct
+// type t, or the struct an object member decodes into, declares no member for.
+func undeclaredGoingMembers(body map[string]any, t reflect.Type, prefix string) []string {
+	fields := map[string]reflect.Type{}
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() == reflect.Struct {
+		collectDeclaredMembers(t, func(name string, field reflect.Type) { fields[name] = field })
+	}
+	var undeclared []string
+	for name, value := range body {
+		field, declared := fields[name]
+		if !declared {
+			undeclared = append(undeclared, prefix+name)
+			continue
+		}
+		if object, nested := value.(map[string]any); nested {
+			undeclared = append(undeclared, undeclaredGoingMembers(object, field, prefix+name+".")...)
+		}
+	}
+	return undeclared
+}
+
+// TestAnArgumentACallSendsNowhereIsAnInputNoStepReads holds a capability check to R1 for each
+// argument of a /api/v2 call that the call's body leaves out: one its row sends nowhere
+// (goingMember.Unsent), and one that joins an object no other argument of the call started
+// (goingMember.Joins), as a comment's document does with no quote to anchor. GoingCaller.Do sends
+// the body without them, and the check plans the same body and answers each as an
+// INPUT_NOT_DECLARED gap. A quoted comment's document, which joins the anchor, is the control.
+func TestAnArgumentACallSendsNowhereIsAnInputNoStepReads(t *testing.T) {
+	t.Parallel()
+	routes := (&server{}).routes()
+	catalogue, err := buildGoingCatalogue(routes, apiV2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, held := catalogue.Lookup("dispatch_comment")
+	if !held {
+		t.Fatal("the /api/v2 catalogue holds no dispatch_comment")
+	}
+	for _, call := range []struct {
+		name      string
+		arguments map[string]any
+		sent      map[string]any
+		gaps      []string
+	}{
+		{
+			name:      "images and the issue's project",
+			arguments: map[string]any{"issue": "DSP-1", "project": "DSP", "body": "A comment with a picture.", "images": []any{"shot.png"}},
+			sent:      map[string]any{"body": "A comment with a picture."},
+			gaps:      []string{"images", "project"},
+		},
+		{
+			name:      "a document with no quote",
+			arguments: map[string]any{"issue": "DSP-1", "body": "A comment on a document.", "artifact": "plan"},
+			sent:      map[string]any{"body": "A comment on a document."},
+			gaps:      []string{"artifact"},
+		},
+		{
+			name:      "a document with its quote",
+			arguments: map[string]any{"issue": "DSP-1", "body": "A comment on a quote.", "artifact": "plan", "quote": "A sentence."},
+			sent:      map[string]any{"body": "A comment on a quote.", "anchor": map[string]any{"artifact": "plan", "quote": "A sentence."}},
+		},
+	} {
+		t.Run(call.name, func(t *testing.T) {
+			doer := &countingDoer{}
+			caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+			if _, err := caller.Do(context.Background(), "dispatch_comment", call.arguments); err != nil {
+				t.Fatalf("perform dispatch_comment: %v", err)
+			}
+			if len(doer.requests) != 1 {
+				t.Fatalf("the caller sent %d requests, want one", len(doer.requests))
+			}
+			var sent map[string]any
+			if err := json.NewDecoder(doer.requests[0].Body).Decode(&sent); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(sent, call.sent) {
+				t.Errorf("the call sent %v, want %v", sent, call.sent)
+			}
+			steps, gaps, err := goingSteps(routes, entry, call.arguments, "")
+			if err != nil || len(steps) != 1 {
+				t.Fatalf("the check planned %d steps and %v, want one step", len(steps), err)
+			}
+			var planned map[string]any
+			if err := json.Unmarshal(steps[0].body, &planned); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(planned, sent) {
+				t.Errorf("the check planned the body %v, and the call sent %v", planned, sent)
+			}
+			var inputs []string
+			for _, gap := range gaps {
+				if gap.reason != gapInputNotDeclared {
+					t.Errorf("the check answered the gap %+v, want only INPUT_NOT_DECLARED gaps", gap)
+				}
+				inputs = append(inputs, gap.input)
+			}
+			if !slices.Equal(inputs, call.gaps) {
+				t.Errorf("the check answered INPUT_NOT_DECLARED for %v, want %v", inputs, call.gaps)
+			}
+		})
+	}
 }
