@@ -5,9 +5,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // newReceiptRelayRig is a relay rig (newRelayRigUnowned) whose relays publish Envoy's reports to a
@@ -98,15 +101,35 @@ func TestARelaySendsTheReceiptAFrameOwesWhenItsSessionAnswersDone(t *testing.T) 
 		rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 		item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
 		seq := storeOwed(t, rig, holder, item, header)
+		stored, err := rig.harness.client.JS().GetMsg(bus.Stream, seq)
+		if err != nil {
+			t.Fatalf("read the frame's store time at %d: %v", seq, err)
+		}
 		frame := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{frame}, item)
 		standIn.reply(frame, relayReplyReceived)
+		// The done comes a whole second after the stream stored the frame, on the relay's own
+		// clock, so a receipt dated by the store and one dated by the done differ in both its
+		// issued_at and the second its text names.
+		late := stored.Time.Add(time.Second)
+		testwait.Until(t, "a second to pass since the frame's store", func() (string, bool) {
+			return time.Now().UTC().Format(time.RFC3339Nano), time.Now().After(late)
+		})
 		if sent := reportsOn(t, rig.harness.client, receiptReports); len(sent) != 0 {
 			t.Fatalf("the daemon holds %+v before the session answered done, want nothing", sent)
 		}
+		doneAt := time.Now()
 		standIn.reply(frame, relayReplyDone)
 		awaitAcked(t, rig.consumers, holder, seq)
 		requireReceipt(t, rig, item, id, key, holder, role)
+		receipt := reportsOn(t, rig.harness.client, receiptReports)[0]
+		if receipt.IssuedAt < doneAt.UnixMilli() {
+			t.Fatalf("the receipt's issued_at %d is before the session's done at %d, a second after the store at %d: it names the store, not the done",
+				receipt.IssuedAt, doneAt.UnixMilli(), stored.Time.UnixMilli())
+		}
+		if took := "took the message by " + time.UnixMilli(receipt.IssuedAt).UTC().Format(time.RFC3339); !strings.Contains(receipt.Payload, took) {
+			t.Fatalf("the receipt's text %q does not name the done, %q", receipt.Payload, took)
+		}
 	})
 	t.Run("a receipt the stream refused for now is sent at the session's next done", func(t *testing.T) {
 		t.Parallel()

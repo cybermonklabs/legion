@@ -789,19 +789,21 @@ func (s *roleSend) windowEnded(inProcess error) {
 }
 
 // forwardMayHaveStored reports whether err, a role forward's failure that is no refusal
-// (forwardRefused), leaves the stream possibly holding the forward: every failure but the server's
-// no-responders answer (nothing took it), the stream's own error answer, which stored nothing unless
-// it names an earlier forward still in process (bus.ErrDuplicateInProcess), a window that ended
-// before the publish was made (bus.ErrWindowEndedBeforePublish), and a publish refused while NATS
-// reconnects (bus.ErrReconnecting), which the client holds no buffer for. An acknowledgement that
-// did not come before the deadline, or a request lost with its connection, may have been stored.
+// (forwardRefused), leaves the stream possibly holding the forward, as the bus's own rule for a
+// send with no answer reads it (sendUnanswered): every failure but the server's no-responders
+// answer (nothing took it), the stream's own error answer, which stored nothing, a window that
+// ended before the publish was made (bus.ErrWindowEndedBeforePublish), a publish refused while NATS
+// reconnects (bus.ErrReconnecting), which the client holds no buffer for, and a request the bus
+// refused unsent (bus.RequestUnsent), its connection lost before anything of it left. An
+// acknowledgement that did not come before the deadline, or a request lost with its connection
+// after its send, may have been stored. An earlier forward still in process is its caller's case
+// before this one (earlierAttemptInProcess).
 func forwardMayHaveStored(err error) bool {
 	var answered *nats.APIError
 	switch {
-	case errors.Is(err, nats.ErrNoResponders), errors.Is(err, bus.ErrWindowEndedBeforePublish), errors.Is(err, bus.ErrReconnecting):
+	case errors.Is(err, nats.ErrNoResponders), errors.Is(err, bus.ErrWindowEndedBeforePublish), errors.Is(err, bus.ErrReconnecting),
+		bus.RequestUnsent(err), errors.As(err, &answered):
 		return false
-	case errors.As(err, &answered):
-		return errors.Is(err, bus.ErrDuplicateInProcess)
 	}
 	return true
 }
@@ -1039,6 +1041,11 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 					var cancelShown context.CancelFunc
 					ctx, cancelShown = clock.WithShownDeadline(fresh)
 					defer cancelShown()
+					// The send's own reads - the holder its 200 names (shownHolder), the
+					// hand-off of a send no holder took (noHolder, keptLaneRefusal) and the
+					// missed confirmation (missConfirmed) - run in the fresh window too: the
+					// first one has ended by now.
+					send.ctx = ctx
 					continue
 				}
 				held := attempt

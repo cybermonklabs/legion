@@ -932,8 +932,9 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 
 // Edge is Listener with the edge's changes and nothing else. In publish: in place of every
 // notification topic, the finite list of the edge's own subjects - the agent subjects, each
-// project's role subjects, the relay subjects, every edge machine's relay receipts, the resume
-// lane, and the exception lanes of the agent subjects and of each project's role subjects - and no
+// project's role subjects and its Legion report subject, the relay subjects, every edge machine's
+// relay receipts, the resume lane, and the exception lanes of the agent subjects and of each
+// project's role subjects - and no
 // create or update of the stream or of any bucket's stream, no direct get of any bucket, none of
 // the calls of the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen),
 // all of which Listener holds and the edge's grant never does.
@@ -959,7 +960,7 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 			kept = slices.Replace(kept, selection, selection+1, "$KV.envoy_session_consumers.*", "$KV.envoy_session_consumers.durable.listener-"+id)
 			own := []string{"notifications.agent.>"}
 			for _, project := range projects {
-				own = append(own, "notifications.role."+project+".>")
+				own = append(own, "notifications.role."+project+".>", "notifications.legion."+project+".reports")
 			}
 			own = append(own, "notifications.envoy.deliver.*", "notifications.envoy.relayreply.>", "notifications.envoy.resume.>", "notifications.envoy.exceptions.notifications.agent.>")
 			for _, project := range projects {
@@ -1100,15 +1101,18 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 }
 
 // A Legion daemon's notice core reads Envoy's receipts and dead letters of its notices on its
-// project's report subject (bus.LegionReportSubject), so no session's grant and no edge's grant
-// publishes it - an edge's not even for a project it serves - and only a listener's does. The
-// listener's grant admits each, which shows the matcher can find one.
-func TestOnlyAListenerGrantPublishesALegionReportSubject(t *testing.T) {
+// project's report subject (bus.LegionReportSubject). A shared listener's grant publishes every
+// project's; an edge's publishes the report subject of each project it serves, where its relay
+// sends the receipt of a frame its session answered done, beside that project's role subjects,
+// and no other project's; no session's grant publishes any. The listener's grant admits each,
+// which shows the matcher can find one.
+func TestTheReportSubjectIsAListenersAndAnEdgesForTheProjectsItServes(t *testing.T) {
 	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
+	require.True(t, admits(edge.Publish, bus.LegionReportSubject("PRIV")), "Edge does not publish its served project's report subject")
+	require.False(t, admits(edge.Publish, bus.LegionReportSubject("INFRA")), "Edge publishes a report subject of a project it does not serve")
 	for _, subject := range []string{bus.LegionReportSubject("PRIV"), bus.LegionReportSubject("INFRA")} {
-		require.False(t, admits(edge.Publish, subject), "Edge publishes %s", subject)
 		require.False(t, admits(session.Publish, subject), "Session publishes %s", subject)
 		require.True(t, admits(listener.Publish, subject), "Listener does not publish %s, so the matcher finds nothing", subject)
 	}

@@ -882,11 +882,15 @@ the publish route forwarded at once, and when the session took it. The dead lett
 sender asked for receipts goes to that report subject too, with the sender's key in
 `source_dedupe_key`; every other sender's dead letter stays on its agent subject and carries no
 key. A Legion daemon's notice core reads the report subject alone and maps each report to its
-notice by that key, so the controller gets no copy of a notice the recipient took. No edge
-listener's grant and no session's grant publishes the report subject (`natsgrant.Edge`,
-`natsgrant.Session`), and the publish route refuses it to every caller as it refuses the wake
-subjects (`bus.IsLegionReportSubject`), so a report there was stored by a listener user: a
-listener's own, or a host user its sessions share, the trust every wake subject already carries.
+notice by that key, so the controller gets no copy of a notice the recipient took. Who may write
+there is the trust boundary of the notice core's reports: a shared listener's grant publishes every
+project's report subject; an edge listener's grant publishes the report subject of each project it
+serves alone (`natsgrant.Edge`), beside that project's role subjects, so its relay's receipt of a
+frame its session answered done is stored, and an edge machine can write a report for its own
+projects' daemon notices only, as it can already message their roles; no session's grant publishes
+any (`natsgrant.Session`), and the publish route refuses it to every caller as it refuses the wake
+subjects (`bus.IsLegionReportSubject`). A host user its sessions share can write one too, the
+trust every wake subject already carries.
 A holder whose session never answers the frame sends no receipt; the takeover copies the frame to
 the role's kept lane, where the next holder's forward owes a receipt of its own, or the copy ends
 with its dead letter. A receipt the stream would refuse for good is not published, as a dead
@@ -902,20 +906,23 @@ not take it, it is acknowledged with no wake and no hand-off (`envoyReceipt`). A
 relay sends sends no receipt, and its sender's notice core moves it on at its own bound: a frame
 to a session whose record names no consumer delivery.
 
-Every relay, a shared listener's and an edge's, sends a role frame only while the role's claim
-names its session: it reads the claim before it sends the frame (`takeOverFrame`), and a claim
-read that failed gives the frame back to the server, neither sent nor acknowledged. A shared relay
-copies a frame whose claim names another session, or none, to the role's kept lane and
-acknowledges it; an edge's grant publishes no kept lane, so it acknowledges such a frame with no
-delivery and no copy, since the takeover pass of the claim that moved the role copied every frame
-stored before it, and a frame stored after it is withdrawn and forwarded past by the send that
-stored it (below).
+A shared listener's relay sends a role frame only while the role's claim names its session: it
+reads the claim before it sends the frame (`takeOverFrame`), copies a frame whose claim names
+another session, or none, to the role's kept lane and acknowledges it, and gives back to the server
+a frame whose claim read or copy failed, neither sent nor acknowledged. An edge's relay reads no
+claim and sends every frame to its session: its grant publishes no kept lane, and nothing else
+reads the frames on its session's own subject, since a claim made through an edge listener, a
+release and a reap of a holder that went silent write no takeover record, so no takeover pass
+copied them. A frame it did not send would be lost. So a former holder on an edge can receive a
+role message after its role moved, under the message's one event id, which its host shows once:
+delivery there is at least once, never lost.
 
 A role send never answers 504 for a forward the stream may hold. A forward the stream stored past
 its fence (`roles.ForwardStoredTooLate`) is withdrawn (`withdrawLateForward`), and the send
 forwards the frame past the withdrawal to the role's holder as it resolves it then, in a window of
 its own, and answers that forward (`answeredLateForward`, `pastWithdrawn`), so the message reaches
-the role's one holder and the former holder's relay sends it nothing (above). A send whose window
+the role's holder; a shared relay of the former holder sends the withdrawn frame nothing, and an
+edge relay may send it to the former holder too (above). A send whose window
 ends after a forward went out and was not acknowledged answers 503 with code `maybe_stored`
 (`roleSend.unacknowledged`, `forwardMayHaveStored`); 504 `delivery_failed` is left for a send no
 forward of which could have stored the message: each refused by the stream, answered no-responders,

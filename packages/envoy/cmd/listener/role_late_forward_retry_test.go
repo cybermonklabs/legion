@@ -51,7 +51,7 @@ const (
 //     resolves B, and the stream answers its forward a duplicate of that frame, which carries the
 //     withdrawn frame's issued_at and so reads as stored late: its takeover copy stands, and the
 //     lane's handover may hand B the message once more, under the same event id, which B's host
-//     drops (shownOnceByItsHost).
+//     drops (heardUnderItsEventID).
 //   - (2) The role moved from A to B and back to A. A's relay acknowledged the withdrawn frame
 //     while B held the role (comeBack), so no session will read it. The retry resolves A, and the
 //     stream answers its forward a duplicate of that frame, which the stream stored late. The
@@ -127,7 +127,7 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 				t.Fatalf("the retry's 200 names event %s, want the withdrawn frame's, %s", answer.EventID, withdrawn.eventID)
 			}
 			if holder == b || row.noHolder {
-				shownOnceByItsHost(t, toHolder, "after the retry", holder, message, shown)
+				heardUnderItsEventID(t, toHolder, holder+", after the retry", message, shown)
 			} else {
 				shown = heardOnce(t, toHolder, holder, message, answer.EventID)
 			}
@@ -154,7 +154,7 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 				t.Fatalf("%s's subject holds %d forwards past a withdrawn frame after the second retry, %d before it: the id past the withdrawn frame differs between listeners", a, got, past)
 			}
 			rig.idle(*third.delivery, role)
-			shownOnceByItsHost(t, toHolder, "after the second retry", a, message, shown)
+			heardUnderItsEventID(t, toHolder, a+", after the second retry", message, shown)
 		})
 	}
 }
@@ -330,7 +330,7 @@ func TestAKeyReusedForAnotherRoleMeetsTheFirstRolesWithdrawnFrame(t *testing.T) 
 	if answer.EventID != withdrawn.eventID {
 		t.Fatalf("the retry's 200 names event %s, want the withdrawn frame's, %s", answer.EventID, withdrawn.eventID)
 	}
-	shownOnceByItsHost(t, withdrawn.toB, "after the retry", b, message, withdrawn.heard)
+	heardUnderItsEventID(t, withdrawn.toB, b+", after the retry", message, withdrawn.heard)
 }
 
 // What a duplicate costs. A duplicate of a frame the stream stored promptly - a retry of a publish
@@ -654,7 +654,7 @@ func TestASecondLateSendOfOneFrameForwardsPastItsWithdrawal(t *testing.T) {
 	if answer.EventID != frame.item.EventID {
 		t.Fatalf("the second send's 200 names event %s, want the frame's, %s", answer.EventID, frame.item.EventID)
 	}
-	shownOnceByItsHost(t, toB, "after the second send", b, message, shown)
+	heardUnderItsEventID(t, toB, b+", after the second send", message, shown)
 	if marks := withdrawalMarks(t, rig, role, ""); marks != 1 {
 		t.Fatalf("the kept lane holds %d withdrawal marks, want the first send's one alone", marks)
 	}

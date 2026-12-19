@@ -37,7 +37,9 @@ const (
 // no done from the session, and send no receipt; the copy a takeover makes owes one of its own at
 // its next holder. An edge listener's relay socket answers a frame it withholds from its session
 // done with the Envoy-Relay-Withheld header (relayHeaderWithheld), which sends no receipt either.
-// A session of an edge listener that answers a frame done sends its receipt as any other does. A
+// A session of an edge listener that answers a frame done sends its receipt as any other does: the
+// edge's grant publishes the report subject of each project it serves (natsgrant.Edge), and a role
+// of another project is not one it relays. A
 // done means the session's client wrote the frame or gave it up (relayReplyDone): a client that
 // could not show a message after its host's retries shows the session a failure notice naming it,
 // and answers done, so its receipt says the session holds the message, readable in its inbox.

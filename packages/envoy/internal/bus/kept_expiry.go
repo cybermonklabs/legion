@@ -46,9 +46,10 @@ type Keep struct {
 	// the kept copy, on each frame forwarded to a holder and on a takeover's copy of such a frame
 	// (KeptReceiptsHeader), so every later forward of the message owes a receipt too.
 	Receipts bool
-	// Receipt is the receipt a forwarded frame owes, which the listener that finds the holder's
-	// session consumer took the frame sends (cmd/listener's consumer hold); zero for every other
-	// message.
+	// Receipt is the receipt a forwarded frame owes, which the session relay that sends the frame
+	// to the holder's session sends once that session answers the frame done (cmd/listener's
+	// settleOwedReceipt), on the sender's report subject (LegionReportSubject); zero for every
+	// other message.
 	Receipt KeptReceipt
 }
 
@@ -65,10 +66,11 @@ const (
 )
 
 // KeptReceipt is the receipt a frame forwarded to a role's holder owes the message's sender once
-// the holder's session consumer acknowledged it: ID, the receipt's dedupe key and message id,
-// which names the message and the holder, so the stream holds one receipt for them however many
-// listeners send it; Key, the dedupe key the sender gave the message; and Role, the role it was
-// sent to. The zero KeptReceipt is no receipt.
+// the holder's session answered the frame done to the relay that sent it, a kept lane's forward
+// and the publish route's own forward alike: ID, the receipt's dedupe key and message id, which
+// names the message and the holder, so the stream holds one receipt for them however many relays
+// send it; Key, the dedupe key the sender gave the message; and Role, the role it was sent to.
+// The zero KeptReceipt is no receipt.
 type KeptReceipt struct {
 	ID, Key, Role string
 }

@@ -393,12 +393,15 @@ delivered into that session, the listener stores an Envoy message on the daemon'
 `notifications.legion.<project>.reports`, under the key `envoy.receipt.<role>.<forward id>`,
 naming the session that took the message, the role, the message's event id, its first line, when
 Envoy kept it or stored it for that session, and when the session took it. The daemon's dead
-letters go to that subject too; every other sender's dead letter stays on its agent subject. No
-session and no edge listener may publish the report subject, and the publish route refuses it. The
+letters go to that subject too; every other sender's dead letter stays on its agent subject. A
+shared listener may publish every project's report subject and an edge listener only those of the
+projects it serves; no session may publish one, and the publish route refuses it. The
 stream storing the message for the holder is no receipt: a holder that loses the role before its
-session answers the message sends none, and the message goes on to the role's next holder or to its
-dead letter. A session is handed a role message only while it holds the role. No other sender gets
-a receipt. A dead letter's key opens with `envoy.dead-letter.`, so a sender tells the two apart, and
+session answers the message sends none, and on a shared listener the message goes on to the role's
+next holder or to its dead letter. An edge listener cannot move a message on, so it sends a former
+holder's session every message on its subject, at least once under one event id, and loses none.
+No other sender gets a receipt. A dead letter's key opens with `envoy.dead-letter.`, so a sender
+tells the two apart, and
 a daemon's dead letter and receipt each carry the key the daemon gave the message in
 `source_dedupe_key`. A copy that Dispatch answers for sends neither. A role publish whose forward
 the stream may hold is never answered `504`: it is answered `200`, or `503` with code

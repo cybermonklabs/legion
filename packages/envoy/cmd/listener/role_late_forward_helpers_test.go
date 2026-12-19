@@ -6,12 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"regexp"
-	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -147,30 +143,7 @@ type lateWithdrawal struct {
 // lost that answer.
 func withdrawLateForwardTo(t *testing.T, rig *crashRig, a, b, role, message string) lateWithdrawal {
 	t.Helper()
-	var toB *sessionStandIn
-	if b != "" {
-		toB = rig.relayed(b, answerDone)
-	}
-	rig.gone(a)
-	if recorder := rig.claimThrough(rig.away, a, role, lateForwardProcess); recorder.Code != http.StatusOK {
-		t.Fatalf("%s claims %s: status %d %s; want 200", a, role, recorder.Code, recorder.Body.String())
-	}
-	body := keyedRoleMessage(t, role, crashSender, message)
-	held, release := rig.holdForward(message)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
-	testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
-	if b == "" {
-		releaseRoleThrough(t, rig.away, rig.harness.registry, a, role, lateForwardProcess)
-	} else {
-		rig.claim(rig.mux, b, role)
-	}
-	// The claim's own handover reads a's subject; once it has ended, nothing copies the forward
-	// before its withdrawal mark lands, so the mark lands first in every row.
-	rig.idle(rig.cfg(), role)
-	rig.clock.advance(56 * time.Minute)
-	release()
-	first := testwait.Receive(t, "the held publish's answer once its forward was released", answered)
+	body, toB, first := heldLateForwardAnswer(t, rig, a, b, role, message, false)
 	var eventID string
 	var heard relayedFrame
 	if b == "" {
@@ -188,6 +161,46 @@ func withdrawLateForwardTo(t *testing.T, rig *crashRig, a, b, role, message stri
 		t.Fatalf("the kept lane holds %d withdrawal marks of %s, want 1: the row withdraws nothing", marks, eventID)
 	}
 	return lateWithdrawal{body: body, eventID: eventID, seq: forward.seq, toB: toB, heard: heard}
+}
+
+// heldLateForwardAnswer is withdrawLateForwardTo up to the held publish's answer, which it returns
+// unjudged with the publish's body and b's stand-in (nil where b is empty), for a row whose answer
+// past the withdrawal is its subject. With pastWindow, the forward stays held until the send's first
+// window (publishDeliveryWindow, from the request's arrival) has ended in real time, as it has for
+// any request whose forward the stream stored past its fence, 55 minutes after its arrival.
+func heldLateForwardAnswer(t *testing.T, rig *crashRig, a, b, role, message string, pastWindow bool) (string, *sessionStandIn, *httptest.ResponseRecorder) {
+	t.Helper()
+	var toB *sessionStandIn
+	if b != "" {
+		toB = rig.relayed(b, answerDone)
+	}
+	rig.gone(a)
+	if recorder := rig.claimThrough(rig.away, a, role, lateForwardProcess); recorder.Code != http.StatusOK {
+		t.Fatalf("%s claims %s: status %d %s; want 200", a, role, recorder.Code, recorder.Body.String())
+	}
+	body := keyedRoleMessage(t, role, crashSender, message)
+	held, release := rig.holdForward(message)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	sent := time.Now()
+	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+	testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
+	if b == "" {
+		releaseRoleThrough(t, rig.away, rig.harness.registry, a, role, lateForwardProcess)
+	} else {
+		rig.claim(rig.mux, b, role)
+	}
+	// The claim's own handover reads a's subject; once it has ended, nothing copies the forward
+	// before its withdrawal mark lands, so the mark lands first in every row.
+	rig.idle(rig.cfg(), role)
+	rig.clock.advance(56 * time.Minute)
+	if pastWindow {
+		ended := sent.Add(publishDeliveryWindow + time.Second)
+		testwait.Until(t, "the send's first window to end", func() (string, bool) {
+			return time.Now().UTC().Format(time.RFC3339Nano), time.Now().After(ended)
+		})
+	}
+	release()
+	return body, toB, testwait.Receive(t, "the held publish's answer once its forward was released", answered)
 }
 
 // withdrawalMarks is how many withdrawal marks of eventID role's kept lane holds (isWithdrawnFrame),
@@ -265,115 +278,22 @@ func heardOnce(t *testing.T, standIn *sessionStandIn, who, message, eventID stri
 	return got[0]
 }
 
-// lateForwardDuplicatesFixture is packages/contracts/fixtures/late-forward-duplicates.json, read
-// from this package's directory: each pair of frames of one message that a late-forward row hands
-// one holder, as the listener sent them, which envoy-client's delivery-dedupe.test.ts drives
-// through the host's dedupe (createDeliveryDedupe). Its README names the command that writes it.
-const lateForwardDuplicatesFixture = "../../../contracts/fixtures/late-forward-duplicates.json"
-
-// lateForwardDuplicate is one fixture case: where it was made - the test and the check - and the
-// frames the holder was handed, in the order it was handed them.
-type lateForwardDuplicate struct {
-	Case   string               `json:"case"`
-	Frames []contracts.Envelope `json:"frames"`
-}
-
-// lateForwardDuplicatesWrite serialises the -update writes of the parallel rows to the one file.
-var lateForwardDuplicatesWrite sync.Mutex
-
-// lateForwardDuplicateForms are the parts of a dedupe key each run makes new: a UUID (a
-// publish's idempotency key), a 32-digit hex digest (a takeover copy's minted key, an event id),
-// and a decimal number (a stream sequence).
-var lateForwardDuplicateForms = []struct {
-	pattern *regexp.Regexp
-	form    string
-}{
-	{regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`), "<uuid>"},
-	{regexp.MustCompile(`[0-9a-f]{32}`), "<hex>"},
-	{regexp.MustCompile(`[0-9]+`), "<n>"},
-}
-
-// lateForwardDuplicateIdentity is what a host's dedupe reads of each of frames (DedupeIdentity in
-// envoy-client's delivery.ts): its source, its dedupe key in the key's form, whether its event id
-// is the first frame's, and whether it carries kept_at.
-func lateForwardDuplicateIdentity(frames []contracts.Envelope) []string {
-	identity := make([]string, len(frames))
-	for i, frame := range frames {
-		key := frame.DedupeKey
-		for _, made := range lateForwardDuplicateForms {
-			key = made.pattern.ReplaceAllString(key, made.form)
-		}
-		identity[i] = fmt.Sprintf("source %q, dedupe_key %q, the first frame's event id %t, kept_at %t",
-			frame.Source, key, frame.EventID != "" && frame.EventID == frames[0].EventID, frame.KeptAt != nil)
-	}
-	return identity
-}
-
-// shownOnceByItsHost reads standIn's frames of message until quiet, after first, the frame of it
-// standIn was handed already, and fails t unless the host shows message once: it is handed at most
-// one more frame of it, and that frame carries first's event id. Such a frame is the takeover copy
-// a duplicate of a late frame stores, which stands and which the lane's handover hands the role's
-// holder (lateFrameWithdrawn). A host's dedupe claims an event id once (createDeliveryDedupe), so it
-// drops that frame: envoy-client's delivery-dedupe.test.ts drives each pair through it, from
-// packages/contracts/fixtures/late-forward-duplicates.json. This check holds the pair it saw to the
-// fixture's case named for the test and check, by what the dedupe reads of each frame
-// (lateForwardDuplicateIdentity), so a change in what the listener hands a holder again fails here
-// until the fixture is written again (-update) and the dedupe test runs on it. With -update it
-// writes the pair to the fixture instead.
-func shownOnceByItsHost(t *testing.T, standIn *sessionStandIn, check, who, message string, first relayedFrame) {
+// heardUnderItsEventID reads standIn's frames of message until quiet, after first, the frame of
+// it standIn was handed already, and fails t unless every further frame of message carries
+// first's event id, and there is at most one: the takeover copy a duplicate of a late frame stores,
+// which stands and which the lane's handover hands the role's holder (lateFrameWithdrawn), under
+// a dedupe key of its own and the message's one event id. A host's dedupe drops a frame whose
+// event id it already took (createDeliveryDedupe; envoy-client's delivery-dedupe.test.ts, "a
+// takeover's copy of a message the host already showed is a repeat by its event id, under its own
+// key"), so the host shows the message once. A further frame under another event id would be a
+// second message to the host, which this fails.
+func heardUnderItsEventID(t *testing.T, standIn *sessionStandIn, who, message string, first relayedFrame) {
 	t.Helper()
 	extra := framesOf(crashDrain(standIn, 2*time.Second), message)
 	if first.item.EventID == "" || len(extra) > 1 || (len(extra) == 1 && extra[0].item.EventID != first.item.EventID) {
 		t.Fatalf("%s was handed the message under %v after %s, want at most one frame more, under %s, which its host drops",
 			who, frameEvents(extra), first.item.EventID, first.item.EventID)
 	}
-	if len(extra) == 0 {
-		return
-	}
-	pair := lateForwardDuplicate{Case: t.Name() + ": " + check, Frames: []contracts.Envelope{first.item, extra[0].item}}
-	lateForwardDuplicatesWrite.Lock()
-	defer lateForwardDuplicatesWrite.Unlock()
-	cases := readLateForwardDuplicates(t, *update)
-	if *update {
-		cases = slices.DeleteFunc(cases, func(c lateForwardDuplicate) bool { return c.Case == pair.Case })
-		cases = append(cases, pair)
-		slices.SortFunc(cases, func(a, b lateForwardDuplicate) int { return strings.Compare(a.Case, b.Case) })
-		encoded, err := json.MarshalIndent(cases, "", "  ")
-		if err != nil {
-			t.Fatalf("encode %s: %v", lateForwardDuplicatesFixture, err)
-		}
-		if err := os.WriteFile(lateForwardDuplicatesFixture, append(encoded, '\n'), 0o644); err != nil {
-			t.Fatalf("write %s: %v", lateForwardDuplicatesFixture, err)
-		}
-		return
-	}
-	index := slices.IndexFunc(cases, func(c lateForwardDuplicate) bool { return c.Case == pair.Case })
-	if index < 0 {
-		t.Fatalf("%s holds no case %q, so no dedupe test ran on the frames %s was handed again: write it with -update",
-			lateForwardDuplicatesFixture, pair.Case, who)
-	}
-	if got, want := lateForwardDuplicateIdentity(pair.Frames), lateForwardDuplicateIdentity(cases[index].Frames); !slices.Equal(got, want) {
-		t.Fatalf("%s was handed frames whose identity is\n%s\nand %s holds, for the dedupe test,\n%s\nwrite it again with -update",
-			who, strings.Join(got, "\n"), lateForwardDuplicatesFixture, strings.Join(want, "\n"))
-	}
-}
-
-// readLateForwardDuplicates reads the fixture's cases; a missing file is no case where missing is
-// true, as it is for the first -update.
-func readLateForwardDuplicates(t *testing.T, missing bool) []lateForwardDuplicate {
-	t.Helper()
-	raw, err := os.ReadFile(lateForwardDuplicatesFixture)
-	if errors.Is(err, os.ErrNotExist) && missing {
-		return nil
-	}
-	if err != nil {
-		t.Fatalf("read %s: %v", lateForwardDuplicatesFixture, err)
-	}
-	var cases []lateForwardDuplicate
-	if err := json.Unmarshal(raw, &cases); err != nil {
-		t.Fatalf("decode %s: %v", lateForwardDuplicatesFixture, err)
-	}
-	return cases
 }
 
 // requireAnswered fails t unless recorder is a 200 naming holder, and returns its answer.

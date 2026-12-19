@@ -341,6 +341,7 @@ go_test(
         "edge_mode_test.go",
         "edge_nats_test.go",
         "edge_proof_retry_test.go",
+        "edge_receipt_grant_test.go",
         "edge_record_binding_test.go",
         "edge_record_renewal_test.go",
         "edge_replica_claim_test.go",
@@ -348,6 +349,7 @@ go_test(
         "edge_repository_outage_test.go",
         "edge_republished_confirm_test.go",
         "edge_rig_test.go",
+        "edge_role_frame_test.go",
         "edge_role_project_live_test.go",
         "edge_roles_test.go",
         "edge_server_written_test.go",
@@ -363,6 +365,7 @@ go_test(
         "forced_order_mode_test.go",
         "forced_order_restart_handover_test.go",
         "forced_order_test.go",
+        "forward_may_have_stored_test.go",
         "frame_fields_test.go",
         "full_stream_answer_test.go",
         "healthz_close_ping_test.go",
@@ -485,6 +488,7 @@ go_test(
         "rename_fanout_test.go",
         "repeat_answer_test.go",
         "replicated_conflict_test.go",
+        "report_subject_test.go",
         "restart_test.go",
         "rig_helpers_test.go",
         "role_acts_read_the_record_test.go",
@@ -535,6 +539,7 @@ go_test(
         "role_late_forward_helpers_test.go",
         "role_late_forward_retry_test.go",
         "role_late_forward_unread_test.go",
+        "role_late_forward_window_test.go",
         "role_live_holder_handoff_test.go",
         "role_publish_no_session_test.go",
         "role_publish_stored_late_test.go",
@@ -682,7 +687,6 @@ go_test(
         "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep
-        "//packages/contracts:fixtures/late-forward-duplicates.json",  # keep
         "//packages/contracts:fixtures/legion-wake-envelopes.json",  # keep
         "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
         "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
