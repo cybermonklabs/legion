@@ -232,7 +232,7 @@ type AppContextOptions struct {
 	IssueCreateScope bool
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// api.Deps.ProjectRepositoryReaders.
-	ProjectRepositoryReaders []string
+	ProjectRepositoryReaders []api.ServiceSubject
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// DeliveryGoneHorizon is ENVOY_SESSION_GONE_HORIZON. See api.Deps.DeliveryGoneHorizon.
