@@ -1,0 +1,552 @@
+{
+  "htmlNodeTrees": [
+    {
+      "name": "html node mid-line <div class=a/b>",
+      "seed": "before <div class=a/b> **Strong** tail\n",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "before "
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<div class=a/b>"
+                }
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "Strong",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "html node mid-line <DIV CLASS=A/B>",
+      "seed": "before <DIV CLASS=A/B> **Strong** tail\n",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "before "
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<DIV CLASS=A/B>"
+                }
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "Strong",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "html node mid-line <a href=/docs/x>",
+      "seed": "before <a href=/docs/x> **Strong** tail\n",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "before "
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<a href=/docs/x>"
+                }
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "Strong",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "html node mid-line <img src=img/a.png>",
+      "seed": "before <img src=img/a.png> **Strong** tail\n",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "before "
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<img src=img/a.png>"
+                }
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "Strong",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "html node mid-line <link href=/css/a.css>",
+      "seed": "before <link href=/css/a.css> **Strong** tail\n",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "before "
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<link href=/css/a.css>"
+                }
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "Strong",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "html node mid-line <iframe src=//x.test/e>",
+      "seed": "before <iframe src=//x.test/e> **Strong** tail\n",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "before "
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<iframe src=//x.test/e>"
+                }
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "Strong",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "html node mid-line <kbd a=//b>",
+      "seed": "before <kbd a=//b> **Strong** tail\n",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "before "
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<kbd a=//b>"
+                }
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "Strong",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "literalTextTrees": [
+    {
+      "name": "literal text mid-line <div class=a/b>",
+      "seed": "before \\<div class=a/b> **Strong** tail\n",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "before <div class=a/b> "
+              },
+              {
+                "type": "text",
+                "text": "Strong",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "literal text mid-line <DIV CLASS=A/B>",
+      "seed": "before \\<DIV CLASS=A/B> **Strong** tail\n",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "before <DIV CLASS=A/B> "
+              },
+              {
+                "type": "text",
+                "text": "Strong",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "literal text mid-line <a href=/docs/x>",
+      "seed": "before \\<a href=/docs/x> **Strong** tail\n",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "before <a href=/docs/x> "
+              },
+              {
+                "type": "text",
+                "text": "Strong",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "literal text mid-line <img src=img/a.png>",
+      "seed": "before \\<img src=img/a.png> **Strong** tail\n",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "before <img src=img/a.png> "
+              },
+              {
+                "type": "text",
+                "text": "Strong",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "literal text mid-line <link href=/css/a.css>",
+      "seed": "before \\<link href=/css/a.css> **Strong** tail\n",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "before <link href=/css/a.css> "
+              },
+              {
+                "type": "text",
+                "text": "Strong",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "literal text mid-line <iframe src=//x.test/e>",
+      "seed": "before \\<iframe src=//x.test/e> **Strong** tail\n",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "before <iframe src=//x.test/e> "
+              },
+              {
+                "type": "text",
+                "text": "Strong",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "literal text mid-line <kbd a=//b>",
+      "seed": "before \\<kbd a=//b> **Strong** tail\n",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "before <kbd a=//b> "
+              },
+              {
+                "type": "text",
+                "text": "Strong",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " tail"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
