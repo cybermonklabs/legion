@@ -13,7 +13,7 @@
 -- It re-keys a row that holds no key yet too: a key fill batch computes such a row's key from its
 -- statement's snapshot, so a placement that skipped the row and committed inside that window would
 -- leave the fill to write the old key, where a re-key that writes or waits on the row makes the
--- fill's `is null` re-check skip it (store.TestAPlacementThatWaitsOnTheFillTakesTheFileEvent). An
+-- fill's `is null` re-check skip it (store.TestADocumentReKeyThatWaitsOnTheFillTakesTheFileEvent). An
 -- issue's move has already locked events and outbox_role_copy_expiries (issues_move_lock_order_events,
 -- 20261219003939) before it locked the issue row whose cascade fires this.
 --
