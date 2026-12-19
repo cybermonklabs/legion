@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A child of a running root starts its first step at generation 1, as admission's promotion starts
@@ -35,12 +36,12 @@ import (
 // scratch/FindingRoutes/OwesApart.lean): the workflow core reads the open runs and the owed starts of
 // every generation, and in the Lean copy a carried start handed to the core inside the
 // re-admission's fact finds the old generation's owe, the core makes nothing of it, and the fact's
-// settle then ends the old run and its owe. Here the re-admission's fact makes no start: its
-// promotion's fence repair finishes the old generation's owed start and tells the core
-// (finishFencedStarts, workflow.Engine.OwedStartFinished), and its settle ends the old run
-// (workflow.Engine.SettleFact). The carried starts are made in the pass admission owes after the
-// fact, where giveStarts settles the issue's over runs (settleStart) before it hands each start to
-// the core.
+// settle then ends the old run and its owe. With the re-admission as a workflow-core event the
+// re-admission carries the open run to generation 2 (record.Store.CarryOpenRuns) and the core
+// carries its owe and its queued start with it (readmitted, carry_owe), so the hand-over's own fact,
+// with no pass after it (applyUnsettled), leaves the step's start queued at generation 2. On
+// #10082's head that fact's promotion fences the old generation's start, ends the old run and its
+// owe, and makes no start; the start came only from the pass admission owes after the fact.
 func TestAReadmissionCarryingAnOpenRunStartsItsStepAtTheNewGeneration(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-208", "LEGION-209"
@@ -49,13 +50,11 @@ func TestAReadmissionCarryingAnOpenRunStartsItsStepAtTheNewGeneration(t *testing
 		hand func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler)
 	}{
 		{name: "the outbox's hand-over fact", hand: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
-			if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover", intake.Handover{Issue: child, Tree: root, Generation: 1}, engine, admission); err != nil {
-				t.Fatalf("consume the hand-over: %v", err)
-			}
+			applyUnsettled(t, pool, "outbox", "handover", intake.Handover{Issue: child, Tree: root, Generation: 1}, engine, admission)
 		}},
 		{name: "the daemon's todo event", hand: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
-			apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-				Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+			applyUnsettled(t, pool, "dispatch", "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
+				Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, engine, admission)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -64,7 +63,7 @@ func TestAReadmissionCarryingAnOpenRunStartsItsStepAtTheNewGeneration(t *testing
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-				Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+				Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
@@ -129,6 +128,13 @@ func TestAReadmissionCarryingAnOpenRunStartsItsStepAtTheNewGeneration(t *testing
 			if starts := carriedStartsAt(t, pool, child, role, 2); starts != 1 {
 				t.Fatalf("starts of the child's %s carrying its task at generation 2 = %d; want one: the carried step has no next move (starts %v, open runs %v)",
 					role, starts, carriedStartRows(t, pool, child), carriedOpenRuns(t, pool, child))
+			}
+			// No owe sits apart from its run (OwesApart): the step's owe and its open run are both of
+			// generation 2.
+			if gens, runs := liveStepGenerations(t, pool, child), openRunsOf(t, pool, child); len(gens) != 1 || gens[0] != 2 ||
+				len(runs) != 1 || runs[0].Ref.Generation() != 2 {
+				t.Fatalf("after the hand-over the child's owes are of generations %v and its open runs are %s; want one owe and its run, both of generation 2",
+					gens, runWords(runs))
 			}
 		})
 	}
