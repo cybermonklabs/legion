@@ -632,6 +632,7 @@ filegroup(
         "//packages/daemon/image/probes:all_files",
         "//packages/daemon/image/probes/testdata:all_files",
         "//packages/daemon/image/status:all_files",
+        "//packages/daemon/image/tar:all_files",
         "//packages/daemon/internal/admit:all_files",
         "//packages/daemon/internal/agenthistory:all_files",
         "//packages/daemon/internal/alertline:all_files",

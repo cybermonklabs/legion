@@ -127,14 +127,16 @@ http_file(
     urls = ["https://dl.google.com/dl/cloudsdk/channels/rapid/components-v594.0.0.json"],
 )
 
-# musl's release, read only for the COPYRIGHT the notices ship for the musl linked statically into
-# GNU tar and jj. The sha256 was taken after its detached signature, musl-1.2.6.tar.gz.asc,
+# musl's release: the source of the static libc that GNU tar and openat2-enosys link, which
+# packages/daemon/image/tar builds into the sysroot their links name (toolchains_musl 0.2.0 ships
+# only musl 1.2.3), and the COPYRIGHT the notices ship for the musl linked statically into GNU tar
+# and jj. The sha256 was taken after its detached signature, musl-1.2.6.tar.gz.asc,
 # verified against musl's release key 836489290BB6B70F99FFDA0556BCDB593020450F (uid "musl libc
 # <musl@libc.org>", https://musl.libc.org/musl.pub). A bump repeats that check. The second address
 # is Alpine's distfiles folder of the branch whose musl is this version.
 http_archive(
     name = "musl_source",
-    build_file_content = 'exports_files(["COPYRIGHT"])\ngenrule(name = "version", outs = ["VERSION"], cmd = "echo 1.2.6 > $@", visibility = ["//visibility:public"])',
+    build_file_content = 'exports_files(["COPYRIGHT"])\ngenrule(name = "version", outs = ["release-version"], cmd = "echo 1.2.6 > $@", visibility = ["//visibility:public"])\nfilegroup(name = "srcs", srcs = glob(["**"], exclude = ["BUILD.bazel", "REPO.bazel", "WORKSPACE"]), visibility = ["//visibility:public"])',
     sha256 = "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a",
     strip_prefix = "musl-1.2.6",
     urls = [
@@ -221,10 +223,27 @@ http_archive(
 # signature from Mike Frysinger's key B902B5271325F892AC251AD441633B9FE837F581.
 http_archive(
     name = "acl_source",
-    build_file_content = 'filegroup(name = "srcs", srcs = glob(["**"], exclude = ["BUILD.bazel", "REPO.bazel", "WORKSPACE"]), visibility = ["//visibility:public"])\nexports_files(["doc/COPYING.LGPL"])\ngenrule(name = "version", outs = ["VERSION"], cmd = "echo 2.3.2 > $@", visibility = ["//visibility:public"])',
+    build_file_content = 'filegroup(name = "srcs", srcs = glob(["**"], exclude = ["BUILD.bazel", "REPO.bazel", "WORKSPACE"]), visibility = ["//visibility:public"])\nexports_files(["doc/COPYING.LGPL"])\ngenrule(name = "version", outs = ["release-version"], cmd = "echo 2.3.2 > $@", visibility = ["//visibility:public"])',
     sha256 = "97203a72cae99ab89a067fe2210c1cbf052bc492b479eca7d226d9830883b0bd",
     strip_prefix = "acl-2.3.2",
     urls = ["https://download.savannah.nongnu.org/releases/acl/acl-2.3.2.tar.xz"],
+)
+
+# attr 2.5.2, the version of Alpine 3.24's attr-dev, whose headers and static library acl's
+# configure requires (m4/package_attrdev.m4 in acl's source). attr-2.5.2.tar.gz.sig verifies against
+# the attr project's member keyring on Savannah
+# (https://savannah.nongnu.org/project/memberlist-gpgkeys.php?group=attr&download=1): a good
+# signature from Mike Frysinger's key B902B5271325F892AC251AD441633B9FE837F581. The second address
+# is Alpine's distfiles folder of the branch whose attr is this version.
+http_archive(
+    name = "attr_source",
+    build_file_content = 'filegroup(name = "srcs", srcs = glob(["**"], exclude = ["BUILD.bazel", "REPO.bazel", "WORKSPACE"]), visibility = ["//visibility:public"])',
+    sha256 = "39bf67452fa41d0948c2197601053f48b3d78a029389734332a6309a680c6c87",
+    strip_prefix = "attr-2.5.2",
+    urls = [
+        "https://download.savannah.nongnu.org/releases/attr/attr-2.5.2.tar.gz",
+        "https://distfiles.alpinelinux.org/distfiles/v3.24/attr-2.5.2.tar.gz",
+    ],
 )
 
 # The compressors and the ACL and extended-attribute tools GNU tar's test suite runs, so its

@@ -1,0 +1,382 @@
+load("@rules_foreign_cc//foreign_cc:defs.bzl", "configure_make")
+load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/sh:defs.bzl", "harness_test")
+load(":musl.bzl", "dir_variables", "musl_cc_binary", "musl_output", "musl_strip", "musl_tool")
+load(":tar_src.bzl", "tar_src")
+
+# The worker image's /usr/bin/tar: GNU tar from Ubuntu's source package, linked statically into a
+# position-independent executable against musl 1.2.6, and openat2-enosys, the program of its
+# ENOSYS checks. toolchains_musl 0.2.0 brings its compiler, with musl 1.2.3, so :musl builds musl
+# 1.2.6 from @musl_source, and each C target here takes its headers, start files and libc.a from
+# that sysroot: -isystem <sysroot>/usr/include, and -B<sysroot>/usr/lib, which that gcc searches
+# before its own folders, where --sysroot alone still finds the toolchain's 1.2.3.
+# :tar_build_test holds both to the link map and the dependency file of tar.c.
+#
+# Each C target and :tar_src is compatible with :musl_x86_64 alone; the wrappers musl_output makes
+# build them there, so the image, a test and `bazel build ...` build each once.
+
+# The worker image is linux/amd64 only, so each of its targets is skipped on any other platform.
+_LINUX_AMD64 = [
+    "@platforms//os:linux",
+    "@platforms//cpu:x86_64",
+]
+
+_MUSL = ["//packages/daemon/image:musl"]
+
+platform(
+    name = "musl_x86_64",
+    constraint_values = _LINUX_AMD64 + _MUSL,
+)
+
+# The sysroot each link below names: musl's headers, start files and static libc. musl needs
+# position-independent objects for a static-pie link, and the toolchain's gcc does not make them by
+# default.
+configure_make(
+    name = "musl",
+    args = ["DESTDIR=$$BUILD_TMPDIR$$/$$INSTALL_PREFIX$$"],
+    configure_options = [
+        "--prefix=/usr",
+        "--disable-shared",
+    ],
+    env = {"CFLAGS": "-fPIC"},
+    lib_source = "@musl_source//:srcs",
+    out_include_dir = "usr/include",
+    out_lib_dir = "usr/lib",
+    out_static_libs = ["libc.a"],
+    resource_size = "medium",
+    target_compatible_with = _MUSL,
+)
+
+filegroup(
+    name = "musl_sysroot",
+    srcs = [":musl"],
+    output_group = "gen_dir",
+)
+
+# The fortify level of each C target here, at the end of its CFLAGS: the toolchain's own CFLAGS hold
+# -D_FORTIFY_SOURCE=1, and automake puts CFLAGS after CPPFLAGS. It is 2, not main's 3, since
+# fortify-headers' level 3 needs __builtin_dynamic_object_size, which toolchains_musl's GCC 11.3
+# lacks. fortify-headers comes before musl's headers, which it wraps.
+_FORTIFY_CFLAGS = "-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2"
+
+_FORTIFY_CPPFLAGS = "-I$$EXT_BUILD_ROOT$$/$(FORTIFY_INCLUDE)"
+
+_SYSROOT_ENV = {
+    "CFLAGS": "-O2 -fPIE " + _FORTIFY_CFLAGS,
+    "CPPFLAGS": _FORTIFY_CPPFLAGS + " -isystem $$EXT_BUILD_ROOT$$/$(execpath :musl_sysroot)/usr/include",
+    "LDFLAGS": "-B$$EXT_BUILD_ROOT$$/$(execpath :musl_sysroot)/usr/lib -static-pie",
+}
+
+# The toolchain's default link flags hold -lstdc++, which libtool takes through the toolchain's
+# libstdc++.la to libstdc++.so, so the static-pie link of attr's and acl's own programs fails.
+_LIBTOOL_FEATURES = ["-default_link_flags"]
+
+# libattr, for its headers and because acl's configure stops without the library: libacl calls
+# the extended-attribute functions musl has, so no libattr object reaches tar.
+configure_make(
+    name = "libattr",
+    configure_options = [
+        "--disable-shared",
+        "--enable-static",
+        "--disable-nls",
+    ],
+    data = [":musl_sysroot"],
+    env = _SYSROOT_ENV,
+    features = _LIBTOOL_FEATURES,
+    lib_source = "@attr_source//:srcs",
+    out_static_libs = ["libattr.a"],
+    target_compatible_with = _MUSL,
+    toolchains = [":fortify_include"],
+)
+
+# libacl, which tar links for its ACL support, as main's tar linked Alpine's acl-static.
+configure_make(
+    name = "libacl",
+    configure_options = [
+        "--disable-shared",
+        "--enable-static",
+        "--disable-nls",
+    ],
+    data = [":musl_sysroot"],
+    env = _SYSROOT_ENV,
+    features = _LIBTOOL_FEATURES,
+    lib_source = "@acl_source//:srcs",
+    out_static_libs = ["libacl.a"],
+    target_compatible_with = _MUSL,
+    toolchains = [":fortify_include"],
+    deps = [":libattr"],
+)
+
+tar_src(
+    name = "tar_src",
+    apply_patches = "//packages/daemon:docker/tar/apply-patches.sh",
+    autoconf = "@autoconf_source//:srcs",
+    automake = "@automake_source//:srcs",
+    debian = "@tar_source_debian//file",
+    orig = "@tar_source_orig//file",
+    patches = "//packages/daemon:image_tar_patches",
+    target_compatible_with = _MUSL,
+)
+
+dir_variables(
+    name = "fortify_include",
+    dirs = {"@fortify_headers_source//:headers": "FORTIFY_INCLUDE"},
+)
+
+# The programs GNU tar's suite runs for its compress, ACL and xattr tests, which skip without them.
+dir_variables(
+    name = "suite_tools",
+    dirs = {
+        "@tar_suite_acl//:getfacl": "ACL_BIN",
+        "@tar_suite_acl//:setfacl": "ACL_BIN",
+        "@tar_suite_attr//:getfattr": "ATTR_BIN",
+        "@tar_suite_attr//:setfattr": "ATTR_BIN",
+        "@tar_suite_lzip//:lzip": "LZIP_BIN",
+        "@tar_suite_xz//:xz": "XZ_BIN",
+        "@tar_suite_zstd//:zstd": "ZSTD_BIN",
+    },
+)
+
+# The two GNU tar builds, alike but for their targets: :gnu_tar, the binary the image ships, and
+# :gnu_tar_suite, the same build with GNU tar's suite run before its install, which
+# :tar_build_test reads.
+# - configure_options are main's (debian/rules' options, --disable-nls and ac_cv_func_openat2=no,
+#   so tar compiles gnulib's openat2, which falls back to its own walk where the call answers
+#   ENOSYS). Their --prefix=/usr follows the prefix configure_make passes, so neither target's name
+#   nor a sandbox path reaches the binary, and `make install` writes under DESTDIR.
+# - CFLAGS are main's, the hardening flags Ubuntu's dpkg-buildflags enables on amd64, with -fPIE,
+#   since this gcc does not compile position-independent code by default, and the fortify level
+#   of every C target here (_FORTIFY_CFLAGS).
+# - LDFLAGS are main's, after the sysroot, and write the link map tar.map, which the install
+#   folder keeps with config.h and src/tar.c's dependency file tar.Po for :tar_build_test.
+# - TESTSUITEFLAGS: the suite runs 4 groups at once, one for each CPU of resource_size medium.
+_TAR_ARGS = [
+    "-C",
+    "tree",
+    "DESTDIR=$$BUILD_TMPDIR$$/$$INSTALL_PREFIX$$",
+    "TESTSUITEFLAGS=-j4",
+]
+
+_TAR_CONFIGURE_OPTIONS = [
+    "--prefix=/usr",
+    "RSH=/usr/bin/rsh",
+    "--libexecdir=/usr/sbin",
+    "--enable-backup-scripts",
+    "--with-lzma=xz",
+    "--disable-silent-rules",
+    "--disable-nls",
+    "ac_cv_func_openat2=no",
+]
+
+_TAR_ENV = {
+    "CFLAGS": "-O2 -Wall -Wno-analyzer-null-argument -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security -fcf-protection -fPIE " + _FORTIFY_CFLAGS,
+    "CPPFLAGS": _FORTIFY_CPPFLAGS + " -isystem $$EXT_BUILD_ROOT$$/$(execpath :musl_sysroot)/usr/include",
+    "LDFLAGS": "-B$$EXT_BUILD_ROOT$$/$(execpath :musl_sysroot)/usr/lib -static-pie -Wl,-z,relro -Wl,-z,now -Wl,-Map=tar.map",
+}
+
+_TAR_POSTFIX = "cp tree/config.h tree/src/tar.map tree/src/.deps/tar.Po $${INSTALLDIR}/"
+
+configure_make(
+    name = "gnu_tar",
+    args = _TAR_ARGS,
+    configure_in_place = True,
+    configure_options = _TAR_CONFIGURE_OPTIONS,
+    data = [":musl_sysroot"],
+    env = _TAR_ENV,
+    lib_source = ":tar_src",
+    out_bin_dir = "usr/bin",
+    out_binaries = ["tar"],
+    out_include_dir = "",
+    postfix_script = _TAR_POSTFIX,
+    resource_size = "medium",
+    target_compatible_with = _MUSL,
+    targets = [
+        "",
+        "install",
+    ],
+    toolchains = [":fortify_include"],
+    deps = [":libacl"],
+)
+
+configure_make(
+    name = "gnu_tar_suite",
+    args = _TAR_ARGS,
+    configure_in_place = True,
+    configure_options = _TAR_CONFIGURE_OPTIONS,
+    data = [":musl_sysroot"],
+    env = _TAR_ENV | {"PATH": "$$EXT_BUILD_ROOT$$/$(ACL_BIN):$$EXT_BUILD_ROOT$$/$(ATTR_BIN):$$EXT_BUILD_ROOT$$/$(LZIP_BIN):$$EXT_BUILD_ROOT$$/$(XZ_BIN):$$EXT_BUILD_ROOT$$/$(ZSTD_BIN):$${PATH}"},
+    lib_source = ":tar_src",
+    out_bin_dir = "usr/bin",
+    out_binaries = ["tar"],
+    out_include_dir = "",
+    postfix_script = _TAR_POSTFIX,
+    resource_size = "medium",
+    target_compatible_with = _MUSL,
+    targets = [
+        "",
+        "check",
+        "install",
+    ],
+    toolchains = [
+        ":fortify_include",
+        ":suite_tools",
+    ],
+    deps = [":libacl"],
+)
+
+# The image's /usr/bin/tar is stripped, as main's is.
+musl_strip(
+    name = "tar",
+    src = ":gnu_tar",
+    target_compatible_with = _MUSL,
+)
+
+musl_cc_binary(
+    name = "openat2_enosys_bin",
+    src = "//packages/daemon:docker/tar/openat2-enosys.c",
+    flags = [
+        "-static",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    sysroot = ":musl_sysroot",
+    target_compatible_with = _MUSL,
+)
+
+[
+    musl_tool(
+        name = "musl_" + tool,
+        target_compatible_with = _MUSL,
+        tool = tool,
+    )
+    for tool in [
+        "ar",
+        "nm",
+        "readelf",
+    ]
+]
+
+musl_output(
+    name = "tar_x86_64",
+    src = ":tar",
+    target_compatible_with = _LINUX_AMD64,
+    visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
+musl_output(
+    name = "openat2_enosys",
+    src = ":openat2_enosys_bin",
+    target_compatible_with = _LINUX_AMD64,
+    visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
+musl_output(
+    name = "gnu_tar_installed",
+    src = ":gnu_tar",
+    output_group = "gen_dir",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+musl_output(
+    name = "gnu_tar_suite_installed",
+    src = ":gnu_tar_suite",
+    output_group = "gen_dir",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+musl_output(
+    name = "musl_sysroot_x86_64",
+    src = ":musl_sysroot",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+[
+    musl_output(
+        name = "musl_%s_x86_64" % tool,
+        src = ":musl_" + tool,
+        target_compatible_with = _LINUX_AMD64,
+    )
+    for tool in [
+        "ar",
+        "nm",
+        "readelf",
+    ]
+]
+
+# The image gate's check of /usr/bin/tar, by the path the image ships it at.
+genrule(
+    name = "tar_sha256",
+    srcs = [":tar_x86_64"],
+    outs = ["tar.sha256"],
+    cmd = "printf '%s  /usr/bin/tar\\n' \"$$(sha256sum < $< | cut -d' ' -f1)\" > $@",
+    target_compatible_with = _LINUX_AMD64,
+    visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
+# The checks of main's tar stage on the two tar builds (tar-build.test.sh names them). Each tar
+# test's deadline is its own run, measured in a builds Job, times 1.5, rounded up to whole 5 minutes.
+harness_test(
+    name = "tar_build_test",
+    src = "tar-build.test.sh",
+    args = [
+        "$(rootpath :gnu_tar_installed)",
+        "$(rootpath :gnu_tar_suite_installed)",
+        "$(rootpath :musl_sysroot_x86_64)",
+        "$(rlocationpath :musl_nm_x86_64)",
+        "$(rlocationpath :musl_readelf_x86_64)",
+    ],
+    data = [
+        ":gnu_tar_installed",
+        ":gnu_tar_suite_installed",
+        ":musl_nm_x86_64",
+        ":musl_readelf_x86_64",
+        ":musl_sysroot_x86_64",
+    ],
+    deadline = 300,
+    tags = ["x86_64"],
+    target_compatible_with = _LINUX_AMD64,
+)
+
+# tar-check.sh's kernel mode and tar-stress.sh on the host that runs the test, so its key holds
+# that host's kernel.
+harness_test(
+    name = "tar_checks_test",
+    src = "tar-checks.test.sh",
+    args = [
+        "$(rootpath :tar_x86_64)",
+        "$(rootpath :openat2_enosys)",
+        "$(rootpath //packages/daemon:docker/tar/tar-check.sh)",
+        "$(rootpath //packages/daemon:docker/tar/tar-stress.sh)",
+    ],
+    data = [
+        ":openat2_enosys",
+        ":tar_x86_64",
+        "//packages/daemon:docker/tar/tar-check.sh",
+        "//packages/daemon:docker/tar/tar-stress.sh",
+    ],
+    deadline = 300,
+    env_inherit = ["LEGION_ID_KERNEL"],
+    tags = ["x86_64"],
+    target_compatible_with = _LINUX_AMD64,
+)
+
+harness_test(
+    name = "musl_version_test",
+    src = "musl-version.test.sh",
+    args = [
+        "$(rootpath :musl_sysroot_x86_64)",
+        "$(rlocationpath @musl_source//:version)",
+        "$(rlocationpath :musl_ar_x86_64)",
+    ],
+    data = [
+        ":musl_ar_x86_64",
+        ":musl_sysroot_x86_64",
+        "@musl_source//:version",
+    ],
+    tags = ["x86_64"],
+    target_compatible_with = _LINUX_AMD64,
+)
+
+all_files()
