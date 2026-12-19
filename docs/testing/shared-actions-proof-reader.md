@@ -464,12 +464,10 @@ The class is declared, not read from `ci.yaml`: the `SUITES` line prints each su
 A report from a suite outside `suites` fails its row.
 
 Each run needs one source whose artifact is named `event-fields`, with member `event-fields.json`; without it the row fails.
-Its pull request's labels may be GitHub's label objects, each with its name, which `ci.yaml` records since #8936, or the label names alone, which the producer before it recorded; the provider keeps the names alone.
-Any other shape, a mix of the two, or a label with no name fails the source, naming the field.
 
 The provider names each run's selection from its event fields alone.
 A pull request's own run is a `pull_request` event with a pull request that has a number and `selects_as_pull_request` true.
-A selected dispatch is a `workflow_dispatch` with a pull request that has no number, its labels the ones the dispatch was given, and `selects_as_pull_request` true, which only the producer before #8936 recorded.
+A selected dispatch is a `workflow_dispatch` with a pull request that has no number and `selects_as_pull_request` true, which only the producer before #8936 recorded.
 An ordinary dispatch is a `workflow_dispatch` with no pull request and `selects_as_pull_request` false, which since #8936 requests the full eligible population.
 An ordinary dispatch fails as a head, base or measurement run, its reason naming that route, and a selection of any other shape fails.
 A head run is the pull request's own run, whose event fields name `pull_request.number` and whose commit has the head's tree, or a selected dispatch of the head itself.
@@ -481,12 +479,10 @@ A proof also compares the event fields' event with the live run's and requires a
 
 Each head report takes its suite's route.
 A fast suite's head report comes from the pull request's own `pull_request` run.
-A slow suite's head report comes from a dispatch whose event-fields labels are exactly the lane labels (`lane:<suite with - as _>`) of the declared slow suites, which refuses a dispatch that also selects an unneeded slow suite or selects every suite.
+A slow suite's head report takes no route and fails, naming the suite: the provider reads no slow-suite proof, and each consumer's Verification document names the route that proves one.
 No rule fails an executed job outside the declared suites, because every pull-request run and dispatch also runs jobs outside them.
 A proof keeps every job of the attempt in `runs.json`, and the `RUN` line prints `executed_jobs=<n>`, the jobs that did not conclude `skipped`; a diagnostic has no job listing and prints `executed_jobs=unread`.
 The consumer's single-job route, a dispatch of `ci.yaml`'s `job` input, has no rule here either.
-Since #8936, `ci.yaml` no longer declares `as-pull-request-labels`, so only a run recorded before #8936 can take the slow-suite route above.
-The provider adds no new route for a slow-suite proof; each consumer's Verification document names the route that replaces it.
 
 Each run's effective inputs are the `on.workflow_dispatch.inputs` that `ci.yaml` declares at the run's creation commit, each with its declared default (empty where it declares none), overridden by the dispatch inputs its event fields record.
 The creation commit is the commit the event fields name: a dispatch's own commit, or a pull-request run's merge commit, whose `ci.yaml` that run read; a pull-request run records no dispatch inputs and runs with the defaults.
@@ -504,7 +500,7 @@ Every report is executed evidence, as the report rules above require: a reused B
 A measurement run's commit must have `base_sha` as its only parent, its diff must have no `other` file, as above, and the binding must name `base_sha` as its original base and sole parent.
 A proof row also keeps the run's path, event and creation time.
 `report.txt` prints the `CANDIDATE` line, the `SUITES` line and one `RUN` line for each row, `ok` or `FAIL` with its reasons, and last `RUNS-RECORDED runs=<n> failed=<n>`, counting the candidate and each row that failed; the exit status is 0 only when nothing failed.
-`runs.json` keeps the candidate, the declared suites and each row with its selection: event, commit, pull request number, labels, `selects_as_pull_request` and inputs, but not the ref, which can name a private branch; and its creation commit as `inputs_commit` and its `effective_inputs`.
+`runs.json` keeps the candidate, the declared suites and each row with its selection: event, commit, pull request number, `selects_as_pull_request` and inputs, but not the ref, which can name a private branch; and its creation commit as `inputs_commit` and its `effective_inputs`.
 
 The profile does not read the suite classes `ci.yaml` gives or the run's title: those are source and metadata reads the consumer makes itself, and a title can hold a private identifier.
 

@@ -34,49 +34,9 @@ type eventFields struct {
 // pullRequestFields are the fields of the recorded pull request the reader keeps; the rest of the
 // pull request ci.yaml records is not decoded.
 type pullRequestFields struct {
-	Number  *int64     `json:"number"`
-	Draft   bool       `json:"draft"`
-	BaseSHA *string    `json:"base_sha"`
-	Labels  labelNames `json:"labels"`
-}
-
-// labelNames are a recorded pull request's label names. ci.yaml since #8936 records GitHub's
-// label objects, each with its name; the producer before it recorded the names alone. The labels
-// are a list, possibly empty, and each label is one of those shapes, all of one shape, with a
-// nonempty name; any other shape, null included, is refused, naming the field.
-type labelNames []string
-
-func (l *labelNames) UnmarshalJSON(b []byte) error {
-	var labels []json.RawMessage
-	// null decodes into a nil slice with no error, and an empty list into an empty one.
-	if err := json.Unmarshal(b, &labels); err != nil || labels == nil {
-		return fmt.Errorf("pull_request.labels is no list: %s", b)
-	}
-	names := make(labelNames, 0, len(labels))
-	var objects int
-	for i, raw := range labels {
-		var name string
-		var object struct {
-			Name *string `json:"name"`
-		}
-		switch {
-		case raw[0] == '"' && json.Unmarshal(raw, &name) == nil:
-		case raw[0] == '{' && json.Unmarshal(raw, &object) == nil && object.Name != nil:
-			name = *object.Name
-			objects++
-		default:
-			return fmt.Errorf("pull_request.labels[%d] is neither a label name nor a label object with a name: %s", i, raw)
-		}
-		if name == "" {
-			return fmt.Errorf("pull_request.labels[%d] names no label: %s", i, raw)
-		}
-		names = append(names, name)
-	}
-	if objects != 0 && objects != len(labels) {
-		return fmt.Errorf("pull_request.labels mixes label names and label objects: %s", b)
-	}
-	*l = names
-	return nil
+	Number  *int64  `json:"number"`
+	Draft   bool    `json:"draft"`
+	BaseSHA *string `json:"base_sha"`
 }
 
 type checkoutRecord struct {
@@ -263,21 +223,12 @@ func (f *eventFields) everyJob() bool {
 	return f.input("every-job") == "true" || f.ref == "refs/heads/main" || !strings.HasPrefix(f.ref, "refs/heads/")
 }
 
-func (f *eventFields) labels() []string {
-	if f.PullRequest == nil {
-		return []string{}
-	}
-	labels := slices.Clone([]string(f.PullRequest.Labels))
-	slices.Sort(labels)
-	return slices.Compact(labels)
-}
-
 // The selections a run's recorded event fields name, read from those fields alone.
 const (
 	// pullRequestSelection is a pull request's own run.
 	pullRequestSelection = "pull request"
-	// selectedDispatch is a dispatch that selected as a pull request with the labels it was given,
-	// which only the producer before #8936 recorded, as a pull request with no number.
+	// selectedDispatch is a dispatch that selected as a pull request, which only the producer
+	// before #8936 recorded, as a pull request with no number.
 	selectedDispatch = "selected dispatch"
 	// fullPopulation is an ordinary dispatch: one that records no pull request and does not select
 	// as one, which since #8936 requests the full eligible population.
@@ -358,10 +309,6 @@ func reportSuite(s sourceInput) string {
 	return suite
 }
 
-func laneLabel(suite string) string {
-	return "lane:" + strings.ReplaceAll(suite, "-", "_")
-}
-
 // nativeLeg is a native leg job of envoy-go or envoy-go-race-docs, the only reports whose base and
 // head dispatch inputs an input exception may let differ.
 var nativeLeg = regexp.MustCompile(`^(envoy-go|envoy-go-race-docs) / .* \(leg [1-9][0-9]*\)$`)
@@ -415,7 +362,7 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 			return nil, fmt.Errorf("run %d attempt %d sources declare two head commits", s.RunID, s.Attempt)
 		}
 	}
-	slow, _ := declaredSuites(m)
+	declared := declaredSuites(m)
 	for _, r := range runs {
 		switch r.Commit {
 		case m.HeadSHA:
@@ -497,7 +444,7 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 		if !slices.Contains(r.Suites, suite) {
 			r.Suites = append(r.Suites, suite)
 		}
-		if _, ok := slow[suite]; !ok {
+		if _, ok := declared[suite]; !ok {
 			r.Problems = append(r.Problems, fmt.Sprintf("report %s comes from suite %s, which is not a declared suite", p.input.Name, suite))
 		}
 		if !slices.ContainsFunc(r.Checkouts, func(c checkoutRecord) bool { return c.JobID == p.source.JobID }) {
@@ -571,19 +518,13 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 	return runs, nil
 }
 
-// declaredSuites are the consumer's declared suites, each with its declared slow class, and the
-// lane labels of the slow ones, sorted.
-func declaredSuites(m *proofManifest) (map[string]bool, []string) {
+// declaredSuites are the consumer's declared suites, each with its declared slow class.
+func declaredSuites(m *proofManifest) map[string]bool {
 	slow := make(map[string]bool)
-	var slowLabels []string
 	for _, s := range m.Suites {
 		slow[s.Suite] = s.Slow
-		if s.Slow {
-			slowLabels = append(slowLabels, laneLabel(s.Suite))
-		}
 	}
-	slices.Sort(slowLabels)
-	return slow, slowLabels
+	return slow
 }
 
 // selectionProblems are what a run's recorded event fields refuse in the route its side takes: a
@@ -631,16 +572,17 @@ func selectionProblems(m *proofManifest, r *runRecord) []string {
 	default:
 		problems = append(problems, fmt.Sprintf("a %s run supplies no %s evidence", r.Event, r.Side))
 	}
-	// The route each head suite takes, by the class the consumer declares for it.
+	// The route each head suite takes, by the class the consumer declares for it: a fast suite's is
+	// the pull request's own run, and a slow suite has none.
 	if r.Side == "head" {
-		slow, slowLabels := declaredSuites(m)
+		slow := declaredSuites(m)
 		for _, suite := range r.Suites {
 			isSlow, declared := slow[suite]
 			switch {
 			case !declared:
-			case isSlow && (r.Event != "workflow_dispatch" || !slices.Equal(sel.labels(), slowLabels)):
-				problems = append(problems, fmt.Sprintf("slow suite %s needs an exact-head dispatch selecting exactly %v, not a %s run selecting %v", suite, slowLabels, r.Event, sel.labels()))
-			case !isSlow && r.Event != "pull_request":
+			case isSlow:
+				problems = append(problems, fmt.Sprintf("slow suite %s has no head route: its consumer's Verification document names the route that proves it", suite))
+			case r.Event != "pull_request":
 				problems = append(problems, fmt.Sprintf("fast suite %s needs the pull request's own run, not a %s run", suite, r.Event))
 			}
 		}
