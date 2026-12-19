@@ -303,9 +303,9 @@ test("a MarkdownBody that names its own scrollers yields them to the useOutOfTab
     await waitFor(() => {
       expect(view.container.querySelector("[data-node-words] pre")).not.toBeNull();
     });
-    // The body's own watcher runs in a microtask after it paints, and the highlighter replaces
-    // the code block when it answers: wait for both, so a body that took a scroller from the box
-    // would show here.
+    // The body's own watcher runs in a microtask after it paints, and the highlighter colours the
+    // `code` inside the block's own `pre` when it answers: wait for both, so a body that took a
+    // scroller from the box would show here.
     await codeHighlightsSettled(view.container);
     const pre = view.container.querySelector("[data-node-words] pre");
     const table = view.container.querySelector("[data-node-words] table");

@@ -681,32 +681,49 @@ func TestALimitedMembersTokenListsItsProjects(t *testing.T) {
 }
 
 // The access answers the secrets broker reads answer a verified service-account token whose
-// subject DISPATCH_ACCESS_ACCOUNTS names, at both versions, of a private project it does not see
-// too, and refuse every other caller: as for a key no project holds where it does not see PRIV,
-// and 403 ACCESS_ACCOUNT_REQUIRED where it does.
+// subject and issuer an entry of DISPATCH_ACCESS_ACCOUNTS names, at both versions, of a private
+// project it does not see too, and refuse every other caller: as for a key no project holds where
+// it does not see PRIV, 403 ACCESS_ACCOUNT_REQUIRED where it does, and, for another workload's
+// service-account token, 401 UNAUTHORIZED, a bearer Dispatch does not know while the setting names
+// an entry (servesServiceToken).
 func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
-	f := newAccessFixture(t, testServerOptions{oidc: issuer.verifier(t), accessAccounts: []string{serviceTokenSubject}})
+	f := newAccessFixture(t, testServerOptions{oidc: issuer.verifier(t), accessAccounts: []ServiceSubject{{Subject: serviceTokenSubject}}})
 	f.project(t, "PRIV")
 	wantAccess(t, "the owner lists the restricted member on PRIV", f.send(t, http.MethodPut,
 		"/api/v2/projects/PRIV/access/persons/"+accessRestricted, nil, accessOwner), http.StatusOK, apicode.Code{})
 
 	f.makePrivate(t, "PRIV")
 	account := issuer.mint(t, serviceTokenAudience)
-	// The owner's token lists PRIV, so it sees the private project and reaches the handler.
+	// The owner's token lists PRIV, so it sees the private project and reaches the handler; a full
+	// member's token that lists nothing sees the public part of what its person sees, and PRIV's list
+	// does not name that person.
 	owners := f.send(t, http.MethodPost, "/api/v2/me/agent-tokens",
 		map[string]any{"name": "the owner's", "scopes": []string{model.ScopePerson}, "projects": []string{"PRIV"}}, accessOwner)
 	wantAccess(t, "the owner mints a token listing PRIV", owners, http.StatusCreated, apicode.Code{})
+	fulls := f.send(t, http.MethodPost, "/api/v2/me/agent-tokens",
+		map[string]any{"name": "the full member's", "scopes": []string{model.ScopePerson}}, accessFull)
+	wantAccess(t, "a full member PRIV does not list mints a token", fulls, http.StatusCreated, apicode.Code{})
+	type refusal struct {
+		status int
+		code   apicode.Code
+	}
+	tokenOf := func(response *httptest.ResponseRecorder) string {
+		return decodeBody[struct {
+			Token string `json:"token"`
+		}](t, response).Token
+	}
 	refused := map[string]struct {
-		token      string
-		membership int
+		token              string
+		membership, person refusal
 	}{
 		"another workload's token": {issuer.Mint(t, issuer.signing, issuer.Claims("system:serviceaccount:legion:another-workload", serviceTokenAudience)),
-			http.StatusNotFound},
-		"the owner's personal token": {decodeBody[struct {
-			Token string `json:"token"`
-		}](t, owners).Token, http.StatusForbidden},
+			refusal{http.StatusUnauthorized, apicode.Unauthorized}, refusal{http.StatusUnauthorized, apicode.Unauthorized}},
+		"the owner's personal token": {tokenOf(owners),
+			refusal{http.StatusForbidden, apicode.AccessAccountRequired}, refusal{http.StatusForbidden, apicode.AccessAccountRequired}},
+		"a full member's personal token, which does not see PRIV": {tokenOf(fulls),
+			refusal{http.StatusNotFound, apicode.ProjectNotFound}, refusal{http.StatusForbidden, apicode.AccessAccountRequired}},
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		answer := func(person string) model.AccessAnswer {
@@ -736,13 +753,9 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 
 		for name, caller := range refused {
 			membership := agentRequest(t, f.handler, http.MethodGet, version+"/projects/PRIV/membership?person="+accessRestricted, nil, caller.token)
-			code := apicode.AccessAccountRequired
-			if caller.membership == http.StatusNotFound {
-				code = apicode.ProjectNotFound
-			}
-			wantAccess(t, version+" PRIV's membership by "+name, membership, caller.membership, code)
+			wantAccess(t, version+" PRIV's membership by "+name, membership, caller.membership.status, caller.membership.code)
 			wantAccess(t, version+" the person answer by "+name, agentRequest(t, f.handler, http.MethodGet,
-				version+"/access/person?person="+accessRestricted, nil, caller.token), http.StatusForbidden, apicode.AccessAccountRequired)
+				version+"/access/person?person="+accessRestricted, nil, caller.token), caller.person.status, caller.person.code)
 		}
 	}
 }

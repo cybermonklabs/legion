@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -102,16 +103,17 @@ func newRouteTour(t *testing.T) *routeTour {
 		agentSecretsURL:          secrets.server.URL,
 		brokerTokens:             stubBrokerTokens(t, brokerTokens),
 		oidc:                     serviceTokens.verifier(t),
-		projectRepositoryReaders: []string{projectRepositoryReader},
-		accessAccounts:           []string{tourAccessAccount},
+		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
+		accessAccounts:           []ServiceSubject{{Subject: tourAccessAccount}},
 		agentStream:              agentStream,
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
 		// alice, every step's person, is the tour's administrator, so the member routes and every
 		// project's access record answer her (routes_v2_tour_access_test.go).
-		admins: []string{"alice"},
-		tracer: statements,
+		admins:   []string{"alice"},
+		tracer:   statements,
+		ciStamps: stampedCIStamps{},
 	})
 	// The database exists once the server does, and no request has been sent yet.
 	principals.header = headerIdentity(database)
@@ -131,6 +133,14 @@ func newRouteTour(t *testing.T) *routeTour {
 		rewriteModel:   stand,
 		statements:     statements,
 	}
+}
+
+// stampedCIStamps is the listener's CI bucket as the route tour and the read drives read it:
+// every head they ask for holds one verification stamp.
+type stampedCIStamps struct{}
+
+func (stampedCIStamps) Stamp(context.Context, string, string, string, string) (CIStamp, bool, error) {
+	return CIStamp{VerifiedRev: 7, VerifiedStream: 11}, true, nil
 }
 
 // requireMounted is the route /api/v2 serves at method and pattern (version-free), and fails t for

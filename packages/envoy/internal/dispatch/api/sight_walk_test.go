@@ -246,6 +246,10 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 		// The file seedHiddenSnippet keeps, at every project's values, so the call at HIDDEN's
 		// pairs with the same call at EMPTY's, whose path names a repository no project names.
 		return []string{url.Values{"blob": {sightSnippetCommit + "/" + sightSnippetPath}, "from": {"1"}}.Encode()}
+	case strings.HasSuffix(pattern, "/design-gate-changes"):
+		// The day seedHiddenDesignGateChange records a change of HIDDEN's issue on, at every
+		// project's values, as the route reads no project from its query.
+		return []string{"day=" + sightDesignGateDay}
 	}
 	return nil
 }
@@ -308,7 +312,8 @@ var sightKnownLeaks = map[string][]string{
 
 // sightBlindExempt names each read row the walk does not hold to reading HIDDEN for its control
 // viewer, with the reason: rows refused to a restricted member that read no project's row at all,
-// so no project's row, HIDDEN's or another's, can be in their answer, and a row no person may read.
+// so no project's row, HIDDEN's or another's, can be in their answer, a row no person may read,
+// and a row whose required query the walk cannot fill, held to its caller by a test of its own.
 var sightBlindExempt = map[string]string{
 	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
 	"GET /api/v2/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
@@ -318,6 +323,7 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests, no project's row",
 	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, no project's row",
 	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, no project's row",
+	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, no project's row",
 	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, no project's row",
 	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
@@ -339,6 +345,10 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/projects/{key}/membership": "the secrets broker's answer, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every " +
 		"person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read; " +
 		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
+	"GET /api/v2/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
+		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
+	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
+		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 }
 
 // seedEmptyProject builds EMPTY, a public project with one issue and one project document, their

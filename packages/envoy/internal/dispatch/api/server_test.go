@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -58,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -82,16 +84,18 @@ const apiTestParallelism = 8
 
 // TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
 // the Dispatch harness's Main, which waits for their databases to drop and drops the templates the
-// binary made for itself (Open's, the server's, stays on the server). The contract rows' broker
-// databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so no
-// broker harness wraps the run. Once the tests end it removes the counted test binary that the
-// walks of the list of terms share (removeCountedWalkBuild).
+// binary made for itself (Open's, the server's, stays on the server), and inside it through
+// testnats.Main, which removes the NATS server the CI verification tests share; each merge-window
+// harness's origin is a copy of the one built for the binary (mergewindowtest.Run). The contract
+// rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that test's
+// cleanup, so no broker harness wraps the run. Once the tests end it removes the counted test
+// binary that the walks of the list of terms share (removeCountedWalkBuild).
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := storetest.Main(m)
+	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
 	removeCountedWalkBuild()
 	os.Exit(code)
 }
@@ -160,6 +164,9 @@ type testServerOptions struct {
 	// store is the database the server runs on; nil opens one of its own (storetest.Open). A
 	// test that counts a read's round trips passes a traced store (storetest.Traced).
 	store *store.Store
+	// ciStamps is the reader of the listener's CI record bucket the CI verification read is given
+	// (Deps.CIStamps); nil is a Dispatch with no NATS, whose CI verification read fails.
+	ciStamps CIStamps
 	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
 	// nil is the window off, as every test but the merge window's runs.
 	mergeWindowRepos []string
@@ -202,10 +209,11 @@ type testServerOptions struct {
 	// deployment, whose bearer handling is untouched by that feature.
 	oidc ServiceTokenVerifier
 	// admins and accessAccounts are DepsInput.Admins and DepsInput.AccessAccounts: the people the
-	// member routes and every project's access record admit, and the service-account subjects the
-	// access answers admit. Nil names none, as a deployment that sets neither.
+	// member routes and every project's access record admit, and the service-account tokens, each a
+	// subject of its issuer, the access answers admit. Nil names none, as a deployment that sets
+	// neither.
 	admins         []string
-	accessAccounts []string
+	accessAccounts []ServiceSubject
 	// brokerTokens decides a caller presenting an access token the secrets broker issued, under
 	// the DPoP scheme. It is built from the test's own database, as the persistence seam below
 	// is, because the verifier's DPoP replay store is a table of it (dpopreplay.NewDPoPProofs); nil
@@ -406,7 +414,7 @@ type testServerOptions struct {
 	issueCreateScope bool
 	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
 	// project repositories read.
-	projectRepositoryReaders []string
+	projectRepositoryReaders []ServiceSubject
 	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
 	parentStatusRule bool
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
@@ -634,6 +642,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Store:            database,
 		Identity:         people,
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
+		CIStamps:         options.ciStamps,
 		NewIssueLabel:    options.newIssueLabel,
 		NewIssueSession:  options.newIssueSession,
 		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),
@@ -1274,6 +1283,10 @@ func (failingLoadStore) Load(context.Context, string) (persistence.LoadResult, e
 
 func (failingLoadStore) DocumentStamp(context.Context, string) (docs.DocumentStamp, error) {
 	return docs.DocumentStamp{}, errors.New("persistence unavailable")
+}
+
+func (failingLoadStore) DocumentStamps(context.Context, []string) ([]docs.DocumentStamp, error) {
+	return nil, errors.New("persistence unavailable")
 }
 
 func (failingLoadStore) LoadDocument(context.Context, string) (docs.LoadedDocument, error) {

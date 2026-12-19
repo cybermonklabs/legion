@@ -13,3 +13,12 @@ func FailSessionScanForTest(c *Command, proc string) {
 		return c.cleanupErr
 	}
 }
+
+// StopSessionAtForTest makes the command's cancellation stop its session through the proc root
+// proc alone, so a test can plant a slow entry in the proc root the cleanup is given.
+func StopSessionAtForTest(c *Command, proc string) {
+	c.Cancel = func() error {
+		c.cleanupErr = stopSessionAt(proc, c.Process.Pid)
+		return c.cleanupErr
+	}
+}

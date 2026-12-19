@@ -696,6 +696,28 @@ type RequestSuspend struct {
 	// StepSuspend leaves the previous session behind for the agent of the step or retro that
 	// this start serves. Claim.StepSuspended records that ownership.
 	StepSuspend bool
+	// sessionNotHeld is a suspension whose sender read that the claim records a session name it
+	// does not hold. Only SuspendSessionNotHeld sets it, and only the boot's suspension of such a
+	// claim sends one (internal/daemon's suspendSessionConflicts); no package outside this one can
+	// set it, so every other sender leaves it false. A suspension with it sends no clean stop of
+	// the claim's Envoy session and asks the store nothing for one (RequestSuspend.owes, which
+	// suspendedFor reads for every suspension of a request, and suspendOverADeadProcess): the hold
+	// check of that stop (sessionGone) would refuse the stop of such a claim anyway, and it asks the
+	// store on Machine.write's own bounds, which neither the boot call's bound nor a stop of the
+	// daemon ends. A held suspension keeps it (holdSuspension, holdSuspendUntilReady), and a request
+	// that takes a held one over sets it to its own. Keeping it is its one cost: an operator's
+	// settle statement that makes the claim the holder of its name before the held suspension runs
+	// leaves that suspension sending no clean stop, and the session's registration lapses when its
+	// record expires, the outcome sessionGone gives a store that does not answer.
+	sessionNotHeld bool
+}
+
+// SuspendSessionNotHeld is the operator's suspension of claim token for reason, sent by one that
+// read that the claim records a session name it does not hold (RequestSuspend.sessionNotHeld):
+// the boot's suspension of such a claim (internal/daemon's suspendSessionConflicts), its one
+// caller.
+func SuspendSessionNotHeld(token claim.Token, reason string) RequestSuspend {
+	return RequestSuspend{Claim: token, Reason: reason, By: SuspendedByOperator, sessionNotHeld: true}
 }
 
 // RequestResume starts a suspended agent again in the session its claim records. By is who asks,
@@ -756,14 +778,15 @@ type RequestRuleResume struct {
 
 // MessageMarked is the daemon's word that a wake for a waiting Envoy message reached this claim:
 // the listener's report of a message for the claim's role or session, or a start row whose wake
-// carried one (dispatch://INFRA-5682 R1). At is the mark the store holds once the daemon has
-// written it there, which is the earliest that stands. The claim's mark becomes At where none
-// stands (Claim.MessageMarkAt, markMessage), and a wake of the claim waiting in the pacing's
-// second queue moves to the first, so a role whose message Envoy keeps an hour is not woken
-// behind a restart's backlog. It writes nothing to the store: the daemon persists the mark before
-// it posts this, and posts it before the start it belongs to, so the launch that start raises
-// joins the first queue. A claim in any state may be marked, and the mark decides nothing else,
-// so every state takes it and none moves.
+// carried one (dispatch://INFRA-5682 R1). At is the mark the daemon's write answered, which need
+// not stand. The claim takes the mark the store holds when the event reaches it, and At where that
+// read fails (Claim.MessageMarkAt, markMessage), since a write since, such as the claim's
+// retirement, may have ended At; and a wake of the claim waiting in the pacing's second queue
+// moves to the first, so a role whose message Envoy keeps an hour is not woken behind a restart's
+// backlog. It writes nothing to the store: the daemon persists the mark before it posts this, and
+// posts it before the start it belongs to, so the launch that start raises joins the first queue.
+// Every state takes it and none moves, since the mark decides nothing else; a retired claim takes
+// no mark from it, as the store's mark takes none.
 type MessageMarked struct {
 	Claim claim.Token
 	At    time.Time
@@ -1893,10 +1916,11 @@ func fillTable(t *builder) {
 	t.row(onResumePause, "the project's pause is over: drop that pause's held suspension, let out the launch its gate held, and send the task that waits", resumePause,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, slices.Concat(live, processless)...)
 
-	// A wake for a waiting Envoy message reaching the claim (MessageMarked). A claim in any state
-	// may be marked, and the mark decides nothing but the queue a paced wake of the claim waits in
-	// (WakeQueue), so every state takes it and none moves: a wake that waits in the pacing's second
-	// queue moves to the first, and nothing else changes.
+	// A wake for a waiting Envoy message reaching the claim (MessageMarked). The mark decides nothing
+	// but the queue a paced wake of the claim waits in (WakeQueue), so every state takes the event and
+	// none moves: a wake that waits in the pacing's second queue moves to the first, and nothing else
+	// changes. The claim takes the mark the store holds, and a retired claim takes none
+	// (markMessage).
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,
 		nil, slices.Concat(live, processless)...)
 
@@ -3882,6 +3906,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
+	m.registered(ctx)
 	// A stale registration's process is let go by its relaunch, so it is never enrolled: the
 	// refusal returns before the enrollment a current registration gets.
 	if err := m.staleRegistration(ctx, r.PluginContract); err != nil {
@@ -3915,6 +3940,7 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
+	m.registered(ctx)
 	return m.staleRegistration(ctx, r.PluginContract)
 }
 

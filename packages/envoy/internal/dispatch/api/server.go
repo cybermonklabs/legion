@@ -62,15 +62,7 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// issueKeyShape is a Dispatch issue key, `INFRA-431`, unanchored. Go's regular expressions and
-// Postgres's read it alike, so issueKeyPattern and the near-copy gate's title rule
-// (duplicateTitleKeyPattern) take the same shape from it.
-const issueKeyShape = `[A-Z][A-Z0-9]{1,9}-[0-9]+`
-
-var (
-	projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
-	issueKeyPattern   = regexp.MustCompile(`^` + issueKeyShape + `$`)
-)
+var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // projectKeyProblem is every route's refusal of a value that is not a project key: the field it
 // came in and the rule, worded once in contracts (PROJECT_KEY_RULE) so the dispatch command and
@@ -79,11 +71,13 @@ func projectKeyProblem(field, value string) string {
 	return fmt.Sprintf("%s %q is not a project key: %s", field, value, contracts.ProjectKeyRule)
 }
 
-// ServiceTokenVerifier verifies a Kubernetes pod's projected service-account token.
-// *oidc.LazyVerifier is the one Dispatch serves with: until its issuer is discovered every Verify
-// fails with an error matching oidc.ErrIssuerUnavailable.
+// ServiceTokenVerifier verifies a Kubernetes pod's projected service-account token against the
+// issuer its iss names among those Dispatch trusts, and answers the name DISPATCH_OIDC_ISSUER gives
+// that issuer, empty for its one bare issuer URL, with the token's claims. *oidc.VerifierSet is the
+// one Dispatch serves with: until a token's issuer is discovered its Verify fails with an error
+// matching oidc.ErrIssuerUnavailable.
 type ServiceTokenVerifier interface {
-	Verify(ctx context.Context, raw string) (oidc.Claims, error)
+	Verify(ctx context.Context, raw string) (issuer string, claims oidc.Claims, err error)
 }
 
 // AgentPublisher is what a person's targeted message is queued through when no store of the
@@ -111,6 +105,7 @@ type Deps struct {
 	Store       *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
+	CIStamps    CIStamps
 	// Admins are the deployment's administrators (cmd/dispatch: DISPATCH_ADMINS), each a lowercase
 	// email: one signed in as themselves lists the members and sets a member's kind (members.go),
 	// and reads and changes every project's access record (routeRow.AdminsReach,
@@ -118,11 +113,11 @@ type Deps struct {
 	// an agent's credential acting for one is held to its own list (adminReaches). Empty names
 	// nobody.
 	Admins []string
-	// AccessAccounts are the subjects of the verified service-account tokens that read the
-	// project and person access answers the secrets broker reads (cmd/dispatch:
-	// DISPATCH_ACCESS_ACCOUNTS; access_answer.go). Empty names none, and those routes admit no
-	// caller.
-	AccessAccounts []string
+	// AccessAccounts are the verified service-account tokens that read the project and person
+	// access answers the secrets broker reads, each a subject bound to its issuer (cmd/dispatch:
+	// DISPATCH_ACCESS_ACCOUNTS; access_answer.go, servesServiceToken). Empty names none, and those
+	// routes admit no caller.
+	AccessAccounts []ServiceSubject
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -231,10 +226,11 @@ type Deps struct {
 	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
 	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
 	IssueCreateScope bool
-	// ProjectRepositoryReaders are the subjects of the verified service-account tokens that may read
-	// GET /api/v2/access/projects/{key}/repositories (cmd/dispatch:
-	// DISPATCH_PROJECT_REPOSITORY_READERS; readsProjectRepositories). Empty refuses every caller.
-	ProjectRepositoryReaders []string
+	// ProjectRepositoryReaders are the verified service-account tokens that may read
+	// GET /api/v2/access/projects/{key}/repositories, each a subject bound to its issuer
+	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; readsProjectRepositories). Empty refuses
+	// every caller.
+	ProjectRepositoryReaders []ServiceSubject
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -451,9 +447,10 @@ type DepsInput struct {
 	Store       *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
+	CIStamps    CIStamps
 	// Admins and AccessAccounts are DISPATCH_ADMINS and DISPATCH_ACCESS_ACCOUNTS; see Deps.
 	Admins         []string
-	AccessAccounts []string
+	AccessAccounts []ServiceSubject
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -555,7 +552,7 @@ type DepsInput struct {
 	IssueCreateScope bool
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// Deps.ProjectRepositoryReaders.
-	ProjectRepositoryReaders []string
+	ProjectRepositoryReaders []ServiceSubject
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
@@ -685,6 +682,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Store:                    input.Store,
 		Identity:                 input.Identity,
 		AgentTokens:              input.AgentTokens,
+		CIStamps:                 input.CIStamps,
 		Admins:                   input.Admins,
 		AccessAccounts:           input.AccessAccounts,
 		NewIssueLabel:            newIssue.Label,
@@ -849,8 +847,8 @@ type RouteMux interface {
 // its handler runs (refuseUnstorableParameters), as decodeJSON refuses a U+0000 in a body.
 //
 // Of the routes not declared with NoRequestKey, every POST and PATCH route, and every PUT and
-// DELETE route the rules of /api/v2 bind (apiRoute.v2Bound: neither a test hook nor a row of the
-// INFRA-979 tree), takes an Idempotency-Key, and a repeat under one is answered from the key
+// DELETE route the rules of /api/v2 bind (apiRoute.v2Bound: neither a test hook nor a row marked
+// OfINFRA979), takes an Idempotency-Key, and a repeat under one is answered from the key
 // rather than run again (keyedWrites, keyedMethod, request_keys.go). Every write route - a POST,
 // PATCH, PUT or DELETE - that names its presser in Dispatch-Login runs only as that person
 // (refuseChangedLogin).
@@ -937,9 +935,9 @@ type Background struct {
 	EventHorizon func() *events.Horizon
 	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
 	// every process runs on its own reservation of the lease pool and its listener hub's wake on
-	// CheckStatesOwedChannel, until ctx ends: it stores each change of the state of a
-	// `before_merge` check at an open head, or at a head an open pull request has left, and
-	// appends no check.state_changed for it in this release (publish).
+	// CheckStatesOwedChannel, until ctx ends: it publishes one check.state_changed event for each
+	// change of the state of a `before_merge` check at an open head, or at a head an open pull
+	// request has left.
 	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
 	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
 	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
@@ -1923,10 +1921,10 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 // The three credentials every request of their kind shares. Each is a fact of the deployment
 // rather than of one request — a browser's cookie holds every scope (model.Scopes: person,
 // approve, p0 and issue-create), the shared agent token holds none, and a verified service-account
-// token holds none with ServiceAccount set — and the cookie's is on the dashboard's hottest path,
-// so allocating any of them per request would be waste. Nothing writes a Credential or appends to
-// its Scopes: Holds reads, actScopes copies the slice header onto the act it records, and
-// tokenScopes builds a set of its own.
+// token of the one bare issuer URL holds none with ServiceAccount set — and the cookie's is on the
+// dashboard's hottest path, so allocating any of them per request would be waste. Nothing writes a
+// Credential or appends to its Scopes: Holds reads, actScopes copies the slice header onto the act
+// it records, and tokenScopes builds a set of its own.
 var (
 	scopelessCredential      = &model.Credential{}
 	serviceAccountCredential = &model.Credential{ServiceAccount: true}
@@ -1939,15 +1937,17 @@ var (
 // an operator the token was verified and refused rather than simply unknown. A
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
-// reads its token as refused. While DISPATCH_PROJECT_REPOSITORY_READERS lists any subject, a
-// verified token resolves only as a listed subject on the project repositories route, or as a
-// subject DISPATCH_ACCESS_ACCOUNTS lists on the access answers, and is otherwise the 401
-// UNAUTHORIZED of a bearer Dispatch does not know (servesServiceToken,
-// errServiceTokenOffItsRoute): no other workload of the issuer's cluster is an unscoped caller,
-// and the broker's own credential reads nothing else. The access-log line still names its
-// subject.
+// reads its token as refused. While DISPATCH_PROJECT_REPOSITORY_READERS or
+// DISPATCH_ACCESS_ACCOUNTS names any entry, a verified token resolves only as a listed subject of
+// its own issuer on the project repositories route, or as an entry of its own issuer that
+// DISPATCH_ACCESS_ACCOUNTS names on the access answers, and is otherwise the 401 UNAUTHORIZED of a
+// bearer Dispatch does not know (servesServiceToken, errServiceTokenOffItsRoute): no other
+// workload of a trusted cluster is an unscoped caller, a service account of a listed name in
+// another trusted cluster among them, and the broker's own credential reads nothing else. The
+// access-log line still names its subject, with its issuer's name where DISPATCH_OIDC_ISSUER names
+// its issuers (serviceCaller).
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
-	claims, err := s.deps.OIDC.Verify(r.Context(), token)
+	issuer, claims, err := s.deps.OIDC.Verify(r.Context(), token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		return model.Actor{}, false, errorf(apicode.OIDCIssuerUnavailable,
 			"the service-account token issuer cannot be reached; try again in a minute")
@@ -1962,13 +1962,28 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 		return model.Actor{}, false, errorf(apicode.OIDCTokenInvalid,
 			"service-account token rejected (%s)", reason)
 	}
-	accesslog.Note(r.Context(), accesslog.KindService, claims.Subject)
-	if !servesServiceToken(r.Context(), s.deps.ProjectRepositoryReaders, s.deps.AccessAccounts, claims.Subject) {
+	accesslog.Note(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject))
+	lists := s.serviceSubjectLists()
+	if !servesServiceToken(r.Context(), lists[:], issuer, claims.Subject) {
 		return model.Actor{}, false, errServiceTokenOffItsRoute
 	}
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
 	// workload and no person, so it acts as nobody.
-	return model.Actor{Service: &claims.Subject, Credential: serviceAccountCredential}, false, nil
+	credential := serviceAccountCredential
+	if issuer != "" {
+		credential = &model.Credential{ServiceAccount: true, ServiceAccountIssuer: issuer}
+	}
+	return model.Actor{Service: &claims.Subject, Credential: credential}, false, nil
+}
+
+// serviceCaller is the caller the access-log line names for a verified service-account token: its
+// subject, after the name of its issuer and a slash where DISPATCH_OIDC_ISSUER names its issuers,
+// so two trusted clusters' service accounts of one name are two callers on the line.
+func serviceCaller(issuer, subject string) string {
+	if issuer == "" {
+		return subject
+	}
+	return issuer + "/" + subject
 }
 
 // actorFrom is the actor a write records: the caller optionalActor resolved, or, for a bearer

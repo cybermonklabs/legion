@@ -700,14 +700,15 @@ type Claim struct {
 	PodReplacement PodReplacementHold `json:"-"`
 	// MessageMarkAt is the moment a wake for a waiting Envoy message marked the claim, and the
 	// zero time for none. The store holds it (claims.message_mark_at) and no write of this
-	// package's reaches it there: the daemon stores the mark in the transaction of the listener's
-	// report, or before it runs a start row whose wake carried a message, and then tells this
-	// machine the mark the store holds (MessageMarked), so the copy here is the store's. The mark
-	// stands only while it is later than LastTurnStart (Claim.MessageMarked): the role's next
-	// turn, which is the turn that reads the message, clears it. A paced wake of a claim whose
-	// mark stands waits in the pacing's first queue (WakeQueue), because Envoy keeps a role's
-	// message an hour and then drops it, and a wake that waited behind a restart's backlog woke
-	// its role to nothing (dispatch://INFRA-5682 R1).
+	// package's reaches it there but the clear of a retirement: the daemon stores the mark in the
+	// transaction of the listener's report, or before it runs a start row whose wake carried a
+	// message, and then tells this machine (MessageMarked), which reads the mark the store holds
+	// then (markMessage), so the copy here is the store's, or the event's mark where that read
+	// fails. The mark stands only while it is later than LastTurnStart (Claim.MessageMarked): the
+	// role's next turn, which is the turn that reads the message, clears it. A paced wake of a claim
+	// whose mark stands waits in the pacing's first queue (WakeQueue), because Envoy keeps a role's
+	// message an hour and then drops it, and a wake that waited behind a restart's backlog woke its
+	// role to nothing (dispatch://INFRA-5682 R1).
 	MessageMarkAt time.Time
 	// SignOffMarkRow and SignOffMarkAt are the sign-off mark: the outbox start row of the merger's
 	// start that the move into merging owes after the owner's sign-off, and that row's own creation
@@ -1245,6 +1246,15 @@ func (c Claim) Released() bool {
 	return c.State == StateSuspended && c.SuspendedBy == SuspendedByReleased
 }
 
+// ExitSuspended is whether the claim is one its agent's own exit suspended (SuspendedByExit): a
+// tree root's architect, the one role an exit suspends rather than retires, which a delivery, a
+// role message or a task resumes by rule. The outbox's wake for a delivery (internal/daemon's
+// claimWakeOf) and the workflow's wake on a listener's report (listenerWake) each read it here
+// rather than spelling the pair out again.
+func (c Claim) ExitSuspended() bool {
+	return c.State == StateSuspended && c.SuspendedBy == SuspendedByExit
+}
+
 // RuleHolds is whether a suspension that holds blocks a daemon rule: the claim is suspended by the
 // operator or the controller, or such a suspension is held for its agent's turn. Holder says which
 // of the two.
@@ -1581,6 +1591,13 @@ type Deps struct {
 	// before the task (adopts). nil, for a daemon with no workflow or no GitHub Apps, adopts
 	// nothing.
 	Identity func(ctx context.Context, role claim.Role, issue string) (runtime.GitIdentity, error)
+	// Registered is told of every registration the claim persisted, a first one (register) and the
+	// recorded session registering again (reregister), with the claim as written: the daemon's record
+	// of the conversations its agents have had (agent_conversations), which no close, suspension or
+	// retirement takes back. It is called while the machine decides, so its context ends at the
+	// claim-write bound (Machine.bounded), as every store write of a decision does: it is called once.
+	// nil tells no one.
+	Registered func(ctx context.Context, c Claim)
 	// RoleCommits says whether a claim's role commits to its issue's shared working copy in its
 	// phase, by the definition the issue's plan in force gives the role, else the deployment's or
 	// Legion's (plan.RoleCommits, internal/daemon's roleCommits): a phase task of one that does
@@ -5920,7 +5937,7 @@ const (
 	// wayFile is a Resume of the session file the claim records.
 	wayFile resumeWay = "file"
 	// wayID is a Resume of the session the claim records, by its id alone, which the pod's
-	// launcher found in its session table or the tmux runtime in the pane's sessions directory.
+	// launcher found in its session table, and the tmux runtime in the pane's sessions directory.
 	wayID resumeWay = "id"
 	// wayAgentLookup is a Resume of that session through a pod launcher that cannot look a
 	// session up by its id, whose agent's own command resolves the id (runtime.SpawnSpec's
@@ -5962,7 +5979,7 @@ const (
 // A Resume the runtime answers with runtime.ErrSessionFileMissing found the recorded session
 // nowhere it could be resumed: no store holds it any more. Both runtimes answer that way for that
 // one fact, of a file and of an id — the tmux runtime when no folder it searched holds the
-// session, the Kubernetes launcher when the session table does not hold the row
+// session, and the Kubernetes launcher when the session table does not hold the row
 // (internal/shimwire's LauncherStartResult) — and neither has started anything when it does.
 // Resuming would fail the same way on every try and wedge the claim until its launch budget ran
 // out, so the claim forgets the session and the same try spawns a fresh agent, which registers a
@@ -6821,18 +6838,19 @@ func (a AbandonedSession) OfAnotherAgent(agent plan.AgentID) bool {
 // wrote it last (cleanSessionStop reads its client instance id first), and where another claim
 // holds the id its live process can be that writer, as after a rollback: the stop of this claim's
 // ended process would delete the registration of a process it never ran, and that claim's role
-// would read gone until the next heartbeat. The boot suspends such a claim (the merge of
-// cybermonklabs/legion#4088 into #4220 made that suspension send a stop), so the stop is held as
-// a publish to the claim's role is (outbox.publish). A store that does not answer sends nothing
-// either, since whose registration the id names is then unknown; the registration lapses when its
-// record expires, the wait the session had before the stop existed. A claim holding its session
-// is stopped as before (R9): with names this machine has admitted already (Machine.heldNames) it
-// asks nothing of the store, and with names it has not, as after a restart, which NewMachine
-// starts with none of, it asks the store once, and a store that does not answer then sends no
-// stop for it either. That ask runs on a context the decision's end does not cancel, bounded by
-// the store write's own timeout (Machine.write): the daemon's stop must not cut a clean stop
-// short (sessionStop.send in internal/daemon/daemon_sessions.go says why), and a hold cancelled
-// mid-ask would send none.
+// would read gone until the next heartbeat. The boot suspends such a claim with a request that
+// says it holds no name it records (SuspendSessionNotHeld, RequestSuspend.sessionNotHeld), which
+// sends no stop and asks nothing here; a death of such a claim, or any other suspension of it,
+// comes here, so the stop is held as a publish to the claim's role is (outbox.publish). A store that
+// does not answer sends nothing either, since whose registration the id names is then unknown;
+// the registration lapses when its record expires, the wait the session had before the stop
+// existed. A claim holding its session is stopped as before (R9): with names this machine has
+// admitted already (Machine.heldNames) it asks nothing of the store, and with names it has not, as
+// after a restart, which NewMachine starts with none of, it asks the store once, and a store that
+// does not answer then sends no stop for it either. That ask runs on a context the decision's end
+// does not cancel, bounded by the store write's own timeout (Machine.write): the daemon's stop
+// must not cut a clean stop short (sessionStop.send in internal/daemon/daemon_sessions.go says
+// why), and a hold cancelled mid-ask would send none.
 func (m *Machine) sessionGone(ctx context.Context) {
 	m.sessionGoneOf(ctx, m.claim.Session, m.claim.SessionFile)
 }
@@ -8240,6 +8258,19 @@ func (m *Machine) pendingWriteMethod() string {
 		return "PauseStopped"
 	}
 	return "PutClaimAndDelivery"
+}
+
+// registered tells Deps.Registered of the registration persist just wrote, under the claim-write
+// bound (bounded), so a database that has stopped answering does not hold the machine's lock for
+// the length of the outage. It is one call and no retry: Deps.Registered answers nothing and logs a
+// write it could not make.
+func (m *Machine) registered(ctx context.Context) {
+	if m.deps.Registered == nil {
+		return
+	}
+	writing, cancel := m.bounded(ctx)
+	defer cancel()
+	m.deps.Registered(writing, StoredClaim(m.claim))
 }
 
 // putStep writes the claim's step columns and nothing else (Store.PutClaimStep): what the

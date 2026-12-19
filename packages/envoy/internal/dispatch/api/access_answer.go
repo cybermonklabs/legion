@@ -29,7 +29,8 @@ type personAccessAnswerQuery struct {
 
 // accessAnswerRoutes are the access answers' mounts, by the name routeName gives a request's
 // route, at both versions: the routes a service-account token DISPATCH_ACCESS_ACCOUNTS lists is
-// accepted on while DISPATCH_PROJECT_REPOSITORY_READERS lists any subject (servesServiceToken).
+// accepted on while DISPATCH_PROJECT_REPOSITORY_READERS or DISPATCH_ACCESS_ACCOUNTS lists any
+// entry (serviceSubjectLists, servesServiceToken).
 var accessAnswerRoutes = []string{
 	http.MethodGet + " /api/v1/projects/{key}/membership",
 	http.MethodGet + " /api/v2/projects/{key}/membership",
@@ -37,14 +38,16 @@ var accessAnswerRoutes = []string{
 	http.MethodGet + " /api/v2/access/person",
 }
 
-// isAccessAccount reports whether r's caller is a verified service-account token whose subject
-// DISPATCH_ACCESS_ACCOUNTS names: the caller the access answers admit, and the one the sight gate
-// lets reach any project on a row that marks AccessAccountsReach. A caller that does not
-// authenticate is none.
+// isAccessAccount reports whether r's caller is a verified service-account token whose subject and
+// issuer (model.Credential.ServiceAccountIssuer) an entry of DISPATCH_ACCESS_ACCOUNTS names: the
+// caller the access answers admit, and the one the sight gate lets reach any project on a row that
+// marks AccessAccountsReach. A caller that does not authenticate is none, and so is the token of a
+// listed subject that another trusted issuer signed.
 func (s *server) isAccessAccount(r *http.Request) bool {
 	caller, _, err := s.optionalActor(r)
 	return err == nil && caller.Service != nil && caller.Owner == nil && caller.Credential != nil &&
-		caller.Credential.ServiceAccount && slices.Contains(s.deps.AccessAccounts, *caller.Service)
+		caller.Credential.ServiceAccount &&
+		slices.Contains(s.deps.AccessAccounts, ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
 }
 
 // accessAccount reports whether r's caller is an access account (isAccessAccount), and writes the
