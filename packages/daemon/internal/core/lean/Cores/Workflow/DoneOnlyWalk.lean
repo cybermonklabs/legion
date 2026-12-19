@@ -1084,7 +1084,7 @@ theorem KeepsDone.settlePass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a 
         hrun u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
     · exact ⟨KeepsDone.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _).1⟩
     · have hf : SettleFrame.Frame (taskIndex y.s.tasks t.id).1 y
-          (reenterReview y (taskIndex y.s.tasks t.id).1) := by
+          (Workflow.reenterReview y (taskIndex y.s.tasks t.id).1) := by
         by_cases hc : taskIndex y.s.tasks
             (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).id = ((taskIndex y.s.tasks t.id).1, true) ∧
             (stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
