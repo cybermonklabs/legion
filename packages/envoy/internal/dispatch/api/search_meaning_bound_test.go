@@ -591,11 +591,14 @@ func endSearchKeywordHalfAt(t *testing.T, served *server, at time.Duration) {
 
 // The keyword half of a search ends at its own bound (keywordBound) while the statement bound
 // stays production's (statementBound): in a search by keywords alone, whose bm25 read and
-// keyword statement share it, and in a search by meaning, whose bm25 read runs under it before
-// the meaning statement. Each search is first answered on this server. Then search_items, which
-// every bm25 read reads, is held, the keyword half's bound is 200 ms, and the search answers 503
-// SEARCH_TIMEOUT naming those 200 ms within the statement bound. A search whose read ran under
-// the statement bound would wait on the hold for that bound and name it.
+// keyword statement share it; in a search by meaning, whose bm25 read runs under it before the
+// meaning statement; and in a search of documents and comments at a cut, which have no meaning arm
+// there, so the search runs its keyword statement alone (wordsAloneAtACut). Each search is first
+// answered on this server. Then the table its keyword read reads is held (search_items, which
+// every bm25 read reads, or search_text_versions, which a keyword statement at a cut reads), the
+// keyword half's bound is 200 ms, and the search answers 503 SEARCH_TIMEOUT naming those 200 ms
+// within the statement bound. A search whose read ran under the statement bound would wait on the
+// hold for that bound and name it.
 func TestTheKeywordHalfOfASearchEndsAtItsOwnBound(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Quillmotor gearbox maintenance", "Routine upkeep notes."
@@ -605,27 +608,34 @@ func TestTheKeywordHalfOfASearchEndsAtItsOwnBound(t *testing.T) {
 	}}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "KHALF", title, spec)
+	comment := searchComment(t, handler, issue.Key, "alice", "The sprocketwright oils the drive at dawn.")
 	processAllPending(t, database, embedder)
 	if bound := served.statementBound(); bound != SearchStatementBound {
 		t.Fatalf("the statement bound is %s, want production's %s: the keyword half's bound must end the search under it", bound, SearchStatementBound)
 	}
-	for _, search := range []struct{ name, path, query string }{
-		{"keywords only", "/api/v1/search/results", "q=quillmotor&keywords_only=true"},
-		{"by meaning", "/api/v1/search", "q=quillmotor"},
+	awaitBackgroundWrites(t, served)
+	safeHorizon(t, served)
+	cut := databaseCut(t, database)
+	fillTextVersionsPast(t, database, cut)
+	atTheCut := url.Values{"q": {"sprocketwright"}, "kind": {"document", "comment"}, asOfParameter: {cut.String()}}.Encode()
+	for _, search := range []struct{ name, path, query, found, held string }{
+		{"keywords only", "/api/v1/search/results", "q=quillmotor&keywords_only=true", issue.Key, "search_items"},
+		{"by meaning", "/api/v1/search", "q=quillmotor", issue.Key, "search_items"},
+		{"words alone at a cut", "/api/v1/search", atTheCut, comment, "search_text_versions"},
 	} {
 		t.Run(search.name, func(t *testing.T) {
 			healthy := searchResponseOn(t, handler, search.path, search.query)
-			if healthy.Degraded != "" || len(healthy.Results) != 1 || healthy.Results[0].ID != issue.Key {
-				t.Fatalf("search before the keyword half's bound was shortened = %+v, want the issue %s", healthy, issue.Key)
+			if healthy.Degraded != "" || len(healthy.Results) != 1 || healthy.Results[0].ID != search.found {
+				t.Fatalf("search before the keyword half's bound was shortened = %+v, want %s", healthy, search.found)
 			}
 			const bound = 200 * time.Millisecond
 			endSearchKeywordHalfAt(t, served, bound)
-			release := holdLock(t, database, "lock table search_items in access exclusive mode")
+			release := holdLock(t, database, "lock table "+search.held+" in access exclusive mode")
 			started := time.Now()
 			ended := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(context.Background(), search.path, search.query))
 			took := time.Since(started)
 			release()
-			requireSearchTimedOut(t, ended, bound, issue.Key)
+			requireSearchTimedOut(t, ended, bound, search.found)
 			if took >= SearchStatementBound {
 				t.Fatalf("the search answered after %s, want within the statement bound, %s, of its keyword half's %s bound", took, SearchStatementBound, bound)
 			}
