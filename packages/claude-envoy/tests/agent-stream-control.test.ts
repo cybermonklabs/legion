@@ -17,6 +17,7 @@ import {
 } from "@legion/contracts"
 import { gapNoticeText } from "@legion/envoy-client/consumer-delivery"
 import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger"
+import { inboundUnavailableNoticeText } from "@legion/envoy-client/inbound-outage"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -142,6 +143,9 @@ function paneDeliveries(routing?: Parameters<typeof createChannelDelivery>[0]["r
     },
     notice(content: string) {
       return writeCard(() => delivery.notice(content, SESSION))
+    },
+    status(content: string) {
+      return writeCard(() => delivery.status(content))
     },
   }
 }
@@ -432,6 +436,37 @@ test.each([
     }
   },
 )
+
+test("a pane Envoy status line becomes one native event, as a notice does", async () => {
+  const text = inboundUnavailableNoticeText({ kind: "refused", why: "Authorization Violation" })
+  const { paneCards, status } = paneDeliveries()
+  const live = running(undefined, SESSION, { isPane: true, paneCards })
+  try {
+    await live.control(SESSION, watchRequest)
+    const written = await status(text)
+    expect(written.text).toBe(text)
+    written.ack.resolve()
+    await written.accepted
+
+    const row = panePrompt("status-native", 1_001, written.blocks)
+    live.mod.push(row, row)
+    await settle()
+
+    expect(conversation(live.frames(SESSION))).toEqual([
+      expect.objectContaining({
+        at: 1_001,
+        id: "e:status-native",
+        parts: [
+          { text: "Envoy message:", type: "text" },
+          { text, type: "text" },
+        ],
+      }),
+    ])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
 
 test("pane Envoy card expectations cannot survive handover or refusal", async () => {
   const { paneCards, send } = paneDeliveries()

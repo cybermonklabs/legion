@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  The notices "Envoy inbound unavailable" and "Envoy inbound restored" no longer start a turn in an
+  idle session. They ask nothing of the model: the stream keeps the session's messages, and the
+  session registers again at every heartbeat. As a prompt, each one woke every idle open session
+  for a paid turn that read its whole context again, and one listener fault could so put a host's
+  sessions over the rate limit in one minute. In a terminal Claude Code session the mod now appends
+  such a notice as a row, idle or not, and no prompt at a turn's unread rows quotes it, so the
+  first request of the next turn reads it. In a Codex session it waits in the plugin's inbox for
+  the `PostToolUse` hook's next tool call and never goes to `codex queue`. The notices that the
+  listener withholds the session's GitHub topics, and follows them again, still start a turn,
+  since a withheld GitHub message may be lost. A Legion pane is unchanged.
+time: 2026-11-29T23:00:00Z
+custom:
+    Issue: outage-notice-starts-no-turn

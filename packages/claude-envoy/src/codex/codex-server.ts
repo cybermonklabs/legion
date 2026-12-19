@@ -210,17 +210,20 @@ export function codexSessionDispatch(
 
 /** Where the channel writes a Codex session's cards: the session's inbox (`deliver`), each naming
  *  the Dispatch message it delivers as `cardDispatchMessageId`, which tags the card's row on the
- *  live view without changing the inbox's wording. */
+ *  live view without changing the inbox's wording. A status line keeps its `status`, so it waits
+ *  in the inbox for the `PostToolUse` hook and is never queued as a turn
+ *  (`CodexInboxItem.status`). */
 export function codexCardNotifier(
   deliver: (item: CodexInboxItem) => Promise<void>,
 ): ChannelNotifier {
   return {
-    notification: ({ content, eventId, dispatchMessageId, take }) =>
+    notification: ({ content, eventId, dispatchMessageId, take, status }) =>
       deliver({
         content,
         ...(eventId === undefined ? {} : { eventId }),
         ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
         ...(take === undefined ? {} : { take }),
+        ...(status === true ? { status } : {}),
       }),
   }
 }

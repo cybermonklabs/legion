@@ -1244,6 +1244,21 @@ test.each(CUT_READS)(
   },
 )
 
+// Every Codex thread's channel, under the shared app server too, writes through
+// `codexCardNotifier`, which keeps a status line's flag, so no sweep queues it as a turn.
+test("a Codex status line reaches the thread's inbox as a status line", async () => {
+  const inbox: CodexInboxItem[] = []
+  const delivery = createChannelDelivery({
+    identity: new SessionIdentity("ses_claude", "/tmp"),
+    notifier: codexCardNotifier(async (item) => void inbox.push(item)),
+    reply: async () => undefined,
+    stderr: () => undefined,
+  })
+  const line = "envoy:\n  notice: Envoy inbound unavailable"
+  await delivery.status(line)
+  expect(inbox).toEqual([{ content: line, status: true }])
+})
+
 test("a /clear returns an accepted Aside while Claude Code is loading its pictures", async () => {
   const pictures = Promise.withResolvers<void>()
   const { firstWrite, move, nats, pictureReads, replies, stop, writes } = await paneSendHarness({

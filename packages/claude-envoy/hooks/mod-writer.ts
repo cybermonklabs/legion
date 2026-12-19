@@ -397,47 +397,18 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     })
   }
 
-  const writeMessage = async (
+  /** Append `content` as a row of the session (`$.session.append`) and report that row to the
+   *  server, stamped `stamp`; answer the row, or why the engine refused it. Whether a request
+   *  reads the row, and what happens when none does, is the caller's. */
+  const appendRow = async (
     engine: WriterHost,
-    args: ModCallArguments["session.message"],
-  ): Promise<ModCallResults["session.message"]> => {
-    const note = noting
-    if (note !== undefined) await note.promise
-    if (args.message.kind === "person" && pointing !== undefined) await pointing
-    if (args.message.kind === "person" && unread().length >= WITHDRAWABLE_MESSAGE_LIMIT) {
-      return {
-        as: "prompt",
-        deny: `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
-      }
-    }
-    let stoppedCard = false
-    // The row this message becomes is the row one message became, and names the Dispatch
-    // message a card delivers where the card names one.
-    const { message } = args
-    const stamp: RowStamp =
-      message.kind === "card" && message.dispatchMessageId !== undefined
-        ? { wrote: "message", dispatchMessageId: message.dispatchMessageId }
-        : { wrote: "message" }
-    if (turn === undefined && !prompting) {
-      // Nothing is running: an appended row would be read at the turn's next request, and an
-      // idle session makes none, so the message is the prompt itself and nothing else is
-      // stored for it — a row beside a prompt quoting it put the one message in front of the
-      // model twice (INFRA-1026, handoff v6).
-      const sent = await submitPrompt(
-        engine,
-        args.message.text,
-        args.message.kind === "person",
-        stamp,
-      )
-      if (sent.drop === undefined) return { as: "prompt" }
-      // A card arriving while the host is stopped waits in the conversation instead of
-      // starting a turn. Only a person's own Send may use terminal recovery.
-      if (sent.drop !== HOST_STOPPED || args.message.kind === "person") {
-        return { deny: sent.drop, as: "prompt" }
-      }
-      stoppedCard = true
-    }
-    const answer = await engine.append({ message: { type: "user", content: args.content } })
+    content: ModCallArguments["session.message"]["content"],
+    stamp: RowStamp,
+  ): Promise<
+    | { readonly as: "row"; readonly uuid: string; readonly deny?: undefined }
+    | { readonly deny: string; readonly as: "row"; readonly uuid?: undefined }
+  > => {
+    const answer = await engine.append({ message: { type: "user", content } })
     if (answer.deny !== undefined) return { deny: answer.deny, as: "row" }
     // Claude Code does not re-enter this mod's own `session.append` hook for a row this mod
     // appended, so the row reaches the server's mapper nowhere else and a card delivered into
@@ -462,8 +433,56 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       message: answer.message,
       ...stamp,
     })
-    watched.set(answer.uuid, {
-      message: args.message,
+    return { uuid: answer.uuid, as: "row" }
+  }
+
+  /** Write one message into the session as the session stands now: a row of the turn running,
+   *  or the prompt of a new turn. */
+  const writeMessage = async (
+    engine: WriterHost,
+    args: ModCallArguments["session.message"],
+  ): Promise<ModCallResults["session.message"]> => {
+    const note = noting
+    if (note !== undefined) await note.promise
+    const { message } = args
+    // A status line asks nothing of the model, so it is a row whatever the session is doing: as
+    // a prompt it would start a turn in which the model can do nothing, and an idle session
+    // spends a paid turn on it. The next request of whatever turn comes reads the row, so it is
+    // not watched either, and no prompt at the rows a turn left unread ever quotes it.
+    if (message.kind === "status")
+      return await appendRow(engine, args.content, { wrote: "message" })
+    if (message.kind === "person" && pointing !== undefined) await pointing
+    if (message.kind === "person" && unread().length >= WITHDRAWABLE_MESSAGE_LIMIT) {
+      return {
+        as: "prompt",
+        deny: `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+      }
+    }
+    let stoppedCard = false
+    // The row this message becomes is the row one message became, and names the Dispatch
+    // message a card delivers where the card names one.
+    const stamp: RowStamp =
+      message.kind === "card" && message.dispatchMessageId !== undefined
+        ? { wrote: "message", dispatchMessageId: message.dispatchMessageId }
+        : { wrote: "message" }
+    if (turn === undefined && !prompting) {
+      // Nothing is running: an appended row would be read at the turn's next request, and an
+      // idle session makes none, so the message is the prompt itself and nothing else is
+      // stored for it — a row beside a prompt quoting it put the one message in front of the
+      // model twice (INFRA-1026, handoff v6).
+      const sent = await submitPrompt(engine, message.text, message.kind === "person", stamp)
+      if (sent.drop === undefined) return { as: "prompt" }
+      // A card arriving while the host is stopped waits in the conversation instead of
+      // starting a turn. Only a person's own Send may use terminal recovery.
+      if (sent.drop !== HOST_STOPPED || message.kind === "person") {
+        return { deny: sent.drop, as: "prompt" }
+      }
+      stoppedCard = true
+    }
+    const written = await appendRow(engine, args.content, stamp)
+    if (written.deny !== undefined) return written
+    watched.set(written.uuid, {
+      message,
       at: Date.now(),
       ...(turn === undefined ? {} : { turnId: turn }),
     })
@@ -475,9 +494,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     // yet. Read off the turn alone, this moment missed the dropped prompt, whose row then sat
     // in the watch with its Envoy frame answered (INFRA-1026 review, round five).
     if (turn === undefined && !prompting && !stoppedCard) {
-      pointAtUnread((uuid) => uuid === answer.uuid)
+      pointAtUnread((uuid) => uuid === written.uuid)
     }
-    return { uuid: answer.uuid, as: "row" }
+    return written
   }
 
   /**

@@ -34,6 +34,12 @@ export interface CodexInboxItem {
   readonly cardDispatchMessageId?: string
   /** A take for either a person turn or a card. It never changes inboxContext's wording. */
   readonly take?: TakenMessage
+  /**
+   * True for a status line of the plugin's own, which asks nothing of the model
+   * (`ChannelNotification.status`): only the `PostToolUse` hook takes it, at the next tool call,
+   * and the server never queues it as a turn (`takeInbox`).
+   */
+  readonly status?: true
 }
 
 export type CodexInboxTaker = "hook" | "server"
@@ -140,7 +146,8 @@ export const HOOK_CONTEXT_MAX_BYTES = 8_000
 /**
  * Takes waiting messages for `taker`, oldest first, and answers them. A message another taker
  * renamed first is skipped, as is one whose file cannot be read once taken (it is left in the
- * taker's directory, where nothing reads it again).
+ * taker's directory, where nothing reads it again). The server leaves a status line
+ * (`CodexInboxItem.status`) waiting for the hook.
  *
  * With `maxContextBytes`, it stops at the first message that would take `inboxContext`'s text past
  * that many bytes, and leaves it and every later one waiting, in order, for `codex queue` at the
@@ -163,7 +170,9 @@ export async function takeInbox(
   await mkdir(destination, { recursive: true, mode: 0o700 })
   const taken: { name: string; item: CodexInboxItem }[] = []
   for (const name of names) {
-    if (maxContextBytes !== undefined) {
+    // The server queues what it takes as a turn of its own, and a status line must start none:
+    // it waits for the hook, which hands it to the model at the next tool call.
+    if (maxContextBytes !== undefined || taker === "server") {
       let waitingItem: unknown
       try {
         waitingItem = JSON.parse(await readFile(join(waiting, name), "utf8"))
@@ -171,8 +180,11 @@ export async function takeInbox(
         continue
       }
       if (typeof (waitingItem as CodexInboxItem | null)?.content !== "string") continue
-      const items = [...taken.map(({ item }) => item), waitingItem as CodexInboxItem]
-      if (Buffer.byteLength(inboxContext(items)) > maxContextBytes) break
+      if (taker === "server" && (waitingItem as CodexInboxItem).status === true) continue
+      if (maxContextBytes !== undefined) {
+        const items = [...taken.map(({ item }) => item), waitingItem as CodexInboxItem]
+        if (Buffer.byteLength(inboxContext(items)) > maxContextBytes) break
+      }
     }
     try {
       await rename(join(waiting, name), join(destination, name))

@@ -46,6 +46,7 @@ During a turn, PostToolUse records a take only after its hook output has flushed
 The inbox's `taken/` rename is only a reservation.
 Idle deliveries and the turn-end sweep use `codex queue`; its successful return means stored,
 not consumed.
+A status line (an Envoy inbound outage, or its end) never goes to `codex queue`: it waits in its thread's own inbox for the hook's next tool call, so it starts no turn.
 Before each run, the server keeps the fitted queue argument, with the message's take and its original recipient, in the thread's inbox under `codex-inbox/<encoded-thread>/sent/`.
 It records a take only when a transcript user row holds that argument and a version-7 client id that `codex queue` made during that run.
 A row of the same words typed at the terminal, or written before the run, takes nothing.
