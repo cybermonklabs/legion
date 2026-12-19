@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -27,7 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeProject, ProjectOf: projectPathArtifact,
 		IDs:     v2DocumentIDs(),
-		LoneCRs: loneCRV2CorrectionRule(func(in actorInput) *model.Actor { return in.Actor }),
+		LoneCRs: loneCRActQueryRule,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, actSessionInputRefusal,
 			{Condition: apicode.ArtifactTouched, Code: apicode.ArtifactNotUntouched},
