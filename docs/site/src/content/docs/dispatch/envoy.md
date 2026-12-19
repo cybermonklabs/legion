@@ -324,6 +324,20 @@ the field existed, or during a rollout by a pod of an older build, omit `scope_a
 an ask belonging to no document; subscribers treat it as optional, and the delivery card holds it
 back as bookkeeping alongside `thread_logins` and `references_changed`.
 
+### Which stored messages a reader of these lanes takes
+
+Dispatch's lane (`notifications.dispatch.>`), GitHub's lane (`notifications.github.>`) and each Legion daemon's state lane (`notifications.legion.<token>.state`) have one publisher each, and the grants keep every other user from publishing there.
+The stream can still store a message there that no publisher sent: any user that makes a JetStream API request names its reply subject, and a direct get answers with a stored message of the user's choosing, with the headers `Nats-Stream`, `Nats-Sequence`, `Nats-Subject` and `Nats-Time-Stamp`, or with no header at all when the request asks for none.
+So each reader of these lanes (Dispatch's delivery, job and Legion state intakes, the Legion daemon's issue and repository intakes, and the listener's delivery to sessions) applies a stored message only when it carries none of those four headers, decodes as an envelope whose `topic` is the subject it is stored on, and carries the `Nats-Msg-Id` its publisher puts on that envelope: the dedupe key and the topic (`dispatch-41:notifications.dispatch.issue.OCTO.OCTO-7.comment.created`) for a key that names its event, else the event id and the topic.
+An event sent on two subjects, such as an issue event on its legacy and its project subject, has a copy on each, each with its own topic and its own id.
+A reader acknowledges any other message without applying it and counts it in `envoy_notification_dropped_total{reader,reason}`, the reason being `direct_get_header`, `not_an_envelope`, `subject` or `msg_id`.
+The rule is `github.com/sjawhar/envoy/laneaccept`; `packages/envoy/laneaccept/testdata/notification_reader_cases.json` holds the cases every reader of these lanes, ClickHouse's among them, decides alike.
+
+The stream drops a publish whose `Nats-Msg-Id` it already holds, and any user that may publish a subject it stores, an agent subject among them, could store a message under the id a later publish of these lanes will carry.
+So when the stream answers a publish of these lanes as a duplicate, the publisher reads the copy the stream holds at that sequence: a copy of its own envelope is the earlier publish of the same event, and any other copy is one another user stored.
+Then it publishes the envelope again under the same id followed by `.republish.<sequence>`, at most three times, and fails the publish after that, so its caller sends it again.
+Each republish is counted in `envoy_notification_republished_total{lane}` and logged at WARN with the planted message's subject and sequence.
+
 ## Topics and subscriptions
 
 | Topic | What it is |
