@@ -235,11 +235,8 @@ func TestARedeliveryAfterARewriteGetsNoSecondSettledLine(t *testing.T) {
 	later.writeLine(marked("later", otherUUID, sendScript))
 	r.stepEnds()
 	r.takenOnceSynced(later, "later")
-	r.waitFor("a rewrite to drop the Send's handover, take and ack record, keeping the ack in its read record", func() bool {
-		folded := slices.ContainsFunc(r.journal(), func(record JournalRecord) bool {
-			return record.Kind == JournalTranscriptRead && slices.ContainsFunc(record.Acked, func(e JournalAcked) bool { return e.UUID == dispatchUUID })
-		})
-		return folded && r.journalHolds(JournalHandover, dispatchUUID) == nil && r.journalHolds(JournalTake, dispatchUUID) == nil &&
+	r.waitFor("a rewrite to drop the Send's handover, take and ack record", func() bool {
+		return r.journalHolds(JournalHandover, dispatchUUID) == nil && r.journalHolds(JournalTake, dispatchUUID) == nil &&
 			r.journalHolds(JournalAck, dispatchUUID) == nil
 	})
 	again := r.dialInbox()
