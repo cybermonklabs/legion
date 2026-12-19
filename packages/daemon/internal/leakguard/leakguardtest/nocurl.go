@@ -3,8 +3,11 @@ package leakguardtest
 import "strings"
 
 // NoCurl is the curl path of a test's leak guard unless the test names a stand-in.
-// The path has no file. The guard reports that path, runs no curl and reads no token for it.
-// The guard then continues without curl.
+// The path has no file, so the guard starts no curl: it refuses a read through curl as one it
+// cannot make, names this path and continues without curl.
+// The visibility read checks the path before it reads a token for curl; another caller, such as
+// the fork parent's read (leakguard's Guard.publicParentURL), can read a token before it finds
+// no curl.
 //
 // A failed or bounded REST read through a stand-in gh can otherwise run /usr/bin/curl with a fixture token.
 // That curl sends the token to api.github.com, whose answer would then decide the test.
@@ -40,7 +43,7 @@ const NoGitHub = "file:///nonexistent/legion-test-names-no-github"
 //
 // Pass it as `go build -ldflags <NoNetworkLinked>`.
 // The linker uses only the last -ldflags, so other linked values must share that flag.
-// cmd/legion's TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead checks every build of `legion` in this module's tests.
+// cmd/legion's TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead walks this module's tests for builds of `legion` that lack it.
 const NoNetworkLinked = "-X main.leakguardCurl=" + NoCurl + " -X main.leakguardLsRemoteOrigin=" + NoGitHub
 
 // LegionLinkFlags is the -X flags that cmd/legion's tests and the push step's

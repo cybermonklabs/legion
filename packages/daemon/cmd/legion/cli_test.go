@@ -421,7 +421,7 @@ func TestPassThroughCommandsParseNoFlags(t *testing.T) {
 
 // No guard in these tests reaches the network on its own, in the test binary run as `legion`
 // (TestMain) or in the `legion` these tests build (legionBuild). Its read through curl
-// finds no curl (leakguardtest.NoCurl) and asks for no token. Its read with no credential, `git
+// finds no curl (leakguardtest.NoCurl) and starts none. Its read with no credential, `git
 // ls-remote <origin>/<owner>/<name>.git HEAD`, runs the first git on PATH. Where no test stands in
 // for that git, it is the real one, and the origin is leakguardtest.NoGitHub, which the real git
 // refuses with no network. So a row that stands in for neither gets a refusal that names them, and
@@ -453,7 +453,8 @@ func TestNoGuardOfTheseTestsReachesTheNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	const unserved, served = "other-owner/invented-repo", "acme/widgets"
-	tlsTimeout := "case \" $* \" in *\" --include \"*) echo 'Get \"https://api.github.com/repos/" + served + "\": net/http: TLS handshake timeout' >&2; exit 1;; esac\n"
+	tlsTimeout := ghStandInHelp(help) + "case \" $* \" in\n" + ghVisibilityReadArgv + ")\n" +
+		"  echo 'Get \"https://api.github.com/repos/" + served + "\": net/http: TLS handshake timeout' >&2\n  exit 1;;\nesac\nexit 0\n"
 	for _, legion := range []struct {
 		name string
 		// path is the program the gh wrapper runs as `legion gh`, and env what it runs with
@@ -498,13 +499,13 @@ func TestNoGuardOfTheseTestsReachesTheNetwork(t *testing.T) {
 		} {
 			for _, tc := range []struct {
 				name, slug string
-				// stub is what the stand-in gh runs before the visibility answer every stand-in gh
-				// gives (ghStandInPrefix).
+				// stub is the whole stand-in gh: ghStandInPrefix's, which answers every visibility
+				// read, unless the case fails those reads.
 				stub string
 				// says is what the refusal names beside ls-remote's.
 				says []string
 			}{
-				{name: "an unserved owner's repository", slug: unserved},
+				{name: "an unserved owner's repository", slug: unserved, stub: ghStandInPrefix(help)},
 				{name: "gh fails its TLS handshake", slug: served, stub: tlsTimeout, says: []string{"there is no curl at " + leakguardtest.NoCurl}},
 			} {
 				if tc.slug == unserved && !command.unserved {
@@ -513,7 +514,7 @@ func TestNoGuardOfTheseTestsReachesTheNetwork(t *testing.T) {
 				t.Run(legion.name+": "+command.name+": "+tc.name, func(t *testing.T) {
 					program := legion.path(t)
 					stub := filepath.Join(t.TempDir(), "gh")
-					if err := execfile.Write(stub, []byte(strings.Replace(ghStandInPrefix(help), "#!/bin/sh\n", "#!/bin/sh\n"+tc.stub, 1)), 0o700); err != nil {
+					if err := execfile.Write(stub, []byte(tc.stub), 0o700); err != nil {
 						t.Fatal(err)
 					}
 					wrappers, calls := t.TempDir(), filepath.Join(t.TempDir(), "git-calls")
