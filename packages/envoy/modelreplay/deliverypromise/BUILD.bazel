@@ -47,6 +47,7 @@ step_test(
     ],
     deadline = 1500,
     tags = [
+        "cpu:4",  # the model uses all four runner CPUs; competing models exceed its 5-minute limit
         "exclusive",
         "no-sandbox",
         "requires-network",
@@ -81,6 +82,7 @@ step_test(
     ],
     deadline = 1500,
     tags = [
+        "cpu:4",  # the model uses all four runner CPUs; competing models exceed its 5-minute limit
         "exclusive",
         "no-sandbox",
         "requires-network",
@@ -115,6 +117,7 @@ step_test(
     ],
     deadline = 1500,
     tags = [
+        "cpu:4",  # the model uses all four runner CPUs; competing models exceed its 5-minute limit
         "exclusive",
         "no-sandbox",
         "requires-network",
@@ -149,6 +152,7 @@ step_test(
     ],
     deadline = 1500,
     tags = [
+        "cpu:4",  # the model uses all four runner CPUs; competing models exceed its 5-minute limit
         "exclusive",
         "no-sandbox",
         "requires-network",
@@ -184,6 +188,7 @@ step_test(
     ],
     deadline = 1500,
     tags = [
+        "cpu:4",  # the model uses all four runner CPUs; competing models exceed its 5-minute limit
         "exclusive",
         "no-sandbox",
         "requires-network",
@@ -219,6 +224,7 @@ step_test(
     ],
     deadline = 1500,
     tags = [
+        "cpu:4",  # the model uses all four runner CPUs; competing models exceed its 5-minute limit
         "exclusive",
         "no-sandbox",
         "requires-network",
@@ -253,6 +259,7 @@ step_test(
     ],
     deadline = 1500,
     tags = [
+        "cpu:4",  # the model uses all four runner CPUs; competing models exceed its 5-minute limit
         "exclusive",
         "no-sandbox",
         "requires-network",
