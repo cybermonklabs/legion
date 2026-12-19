@@ -5,11 +5,11 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 
 # Two jobs on a schedule: the full browser lane, and the re-record of the stubbed layer's
 # recordings. The full lane - all eight parallel projects, the three `-alone` ones, the three stub
-# ones and the two-process job - runs on main's tip through .github/workflows/dispatch-browser.yaml,
-# which holds every step, and this workflow is that file's one caller. ci.yaml runs the browser
-# suite's tests as Bazel targets in its test-browser legs, wherever a change reaches them
-# (.github/ci-notes/dispatch-browser.md). The re-record job's own head, below, says what it guards
-# and why it is here rather than in a file of its own.
+# ones, the nesting-layout project and the two-process job - runs on main's tip through
+# .github/workflows/dispatch-browser.yaml, which holds every step, and this workflow is that
+# file's one caller. ci.yaml runs the browser suite's tests as Bazel targets in its test-browser
+# legs, wherever a change reaches them (.github/ci-notes/dispatch-browser.md). The re-record job's
+# own head, below, says what it guards and why it is here rather than in a file of its own.
 #
 # What a red run does, and what it does not. The run fails, and its merged report, every leg's
 # blob and the failed legs' traces are artifacts of that run; GitHub's "Events that trigger
