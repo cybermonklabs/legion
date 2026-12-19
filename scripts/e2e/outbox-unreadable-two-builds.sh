@@ -3,7 +3,8 @@
 # that an earlier build reads the database this checkout migrated. A row a newer build wrote, of a
 # kind, a crit name or an enumerated value this build does not know, stays unclaimed, unretried
 # and unchanged, holds only its own lane, and is logged once and counted by kind, while every other
-# lane runs. The build before this change retries such a row with no end.
+# lane runs, and a row that carries only a key no crit names runs as any row does. The build before
+# this change retries each such row with no end.
 #
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/outbox-unreadable-two-builds.sh --base-commit <rev>
@@ -45,13 +46,15 @@
 #                          rows it reads, and this checkout's daemon boots on them
 #                          (TestOutboxUnreadableRows): it serves, leaves every unreadable row and
 #                          the row behind it unrun with no attempt and no lease, runs the other
-#                          lanes, logs one line for each unreadable row and counts them by kind. It
-#                          must pass.
-#   base-retries           the base's driver over the same rows (TestOutboxUnreadableRows). It must
-#                          fail, and its step crit-row-unread must fail at row-4-attempts with 3
-#                          attempts or more: the base decodes strictly and retries the notice whose
-#                          crit names a key it does not know. Its other steps are printed as they
-#                          came.
+#                          lanes, finishes the notice that carries a key no crit names, logs one
+#                          line for each unreadable row and counts them by kind. It must pass.
+#   base-retries           the base's driver over the same rows, with that notice written again
+#                          (TestOutboxUnreadableRows). It must fail, its step crit-row-unread must
+#                          fail at row-4-attempts with 3 attempts or more, and its step
+#                          unknown-field-runs at row-7-runs with 3 attempts or more: the base
+#                          decodes strictly and retries with no end the notice whose crit names a
+#                          key it does not know and the notice that carries a key it does not
+#                          know. Its other steps are printed as they came.
 #
 # The run's last line is `outbox unreadable two builds e2e: PASS|FAIL ...`, printed through
 # lib/run-verdict.sh. Exit 2 is an input the run refuses; exit 1 is every other failure.
@@ -239,7 +242,17 @@ attempts=$(grep -m1 -oE 'row-4-attempts: row [0-9]+ has [0-9]+ attempts' "$proof
   fail "the failure at row-4-attempts names no count of attempts; see $proof"
 [ "$attempts" -ge 3 ] || fail "row 4 has $attempts attempts over $base_sha, want 3 or more: the base did not retry it with no end"
 note "$line: row 4 has $attempts attempts"
-as_it_came=$(grep -E '^(ok|FAIL) ' "$proof" | grep -v -E '^(ok|FAIL) crit-row-unread ' || true)
+line=$(grep -m1 -E '^FAIL unknown-field-runs at ' "$proof") ||
+  fail "unknown-field-runs passed over $base_sha; it was to fail at row-7-runs"
+case "$line" in
+  "FAIL unknown-field-runs at row-7-runs ("*) ;;
+  *) fail "unknown-field-runs failed over $base_sha elsewhere than at row-7-runs: $line" ;;
+esac
+attempts=$(grep -m1 -oE 'row-7-runs: row [0-9]+ stands with [0-9]+ attempts' "$proof" | awk '{print $(NF-1)}') ||
+  fail "the failure at row-7-runs names no count of attempts; see $proof"
+[ "$attempts" -ge 3 ] || fail "row 7 has $attempts attempts over $base_sha, want 3 or more: the base did not retry it with no end"
+note "$line: row 7 has $attempts attempts"
+as_it_came=$(grep -E '^(ok|FAIL) ' "$proof" | grep -v -E '^(ok|FAIL) (crit-row-unread|unknown-field-runs) ' || true)
 while IFS= read -r came; do
   [ -z "$came" ] || note "as it came: $came"
 done <<<"$as_it_came"
