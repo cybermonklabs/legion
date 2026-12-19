@@ -445,12 +445,17 @@ theorem eventKeeps_pullRequest_of
         refine hK _ ?_
         unfold applyOnMain
         exact (hmove P _ _ _ _ _ h2 hlt hst).fr (fr_task _ _ _ rfl)
-      · -- the held completion's end as a refusal: the task entered again at its place
+      · -- the held completion's end as a refusal of a task whose steps have not passed (held-end-on-gate 184676bd):
+        -- the task, running, is entered again at its place
+        rename_i hgate _
         refine hK _ ?_
         obtain ⟨hrp, hok⟩ := standing_implementing hst
         rcases hrp with hrun | hpass
         · exact endHold_keeps h1 hlt hrun hok _ _
-        · sorry -- PORT: held-end defect, endHold of a passed task, pending Main's fix
+        · have hsp : stepsPassed (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = true := by
+            simp only [stepsPassed, hpass, beq_self_eq_true, Bool.true_or]
+          rw [hsp] at hgate
+          simp at hgate
     · exact hK _ h1
   · split
     · split
@@ -468,7 +473,7 @@ theorem eventKeeps_pullRequest_of
 /-- info: 'Workflow.ProgressEvents.endHold_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms endHold_keeps
 /--
-info: 'Workflow.ProgressEvents.eventKeeps_pullRequest_of' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+info: 'Workflow.ProgressEvents.eventKeeps_pullRequest_of' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms eventKeeps_pullRequest_of
 
