@@ -20,8 +20,9 @@ import (
 )
 
 // referencesAtBase is where TestReferencesWithoutTheNewRouteAnswerAsTheBase's answers are
-// committed, from this package's directory: the answers the routes gave at commit 62547fb3.
-var referencesAtBase = filepath.Join("testdata", "references-at-62547fb3")
+// committed, from this package's directory: the answers the routes gave at the commit they were
+// last captured at (referencesBaseCapture).
+var referencesAtBase = filepath.Join("testdata", "references-base")
 
 // referencesBaseEpoch is the instant before the seed's first write: write n of the seed holds
 // the instant n minutes after it (stampSeedWrite). referencesBaseUnstamped is after every such
@@ -80,14 +81,14 @@ func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Ti
 }
 
 // TestReferencesWithoutTheNewRouteAnswerAsTheBase holds the four routes that read a node's links
-// through refs' readEdgeRows to the answers they gave at commit 62547fb3, which
-// testdata/references-at-62547fb3 holds: GET /api/v1/references and GET /api/v2/references of an
-// issue, each without and with `Dispatch-Trees: 1`, and GET /api/v1/artifacts/{id}/references and
-// GET /api/v2/artifacts/{id}/references of a document that cites the issue. Each answer's body is
-// the file's, byte for byte: the file is the body indented, and the comparison reads it compacted
-// again. -update (updateFixtures) writes the files. The answers are the base's: they are captured
-// with this file copied into a checkout of the commit the change merges onto, by the command
-// referencesBaseCapture names, and a change that moves none of them leaves them as they are.
+// through refs' readEdgeRows to the answers testdata/references-base holds: GET /api/v1/references
+// and GET /api/v2/references of an issue, each without and with `Dispatch-Trees: 1`, and GET
+// /api/v1/artifacts/{id}/references and GET /api/v2/artifacts/{id}/references of a document that
+// cites the issue. Each answer's body is the file's, byte for byte: the file is the body indented,
+// and the comparison reads it compacted again. -update (updateFixtures) writes the files. A change
+// that must keep the answers captures them again at its own merge base, whose code alone gives
+// them, and a change that means to change one captures them at its own head and says so in its
+// pull request, each as referencesBaseCapture says.
 //
 // The seed is one issue, ACME-1, and a link into it of each kind the routes list: a child
 // (child_of), an issue it blocks (blocked_by), its spec (attached_to), two blocks of a document
@@ -268,7 +269,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		}
 		want, err := os.ReadFile(path)
 		if err != nil {
-			t.Errorf("%s: GET %s as %s has no committed answer, which %s writes at the base: %v", read.name, read.target, read.login, referencesBaseCapture, err)
+			t.Errorf("%s: GET %s as %s has no committed answer: %v; %s", read.name, read.target, read.login, err, referencesBaseCapture)
 			continue
 		}
 		var compacted bytes.Buffer
@@ -277,12 +278,16 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		}
 		compacted.WriteByte('\n')
 		if !bytes.Equal(compacted.Bytes(), got) {
-			t.Errorf("%s differs from the answer this run got; where the change is meant, capture the answers again at the base with %s:\n%s", path, referencesBaseCapture, indented.Bytes())
+			t.Errorf("%s differs from the answer this run got; %s:\n%s", path, referencesBaseCapture, indented.Bytes())
 		}
 	}
 }
 
-// referencesBaseCapture is the command that writes testdata/references-at-62547fb3, run in
-// packages/envoy of a checkout of commit 62547fb3 with this file copied into the package: the
-// answers are the base's, which only the base's code gives.
-const referencesBaseCapture = "go test ./internal/dispatch/api/ -run '^TestReferencesWithoutTheNewRouteAnswerAsTheBase$' -update -count=1"
+// referencesBaseCapture is how the answers in testdata/references-base are captured, which each
+// failure of TestReferencesWithoutTheNewRouteAnswerAsTheBase names.
+const referencesBaseCapture = "a change that must keep these answers captures them again at its own merge base: " +
+	"copy internal/dispatch/api/references_base_test.go and internal/dispatch/api/testdata/references-base " +
+	"into a worktree of the merge base, run " +
+	"`go test ./internal/dispatch/api/ -run '^TestReferencesWithoutTheNewRouteAnswerAsTheBase$' -update -count=1` " +
+	"in its packages/envoy, and copy the directory back; a change that means to change an answer captures them " +
+	"with the same command at its own head and says so in its pull request"
