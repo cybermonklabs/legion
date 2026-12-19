@@ -272,7 +272,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 
 	// ── This head, the step held. ──
 	held := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
+		Env: map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
 	held.waitHealthy(t)
 	if member, present := healthzMembers(t, held)["decisions_step_owed"]; present {
 		t.Fatalf("/healthz answers decisions_step_owed %v while the step is held, want no such member", member)
@@ -346,7 +346,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 
 	// ── This head, unheld: the step converts the document. ──
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL": "100ms"}})
+		Env: map[string]string{"DISPATCH_TEST_DECISIONS_STEP_INTERVAL": "100ms"}})
 	// The unheld boot runs the step's first phase before it serves, over every row the base release
 	// wrote, so it takes longer than a held boot does; the wait for it has no bound of its own.
 	current.waitHealthy(t)
@@ -427,7 +427,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	// Keep the step stopped while the routes run, so it cannot repair a write before the census.
 	stopProcess(t, current)
 	current = startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
+		Env: map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
 	current.waitHealthy(t)
 	if member, present := healthzMembers(t, current)["decisions_step_owed"]; present {
 		t.Fatalf("/healthz answers decisions_step_owed %v while the step is held for the route checks, want no such member", member)

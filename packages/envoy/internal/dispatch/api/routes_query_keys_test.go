@@ -2,6 +2,7 @@ package api
 
 import (
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -75,7 +77,7 @@ var queryKeysReadThroughAHelper = []string{
 
 func TestEveryQueryKeyAHandlerReadsIsNamedByItsParameters(t *testing.T) {
 	t.Parallel()
-	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	routes := (&server{deps: everyRouteDeps()}).routes()
 	namedByFile, namedAnywhere := queryKeysNamedByShapes(t, routes)
 
 	var unresolved []string
@@ -162,7 +164,7 @@ func queryKeysNamedByShapes(t *testing.T, routes []apiRoute) (map[string]namedKe
 	for _, declaration := range routeRegistry {
 		declared[declaration.Method+" "+declaration.Pattern] = declaration.Handler
 		if declaration.TestHook {
-			declared[declaration.Method+" "+testHookV2Pattern(declaration.Pattern)] = declaration.Handler
+			declared[declaration.Method+" "+hookV2Pattern(declaration.Pattern)] = declaration.Handler
 		}
 	}
 	byFile := map[string]namedKeys{}
@@ -235,20 +237,28 @@ func tagsOf(value any, tag string) []string {
 	return keys
 }
 
-// goFilesOfThisPackage is the name of each non-test Go file of the package, in the directory the
-// test runs in. It globs *.go, the files its readers check: a Go test's data holds every file of
-// its package but the BUILD file and the top-level documents (bazel/go/defs.bzl, test_files).
+// buildGoFiles lists the non-test Go files that this build compiles, once per test binary: the
+// files of the directory the test runs in, which a Go test's data fills with every file of its
+// package but the BUILD file and the top-level documents (bazel/go/defs.bzl, test_files), less the
+// files whose build constraints this build's tags (buildTags) leave out. The api package has no
+// cgo files.
+var buildGoFiles = sync.OnceValues(func() ([]string, error) {
+	thisBuild := build.Default
+	thisBuild.BuildTags = strings.Fields(buildTags)
+	pkg, err := thisBuild.ImportDir(".", 0)
+	if err != nil {
+		return nil, err
+	}
+	return pkg.GoFiles, nil
+})
+
+// goFilesOfThisPackage is the name of each non-test Go file this build compiles (buildGoFiles),
+// the files its readers check.
 func goFilesOfThisPackage(t *testing.T) []string {
 	t.Helper()
-	names, err := filepath.Glob("*.go")
+	files, err := buildGoFiles()
 	if err != nil {
-		t.Fatalf("glob this package's Go files: %v", err)
-	}
-	var files []string
-	for _, name := range names {
-		if !strings.HasSuffix(name, "_test.go") {
-			files = append(files, name)
-		}
+		t.Fatalf("read this package's Go files: %v", err)
 	}
 	if len(files) == 0 {
 		t.Fatal("UNKNOWN: no non-test Go file of this package is in the directory the test runs in, so its readers would check nothing")

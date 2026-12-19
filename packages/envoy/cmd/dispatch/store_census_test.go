@@ -48,6 +48,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -266,8 +267,10 @@ func baseBuild(t *testing.T) string {
 // with `git archive` into a directory of this test's own, so the build is that commit's and not
 // this working copy's. The binary is stamped with that commit as the image build stamps one,
 // `-ldflags "-X main.buildCommit=<commit>"`, so the process registers and reports the build it is
-// (processes.Live reads two unstamped builds as one fleet). The directory and the binary go when
-// the test ends, so every run extracts and builds again, which is about a minute.
+// (processes.Live reads two unstamped builds as one fleet). A tree that holds the testhooks tag
+// (treeHoldsTestHooks) is built with it too, as dispatchd-test, and one from before it with no
+// tag, as its own launchers built it. The directory and the binary go when the test ends, so every
+// run extracts and builds again, which is about a minute.
 func baseBuildOf(t *testing.T, commit, variable string) string {
 	t.Helper()
 	root := gitOutput(t, ".", "rev-parse", "--show-toplevel")
@@ -305,6 +308,36 @@ func baseBuildOf(t *testing.T, commit, variable string) string {
 	binary := cmdtest.BuildCommand(t, command)
 	t.Logf("the older build is %s, from %s, the commit %s names, stamped with that commit", binary, commit, variable)
 	return binary
+}
+
+// testHooksBuildLine is a //go:build line that names the testhooks tag, alone or with others.
+var testHooksBuildLine = regexp.MustCompile(`^//go:build .*\btesthooks\b`)
+
+// treeHoldsTestHooks is the rule every launcher that may build an older commit applies
+// (packages/envoy/scripts/build-dispatch-build.sh says so): a tree holds the testhooks tag when its
+// cmd/dispatch, under envoyDir, holds a .go file whose //go:build line names testhooks. Each file is
+// read up to its package clause, where a build constraint ends.
+func treeHoldsTestHooks(t *testing.T, envoyDir string) bool {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(envoyDir, "cmd", "dispatch", "*.go"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("list the Go files of %s/cmd/dispatch: %d files, %v", envoyDir, len(files), err)
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		for line := range strings.Lines(string(data)) {
+			if strings.HasPrefix(line, "package ") {
+				break
+			}
+			if testHooksBuildLine.MatchString(strings.TrimRight(line, "\r\n")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func gitOutput(t *testing.T, dir string, args ...string) string {
@@ -1260,7 +1293,7 @@ type kindCensus struct {
 	addressesPastBound int64
 }
 
-// runStoreCensus runs `envoy-dispatch census --store` on this build and answers what it printed,
+// runStoreCensus runs `dispatchd-test census --store` on this build and answers what it printed,
 // one entry per kind. A census that refuses fails the run, with its whole report.
 func runStoreCensus(t *testing.T, databaseURL string) []kindCensus {
 	t.Helper()

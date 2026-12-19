@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -19,7 +21,7 @@ import (
 // commit, while stop answers true: its transaction rolls back having written nothing into the
 // room, so the document still owes the settlement (settleRoomWithin).
 func stopSettlementShort(service *Service, room string, stop func() bool) {
-	service.afterSettleVersionWrite = func(settled string) error {
+	service.settleSeams.afterSettleVersionWrite = func(settled string) error {
 		if settled == room && stop() {
 			return errors.New("injected settlement stop")
 		}
@@ -47,7 +49,7 @@ func newSettleRetryService(t *testing.T, fake *clocktest.Fake) (*Service, string
 	deps.Settle, deps.Clock = time.Hour, fake
 	service := newSeamService(t, deps)
 	service.SetFormGate(formKept)
-	service.compactions.pause(context.Background())
+	service.compactions.hold(context.Background())
 	return service, artifactID
 }
 
@@ -112,7 +114,7 @@ func TestSettlingAnIssuesDocumentsRetriesASettlementThatStoppedShort(t *testing.
 	settled := settleInBackground(t, service)
 	passRetryPause(t, fake, 1, settled)
 	err := testwait.Receive(t, "settling the issue's documents to return after its second attempt", settled)
-	service.afterSettleVersionWrite, service.afterSettleWarm = nil, nil
+	service.settleSeams.afterSettleVersionWrite, service.afterSettleWarm = nil, nil
 	if err != nil {
 		t.Fatalf("settle the issue's documents: %v", err)
 	}
@@ -160,7 +162,7 @@ func TestSettlingAnIssuesDocumentsGivesUpOnASettlementThatNeverLands(t *testing.
 		passRetryPause(t, fake, attempt, settled)
 	}
 	err := testwait.Receive(t, "settling the issue's documents to give up after its last attempt", settled)
-	service.afterSettleVersionWrite, service.afterSettleWarm = nil, nil
+	service.settleSeams.afterSettleVersionWrite, service.afterSettleWarm = nil, nil
 	if err == nil {
 		t.Fatal("settling a document whose settlement never lands succeeded")
 	}

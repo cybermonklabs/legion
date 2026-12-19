@@ -8,7 +8,6 @@ import (
 	"go/ast"
 	"go/token"
 	"io"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -205,34 +204,6 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 		case authPublic, authAny, authBearer:
 		default:
 			t.Fatalf("route %q has auth %q", key, route.Auth)
-		}
-	}
-	// The table with the test hooks is this one and the hooks, each by name at its /api/v1 path
-	// and at its /api/v2/_test path, so a table that loses one row and gains another fails naming
-	// both, where a count of its rows would pass.
-	hooked := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-		hooked[route.Method+" "+route.Pattern] = true
-	}
-	want := slices.Concat(slices.Collect(maps.Keys(seen)), testHookNamesAt(apiV1), testHookNamesAt(apiV2))
-	requireRouteNames(t, "the table mounted with Deps.TestHooksEnabled", hooked, want)
-}
-
-// requireRouteNames fails t naming each route of want that got, the routes what names, does not
-// hold, and each route got holds that want does not, so a set that loses one route and gains
-// another fails naming both.
-func requireRouteNames(t *testing.T, what string, got map[string]bool, want []string) {
-	t.Helper()
-	wanted := make(map[string]bool, len(want))
-	for _, name := range want {
-		wanted[name] = true
-		if !got[name] {
-			t.Errorf("%s: no %s", what, name)
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(got)) {
-		if !wanted[name] {
-			t.Errorf("%s: %s, which the list does not name", what, name)
 		}
 	}
 }
@@ -552,7 +523,7 @@ func TestTheInboxRouteDescriptionStatesTheRule(t *testing.T) {
 // ID with no id to name, fails on each.
 func TestEveryIDRouteIsNamed(t *testing.T) {
 	t.Parallel()
-	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	routes := (&server{deps: everyRouteDeps()}).routes()
 	if undecided := undecidedIDRoutes(routes); len(undecided) > 0 {
 		t.Fatalf("%d route(s) whose id the prefix layer cannot decide:\n%s", len(undecided), strings.Join(undecided, "\n"))
 	}

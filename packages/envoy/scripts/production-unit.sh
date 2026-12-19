@@ -6,14 +6,27 @@
 # The files are the difference of the two builds' test files, as go list reads each constraint
 # (`!testhooks`, `!(testhooks)` and any other spelling alike). The run list is every top-level
 # test those files declare, read from their source, so a test whose name a tagged twin also
-# declares runs too. The pass check reads the run's events by field (jq): each listed test must
-# report its own top-level pass. A tree with no such file fails as a read of nothing, and a
-# go list or go test that fails fails the unit.
+# declares runs too. An argument <package directory>:<test> names a production-path test that
+# both builds compile and that must also pass untagged; it joins its package's list. The pass
+# check reads the run's events by field (jq): each listed test must report its own top-level pass,
+# so a named test no package declares fails it. A tree with no such file and no named test fails
+# as a read of nothing, and a go list or go test that fails fails the unit.
 #
 # Run from the module's root: //packages/envoy:production_unit runs it in packages/envoy's tree,
 # and scripts/production-unit.test.sh over fixture modules.
 set -euo pipefail
 shopt -s inherit_errexit
+
+declare -A required=()
+for arg in "$@"; do
+  if [[ "$arg" != ./*:Test* ]]; then
+    echo "production-unit: $arg is no <package directory>:<test>, such as ./internal/dispatch/pmdoc:TestName" >&2
+    exit 2
+  fi
+  # The directory as go list names it, the key the untagged-only files below take.
+  dir=$(go list -f '{{.Dir}}' "${arg%%:*}")
+  required["$dir"]+=" ${arg#*:}"
+done
 
 # test_files [go list flags...]: "<package directory> <test file>" for each test file of the
 # module's packages in that build, one a line, sorted.
@@ -23,12 +36,11 @@ test_files() {
 untagged=$(test_files)
 tagged=$(test_files -tags testhooks)
 mapfile -t only < <(LC_ALL=C comm -23 <(printf '%s\n' "$untagged") <(printf '%s\n' "$tagged") | { grep . || true; })
-if [ "${#only[@]}" -eq 0 ]; then
-  echo "production-unit: UNKNOWN: no test file is in the untagged build alone, so it judged nothing" >&2
+if [ "${#only[@]}" -eq 0 ] && [ "${#required[@]}" -eq 0 ]; then
+  echo "production-unit: UNKNOWN: no test file is in the untagged build alone and no test is named, so it judged nothing" >&2
   exit 1
 fi
 
-declare -A required=()
 for entry in "${only[@]}"; do
   dir=${entry% *}
   names=$(sed -nE 's/^func (Test[A-Za-z0-9_]*)\([A-Za-z0-9_]+ \*testing\.T\).*/\1/p' "$dir/${entry##* }")

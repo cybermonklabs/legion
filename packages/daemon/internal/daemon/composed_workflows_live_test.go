@@ -127,7 +127,7 @@ func composedReaders(t *testing.T) {
 	// changes no schema declaration, and is never enabled in a production process.
 	r.scratch.stop()
 	original := append([]string(nil), r.scratch.env...)
-	r.scratch.env = append(r.scratch.env, "DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1")
+	r.scratch.env = append(r.scratch.env, "DISPATCH_TEST_CREATE_STAGED=1")
 	r.scratch.start()
 	token := r.mintPersonalToken("composed-reader", "person")
 	shell := cliShell{t: t, dir: t.TempDir(), session: "composed-reader", base: r.baseURL, token: token}
@@ -314,7 +314,7 @@ func composedReaders(t *testing.T) {
 	composedCapture(t, "readers-previous-cli.json", map[string]any{"exit": code, "stdout": string(out.stdout), "stderr": string(out.stderr)})
 	composedCapture(t, "readers-complete.json", map[string]any{
 		"case": "readers", "complete": true, "reader_schema": schema.Version, "creatable_since": schema.Version + 1,
-		"writer":            "same testhooks server binary with DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CREATE_STAGED=1",
+		"writer":            "same testhooks server binary with DISPATCH_TEST_CREATE_STAGED=1",
 		"previous_producer": composedPinnedWriter, "execution_writers": false,
 		"database_created_by":                composedPinnedWriter,
 		"previous_readers_on_current_server": []string{"dispatch doc-read", "dispatch doc-read --blocks", "daemon dispatch.PlanDocument"},

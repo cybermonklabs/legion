@@ -3,6 +3,8 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 go_library(
     name = "session",
     srcs = [
+        "bucket_wrap_nohooks.go",
+        "bucket_wrap_testhooks.go",
         "claim.go",
         "delete.go",
         "expiry.go",
@@ -46,7 +48,7 @@ go_test(
         "callers_loss_recovery_test.go",
         "change_test.go",
         "claim_refresh_one_read_test.go",
-        "claim_test.go",
+        "claim_testhooks_test.go",
         "delete_copy_behind_test.go",
         "delete_leader_lost_test.go",
         "expiry_test.go",

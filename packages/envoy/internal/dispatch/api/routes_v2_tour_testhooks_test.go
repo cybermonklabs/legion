@@ -130,7 +130,7 @@ func TestV2RouteTour(t *testing.T) {
 		// The route table the tour's server mounts: routes() of a server with its test hooks in, which
 		// needs no store or tour, as the package's other tests of the table read it.
 		routes := map[string]bool{}
-		for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		for _, route := range (&server{deps: Deps{TestHooks: TestHooks{Enabled: true}}}).routes() {
 			if route.v2Bound() {
 				routes[route.Method+" "+route.Pattern] = true
 			}

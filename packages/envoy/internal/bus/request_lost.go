@@ -225,15 +225,6 @@ func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFu
 	return bounded, func() { cancel(nil) }
 }
 
-// lifeEndGateForTest runs the client's lifeEndGate test hook, when one is set, right before a
-// watch ends its request at the loss of its connection (bound). Nothing outside a test sets it. A
-// watch of a connection no client owns (RequestConfirmedOnConn) has a nil client, and runs none.
-func (c *Client) lifeEndGateForTest() {
-	if c != nil && c.lifeEndGate != nil {
-		c.lifeEndGate()
-	}
-}
-
 // lostWithConnection reports whether ctx, a context bound returned, ended because the request it
 // watched was lost with its connection.
 func lostWithConnection(ctx context.Context) bool {

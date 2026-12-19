@@ -2,7 +2,11 @@
 
 package bus
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	"github.com/nats-io/nats.go"
+)
 
 // firstConnectGate holds the channel the first-connect callback of a client that connects in the
 // background waits on, once it has recorded the connection's report for the connected flag
@@ -75,3 +79,21 @@ func (c *Client) streamReadStepForTest(step streamReadStep) {
 // answer where that wait reads it, and once the wait has taken a report, so a test can choose
 // which of the two the wait takes first. Only tests set it.
 var streamReadStepHook atomic.Pointer[func(*Client, streamReadStep)]
+
+// afterInstallForTest runs the client's afterInstall test hook, when one is set, once an install
+// has set the connected flag and let go of c.mu: the moment a connection event can land after the
+// install. Nothing outside a test sets it.
+func (c *Client) afterInstallForTest(nc *nats.Conn) {
+	if c.afterInstall != nil {
+		c.afterInstall(nc)
+	}
+}
+
+// lifeEndGateForTest runs the client's lifeEndGate test hook, when one is set, right before a
+// watch ends its request at the loss of its connection (bound). Nothing outside a test sets it. A
+// watch of a connection no client owns (RequestConfirmedOnConn) has a nil client, and runs none.
+func (c *Client) lifeEndGateForTest() {
+	if c != nil && c.lifeEndGate != nil {
+		c.lifeEndGate()
+	}
+}

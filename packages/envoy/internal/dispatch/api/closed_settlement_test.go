@@ -2,16 +2,12 @@ package api
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -145,27 +141,6 @@ func issueAskCount(t *testing.T, database *store.Store, issue string) int {
 		t.Fatalf("count the asks of %s: %v", issue, err)
 	}
 	return count
-}
-
-// recordedAskAuthor is the author doc_ask_block_authors records for document's ask block
-// blockID, and whether it records one.
-func recordedAskAuthor(t *testing.T, database *store.Store, document, blockID string) (model.Actor, bool) {
-	t.Helper()
-	var raw []byte
-	err := database.Pool.QueryRow(context.Background(), `
-		select actor from doc_ask_block_authors where artifact_id = $1 and block_id = $2
-	`, document, blockID).Scan(&raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return model.Actor{}, false
-	}
-	if err != nil {
-		t.Fatalf("read the recorded author of block %s: %v", blockID, err)
-	}
-	var actor model.Actor
-	if err := json.Unmarshal(raw, &actor); err != nil {
-		t.Fatalf("decode the recorded author of block %s: %v", blockID, err)
-	}
-	return actor, true
 }
 
 // documentOwesSettlement is whether document has a pending-settlement row. A read that starts

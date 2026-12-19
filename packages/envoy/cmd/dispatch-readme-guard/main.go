@@ -18,6 +18,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -27,11 +28,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 )
 
 const readme = "packages/envoy/cmd/dispatch/README.md"
+
+// testHooksDocument is the test hooks' OpenAPI document, whose committed entries hold the hook
+// routes a tree's dispatchd-test serves: neither public document a build prints lists them.
+const testHooksDocument = "packages/contracts/schemas/dispatch-openapi-test-hooks.json"
 
 const (
 	kindSetting     = "setting"
@@ -278,12 +286,97 @@ func buildDispatchBinaries(root, revision, out string, command commandRunner) (e
 			return commandError("check out commit "+revision, detail, code)
 		}
 	}
-	_, detail, code := command(filepath.Join(tree, "packages/envoy"), "go", "build", "-o", out, "./cmd/dispatch")
+	tagged, err := treeHoldsTestHooks(tree)
+	if err != nil {
+		return fmt.Errorf("read the build constraints of %s: %w", filepath.Base(out), err)
+	}
+	// A tree that holds the testhooks tag is built as dispatchd-test, so its settings list the
+	// DISPATCH_TEST_* settings its test hooks take, as a tree from before the tag lists them untagged.
+	args := []string{"build"}
+	if tagged {
+		args = append(args, "-tags", "testhooks")
+	}
+	args = append(args, "-o", out, "./cmd/dispatch")
+	_, detail, code := command(filepath.Join(tree, "packages/envoy"), "go", args...)
 	if code != 0 {
 		return commandError("build "+filepath.Base(out)+" envoy-dispatch", detail, code)
 	}
+	return copyTestHookEntries(tree, out)
+}
+
+var testHooksBuildLine = regexp.MustCompile(`^//go:build (.*[^[:alnum:]_.])?testhooks([^[:alnum:]_.]|$)`)
+
+// treeHoldsTestHooks uses the tag rule in packages/envoy/scripts/build-dispatch-build.sh: the tree
+// holds the tag when a Go file of its packages/envoy/cmd/dispatch names testhooks in its build line.
+// Build constraints end at the package clause, so the rest of each file is not read.
+func treeHoldsTestHooks(tree string) (bool, error) {
+	directory := filepath.Join(tree, "packages/envoy/cmd/dispatch")
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return false, err
+	}
+	files := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+			continue
+		}
+		files++
+		tagged, err := fileHoldsTestHooks(filepath.Join(directory, entry.Name()))
+		if err != nil || tagged {
+			return tagged, err
+		}
+	}
+	if files == 0 {
+		return false, fmt.Errorf("%s has no Go files", directory)
+	}
+	return false, nil
+}
+
+func fileHoldsTestHooks(path string) (bool, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "package ") {
+			break
+		}
+		if testHooksBuildLine.MatchString(line) {
+			return true, nil
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return false, fmt.Errorf("read %s: %w", path, err)
+	}
+	return false, nil
+}
+
+// copyTestHookEntries writes tree's test hooks' document, assembled from its committed entries, to
+// out's hooksFile, where readIdentities reads the hook routes beside the build's own tables. A tree
+// with no entry directory has no hooks document and writes none; a present but incomplete document
+// fails the check.
+func copyTestHookEntries(tree, out string) error {
+	path := filepath.Join(tree, testHooksDocument)
+	if _, err := os.Stat(openapifiles.Directory(path)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("read the test-hook OpenAPI entries of %s: %w", filepath.Base(out), err)
+	}
+	document, err := openapifiles.Read(path)
+	if err != nil {
+		return fmt.Errorf("read the test-hook OpenAPI entries of %s: %w", filepath.Base(out), err)
+	}
+	if err := os.WriteFile(hooksFile(out), document, 0o644); err != nil {
+		return fmt.Errorf("keep the test-hook OpenAPI document of %s: %w", filepath.Base(out), err)
+	}
 	return nil
 }
+
+// hooksFile is where copyTestHookEntries keeps the test hooks' document of the build at bin.
+func hooksFile(bin string) string { return bin + ".test-hooks.json" }
 
 // An identity holds only the columns used to compare a row, not its description
 // or the package that declares it. Scope is the API version or the mount's mux.
@@ -339,17 +432,14 @@ func readIdentities(side, bin string, below bool, command commandRunner) (map[id
 		before := len(ids)
 		scope := "v" + version
 		for path, item := range routes.Paths {
-			for key := range item {
-				method := strings.ToLower(key)
-				switch method {
-				case "get", "put", "post", "delete", "options", "head", "patch", "trace":
-					ids[identity{kind: kindRoute, scope: scope, method: strings.ToUpper(method), path: path}] = struct{}{}
-				}
-			}
+			addRouteIdentities(ids, scope, path, item)
 		}
 		if len(ids) == before {
 			return nil, false, fmt.Errorf("%s printed no rows", label)
 		}
+	}
+	if err := readTestHookIdentities(side, hooksFile(bin), ids); err != nil {
+		return nil, false, err
 	}
 
 	var mounts struct {
@@ -372,6 +462,50 @@ func readIdentities(side, bin string, below bool, command commandRunner) (map[id
 		ids[identity{kind: kindMountedPath, scope: row.Mux, method: row.Method, path: row.Pattern}] = struct{}{}
 	}
 	return ids, true, nil
+}
+
+// addRouteIdentities adds each operation of item at path. The public documents and the hooks'
+// document use the same method filter and identity columns, so a hook that moves out of the public
+// document into the hooks' document does not count as an added route.
+func addRouteIdentities(ids map[identity]struct{}, scope, path string, item map[string]ignoredJSON) {
+	for key := range item {
+		method := strings.ToLower(key)
+		switch method {
+		case "get", "put", "post", "delete", "options", "head", "patch", "trace":
+			ids[identity{kind: kindRoute, scope: scope, method: strings.ToUpper(method), path: path}] = struct{}{}
+		}
+	}
+}
+
+// readTestHookIdentities adds the hook routes of the test hooks' document kept at path
+// (copyTestHookEntries), each at the version its path names; a build kept no such file where its
+// tree has no hooks document.
+func readTestHookIdentities(side, path string, ids map[identity]struct{}) error {
+	document, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("read %s test-hook OpenAPI document: %w", side, err)
+	}
+	var routes struct {
+		Paths map[string]map[string]ignoredJSON `json:"paths"`
+	}
+	if err := json.Unmarshal(document, &routes); err != nil {
+		return fmt.Errorf("read %s test-hook OpenAPI JSON: %w", side, err)
+	}
+	for path, item := range routes.Paths {
+		var scope string
+		switch {
+		case path == "/api/v1" || strings.HasPrefix(path, "/api/v1/"):
+			scope = "v1"
+		case path == "/api/v2" || strings.HasPrefix(path, "/api/v2/"):
+			scope = "v2"
+		default:
+			continue
+		}
+		addRouteIdentities(ids, scope, path, item)
+	}
+	return nil
 }
 
 func decodeTable(dst any, label string, out []byte, detail string, code int) error {

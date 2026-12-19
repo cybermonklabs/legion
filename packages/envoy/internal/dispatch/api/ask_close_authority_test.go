@@ -233,7 +233,7 @@ func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 	t.Run("row 11: the v2 route row declares NOT_AUTHOR", func(t *testing.T) {
 		const route = "PUT /api/v2/asks/{id}/state"
 		mounted := false
-		for _, served := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		for _, served := range (&server{deps: everyRouteDeps()}).routes() {
 			if served.Version != apiV2 || served.Method+" "+served.Pattern != route {
 				continue
 			}

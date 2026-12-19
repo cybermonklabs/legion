@@ -64,18 +64,19 @@
 #   EXCERPT_WRITES_EFFECTIVE_CACHE_SIZE  effective_cache_size, default 12GB
 # It prints `select version()` and those settings as the server reads them.
 #
-# The builds are `go build` of ./cmd/dispatch (envoy-dispatch) of both commits and of
-# ./cmd/dispatch-seed of the base commit, each from packages/envoy of its tree, with
-# GOTOOLCHAIN=auto. The seed is the base commit's, so it migrates the new database to the base
-# schema itself.
+# The builds are `go build -tags testhooks` of ./cmd/dispatch (envoy-dispatch) of both commits
+# and `go build` of ./cmd/dispatch-seed of the base commit, each from packages/envoy of its tree,
+# with GOTOOLCHAIN=auto. The seed is the base commit's, so it migrates the new database to the
+# base schema itself.
 #
 # Each server runs with header identity (X-Dispatch-User, trusted), NATS disabled, a fixed agent
-# token that is no credential, DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_HOLD_DECISIONS_STEP=1 (the
-# base seed leaves 80,000 asks and 80,000 ask_followers with node_kind null, whose boot backfill
-# ran past 90 minutes at --scale 1; holding it changes nothing of documents, refs or excerpts),
-# its settings in its environment and none on a command line, a home under the scratch disk, and a
-# port on 127.0.0.1 the kernel chose and held until the server serves on it
-# (scripts/e2e/lib/held-port.py), read back from its port file (read_port_file,
+# token that is no credential, DISPATCH_TEST_HOOKS=1 (the switch a base from before the testhooks
+# tag takes the next setting with; the head's build takes it and ignores it) and
+# DISPATCH_TEST_HOLD_DECISIONS_STEP=1 (the base seed leaves 80,000 asks and 80,000 ask_followers
+# with node_kind null, whose boot backfill ran past 90 minutes at --scale 1; holding it changes
+# nothing of documents, refs or excerpts), its settings in its environment and none on a command
+# line, a home under the scratch disk, and a port on 127.0.0.1 the kernel chose and held until the
+# server serves on it (scripts/e2e/lib/held-port.py), read back from its port file (read_port_file,
 # scripts/e2e/lib/port-file.sh). Before it measures, the script waits for the server's /healthz,
 # then, for the head server outside --large, for its log to carry the line its first marking
 # of stale excerpts writes (`dispatch: marked stale reference excerpts owed` or `dispatch: checked
@@ -604,6 +605,7 @@ start_server() {
       DISPATCH_IDENTITY_HEADER_TRUSTED=1
       DISPATCH_NATS_DISABLED=1
       DISPATCH_LISTEN_HOST=127.0.0.1
+      # A base from before the testhooks tag takes the hold below only with this switch.
       DISPATCH_TEST_HOOKS=1
       DISPATCH_TEST_HOLD_DECISIONS_STEP=1
     )

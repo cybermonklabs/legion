@@ -34,8 +34,9 @@
 # the unresolvable address answering 404 NOT_FOUND; the citations of each set of the dangling
 # counter, which the seed and this run wrote; and the heading of every section of both decisions
 # documents, from the base's Decisions read. It stops that server and boots this head, HEAD_BINARY
-# (default $TMPDIR/bin/envoy-dispatch), with the hold setting, so the commands below and not the
-# boot make the first move.
+# (default $TMPDIR/bin/dispatchd-test, built with -tags testhooks: the head takes the
+# DISPATCH_TEST_* settings below, which the production build refuses), with the hold setting, so
+# the commands below and not the boot make the first move.
 #
 # Before one ask moves it reads the tuple kind (the census's store-only moved_to line), the
 # collision census, the three resolvers and the counter (the dangling_citations line of
@@ -95,7 +96,7 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: DATABASE_URL=${LEGION_TEST_PG_DSN%/*}/infra_1150_restore_redirects?sslmode=disable \
          BASELINE_SHA=<the commit of the release this branch lands after> \
-         [BASELINE_BINARY=$TMPDIR/base-dispatch] [HEAD_BINARY=$TMPDIR/bin/envoy-dispatch] \
+         [BASELINE_BINARY=$TMPDIR/base-dispatch] [HEAD_BINARY=$TMPDIR/bin/dispatchd-test] \
          bash e2e/acceptance/restore-redirects.sh
        (run from packages/dispatch; DATABASE_URL names a database on this machine whose name
        begins infra_1150_, which this run drops and creates again. BASELINE_SHA is required and
@@ -119,9 +120,9 @@ if [[ -z "${BASELINE_BINARY:-}" ]]; then
   BASELINE_BINARY="$TMPDIR/base-dispatch"
 fi
 # shellcheck disable=SC2031 # this shell's own TMPDIR
-head_binary="${HEAD_BINARY:-$TMPDIR/bin/envoy-dispatch}"
+head_binary="${HEAD_BINARY:-$TMPDIR/bin/dispatchd-test}"
 [[ -f "$head_binary" && -x "$head_binary" ]] || {
-  printf 'HEAD_BINARY %s is not an executable file: build it as the Verification preamble does\n' "$head_binary" >&2
+  printf 'HEAD_BINARY %s is not an executable file: build it with -tags testhooks as the Verification preamble does\n' "$head_binary" >&2
   exit 2
 }
 readonly head_binary
@@ -379,6 +380,8 @@ moved_to_naming() {
 # ---------------------------------------------------------------------------------------------
 seed_reset_database "$database_url"
 DISPATCH_TOKEN=e2e-token
+# DISPATCH_TEST_HOOKS=1 is the switch a build from before the testhooks tag takes the hold with;
+# dispatchd-test takes it and ignores it.
 BASELINE_EXTRA_ENV=$'DISPATCH_TEST_HOOKS=1\nDISPATCH_TEST_HOLD_DECISIONS_STEP=1'
 baseline_start
 unset DISPATCH_TOKEN DATABASE_URL BASELINE_EXTRA_ENV

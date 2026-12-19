@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # production-unit.sh over fixture modules, with the go and jq the target declares: a same-named
 # twin pair runs the untagged twin's test too, a `!(testhooks)` file is found, a failing
-# !testhooks test fails the unit naming it, a tree with no such file reads UNKNOWN, and a test
-# file whose imports go list cannot read in the tagged build fails the unit.
+# !testhooks test fails the unit naming it, a tree with no such file reads UNKNOWN, a test file
+# whose imports go list cannot read in the tagged build fails the unit, a named test both builds
+# compile runs untagged, a named test no package declares fails the unit naming it, and an
+# argument that names no package's test is refused.
 #
 # //packages/envoy/scripts:production_unit_test runs it; each fixture is a module of its own.
 set -euo pipefail
@@ -39,10 +41,11 @@ fixture() {
   echo "$root"
 }
 
-# unit <root>: production-unit.sh's output, then its exit status on the last line.
+# unit <root> [<argument>...]: production-unit.sh's output, then its exit status on the last line.
 unit() {
-  local status=0 out
-  out=$(cd "$1" && bash "$script_dir/production-unit.sh" 2>&1) || status=$?
+  local root=$1 status=0 out
+  shift
+  out=$(cd "$root" && bash "$script_dir/production-unit.sh" "$@" 2>&1) || status=$?
   printf '%s\nexit %s\n' "$out" "$status"
 }
 
@@ -83,6 +86,20 @@ root=$(fixture broken \
   kept_nohooks_test.go "$(test_file '!testhooks' TestKept 't.Log("ok")')")
 out=$(unit "$root")
 check "it exits non-zero" "$([[ "$out" != *$'\nexit 0' ]] && echo true || echo false)"
+
+echo "case: a named test that both builds compile runs untagged and passes"
+root=$(fixture named plain_test.go "$(printf 'package p\n\nimport "testing"\n\nfunc TestNamed(t *testing.T) {}\n\nfunc TestOther(t *testing.T) {}\n')")
+out=$(unit "$root" ./p:TestNamed)
+check "it runs TestNamed alone and passes" "$([[ "$out" == *"1 test(s) passed untagged: TestNamed"*$'\nexit 0' ]] && echo true || echo false)"
+
+echo "case: a named test that no package declares fails the unit, naming it"
+out=$(unit "$root" ./p:TestNamed ./p:TestNoSuchTest)
+check "it exits 1" "$([[ "$out" == *$'\nexit 1' ]] && echo true || echo false)"
+check "it names TestNoSuchTest alone as without its pass" "$([[ "$out" == *"without their own top-level pass: TestNoSuchTest"$'\n'* ]] && echo true || echo false)"
+
+echo "case: an argument that is no <package directory>:<test> is refused"
+out=$(unit "$root" p:TestNamed)
+check "it exits 2 naming the argument" "$([[ "$out" == *"p:TestNamed is no <package directory>:<test>"*$'\nexit 2' ]] && echo true || echo false)"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

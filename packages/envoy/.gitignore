@@ -24,8 +24,9 @@ deploy/compose/nats/nats-*.conf
 /natsprobe
 /natstail
 /spec-check
-# The Dispatch e2e harness's server binary and its build lock (packages/dispatch/e2e/run-server.sh)
-/dispatch-e2e
+# The Dispatch e2e harness's server binary, dispatchd-test (go build -tags testhooks), and its build
+# lock (packages/dispatch/e2e/run-server.sh)
+/dispatchd-test
 /.dispatch-e2e.lock
 # Its dev OIDC issuer's, under DISPATCH_E2E_SIGNIN=oidc (packages/dispatch/e2e/run-signin-issuer.sh)
 /dev-oidc-issuer-e2e

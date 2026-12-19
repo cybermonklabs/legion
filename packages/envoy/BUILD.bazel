@@ -1316,7 +1316,11 @@ with_tools_test(
 # Job test-arm64: the production unit, scripts/production-unit.sh in the module's tree: every
 # top-level test only the untagged build compiles (each test of a !testhooks test file, which no
 # go_test of the module compiles, since each builds with testhooks), run untagged with the declared
-# Go SDK, each held to its own top-level pass.
+# Go SDK, each held to its own top-level pass. The named tests after the script are the
+# production-path tests both builds compile that must also pass untagged. The Postgres service
+# serves the tests that open a database, cmd/dispatch's TestTheProductionBuildServesNoHook among
+# them, which starts the untagged binary and fails on a hook path that answers other than 404; the
+# NATS the session tests use is the in-process server testnats starts.
 # keep
 with_tools_test(
     name = "production_unit",
@@ -1326,8 +1330,17 @@ with_tools_test(
         "--",
         "bash",
         "scripts/production-unit.sh",
+        "./internal/dispatch/api:TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce",
+        "./internal/dispatch/api:TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured",
+        "./internal/dispatch/embedqueue:TestTheCountsLoopRecountsAtLeastEveryElevenMinutes",
+        "./internal/dispatch/docs:TestARolledBackWriteIsNoAuthorOfTheNextVersion",
+        "./internal/dispatch/docs:TestFailedLiveWritesReloadTheDurableDocument",
+        "./internal/dispatch/docs:TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened",
+        "./internal/session:TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence",
+        "./internal/session:TestPutClearingGapDecidesFromEachPassRecord",
     ],
-    deadline = 900,
+    deadline = 2400,
+    services = ["postgres"],
     test = ":go_vet_command",
     tools = [
         "go",

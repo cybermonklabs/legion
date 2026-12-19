@@ -291,13 +291,14 @@ func copyLockGraph(t *testing.T) *lockGraph {
 }
 
 // buildCopyLockGraph reads the packages from its own go list and the files on disk, which
-// `go test -overlay` does not reach: a mutation probe of the guard edits the file itself.
+// `go test -overlay` does not reach: a mutation probe of the guard edits the file itself. The list
+// is of this build's packages and files (buildTags), the files the test binary compiled.
 func buildCopyLockGraph() (*lockGraph, error) {
 	root, modules, err := listModule(&types.Info{
 		Defs:       map[*ast.Ident]types.Object{},
 		Uses:       map[*ast.Ident]types.Object{},
 		Selections: map[*ast.SelectorExpr]*types.Selection{},
-	}, "./cmd/dispatch")
+	}, "-tags="+buildTags, "./cmd/dispatch")
 	if err != nil {
 		return nil, err
 	}

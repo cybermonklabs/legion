@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -1835,15 +1836,6 @@ func (c *Client) markConnected(nc *nats.Conn, dialedUp bool, maxPayload int64) {
 		return
 	}
 	c.connectedConn.Store(nil)
-}
-
-// afterInstallForTest runs the client's afterInstall test hook, when one is set, once an install
-// has set the connected flag and let go of c.mu: the moment a connection event can land after the
-// install. Nothing outside a test sets it.
-func (c *Client) afterInstallForTest(nc *nats.Conn) {
-	if c.afterInstall != nil {
-		c.afterInstall(nc)
-	}
 }
 
 // log is the logger the client writes its lines to: WithLogger's, or followsDefault, which also

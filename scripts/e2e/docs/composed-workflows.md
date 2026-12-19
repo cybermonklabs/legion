@@ -39,7 +39,7 @@ The previous Dispatch build creates and migrates the reader case's database.
 This checkout's server, the testhooks build every launcher of a test server starts, migrates it forward before the case's first step.
 The `issue` attribute is readable from schema 17 and creatable only from the version after the one this checkout's server serves.
 The reader case first refuses a new issue attribute at the served version.
-It restarts the same server with the existing `DISPATCH_TEST_HOOKS=1` and `DISPATCH_TEST_CREATE_STAGED=1` hooks to model the later document writer.
+It restarts the same server, a testhooks build, with `DISPATCH_TEST_CREATE_STAGED=1` to model the later document writer.
 It then restarts without those hooks.
 The evidence records that test writer separately from the writer captures made without those hooks.
 The reader preserves the exact `issue` kind and value, `steps`, text and ids through actual HTTP version blocks, the daemon's client and CLI listing.

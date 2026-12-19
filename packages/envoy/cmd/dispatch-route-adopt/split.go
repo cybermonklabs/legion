@@ -31,8 +31,9 @@ const (
 	routeShapesName     = "routeShapes"
 	readClassesName     = "readClasses"
 
-	// hooksCondition is the one condition of routes() whose rows are the test hooks', mounted
-	// only where Deps.TestHooksEnabled is set. readRows refuses a row under any other condition,
+	// hooksCondition is the one condition of the old layout's routes() whose rows are the test
+	// hooks', mounted there only where that layout's Deps.TestHooksEnabled is set (this tree's
+	// hooks build under the testhooks tag instead). readRows refuses a row under any other condition,
 	// and sharedCode cuts the rows of this one alone.
 	hooksCondition = "s.deps.TestHooksEnabled"
 )
@@ -682,9 +683,15 @@ func packageStringConstant(src tree, name string) (string, error) {
 }
 
 // renderRoute writes one route's file: the package clause, the imports its expressions name, and
-// the one declaration that registers it, formatted as gofmt formats it.
+// the one declaration that registers it, formatted as gofmt formats it. A test hook's file opens
+// with the testhooks build constraint, as every hook route file of package api does: only
+// dispatchd-test, the build with -tags testhooks, compiles it, and the production build serves no
+// hook.
 func renderRoute(route *oldRoute, imports map[string]string) ([]byte, error) {
 	var out bytes.Buffer
+	if route.testHook {
+		out.WriteString("//go:build testhooks\n\n")
+	}
 	out.WriteString("package api\n\n")
 	packages := map[string]bool{"http": true}
 	for name := range route.packages {

@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Boot the actual linker-stamped Dispatch on a real database so its production emitter must
+// Boot the actual linker-stamped dispatchd-test on a real database so its production emitter must
 // write an open receipt with that revision. One installation REST request supplies an exact
 // caller/credential/API total. Wait for the sampled pass, then terminate and drain the process:
 // its production shutdown must write the matching close receipt, not a test-made substitute.

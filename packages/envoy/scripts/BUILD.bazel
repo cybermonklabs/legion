@@ -360,8 +360,9 @@ sh_binary(
 
 # Job test-arm64: production-unit.sh over fixture modules: a same-named twin pair runs the untagged
 # twin's test, a `!(testhooks)` file is found, a failing !testhooks test fails the unit naming it,
-# a tree with no untagged-only test file reads UNKNOWN, and a test file go list cannot read in the
-# tagged build fails the unit.
+# a tree with no untagged-only test file reads UNKNOWN, a test file go list cannot read in the
+# tagged build fails the unit, a named test runs untagged, a named test no package declares fails
+# the unit naming it, and a malformed argument is refused.
 with_tools_test(
     name = "production_unit_test",
     deadline = 600,

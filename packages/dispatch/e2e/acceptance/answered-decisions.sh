@@ -31,8 +31,10 @@
 # second shape's ask blocks and the blocks each holds (document_blocks.parent_block_id), among
 # them the citation of an issue the seed writes in each one's question, and it fails when an ask
 # holds none. It then stops that server and boots this head, HEAD_BINARY (default
-# $TMPDIR/bin/envoy-dispatch, built stamped as the Verification preamble builds it), over the same
-# database with the hold setting, so the commands below and not the boot make the first move.
+# $TMPDIR/bin/dispatchd-test, built stamped as the Verification preamble builds it, with
+# -tags testhooks: the head takes the DISPATCH_TEST_* settings below, which the production build
+# refuses), over the same database with the hold setting, so the commands below and not the boot
+# make the first move.
 #
 # It runs `envoy-dispatch backfill-graph-store` (the step's first phase, which the census and the
 # restore read an answer from) and the store census (`envoy-dispatch census --store`), which must
@@ -118,7 +120,7 @@ usage() {
 Usage: DATABASE_URL=${LEGION_TEST_PG_DSN%/*}/infra_1150_answered_decisions?sslmode=disable \
          BASELINE_SHA=<the commit of the release this branch lands after> \
          [DISPATCH_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN] \
-         [BASELINE_BINARY=$TMPDIR/base-dispatch] [HEAD_BINARY=$TMPDIR/bin/envoy-dispatch] \
+         [BASELINE_BINARY=$TMPDIR/base-dispatch] [HEAD_BINARY=$TMPDIR/bin/dispatchd-test] \
          bash e2e/acceptance/answered-decisions.sh
        (run from packages/dispatch; DATABASE_URL names a database on this machine whose name
        begins infra_1150_, which this run drops and creates again. BASELINE_SHA is required and
@@ -144,9 +146,9 @@ if [[ -z "${BASELINE_BINARY:-}" ]]; then
   BASELINE_BINARY="$TMPDIR/base-dispatch"
 fi
 # shellcheck disable=SC2031 # this shell's own TMPDIR
-head_binary="${HEAD_BINARY:-$TMPDIR/bin/envoy-dispatch}"
+head_binary="${HEAD_BINARY:-$TMPDIR/bin/dispatchd-test}"
 [[ -f "$head_binary" && -x "$head_binary" ]] || {
-  printf 'HEAD_BINARY %s is not an executable file: build it as the Verification preamble does\n' "$head_binary" >&2
+  printf 'HEAD_BINARY %s is not an executable file: build it with -tags testhooks as the Verification preamble does\n' "$head_binary" >&2
   exit 2
 }
 readonly head_binary
@@ -590,7 +592,8 @@ held_cte() {
 # ---------------------------------------------------------------------------------------------
 seed_reset_database "$database_url"
 # The pinned agent bearer the e2e harness gives its own server, and the hold setting: the base
-# reads neither hook, and this head holds its step.
+# reads neither hook, and this head holds its step. DISPATCH_TEST_HOOKS=1 is the switch a build
+# from before the testhooks tag takes the hold with; dispatchd-test takes it and ignores it.
 DISPATCH_TOKEN=e2e-token
 BASELINE_EXTRA_ENV=$'DISPATCH_TEST_HOOKS=1\nDISPATCH_TEST_HOLD_DECISIONS_STEP=1'
 baseline_start
@@ -1380,7 +1383,8 @@ done
 # step writes on its ticks.
 query step "read the newest event before the step's ticks" "select coalesce(max(id), 0) from events"
 readonly before_ticks="$answer"
-baseline_extra_env=(DISPATCH_TEST_HOOKS=1)
+# This head, without the hold setting: dispatchd-test serves its hooks with no switch.
+baseline_extra_env=()
 baseline_boot head-unheld "$head_binary" "$baseline_database_url"
 head_pid="$baseline_boot_pid"
 server="$baseline_boot_url"
