@@ -49,6 +49,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 		t.Fatalf("record a release of %s's pod: %v", issue, err)
 	}
 	r.envoy.gone(worker)
+	trace := r.traced()
 	r.boot()
 
 	pause := r.pauseProject()
@@ -58,7 +59,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 	// The row was written behind the daemon, so only the outbox's sweep wakes its lane, and the
 	// lane's list leaves out a row the pause holds: a publish of it during the pause would have
 	// been made by a pass of the lane begun after the write.
-	r.awaitLanePass(issue, record.OutboxKindRoleMessage)
+	r.awaitLanePass(trace, issue, record.OutboxKindRoleMessage)
 	if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
 		t.Fatalf("the role message was published %d times while the project was paused, want it held", len(sent))
 	}
@@ -130,11 +131,12 @@ func TestARoleMessageThePauseHeldForARoleReleasedBeforeThePauseKeepsMainsRule(t 
 		values ($1, $2, 1, 'implementer', $3)`, r.project, issue, r.clock.Now().UTC().Add(-2*time.Hour)); err != nil {
 		t.Fatalf("record a release of %s's pod: %v", issue, err)
 	}
+	trace := r.traced()
 	r.boot()
 
 	r.pauseProject()
 	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: "The checks of your head settled."})
-	r.awaitLanePass(issue, record.OutboxKindRoleMessage)
+	r.awaitLanePass(trace, issue, record.OutboxKindRoleMessage)
 	if n := r.count(`select count(*) from outbox where id = $1`, message); n != 1 {
 		t.Fatalf("the role message's row is gone while the project is paused, want it held")
 	}
