@@ -3,7 +3,6 @@ package workflowcore
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,25 +13,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// owedOn is what issue owes: each open step obligation of issue that project's obligation table
-// holds, in episode order. The table is the one store of an obligation, so an owe_task or
-// owe_entry effect kept beside it (core_effects) is only the owed task's detail: it supplies the
-// claim, which the table does not hold, and its task, place, role and entry must name the
-// obligation's subject. An open obligation with no detail is an error, since its claim cannot be
-// read; a detail whose obligation the table no longer holds is owed by nobody. A project with no
-// table yet owes nothing.
+// owedOn is what issue owes: each open step obligation of issue that its obligation table holds, in
+// episode order. The table is the one store of an obligation, so an owe_task or owe_entry effect
+// kept beside it (core_effects) is only the owed task's detail: it supplies the claim, which the
+// table does not hold, and its task, place, role and entry must name the obligation's subject. An
+// open obligation with no detail is an error, since its claim cannot be read; a detail whose
+// obligation the table no longer holds is owed by nobody. An issue with no table yet owes nothing.
 func owedOn(ctx context.Context, tx pgx.Tx, project, issue string, kept []workflow.Effect) ([]workflow.Owed, error) {
-	var body []byte
-	err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
+	table, _, err := readIssueTable(ctx, tx, project, issue)
 	if err != nil {
-		return nil, fmt.Errorf("read the obligation table of %s: %w", project, err)
-	}
-	state, err := decodeProjectState(body)
-	if err != nil {
-		return nil, fmt.Errorf("decode the obligation table of %s: %w", project, err)
+		return nil, err
 	}
 	details := make(map[core.EffectID]workflow.Owe)
 	for _, f := range kept {
@@ -41,7 +31,7 @@ func owedOn(ctx context.Context, tx pgx.Tx, project, issue string, kept []workfl
 		}
 	}
 	var owed []workflow.Owed
-	for _, entry := range state.Table.Entries {
+	for _, entry := range table.Entries {
 		if entry.ID.Kind != workflow.ObligationStep || !strings.HasPrefix(entry.ID.Subject, issue+"/") {
 			continue
 		}

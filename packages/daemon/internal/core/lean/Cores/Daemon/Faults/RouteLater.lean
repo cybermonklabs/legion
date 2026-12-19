@@ -35,8 +35,10 @@ def lateWork : WorkflowEvent := workflowTableEvent (pointEvent 120205 passedRef 
 def lateOutage : WorkflowEvent := workflowTableEvent (pointEvent 2020205 passedRef pointOutage)
 
 /-- The planner's pass, its work point event 5 ms late, and the outage point event r after the
-point `laterRoute` asked for. -/
-def lateRun : List WorkflowEvent := [passed, lateWork, lateOutage]
+point `laterRoute` asked for; each beside the empty outage row, the row the step before it wrote
+(no step of the run joins an item before the last). -/
+def lateRun : List (OutageRow × WorkflowEvent) :=
+  [(OutageRow.empty, passed), (OutageRow.empty, lateWork), (OutageRow.empty, lateOutage)]
 
 theorem later_route_breaks_workflow_deadline_met : ¬ WorkflowDeadlineMet laterRoute := by
   intro h
@@ -44,7 +46,8 @@ theorem later_route_breaks_workflow_deadline_met : ¬ WorkflowDeadlineMet laterR
       a.part = partTable ∧ a.table.kind = "ask_point" ∧ a.table.point = pointOutage ∧
       a.table.ref = passedRef ∧ a.table.at_ = 2010205 := by decide
   obtain ⟨a, ha, hp, hk, hpt, hr, hat⟩ := ha
-  rcases h defaultLimits opening lateRun 1 2 a lateOutage rfl ha hp hk hpt (by decide) rfl rfl rfl
+  rcases h defaultLimits opening lateRun 1 2 a OutageRow.empty lateOutage rfl ha hp hk hpt (by decide)
+      rfl rfl rfl
       (by rw [hr]; rfl) rfl (by rw [hat]; decide) (by rw [hat]; decide) with hgone | ⟨x, hx, hle, -⟩
   · have hn := hgone 2 (by decide)
     rw [hr] at hn

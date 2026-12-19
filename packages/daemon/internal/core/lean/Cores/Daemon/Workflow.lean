@@ -12,6 +12,8 @@ namespace Daemon
 
 open Core
 
+/-- `daemon.WorkflowState`: the table of the issue the runner applies to, beside the project's
+outage row, and the state of each issue the runner loaded, sorted by Issue. -/
 structure WorkflowState where
   table : Table
   issues : List Workflow.State
@@ -121,5 +123,12 @@ def stepWorkflow (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
     else if e.part = partTable then table l st e.table
     else st
   (st.s, st.effects)
+
+/-- `NeedsOutage`: whether the step of `e` in `s` may read or write the project's outage row: `e`
+is the runner's point event of an outage point, or the issue's table holds an entry in an item,
+which the core's Close or Moot may end. The runner locks the outage row only where it holds. -/
+def workflowNeedsOutage (s : WorkflowState) (e : WorkflowEvent) : Bool :=
+  (e.part == partTable && e.table.kind == "point" && e.table.point == pointOutage) ||
+    s.table.entries.any (fun x => x.outage != 0)
 
 end Daemon

@@ -15,6 +15,7 @@ const (
 	KindTableEvent
 	KindTableEffect
 	KindHighest
+	KindOutageRow
 )
 
 // EncodeRun is the state the copy loads: the limits, then the table.
@@ -128,23 +129,38 @@ func MarkHighest(p int64, h daemon.Highest) daemon.Highest {
 		Episode: leancodec.MarkInt64(p+3, h.Episode)}
 }
 
+func PutOutageRow(w *leancodec.Writer, o daemon.OutageRow) {
+	w.Int64(o.Item)
+	w.Int64(o.LastItem)
+	leancodec.List(w, o.Members, PutID)
+	w.Int64(int64(o.LastEffect))
+}
+
+func GetOutageRow(r *leancodec.Reader) daemon.OutageRow {
+	return daemon.OutageRow{Item: r.Int64(), LastItem: r.Int64(), Members: leancodec.ReadList(r, GetID),
+		LastEffect: core.EffectID(r.Int64())}
+}
+
+func MarkOutageRow(p int64, o daemon.OutageRow) daemon.OutageRow {
+	return daemon.OutageRow{Item: leancodec.MarkInt64(p+1, o.Item), LastItem: leancodec.MarkInt64(p+2, o.LastItem),
+		Members: leancodec.MarkList(p+3, o.Members, MarkID), LastEffect: core.EffectID(leancodec.MarkInt64(p+4, int64(o.LastEffect)))}
+}
+
 func PutTable(w *leancodec.Writer, t daemon.Table) {
 	leancodec.List(w, t.Entries, PutEntry)
 	leancodec.List(w, t.Highest, PutHighest)
-	w.Int64(t.Outage)
-	w.Int64(t.LastOutage)
 	w.Int64(int64(t.LastEffect))
+	PutOutageRow(w, t.Outage)
 }
 
 func GetTable(r *leancodec.Reader) daemon.Table {
 	return daemon.Table{Entries: leancodec.ReadList(r, GetEntry), Highest: leancodec.ReadList(r, GetHighest),
-		Outage: r.Int64(), LastOutage: r.Int64(), LastEffect: core.EffectID(r.Int64())}
+		LastEffect: core.EffectID(r.Int64()), Outage: GetOutageRow(r)}
 }
 
 func MarkTable(p int64, t daemon.Table) daemon.Table {
 	return daemon.Table{Entries: leancodec.MarkList(p+1, t.Entries, MarkEntry), Highest: leancodec.MarkList(p+2, t.Highest, MarkHighest),
-		Outage: leancodec.MarkInt64(p+3, t.Outage), LastOutage: leancodec.MarkInt64(p+4, t.LastOutage),
-		LastEffect: core.EffectID(leancodec.MarkInt64(p+5, int64(t.LastEffect)))}
+		LastEffect: core.EffectID(leancodec.MarkInt64(p+3, int64(t.LastEffect))), Outage: MarkOutageRow(p+4, t.Outage)}
 }
 
 func PutTableEvent(w *leancodec.Writer, e daemon.TableEvent) {

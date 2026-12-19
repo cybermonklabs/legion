@@ -113,20 +113,20 @@ theorem zeroIds_outage_holds : WorkflowOutageHolds zeroIds := by
   intro l s e hinv hoinv
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := workflow_outage_item_holds l s e hinv hoinv
   rw [zeroIds_fst]
-  refine ⟨h1, fun x hp hk hpo hx hat => ?_, fun f hf hfp hfk => ?_, h4, fun f hf hfp hfk => ?_,
-    fun h0 hin hout => ?_, h7⟩
-  · obtain ⟨hin, hjoin⟩ := h2 x hp hk hpo hx hat
+  refine ⟨fun x hp hk hpo hx hat => ?_, fun f hf hfp hfk => ?_, h3, fun f hf hfp hfk => ?_,
+    fun h0 hsub hin hout => ?_, h6, h7⟩
+  · obtain ⟨hin, hjoin⟩ := h1 x hp hk hpo hx hat
     refine ⟨hin, fun h0 => ?_⟩
     obtain ⟨g, hg, g1, g2, g3, g4⟩ := hjoin h0
     exact ⟨clearId g, mem_zero' hg, by simpa using g1, by simpa using g2, by simpa using g3,
       by simpa using g4⟩
   · obtain ⟨g, hg, rfl⟩ := mem_zero hf
     simp only [clearId_part, clearId_kind, clearId_ref, clearId_item] at hfp hfk ⊢
-    exact h3 g hg hfp hfk
+    exact h2 g hg hfp hfk
   · obtain ⟨g, hg, rfl⟩ := mem_zero hf
     simp only [clearId_part, clearId_kind, clearId_item] at hfp hfk ⊢
-    exact h5 g hg hfp hfk
-  · obtain ⟨g, hg, g1, g2, g3⟩ := h6 h0 hin hout
+    exact h4 g hg hfp hfk
+  · obtain ⟨g, hg, g1, g2, g3⟩ := h5 h0 hsub hin hout
     exact ⟨clearId g, mem_zero' hg, by simpa using g1, by simpa using g2, by simpa using g3⟩
 
 theorem filter_clearId : ∀ fs : List WorkflowEffect,
@@ -151,16 +151,17 @@ theorem zeroIds_no_notice : WorkflowNoNotice zeroIds := by
   rw [zeroIds_fst]
   exact workflow_opens_no_notice l s e
 
-theorem wfRunOf_zero (l : Limits) : ∀ (s : WorkflowState) (evs : List WorkflowEvent),
+theorem wfRunOf_zero (l : Limits) : ∀ (s : WorkflowState) (evs : List (OutageRow × WorkflowEvent)),
     wfRunOf zeroIds l s evs = wfRunOf stepWorkflow l s evs
   | _, [] => rfl
-  | s, e :: es => wfRunOf_zero l (stepWorkflow l s e).1 es
+  | s, (o, e) :: es => wfRunOf_zero l (stepWorkflow l (s.withOutage o) e).1 es
 
-theorem wfStateAt_zero (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent) (k : Nat) :
-    wfStateAt zeroIds l s0 evs k = wfStateAt stepWorkflow l s0 evs k := wfRunOf_zero l _ _
+theorem wfStateAt_zero (l : Limits) (s0 : WorkflowState) (evs : List (OutageRow × WorkflowEvent))
+    (k : Nat) : wfStateAt zeroIds l s0 evs k = wfStateAt stepWorkflow l s0 evs k :=
+  wfRunOf_zero l _ _
 
-theorem wfEffectsAt_zero (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent) (i : Nat)
-    (a : WorkflowEffect) (ha : a ∈ wfEffectsAt zeroIds l s0 evs i) :
+theorem wfEffectsAt_zero (l : Limits) (s0 : WorkflowState) (evs : List (OutageRow × WorkflowEvent))
+    (i : Nat) (a : WorkflowEffect) (ha : a ∈ wfEffectsAt zeroIds l s0 evs i) :
     ∃ g ∈ wfEffectsAt stepWorkflow l s0 evs i, a = clearId g := by
   unfold wfEffectsAt at ha ⊢
   split at ha
@@ -169,11 +170,11 @@ theorem wfEffectsAt_zero (l : Limits) (s0 : WorkflowState) (evs : List WorkflowE
   · simp at ha
 
 theorem zeroIds_deadline_met : WorkflowDeadlineMet zeroIds := by
-  intro l s0 evs i j a ev h0 ha hp hk hpt hij hj hevp hevk hevref hevpt hlo hhi
+  intro l s0 evs i j a o ev h0 ha hp hk hpt hij hj hevp hevk hevref hevpt hlo hhi
   obtain ⟨g, hg, rfl⟩ := wfEffectsAt_zero l s0 evs i a ha
   simp only [clearId_part, clearId_kind, clearId_point, clearId_ref, clearId_at] at hp hk hpt hevref hlo hhi ⊢
   simp only [wfStateAt_zero]
-  exact workflow_deadline_met l s0 evs i j g ev h0 hg hp hk hpt hij hj hevp hevk hevref hevpt hlo hhi
+  exact workflow_deadline_met l s0 evs i j g o ev h0 hg hp hk hpt hij hj hevp hevk hevref hevpt hlo hhi
 
 /-- The statements that read no table effect's identity hold of `zeroIds`. -/
 theorem zeroIds_satisfies_others :

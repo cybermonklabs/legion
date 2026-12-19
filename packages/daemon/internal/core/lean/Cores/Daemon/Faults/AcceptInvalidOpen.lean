@@ -22,9 +22,20 @@ theorem accept_invalid_open_breaks_obligation_created : ¬ Created stepAcceptInv
   revert this
   decide
 
+/-- The control: at the same Open the copy makes no entry and answers `refuse_open`, where the fault
+makes an entry and answers nothing. -/
+theorem accept_invalid_open_control :
+    (stepTable defaultLimits Table.empty invalidOpen).1.entries = [] ∧
+    (stepTable defaultLimits Table.empty invalidOpen).2.map (·.kind) = ["refuse_open"] ∧
+    (stepAcceptInvalidOpen defaultLimits Table.empty invalidOpen).1.entries.length = 1 ∧
+    (stepAcceptInvalidOpen defaultLimits Table.empty invalidOpen).2 = [] := by
+  decide
+
 /--
 info: 'Daemon.Faults.accept_invalid_open_breaks_obligation_created' depends on axioms: [propext]
 -/
 #guard_msgs in #print axioms accept_invalid_open_breaks_obligation_created
+/-- info: 'Daemon.Faults.accept_invalid_open_control' depends on axioms: [propext] -/
+#guard_msgs in #print axioms accept_invalid_open_control
 
 end Daemon.Faults

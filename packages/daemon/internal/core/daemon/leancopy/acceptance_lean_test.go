@@ -9,13 +9,13 @@ import (
 )
 
 const (
-	accDoNothing  = "AcceptDaemon.DoNothing."
-	accForgot     = "AcceptDaemon.OutageForgotOnRestart."
-	accState      = "AcceptDaemon.RouteStateForgotten."
-	accIds        = "AcceptDaemon.RouteEffectIds."
-	accReuse      = "AcceptDaemon.RouteReuseItem."
-	accTellAgain  = "AcceptDaemon.RouteTellAgain."
-	accAlert      = "AcceptDaemon.AlertUnfaulted."
+	accDoNothing = "AcceptDaemon.DoNothing."
+	accForgot    = "AcceptDaemon.OutageForgotOnRestart."
+	accState     = "AcceptDaemon.RouteStateForgotten."
+	accIds       = "AcceptDaemon.RouteEffectIds."
+	accReuse     = "AcceptDaemon.RouteReuseItem."
+	accTellAgain = "AcceptDaemon.RouteTellAgain."
+	accAlert     = "AcceptDaemon.AlertUnfaulted."
 )
 
 var (

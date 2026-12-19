@@ -29,20 +29,26 @@ step must emit and keep, and is proved for `stepWorkflow`:
 - `workflow_alerted` (R7's alert point, version of 2026-12-19): at the runner's point event of an
   entry's alert point its issue is alerted, to no recipient, where it was not, and at no other
   event; and no step tells the controller (`controller_notice`).
-- `workflow_outage_item_holds` (R14): the outage invariant holds; at its outage point an entry is in
-  the open item, and joins it with an `outage_join` naming that item where it was in none; each
-  `outage_join` is of that case; membership survives every event; an `outage_end` ends the open
-  item once no entry is left in it, and the last entry leaving always answers one; and an entry that
-  joins while no item is open opens a new item, not the last one opened.
+- `workflow_outage_item_holds` (R14), over one issue's table beside the project's outage row: at
+  its outage point an entry is in the open item and one of its members, and joins it with an
+  `outage_join` naming that item where it was in none; each `outage_join` is of that case;
+  membership survives every event; an `outage_end` ends the open item, with no member, once no
+  entry is left in it, and the last entry leaving always answers one; an entry that joins while no
+  item is open opens a new item, not the last one opened; and the step adds no member and removes
+  none that is no entry of the issue's table.
+- `workflow_outage_frame` (the split per issue): a step that needs no outage row
+  (`workflowNeedsOutage`) writes, from any row, the same issue table, issue states and effects,
+  and leaves the row as it was.
 - `workflow_forwards` (R8): the step passes on the core's effects that are not an Open, Close or
   Moot, in order and with the issue, and no other workflow-part effect.
 - `workflow_opens_no_notice` (C5's `Workflow.expects`; no stopped task since 2026-12-15): the
   workflow core opens only step and held-start obligations, every entry a step makes is one of
   those, and a table with no entry of another kind keeps none.
 
-`Cores.Daemon.WorkflowRun` states R9's `deadline_met` over runs of the routed step, and
-`Cores.Daemon.WorkflowOnce` that a run answers each act on an entry once and gives each table effect
-the next identity of the table's counter.
+`Cores.Daemon.WorkflowRun` states R9's `deadline_met` over an issue's runs of the routed step, and
+`Cores.Daemon.WorkflowOnce` that a run answers each act on an entry once and gives each of the
+issue's effects the next identity of the issue's counter, and each outage effect the next of the
+outage row's.
 
 Publish results and listener confirmations are not events of this composition, and no event
 carries a notice (`table.go:27-30`).
@@ -279,51 +285,66 @@ def WorkflowAlerted (R : RouteFn) : Prop :=
         x.alerted = false) ∧
     (∀ f ∈ (R l s e).2, f.part = partTable → f.table.kind ≠ "controller_notice")
 
-/-- R14's outage item over the routed step. From a table whose entries in an outage item are in the
-item open now, the step keeps it so. At the runner's point event of an entry's outage point, at or
-after it, the entry is after the step in the open item with its fixed fields, and where it was in
-no item the step answers `outage_join` for it with that item; every `outage_join` is of that case,
-with the item open after the step, never 0. An entry in an item stays in that item or leaves the
-table at every event ("The outage item does not close it"). An `outage_end` ends the item
-that was open, which no entry is left in and which is no longer open; and when the last entry of
-the open item leaves, the step answers `outage_end` for it ("The outage ends when no obligation of
-it is open"). An entry that joins an item while none is open opens an item that is not the last
-item opened (`Table.lastOutage`), and that item is then the last opened ("The next outage point
-after that opens a new item"; the table's clause (g), `OutageHolds`, `TableSpec.lean`; tests
-`TestStepTable` "the outage item count skips zero when it wraps", `table_test.go:250`, and "each
-entry open at its outage point joins the open outage item, which ends when none of it is open",
-`table_test.go:284`).
+/-- R14's outage item over the routed step, of one issue's table beside the project's outage row.
+At the runner's point event of an entry's outage point, at or after it, the entry is after the step
+in the open item with its fixed fields, and one of its members; where it was in no item the step
+answers `outage_join` for it with that item; every `outage_join` is of that case, with the item
+open after the step, never 0. An entry in an item stays in that item or leaves the table at every
+event ("The outage item does not close it"). An `outage_end` ends the item that was open, which is
+no longer open, has no member and no entry of the issue left in it; and when the last entry of the
+open item leaves, the step answers `outage_end` for it ("The outage ends when no obligation of it is
+open"). An entry that joins an item while none is open opens an item that is not the last item
+opened (`OutageRow.lastItem`), and that item is then the last opened ("The next outage point after
+that opens a new item"; the table's clause (g), `OutageHolds`, `TableSpec.lean`). The step adds no
+member and removes none that is no entry of its issue's table.
 
 Hypotheses: `Inv s.table`, as in `WorkflowCreated` (`inv_empty`, `workflow_keeps_inv`, test
-`TestLean_workflow_keeps_inv`); `OutageInv s.table`, which holds of the empty table
-(`TableProofs.lean` `outage_item_holds`, test `TestLean_outage_item_holds`) and which this
-statement's first clause keeps. -/
+`TestLean_workflow_keeps_inv`); `OutageInv s.table`, the outage row agreeing with the issue's
+table, which every issue's table of a state a project's run reaches satisfies
+(`ProjectOutageHolds`, clause (a), `TableSpec.lean`). Before the split per issue this statement
+also said the step keeps `OutageInv`; over one issue's table that is no longer the step's to keep,
+and the project's runs keep it (`ProjectOutageHolds`). -/
 def WorkflowOutageHolds (R : RouteFn) : Prop :=
   ∀ l s e, Inv s.table → OutageInv s.table →
-    OutageInv (R l s e).1.table ∧
     (∀ x, e.part = partTable → e.table.kind = "point" → e.table.point = pointOutage →
       find? e.table.ref s.table.entries = some x → x.outagePoint ≤ e.table.at_ →
       (∃ x', find? e.table.ref (R l s e).1.table.entries = some x' ∧ x'.fixed = x.fixed ∧
-        x'.outage ≠ 0 ∧ x'.outage = (R l s e).1.table.outage) ∧
+        x'.outage ≠ 0 ∧ x'.outage = (R l s e).1.table.outage.item ∧
+        e.table.ref ∈ (R l s e).1.table.outage.members) ∧
       (x.outage = 0 → ∃ f ∈ (R l s e).2, f.part = partTable ∧ f.table.kind = "outage_join" ∧
-        f.table.ref = e.table.ref ∧ f.table.item = (R l s e).1.table.outage)) ∧
+        f.table.ref = e.table.ref ∧ f.table.item = (R l s e).1.table.outage.item)) ∧
     (∀ f ∈ (R l s e).2, f.part = partTable → f.table.kind = "outage_join" →
       e.part = partTable ∧ e.table.kind = "point" ∧ e.table.point = pointOutage ∧
-      e.table.ref = f.table.ref ∧ f.table.item ≠ 0 ∧ f.table.item = (R l s e).1.table.outage ∧
+      e.table.ref = f.table.ref ∧ f.table.item ≠ 0 ∧ f.table.item = (R l s e).1.table.outage.item ∧
       ∃ x, find? f.table.ref s.table.entries = some x ∧ x.outagePoint ≤ e.table.at_ ∧ x.outage = 0) ∧
     (∀ id x, find? id s.table.entries = some x → x.outage ≠ 0 →
       find? id (R l s e).1.table.entries = none ∨
         ∃ x', find? id (R l s e).1.table.entries = some x' ∧ x'.outage = x.outage) ∧
     (∀ f ∈ (R l s e).2, f.part = partTable → f.table.kind = "outage_end" →
-      f.table.item ≠ 0 ∧ f.table.item = s.table.outage ∧ (R l s e).1.table.outage ≠ f.table.item ∧
+      f.table.item ≠ 0 ∧ f.table.item = s.table.outage.item ∧
+      (R l s e).1.table.outage.item ≠ f.table.item ∧ (R l s e).1.table.outage.members = [] ∧
       ∀ y ∈ (R l s e).1.table.entries, y.outage ≠ f.table.item) ∧
-    (s.table.outage ≠ 0 → (∃ y ∈ s.table.entries, y.outage = s.table.outage) →
-      (∀ y ∈ (R l s e).1.table.entries, y.outage ≠ s.table.outage) →
+    (s.table.outage.item ≠ 0 → s.table.outage.members ⊆ s.table.entries.map Entry.id →
+      (∃ y ∈ s.table.entries, y.outage = s.table.outage.item) →
+      (∀ y ∈ (R l s e).1.table.entries, y.outage ≠ s.table.outage.item) →
       ∃ f ∈ (R l s e).2, f.part = partTable ∧ f.table.kind = "outage_end" ∧
-        f.table.item = s.table.outage) ∧
-    (∀ id x x', s.table.outage = 0 → find? id s.table.entries = some x → x.outage = 0 →
+        f.table.item = s.table.outage.item) ∧
+    (∀ id x x', s.table.outage.item = 0 → find? id s.table.entries = some x → x.outage = 0 →
       find? id (R l s e).1.table.entries = some x' → x'.outage ≠ 0 →
-      x'.outage ≠ s.table.lastOutage ∧ (R l s e).1.table.lastOutage = x'.outage)
+      x'.outage ≠ s.table.outage.lastItem ∧ (R l s e).1.table.outage.lastItem = x'.outage) ∧
+    (∀ id, (∀ x ∈ s.table.entries, x.id ≠ id) → (∀ x ∈ (R l s e).1.table.entries, x.id ≠ id) →
+      (id ∈ (R l s e).1.table.outage.members ↔ id ∈ s.table.outage.members))
+
+/-- The outage row's frame over the routed step (`OutageFrame`, `TableSpec.lean`): a step where
+`workflowNeedsOutage` does not hold writes, from any outage row, the same issue table, the same issue
+states and the same effects, and leaves the row as it was. Go reads `NeedsOutage` of the issue's
+table and the event before the step and locks the outage row only where it holds, so applies of
+different issues that need no outage row do not wait on one another. -/
+def WorkflowOutageFrame (R : RouteFn) : Prop :=
+  ∀ l s o e, workflowNeedsOutage s e = false →
+    (R l { s with table := { s.table with outage := o } } e).1 =
+        { (R l s e).1 with table := { (R l s e).1.table with outage := o } } ∧
+      (R l { s with table := { s.table with outage := o } } e).2 = (R l s e).2
 
 /-- Whether a core effect is one of the three through which a core tells the composed step about
 its obligations (`core.Open`, `core.Close`, `core.Moot`, R11). -/
@@ -416,32 +437,44 @@ theorem core_open_valid (l : Limits) {si : Workflow.State} {ev : Workflow.Event}
   · rw [hb, work_deliver] at hn; cases hn
   · rw [hb, work_start] at hn; cases hn
 
-/-! ## Runs of the table -/
+/-! ## Runs of the table within one routed step -/
 
-theorem runOf_append (l : Limits) : ∀ (a b : List TableEvent) (t : Table),
-    runOf stepTable l t (a ++ b) = runOf stepTable l (runOf stepTable l t a) b
+/-- The table after the table events `evs` of one routed step, each applied to the table the one
+before it wrote, the outage row included: within one step of an issue no other issue writes the
+row. -/
+def routeRun (l : Limits) : Table → List TableEvent → Table
+  | t, [] => t
+  | t, e :: es => routeRun l (stepTable l t e).1 es
+
+theorem routeRun_append (l : Limits) : ∀ (a b : List TableEvent) (t : Table),
+    routeRun l t (a ++ b) = routeRun l (routeRun l t a) b
   | [], _, _ => rfl
-  | _ :: es, b, _ => runOf_append l es b _
+  | _ :: es, b, _ => routeRun_append l es b _
 
-theorem run_inv (l : Limits) : ∀ (evs : List TableEvent) (t : Table), Inv t → Inv (runOf stepTable l t evs)
+theorem routeRun_append_single (l : Limits) (e : TableEvent) :
+    ∀ (xs : List TableEvent) (t : Table), routeRun l t (xs ++ [e]) = (stepTable l (routeRun l t xs) e).1
+  | [], _ => rfl
+  | _ :: xs, _ => routeRun_append_single l e xs _
+
+theorem run_inv (l : Limits) : ∀ (evs : List TableEvent) (t : Table), Inv t → Inv (routeRun l t evs)
   | [], _, h => h
   | e :: es, t, h => run_inv l es _ (inv_step l t e h)
 
 theorem run_gone (l : Limits) (id : ID) : ∀ (evs : List TableEvent) (t : Table), Gone t id →
-    Gone (runOf stepTable l t evs) id
+    Gone (routeRun l t evs) id
   | [], _, h => h
   | e :: es, t, h => run_gone l id es _ (gone_step l t e id h)
 
 theorem run_highestKept (l : Limits) : ∀ (evs : List TableEvent) (t : Table),
-    HighestKept t (runOf stepTable l t evs)
+    HighestKept t (routeRun l t evs)
   | [], t => highestKept_refl t
   | e :: es, t => highestKept_trans (step_highestKept l t e) (run_highestKept l es _)
 
 /-- An entry of a run stays with its fixed fields, or is gone after a permitted end of it. -/
 theorem run_persist (l : Limits) (id : ID) : ∀ (evs : List TableEvent) (t : Table) (x : Entry), Inv t →
     find? id t.entries = some x →
-    (∃ x', find? id (runOf stepTable l t evs).entries = some x' ∧ x'.fixed = x.fixed) ∨
-    (Gone (runOf stepTable l t evs) id ∧ ∃ ev ∈ evs, ∃ y, y.id = id ∧ PermittedEnd y ev)
+    (∃ x', find? id (routeRun l t evs).entries = some x' ∧ x'.fixed = x.fixed) ∨
+    (Gone (routeRun l t evs) id ∧ ∃ ev ∈ evs, ∃ y, y.id = id ∧ PermittedEnd y ev)
   | [], _, x, _, hx => Or.inl ⟨x, hx, rfl⟩
   | e :: es, t, x, hinv, hx => by
     rcases kept_step l t e id x hx with ⟨x1, hx1, hfix, -, -⟩ | ⟨hn, hperm⟩
@@ -455,12 +488,12 @@ theorem run_persist (l : Limits) (id : ID) : ∀ (evs : List TableEvent) (t : Ta
 /-- An entry a run makes was made by a valid Open of it in the run, with its creation time, work
 point and owner. -/
 theorem run_made (l : Limits) (id : ID) : ∀ (evs : List TableEvent) (t : Table) (x : Entry), Inv t →
-    find? id (runOf stepTable l t evs).entries = some x → find? id t.entries = none →
+    find? id (routeRun l t evs).entries = some x → find? id t.entries = none →
     ∃ ev ∈ evs, ev.kind = "open" ∧ openID ev.open_ = id ∧ OpenValid l ev.open_ ∧
       x.created = ev.at_ ∧ x.workPoint = workOf l ev.at_ ev.open_ ∧ x.owner = ev.open_.owner
-  | [], _, x, _, hx, hn => by simp only [runOf] at hx; rw [hn] at hx; cases hx
+  | [], _, x, _, hx, hn => by simp only [routeRun] at hx; rw [hn] at hx; cases hx
   | e :: es, t, x, hinv, hx, hn => by
-    change find? id (runOf stepTable l (stepTable l t e).1 es).entries = some x at hx
+    change find? id (routeRun l (stepTable l t e).1 es).entries = some x at hx
     have hinv1 := inv_step l t e hinv
     cases h1 : find? id (stepTable l t e).1.entries with
     | none =>
@@ -496,7 +529,7 @@ theorem run_made (l : Limits) (id : ID) : ∀ (evs : List TableEvent) (t : Table
 theorem refuse_open_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEffect)
     (ha : a ∈ (stepTable l t ev).2) (hk : a.kind = "refuse_open") :
     ev.kind = "open" ∧ ¬ OpenValid l ev.open_ := by
-  rcases step_cases l t ev with h | ⟨hko, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
+  rcases step_cases l t ev with h | ⟨hko, h⟩ | ⟨id, x, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
       ⟨_, _, h⟩ | ⟨_, _, h⟩ <;>
     rw [h] at ha
   · simp at ha
@@ -506,7 +539,7 @@ theorem refuse_open_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEf
     · rw [heff] at ha
       simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
       rcases ha with ha | ha | ha <;> (rw [ha] at hk; simp at hk)
-  · rw [prune_effects t id a ha] at hk; simp at hk
+  · rw [prune_effects t id x a ha] at hk; simp at hk
   · rcases stepUnheld_cases t id with ⟨_, h'⟩ | ⟨_, h'⟩ <;> rw [h'] at ha
     · simp at ha
     · simp only [emit, List.nil_append, List.mem_singleton] at ha
@@ -518,7 +551,7 @@ theorem refuse_open_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEf
       · split at ha
         · simp only [emit, List.nil_append, List.mem_singleton] at ha; rw [ha] at hk; simp at hk
         · split at ha
-          · simp only [emit, List.nil_append, List.mem_singleton] at ha; rw [ha] at hk; simp at hk
+          · simp only [emitOutage, List.nil_append, List.mem_singleton] at ha; rw [ha] at hk; simp at hk
           · simp at ha
     · simp at ha
   · rcases stepOwnerCheck_shape t ev.ref with h' | ⟨x, _, _, h'⟩ <;> rw [h'] at ha
@@ -538,7 +571,7 @@ theorem work_point_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEff
       ∃ x, find? ev.ref t.entries = some x ∧ x.workPoint ≤ ev.at_ ∧ x.workDue = false ∧
         stepTable l t ev = emit { t with entries := put ev.ref { x with workDue := true } t.entries } []
           { kind := "work_point", ref := ev.ref } := by
-  rcases step_cases l t ev with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨hkp, h⟩ | ⟨_, h⟩ |
+  rcases step_cases l t ev with h | ⟨_, h⟩ | ⟨id, x, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨hkp, h⟩ | ⟨_, h⟩ |
       ⟨_, _, h⟩ | ⟨_, _, h⟩ <;>
     rw [h] at ha
   · simp at ha
@@ -550,7 +583,7 @@ theorem work_point_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEff
     · rw [heff] at ha
       simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
       rcases ha with ha | ha | ha <;> (rw [ha] at hk; simp at hk)
-  · rw [prune_effects t id a ha] at hk; simp at hk
+  · rw [prune_effects t id x a ha] at hk; simp at hk
   · rcases stepUnheld_cases t id with ⟨_, h'⟩ | ⟨_, h'⟩ <;> rw [h'] at ha
     · simp at ha
     · simp only [emit, List.nil_append, List.mem_singleton] at ha
@@ -572,7 +605,7 @@ theorem work_point_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEff
         split at ha
         · simp only [emit, List.nil_append, List.mem_singleton] at ha; rw [ha] at hk; simp at hk
         · split at ha
-          · simp only [emit, List.nil_append, List.mem_singleton] at ha; rw [ha] at hk; simp at hk
+          · simp only [emitOutage, List.nil_append, List.mem_singleton] at ha; rw [ha] at hk; simp at hk
           · simp at ha
   · rcases stepOwnerCheck_shape t ev.ref with h' | ⟨x, _, _, h'⟩ <;> rw [h'] at ha
     · simp at ha
@@ -596,13 +629,13 @@ def c5Event (at_ : Time) (f : Workflow.Effect) : Option TableEvent :=
 /-- `st'` is `st` after the table events `evs`: its table is `st`'s run through them, and each effect
 it added is the core's, or the table's answer to one of them. -/
 def Follows (l : Limits) (st st' : WorkflowRouting) (evs : List TableEvent) : Prop :=
-  st'.s.table = runOf stepTable l st.s.table evs ∧
+  st'.s.table = routeRun l st.s.table evs ∧
   ∀ f ∈ st'.effects, f ∈ st.effects ∨ f.part = partWorkflow ∨
     f.part = partTable ∧ ∃ t, ∃ ev ∈ evs, f.table ∈ (stepTable l t ev).2
 
 theorem follows_trans {l : Limits} {a b c : WorkflowRouting} {e1 e2 : List TableEvent} (h1 : Follows l a b e1)
     (h2 : Follows l b c e2) : Follows l a c (e1 ++ e2) := by
-  refine ⟨by rw [h2.1, h1.1, runOf_append], fun f hf => ?_⟩
+  refine ⟨by rw [h2.1, h1.1, routeRun_append], fun f hf => ?_⟩
   rcases h2.2 f hf with hb | hw | ⟨hp, t, ev, hev, ha⟩
   · rcases h1.2 f hb with ha' | hw | ⟨hp, t, ev, hev, ha⟩
     · exact Or.inl ha'
@@ -830,7 +863,7 @@ theorem answer_eq {s : WorkflowState} {e : WorkflowEvent} {g : Workflow.Effect} 
     split at hg
     · rename_i h
       refine ⟨by simp [answers, hp], by simpa [answeredIssue, hp] using h.2, ?_⟩
-      rw [if_pos h]
+      rw [ite_eq_left h]
       simp [answeredIssue, answeredEvent, hp]
     · simp at hg
   · by_cases hr : e.part = partTable ∧ reachesWork s.table e.table = true
@@ -886,7 +919,7 @@ theorem route_split (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
         obtain ⟨a, ha, hk⟩ := reaches_work_point l s.table e.table hr.2
         exact hnw a ha hk
       rw [answer_none hw hr, h]
-      refine ⟨[e.table], [], ⟨by simp [runOf], fun f hf => ?_⟩,
+      refine ⟨[e.table], [], ⟨by simp [routeRun], fun f hf => ?_⟩,
         fun ev hev => ⟨ht, by simpa using hev, by rw [List.mem_singleton.mp hev]; exact hs⟩,
         fun ev hev => by simp at hev⟩
       simp only [List.nil_append, List.mem_map] at hf
@@ -940,12 +973,12 @@ them; it keeps `st`'s effects; each effect it adds is the core's, or the table's
 at the table before event `k`; and it holds each table answer of each event but `work_point`, which
 the route gives the core. -/
 def Traced (l : Limits) (st st' : WorkflowRouting) (evs : List TableEvent) : Prop :=
-  st'.s.table = runOf stepTable l st.s.table evs ∧
+  st'.s.table = routeRun l st.s.table evs ∧
   (∀ f ∈ st.effects, f ∈ st'.effects) ∧
   (∀ f ∈ st'.effects, f ∈ st.effects ∨ f.part = partWorkflow ∨
     f.part = partTable ∧ ∃ k ev, evs[k]? = some ev ∧
-      f.table ∈ (stepTable l (runOf stepTable l st.s.table (evs.take k)) ev).2) ∧
-  (∀ k ev, evs[k]? = some ev → ∀ a ∈ (stepTable l (runOf stepTable l st.s.table (evs.take k)) ev).2,
+      f.table ∈ (stepTable l (routeRun l st.s.table (evs.take k)) ev).2) ∧
+  (∀ k ev, evs[k]? = some ev → ∀ a ∈ (stepTable l (routeRun l st.s.table (evs.take k)) ev).2,
     a.kind ≠ "work_point" → ofTable a ∈ st'.effects)
 
 theorem idx_left {e1 e2 : List TableEvent} {k : Nat} {ev : TableEvent} (hk : e1[k]? = some ev) :
@@ -975,7 +1008,7 @@ theorem traced_trans {l : Limits} {a b c : WorkflowRouting} {e1 e2 : List TableE
     (h1 : Traced l a b e1) (h2 : Traced l b c e2) : Traced l a c (e1 ++ e2) := by
   obtain ⟨t1, m1, o1, i1⟩ := h1
   obtain ⟨t2, m2, o2, i2⟩ := h2
-  refine ⟨by rw [t2, t1, runOf_append], fun f hf => m2 f (m1 f hf), fun f hf => ?_,
+  refine ⟨by rw [t2, t1, routeRun_append], fun f hf => m2 f (m1 f hf), fun f hf => ?_,
     fun k ev hk a ha hw => ?_⟩
   · rcases o2 f hf with hb | hw | ⟨hp, k, ev, hk, ha⟩
     · rcases o1 f hb with ha' | hw | ⟨hp, k, ev, hk, ha⟩
@@ -986,12 +1019,12 @@ theorem traced_trans {l : Limits} {a b c : WorkflowRouting} {e1 e2 : List TableE
     · exact Or.inr (Or.inl hw)
     · obtain ⟨hk', ht⟩ := idx_right (e1 := e1) hk
       refine Or.inr (Or.inr ⟨hp, e1.length + k, ev, hk', ?_⟩)
-      rw [ht, runOf_append, ← t1]
+      rw [ht, routeRun_append, ← t1]
       exact ha
   · rcases idx_split hk with ⟨hk1, ht⟩ | ⟨k2, rfl, hk2, ht⟩
     · rw [ht] at ha
       exact m2 _ (i1 k ev hk1 a ha hw)
-    · rw [ht, runOf_append, ← t1] at ha
+    · rw [ht, routeRun_append, ← t1] at ha
       exact i2 k2 ev hk2 a ha hw
 
 theorem traced_refl (l : Limits) (st : WorkflowRouting) : Traced l st st [] :=
@@ -1102,7 +1135,7 @@ theorem route_traced (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
         obtain ⟨a, ha, hk⟩ := reaches_work_point l s.table e.table hr.2
         exact hnw a ha hk
       rw [answer_none hw hr, h]
-      refine ⟨[e.table], [], ⟨by simp [runOf], fun f hf => by simp at hf, fun f hf => ?_,
+      refine ⟨[e.table], [], ⟨by simp [routeRun], fun f hf => by simp at hf, fun f hf => ?_,
           fun k ev hk a ha _ => ?_⟩,
         fun ev hev => ⟨ht, by simpa using hev, by rw [List.mem_singleton.mp hev]; exact hs⟩,
         fun ev hev => by simp at hev, Or.inr ⟨rfl, rfl⟩⟩
@@ -1115,7 +1148,7 @@ theorem route_traced (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
           simp only [List.getElem?_cons_zero, Option.some.injEq] at hk
           subst hk
           simp only [List.nil_append]
-          exact List.mem_map_of_mem (by simpa [runOf] using ha)
+          exact List.mem_map_of_mem (by simpa [routeRun] using ha)
         | succ k => simp at hk
     · have hr : reachesWork s.table e.table = true :=
         (reachesWork_iff _ _).2 ⟨hkp, hpw, x, hx, hat, hdue⟩
@@ -1123,13 +1156,13 @@ theorem route_traced (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
       rw [ha, hat', h]
       have h1 : Traced l ⟨s, []⟩ ⟨{ s with table := (stepTable l s.table e.table).1 }, []⟩
           [e.table] := by
-        refine ⟨by simp [runOf], fun f hf => by simp at hf, fun f hf => by simp at hf,
+        refine ⟨by simp [routeRun], fun f hf => by simp at hf, fun f hf => by simp at hf,
           fun k ev hk a ha hw => ?_⟩
         cases k with
         | zero =>
           simp only [List.getElem?_cons_zero, Option.some.injEq] at hk
           subst hk
-          simp only [List.take_zero, runOf] at ha
+          simp only [List.take_zero, routeRun] at ha
           simp only at heq
           rw [heq] at ha
           simp only [emit, List.nil_append, List.mem_singleton] at ha
@@ -1164,12 +1197,11 @@ theorem route_event {s : WorkflowState} {e : WorkflowEvent} {pre post : List Tab
   · exact Or.inr (Or.inl (List.mem_filterMap.mp hev))
   · exact Or.inr (Or.inr (hpost ev hev))
 
-theorem runOf_split (l : Limits) (t : Table) (evs : List TableEvent) (k : Nat) (ev : TableEvent)
+theorem routeRun_split (l : Limits) (t : Table) (evs : List TableEvent) (k : Nat) (ev : TableEvent)
     (hk : evs[k]? = some ev) :
-    runOf stepTable l t evs =
-      runOf stepTable l (stepTable l (runOf stepTable l t (evs.take k)) ev).1 (evs.drop (k + 1)) := by
+    routeRun l t evs = routeRun l (stepTable l (routeRun l t (evs.take k)) ev).1 (evs.drop (k + 1)) := by
   conv => lhs; rw [← List.take_append_drop (k + 1) evs]
-  rw [runOf_append, List.take_add_one, hk, Option.toList_some, runOf_append_single]
+  rw [routeRun_append, List.take_add_one, hk, Option.toList_some, routeRun_append_single]
 
 /-! ## What each table event answers -/
 
@@ -1184,7 +1216,7 @@ theorem stepPoint_kinds (t : Table) (at_ : Time) (id : ID) (p : String) (a : Tab
       · simp only [emit, List.nil_append, List.mem_singleton] at ha; rw [ha]
         exact Or.inr (Or.inl rfl)
       · split at ha
-        · simp only [emit, List.nil_append, List.mem_singleton] at ha; rw [ha]
+        · simp only [emitOutage, List.nil_append, List.mem_singleton] at ha; rw [ha]
           exact Or.inr (Or.inr rfl)
         · simp at ha
   · simp at ha
@@ -1199,7 +1231,7 @@ instance (k : String) : Decidable (C5Answer k) := by unfold C5Answer; infer_inst
 theorem c5_answer_kind (l : Limits) (t : Table) (ev : TableEvent) (a : TableEffect)
     (hk : ev.kind = "open" ∨ ev.kind = "close" ∨ ev.kind = "moot")
     (ha : a ∈ (stepTable l t ev).2) : C5Answer a.kind := by
-  rcases step_cases l t ev with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨hkp, _⟩ |
+  rcases step_cases l t ev with h | ⟨_, h⟩ | ⟨id, x, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨hkp, _⟩ |
       ⟨hko, _⟩ | ⟨_, _, h⟩ | ⟨_, _, h⟩
   · rw [h] at ha; simp at ha
   · rw [h] at ha
@@ -1211,7 +1243,7 @@ theorem c5_answer_kind (l : Limits) (t : Table) (ev : TableEvent) (a : TableEffe
     · rw [heff] at ha
       simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
       rcases ha with ha | ha | ha <;> (rw [ha]; exact Or.inl rfl)
-  · rw [h] at ha; rw [prune_effects t id a ha]; exact Or.inr (Or.inr (Or.inl rfl))
+  · rw [h] at ha; rw [prune_effects t id x a ha]; exact Or.inr (Or.inr (Or.inl rfl))
   · rw [h] at ha
     rcases stepUnheld_cases t id with ⟨_, h'⟩ | ⟨_, h'⟩ <;> rw [h'] at ha
     · simp at ha
@@ -1253,7 +1285,7 @@ theorem ask_point_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEffe
          a.at_ = (newEntry l ev.at_ (workOf l ev.at_ ev.open_) ev.open_).alertPoint) ∨
        (a.point = pointOutage ∧
          a.at_ = (newEntry l ev.at_ (workOf l ev.at_ ev.open_) ev.open_).outagePoint)) := by
-  rcases step_cases l t ev with h | ⟨hko, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
+  rcases step_cases l t ev with h | ⟨hko, h⟩ | ⟨id, x, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
       ⟨_, _, h⟩ | ⟨_, _, h⟩ <;>
     rw [h] at ha
   · simp at ha
@@ -1268,7 +1300,7 @@ theorem ask_point_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEffe
       · exact ⟨hko, rfl, Or.inl ⟨rfl, rfl⟩⟩
       · exact ⟨hko, rfl, Or.inr (Or.inl ⟨rfl, rfl⟩)⟩
       · exact ⟨hko, rfl, Or.inr (Or.inr ⟨rfl, rfl⟩)⟩
-  · rw [prune_effects t id a ha] at hk; simp at hk
+  · rw [prune_effects t id x a ha] at hk; simp at hk
   · rcases stepUnheld_cases t id with ⟨_, h'⟩ | ⟨_, h'⟩ <;> rw [h'] at ha
     · simp at ha
     · simp only [emit, List.nil_append, List.mem_singleton] at ha
@@ -1319,7 +1351,7 @@ theorem effect_cases (l : Limits) (t : Table) (ev : TableEvent) (a : TableEffect
   · have hk3 : ev.kind ≠ "point" ∧ ev.kind ≠ "owner_check" := by
       rcases hp with ⟨h1, -⟩ | ⟨h1, -⟩ <;> rw [h1] <;> exact ⟨by decide, by decide⟩
     rw [h] at ha
-    exact Or.inl ⟨hk3.1, hk3.2, by rw [prune_effects t id a ha]; exact Or.inr (Or.inr (Or.inl rfl))⟩
+    exact Or.inl ⟨hk3.1, hk3.2, by rw [prune_effects t id x a ha]; exact Or.inr (Or.inr (Or.inl rfl))⟩
   · have hk2 : ev.kind = "close" ∨ ev.kind = "moot" := by
       rcases he with ⟨h1, -⟩ | ⟨h1, -⟩
       · exact Or.inl h1
@@ -1353,7 +1385,7 @@ theorem issue_alert_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEf
           rw [ha]
           exact ⟨hc.1, rfl, rfl, x, hx, hc.2.1, hc.2.2⟩
         · split at ha
-          · simp only [emit, List.nil_append, List.mem_singleton] at ha; rw [ha] at hk; simp at hk
+          · simp only [emitOutage, List.nil_append, List.mem_singleton] at ha; rw [ha] at hk; simp at hk
           · simp at ha
     · simp at ha
   · rw [hk] at ho; exact absurd ho (by decide)
@@ -1363,53 +1395,87 @@ answers `outage_join`: with the item the step leaves open, never 0. -/
 theorem outage_join_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEffect)
     (ha : a ∈ (stepTable l t ev).2) (hk : a.kind = "outage_join") :
     ev.kind = "point" ∧ ev.point = pointOutage ∧ a.ref = ev.ref ∧ a.item ≠ 0 ∧
-      a.item = (stepTable l t ev).1.outage ∧
+      a.item = (stepTable l t ev).1.outage.item ∧
       ∃ x, find? ev.ref t.entries = some x ∧ x.outagePoint ≤ ev.at_ ∧ x.outage = 0 := by
-  rcases effect_cases l t ev a ha with ⟨-, -, hc⟩ | ⟨hkp, ha⟩ | ⟨-, ho⟩
+  rcases effect_cases l t ev a ha with ⟨-, -, hc⟩ | ⟨hkp, ha'⟩ | ⟨-, ho⟩
   · rw [hk] at hc; exact absurd hc (by decide)
   · have key : ∃ x, find? ev.ref t.entries = some x ∧ ev.point = pointOutage ∧
-        x.outagePoint ≤ ev.at_ ∧ x.outage = 0 ∧
-        a = { id := (nextOutage t).lastEffect + 1, kind := "outage_join", ref := ev.ref,
-              item := (nextOutage t).outage } := by
-      unfold stepPoint at ha
-      split at ha
+        x.outagePoint ≤ ev.at_ ∧ x.outage = 0 := by
+      unfold stepPoint at ha'
+      split at ha'
       · rename_i x hx
-        split at ha
-        · simp only [emit, List.nil_append, List.mem_singleton] at ha; rw [ha] at hk; simp at hk
-        · split at ha
-          · simp only [emit, List.nil_append, List.mem_singleton] at ha; rw [ha] at hk; simp at hk
-          · split at ha
+        split at ha'
+        · simp only [emit, List.nil_append, List.mem_singleton] at ha'; rw [ha'] at hk; simp at hk
+        · split at ha'
+          · simp only [emit, List.nil_append, List.mem_singleton] at ha'; rw [ha'] at hk; simp at hk
+          · split at ha'
             · rename_i hc
-              simp only [emit, List.nil_append, List.mem_singleton] at ha
-              exact ⟨x, hx, hc.1, hc.2.1, hc.2.2, ha⟩
-            · simp at ha
-      · simp at ha
-    obtain ⟨x, hx, hp, hat, h0, rfl⟩ := key
-    rw [stepTable_point l t ev hkp, hp, stepPoint_join t ev.at_ ev.ref x hx hat h0]
-    exact ⟨hkp, rfl, rfl, nextOutage_ne_zero t, rfl, x, hx, hat, h0⟩
+              exact ⟨x, hx, hc.1, hc.2.1, hc.2.2⟩
+            · simp at ha'
+      · simp at ha'
+    obtain ⟨x, hx, hp, hat, h0⟩ := key
+    obtain ⟨k, hk0, hitem, heff⟩ := effects_emitted.2.2.2.1 l t ev x hkp hp hx h0 hat
+    rw [heff, List.mem_singleton] at ha
+    subst ha
+    exact ⟨hkp, hp, rfl, hk0, hitem.symm, x, hx, hat, h0⟩
   · rw [hk] at ho; exact absurd ho (by decide)
 
-theorem route_prune_end (t : Table) (id : ID) (a : TableEffect) (ha : a ∈ (prune t id).2) :
-    a.item = t.outage ∧ t.outage ≠ 0 ∧ (prune t id).1.outage = 0 ∧
-      ∀ y ∈ (prune t id).1.entries, y.outage ≠ t.outage := by
-  by_cases h0 : t.outage = 0
-  · simp [prune, h0] at ha
-  · cases hany : anyIn t.outage (removeAll id t.entries)
-    · simp only [prune, h0, hany, Bool.false_eq_true, or_self, ↓reduceIte, emit, List.nil_append,
-        List.mem_singleton] at ha
-      subst ha
-      refine ⟨rfl, h0, by simp [prune, h0, hany, emit], ?_⟩
-      rw [prune_entries]
-      exact anyIn_false hany
-    · simp [prune, hany] at ha
+/-- Each entry of `t` in an item is in the open item and one of its members: `OutageInv`'s first
+clause, which every step that joins no entry keeps. -/
+def InItem (t : Table) : Prop :=
+  ∀ x ∈ t.entries, x.outage ≠ 0 → x.outage = t.outage.item ∧ x.id ∈ t.outage.members
 
-/-- Only the end of an entry by a permitted end, where it was the last of the open outage item,
-answers `outage_end`: of that item, which the step closes with no entry left in it. -/
+/-- Each member of the outage row is the identity of an entry of `t` in an item: the members are
+the issue's own. -/
+def MembersIn (t : Table) : Prop :=
+  ∀ m ∈ t.outage.members, ∃ z ∈ t.entries, z.id = m ∧ z.outage ≠ 0
+
+theorem removeAll_id {id : ID} {y : Entry} : ∀ {es : List Entry}, y ∈ removeAll id es → y.id ≠ id
+  | [], h => by simp [removeAll] at h
+  | e :: es, h => by
+    unfold removeAll at h
+    split at h
+    · exact removeAll_id h
+    · rename_i hne
+      rcases List.mem_cons.mp h with rfl | h
+      · exact hne
+      · exact removeAll_id h
+
+/-- What a prune of `id`'s entries, `x` the first, writes: the entries without `id`'s; the row as it
+was where `x` joined no item; else the members without `id`, and the open item kept, or, where that
+leaves it no member, closed by an `outage_end` of it. -/
+theorem prune_cases (t : Table) (id : ID) (x : Entry) :
+    (prune t id x).1.entries = removeAll id t.entries ∧ (prune t id x).1.highest = t.highest ∧
+    (prune t id x).1.lastEffect = t.lastEffect ∧
+    (prune t id x).1.outage.lastItem = t.outage.lastItem ∧
+    ((x.outage = 0 ∧ (prune t id x).1.outage = t.outage ∧ (prune t id x).2 = []) ∨
+     (x.outage ≠ 0 ∧ (prune t id x).1.outage.members = t.outage.members.filter (· != id) ∧
+       (((t.outage.item = 0 ∨ t.outage.members.filter (· != id) ≠ []) ∧
+           (prune t id x).1.outage.item = t.outage.item ∧ (prune t id x).2 = []) ∨
+         (t.outage.item ≠ 0 ∧ t.outage.members.filter (· != id) = [] ∧
+           (prune t id x).1.outage.item = 0 ∧
+           (prune t id x).2 =
+             [{ id := t.outage.lastEffect + 1, kind := "outage_end", item := t.outage.item }])))) := by
+  unfold prune
+  dsimp only
+  by_cases h0 : x.outage = 0
+  · rw [ite_eq_left h0]; exact ⟨rfl, rfl, rfl, rfl, Or.inl ⟨h0, rfl, rfl⟩⟩
+  · rw [ite_eq_right h0]
+    by_cases hk : t.outage.item = 0 ∨ t.outage.members.filter (· != id) ≠ []
+    · rw [ite_eq_left hk]; exact ⟨rfl, rfl, rfl, rfl, Or.inr ⟨h0, rfl, Or.inl ⟨hk, rfl, rfl⟩⟩⟩
+    · rw [ite_eq_right hk]
+      simp only [not_or, ne_eq, Decidable.not_not] at hk
+      exact ⟨rfl, rfl, rfl, rfl, Or.inr ⟨h0, rfl, Or.inr ⟨hk.1, hk.2, rfl, rfl⟩⟩⟩
+
+/-- What an `outage_end` answers: only the end of an entry by a permitted end, where it had joined
+an item and its leaving leaves the open item no member; it names that item, which the step closes
+with no member, and where each entry in an item is a member, no entry is left in it. -/
 theorem outage_end_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEffect)
     (ha : a ∈ (stepTable l t ev).2) (hk : a.kind = "outage_end") :
-    ev.kind ≠ "point" ∧ a.item = t.outage ∧ t.outage ≠ 0 ∧ (stepTable l t ev).1.outage = 0 ∧
-      ∀ y ∈ (stepTable l t ev).1.entries, y.outage ≠ t.outage := by
-  rcases step_cases l t ev with h | ⟨_, h⟩ | ⟨id, _, _, hp, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
+    ev.kind ≠ "point" ∧ a.item = t.outage.item ∧ t.outage.item ≠ 0 ∧
+      (stepTable l t ev).1.outage.item = 0 ∧ (stepTable l t ev).1.outage.members = [] ∧
+      (InItem t → ∀ y ∈ (stepTable l t ev).1.entries, y.outage ≠ t.outage.item) := by
+  rcases step_cases l t ev with h | ⟨_, h⟩ | ⟨id, x, _, hp, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
       ⟨_, _, h⟩ | ⟨_, _, h⟩ <;>
     rw [h] at ha ⊢
   · simp at ha
@@ -1423,7 +1489,19 @@ theorem outage_end_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEff
       rcases ha with ha | ha | ha <;> (rw [ha] at hk; simp at hk)
   · have hk3 : ev.kind ≠ "point" := by
       rcases hp with ⟨h1, -⟩ | ⟨h1, -⟩ <;> rw [h1] <;> decide
-    exact ⟨hk3, route_prune_end t id a ha⟩
+    obtain ⟨hent, -, -, -, hc⟩ := prune_cases t id x
+    rcases hc with ⟨-, -, h2⟩ | ⟨-, hmems, ⟨-, -, h2⟩ | ⟨h0, hnil, hitem, h2⟩⟩
+    · rw [h2] at ha; simp at ha
+    · rw [h2] at ha; simp at ha
+    · rw [h2, List.mem_singleton] at ha
+      subst ha
+      refine ⟨hk3, rfl, h0, hitem, by rw [hmems, hnil], fun hi y hy hyo => ?_⟩
+      rw [hent] at hy
+      have hy0 : y.outage ≠ 0 := by rw [hyo]; exact h0
+      have hm : y.id ∈ t.outage.members.filter (· != id) :=
+        List.mem_filter.mpr ⟨(hi y (mem_removeAll hy) hy0).2, by simpa using removeAll_id hy⟩
+      rw [hnil] at hm
+      simp at hm
   · rcases stepUnheld_cases t id with ⟨_, h'⟩ | ⟨_, h'⟩ <;> rw [h'] at ha
     · simp at ha
     · simp only [emit, List.nil_append, List.mem_singleton] at ha
@@ -1445,9 +1523,11 @@ theorem outage_end_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEff
 point. -/
 def NoJoin (ev : TableEvent) : Prop := ev.kind ≠ "point" ∨ ev.point ≠ pointOutage
 
+/-- A point event of a point that is not the outage point leaves the outage row, and puts an entry
+of the same identity and item in place of the one it marks. -/
 theorem stepPoint_noJoin (t : Table) (at_ : Time) (id : ID) (p : String) (hp : p ≠ pointOutage) :
     (stepPoint t at_ id p).1.outage = t.outage ∧
-    ∀ y ∈ (stepPoint t at_ id p).1.entries, ∃ z ∈ t.entries, y.outage = z.outage := by
+    ∀ y ∈ (stepPoint t at_ id p).1.entries, ∃ z ∈ t.entries, z.id = y.id ∧ z.outage = y.outage := by
   unfold stepPoint
   split
   · rename_i x hx
@@ -1455,83 +1535,131 @@ theorem stepPoint_noJoin (t : Table) (at_ : Time) (id : ID) (p : String) (hp : p
     · refine ⟨rfl, fun y hy => ?_⟩
       simp only [emit_entries] at hy
       rcases mem_put hy with rfl | hy
-      · exact ⟨x, find?_mem hx, rfl⟩
-      · exact ⟨y, hy, rfl⟩
+      · exact ⟨x, find?_mem hx, rfl, rfl⟩
+      · exact ⟨y, hy, rfl, rfl⟩
     · split
       · refine ⟨rfl, fun y hy => ?_⟩
         simp only [emit_entries] at hy
         rcases mem_put hy with rfl | hy
-        · exact ⟨x, find?_mem hx, rfl⟩
-        · exact ⟨y, hy, rfl⟩
+        · exact ⟨x, find?_mem hx, rfl, rfl⟩
+        · exact ⟨y, hy, rfl, rfl⟩
       · split
         · rename_i h; exact absurd h.1 hp
-        · exact ⟨rfl, fun y hy => ⟨y, hy, rfl⟩⟩
-  · exact ⟨rfl, fun y hy => ⟨y, hy, rfl⟩⟩
+        · exact ⟨rfl, fun y hy => ⟨y, hy, rfl, rfl⟩⟩
+  · exact ⟨rfl, fun y hy => ⟨y, hy, rfl, rfl⟩⟩
 
-/-- An event that joins no entry keeps the open item or closes it, and each entry after it is in
-no item or in the item of an entry before it. -/
+/-- What a step that joins no entry does: each entry after it is in no item, or in the item of an
+entry of its identity before it; and the outage row stays, or a prune of an entry in an item takes
+its identity out of the members and keeps the open item or closes it with no member. -/
 theorem noJoin_step (l : Limits) (t : Table) (ev : TableEvent) (hj : NoJoin ev) :
-    ((stepTable l t ev).1.outage = t.outage ∨ (stepTable l t ev).1.outage = 0) ∧
-    ∀ y ∈ (stepTable l t ev).1.entries, y.outage = 0 ∨ ∃ z ∈ t.entries, y.outage = z.outage := by
-  rcases step_cases l t ev with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨hkp, h⟩ | ⟨_, h⟩ |
+    (∀ y ∈ (stepTable l t ev).1.entries,
+      y.outage = 0 ∨ ∃ z ∈ t.entries, z.id = y.id ∧ z.outage = y.outage) ∧
+    ((stepTable l t ev).1.outage = t.outage ∨
+      ∃ id x, find? id t.entries = some x ∧ x.outage ≠ 0 ∧
+        (∀ y ∈ (stepTable l t ev).1.entries, y.id ≠ id) ∧
+        (stepTable l t ev).1.outage.members = t.outage.members.filter (· != id) ∧
+        ((stepTable l t ev).1.outage.item = t.outage.item ∨
+          ((stepTable l t ev).1.outage.item = 0 ∧ (stepTable l t ev).1.outage.members = []))) := by
+  rcases step_cases l t ev with h | ⟨_, h⟩ | ⟨id, x, hx, _, h⟩ | ⟨id, _, _, h⟩ | ⟨hkp, h⟩ | ⟨_, h⟩ |
       ⟨_, _, h⟩ | ⟨_, _, h⟩ <;> rw [h]
-  · exact ⟨Or.inl rfl, fun y hy => Or.inr ⟨y, hy, rfl⟩⟩
+  · exact ⟨fun y hy => Or.inr ⟨y, hy, rfl, rfl⟩, Or.inl rfl⟩
   · rcases stepOpen_cases l t ev.at_ ev.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, hent, _, hout, _⟩
-    · rw [h']; exact ⟨Or.inl rfl, fun y hy => Or.inr ⟨y, hy, rfl⟩⟩
-    · rw [h']; exact ⟨Or.inl rfl, fun y hy => Or.inr ⟨y, hy, rfl⟩⟩
-    · refine ⟨Or.inl hout, fun y hy => ?_⟩
+    · rw [h']; exact ⟨fun y hy => Or.inr ⟨y, hy, rfl, rfl⟩, Or.inl rfl⟩
+    · rw [h']; exact ⟨fun y hy => Or.inr ⟨y, hy, rfl, rfl⟩, Or.inl rfl⟩
+    · refine ⟨fun y hy => ?_, Or.inl hout⟩
       rw [hent] at hy
       rcases List.mem_append.mp hy with hy | hy
-      · exact Or.inr ⟨y, hy, rfl⟩
+      · exact Or.inr ⟨y, hy, rfl, rfl⟩
       · rw [List.mem_singleton.mp hy]; exact Or.inl rfl
-  · rcases prune_outage t id with ho | ⟨ho, -⟩
-    · refine ⟨Or.inl ho, fun y hy => ?_⟩
-      rw [prune_entries] at hy; exact Or.inr ⟨y, mem_removeAll hy, rfl⟩
-    · refine ⟨Or.inr ho, fun y hy => ?_⟩
-      rw [prune_entries] at hy; exact Or.inr ⟨y, mem_removeAll hy, rfl⟩
+  · obtain ⟨hent, -, -, -, hc⟩ := prune_cases t id x
+    refine ⟨fun y hy => ?_, ?_⟩
+    · rw [hent] at hy; exact Or.inr ⟨y, mem_removeAll hy, rfl, rfl⟩
+    · have hids : ∀ y ∈ (prune t id x).1.entries, y.id ≠ id := fun y hy => by
+        rw [hent] at hy; exact removeAll_id hy
+      rcases hc with ⟨-, hrow, -⟩ | ⟨h0, hmems, ⟨-, hitem, -⟩ | ⟨-, hnil, hitem, -⟩⟩
+      · exact Or.inl hrow
+      · exact Or.inr ⟨id, x, hx, h0, hids, hmems, Or.inl hitem⟩
+      · exact Or.inr ⟨id, x, hx, h0, hids, hmems, Or.inr ⟨hitem, by rw [hmems, hnil]⟩⟩
   · obtain ⟨he, -, ho⟩ := stepUnheld_fst t id
-    refine ⟨Or.inl ho, fun y hy => ?_⟩
-    rw [he] at hy; exact Or.inr ⟨y, hy, rfl⟩
+    exact ⟨fun y hy => by rw [he] at hy; exact Or.inr ⟨y, hy, rfl, rfl⟩, Or.inl ho⟩
   · have hp : ev.point ≠ pointOutage := hj.resolve_left (fun h => h hkp)
     obtain ⟨ho, hy⟩ := stepPoint_noJoin t ev.at_ ev.ref ev.point hp
-    exact ⟨Or.inl ho, fun y hm => Or.inr (hy y hm)⟩
+    exact ⟨fun y hm => Or.inr (hy y hm), Or.inl ho⟩
   · rcases stepOwnerCheck_shape t ev.ref with h' | ⟨x, hx, _, h'⟩ <;> rw [h']
-    · exact ⟨Or.inl rfl, fun y hy => Or.inr ⟨y, hy, rfl⟩⟩
-    · refine ⟨Or.inl rfl, fun y hy => ?_⟩
+    · exact ⟨fun y hy => Or.inr ⟨y, hy, rfl, rfl⟩, Or.inl rfl⟩
+    · refine ⟨fun y hy => ?_, Or.inl rfl⟩
       simp only [emit_entries] at hy
       rcases mem_put hy with rfl | hy
-      · exact Or.inr ⟨x, find?_mem hx, rfl⟩
-      · exact Or.inr ⟨y, hy, rfl⟩
-  · exact ⟨Or.inl rfl, fun y hy => Or.inr ⟨y, hy, rfl⟩⟩
-  · exact ⟨Or.inl rfl, fun y hy => Or.inr ⟨y, hy, rfl⟩⟩
+      · exact Or.inr ⟨x, find?_mem hx, rfl, rfl⟩
+      · exact Or.inr ⟨y, hy, rfl, rfl⟩
+  · exact ⟨fun y hy => Or.inr ⟨y, hy, rfl, rfl⟩, Or.inl rfl⟩
+  · exact ⟨fun y hy => Or.inr ⟨y, hy, rfl, rfl⟩, Or.inl rfl⟩
 
-/-- Through events that join no entry, an item that is closed and has no entry stays so. -/
+/-- Through events that join no entry, an item that is closed, with no member and no entry, stays
+so. -/
 theorem noJoin_run (l : Limits) (k : Int64) (hk : k ≠ 0) : ∀ (evs : List TableEvent) (t : Table),
-    (∀ ev ∈ evs, NoJoin ev) → t.outage = 0 → (∀ y ∈ t.entries, y.outage ≠ k) →
-    (runOf stepTable l t evs).outage = 0 ∧ ∀ y ∈ (runOf stepTable l t evs).entries, y.outage ≠ k
-  | [], _, _, h0, hy => ⟨h0, hy⟩
-  | ev :: es, t, hj, h0, hy => by
-    obtain ⟨ho, hent⟩ := noJoin_step l t ev (hj ev List.mem_cons_self)
-    refine noJoin_run l k hk es _ (fun e he => hj e (List.mem_cons_of_mem _ he)) ?_ ?_
-    · rcases ho with ho | ho
-      · rw [ho]; exact h0
-      · exact ho
-    · intro y hm hyk
-      rcases hent y hm with h | ⟨z, hz, hzy⟩
-      · rw [h] at hyk; exact hk hyk.symm
-      · exact hy z hz (hzy ▸ hyk)
+    (∀ ev ∈ evs, NoJoin ev) → t.outage.item = 0 → t.outage.members = [] →
+    (∀ y ∈ t.entries, y.outage ≠ k) →
+    (routeRun l t evs).outage.item = 0 ∧ (routeRun l t evs).outage.members = [] ∧
+      ∀ y ∈ (routeRun l t evs).entries, y.outage ≠ k
+  | [], _, _, h0, hm, hy => ⟨h0, hm, hy⟩
+  | ev :: es, t, hj, h0, hm, hy => by
+    obtain ⟨hent, hrow⟩ := noJoin_step l t ev (hj ev List.mem_cons_self)
+    have hrow' : (stepTable l t ev).1.outage.item = 0 ∧ (stepTable l t ev).1.outage.members = [] := by
+      rcases hrow with ho | ⟨id, x, -, -, -, hmems, hitem⟩
+      · rw [ho]; exact ⟨h0, hm⟩
+      · rw [hm, List.filter_nil] at hmems
+        rcases hitem with hi | ⟨hi, -⟩
+        · rw [hi]; exact ⟨h0, hmems⟩
+        · exact ⟨hi, hmems⟩
+    refine noJoin_run l k hk es _ (fun e he => hj e (List.mem_cons_of_mem _ he)) hrow'.1 hrow'.2 ?_
+    intro y hy' hyk
+    rcases hent y hy' with h | ⟨z, hz, -, hzy⟩
+    · rw [h] at hyk; exact hk hyk.symm
+    · exact hy z hz (hzy.trans hyk)
 
 /-- Through events that join no entry, the open item stays open or closes. -/
 theorem noJoin_run_outage (l : Limits) : ∀ (evs : List TableEvent) (t : Table),
     (∀ ev ∈ evs, NoJoin ev) →
-    (runOf stepTable l t evs).outage = t.outage ∨ (runOf stepTable l t evs).outage = 0
+    (routeRun l t evs).outage.item = t.outage.item ∨ (routeRun l t evs).outage.item = 0
   | [], _, _ => Or.inl rfl
   | ev :: es, t, hj => by
     have ih := noJoin_run_outage l es (stepTable l t ev).1
       (fun e he => hj e (List.mem_cons_of_mem _ he))
-    rcases (noJoin_step l t ev (hj ev List.mem_cons_self)).1 with ho | ho
+    have hstep : (stepTable l t ev).1.outage.item = t.outage.item ∨
+        (stepTable l t ev).1.outage.item = 0 := by
+      rcases (noJoin_step l t ev (hj ev List.mem_cons_self)).2 with ho | ⟨-, -, -, -, -, -, hi | ⟨hi, -⟩⟩
+      · exact Or.inl (by rw [ho])
+      · exact Or.inl hi
+      · exact Or.inr hi
+    rcases hstep with ho | ho
     · rw [ho] at ih; exact ih
     · rw [ho] at ih; exact Or.inr (ih.elim id id)
+
+/-- A step that joins no entry keeps each entry in an item in the open item and a member. -/
+theorem inItem_noJoin (l : Limits) (t : Table) (ev : TableEvent) (hj : NoJoin ev) (h : InItem t) :
+    InItem (stepTable l t ev).1 := by
+  obtain ⟨hent, hrow⟩ := noJoin_step l t ev hj
+  intro y hy hy0
+  rcases hent y hy with h0 | ⟨z, hz, hzid, hzo⟩
+  · exact absurd h0 hy0
+  · obtain ⟨hitem, hmem⟩ := h z hz (by rw [hzo]; exact hy0)
+    rw [hzo] at hitem
+    rw [hzid] at hmem
+    rcases hrow with ho | ⟨id, x, -, -, hids, hmems, hi⟩
+    · rw [ho]; exact ⟨hitem, hmem⟩
+    · have hf : y.id ∈ t.outage.members.filter (· != id) :=
+        List.mem_filter.mpr ⟨hmem, by simpa using hids y hy⟩
+      rw [← hmems] at hf
+      rcases hi with hi | ⟨-, hnil⟩
+      · rw [hi]; exact ⟨hitem, hf⟩
+      · rw [hnil] at hf; simp at hf
+
+theorem inItem_run (l : Limits) : ∀ (evs : List TableEvent) (t : Table), (∀ ev ∈ evs, NoJoin ev) →
+    InItem t → InItem (routeRun l t evs)
+  | [], _, _, h => h
+  | ev :: es, t, hj, h => inItem_run l es _ (fun e he => hj e (List.mem_cons_of_mem _ he))
+      (inItem_noJoin l t ev (hj ev List.mem_cons_self) h)
 
 theorem find?_of_mem {y : Entry} : ∀ {es : List Entry}, (es.map Entry.id).Nodup → y ∈ es →
     find? y.id es = some y
@@ -1547,82 +1675,162 @@ theorem find?_of_mem {y : Entry} : ∀ {es : List Entry}, (es.map Entry.id).Nodu
       simp only [hne, ↓reduceIte]
       exact find?_of_mem (List.nodup_cons.mp hn).2 h
 
-theorem anyIn_of_none {k : Int64} : ∀ {es : List Entry}, (∀ y ∈ es, y.outage ≠ k) → anyIn k es = false
-  | [], _ => rfl
-  | e :: es, h => by
-    simp only [anyIn, Bool.or_eq_false_iff, decide_eq_false_iff_not]
-    exact ⟨h e List.mem_cons_self, anyIn_of_none fun y hy => h y (List.mem_cons_of_mem _ hy)⟩
+/-- A put of an entry's mark, with its identity and item, keeps an entry of each identity and item
+the entries held. -/
+theorem put_keeps {r : ID} {x x' : Entry} {es : List Entry} (hx : find? r es = some x)
+    (hid : x'.id = x.id) (hout : x'.outage = x.outage) :
+    ∀ z ∈ es, ∃ z' ∈ put r x' es, z'.id = z.id ∧ z'.outage = z.outage := by
+  intro z hz
+  rcases mem_put_cases (x' := x') hz with h | h
+  · exact ⟨z, h, rfl, rfl⟩
+  · obtain rfl := Option.some.inj (hx.symm.trans h)
+    exact ⟨x', mem_put_self hx, hid, hout⟩
 
-/-- A permitted end of an entry is the table's prune of it. -/
-theorem permitted_step (l : Limits) (t : Table) (e : TableEvent) (id : ID) (x : Entry)
-    (hx : find? id t.entries = some x) (hp : PermittedEnd x e) : stepTable l t e = prune t id := by
-  have hid := find?_id hx
-  rcases hp with ⟨hk, hc, hn⟩ | ⟨hk, hm, hw⟩
-  · rw [hid] at hc hn; subst hc
-    have hn' : validOutcome e.close.kind e.close.outcome = true := by simpa [closeID] using hn
-    simp [stepTable, hk, stepClose, hx, hn']
-  · rw [hid] at hm; subst hm
-    simp [stepTable, hk, stepMoot, hx, hw]
+/-- A step that joins no entry keeps each member the identity of an entry in an item. -/
+theorem membersIn_noJoin (l : Limits) (t : Table) (ev : TableEvent) (hj : NoJoin ev) (hinv : Inv t)
+    (h : MembersIn t) : MembersIn (stepTable l t ev).1 := by
+  rcases step_cases l t ev with h' | ⟨_, h'⟩ | ⟨id, x, hx, _, h'⟩ | ⟨id, _, _, h'⟩ | ⟨hkp, h'⟩ |
+      ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, h'⟩ <;> rw [h']
+  · exact h
+  · rcases stepOpen_cases l t ev.at_ ev.open_ with ⟨_, h2⟩ | ⟨_, _, h2⟩ | ⟨_, _, hent, _, hout, _⟩
+    · rw [h2]; exact h
+    · rw [h2]; exact h
+    · intro m hm
+      rw [hout] at hm
+      obtain ⟨z, hz, hzm, hz0⟩ := h m hm
+      exact ⟨z, by rw [hent]; exact List.mem_append_left _ hz, hzm, hz0⟩
+  · obtain ⟨hent, -, -, -, hc⟩ := prune_cases t id x
+    intro m hm
+    rw [hent]
+    rcases hc with ⟨hx0, hrow, -⟩ | ⟨-, hmems, -⟩
+    · rw [hrow] at hm
+      obtain ⟨z, hz, hzm, hz0⟩ := h m hm
+      refine ⟨z, mem_removeAll_of hz fun hzid => hz0 ?_, hzm, hz0⟩
+      have hfz := find?_of_mem hinv.1 hz
+      rw [hzid, hx] at hfz
+      rw [← Option.some.inj hfz]
+      exact hx0
+    · rw [hmems] at hm
+      obtain ⟨hm1, hm2⟩ := List.mem_filter.mp hm
+      obtain ⟨z, hz, hzm, hz0⟩ := h m hm1
+      exact ⟨z, mem_removeAll_of hz (by rw [hzm]; simpa using hm2), hzm, hz0⟩
+  · rcases stepUnheld_cases t id with ⟨_, h2⟩ | ⟨_, h2⟩ <;> rw [h2] <;> exact h
+  · have hp : ev.point ≠ pointOutage := hj.resolve_left (fun h => h hkp)
+    unfold stepPoint
+    split
+    · rename_i x hx
+      split
+      · intro m hm
+        obtain ⟨z, hz, hzm, hz0⟩ := h m hm
+        obtain ⟨z', hz', hid, ho⟩ := put_keeps hx (x' := { x with workDue := true }) rfl rfl z hz
+        exact ⟨z', hz', hid.trans hzm, by rw [ho]; exact hz0⟩
+      · split
+        · intro m hm
+          obtain ⟨z, hz, hzm, hz0⟩ := h m hm
+          obtain ⟨z', hz', hid, ho⟩ := put_keeps hx (x' := { x with alerted := true }) rfl rfl z hz
+          exact ⟨z', hz', hid.trans hzm, by rw [ho]; exact hz0⟩
+        · split
+          · rename_i hc; exact absurd hc.1 hp
+          · exact h
+    · exact h
+  · rcases stepOwnerCheck_shape t ev.ref with h2 | ⟨x, hx, _, h2⟩ <;> rw [h2]
+    · exact h
+    · intro m hm
+      obtain ⟨z, hz, hzm, hz0⟩ := h m hm
+      obtain ⟨z', hz', hid, ho⟩ := put_keeps hx (x' := { x with ownerTold := true }) rfl rfl z hz
+      exact ⟨z', hz', hid.trans hzm, by rw [ho]; exact hz0⟩
+  · exact h
+  · exact h
 
-theorem prune_ends (t : Table) (id : ID) (h0 : t.outage ≠ 0)
-    (hout : ∀ y ∈ (prune t id).1.entries, y.outage ≠ t.outage) :
-    ∃ a ∈ (prune t id).2, a.kind = "outage_end" ∧ a.item = t.outage := by
-  rw [prune_entries] at hout
-  have hany : anyIn t.outage (removeAll id t.entries) = false := anyIn_of_none hout
-  refine ⟨{ id := t.lastEffect + 1, kind := "outage_end", item := t.outage }, ?_, rfl, rfl⟩
-  simp [prune, h0, hany, emit]
-
-/-- A step that takes the last entry of the open item out of it answers `outage_end` for it. -/
-theorem last_leaves (l : Limits) (t : Table) (ev : TableEvent) (hinv : Inv t) (h0 : t.outage ≠ 0)
-    (hin : ∃ y ∈ t.entries, y.outage = t.outage)
-    (hout : ∀ y ∈ (stepTable l t ev).1.entries, y.outage ≠ t.outage) :
-    ∃ a ∈ (stepTable l t ev).2, a.kind = "outage_end" ∧ a.item = t.outage := by
+/-- A step that takes the last entry of the open item out of it answers `outage_end` for it, where
+every member is an entry of the table in an item. -/
+theorem last_leaves (l : Limits) (t : Table) (ev : TableEvent) (hinv : Inv t) (hi : InItem t)
+    (hm : MembersIn t) (h0 : t.outage.item ≠ 0) (hin : ∃ y ∈ t.entries, y.outage = t.outage.item)
+    (hout : ∀ y ∈ (stepTable l t ev).1.entries, y.outage ≠ t.outage.item) :
+    ∃ a ∈ (stepTable l t ev).2, a.kind = "outage_end" ∧ a.item = t.outage.item := by
   obtain ⟨y, hy, hyo⟩ := hin
   have hfy := find?_of_mem hinv.1 hy
+  have hy0 : y.outage ≠ 0 := by rw [hyo]; exact h0
   rcases kept_step l t ev y.id y hfy with ⟨y', hy', -, hkeep, -⟩ | ⟨-, hperm⟩
-  · exact absurd ((hkeep (by rw [hyo]; exact h0)).trans hyo) (hout y' (find?_mem hy'))
+  · exact absurd ((hkeep hy0).trans hyo) (hout y' (find?_mem hy'))
   · rw [permitted_step l t ev y.id y hfy hperm] at hout ⊢
-    exact prune_ends t y.id h0 hout
+    obtain ⟨hent, -, -, -, hc⟩ := prune_cases t y.id y
+    rcases hc with ⟨hx0, -, -⟩ | ⟨-, -, ⟨hkeep, -, -⟩ | ⟨-, -, -, h2⟩⟩
+    · exact absurd hx0 hy0
+    · exfalso
+      rcases hkeep with hk0 | hne
+      · exact h0 hk0
+      · obtain ⟨m, hm'⟩ := List.exists_mem_of_ne_nil _ hne
+        obtain ⟨hm1, hm2⟩ := List.mem_filter.mp hm'
+        obtain ⟨z, hz, hzm, hz0⟩ := hm m hm1
+        have hzr : z ∈ removeAll y.id t.entries := mem_removeAll_of hz (by rw [hzm]; simpa using hm2)
+        rw [hent] at hout
+        exact hout z hzr (hi z hz hz0).1
+    · exact ⟨_, by rw [h2]; exact List.mem_singleton_self _, rfl, rfl⟩
 
-/-- Where the open item has an entry before a run and none after it, some event of the run answers
-`outage_end` for it. -/
-theorem end_reached (l : Limits) : ∀ (evs : List TableEvent) (t : Table), Inv t → t.outage ≠ 0 →
-    (∃ y ∈ t.entries, y.outage = t.outage) →
-    (∀ y ∈ (runOf stepTable l t evs).entries, y.outage ≠ t.outage) →
-    ∃ k ev, evs[k]? = some ev ∧ ∃ a ∈ (stepTable l (runOf stepTable l t (evs.take k)) ev).2,
-      a.kind = "outage_end" ∧ a.item = t.outage
-  | [], _, _, _, hin, hout => by
+/-- Where the open item has an entry before a run of events that join no entry and none after it,
+some event of the run answers `outage_end` for it. -/
+theorem end_reached (l : Limits) : ∀ (evs : List TableEvent) (t : Table), (∀ ev ∈ evs, NoJoin ev) →
+    Inv t → InItem t → MembersIn t → t.outage.item ≠ 0 →
+    (∃ y ∈ t.entries, y.outage = t.outage.item) →
+    (∀ y ∈ (routeRun l t evs).entries, y.outage ≠ t.outage.item) →
+    ∃ k ev, evs[k]? = some ev ∧ ∃ a ∈ (stepTable l (routeRun l t (evs.take k)) ev).2,
+      a.kind = "outage_end" ∧ a.item = t.outage.item
+  | [], _, _, _, _, _, _, hin, hout => by
     obtain ⟨y, hy, hyo⟩ := hin
     exact absurd hyo (hout y hy)
-  | ev :: es, t, hinv, h0, hin, hout => by
-    by_cases hin' : ∃ y ∈ (stepTable l t ev).1.entries, y.outage = t.outage
-    · have hsame : (stepTable l t ev).1.outage = t.outage := by
-        by_cases hne : (stepTable l t ev).1.outage = t.outage
-        · exact hne
-        · obtain ⟨y, hy, hyo⟩ := hin'
-          exact absurd hyo (item_ends_when_none_left l t ev h0 hne y hy)
+  | ev :: es, t, hj, hinv, hi, hm, h0, hin, hout => by
+    have hj1 := hj ev List.mem_cons_self
+    by_cases hin' : ∃ y ∈ (stepTable l t ev).1.entries, y.outage = t.outage.item
+    · have hsame : (stepTable l t ev).1.outage.item = t.outage.item := by
+        obtain ⟨y, hy, hyo⟩ := hin'
+        exact (inItem_noJoin l t ev hj1 hi y hy (by rw [hyo]; exact h0)).1.symm.trans hyo
       obtain ⟨k, ev', hk, a, ha, hak, hai⟩ := end_reached l es (stepTable l t ev).1
-        (inv_step l t ev hinv) (by rw [hsame]; exact h0) (by rw [hsame]; exact hin')
-        (by rw [hsame]; exact hout)
+        (fun e he => hj e (List.mem_cons_of_mem _ he)) (inv_step l t ev hinv)
+        (inItem_noJoin l t ev hj1 hi) (membersIn_noJoin l t ev hj1 hinv hm)
+        (by rw [hsame]; exact h0) (by rw [hsame]; exact hin') (by rw [hsame]; exact hout)
       exact ⟨k + 1, ev', by simpa using hk, a, by rw [List.take_succ_cons]; exact ha, hak,
         by rw [hai, hsame]⟩
-    · have hnone : ∀ y ∈ (stepTable l t ev).1.entries, y.outage ≠ t.outage :=
+    · have hnone : ∀ y ∈ (stepTable l t ev).1.entries, y.outage ≠ t.outage.item :=
         fun y hy hyo => hin' ⟨y, hy, hyo⟩
-      obtain ⟨a, ha, hak, hai⟩ := last_leaves l t ev hinv h0 hin hnone
+      obtain ⟨a, ha, hak, hai⟩ := last_leaves l t ev hinv hi hm h0 hin hnone
       exact ⟨0, ev, rfl, a, ha, hak, hai⟩
+
+/-- Through events that join no entry, whether `m` is a member stays, where no entry of `m` is in
+an item, which no such event changes. -/
+theorem noJoin_run_member (l : Limits) (m : ID) : ∀ (evs : List TableEvent) (t : Table),
+    (∀ ev ∈ evs, NoJoin ev) → (∀ y ∈ t.entries, y.id = m → y.outage = 0) →
+    (m ∈ (routeRun l t evs).outage.members ↔ m ∈ t.outage.members)
+  | [], _, _, _ => Iff.rfl
+  | ev :: es, t, hj, hm => by
+    obtain ⟨hent, hrow⟩ := noJoin_step l t ev (hj ev List.mem_cons_self)
+    have hm' : ∀ y ∈ (stepTable l t ev).1.entries, y.id = m → y.outage = 0 := by
+      intro y hy hym
+      rcases hent y hy with h | ⟨z, hz, hzid, hzo⟩
+      · exact h
+      · rw [← hzo]; exact hm z hz (hzid.trans hym)
+    have hstep : m ∈ (stepTable l t ev).1.outage.members ↔ m ∈ t.outage.members := by
+      rcases hrow with ho | ⟨id, x, hx, hx0, -, hmems, -⟩
+      · rw [ho]
+      · rw [hmems, List.mem_filter]
+        have hne : m ≠ id := by
+          rintro rfl
+          exact hx0 (hm x (find?_mem hx) (find?_id hx))
+        simp [hne]
+    exact (noJoin_run_member l m es _ (fun e he => hj e (List.mem_cons_of_mem _ he)) hm').trans hstep
 
 /-! ## An entry through a run -/
 
 /-- An entry a run makes was made at one event of it, an Open above its Highest, as the table's
 `newEntry` of that Open, whose fixed fields it keeps. -/
 theorem run_made_at (l : Limits) (id : ID) : ∀ (evs : List TableEvent) (t : Table) (x : Entry), Inv t →
-    find? id (runOf stepTable l t evs).entries = some x → find? id t.entries = none →
+    find? id (routeRun l t evs).entries = some x → find? id t.entries = none →
     ∃ k ev, evs[k]? = some ev ∧ ev.kind = "open" ∧ openID ev.open_ = id ∧
-      above (runOf stepTable l t (evs.take k)).highest (openID ev.open_) = true ∧
+      above (routeRun l t (evs.take k)).highest (openID ev.open_) = true ∧
       OpenValid l ev.open_ ∧ x.fixed = (newEntry l ev.at_ (workOf l ev.at_ ev.open_) ev.open_).fixed
-  | [], _, x, _, hx, hn => by simp only [runOf] at hx; rw [hn] at hx; cases hx
+  | [], _, x, _, hx, hn => by simp only [routeRun] at hx; rw [hn] at hx; cases hx
   | e :: es, t, x, hinv, hx, hn => by
-    change find? id (runOf stepTable l (stepTable l t e).1 es).entries = some x at hx
+    change find? id (routeRun l (stepTable l t e).1 es).entries = some x at hx
     have hinv1 := inv_step l t e hinv
     cases h1 : find? id (stepTable l t e).1.entries with
     | none =>
@@ -1657,10 +1865,10 @@ theorem run_made_at (l : Limits) (id : ID) : ∀ (evs : List TableEvent) (t : Ta
 end of it at one event, where it had those fixed fields. -/
 theorem run_keep (l : Limits) (id : ID) : ∀ (evs : List TableEvent) (t : Table) (x : Entry), Inv t →
     find? id t.entries = some x →
-    (∃ x', find? id (runOf stepTable l t evs).entries = some x' ∧ x'.fixed = x.fixed ∧
+    (∃ x', find? id (routeRun l t evs).entries = some x' ∧ x'.fixed = x.fixed ∧
       (x.outage ≠ 0 → x'.outage = x.outage)) ∨
-    (Gone (runOf stepTable l t evs) id ∧ ∃ k ev, evs[k]? = some ev ∧
-      ∃ y, find? id (runOf stepTable l t (evs.take k)).entries = some y ∧ y.fixed = x.fixed ∧
+    (Gone (routeRun l t evs) id ∧ ∃ k ev, evs[k]? = some ev ∧
+      ∃ y, find? id (routeRun l t (evs.take k)).entries = some y ∧ y.fixed = x.fixed ∧
         PermittedEnd y ev)
   | [], _, x, _, hx => Or.inl ⟨x, hx, rfl, fun _ => rfl⟩
   | e :: es, t, x, hinv, hx => by
@@ -1721,10 +1929,10 @@ theorem highest_step_other (l : Limits) (t : Table) (ev : TableEvent) (k s' : St
 
 theorem highest_run_other (l : Limits) (k s' : String) : ∀ (evs : List TableEvent) (t : Table),
     (∀ ev ∈ evs, ev.kind = "open" → ¬ (ev.open_.kind = k ∧ ev.open_.subject = s')) →
-    highestOf k s' (runOf stepTable l t evs).highest = highestOf k s' t.highest
+    highestOf k s' (routeRun l t evs).highest = highestOf k s' t.highest
   | [], _, _ => rfl
   | ev :: es, t, h => by
-    change highestOf k s' (runOf stepTable l (stepTable l t ev).1 es).highest = _
+    change highestOf k s' (routeRun l (stepTable l t ev).1 es).highest = _
     rw [highest_run_other l k s' es _ fun ev' hev' => h ev' (List.mem_cons_of_mem _ hev'),
       highest_step_other l t ev k s' (h ev List.mem_cons_self)]
 
@@ -1847,9 +2055,9 @@ theorem run_end_gone (l : Limits) (t : Table) (id : ID) (x : Entry) (hinv : Inv 
     (hx : find? id t.entries = some x) (pre post : List TableEvent) (ev : TableEvent)
     (hev : (ev.kind = "close" ∧ closeID ev.close = id ∧ validOutcome id.kind ev.close.outcome = true) ∨
       (ev.kind = "moot" ∧ mootID ev.moot = id ∧ withdrawing ev.moot.by_ = true)) :
-    Gone (runOf stepTable l t (pre ++ ev :: post)) id := by
-  rw [runOf_append]
-  show Gone (runOf stepTable l (stepTable l (runOf stepTable l t pre) ev).1 post) id
+    Gone (routeRun l t (pre ++ ev :: post)) id := by
+  rw [routeRun_append]
+  show Gone (routeRun l (stepTable l (routeRun l t pre) ev).1 post) id
   apply run_gone
   have hinv1 := run_inv l pre _ hinv
   rcases run_persist l id pre _ x hinv hx with ⟨y, hy, -⟩ | ⟨hg, -⟩
@@ -1881,10 +2089,10 @@ theorem open_makes_entry (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (h
       post.filterMap (c5Event (answerAt e))) ++ post0 =
       (pre0 ++ pre.filterMap (c5Event (answerAt e))) ++
         (openEvent (answerAt e) f.open :: (post.filterMap (c5Event (answerAt e)) ++ post0)) := by simp
-  rw [hsplit', runOf_append] at ht
-  have hinv1 := inv_run l (pre0 ++ pre.filterMap (c5Event (answerAt e))) _ hinv
+  rw [hsplit', routeRun_append] at ht
+  have hinv1 := run_inv l (pre0 ++ pre.filterMap (c5Event (answerAt e))) _ hinv
   have hhigh : highestOf f.open.kind f.open.subject
-      (runOf stepTable l s.table (pre0 ++ pre.filterMap (c5Event (answerAt e)))).highest =
+      (routeRun l s.table (pre0 ++ pre.filterMap (c5Event (answerAt e)))).highest =
       highestOf f.open.kind f.open.subject s.table.highest := by
     refine highest_run_other l _ _ _ _ fun ev hev hko hks => ?_
     rcases List.mem_append.mp hev with hev | hev
@@ -1897,7 +2105,7 @@ theorem open_makes_entry (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (h
         simp [opensOf, hgk, hks.1, hks.2]
       · simp [closeEvent] at hko
       · simp [mootEvent] at hko
-  have habove1 : above (runOf stepTable l s.table (pre0 ++ pre.filterMap (c5Event (answerAt e)))).highest
+  have habove1 : above (routeRun l s.table (pre0 ++ pre.filterMap (c5Event (answerAt e)))).highest
       (openID f.open) = true := by
     unfold above at habove ⊢
     simp only [openID] at habove ⊢
@@ -1930,7 +2138,7 @@ theorem open_makes_entry (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (h
 
 /-- Every entry of a run is of an identity the table held before it, or of an Open in the run. -/
 theorem run_entry_ids (l : Limits) : ∀ (evs : List TableEvent) (t : Table),
-    ∀ y ∈ (runOf stepTable l t evs).entries, (∃ z ∈ t.entries, z.id = y.id) ∨
+    ∀ y ∈ (routeRun l t evs).entries, (∃ z ∈ t.entries, z.id = y.id) ∨
       ∃ ev ∈ evs, ev.kind = "open" ∧ openID ev.open_ = y.id
   | [], _ => fun y hy => Or.inl ⟨y, hy, rfl⟩
   | e :: es, t => fun y hy => by
@@ -1952,7 +2160,7 @@ theorem run_entry_ids (l : Limits) : ∀ (evs : List TableEvent) (t : Table),
 
 /-- The route gives the table only Opens of a step or a held start. -/
 theorem route_open_kinds (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
-    ∃ evs, (stepWorkflow l s e).1.table = runOf stepTable l s.table evs ∧
+    ∃ evs, (stepWorkflow l s e).1.table = routeRun l s.table evs ∧
       ∀ ev ∈ evs, ev.kind = "open" → ev.open_.kind = Workflow.ObligationStep ∨ ev.open_.kind = "start" := by
   obtain ⟨evs, hF, hev⟩ := route_follows l s e
   have ht := hF.1
@@ -1997,8 +2205,8 @@ theorem workflow_obligation_created : WorkflowCreated stepWorkflow := by
     rw [ht, hsplit]
     have hsplit' : pre0 ++ (pre ++ openEvent (answerAt e) f.open :: post) ++ post0 =
         (pre0 ++ pre) ++ (openEvent (answerAt e) f.open :: (post ++ post0)) := by simp
-    rw [hsplit', runOf_append]
-    obtain ⟨h, hh, hle⟩ := open_raises l (runOf stepTable l s.table (pre0 ++ pre)) (answerAt e) f.open
+    rw [hsplit', routeRun_append]
+    obtain ⟨h, hh, hle⟩ := open_raises l (routeRun l s.table (pre0 ++ pre)) (answerAt e) f.open
       (core_open_valid l hstep hk)
     obtain ⟨h', hh', hle'⟩ := run_highestKept l (post ++ post0) _ _ _ h hh
     exact ⟨h', hh', Int64.le_trans hle hle'⟩
@@ -2183,7 +2391,7 @@ of it. -/
 theorem c5_run_keep (l : Limits) (ref : ID) (y : Entry) : ∀ (evs : List TableEvent) (t : Table),
     (∀ ev ∈ evs, ev.kind = "open" ∨ ev.kind = "close" ∨ ev.kind = "moot") →
     find? ref t.entries = some y →
-    find? ref (runOf stepTable l t evs).entries = some y ∨
+    find? ref (routeRun l t evs).entries = some y ∨
       ∃ ev ∈ evs, (ev.kind = "close" ∧ closeID ev.close = ref) ∨ (ev.kind = "moot" ∧ mootID ev.moot = ref)
   | [], _, _, hy => Or.inl hy
   | ev :: es, t, hk, hy => by
@@ -2198,7 +2406,7 @@ theorem c5_run_keep (l : Limits) (ref : ID) (y : Entry) : ∀ (evs : List TableE
 /-- Opens, Closes and Moots make no entry due: a due entry after them was there before them. -/
 theorem c5_run_due (l : Limits) (ref : ID) (z : Entry) : ∀ (evs : List TableEvent) (t : Table),
     (∀ ev ∈ evs, ev.kind = "open" ∨ ev.kind = "close" ∨ ev.kind = "moot") →
-    find? ref (runOf stepTable l t evs).entries = some z → z.workDue = true → find? ref t.entries = some z
+    find? ref (routeRun l t evs).entries = some z → z.workDue = true → find? ref t.entries = some z
   | [], _, _, hz, _ => hz
   | ev :: es, t, hk, hz, hd => by
     have h1 := c5_run_due l ref z es _ (fun e he => hk e (List.mem_cons_of_mem _ he)) hz hd
@@ -2256,7 +2464,7 @@ theorem ended_silent (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (hinv 
         have hmem : ev ∈ (pointAnswer s e.table.at_ e.table.ref).filterMap (c5Event e.table.at_) :=
           List.mem_filterMap.mpr ⟨g, hg, hc⟩
         obtain ⟨pre, post, hsplit⟩ := List.append_of_mem hmem
-        change find? e.table.ref (runOf stepTable l (stepTable l s.table e.table).1
+        change find? e.table.ref (routeRun l (stepTable l s.table e.table).1
           ((pointAnswer s e.table.at_ e.table.ref).filterMap (c5Event e.table.at_))).entries = none
         rw [hsplit]
         exact (run_end_gone l _ e.table.ref _ (inv_step l s.table e.table hinv)
@@ -2473,20 +2681,18 @@ theorem route_persist (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (hinv
   · exact Or.inl h
   · exact Or.inr hg
 
-/-- Every event of a routed step joins no entry to an outage item, where the runner's own event
-joins none or is a work point's. -/
+/-- Every event of a routed step whose event is no runner's outage point event joins no entry to an
+outage item. -/
 theorem route_noJoin {s : WorkflowState} {e : WorkflowEvent} {pre post : List TableEvent}
     (hpre : ∀ ev ∈ pre, e.part = partTable ∧ ev = e.table ∧ RunnerSends ev)
     (hpost : ∀ ev ∈ post, e.part = partTable ∧ ev.kind = "owner_check")
-    (hj : NoJoin e.table ∨ ∀ ev ∈ pre, ev.point = pointWork) :
+    (hj : ¬ (e.part = partTable ∧ e.table.kind = "point" ∧ e.table.point = pointOutage)) :
     ∀ ev ∈ pre ++ (answer s e).filterMap (c5Event (answerAt e)) ++ post, NoJoin ev := by
   intro ev hev
   simp only [List.mem_append] at hev
   rcases hev with (hev | hev) | hev
-  · rcases hj with hj | hw
-    · obtain ⟨-, rfl, -⟩ := hpre ev hev
-      exact hj
-    · exact Or.inr (by rw [hw ev hev]; decide)
+  · obtain ⟨hp, rfl, hs⟩ := hpre ev hev
+    exact Or.inr fun hpo => hj ⟨hp, hs, hpo⟩
   · obtain ⟨g, -, hc⟩ := List.mem_filterMap.mp hev
     exact Or.inl (by rcases c5Event_kind hc with h | h | h <;> rw [h] <;> decide)
   · exact Or.inl (by rw [(hpost ev hev).2]; decide)
@@ -2494,58 +2700,54 @@ theorem route_noJoin {s : WorkflowState} {e : WorkflowEvent} {pre post : List Ta
 /-- An entry that joins an item while none is open opens a new one: only the runner's outage point
 event joins an entry, and there the table's step opens the next item (`outage_item_holds`, (g)). -/
 theorem route_opens_new_item (l : Limits) (s : WorkflowState) (e : WorkflowEvent)
-    (hoinv : OutageInv s.table) (id : ID) (x x' : Entry) (h0 : s.table.outage = 0)
+    (hoinv : OutageInv s.table) (id : ID) (x x' : Entry) (h0 : s.table.outage.item = 0)
     (hx : find? id s.table.entries = some x) (hx0 : x.outage = 0)
     (hx' : find? id (stepWorkflow l s e).1.table.entries = some x') (hne : x'.outage ≠ 0) :
-    x'.outage ≠ s.table.lastOutage ∧ (stepWorkflow l s e).1.table.lastOutage = x'.outage := by
+    x'.outage ≠ s.table.outage.lastItem ∧ (stepWorkflow l s e).1.table.outage.lastItem = x'.outage := by
   by_cases hj : e.part = partTable ∧ e.table.kind = "point" ∧ e.table.point = pointOutage
   · obtain ⟨hp, hk, hpo⟩ := hj
     have hplain := plain_route l s e hp hk (Or.inr (by rw [hpo]; decide))
     rw [hplain.1] at hx' ⊢
-    exact outage_item_holds.2.2.2.2.2.2.2 l s.table e.table id x x' h0 hx hx0 hx' hne
+    exact outage_item_holds.2.2.2.1 l s.table e.table id x x' h0 hx hx0 hx' hne
   · exfalso
     obtain ⟨pre, post, hT, hpre, hpost, -⟩ := route_traced l s e
-    have hnj : NoJoin e.table ∨ ∀ ev ∈ pre, ev.point = pointWork := by
-      by_cases hp : e.part = partTable
-      · left
-        by_cases hk : e.table.kind = "point"
-        · exact Or.inr fun hpo => hj ⟨hp, hk, hpo⟩
-        · exact Or.inl hk
-      · right
-        intro ev hev
-        exact absurd (hpre ev hev).1 hp
-    have hall := route_noJoin (s := s) hpre hpost hnj
+    have hall := route_noJoin (s := s) hpre hpost hj
     have ht := hT.1
     simp only at ht
     have hnone : ∀ y ∈ s.table.entries, y.outage ≠ x'.outage := by
       intro y hy hyo
       by_cases hy0 : y.outage = 0
       · exact hne (hyo ▸ hy0)
-      · exact hy0 ((hoinv y hy hy0).trans h0)
-    exact (noJoin_run l x'.outage hne _ s.table hall h0 hnone).2 x'
+      · exact hy0 ((hoinv.1 y hy hy0).1.trans h0)
+    exact (noJoin_run l x'.outage hne _ s.table hall h0 (hoinv.2.2.2.mp h0) hnone).2.2 x'
       (by rw [← ht]; exact find?_mem hx') rfl
 
 theorem workflow_outage_item_holds : WorkflowOutageHolds stepWorkflow := by
   intro l s e hinv hoinv
-  refine ⟨?_, fun x hp hk hpo hx hat => ?_, fun f hf hfp hfk => ?_, fun id x hx h0 => ?_,
-    fun f hf hfp hfk => ?_, fun h0 hin hout => ?_,
-    fun id x x' h0 hx hx0 hx' hne => route_opens_new_item l s e hoinv id x x' h0 hx hx0 hx' hne⟩
-  · obtain ⟨evs, hF, -⟩ := route_follows l s e
-    have ht := hF.1
-    simp only at ht
-    rw [ht]
-    exact outage_inv_run l evs _ hoinv
+  refine ⟨fun x hp hk hpo hx hat => ?_, fun f hf hfp hfk => ?_, fun id x hx h0 => ?_,
+    fun f hf hfp hfk => ?_, fun h0 hsub hin hout => ?_,
+    fun id x x' h0 hx hx0 hx' hne => route_opens_new_item l s e hoinv id x x' h0 hx hx0 hx' hne,
+    fun id hbefore hafter => ?_⟩
   · have hplain := plain_route l s e hp hk (Or.inr (by rw [hpo]; decide))
     rw [hplain.1, hplain.2]
-    obtain ⟨x1, hx1, hne, heq⟩ := joins_at_outage_point l s.table e.table x hoinv hk hpo hx hat
-    obtain ⟨x2, hx2, hfix, -⟩ := outage_point_lands l s.table e.table x hk hpo hx hat
-    rw [hx1] at hx2
-    obtain rfl := Option.some.inj hx2
-    refine ⟨⟨x1, hx1, hfix, hne, heq⟩, fun hx0 => ?_⟩
-    obtain ⟨k, -, hko, heff⟩ := effects_emitted.2.2.2.1 l s.table e.table x hk hpo hx hx0 hat
-    rw [heff]
-    simp only [List.map_cons, List.map_nil]
-    exact ⟨_, List.mem_singleton_self _, rfl, rfl, rfl, hko.symm⟩
+    by_cases h0 : x.outage = 0
+    · obtain ⟨x1, hx1, hne, hitem, -, hmem⟩ :=
+        outage_item_holds.1 l s.table e.table x hk hpo hx hat h0
+      obtain ⟨x2, hx2, hfix, -⟩ := outage_point_lands l s.table e.table x hk hpo hx hat
+      rw [hx1] at hx2
+      obtain rfl := Option.some.inj hx2
+      refine ⟨⟨x1, hx1, hfix, hne, hitem, hmem⟩, fun _ => ?_⟩
+      obtain ⟨k, -, hko, heff⟩ := effects_emitted.2.2.2.1 l s.table e.table x hk hpo hx h0 hat
+      rw [heff]
+      simp only [List.map_cons, List.map_nil]
+      exact ⟨_, List.mem_singleton_self _, rfl, rfl, rfl, hko.symm⟩
+    · have hst : stepTable l s.table e.table = (s.table, []) := by
+        rw [stepTable_point l _ _ hk, hpo]
+        exact stepPoint_joined s.table e.table.at_ e.table.ref x hx h0
+      rw [hst]
+      obtain ⟨hitem, hmem⟩ := hoinv.1 x (find?_mem hx) h0
+      rw [find?_id hx] at hmem
+      exact ⟨⟨x, hx, rfl, h0, hitem, hmem⟩, fun h => absurd h h0⟩
   · obtain ⟨hpart, hmemT⟩ := act_from_runner l s e f hf hfp (Or.inr hfk)
     obtain ⟨hkp, hpo, hr, h0, hitem, x, hx, hat, hx0⟩ :=
       outage_join_from l s.table e.table f.table hmemT hfk
@@ -2555,42 +2757,239 @@ theorem workflow_outage_item_holds : WorkflowOutageHolds stepWorkflow := by
   · rcases route_persist l s e hinv id x hx with ⟨x', hx', -, hout⟩ | hg
     · exact Or.inr ⟨x', hx', hout h0⟩
     · exact Or.inl hg.1
-  · obtain ⟨pre, post, hT, hpre, hpost, hshape⟩ := route_traced l s e
+  · by_cases hj : e.part = partTable ∧ e.table.kind = "point" ∧ e.table.point = pointOutage
+    · exfalso
+      obtain ⟨hp, hk, hpo⟩ := hj
+      rw [(plain_route l s e hp hk (Or.inr (by rw [hpo]; decide))).2] at hf
+      obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hf
+      exact (outage_end_from l s.table e.table a ha hfk).1 hk
+    obtain ⟨pre, post, hT, hpre, hpost, -⟩ := route_traced l s e
     rcases hT.2.2.1 f hf with h | h | ⟨-, k, ev, hk, ha⟩
     · simp at h
     · rw [h] at hfp; exact absurd hfp.symm partTable_ne
-    · obtain ⟨hkp, hitem, h0, hout0, hnone⟩ := outage_end_from l _ ev f.table ha hfk
-      have hj : NoJoin e.table ∨ ∀ ev ∈ pre, ev.point = pointWork := by
-        rcases hshape with hw | ⟨hans, hpost0⟩
-        · exact Or.inr hw
-        · have hev : ev ∈ pre := by
-            have := List.mem_of_getElem? hk
-            rw [hans, hpost0] at this
-            simpa using this
-          obtain ⟨-, rfl, -⟩ := hpre ev hev
-          exact Or.inl (Or.inl hkp)
-      have hall := route_noJoin (s := s) hpre hpost hj
+    · have hall := route_noJoin (s := s) hpre hpost hj
+      obtain ⟨-, hitem, h0, hz, hmz, hnone⟩ := outage_end_from l _ ev f.table ha hfk
+      have hnone' := hnone (inItem_run l _ s.table
+        (fun ev' h => hall ev' (List.mem_of_mem_take h)) hoinv.1)
       have ht := hT.1
       simp only at ht
-      have hsplit := runOf_split l s.table _ k ev hk
-      have hitem' : f.table.item = s.table.outage := by
+      have hsplit := routeRun_split l s.table _ k ev hk
+      have hitem' : f.table.item = s.table.outage.item := by
         rw [hitem]
         rcases noJoin_run_outage l _ s.table (fun ev' h => hall ev' (List.mem_of_mem_take h)) with
           h | h
         · exact h
         · exact absurd h h0
       have hne : f.table.item ≠ 0 := by rw [hitem]; exact h0
-      obtain ⟨hz, hnone'⟩ := noJoin_run l f.table.item hne _ _
-        (fun ev' h => hall ev' (List.mem_of_mem_drop h)) hout0 (by rw [hitem]; exact hnone)
-      refine ⟨hne, hitem', ?_, ?_⟩
-      · rw [ht, hsplit, hz]; exact fun h => hne h.symm
-      · rw [ht, hsplit]; exact hnone'
-  · obtain ⟨pre, post, hT, -, -, -⟩ := route_traced l s e
+      obtain ⟨hz', hm', hnone''⟩ := noJoin_run l f.table.item hne _ _
+        (fun ev' h => hall ev' (List.mem_of_mem_drop h)) hz hmz (by rw [hitem]; exact hnone')
+      refine ⟨hne, hitem', ?_, ?_, ?_⟩
+      · rw [ht, hsplit, hz']; exact fun h => hne h.symm
+      · rw [ht, hsplit]; exact hm'
+      · rw [ht, hsplit]; exact hnone''
+  · by_cases hj : e.part = partTable ∧ e.table.kind = "point" ∧ e.table.point = pointOutage
+    · exfalso
+      obtain ⟨hp, hk, hpo⟩ := hj
+      rw [(plain_route l s e hp hk (Or.inr (by rw [hpo]; decide))).1] at hout
+      obtain ⟨y, hy, hyo⟩ := hin
+      have hfy := find?_of_mem hinv.1 hy
+      rcases kept_step l s.table e.table y.id y hfy with ⟨y', hy', -, hkeep, -⟩ | ⟨-, hperm⟩
+      · exact hout y' (find?_mem hy') ((hkeep (by rw [hyo]; exact h0)).trans hyo)
+      · rcases hperm with ⟨hk', -⟩ | ⟨hk', -⟩ <;> rw [hk] at hk' <;> exact absurd hk' (by decide)
+    obtain ⟨pre, post, hT, hpre, hpost, -⟩ := route_traced l s e
     have ht := hT.1
     simp only at ht
     rw [ht] at hout
-    obtain ⟨k, ev, hk, a, ha, hak, hai⟩ := end_reached l _ s.table hinv h0 hin hout
+    have hm : MembersIn s.table := by
+      intro m hm
+      obtain ⟨z, hz, rfl⟩ := List.mem_map.mp (hsub hm)
+      exact ⟨z, hz, rfl, hoinv.2.1 z hz hm⟩
+    obtain ⟨k, ev, hk, a, ha, hak, hai⟩ := end_reached l _ s.table (route_noJoin hpre hpost hj)
+      hinv hoinv.1 hm h0 hin hout
     exact ⟨ofTable a, hT.2.2.2 k ev hk a ha (by rw [hak]; decide), rfl, hak, hai⟩
+  · by_cases hj : e.part = partTable ∧ e.table.kind = "point" ∧ e.table.point = pointOutage
+    · obtain ⟨hp, hk, hpo⟩ := hj
+      rw [(plain_route l s e hp hk (Or.inr (by rw [hpo]; decide))).1]
+      exact outage_item_holds.2.2.2.2 l s.table e.table id hbefore
+    · obtain ⟨pre, post, hT, hpre, hpost, -⟩ := route_traced l s e
+      have ht := hT.1
+      simp only at ht
+      rw [ht]
+      exact noJoin_run_member l id _ s.table (route_noJoin hpre hpost hj)
+        (fun y hy hyid => absurd hyid (hbefore y hy))
+
+/-! ## The outage row's frame -/
+
+/-- No entry of `t` is in an outage item. -/
+def NoItem (t : Table) : Prop := ∀ x ∈ t.entries, x.outage = 0
+
+/-- `st` with its table's outage row `o`. -/
+def rowed (o : OutageRow) (st : WorkflowRouting) : WorkflowRouting :=
+  { st with s := { st.s with table := { st.s.table with outage := o } } }
+
+/-- A step that joins no entry, of a table with no entry in an item, neither reads nor writes the
+outage row (`outage_frame`), and leaves no entry in an item. -/
+theorem step_row (l : Limits) (t : Table) (o : OutageRow) (ev : TableEvent) (h : NoItem t)
+    (hj : NoJoin ev) :
+    stepTable l { t with outage := o } ev =
+        ({ (stepTable l t ev).1 with outage := o }, (stepTable l t ev).2) ∧
+      NoItem (stepTable l t ev).1 := by
+  have hn : needsOutage t ev = false := by
+    unfold needsOutage
+    rw [Bool.or_eq_false_iff]
+    refine ⟨?_, ?_⟩
+    · rcases hj with hj | hj <;> simp [hj]
+    · rw [List.any_eq_false]
+      intro x hx
+      simp [h x hx]
+  obtain ⟨h1, h2⟩ := outage_frame.1 l t o ev hn
+  refine ⟨Prod.ext h1 h2, fun y hy => ?_⟩
+  rcases (noJoin_step l t ev hj).1 y hy with h0 | ⟨z, hz, -, hzo⟩
+  · exact h0
+  · rw [← hzo]; exact h z hz
+
+theorem give_row (l : Limits) (o : OutageRow) (st : WorkflowRouting) (ev : TableEvent)
+    (h : NoItem st.s.table) (hj : NoJoin ev) :
+    give l (rowed o st) ev = rowed o (give l st ev) ∧ NoItem (give l st ev).s.table := by
+  obtain ⟨h1, h2⟩ := step_row l st.s.table o ev h hj
+  refine ⟨?_, h2⟩
+  simp only [give, rowed, h1]
+
+theorem coreEffect_row (l : Limits) (o : OutageRow) (issue : String) (at_ : Time)
+    (st : WorkflowRouting) (f : Workflow.Effect) (h : NoItem st.s.table) :
+    coreEffect l issue at_ (rowed o st) f = rowed o (coreEffect l issue at_ st f) ∧
+      NoItem (coreEffect l issue at_ st f).s.table := by
+  by_cases h1 : f.kind = Workflow.EffectOpen
+  · simp only [coreEffect, h1, ↓reduceIte]
+    exact give_row l o st _ h (Or.inl (show ("open" : String) ≠ "point" by decide))
+  by_cases h2 : f.kind = Workflow.EffectClose
+  · simp only [coreEffect, h2, ↓reduceIte]
+    exact give_row l o st _ h (Or.inl (show ("close" : String) ≠ "point" by decide))
+  by_cases h3 : f.kind = Workflow.EffectMoot
+  · simp only [coreEffect, h3, ↓reduceIte]
+    exact give_row l o st _ h (Or.inl (show ("moot" : String) ≠ "point" by decide))
+  · simp only [coreEffect, h1, h2, h3, ↓reduceIte]
+    exact ⟨rfl, h⟩
+
+theorem fold_row (l : Limits) (o : OutageRow) (issue : String) (at_ : Time) :
+    ∀ (fs : List Workflow.Effect) (st : WorkflowRouting), NoItem st.s.table →
+      fs.foldl (coreEffect l issue at_) (rowed o st) = rowed o (fs.foldl (coreEffect l issue at_) st) ∧
+        NoItem (fs.foldl (coreEffect l issue at_) st).s.table
+  | [], _, h => ⟨rfl, h⟩
+  | f :: fs, st, h => by
+    obtain ⟨h1, h2⟩ := coreEffect_row l o issue at_ st f h
+    simp only [List.foldl_cons, h1]
+    exact fold_row l o issue at_ fs _ h2
+
+theorem core_row (l : Limits) (o : OutageRow) (st : WorkflowRouting) (issue : String)
+    (ev : Workflow.Event) (h : NoItem st.s.table) :
+    core l (rowed o st) issue ev = rowed o (core l st issue ev) ∧ NoItem (core l st issue ev).s.table := by
+  have hs : (rowed o st).s.issues = st.s.issues := rfl
+  unfold core
+  rw [hs]
+  rcases issueIndex st.s.issues issue with ⟨i, found⟩
+  cases found
+  · exact ⟨rfl, h⟩
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    exact fold_row l o issue ev.«at» (Workflow.step (st.s.issues.getD i default) ev).2
+      { s := { st.s with issues := st.s.issues.set i (Workflow.step (st.s.issues.getD i default) ev).1 },
+        effects := st.effects } h
+
+theorem pointRoute_row (l : Limits) (o : OutageRow) (st : WorkflowRouting) (at_ : Time) (ref : ID)
+    (h : NoItem st.s.table) :
+    pointRoute l (rowed o st) at_ ref = rowed o (pointRoute l st at_ ref) ∧
+      NoItem (pointRoute l st at_ ref).s.table := by
+  unfold pointRoute
+  cases pointIssue ref with
+  | none => exact ⟨rfl, h⟩
+  | some issue => exact core_row l o st issue _ h
+
+theorem workPoint_row (l : Limits) (o : OutageRow) (st : WorkflowRouting) (at_ : Time) (ref : ID)
+    (h : NoItem st.s.table) :
+    workPoint l (rowed o st) at_ ref = rowed o (workPoint l st at_ ref) ∧
+      NoItem (workPoint l st at_ ref).s.table := by
+  rw [workPoint_route, workPoint_route]
+  obtain ⟨h1, h2⟩ := pointRoute_row l o st at_ ref h
+  rw [h1]
+  exact give_row l o _ _ h2 (Or.inl (show ("owner_check" : String) ≠ "point" by decide))
+
+theorem tableEffect_row (l : Limits) (o : OutageRow) (at_ : Time) (st : WorkflowRouting)
+    (f : TableEffect) (h : NoItem st.s.table) :
+    tableEffect l at_ (rowed o st) f = rowed o (tableEffect l at_ st f) ∧
+      NoItem (tableEffect l at_ st f).s.table := by
+  by_cases hk : f.kind = "work_point"
+  · simp only [tableEffect, hk, ↓reduceIte]
+    exact workPoint_row l o st at_ f.ref h
+  · simp only [tableEffect, hk, ↓reduceIte]
+    exact ⟨rfl, h⟩
+
+theorem fold_tableEffect_row (l : Limits) (o : OutageRow) (at_ : Time) :
+    ∀ (fs : List TableEffect) (st : WorkflowRouting), NoItem st.s.table →
+      fs.foldl (tableEffect l at_) (rowed o st) = rowed o (fs.foldl (tableEffect l at_) st) ∧
+        NoItem (fs.foldl (tableEffect l at_) st).s.table
+  | [], _, h => ⟨rfl, h⟩
+  | f :: fs, st, h => by
+    obtain ⟨h1, h2⟩ := tableEffect_row l o at_ st f h
+    simp only [List.foldl_cons, h1]
+    exact fold_tableEffect_row l o at_ fs _ h2
+
+theorem table_row (l : Limits) (o : OutageRow) (st : WorkflowRouting) (e : TableEvent)
+    (h : NoItem st.s.table) (hj : NoJoin e) :
+    table l (rowed o st) e = rowed o (table l st e) ∧ NoItem (table l st e).s.table := by
+  by_cases hk : e.kind = "point"
+  · simp only [table, hk, ↓reduceIte]
+    obtain ⟨h1, h2⟩ := step_row l st.s.table o e h hj
+    have h1' : stepTable l (rowed o st).s.table e =
+        ({ (stepTable l st.s.table e).1 with outage := o }, (stepTable l st.s.table e).2) := h1
+    rw [h1']
+    exact fold_tableEffect_row l o e.at_ (stepTable l st.s.table e).2
+      { st with s := { st.s with table := (stepTable l st.s.table e).1 } } h2
+  · have hn : ∀ st' : WorkflowRouting, table l st' e = st' := fun st' => by simp [table, hk]
+    rw [hn, hn]
+    exact ⟨rfl, h⟩
+
+/-- Where `workflowNeedsOutage` does not hold, no entry of the issue is in an item and the event is
+no runner's outage point event. -/
+theorem needsOutage_false {s : WorkflowState} {e : WorkflowEvent}
+    (hn : workflowNeedsOutage s e = false) :
+    NoItem s.table ∧ ¬ (e.part = partTable ∧ e.table.kind = "point" ∧ e.table.point = pointOutage) := by
+  unfold workflowNeedsOutage at hn
+  rw [Bool.or_eq_false_iff] at hn
+  obtain ⟨hpt, hany⟩ := hn
+  refine ⟨fun x hx => ?_, fun ⟨hp, hk, hpo⟩ => by simp [hp, hk, hpo] at hpt⟩
+  rw [List.any_eq_false] at hany
+  simpa using hany x hx
+
+/-- The routing `stepWorkflow` writes from `st` at `e`, before it answers the state and the
+effects. -/
+def routing (l : Limits) (st : WorkflowRouting) (e : WorkflowEvent) : WorkflowRouting :=
+  if e.part = partWorkflow then core l st e.issue e.workflow
+  else if e.part = partTable then table l st e.table
+  else st
+
+theorem stepWorkflow_routing (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
+    stepWorkflow l s e = ((routing l ⟨s, []⟩ e).s, (routing l ⟨s, []⟩ e).effects) := rfl
+
+theorem workflow_outage_frame : WorkflowOutageFrame stepWorkflow := by
+  intro l s o e hn
+  obtain ⟨h0, hj⟩ := needsOutage_false hn
+  have key : routing l (rowed o ⟨s, []⟩) e = rowed o (routing l ⟨s, []⟩ e) := by
+    unfold routing
+    by_cases hw : e.part = partWorkflow
+    · simp only [hw, ↓reduceIte]
+      exact (core_row l o ⟨s, []⟩ e.issue e.workflow h0).1
+    · by_cases ht : e.part = partTable
+      · simp only [ht, ↓reduceIte]
+        have hj' : NoJoin e.table := by
+          by_cases hk : e.table.kind = "point"
+          · exact Or.inr fun hpo => hj ⟨ht, hk, hpo⟩
+          · exact Or.inl hk
+        exact (table_row l o ⟨s, []⟩ e.table h0 hj').1
+      · simp only [hw, ht, ↓reduceIte]
+  have hs : (⟨{ s with table := { s.table with outage := o } }, []⟩ : WorkflowRouting) =
+      rowed o ⟨s, []⟩ := rfl
+  rw [stepWorkflow_routing, stepWorkflow_routing, hs, key]
+  exact ⟨rfl, rfl⟩
 
 theorem filter_ofTable : ∀ fs : List TableEffect,
     (fs.map ofTable).filter (·.part == partWorkflow) = []
@@ -2824,12 +3223,27 @@ theorem workflow_owner_told_at_check_coverage :
 
 open WorkflowWitness in
 /-- The implementer's obligation, in no outage item, reaches its outage point; at the outage point
-event it joins the open item. -/
+event it joins the open item and is its one member. -/
 theorem workflow_outage_item_holds_coverage :
     (find? owedID delivering.table.entries).map (fun x => (x.outagePoint, x.outage)) = some (2010100, 0) ∧
     (find? owedID (stepWorkflow defaultLimits delivering outageDue).1.table.entries).map
-      (fun x => decide (x.outage ≠ 0) && x.outage == (stepWorkflow defaultLimits delivering outageDue).1.table.outage) =
-      some true := by
+      (fun x => decide (x.outage ≠ 0) &&
+        x.outage == (stepWorkflow defaultLimits delivering outageDue).1.table.outage.item) =
+      some true ∧
+    (stepWorkflow defaultLimits delivering outageDue).1.table.outage.members = [owedID] := by
+  decide
+
+open WorkflowWitness in
+/-- The planner's pass needs no outage row: from the row of an open item 1 with the implementer's
+obligation in it, it leaves that row as it was. The implementer's delivery after its join needs the
+row, and ends the item in it. -/
+theorem workflow_outage_frame_coverage :
+    workflowNeedsOutage opening passed = false ∧
+    (stepWorkflow defaultLimits { opening with table := { opening.table with
+        outage := outageJoined.table.outage } } passed).1.table.outage = outageJoined.table.outage ∧
+    workflowNeedsOutage outageJoined deliveredLate = true ∧
+    (stepWorkflow defaultLimits outageJoined deliveredLate).1.table.outage ≠
+      outageJoined.table.outage := by
   decide
 
 open WorkflowWitness in
@@ -2884,7 +3298,8 @@ theorem workflow_outage_item_holds_effects_coverage :
         (·.outage) = some 1 ∧
     ((stepWorkflow defaultLimits outageJoined deliveredLate).2.filter (·.part == partTable)).map
         (fun f => (f.table.kind, f.table.item)) = [("outage_end", 1)] ∧
-    (stepWorkflow defaultLimits outageJoined deliveredLate).1.table.outage = 0 := by
+    (stepWorkflow defaultLimits outageJoined deliveredLate).1.table.outage.item = 0 ∧
+    (stepWorkflow defaultLimits outageJoined deliveredLate).1.table.outage.members = [] := by
   decide
 
 open WorkflowWitness in
@@ -2956,8 +3371,14 @@ info: 'Daemon.workflow_owner_told_at_check_coverage' depends on axioms: [propext
 #guard_msgs in #print axioms workflow_owner_told_at_check_coverage
 /-- info: 'Daemon.workflow_outage_item_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms workflow_outage_item_holds
+/-- info: 'Daemon.workflow_outage_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms workflow_outage_frame
 /-- info: 'Daemon.route_opens_new_item' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms route_opens_new_item
+/--
+info: 'Daemon.workflow_outage_frame_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms workflow_outage_frame_coverage
 /--
 info: 'Daemon.workflow_outage_item_holds_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
@@ -3009,8 +3430,8 @@ info: 'Daemon.workflow_obligation_kept_untaken_coverage' depends on axioms: [pro
 #guard_msgs in #print axioms route_traced
 /-- info: 'Daemon.route_event' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms route_event
-/-- info: 'Daemon.runOf_split' depends on axioms: [propext] -/
-#guard_msgs in #print axioms runOf_split
+/-- info: 'Daemon.routeRun_split' depends on axioms: [propext] -/
+#guard_msgs in #print axioms routeRun_split
 /-- info: 'Daemon.stepPoint_kinds' depends on axioms: [propext] -/
 #guard_msgs in #print axioms stepPoint_kinds
 /-- info: 'Daemon.c5_answer_kind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -3031,8 +3452,8 @@ info: 'Daemon.workflow_obligation_kept_untaken_coverage' depends on axioms: [pro
 #guard_msgs in #print axioms table_effect_of_step
 /-- info: 'Daemon.outage_join_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms outage_join_from
-/-- info: 'Daemon.route_prune_end' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms route_prune_end
+/-- info: 'Daemon.prune_cases' depends on axioms: [propext] -/
+#guard_msgs in #print axioms prune_cases
 /-- info: 'Daemon.outage_end_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms outage_end_from
 /-- info: 'Daemon.stepPoint_noJoin' depends on axioms: [propext, Quot.sound] -/
@@ -3045,12 +3466,16 @@ info: 'Daemon.workflow_obligation_kept_untaken_coverage' depends on axioms: [pro
 #guard_msgs in #print axioms noJoin_run_outage
 /-- info: 'Daemon.find?_of_mem' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms find?_of_mem
-/-- info: 'Daemon.anyIn_of_none' depends on axioms: [propext] -/
-#guard_msgs in #print axioms anyIn_of_none
-/-- info: 'Daemon.permitted_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms permitted_step
-/-- info: 'Daemon.prune_ends' depends on axioms: [propext] -/
-#guard_msgs in #print axioms prune_ends
+/-- info: 'Daemon.inItem_noJoin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms inItem_noJoin
+/-- info: 'Daemon.membersIn_noJoin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms membersIn_noJoin
+/-- info: 'Daemon.noJoin_run_member' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms noJoin_run_member
+/-- info: 'Daemon.step_row' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms step_row
+/-- info: 'Daemon.table_row' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms table_row
 /-- info: 'Daemon.last_leaves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms last_leaves
 /-- info: 'Daemon.end_reached' depends on axioms: [propext, Classical.choice, Quot.sound] -/

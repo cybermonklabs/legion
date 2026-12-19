@@ -24,6 +24,12 @@ Since then the table takes no restart (`table.go:33-34`: "no field lives only in
 runner's restart gives it nothing"), so `forgetOnRestart` forgets the item at an event of the
 restart's word, which the table does not take, and `Kept` rejects it by its clause that such an
 event changes no entry.
+
+Since the table split per issue (INFRA-3570 plan v155, p-tree-core) the outage row is the project's
+and `OutageInv` relates it to one issue's table; over one step the fault still keeps `OutageInv`
+(`forget_inv_step`, with the hypotheses of the copy's `outage_inv_step`). An issue's run now gives
+each event its outage row, so no statement of an issue's run reads `OutageInv` any more, and the
+run form of that lemma is gone; clause (c) of `OutageHolds` and `Kept` still reject the fault.
 -/
 
 namespace AcceptDaemon.OutageForgotOnRestart
@@ -31,7 +37,8 @@ namespace AcceptDaemon.OutageForgotOnRestart
 open Daemon Core Daemon.Witness
 
 def clearOutage (t : Table) : Table :=
-  { t with outage := 0, entries := t.entries.map fun x => { x with outage := 0 } }
+  { t with outage := { t.outage with item := 0, members := [] },
+           entries := t.entries.map fun x => { x with outage := 0 } }
 
 def forgetOnRestart (l : Limits) (t : Table) (e : TableEvent) : Table × List TableEffect :=
   if e.kind = "restart" then (clearOutage t, []) else stepTable l t e
@@ -39,22 +46,21 @@ def forgetOnRestart (l : Limits) (t : Table) (e : TableEvent) : Table × List Ta
 theorem forget_eq : forgetOnRestart = Daemon.Faults.stepForgetOnRestart := rfl
 
 theorem clear_inv (t : Table) : OutageInv (clearOutage t) := by
-  intro x hx h0
+  refine ⟨fun x hx h0 => ?_, fun x _ hm => by simp [clearOutage] at hm, List.nodup_nil,
+    by simp [clearOutage]⟩
   simp only [clearOutage, List.mem_map] at hx
   obtain ⟨y, -, rfl⟩ := hx
   exact absurd rfl h0
 
-theorem forget_inv_step (l : Limits) (t : Table) (e : TableEvent) (h : OutageInv t) :
+theorem forget_inv_step (l : Limits) (t : Table) (e : TableEvent) (hinv : Inv t)
+    (h : OutageInv t)
+    (hfresh : e.kind = "open" → above t.highest (openID e.open_) = true →
+      openID e.open_ ∉ t.outage.members) :
     OutageInv (forgetOnRestart l t e).1 := by
   unfold forgetOnRestart
   split
   · exact clear_inv t
-  · exact outage_inv_step l t e h
-
-theorem forget_inv_run (l : Limits) : ∀ (evs : List TableEvent) (t : Table), OutageInv t →
-    OutageInv (runOf forgetOnRestart l t evs)
-  | [], _, h => h
-  | e :: es, t, h => forget_inv_run l es _ (forget_inv_step l t e h)
+  · exact outage_inv_step l t e hinv h hfresh
 
 /-- The acceptance's `forget_outage_holds`, negated. -/
 theorem forget_rejected : ¬ OutageHolds forgetOnRestart := by
@@ -75,11 +81,12 @@ def askedOutage : TableEffect :=
 
 theorem forget_breaks_deadline_met : ¬ DeadlineMet forgetOnRestart := by
   intro h
-  obtain ⟨x, -, -, hall⟩ := h defaultLimits forgetRun 0 1 askedOutage
-    (pointEvent 2011000 task pointOutage) (by decide) rfl rfl (by decide) rfl rfl rfl rfl
-    (by decide) (by decide)
-  have hafter : (find? askedOutage.ref (stateAt forgetOnRestart defaultLimits forgetRun 3).entries).map
-      (·.outage) = some 0 := by decide
+  obtain ⟨x, -, -, hall⟩ := h defaultLimits (alone forgetOnRestart defaultLimits forgetRun) 0 1
+    askedOutage OutageRow.empty (pointEvent 2011000 task pointOutage) (by decide) rfl rfl
+    (by decide) (by decide) rfl rfl rfl (by decide) (by decide)
+  have hafter : (find? askedOutage.ref (stateAt forgetOnRestart defaultLimits
+      (alone forgetOnRestart defaultLimits forgetRun) 3).entries).map (·.outage) = some 0 := by
+    decide
   rcases hall 3 (by decide) with hnone | ⟨x', hx', -, hne⟩
   · rw [hnone] at hafter
     cases hafter

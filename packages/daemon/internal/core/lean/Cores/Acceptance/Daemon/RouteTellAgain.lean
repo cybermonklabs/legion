@@ -25,7 +25,10 @@ theorem tell_again_owner_told : WorkflowOwnerTold tellAgain :=
 
 def workAgain : WorkflowEvent := workflowTableEvent (pointEvent 120200 passedRef pointWork)
 
-def twice : List WorkflowEvent := [passed, workAgain, workAgain]
+/-- The planner's pass, then the implementer's work point event twice; each beside the empty outage
+row, the row each step before it leaves (no step of the run joins an item). -/
+def twice : List (OutageRow × WorkflowEvent) :=
+  [(OutageRow.empty, passed), (OutageRow.empty, workAgain), (OutageRow.empty, workAgain)]
 
 def owners (R : RouteFn) (i : Nat) : List (ID × String) :=
   ((wfEffectsAt R defaultLimits opening twice i).filter
