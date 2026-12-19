@@ -812,3 +812,213 @@ func TestReviewPreparationFillsMissingAncestry(t *testing.T) {
 		t.Errorf("fetch did not offer the complete pinned tip %s in negotiation", head)
 	}
 }
+
+// reviewHistoryFixture is an issue workspace whose shared clone holds origin's main, a history of
+// commits that each rewrite a file in each of several directories, so the history holds many times
+// the trees of its tip. On top of tip, the clone's HEAD, origin's main has base, which the clone
+// holds under no ref, as an earlier review's fetch leaves it, and origin's review branch has head,
+// base's child, which the clone lacks.
+type reviewHistoryFixture struct {
+	git, origin     string
+	ws              Workspace
+	fixture         fixturegit.Runner
+	run             Runner
+	tip, base, head string
+}
+
+func newReviewHistoryFixture(t *testing.T, commits, dirs int) reviewHistoryFixture {
+	t.Helper()
+	root := t.TempDir()
+	h := reviewHistoryFixture{git: fixturegit.CompiledGit(t), origin: filepath.Join(root, "origin.git"), fixture: fixturegit.Isolated(t, root)}
+	var err error
+	if h.ws, err = Location(root, ghrepo.MustParse("example/review"), "LEGION-1"); err != nil {
+		t.Fatal(err)
+	}
+	h.run = NewRunnerIn(procgroup.NoReaper, h.fixture.Env, CommandTimeout, map[string]string{"git": h.git})
+	init := fixturegit.InitBare(h.origin, "main")
+	init[0] = h.git
+	h.fixture.Run(root, init...)
+	var history strings.Builder
+	for i := range commits {
+		files := make([]string, 0, 2*dirs)
+		for d := range dirs {
+			files = append(files, fmt.Sprintf("d%02d/notes.txt", d), fmt.Sprintf("history %d of d%02d\n", i, d))
+		}
+		reviewImportCommit(&history, "refs/heads/main", 0, "", i, fmt.Sprintf("history %d", i), files...)
+	}
+	h.importStream(t, history.String())
+	h.fixture.Run(root, h.git, "clone", "--quiet", "--no-local", h.origin, h.ws.Clone)
+	h.tip = h.fixture.Run(h.ws.Clone, h.git, "rev-parse", "HEAD")
+	h.fixture.Run(h.ws.Clone, h.git, "worktree", "add", "--quiet", "--detach", h.ws.Dir, h.tip)
+
+	var review strings.Builder
+	reviewImportCommit(&review, "refs/heads/main", 1, "refs/heads/main^0", commits, "base", "d00/notes.txt", "base\n")
+	reviewImportCommit(&review, "refs/heads/review", 0, ":1", commits+1, "head", "review.txt", "reviewed\n")
+	h.importStream(t, review.String())
+	h.base = h.fixture.Run(root, h.git, "--git-dir="+h.origin, "rev-parse", "refs/heads/main")
+	h.head = h.fixture.Run(root, h.git, "--git-dir="+h.origin, "rev-parse", "refs/heads/review")
+	refs := h.fixture.Out(h.ws.Clone, h.git, "for-each-ref")
+	h.fixture.Run(h.ws.Clone, h.git, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", h.base)
+	if h.fixture.Out(h.ws.Clone, h.git, "for-each-ref") != refs {
+		t.Fatalf("the clone's fetch of %s moved a ref, so the clone holds it under one", h.base)
+	}
+	if _, err := h.fixture.Try(h.ws.Clone, h.git, "cat-file", "-e", h.head); err == nil {
+		t.Fatalf("the shared clone holds %s, so the preparation would fetch nothing", h.head)
+	}
+	return h
+}
+
+// importStream writes stream into origin through one git fast-import.
+func (h reviewHistoryFixture) importStream(t *testing.T, stream string) {
+	t.Helper()
+	argv := []string{"git", "--git-dir=" + h.origin, "fast-import", "--quiet"}
+	result, err := h.run.Run(t.Context(), Command{Argv: argv, Dir: h.origin, Stdin: stream, Timeout: CommandTimeout})
+	if _, err := checkedResult(argv, result, err); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// originRead is the read of origin a preparation fetches with.
+func (h reviewHistoryFixture) originRead() ReviewOrigin {
+	return ReviewOrigin{URL: h.origin, credential: func() (remote, error) { return remote{}, nil }}
+}
+
+// reviewImportCommit adds to stream a git fast-import commit on ref, marked mark unless it is 0,
+// whose parent is from unless it is "", committed at the second when after a fixed epoch, writing
+// files, each a path followed by its content.
+func reviewImportCommit(stream *strings.Builder, ref string, mark int, from string, when int, message string, files ...string) {
+	fmt.Fprintf(stream, "commit %s\n", ref)
+	if mark != 0 {
+		fmt.Fprintf(stream, "mark :%d\n", mark)
+	}
+	fmt.Fprintf(stream, "committer Fixture <fixture@example.com> %d +0000\ndata %d\n%s\n", 1_700_000_000+when, len(message), message)
+	if from != "" {
+		fmt.Fprintf(stream, "from %s\n", from)
+	}
+	for i := 0; i+1 < len(files); i += 2 {
+		fmt.Fprintf(stream, "M 100644 inline %s\ndata %d\n%s\n", files[i], len(files[i+1]), files[i+1])
+	}
+}
+
+// reviewPackReads runs each command through Runner with Git tracing every pack entry it reads
+// (GIT_TRACE_PACK_ACCESS) to a file of that command's own, which the Git commands a fetch starts
+// write to as well, and keeps each command's argv.
+type reviewPackReads struct {
+	Runner
+	dir  string
+	argv [][]string
+}
+
+func (r *reviewPackReads) Run(ctx context.Context, command Command) (Result, error) {
+	command.Env = append(slices.Clone(command.Env), "GIT_TRACE_PACK_ACCESS="+r.trace(len(r.argv)))
+	r.argv = append(r.argv, command.Argv)
+	return r.Runner.Run(ctx, command)
+}
+
+func (r *reviewPackReads) trace(i int) string {
+	return filepath.Join(r.dir, fmt.Sprint(i))
+}
+
+// packReads is the number of pack entries the trace file holds a read of from a pack in the
+// directory pack. Git writes no trace file for a command that reads no pack entry.
+func packReads(t *testing.T, trace, pack string) int {
+	t.Helper()
+	data, err := os.ReadFile(trace)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(data), pack+string(filepath.Separator))
+}
+
+// A launch that fetches the head its shared clone lacks does the work of the review commits, not
+// of the history the clone already holds: the walk that decides whether the base it holds can
+// serve the fetch as a negotiation tip, and the fetch's own check that what it brings is whole,
+// both stop at the clone's HEAD. Git reads each tree and commit of the history in a walk of all of
+// it (the control); the whole preparation reads under a quarter of that, and still offers the
+// whole base it holds.
+func TestAReviewFillReadsNoHistoryTheClonesHeadReaches(t *testing.T) {
+	t.Parallel()
+	const commits, dirs = 60, 16
+	h := newReviewHistoryFixture(t, commits, dirs)
+	gitDir := filepath.Join(h.ws.Clone, ".git")
+	pack := filepath.Join(gitDir, "objects", "pack")
+	run := &reviewPackReads{Runner: h.run, dir: t.TempDir()}
+
+	control := filepath.Join(t.TempDir(), "whole-history")
+	h.fixture.With("GIT_TRACE_PACK_ACCESS="+control).Run(h.ws.Clone, h.git, "--git-dir="+gitDir, "-c", "core.commitGraph=false", "-c", "core.multiPackIndex=false",
+		"rev-list", "--quiet", "--objects", h.tip, "--")
+	whole := packReads(t, control, pack)
+	if whole < commits*(dirs+2) {
+		t.Fatalf("a walk of the history to %s read %d pack entries of %s, fewer than its %d trees and commits, so the trace cannot show a walk of it", h.tip, whole, pack, commits*(dirs+2))
+	}
+
+	if err := PrepareReviewObjects(t.Context(), run, h.ws.Dir, h.base, h.head, h.originRead()); err != nil {
+		t.Fatalf("prepare the head the clone lacks: %v", err)
+	}
+	var fetch []string
+	read, each := 0, ""
+	for i, argv := range run.argv {
+		n := packReads(t, run.trace(i), pack)
+		read += n
+		each += fmt.Sprintf("\n  %d: %q", n, argv)
+		if slices.Contains(argv, "fetch") {
+			fetch = argv
+		}
+	}
+	t.Logf("the preparation read %d pack entries, a walk of the whole history %d; each command:%s", read, whole, each)
+	if read == 0 || read >= whole/4 {
+		t.Errorf("the preparation read %d pack entries of %s, want some and under a quarter of the %d a walk of the whole history reads", read, pack, whole)
+	}
+	if !slices.Contains(fetch, "--negotiation-tip="+h.base) || slices.Contains(fetch, "--refetch") {
+		t.Errorf("the fetch ran %q, want one that offers the whole base %s the clone holds", fetch, h.base)
+	}
+	if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, h.git, h.ws.Dir, h.head, "review.txt"); err != nil || string(data) != "reviewed\n" {
+		t.Fatalf("the head's review.txt reads %q (%v), want the head's file", data, err)
+	}
+}
+
+// The walk that decides whether the base the clone holds can serve the fetch as a negotiation tip
+// still reads each object of the base that the clone's HEAD does not reach. With a file of the base
+// gone from the shared store, the launch offers no base and fetches both commits again whole, or,
+// with no fetch configured, refuses, naming them.
+func TestAReviewFillRefetchesABaseWhoseOwnFileTheStoreLacks(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 3, 2)
+	blob := h.fixture.Run(h.ws.Clone, h.git, "rev-parse", h.base+":d00/notes.txt")
+	if err := os.Remove(filepath.Join(h.ws.Clone, ".git", "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatalf("remove the base's own file %s from the shared store: %v", blob, err)
+	}
+	if _, err := h.fixture.Try(h.ws.Clone, h.git, "cat-file", "-e", blob); err == nil {
+		t.Fatalf("the shared store still holds %s", blob)
+	}
+
+	err := PrepareReviewObjects(t.Context(), h.run, h.ws.Dir, h.base, h.head, ReviewOrigin{})
+	if err == nil || !strings.Contains(err.Error(), h.base) || !strings.Contains(err.Error(), h.head) {
+		t.Fatalf("prepare with no fetch configured = %v, want a refusal naming %s and %s", err, h.base, h.head)
+	}
+
+	run := &reviewCommandLog{Runner: h.run}
+	if err := PrepareReviewObjects(t.Context(), run, h.ws.Dir, h.base, h.head, h.originRead()); err != nil {
+		t.Fatalf("prepare a base whose own file the store lacks: %v", err)
+	}
+	var fetches [][]string
+	for _, argv := range run.argv {
+		if slices.Contains(argv, "fetch") {
+			fetches = append(fetches, argv)
+		}
+	}
+	if len(fetches) != 1 {
+		t.Fatalf("the preparation ran %d fetches %q, want one", len(fetches), fetches)
+	}
+	fetch := fetches[0]
+	offers := slices.ContainsFunc(fetch, func(arg string) bool { return strings.HasPrefix(arg, "--negotiation-tip=") })
+	if offers || !slices.Contains(fetch, "--refetch") || !slices.Contains(fetch, h.base) || !slices.Contains(fetch, h.head) {
+		t.Errorf("the fetch ran %q, want a refetch of %s and %s that offers nothing", fetch, h.base, h.head)
+	}
+	if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, h.git, h.ws.Dir, h.base, "d00/notes.txt"); err != nil || string(data) != "base\n" {
+		t.Fatalf("the base's d00/notes.txt reads %q (%v), want the base's file", data, err)
+	}
+}
