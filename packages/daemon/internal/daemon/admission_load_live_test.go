@@ -546,7 +546,7 @@ func TestAdmissionPassLoadSmoke(t *testing.T) {
 // runs after the rest from the last pass; the failed pass leaves it owed, and the plan reads the
 // timer's own owed pass after the rest as its retry. A listed fact's own pass that comes first pays
 // the owe too, which is right but exercises no retry, so the head plants only once its launches
-// have settled (launchesSettled), publishes nothing else until the retry is read, and plants again,
+// have settled (launchesUnsettled), publishes nothing else until the retry is read, and plants again,
 // up to 3 times, where a listed fact's pass paid the owe first, naming that fact for each attempt.
 func (r *loadRig) plantFailure() loadPlantedFailure {
 	if r.in.arm == "base" {
@@ -554,8 +554,9 @@ func (r *loadRig) plantFailure() loadPlantedFailure {
 	}
 	var attempts []string
 	for attempt := range 3 {
-		if !testwait.Holds(5*time.Minute, time.Second, r.launchesSettled) {
-			r.t.Fatal("the daemon's launches did not settle within 5 minutes: a claim is mid-launch or its task confirmation is not applied")
+		var unsettled string
+		if !testwait.Holds(5*time.Minute, time.Second, func() bool { unsettled = r.launchesUnsettled(); return unsettled == "" }) {
+			r.t.Fatalf("the daemon's launches did not settle within 5 minutes: %s", unsettled)
 		}
 		failure := r.plantOnce(attempt)
 		switch {
@@ -653,17 +654,21 @@ func retryOf(passes []loadPass, failedAt time.Time) *loadPass {
 	return nil
 }
 
-// launchesSettled is whether nothing the daemon's own launches bring will pay an owe before the
-// timer: no claim of the project is mid-launch (queued, launching, launch uncertain, its shim
-// connected or its agent registered but not yet ready); every claim the seed starts, each
-// completion root's planner, has had the task confirmation of its launch (TaskConfirmed, a fact
-// that owes a pass, event id task-confirmed:<claim>:...) since the last boot either commit, in
-// processed_events, or fail, in the daemon's log (confirmationsSettled); and no task confirmation
-// of any claim, such as the architect of a root a step admitted, committed or failed in the last
-// 5 s. A failed confirmation is dropped for the next tick to decide (workflow_supervision.go's
+// launchesUnsettled is what keeps the daemon's own launches from settling, "" once nothing they
+// bring will pay an owe before the timer: no claim of the project is mid-launch (queued,
+// launching, launch uncertain, its shim connected or its agent registered but not yet ready);
+// every claim the seed starts, each completion root's planner, has had its pending task confirmed
+// since the last boot (pending_task_deliveries.confirmed_at, the turn its send started), or its
+// confirmation failed since then, in the daemon's log (confirmationsSettled); and no task
+// confirmation of any claim, such as the architect of a root a step admitted, committed or failed
+// in the last 5 s. The confirmation is read on the delivery, not as its TaskConfirmed fact in
+// processed_events: the fact's event id names the delivery (task-confirmed:<claim>:<delivery>),
+// so a boot that sends again a delivery an earlier boot confirmed applies its confirmation as a
+// duplicate, and only the delivery's own confirmed_at says the agent took it after this boot. A
+// failed confirmation is dropped for the next tick to decide (workflow_supervision.go's
 // taskConfirmed), and at INFRA's hourly wake no tick comes within the wait, so a planner whose
 // confirmation failed waits on nothing the timer's retry could be paid by.
-func (r *loadRig) launchesSettled() bool {
+func (r *loadRig) launchesUnsettled() string {
 	var tokens []string
 	for _, key := range r.seed.completions {
 		tokens = append(tokens, string(r.token(key, claim.RolePlanner)))
@@ -672,14 +677,18 @@ func (r *loadRig) launchesSettled() bool {
 	var unconfirmed []string
 	if err := r.pool.QueryRow(r.t.Context(), `select
 		(select count(*) from claims where project = $1 and state in ('queued', 'launching', 'launch_uncertain', 'shim_connected', 'registered')),
-		array(select t.token from unnest($2::text[]) as t(token) where not exists (select 1 from processed_events p
-			where p.source = 'supervise' and p.event_id like 'task-confirmed:' || t.token || ':%' and p.processed_at >= $3)),
+		array(select t.token from unnest($2::text[]) as t(token) where not exists (select 1 from pending_task_deliveries d
+			where d.claim_token = t.token and d.confirmed_at >= $3)),
 		(select count(*) from processed_events where source = 'supervise' and event_id like 'task-confirmed:%'
 			and processed_at > now() - interval '5 seconds')`,
 		r.projectToken, tokens, r.booted).Scan(&midLaunch, &unconfirmed, &recent); err != nil {
 		r.t.Fatalf("read whether the launches settled: %v", err)
 	}
-	return midLaunch == 0 && recent == 0 && confirmationsSettled(unconfirmed, r.readLog().ConfirmFails, r.booted, time.Now())
+	if midLaunch == 0 && recent == 0 && confirmationsSettled(unconfirmed, r.readLog().ConfirmFails, r.booted, time.Now()) {
+		return ""
+	}
+	return fmt.Sprintf("%d claim(s) mid-launch, %d task confirmation(s) committed in the last 5 s, and the planners whose task is not confirmed since the last boot: %v",
+		midLaunch, recent, unconfirmed)
 }
 
 // readUnavailable stops the arm's nats-server and reads the daemon's state route until a consumer

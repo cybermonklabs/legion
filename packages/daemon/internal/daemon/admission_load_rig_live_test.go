@@ -1065,13 +1065,16 @@ func (r *loadRig) seedRecords() {
 				Title: i.key, Phase: i.phase, Generation: 1, Status: i.status, DispatchStatus: i.status, Rank: i.rank,
 				LastDispatchSeq: i.seq, HandedOver: i.handed, Priority: priority, Resolved: record.Resolved{Priority: priority, From: i.key, Known: true},
 			}
+			// Each issue stands at its phase as the workflow leaves it there (recordtest.SeedAt):
+			// a working phase over its generation's default plan of one task, placed at the phase
+			// with that place's open run, so a relaunched worker reads its role's open step; a
+			// parent's wait on its children owned by that task (record.ChildrenWait.Owner), as the
+			// workflow's move into the wait writes it (awaitChildren).
 			if i.phase == phase.AwaitingChildren {
-				since := time.Now().Add(-time.Hour)
-				issue.ChildrenWaitedAt = &since
-				issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Continue " + i.key,
-					Reason: "the seeded tree waits for its open children", Since: since}
+				issue.SetChildrenWait(&record.ChildrenWait{Start: phase.Implementing, Task: "Continue " + i.key,
+					Reason: "the seeded tree waits for its open children", Since: time.Now().Add(-time.Hour)})
 			}
-			if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
+			if _, err := recordtest.SeedAt(ctx, tx, records, issue, i.phase); err != nil {
 				return err
 			}
 			// What Dispatch says of a blocked root and of its blocker, as the blockers mirror
@@ -1083,11 +1086,15 @@ func (r *loadRig) seedRecords() {
 				}
 			}
 			if i.role != "" {
-				row := record.PhaseRow{Issue: i.key, Role: i.role, Claim: r.token(i.key, i.role)}
-				if i.role == claim.RoleReviewer {
-					row.Entry, row.EntryTask, row.EntryRaisedAt = 1, "Review "+i.key, time.Now().Add(-time.Hour)
+				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: i.key, Role: i.role, Claim: r.token(i.key, i.role)}); err != nil {
+					return err
 				}
-				if err := records.PutPhase(ctx, tx, row); err != nil {
+			}
+			// A reviewer's entry task stands on its run, where the workflow's entry into the phase
+			// raises it (recordtest.SeedEntry); the phases row of a worker keeps no entry.
+			if i.role == claim.RoleReviewer {
+				if _, err := recordtest.SeedEntry(ctx, tx, records, i.key, claim.RoleReviewer,
+					record.RunEntry{Entry: 1, Task: "Review " + i.key}, time.Now().Add(-time.Hour)); err != nil {
 					return err
 				}
 			}
