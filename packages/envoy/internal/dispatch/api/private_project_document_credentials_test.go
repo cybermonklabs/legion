@@ -54,7 +54,7 @@ func (reads *projectReads) take() int64 {
 // presenting presents the broker token token on a request as the rig's caller holds it: under
 // DPoP, with a proof signed for the request's own method and URL, from the address the verifier
 // keys its bucket on.
-func (rig *privateDocumentRig) presenting(t *testing.T, token string) func(*http.Request) {
+func (rig *privateProjectRig) presenting(t *testing.T, token string) func(*http.Request) {
 	return func(r *http.Request) {
 		signed := rig.caller.caller.Signed(t, r.Method, testServerURL+r.URL.RequestURI(), token)
 		r.RemoteAddr = brokerTestAddress
@@ -254,8 +254,7 @@ func throughChain(t *testing.T, served *server, reads *projectReads, name string
 // person does not read is R-33's open gap, which the project check leaves to row security; a write
 // whose path names a document by its id answers it as a missing id
 // (TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads), and so does one whose path names
-// an ask by its id (withinSeenAsk): the token's resolve of the private project's ask answers
-// exactly as its resolve of an ask that does not exist, and resolves nothing.
+// an ask by its id (TestARequestForAPrivateProjectsAskAnswersAsAMissingOne).
 func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *testing.T) {
 	t.Parallel()
 	reads := &projectReads{}
@@ -305,25 +304,6 @@ func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *t
 			t.Errorf("%s %s by the unlisted person's token naming the private project: %d %s, want %d",
 				method, write.path, taken.Code, strings.TrimSpace(taken.Body.String()), write.status)
 		}
-	}
-	resolve := map[string]any{"kind": "resolved", "reason": "Answered elsewhere."}
-	var before, after string
-	read := func(into *string) {
-		if err := rig.database.Pool.QueryRow(context.Background(), `select row_to_json(a)::text from asks a where a.id = $1::uuid`, hidden.ask).Scan(into); err != nil {
-			t.Fatalf("read the private project's ask: %v", err)
-		}
-	}
-	read(&before)
-	resolved := rig.send(t, unlisted, http.MethodPost, "/api/v1/asks/"+hidden.ask+"/resolve", resolve)
-	read(&after)
-	missing := rig.send(t, unlisted, http.MethodPost, "/api/v1/asks/"+missingAsk+"/resolve", resolve)
-	if differences := answerDifferences(resolved, missing, strings.NewReplacer(missingAsk, hidden.ask)); len(differences) > 0 {
-		t.Errorf("POST /api/v1/asks/{id}/resolve by the unlisted person's token naming the private project: the private project's ask %s",
-			strings.Join(differences, "; "))
-	}
-	if after != before {
-		t.Errorf("POST /api/v1/asks/{id}/resolve by the unlisted person's token naming the private project changed the ask from %s to %s, want nothing written",
-			before, after)
 	}
 }
 
