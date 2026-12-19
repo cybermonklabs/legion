@@ -223,10 +223,11 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 	duty.Exclusive(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
 }
 
-// runOnce refreshes pull request heads, then runs the close step if enabled. Where delivery is
-// configured, it also checks permissions (so a missing Actions or Pull-requests read grant is
-// named, never confused with a transient failure), searches for merged pull requests, reads
-// the deploy and PR-checks workflows' runs and jobs, and completes any partial rows.
+// runOnce refreshes pull request heads, then reads the parent pull requests
+// (ReadParentPullRequests), then runs the close step if enabled. Where delivery is configured, it
+// also checks permissions (so a missing Actions or Pull-requests read grant is named, never
+// confused with a transient failure), searches for merged pull requests, reads the deploy and
+// PR-checks workflows' runs and jobs, and completes any partial rows.
 // Each windowed step keeps its own progress (delivery_reconcile_progress), so a step that
 // fails part way through resumes where it stopped
 // rather than restarting its whole window: a 28-day backfill of a busy deploy repository is tens
@@ -294,10 +295,11 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
-	// Before record exists, the head refresh and close cannot add their failures to last_error.
-	// If GetSettings fails, there is no readable delivery_settings row. If the deploy_repo split
-	// or permission check fails, r.fail records the failure that ended the pass. In either case,
-	// log both steps' failures and note them on the GitHub-read attempt, as recordRead does.
+	// Before record exists, the head refresh, the parent pull requests step and the close step
+	// cannot add their failures to last_error. If GetSettings fails, there is no readable
+	// delivery_settings row. If the deploy_repo split or permission check fails, r.fail records the
+	// failure that ended the pass. In either case, log the three steps' failures and note them on
+	// the GitHub-read attempt, as recordRead does.
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
 			name string
@@ -371,8 +373,8 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 
 	recordRead("reconcile merged pull requests", r.reconcileMergedPullRequests(ctx, settings, searchScope, now))
 	recordRead("reconcile partial pull requests", r.reconcilePartialPullRequests(ctx))
-	// The refresh and any close step ran before the settings were read. Record their failures
-	// here so last_error names the steps in this list's order.
+	// The head refresh, the parent pull requests step and any close step ran before the settings
+	// were read. Record their failures here so last_error names the steps in this list's order.
 	recordRead("reconcile pull request heads", headErr)
 	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
