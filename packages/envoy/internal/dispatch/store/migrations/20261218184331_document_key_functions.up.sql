@@ -36,7 +36,8 @@
 --   the row while the writer waited on the lock. store.lockOwnerRows, which takes a document's row
 --   as its owner, calls it before that row too. An event's append (events.lockEventOwner) takes no
 --   session key: a conversation file owns no events (api's artifactTarget.ownsEvents), and an
---   append to one fails before any lock, where that function scans the file's null project_key.
+--   append to one fails at the scan of the file's null project_key, before it writes any row under
+--   the file, so no key trigger takes the session's key while the append holds the file's row.
 -- - dispatch_try_share_session_key(project_key, session_id) tries the same lock without waiting
 --   and answers whether the transaction holds it, true for a document that is no conversation
 --   file: the owner lock's level that skips (store.ownerRowsArtifactsTry) leaves out a file whose

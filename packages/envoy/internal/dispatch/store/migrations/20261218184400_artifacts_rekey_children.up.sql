@@ -6,10 +6,10 @@
 -- of the issue, whose key trigger then keys it by the new project. A row of the document keyed by
 -- the old project after that would be a row its new project's readers cannot see and its old
 -- project's readers can: the misjudgment the stored keys exist to prevent. So this trigger re-keys,
--- in the same statement, every row of the 27 tables a document owns to the document's new key,
+-- in the same statement, every row of the 28 tables a document owns to the document's new key,
 -- block_refs' target excepted, which names another item.
 --
--- dispatch_rekey_document_rows(document, key) writes key to every row of the 27 tables that
+-- dispatch_rekey_document_rows(document, key) writes key to every row of the 28 tables that
 -- document owns and holds another, in one place, which this trigger and the re-key of a session's
 -- conversation files (dispatch_rekey_session_documents, 20261219002211) call. It writes a row the
 -- key fill has not reached too: a fill batch computes the key from its statement's snapshot, so
@@ -43,6 +43,8 @@ begin
   update public.artifact_retirements set project_key = key_project, owner = key_owner, parties = key_parties
     where artifact_id = document and (project_key, owner, parties) is distinct from (key_project, key_owner, key_parties);
   update public.artifact_reviews set project_key = key_project, owner = key_owner, parties = key_parties
+    where artifact_id = document and (project_key, owner, parties) is distinct from (key_project, key_owner, key_parties);
+  update public.artifact_version_counts set project_key = key_project, owner = key_owner, parties = key_parties
     where artifact_id = document and (project_key, owner, parties) is distinct from (key_project, key_owner, key_parties);
   update public.artifact_versions set project_key = key_project, owner = key_owner, parties = key_parties
     where artifact_id = document and (project_key, owner, parties) is distinct from (key_project, key_owner, key_parties);

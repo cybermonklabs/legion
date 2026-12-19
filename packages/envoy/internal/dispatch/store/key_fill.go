@@ -160,6 +160,7 @@ var keyFills = []keyFill{
 	keyedFromDocument("artifact_deletions", []string{"artifact_id::uuid"}, keyFillBatch),
 	keyedFromDocument("artifact_retirements", []string{"artifact_id::uuid"}, keyFillBatch),
 	keyedFromDocument("artifact_reviews", []string{"id::uuid"}, keyFillBatch),
+	keyedFromDocument("artifact_version_counts", []string{"artifact_id::uuid"}, keyFillBatch),
 	keyedFromDocument("artifact_versions", []string{"id::uuid"}, keyFillWideBatch),
 	{
 		Table: "block_refs",
