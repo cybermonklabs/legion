@@ -7,7 +7,7 @@
 // commit of main whose migrations lack it. The checkout must hold both commit objects, whatever its
 // branch. The test is run as
 //
-//	BASELINE_SHA=e8ab76189899d08e6d13a4fd101911f7ae814638 MAIN_BASELINE_SHA=62110c253b58ea2c852b60b85a7cd371f4951eac go test -tags basebuild -timeout 30m ./cmd/dispatch/ -run '^TestALensIsStaleOnceAnotherRowStandsAtItsDocumentsAddress$' -count=1 -v
+//	BASELINE_SHA=e8ab76189899d08e6d13a4fd101911f7ae814638 MAIN_BASELINE_SHA=62110c253b58ea2c852b60b85a7cd371f4951eac go test -tags basebuild,testhooks -timeout 30m ./cmd/dispatch/ -run '^TestALensIsStaleOnceAnotherRowStandsAtItsDocumentsAddress$' -count=1 -v
 
 package main
 

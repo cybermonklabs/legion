@@ -31,20 +31,20 @@ import {
 // commands at once. It ends that transaction only once pg_locks shows the three writes queued
 // behind it, so each write takes the lock after all three reached it, and a server that read the
 // links before the lock would merge each write into the same list and keep one write's change.
-// The waiters are matched to the three commands' requests, not counted: the server runs with
-// DISPATCH_TEST_HOOKS=1, under which writeIssue, the PATCH's write core, names each of its
-// transactions `dispatch-issue-patch` in pg_stat_activity (api.IssuePatchApplicationName), so a
-// waiter of that name is a PATCH of an issue, never the server's background work; the lock's key
-// is the project the row made, which no other row writes; no backend waits on it before the
-// commands start; no other request of the row is open while it counts; and none of the three
-// commands has exited when it reads the three waiters.
+// The waiters are matched to the three commands' requests, not counted: the stack's server is
+// dispatchd-test, the build with -tags testhooks, whose writeIssue, the PATCH's write core, names
+// each of its transactions `dispatch-issue-patch` in pg_stat_activity
+// (api.IssuePatchApplicationName), so a waiter of that name is a PATCH of an issue, never the
+// server's background work; the lock's key is the project the row made, which no other row
+// writes; no backend waits on it before the commands start; no other request of the row is open
+// while it counts; and none of the three commands has exited when it reads the three waiters.
 
 /** The person who owns each project and issue below, as the server's header identity names
  *  them. */
 const PERSON = "ada@example.com";
 /** The session each command of a row that runs one acts as. */
 const SESSION = "ses-blocker";
-/** The application_name each transaction of writeIssue shows under DISPATCH_TEST_HOOKS
+/** The application_name each transaction of writeIssue shows in dispatchd-test
  *  (api.IssuePatchApplicationName). */
 const ISSUE_PATCH = "dispatch-issue-patch";
 /**
@@ -178,10 +178,7 @@ describe.skipIf(!dispatchStackEnabled)(
     });
 
     beforeAll(async () => {
-      stack = await startDispatchStack({
-        work: directories.stack,
-        env: { DISPATCH_TEST_HOOKS: "1" },
-      });
+      stack = await startDispatchStack({ work: directories.stack });
     }, 600_000);
     afterAll(async () => {
       await stack?.stop();

@@ -9,7 +9,11 @@
 
 - **The commands of your checks:**
 
-  - `go -C packages/daemon test ./internal/<package> -run '^TestName$'`, and the same in `packages/envoy`.
+  - `go -C packages/daemon test ./internal/<package> -run '^TestName$'`.
+
+  - `go -C packages/envoy test -tags testhooks ./internal/<package> -run '^TestName$'`.
+    The module's test hooks build only under `testhooks`; a test that uses one builds only under that tag, skips without it, or runs untagged against a production twin that does nothing; so run the module's tests with the tag.
+    Without the tag such a run still prints `ok`.
 
   - `go -C packages/daemon vet -tags e2e ./internal/<package>/` for each daemon package that you touched.
 

@@ -89,8 +89,8 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 	if !errors.Is(err, bus.ErrCopiedBucketGrantBackoff) {
 		s.bucketMissing.Store(errors.Is(err, bus.ErrBucketMissing))
 	}
-	if err == nil && s.bucketWrap != nil {
-		kv = s.bucketWrap(kv)
+	if err == nil {
+		kv = s.bucketWrap.apply(kv)
 	}
 	return kv, err
 }

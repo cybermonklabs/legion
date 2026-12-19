@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 // TestAskedTextOfAResidentRoomMatchesTheBase holds what the text routes answer for a resident room
@@ -30,7 +32,7 @@ import (
 // recordAskedText makes TestAskedTextOfAResidentRoomMatchesTheBase write each answer its resident
 // reads give to that answer's file under testdata/asked_text instead of comparing the answer with
 // it. The files are the base's answers: they are recorded on a tree with the base's production code
-// (go test -run '^TestAskedTextOfAResidentRoomMatchesTheBase$' -args -record-asked-text), and every
+// (go test -tags testhooks -run '^TestAskedTextOfAResidentRoomMatchesTheBase$' -args -record-asked-text), and every
 // later tree is compared with them.
 var recordAskedText = flag.Bool("record-asked-text", false,
 	"write the answers TestAskedTextOfAResidentRoomMatchesTheBase reads to testdata/asked_text instead of comparing them")

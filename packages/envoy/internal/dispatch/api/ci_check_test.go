@@ -315,46 +315,6 @@ func TestSettlementRefusesEachBrokenCICheckABrowserPeerWrites(t *testing.T) {
 	assertSettled("an edit elsewhere settled")
 }
 
-// The repository every valid ci_repo of these tests names, as markdown writes it.
-const ciRepoWidgets = `ci_repo="acme/widgets"`
-
 // Repository applicability is independent of CI derivation; only the repository grammar
 // can make ci_repo invalid.
 const ciRepoRuleRepository = "ci_repo names one GitHub repository as owner/repo"
-
-// ciRepoRefusal is the message a write is refused with when check id, carrying the ci_repo repo,
-// breaks rule.
-func ciRepoRefusal(id, repo, rule string) string {
-	return "check " + id + ` (ci_repo "` + repo + `"): ` + rule
-}
-
-// ciRepoBreaks is invalid repository applicability, beside otherwise valid CI derivation.
-var ciRepoBreaks = []struct {
-	name       string
-	repo       string
-	markdown   string
-	attributes map[string]any
-	rule       string
-}{
-	{
-		name:       "an owner alone",
-		repo:       "acme",
-		markdown:   ciCheckKept + ` ci_repo="acme"`,
-		attributes: map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": ciCheckRun, "ci_repo": "acme"},
-		rule:       ciRepoRuleRepository,
-	},
-	{
-		name:       "a path past the name",
-		repo:       "acme/widgets/extra",
-		markdown:   ciCheckKept + ` ci_repo="acme/widgets/extra"`,
-		attributes: map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": ciCheckRun, "ci_repo": "acme/widgets/extra"},
-		rule:       ciRepoRuleRepository,
-	},
-	{
-		name:       "a name of ..",
-		repo:       "acme/..",
-		markdown:   ciCheckKept + ` ci_repo="acme/.."`,
-		attributes: map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": ciCheckRun, "ci_repo": "acme/.."},
-		rule:       ciRepoRuleRepository,
-	},
-}

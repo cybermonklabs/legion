@@ -15,7 +15,7 @@
 #     same server and reads it among the spec's lenses;
 #   - reads the server's row of server_processes before and after, and fails if its instance or
 #     its started_at changed, so no restart stood between the two writes;
-#   - adds one lens kind with its constraint through `envoy-dispatch lens-kind-add` and reads it in
+#   - adds one lens kind with its constraint through the server binary's `lens-kind-add` and reads it in
 #     the catalogue, with the installed block schema version unmoved from boot, the rows of
 #     schema_migrations the same before and after the add and the server's row of server_processes
 #     the same, so the new kind is a row: no migration ran and no restart.
@@ -29,8 +29,10 @@
 #
 # Inputs: DATABASE_URL (an empty database on this machine that the run created and may drop; the
 # server migrates it and this driver reads and writes its rows), and optionally
-# DISPATCH_E2E_SERVER_BIN (the envoy-dispatch binary to serve and to run lens-kind-add with,
-# default $TMPDIR/bin/envoy-dispatch, this head's build) and DEV_SIGNIN_LOGIN (the person the dev
+# DISPATCH_E2E_SERVER_BIN (the Dispatch binary to serve and to run lens-kind-add with, default
+# $TMPDIR/bin/dispatchd-test, this head's build with the testhooks tag, `go build -tags testhooks
+# -o "$TMPDIR/bin/dispatchd-test" ./cmd/dispatch` from packages/envoy: run-server.sh hands the
+# server DISPATCH_TEST_* settings, which the production build refuses) and DEV_SIGNIN_LOGIN (the person the dev
 # sign-in route signs in to own the project, default alice). The server accepts the bearer
 # `e2e-token` (run-server.sh). Each unmet input is exit 2.
 #
@@ -50,7 +52,7 @@ set +x
 usage() {
   cat >&2 <<'USAGE'
 Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/lens_schema?sslmode=disable \
-         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/envoy-dispatch] [DEV_SIGNIN_LOGIN=alice] lens-schema.sh
+         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/dispatchd-test] [DEV_SIGNIN_LOGIN=alice] lens-schema.sh
        (DATABASE_URL names an empty database on this machine, which the server migrates)
 USAGE
 }
@@ -271,10 +273,10 @@ jq -e 'length > 0' "$work/migrations-before.json" >/dev/null ||
   fail S3 "schema_migrations holds the migrations the server ran at boot" "it holds $(<"$work/migrations-before.json")"
 DATABASE_URL="$database_url" "$server_bin" lens-kind-add --id "$added_kind" --words "the data-ink check" \
   --source "$kind_source" --reference "$kind_reference" >"$work/kind.out" 2>&1 ||
-  fail S3 "envoy-dispatch lens-kind-add --id $added_kind adds the kind" "it exited $?: $(<"$work/kind.out")"
+  fail S3 "lens-kind-add --id $added_kind adds the kind" "it exited $?: $(<"$work/kind.out")"
 grep -q "^lens-kind-add: added dispatch://lens_kind/$added_kind, held to its source dispatch://constraint/" "$work/kind.out" ||
-  fail S3 "envoy-dispatch lens-kind-add --id $added_kind adds the kind" "it printed: $(<"$work/kind.out")"
-pass S3 "envoy-dispatch lens-kind-add added $added_kind: $(<"$work/kind.out")"
+  fail S3 "lens-kind-add --id $added_kind adds the kind" "it printed: $(<"$work/kind.out")"
+pass S3 "lens-kind-add added $added_kind: $(<"$work/kind.out")"
 query S3 "read the rows of schema_migrations after the add" "$migrations_sql"
 printf '%s' "$answer" >"$work/migrations-after.json"
 changed="$(jq -cn --slurpfile b "$work/migrations-before.json" --slurpfile a "$work/migrations-after.json" \

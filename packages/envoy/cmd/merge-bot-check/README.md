@@ -175,9 +175,9 @@ requests as evidence and does not alter a repository's rulesets.
 ## Local tests
 
 ```sh
-go test -count=1 ./cmd/merge-bot-check/
-go test -race -count=1 ./cmd/merge-bot-check/
-go vet ./cmd/merge-bot-check/
+go test -tags testhooks -count=1 ./cmd/merge-bot-check/
+go test -tags testhooks -race -count=1 ./cmd/merge-bot-check/
+go vet -tags testhooks ./cmd/merge-bot-check/
 ```
 
 The fixture tests cover the failing controls. Transport tests collect and replay

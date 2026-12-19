@@ -47,5 +47,13 @@ go run ./cmd/dispatch-modules $mode || status=1
 go run ./cmd/dispatch-modules prove --golangci-lint "$golangci" || status=1
 patterns=$(go run ./cmd/dispatch-modules patterns) || status=1
 # shellcheck disable=SC2086 # the patterns are words, split on purpose
-if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
+# The untagged run reads the production build and its !testhooks twins; the testhooks run reads
+# the test hooks' own files, which the untagged run never loads.
+if [ -n "$patterns" ]; then
+  "$golangci" run -c .golangci-boundaries.yml $patterns || status=1
+  "$golangci" run -c .golangci-boundaries.yml --build-tags testhooks $patterns || status=1
+else
+  echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"
+  status=1
+fi
 exit "$status"

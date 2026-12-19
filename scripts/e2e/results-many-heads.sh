@@ -300,6 +300,9 @@ start_stack() {
   # beside a fake client id, so every GitHub call it makes reaches the fake GitHub. The settings
   # reach it through the environment (start_with_settings), so the database password, the agent
   # token and the App key are in no process's arguments, which every user of the machine reads.
+  # The baseline may be a build from before the testhooks tag, which mounts its hooks only with the
+  # switch test_hooks_env gives it; the head's build takes the switch and ignores it.
+  local -a test_hooks_env=(DISPATCH_TEST_HOOKS=1)
   start_with_settings dispatch \
     PATH="$PATH" \
     TMPDIR="$dir/tmp" \
@@ -318,7 +321,7 @@ start_stack() {
     DISPATCH_LISTEN_HOST=127.0.0.1 \
     DISPATCH_PORT="$dispatch_port" \
     DISPATCH_SERVER_URL="$dispatch_url" \
-    DISPATCH_TEST_HOOKS=1 \
+    "${test_hooks_env[@]}" \
     DISPATCH_WEB_DIST="$dir/web-dist" \
     ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
     ENVOY_URL="http://127.0.0.1:$envoy_port" \

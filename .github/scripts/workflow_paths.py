@@ -14,7 +14,8 @@ check-image-trigger-paths.sh and check-image-build-inputs.sh import it from the 
 check, running
 `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3` from that repository's root.
 check-workflow-files.sh imports it from beside its own file, which a test fixture's link to that
-script leads back to.
+script leads back to. envoy_test_tags.py imports walk, mapping_get and scalar from beside its own
+file, which python3 puts first on sys.path.
 """
 
 import json

@@ -10,7 +10,7 @@
 # there with patch -p1, and requires the copy to fail:
 #
 #   - a Go mutant (go-*.patch) must fail the comparison fuzz test over the committed seed
-#     corpus, run as `go test -run FuzzAirlock ./internal/cipher/proxyrules/` with AIRLOCK_MODEL
+#     corpus, run as `go test -tags testhooks -run FuzzAirlock ./internal/cipher/proxyrules/` with AIRLOCK_MODEL
 #     naming the model this checkout already built;
 #   - a model mutant (lean-*.patch) must fail `lake build` in the copy, because a proof no
 #     longer holds, or, when it still builds, fail that same comparison against the mutated
@@ -267,7 +267,7 @@ copy_envoy() {
 compare() {
 	local copy="$1" model="$2" log="$3"
 	if (cd "$copy/packages/envoy" && GOWORK=off AIRLOCK_MODEL="$model" \
-		go test -count=1 -run FuzzAirlock ./internal/cipher/proxyrules/) >"$log" 2>&1; then
+		go test -count=1 -tags testhooks -run FuzzAirlock ./internal/cipher/proxyrules/) >"$log" 2>&1; then
 		return 1
 	fi
 	# A non-zero exit is the mutant caught only when the comparison itself failed; a copy
@@ -319,7 +319,7 @@ must_fail() {
 # build_tests compiles one copy's test binary. The caller decides whether to cache it.
 build_tests() {
 	local copy="$1" package="$2" bin="$3" log="$4"
-	(cd "$copy/packages/envoy" && GOWORK=off go test -c -o "$bin" "$package") >"$log" 2>&1 || return 1
+	(cd "$copy/packages/envoy" && GOWORK=off go test -c -o "$bin" -tags testhooks "$package") >"$log" 2>&1 || return 1
 	[[ -x "$bin" ]]
 }
 

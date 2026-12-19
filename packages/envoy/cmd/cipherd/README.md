@@ -271,7 +271,7 @@ refuses every `BROKER_AIRLOCK_TEST_*` setting.
 
 ```sh
 cd packages/envoy
-go test ./internal/cipher/... ./cmd/cipherd/...
+go test -tags testhooks ./internal/cipher/... ./cmd/cipherd/...
 ```
 
 Postgres-backed tests skip unless `BROKER_TEST_DATABASE_URL` is set;

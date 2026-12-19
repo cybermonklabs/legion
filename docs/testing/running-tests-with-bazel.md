@@ -19,7 +19,7 @@ A test carries `slow` only when it runs longer than 600 s uncached, as `.github/
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 An envoy module test with no tags of its own builds with `testhooks` beside the tag of the one configuration it runs under (`_module_gotags` and `CONFIGURED_TAGS` in `bazel/go/defs.bzl`); a tags flag that names two tags in one value (`--@rules_go//go/config:tags=e2e,memory`) matches two branches of that `select()` and fails analysis.
 
-`//packages/envoy:go_vet_linux` runs the full untagged `go vet ./...` with the declared Go SDK on Linux.
+`//packages/envoy:go_vet_linux` runs the full untagged `go vet ./...` with the declared Go SDK on Linux, and `//packages/envoy:go_vet_linux_testhooks` runs it with `-tags testhooks`, which the files of the test hooks and of the tests that use them need.
 It keeps the analysis that native `go test` ran before each package's tests; rules_go's `go_test` runs no vet.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:

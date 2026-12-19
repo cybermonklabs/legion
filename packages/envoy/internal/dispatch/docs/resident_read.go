@@ -120,11 +120,7 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 			return flight.read, flight.tree, flight.err
 		}
 	}
-	if r.hooks != nil {
-		if hook := r.hooks.beforeResidentBuildPublish.Load(); hook != nil {
-			(*hook)(r.room)
-		}
-	}
+	r.hooks.residentBuildPublish(r.room)
 	valid, validErr := validOwnedTree(snapshot, err)
 	if validErr != nil {
 		return nil, nil, validErr

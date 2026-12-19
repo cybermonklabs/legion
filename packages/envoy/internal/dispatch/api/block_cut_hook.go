@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -53,7 +55,7 @@ var errNoRecordedText = errors.New("no text of the block is recorded for the bod
 // none is answered 404 as on every route of a document, and a block_id its index holds no row of is
 // 404 (apicode.BlockNotFound). A body with no block_id or no excerpt, or with text beside text_gone,
 // is 400 INVALID_BODY, and so is a text for a block of which no text is recorded, as after
-// text_gone; none of them stores anything. Test-only: mounted only under Deps.TestHooksEnabled.
+// text_gone; none of them stores anything. Test-only: mounted only under Deps.TestHooks.Enabled.
 func (s *server) seedBlockCut(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

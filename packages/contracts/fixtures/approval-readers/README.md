@@ -11,7 +11,7 @@ to be this build's answer byte for byte. Run it from `packages/envoy`, with the 
 `DISPATCH_TEST_DATABASE_URL`, then once more without `-update`:
 
 ```bash
-go test -count=1 -run '^TestTheApprovalReaderFixturesAreThisBuildsAnswers$' ./internal/dispatch/api -update
+go test -tags testhooks -count=1 -run '^TestTheApprovalReaderFixturesAreThisBuildsAnswers$' ./internal/dispatch/api -update
 ```
 
 `TestBaselineApprovalReadReplaysTheCapturedAnswers`

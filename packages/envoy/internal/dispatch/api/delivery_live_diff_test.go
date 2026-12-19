@@ -1076,7 +1076,7 @@ func TestAListWithARepeatedIDIsRefused(t *testing.T) {
 // Dispatch writes itself. It writes a `legion` view's snapshot and delta as well
 // (liveLegionBoard), which carry the board's issues map: the delta sends the entry whose stored
 // row moved, whole, null for the entry that left, and the header and the columns that moved, and
-// no entry whose values only grew with the clock. `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
+// no entry whose values only grew with the clock. `go test -tags testhooks ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
 // rewrites them.
 func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	// Not parallel: it sets pmdoc's block ID generator for the whole process

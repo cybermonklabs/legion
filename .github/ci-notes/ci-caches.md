@@ -293,7 +293,7 @@ The following forced-order reader analysis and measurements predate the graph-on
 The forced-order targets
 (`forced_order_test`, `forced_order_linked_test` and
 `forced_order_v2_10_29_test`) read the race standard library, reusable objects from the fill's
-race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -race` on
+race build, and their vet facts: forced-order.sh runs `go test -tags odatrace,testhooks -race` on
 `./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`),
 `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` (in `forced_order_linked_test`), against a hooked copy of nats-server in a new temporary directory.
 That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
@@ -333,11 +333,13 @@ Those runs compiled the hooked copy and what imports it each time (22 build acti
 
 What the fill builds. The race test binaries of the packages the envoy module's forced-order
 targets name to forced-order.sh (internal/bus, consumernames, cmd/listener,
-internal/dispatch/legion and internal/topology) and of internal/session, with `go test -count=1
--race -run '^$'`, then the sizing program. hooktest and hooktest/skiponly hold odatrace test files
-alone, so outside forced-order.sh they have no test binary, and what their tests import the other
-packages' builds compile. Until this list the fill built the race test binaries of a broader one
-(the Dispatch API, docs, store and delivery packages among them) that no reader builds.
+internal/dispatch/legion and internal/topology), with `go test -count=1 -race -tags testhooks
+-run '^$'`, then the sizing program. testhooks is the tag every go test of the module passes, and
+forced-order.sh builds those packages under `-tags odatrace,testhooks`. hooktest and
+hooktest/skiponly hold odatrace test files alone, so outside forced-order.sh they have no test
+binary, and what their tests import the other packages' builds compile. Until this list the fill
+built the race test binaries of a broader one (the Dispatch API, docs, store and delivery packages
+among them) that no reader builds.
 
 Why `go test` and not `go build`. A fill of only the 899 packages hooktest's and cmd/listener's
 forced-order builds share with the checkout, `go build -race -tags odatrace -o /dev/null`, was run

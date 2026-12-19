@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -78,7 +80,7 @@ func requireHookUnanswered(t *testing.T, answered <-chan *httptest.ResponseRecor
 // answer instead.
 func awaitHookWaitingOnOthers(t *testing.T, served *server, answered <-chan *httptest.ResponseRecorder) {
 	t.Helper()
-	hooks := served.testHooks
+	hooks := served.hooks.fanout
 	testwait.Until(t, "the hook call to hold this process's own acknowledgement", func() (string, bool) {
 		requireHookUnanswered(t, answered, "while another process still owed its acknowledgement")
 		hooks.mu.Lock()
@@ -192,7 +194,7 @@ func TestATestHookStopsWaitingForAProcessWhoseLockIsGone(t *testing.T) {
 	// The lock goes once the server has ended the closed connection's backend, which the third
 	// poll must find gone.
 	testwait.Until(t, "the silent process's lock to go with its connection", func() ([]int32, bool) {
-		held, err := served.testHooks.heldKeys(ctx)
+		held, err := served.hooks.fanout.heldKeys(ctx)
 		if err != nil {
 			t.Fatalf("read the held test-hook locks: %v", err)
 		}

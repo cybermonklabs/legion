@@ -195,7 +195,7 @@ run_onepassword_check
 check_row "a 1Password run whose live tests all passed" 0 "passed=7 skipped=0 failed=0"
 check_row "a 1Password run names its read contract's cases" 0 "live contract TestOnePasswordLiveRunsTheStoreContract: 2 cases passed"
 check_row "a 1Password run names its writer contract's cases" 0 "live contract TestOnePasswordLiveRunsTheWriterContract: 1 cases passed"
-if grep -qF -- "-timeout 30m -tags onepasswordlive -run Live ./internal/cipher/secretstore/onepassword/" "$WORK/go-args"; then
+if grep -qF -- "-timeout 30m -tags onepasswordlive,testhooks -run Live ./internal/cipher/secretstore/onepassword/" "$WORK/go-args"; then
   printf 'PASS: %s\n' "a 1Password run gives go test 30 minutes"
 else
   echo "FAIL: a 1Password run's go test command line is not given 30 minutes: $(cat "$WORK/go-args")" >&2

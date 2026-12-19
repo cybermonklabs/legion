@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 )
 
 // Fixture capture commands (run from packages/envoy with base and head set to
@@ -74,9 +76,28 @@ func (f *guardFixture) revisionLikeHead(revision string) {
 	f.revisions[revision] = maps.Clone(f.head)
 }
 
+// tablesOf is the tables of the build named binary: base, head, or a revision's.
+func (f *guardFixture) tablesOf(binary string) (map[string][]byte, bool) {
+	switch binary {
+	case "base":
+		return f.base, true
+	case "head":
+		return f.head, true
+	}
+	tables, ok := f.revisions[binary]
+	return tables, ok
+}
+
+// build keeps the test hooks' document of the build's tables beside it, as buildDispatchBinaries
+// keeps the one its tree's entries assemble (copyTestHookEntries).
 func (f *guardFixture) build(_, _, out string, _ commandRunner) error {
 	f.builds++
 	f.built = append(f.built, filepath.Base(out))
+	if tables, ok := f.tablesOf(filepath.Base(out)); ok {
+		if hooks, ok := tables["test-hooks"]; ok {
+			return os.WriteFile(hooksFile(out), hooks, 0o644)
+		}
+	}
 	return nil
 }
 
@@ -105,14 +126,7 @@ func (f *guardFixture) runCommand(dir, name string, args ...string) ([]byte, str
 		}
 	} else {
 		binary := filepath.Base(name)
-		tables, ok := f.revisions[binary]
-		switch binary {
-		case "base":
-			tables, ok = f.base, true
-		case "head":
-			tables, ok = f.head, true
-		}
-		if ok {
+		if tables, ok := f.tablesOf(binary); ok {
 			switch strings.Join(args, " ") {
 			case "settings":
 				return tables["settings"], "", 0
@@ -150,6 +164,16 @@ func (f *guardFixture) addRoute(version, method, path string, operation map[stri
 	f.editHead("openapi-"+version, func(doc map[string]any) {
 		doc["paths"].(map[string]any)[path] = map[string]any{method: operation}
 	})
+}
+
+// setHooks gives tables a test hooks' document holding paths.
+func (f *guardFixture) setHooks(tables map[string][]byte, paths map[string]any) {
+	f.t.Helper()
+	data, err := json.Marshal(map[string]any{"openapi": "3.1.0", "info": map[string]any{}, "paths": paths, "components": map[string]any{}})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	tables["test-hooks"] = data
 }
 
 func (f *guardFixture) addSetting(name string) {
@@ -216,6 +240,34 @@ func TestNewTestHookWithREADMEEdit(t *testing.T) {
 	f := newGuardFixture(t)
 	f.addRoute("v1", "post", "/api/v1/live/_test/new-hook", map[string]any{"x-test-hook": true})
 	f.check(1, readme, "v1 POST /api/v1/live/_test/new-hook")
+}
+
+// A hook a tree's test hooks' document adds is an added route, though neither public document
+// lists it.
+func TestNewTestHookInTheHooksDocumentWithREADMEEdit(t *testing.T) {
+	f := newGuardFixture(t)
+	f.setHooks(f.head, map[string]any{
+		"/api/v1/live/_test/new-hook": map[string]any{"post": map[string]any{}},
+		"/api/v2/_test/live/new-hook": map[string]any{"post": map[string]any{}},
+	})
+	f.check(1, readme, "v1 POST /api/v1/live/_test/new-hook", "v2 POST /api/v2/_test/live/new-hook")
+}
+
+// A hook the public documents of the change's base list and the hooks' document of its head holds
+// is no added route: the identity is the same, wherever the tree's build lists it.
+func TestMovedTestHookWithREADMEEdit(t *testing.T) {
+	f := newGuardFixture(t)
+	f.editHead("openapi-v1", func(doc map[string]any) {
+		delete(doc["paths"].(map[string]any), "/api/v1/live/_test/disconnect")
+	})
+	f.editHead("openapi-v2", func(doc map[string]any) {
+		delete(doc["paths"].(map[string]any), "/api/v2/_test/live/disconnect")
+	})
+	f.setHooks(f.head, map[string]any{
+		"/api/v1/live/_test/disconnect": map[string]any{"POST": map[string]any{"description": "New."}, "parameters": []any{}},
+		"/api/v2/_test/live/disconnect": map[string]any{"post": map[string]any{}},
+	})
+	f.check(0, "ok")
 }
 
 func TestRemovedRouteDoesNotHideNewRoute(t *testing.T) {
@@ -607,5 +659,73 @@ func TestBadArguments(t *testing.T) {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			assertRun(t, args, nil, nil, 2)
 		})
+	}
+}
+
+// buildDispatchBinaries builds every tree with -tags testhooks, as dispatchd-test, whatever its
+// files' build lines say: a tree from before the tag holds no testhooks file, so the tag changes
+// nothing of its build. It keeps the tree's test hooks' document beside the build where the tree
+// holds its entries, and fails on entries that do not assemble.
+func TestBuildDispatchBinariesBuildsEveryTreeWithTheTestHooksTag(t *testing.T) {
+	t.Run("a tree whose files name no tag", func(t *testing.T) {
+		root := t.TempDir()
+		writeTreeFile(t, root, "packages/envoy/cmd/dispatch/main.go", "package main\n")
+		out := filepath.Join(t.TempDir(), "head")
+		var got []string
+		build := func(dir, name string, args ...string) ([]byte, string, int) {
+			if dir != filepath.Join(root, "packages/envoy") || name != "go" {
+				t.Fatalf("unexpected command in %q: %s %v", dir, name, args)
+			}
+			got = args
+			return nil, "", 0
+		}
+		if err := buildDispatchBinaries(root, "", out, build); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"build", "-tags", "testhooks", "-o", out, "./cmd/dispatch"}
+		if !slices.Equal(got, want) {
+			t.Errorf("build = %q, want %q", got, want)
+		}
+		if _, err := os.Stat(hooksFile(out)); !os.IsNotExist(err) {
+			t.Errorf("a tree with no test hooks' entries kept a hooks document (%v)", err)
+		}
+	})
+	t.Run("the tree's hooks document", func(t *testing.T) {
+		root := t.TempDir()
+		entries := openapifiles.Directory(testHooksDocument)
+		writeTreeFile(t, root, filepath.Join(entries, "metadata.json"), `{"openapi":"3.1.0","info":{},"components":{}}`)
+		writeTreeFile(t, root, filepath.Join(entries, "paths", "%2Fapi%2Fv1%2Flive%2F_test%2Frotate.json"), `{"post":{}}`)
+		out := filepath.Join(t.TempDir(), "head")
+		if err := buildDispatchBinaries(root, "", out, func(string, string, ...string) ([]byte, string, int) { return nil, "", 0 }); err != nil {
+			t.Fatal(err)
+		}
+		ids := map[identity]struct{}{}
+		if err := readTestHookIdentities("head", hooksFile(out), ids); err != nil {
+			t.Fatal(err)
+		}
+		want := identity{kind: kindRoute, scope: "v1", method: "POST", path: "/api/v1/live/_test/rotate"}
+		if _, ok := ids[want]; !ok || len(ids) != 1 {
+			t.Errorf("hook identities = %v, want only %v", ids, want)
+		}
+	})
+	t.Run("an incomplete hooks document", func(t *testing.T) {
+		root := t.TempDir()
+		writeTreeFile(t, root, filepath.Join(openapifiles.Directory(testHooksDocument), "paths", "%2Fapi%2Fv1%2F_test%2Fhook.json"), `{"post":{}}`)
+		out := filepath.Join(t.TempDir(), "head")
+		err := buildDispatchBinaries(root, "", out, func(string, string, ...string) ([]byte, string, int) { return nil, "", 0 })
+		if err == nil || !strings.Contains(err.Error(), "test-hook OpenAPI entries") {
+			t.Fatalf("an entry tree with no metadata.json answered %v, want its refusal", err)
+		}
+	})
+}
+
+func writeTreeFile(t *testing.T, root, path, data string) {
+	t.Helper()
+	full := filepath.Join(root, path)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

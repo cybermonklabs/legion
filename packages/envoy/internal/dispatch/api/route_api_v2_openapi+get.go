@@ -16,8 +16,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: openAPIV2Pattern, Auth: authPublic, Versions: onlyV2,
 		Read: readNoHistory, CallerIntrospection: true,
 		Description: "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes, from the emitter that " +
-			"writes the committed entries: a server without test hooks lists none, and one with DISPATCH_TEST_HOOKS=1 " +
-			"answers the document its committed entries assemble to, byte for byte. " +
+			"writes the committed entries. It lists no test hook in any build, so every server answers the document " +
+			"its committed /api/v2 entries assemble to, byte for byte; dispatchd-test's hooks are in the test hooks' " +
+			"own document alone. " +
 			"The route is public: a request with no credential reads the same bytes as every credential class, " +
 			"and it declares no query key but session. The server renders the document once, before it listens, " +
 			"and refuses to start when the render fails. " +

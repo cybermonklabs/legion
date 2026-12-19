@@ -12,6 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// conversationSession is the Envoy session the conversation-owned artifact belongs to.
+const conversationSession = "session-0123456789abcdef"
+
 // everyProjectViewer is the server's viewer, which sees every project.
 var everyProjectViewer = *model.ServerViewer
 

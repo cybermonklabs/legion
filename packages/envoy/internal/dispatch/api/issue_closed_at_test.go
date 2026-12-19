@@ -26,7 +26,7 @@ func TestAClosesEventCarriesTheRowsFinalClosedAt(t *testing.T) {
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
 	settle := func() {
 		t.Helper()
-		asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
+		quiesceDocumentRooms(t, handler)
 		awaitBackgroundWrites(t, served)
 		safeHorizon(t, served)
 	}

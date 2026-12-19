@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds one Dispatch build from a commit of this repository into a directory: the server, its web
 # app, its `dispatch` command, and the test data the two-build test (cmd/dispatch/twobuild_*_test.go,
-# `go test -tags twobuild`) reads from it. It builds from `git archive` of the commit, so it makes
+# `go test -tags twobuild,testhooks`) reads from it. It builds from `git archive` of the commit, so it makes
 # no worktree, branch or checkout. The install, the contracts' Go codegen (the Go files the server
 # compiles) and the web app take the steps the commit's image build takes
 # (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, `bun run

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -26,7 +28,7 @@ func TestRoomCountersCountServiceClosesAndSettlementResumptions(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service, server := newTestServiceInstance(t, database)
-	service.hooks = newTestHooks()
+	service.hooks = newTestHooks(TestHooks{Enabled: true})
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
@@ -96,8 +98,8 @@ func requireRoomCounters(t *testing.T, service *Service, artifactID string) Room
 func TestRoomCountersCountTheAwarenessAnotherProcessesNotificationsMakeTheRoomTake(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	pair.taskA.hooks = newTestHooks()
-	pair.taskB.hooks = newTestHooks()
+	pair.taskA.hooks = newTestHooks(TestHooks{Enabled: true})
+	pair.taskB.hooks = newTestHooks(TestHooks{Enabled: true})
 	runAwareness(t, pair.taskA)
 	runAwareness(t, pair.taskB)
 	alice := pair.openReader(t, pair.serverA, "alice")
@@ -147,7 +149,7 @@ func TestRoomCountersCountTheIssueNotificationsTheIssueOpenLaneApplies(t *testin
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service, server := newTestServiceInstance(t, database)
-	service.hooks = newTestHooks()
+	service.hooks = newTestHooks(TestHooks{Enabled: true})
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
@@ -193,7 +195,7 @@ func TestRoomCountersRecordTheHeadsTheNotifiedCatchUpsAndTheSweepsLeave(t *testi
 	t.Parallel()
 	ctx := context.Background()
 	pair := newProcessPair(t)
-	pair.taskA.hooks = newTestHooks()
+	pair.taskA.hooks = newTestHooks(TestHooks{Enabled: true})
 	hub := newListenerHub(pair.taskA)
 	var dials atomic.Int32
 	up := make(chan struct{})

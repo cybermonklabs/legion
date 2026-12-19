@@ -112,7 +112,7 @@ func generatedDispatchFrames() []string {
 // PRIV, and the first frames it withholds there, for the plugin's side of the property to render:
 // no card of a passed frame may show another project's event, and the withheld sample is that
 // side's control that its oracle finds such cards (dispatch-frame-property.test.ts). The fixture
-// must hold this tree's frames and verdicts; `go test ./cmd/listener -run
+// must hold this tree's frames and verdicts; `go test -tags testhooks ./cmd/listener -run
 // TestEdgeFrameVerdictOnGeneratedDispatchFrames -update-dispatch-property` rewrites it.
 func TestEdgeFrameVerdictOnGeneratedDispatchFrames(t *testing.T) {
 	t.Parallel()

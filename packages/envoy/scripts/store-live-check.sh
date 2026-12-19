@@ -16,9 +16,9 @@
 #
 # Each store's tests, the variables they need, and the go test timeout its run gets:
 #
-#   gcp          -tags gcplive ./internal/cipher/secretstore/gcp/, 10m (go test's own default)
+#   gcp          -tags gcplive,testhooks ./internal/cipher/secretstore/gcp/, 10m (go test's own default)
 #                BROKER_GCP_LIVE_PROJECT, BROKER_GCP_LIVE_KMS_KEY
-#   onepassword  -tags onepasswordlive ./internal/cipher/secretstore/onepassword/, 30m: the store
+#   onepassword  -tags onepasswordlive,testhooks ./internal/cipher/secretstore/onepassword/, 30m: the store
 #                contract waits out the store's six-minute read lag, and a run against the test
 #                vault took 907 s, past the 10m default
 #                BROKER_ONEPASSWORD_LIVE_VAULT (a test vault's id; the tests refuse the vault named
@@ -81,7 +81,7 @@ events="${STORE_LIVE_CHECK_EVENTS:-$(mktemp -t store-live-check-events.XXXXXX)}"
 # below with the counts, since a build failure writes no action events either. -timeout is the
 # store's own (above), so a run that is only slow is not cut off as a failure.
 set +e
-go test -json -count=1 -timeout "$timeout" -tags "$tag" -run Live "${packages[@]}" >"$events" 2>&1
+go test -json -count=1 -timeout "$timeout" -tags "$tag,testhooks" -run Live "${packages[@]}" >"$events" 2>&1
 go_exit=$?
 set -e
 

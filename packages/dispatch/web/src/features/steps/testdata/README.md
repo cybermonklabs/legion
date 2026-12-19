@@ -20,7 +20,7 @@ Ids, times and issue keys are the test's own.
 From `packages/envoy`, in a copy of the code that holds the test and with a PostgreSQL server for `DISPATCH_TEST_DATABASE_URL`:
 
 ```sh
-GOWORK=off DISPATCH_TEST_DATABASE_URL=<a Postgres server URL> STEPS_CAPTURE_DIR=<out dir> go test -count=1 -v -run '^TestCaptureTheStepsReadOfEachStateTableRow$' ./internal/dispatch/api/
+GOWORK=off DISPATCH_TEST_DATABASE_URL=<a Postgres server URL> STEPS_CAPTURE_DIR=<out dir> go test -tags testhooks -count=1 -v -run '^TestCaptureTheStepsReadOfEachStateTableRow$' ./internal/dispatch/api/
 ```
 
 The test writes one `<row>.json` for each row into `STEPS_CAPTURE_DIR`. Without it, the test writes them into a temporary directory of its own, so each CI run that gives it a database still takes every row through the writes and the read.

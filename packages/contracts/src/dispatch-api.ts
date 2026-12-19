@@ -86,4 +86,16 @@ export * from "./dispatch-api-requests";
 export * from "./dispatch-api-search";
 export * from "./dispatch-api-sessions";
 export * from "./dispatch-api-targeted";
+// Seven hook shapes, which `export-surface.main.json` holds, are re-exported here by name as
+// aliases of the shapes `dispatch-api-test-hooks.ts` declares. Every other hook type is that
+// module's alone.
+export type {
+  HoldPersistenceInput,
+  LiveWritePauseState,
+  NewIssueSettingsInput,
+  ResidentRooms,
+  RoomCounters,
+  SlowWriteInput,
+  TestHookOK,
+} from "./dispatch-api-test-hooks";
 export * from "./dispatch-api-user";

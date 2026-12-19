@@ -173,10 +173,10 @@ func (s *Service) RunTaskProgressReconciliation(ctx context.Context) {
 
 // restTaskProgressReconciliation is the reconciliation's rest after its boot round, which holds no
 // transaction and no owner lock, until ctx ends. Under the test hooks a pause asked of the worker
-// holds it here (taskProgressWorker.holdIfPaused), and the resume that ends the pause returns it to
-// this rest, never to a round.
+// holds it here (taskProgressWorker.endedWhileHeld), and the resume that ends the pause returns it
+// to this rest, never to a round.
 func restTaskProgressReconciliation(ctx context.Context, worker *taskProgressWorker) {
-	for worker.holdIfPaused(ctx) {
+	for !worker.endedWhileHeld(ctx) {
 		select {
 		case <-ctx.Done():
 			return

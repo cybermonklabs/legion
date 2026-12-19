@@ -710,5 +710,5 @@ the value on stdin, for example `agent-secrets secret set DEMO_API_KEY < value.t
 
 ```sh
 cd packages/envoy
-go test ./cmd/cipher/... ./cmd/cipher-helper/...
+go test -tags testhooks ./cmd/cipher/... ./cmd/cipher-helper/...
 ```

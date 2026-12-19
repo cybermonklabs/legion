@@ -50,7 +50,7 @@ func writeCostOverAllowance(here, before time.Duration) (allowance time.Duration
 // takes milliseconds. It carries no build tag, so every run of this package's tests runs it, and
 // it is run alone by name as
 //
-//	go test ./cmd/dispatch/ -run '^TestThe8001BlockVersionIsHeldToTheLowerOfItsRatioAndItsRise$' -count=1 -v
+//	go test -tags testhooks ./cmd/dispatch/ -run '^TestThe8001BlockVersionIsHeldToTheLowerOfItsRatioAndItsRise$' -count=1 -v
 func TestThe8001BlockVersionIsHeldToTheLowerOfItsRatioAndItsRise(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
