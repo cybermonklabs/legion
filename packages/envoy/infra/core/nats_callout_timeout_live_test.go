@@ -10,8 +10,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
-
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // serverDefaultAuthTimeout is nats-server's authorization timeout, in seconds, when the
@@ -40,10 +38,12 @@ func renderedTimeout(t *testing.T, text string) int {
 // The block leaves the server's default 2 s timeout in place. The client's handshake also rejects
 // the server's first PING, which can arrive from 2 s even while CONNECT waits for the callout.
 //
-// The rig includes response preparation in each row's callback-to-publish target: 0.5 s before
-// the rendered timeout, and at the stated 1.5 s budget. A rendered timeout of 3 s or more moves the
-// first row's target to 2.5 s or later, beyond the first-PING boundary. The rig logs its local
-// phases; only the successful client connection establishes that the server admitted the client.
+// Each row's delay counts from the client's start (timedServer.connect), the earliest moment the
+// server's authorization timer can start, so it holds the whole window the server gives, response
+// preparation included: 0.5 s before the rendered timeout, and at the stated 1.5 s budget. A
+// rendered timeout of 3 s or more moves the first row's target to 2.5 s or later, beyond the
+// first-PING boundary. The rig logs its local phases; only the successful client connection
+// establishes that the server admitted the client.
 func TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient(t *testing.T) {
 	// Not parallel: the 1.5 s answer must arrive inside nats-server's 2 s auth timeout on a one-CPU container.
 	rig := newCalloutRig(t, false)
@@ -57,14 +57,14 @@ func TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient(t *testing.T) {
 		{"at the stated budget", calloutAnswerBudget},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			uri := rig.startOn(t, text, row.delay)
+			server := rig.startTimed(t, text, row.delay)
 			before := rig.requests.Load()
 			start := time.Now()
 			// ConnectSeed's own connect timeout, which the test's deadline sets: the server's verdict,
 			// its admission or its refusal at the rendered timeout, decides the row, not the client
 			// giving up first.
-			conn, err := testnats.ConnectSeed(t, uri, "", natsgo.Token(sessionToken))
-			require.NoError(t, err, "the auth service's configured callback-to-publish target was %s against the rendered timeout of %d s, and the client was refused after %s",
+			conn, err := server.connect(t, natsgo.Token(sessionToken))
+			require.NoError(t, err, "the auth service's configured client-start-to-publish target was %s against the rendered timeout of %d s, and the client was refused after %s",
 				row.delay, timeout, time.Since(start).Round(100*time.Millisecond))
 			conn.Close()
 			rig.requireRequests(t, before+1, "the client was sent to the callout")

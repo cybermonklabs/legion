@@ -103,15 +103,45 @@ func (r *calloutRig) render(t *testing.T, callout bool) string {
 // hubArgs is the hub's command line after its configuration: JetStream on.
 var hubArgs = []string{"-js"}
 
-// startOn runs the hub's image on config, with the rig's auth service, which targets publishing
-// each answer at callback entry plus answerDelay, including preparation in that budget. It returns
-// the client URL once the service's user is connected. The container starts on config itself,
-// callout and all, with no restart (testnats.StartImageReady says why).
+// startOn runs the hub's image on config, with the rig's auth service (serve), and returns the
+// client URL once the service's user is connected. A test of the answer's timing uses startTimed.
+// The container starts on config itself, callout and all, with no restart
+// (testnats.StartImageReady says why).
 func (r *calloutRig) startOn(t *testing.T, config string, answerDelay time.Duration) string {
 	t.Helper()
 	_, uri := testnats.StartImageReady(t, testnats.HubImage, config, hubArgs)
 	r.serve(t, uri, answerDelay)
 	return uri
+}
+
+// timedServer is a hub that startTimed started, whose auth service counts each answer's target
+// from the instant connect stamps.
+type timedServer struct {
+	uri string
+	// clientStart is the instant connect stamps; the auth service's handler reads it on nats.go's
+	// goroutine.
+	clientStart atomic.Pointer[time.Time]
+}
+
+// startTimed is startOn for a test of the answer's timing: the auth service answers each request
+// answerDelay after the instant the returned server's connect stamps.
+func (r *calloutRig) startTimed(t *testing.T, config string, answerDelay time.Duration) *timedServer {
+	t.Helper()
+	_, uri := testnats.StartImageReady(t, testnats.HubImage, config, hubArgs)
+	s := &timedServer{uri: uri}
+	r.connectServiceTimed(t, uri, "", answerDelay, &s.clientStart)
+	return s
+}
+
+// connect connects a client with no credential and opts (testnats.ConnectSeed), after stamping the
+// instant right before the connect starts. nats-server's authorization timer starts when it accepts
+// the client, which is after that instant, so a delay counted from it holds the whole window the
+// server gives.
+func (s *timedServer) connect(t *testing.T, opts ...natsgo.Option) (*natsgo.Conn, error) {
+	t.Helper()
+	start := time.Now()
+	s.clientStart.Store(&start)
+	return testnats.ConnectSeed(t, s.uri, "", opts...)
 }
 
 // connectWhenUp waits for server to accept the nkey user whose seed is seed, with options, and
@@ -129,9 +159,9 @@ func connectWhenUp(t *testing.T, server, seed string, options ...natsgo.Option) 
 	return conn
 }
 
-// serve starts the auth service on the server at uri, targeting each answer's publish at callback
-// entry plus answerDelay, including preparation in that budget. It returns once the service's user
-// is connected. The service's user is in auth_users, so it connects without a callout.
+// serve starts the auth service on the server at uri (connectService). It returns once the
+// service's user is connected. The service's user is in auth_users, so it connects without a
+// callout.
 func (r *calloutRig) serve(t *testing.T, uri string, answerDelay time.Duration) {
 	t.Helper()
 	r.connectService(t, uri, "", answerDelay)
@@ -140,25 +170,34 @@ func (r *calloutRig) serve(t *testing.T, uri string, answerDelay time.Duration) 
 // connectService connects the auth service's user to server, with options (connectWhenUp),
 // subscribes it to the server's authorization requests in queue, through answering's handler, and
 // returns once the server holds the subscription. A queue of "" is no queue group:
-// nats.go's QueueSubscribe with no queue is its Subscribe. It is answering's one caller, and it
-// connects first, because t's cleanups run last registered first: answering's cleanup, which waits
-// until no callback is held, then runs before the connection's Close, which does not wait for a
-// running handler.
+// nats.go's QueueSubscribe with no queue is its Subscribe. No client start is ever stamped for it,
+// so it answers at once and fails t when given an answerDelay (answering).
 func (r *calloutRig) connectService(t *testing.T, server, queue string, answerDelay time.Duration, options ...natsgo.Option) {
 	t.Helper()
+	r.connectServiceTimed(t, server, queue, answerDelay, new(atomic.Pointer[time.Time]), options...)
+}
+
+// connectServiceTimed is connectService whose handler counts each answer's target from the instant
+// clientStart holds. It is answering's one caller, and it connects first, because t's cleanups run
+// last registered first: answering's cleanup, which waits until no callback is held, then runs
+// before the connection's Close, which does not wait for a running handler.
+func (r *calloutRig) connectServiceTimed(t *testing.T, server, queue string, answerDelay time.Duration, clientStart *atomic.Pointer[time.Time], options ...natsgo.Option) {
+	t.Helper()
 	conn := connectWhenUp(t, server, r.serviceSeed, options...)
-	_, err := conn.QueueSubscribe(calloutSubject, queue, r.answering(t, answerDelay))
+	_, err := conn.QueueSubscribe(calloutSubject, queue, r.answering(t, answerDelay, clientStart))
 	require.NoError(t, err)
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 }
 
 // answering is the auth service's handler for t: it prepares each response immediately and targets
-// its publish at callback entry plus answerDelay. Preparation that overruns that target adds no
-// further wait. The cleanup waits until no callback is held before the service's connection closes,
+// its publish at the client's start, which clientStart holds, plus answerDelay. A request that
+// reaches it after that target is answered as soon as it is prepared. With an answerDelay and no
+// client start stamped, it fails t and answers nothing, so a row cannot pass with an answer sent at
+// once. The cleanup waits until no callback is held before the service's connection closes,
 // including each callback's timing and error reports: the server can refuse a client before the
 // callback returns, and nats.go's Close does not wait for a running handler. A request that arrives
 // once the cleanup has begun is not answered.
-func (r *calloutRig) answering(t *testing.T, answerDelay time.Duration) natsgo.MsgHandler {
+func (r *calloutRig) answering(t *testing.T, answerDelay time.Duration, clientStart *atomic.Pointer[time.Time]) natsgo.MsgHandler {
 	var mu sync.Mutex
 	held, ending := 0, false
 	t.Cleanup(func() {
@@ -188,6 +227,15 @@ func (r *calloutRig) answering(t *testing.T, answerDelay time.Duration) natsgo.M
 			held--
 			mu.Unlock()
 		}()
+		var start time.Time
+		if answerDelay > 0 {
+			stamped := clientStart.Load()
+			if stamped == nil {
+				t.Errorf("the auth service was given an answer delay of %s but no client start to count it from: connect through timedServer.connect", answerDelay)
+				return
+			}
+			start = *stamped
+		}
 		sealed, err := r.prepareAnswer(m)
 		if err != nil {
 			t.Error(err)
@@ -197,7 +245,7 @@ func (r *calloutRig) answering(t *testing.T, answerDelay time.Duration) natsgo.M
 		if answerDelay > 0 {
 			prepared = time.Now()
 			// A span of time that is the test's subject: the auth service's answer target against nats-server's own auth timeout.
-			time.Sleep(time.Until(callbackEntry.Add(answerDelay)))
+			time.Sleep(time.Until(start.Add(answerDelay)))
 		}
 		err = r.answer(m, sealed)
 		if answerDelay > 0 {
@@ -206,8 +254,8 @@ func (r *calloutRig) answering(t *testing.T, answerDelay time.Duration) natsgo.M
 			if err != nil {
 				phase = "publish-failed"
 			}
-			t.Logf("callout answer phases: callback-entry=%s, prepared=+%s, %s=+%s, configured-target=+%s; publish-queued means Respond returned successfully, not that the server received the answer",
-				callbackEntry.Format(time.RFC3339Nano), prepared.Sub(callbackEntry), phase, publishReturned.Sub(callbackEntry), answerDelay)
+			t.Logf("callout answer phases: client-start=%s, callback-entry=+%s, prepared=+%s, %s=+%s, configured-target=+%s; publish-queued means Respond returned successfully, not that the server received the answer",
+				start.Format(time.RFC3339Nano), callbackEntry.Sub(start), prepared.Sub(start), phase, publishReturned.Sub(start), answerDelay)
 		}
 		if err != nil {
 			t.Error(err)
