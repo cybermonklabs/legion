@@ -159,6 +159,53 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 	}
 }
 
+// TestTheCountsAreTheListsCounts: for each viewer, state and waiting_on the fixtures cover, a
+// private project's ask and thread included, the counts alone (CountsOnly) answer the counts the
+// list answers beside its entries: the two shapes read the counts by different statements, and
+// the Inbox number is one number however it is read (R23). Each viewer's counts are also held to
+// what the seed wrote, so two shapes that both read nothing do not pass.
+func TestTheCountsAreTheListsCounts(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SECRET", "name": "Secret"}, alice))
+	secret := created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "SECRET", "title": "Hidden"}, alice))
+	secretKey, _ := secret["key"].(string)
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+secretKey+"/asks", map[string]any{
+		"question": "Hidden for you?", "asked_of": alice, "actor": sessionActor,
+	}, ""))
+	exec(t, s.db, `
+		insert into user_threads (login, thread_id, kind, project_key, issue_key, replied_at, read_through)
+		values ($1, gen_random_uuid(), 'comment', 'SECRET', $2, now(), now() - interval '1 day')`, alice, secretKey)
+	for _, viewer := range []struct {
+		name   string
+		viewer []byte
+		want   inbox.Counts
+	}{
+		// Two asks of CORE wait on alice; her unread CORE thread and her agent conversation are
+		// unread. SECRET adds one ask and one thread for a viewer that sees it.
+		{"a viewer that sees only CORE", access.VisibilityArgument(model.Viewer{Open: true, Sees: []string{"CORE"}}),
+			inbox.Counts{AsksWaiting: 2, ThreadsUnread: 2, NeedsYou: 4, ByType: map[string]int{"question": 2, "thread": 2}}},
+		{"a viewer that sees every project", request(alice, "", "").Viewer,
+			inbox.Counts{AsksWaiting: 3, ThreadsUnread: 3, NeedsYou: 6, ByType: map[string]int{"question": 3, "thread": 3}}},
+	} {
+		for _, state := range []string{inbox.StateInbox, inbox.StateUnread} {
+			for _, waitingOn := range []string{inbox.WaitingOnMe, inbox.WaitingOnAnyone} {
+				r := request(alice, waitingOn, state)
+				r.Viewer = viewer.viewer
+				list := read(t, s.db.Pool, r).Counts
+				r.CountsOnly = true
+				counts := read(t, s.db.Pool, r).Counts
+				if !reflect.DeepEqual(counts, list) {
+					t.Fatalf("%s, state %s, waiting on %s: the counts alone are %+v, the list's counts %+v", viewer.name, state, waitingOn, counts, list)
+				}
+				if !reflect.DeepEqual(list, viewer.want) {
+					t.Fatalf("%s, state %s, waiting on %s: the counts are %+v, want %+v", viewer.name, state, waitingOn, list, viewer.want)
+				}
+			}
+		}
+	}
+}
+
 func read(t *testing.T, pool *store.Pool, r inbox.Request) inbox.Page {
 	t.Helper()
 	page, err := inbox.Read(t.Context(), pool, r)
