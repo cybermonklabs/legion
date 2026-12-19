@@ -825,8 +825,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.attach(s)
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
-				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact,
-					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)...)
+				handlers := append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)
+				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact, append(handlers, noticeReports{r: workflow.outbox})...)
 			})
 		}
 		// Both waited out whatever they waited out on ctx, which the boot budget does not bound:

@@ -6,6 +6,7 @@ package daemon
 // is the topic each notice was published on.
 
 import (
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // heldRoundRig is a round over the rig's issue, a tree root, whose implementer suspendedBy holds
@@ -46,21 +48,22 @@ func heldRoundRig(t *testing.T, suspendedBy supervise.SuspendSource) *podUpdateR
 }
 
 // stallDelivery runs every notice and controller-notice row the sweep wrote through the outbox's
-// own executors, each row leased as the outbox leases it: a notice is routed by the owner walk
-// over the rig's machines (deliverNotice), and a controller notice is published to the
-// controller's role topic (controllerNotice), whose live holder is the project's registered
-// controller session. It answers the update-stalled notices published, by topic.
+// own executors, each row leased as the outbox leases it: a notice is routed by the notice core
+// over the rig's machines, and a controller notice is published to the controller's role topic,
+// whose live holder is the project's registered controller session. It answers the update-stalled
+// notices published, by topic. Restated for the notice core: a delivered notice's run waits for
+// Envoy's receipt that a session took it, where before it ended at the publish.
 func (r *podUpdateRig) stallDelivery() map[string][]record.Notice {
 	r.t.Helper()
 	registerProjectControllerAs(r.t, r.pool.Config().ConnString(), podUpdateProject, "ses_controller")
 	listener := &holderPublisher{}
 	listener.holds(legionController, "ses_controller")
 	runner := &outbox{log: quietLogger(), pool: r.pool, records: r.records, notices: listener, supervisor: r.sup,
-		project: podUpdateProject, dispatchProject: "LEGION", now: time.Now}
+		project: podUpdateProject, dispatchProject: "LEGION", now: time.Now, alerts: noTopicAlerts(r.t, quietLogger())}
 	for _, kind := range []record.OutboxKind{record.OutboxKindNotice, record.OutboxKindControllerNotice} {
 		for _, row := range r.rows(kind) {
 			row.LeaseToken = leaseOutboxRow(r.t, r.pool, row.ID)
-			if err := runner.execute(r.ctx, row); err != nil {
+			if err := runner.execute(r.ctx, row); err != nil && !errors.Is(err, wait.ErrWaiting) {
 				r.t.Fatalf("run the %s row %d: %v", kind, row.ID, err)
 			}
 		}

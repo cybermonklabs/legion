@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -25,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -777,8 +775,10 @@ func TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed(t *testing.T) {
 			catchUp := record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1", CatchUp: &record.CatchUp{
 				Generation: 1, Launch: 1, Decided: "a person decided on the tree",
 				Kept: &record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: spec, At: at}}}}}
-			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", catchUp, time.Now()))
-			if err := runner.notice(ctx, row, catchUp); err != nil && !errors.Is(err, wait.ErrWaiting) {
+			// The row runs through the outbox, whose finish settles what a catch-up named
+			// (settleTold), as a lane runs it.
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", catchUp, time.Now().Add(-time.Minute)))
+			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the catch-up: %v", err)
 			}
 			if _, delivered := publisher.snapshot(); len(delivered) == 1 {

@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// phaseEndedUndeliveredLine is the log line a phase-ended row ends with when no session of its
-// role was handed the message (phaseEnded).
-const phaseEndedUndeliveredLine = "outbox phase-ended message finished undelivered: no live session holds the role"
-
 // unheldTesterRunner is hookRunner against a listener on which no live session holds the tester's
 // topic until the test hands the role to a session (holderPublisher.setAbsent with no topic): a
 // publish there with no keep time is refused notify.ErrNoHolder, and one that asks for a keep
@@ -41,17 +37,6 @@ func phaseEndedRowMadeAt(t *testing.T, runner *outbox, pool *store.Pool, made ti
 	row := mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now())
 	row.CreatedAt = made
 	enqueueOutbox(t, pool, runner.records, row)
-}
-
-// endedLines is each line of logs that ends a phase-ended row undelivered.
-func endedLines(logs *syncBuffer) []string {
-	var ended []string
-	for _, line := range strings.Split(logs.String(), "\n") {
-		if strings.Contains(line, phaseEndedUndeliveredLine) {
-			ended = append(ended, line)
-		}
-	}
-	return ended
 }
 
 // A phase-ended message to a role no live session holds waits for a session to hold the role and
@@ -91,7 +76,7 @@ func TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour(
 // Once the core's bound has passed with no session of the role taking it, a phase-ended message is
 // written on its issue as a Dispatch message, with one alert, and nothing publishes it again.
 // Restated for the notice core: before it, the row ended once the hour after it was made had
-// passed, before any publish, with phaseEndedUndeliveredLine and no message on the issue, since the
+// passed, before any publish, with its log line alone and no message on the issue, since the
 // role's next task names its phase anyway. Under the core the bound runs from the message's raise,
 // and every notice its recipient cannot take is written on its issue with one alert.
 func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
@@ -216,14 +201,17 @@ func TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome(t 
 }
 
 // A role whose claim failed or was retired has no session coming back for it, so its phase-ended
-// row ends at once, inside the hour, before anything publishes, with its log line naming that end.
-// At the head before this end the row publishes to the role once first.
+// message is written on its issue at once, with one alert, and nothing is published. Restated for
+// the notice core: before it, the row ended at once with its log line naming that end and no
+// message on the issue; under the core a role that cannot be started cannot take the notice, and
+// every notice its recipient cannot take is written on its issue.
 func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateRetired} {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
 			runner, sup, pool, publisher, _, logs := unheldTesterRunner(t)
+			runner.alerts = noTopicAlerts(t, runner.log)
 			if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester),
 				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, ServingGeneration: 1,
 				State: state}, ""); err != nil {
@@ -238,9 +226,13 @@ func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 			if left := rowsOf(t, pool, record.OutboxKindPhaseEnded); left != 0 {
 				t.Fatalf("phase-ended rows left = %d, want the row ended at once", left)
 			}
-			ended := endedLines(logs)
-			if len(ended) != 1 || !strings.Contains(ended[0], "the role's claim is "+string(state)) {
-				t.Fatalf("the row's end lines are %q, want one naming the %s claim", ended, state)
+			held := heldMessages(t, pool)
+			if len(held) != 1 {
+				t.Fatalf("messages on the issue = %+v, want one", held)
+			}
+			requireSays(t, held[0].body, "tester", "LEGION-208", endedByTheWait.Reason)
+			if alerts := strings.Count(logs.String(), `"msg":"legion alert"`); alerts != 1 {
+				t.Fatalf("%d alerts, want one\nlog:\n%s", alerts, logs.String())
 			}
 		})
 	}

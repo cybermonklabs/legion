@@ -271,12 +271,12 @@ type overrides struct {
 	// does. nil, in production, fails nothing.
 	failOutboxFinish func(record.OutboxRow) error
 	// supervising hands a whole-daemon test the supervisor run built and a function that applies
-	// one fact with the workflow's own handlers (intake.ApplyFact over the workflow's pool, as the
-	// daemon's consumers, its API and its own passes apply each fact), once run has built both and
-	// before any claim is restored (supervision.start). It is the seam the pause's tests post the
-	// machines' events through and apply the listener's wakes, the CI settlements and the handoffs
-	// through (pause_rig_test.go). A daemon with no workflow hands nothing. nil, in production, is
-	// nothing.
+	// one fact with the workflow's own handlers and the notice core's reader of Envoy's reports
+	// (intake.ApplyFact over the workflow's pool, as the daemon's consumers, its API and its own
+	// passes apply each fact), once run has built both and before any claim is restored
+	// (supervision.start). It is the seam the pause's tests post the machines' events through and
+	// apply the listener's wakes, the CI settlements, the handoffs and Envoy's receipts through
+	// (pause_rig_test.go). A daemon with no workflow hands nothing. nil, in production, is nothing.
 	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
 	// streamWaitBegan runs, naming the claim, once an agent's request has queued its mark on the
 	// worker stream and begins to wait for the claim's machine to handle what the stream read

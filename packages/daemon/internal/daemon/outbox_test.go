@@ -2036,9 +2036,11 @@ func TestOutboxRoleMessageToAWokenRoleWaitsUntilItsSessionHoldsItsTopic(t *testi
 			if published := publisher.publishes(); len(published) != 2 {
 				t.Fatalf("publishes = %#v, want the held try and the delivery", published)
 			}
+			// The test holds the row's lease, so its own run after Envoy's receipt is the one that
+			// ends it.
 			sessionsTakeDelivered(t, runner, publisher.delivered(), time.Now())
-			if left := outboxRows(t, pool); left != 0 {
-				t.Fatalf("outbox rows left after Envoy's receipt = %d, want none", left)
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("the row's run after Envoy's receipt = %v, want it finished: the core holds the message no more", err)
 			}
 		})
 	}

@@ -564,14 +564,14 @@ func (r *podUpdateRig) awaitAsked(role claim.Role, round string) supervise.Claim
 	return r.awaitAskedOf(token, round)
 }
 
-// awaitAskedOf sweeps until the claim of token records round and the mark of an ask of it that
-// reached a session (supervise.Claim.UpdateTaskedAt), running the role-message lane after each
-// sweep: the sweep enqueues the ask, and the lane's row publishes it and marks the claim (runLane,
-// supervise's Machine.PublishUpdateAsk), which nothing else does. A sweep can queue the ask after
-// the lane last ran, as it does for a claim whose machine records its round late, so a wait that
-// swept alone would wait for good for a mark only the lane writes. The token may name a claim
-// of an issue the rig's roles do not name (secondIssue). A role whose topic has no holder is
-// never marked; awaitAskQueued waits for its row instead.
+// awaitAskedOf sweeps until the claim of token records round and the mark of an ask of it that was
+// given (supervise.Claim.UpdateTaskedAt), running the role-message lane after each sweep: the sweep
+// enqueues the ask, and the lane's row publishes it and marks the claim (runLane, supervise's
+// Machine.PublishUpdateAsk), which nothing else does. A sweep can queue the ask after the lane last
+// ran, as it does for a claim whose machine records its round late, so a wait that swept alone
+// would wait for good for a mark only the lane writes. The token may name a claim of an issue the
+// rig's roles do not name (secondIssue). An ask to a role whose topic has no holder is kept by
+// Envoy for the role's next session and marks the claim too.
 func (r *podUpdateRig) awaitAskedOf(token claim.Token, round string) supervise.Claim {
 	r.t.Helper()
 	marked := func() bool {

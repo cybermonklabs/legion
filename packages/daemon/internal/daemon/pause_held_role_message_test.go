@@ -17,19 +17,19 @@ import (
 // R4 of dispatch://INFRA-3759: a resume launches each session the pause held something for,
 // once, and what was held for it is delivered to it then. A role message of the daemon's own that
 // the pause held for a role the pause stopped is such held work: the role was live when the pause
-// stopped it, so without the pause it would have had the message. Main's rule that a role message
-// to a released role is not worth a wake (outbox.roleMessage) is for a role an idle release took,
-// not for one the pause stopped (the architect's decision during the review of #4115).
+// stopped it, so without the pause it would have had the message.
 //
 // So after the resume the role is woken once, as the pause's wake with no release, at the wake
 // pacing, and the message reaches it once its session holds its topic. The listener answers the
 // stopped role as production's has since cybermonklabs/legion#4088 (pauseEnvoy's gone): a publish
 // to it is refused 404 `holder_lapsed` with `holder_state` `gone`, which notify reads as
-// notify.ErrNoHolder. The row waits through that answer rather than ending undelivered
-// (outbox.roleMessage), the listener reports the role's wake beside it, which the test applies,
-// and the row reaches the role's session once the wake pacing has launched it. The role launches
-// once after the resume, under the pause's held wake with no release, though a release of its pod
-// from before the pause stands.
+// notify.ErrNoHolder. The row waits through that answer rather than ending undelivered, the
+// listener reports the role's wake beside it, which the test applies, and the row reaches the
+// role's session once the wake pacing has launched it. The role launches once after the resume,
+// under the pause's held wake with no release, though a release of its pod from before the pause
+// stands. Restated for the notice core: the row goes through the core, which retries a no-holder
+// answer and holds a delivered message until Envoy's receipt that the session took it (the rig's
+// receipt pump, pumpReceipts), so the row ends at that receipt rather than at the publish.
 //
 // The negative control is roleMessage without its wait on notify.ErrNoHolder for such a row: the
 // row ends undelivered at its first attempt, and the test fails where it reads the row after that
@@ -108,9 +108,11 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 }
 
 // The boundary of the rule above: a role that an idle release took before the pause was not
-// stopped by the pause, and main's rule for a role message to a released role still holds for it
-// (outbox.roleMessage, cybermonklabs/legion#4088): the message the pause held finishes undelivered
-// once the resume lets its row run, and launches nothing.
+// stopped by the pause. Restated for the notice core (CHECK's planted row R1): before it, main's
+// rule for a role message to a released role held for such a role (the message finished undelivered
+// once the resume let its row run, and launched nothing). Under the core a released role is one
+// Legion can start: once the resume lets the row run, the core publishes the message and starts the
+// role, which takes one wake, and the row stays owed to the role, not ended undelivered.
 func TestARoleMessageThePauseHeldForARoleReleasedBeforeThePauseKeepsMainsRule(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -129,21 +131,15 @@ func TestARoleMessageThePauseHeldForARoleReleasedBeforeThePauseKeepsMainsRule(t 
 	if n := r.count(`select count(*) from outbox where id = $1`, message); n != 1 {
 		t.Fatalf("the role message's row is gone while the project is paused, want it held")
 	}
-	before := len(r.rt.launches())
+	attempts := heldRowAttempts(t, r, message)
 	r.resumeProject()
-	testwait.Eventually(t, "the held role message's row to finish after the resume", func() bool {
-		return r.count(`select count(*) from outbox where id = $1`, message) == 0
+	testwait.Eventually(t, "the held role message's first attempt after the resume", func() bool { return attempts() != 0 })
+	if attempts() == -1 {
+		t.Fatalf("the held role message's row ended at its first attempt after the resume, want it owed to the released role the core starts")
+	}
+	testwait.Eventually(t, "the core's start of the released implementer", func() bool {
+		return r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'`, issue) == 1
 	})
-	time.Sleep(2 * time.Second)
-	if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
-		t.Fatalf("the role message was published %d times to a role released before the pause, want none", len(sent))
-	}
-	if launched := len(r.rt.launches()) - before; launched != 0 || len(r.state().WakesWaiting) != 0 {
-		t.Fatalf("the held role message launched %d roles and left %d wakes waiting, want none", launched, len(r.state().WakesWaiting))
-	}
-	if wakes := r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'`, issue); wakes != 0 {
-		t.Fatalf("the implementer took %d wakes, want none", wakes)
-	}
 }
 
 // The gap between a woken role's ready and its role claim (R4 of dispatch://INFRA-3759). An agent
