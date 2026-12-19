@@ -17,7 +17,6 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { LegionPlanRegisterRequest } from "@legion/contracts/legion-api";
-import { bunBinLine } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
@@ -52,6 +51,7 @@ import {
   SUB_OWNERS_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
 import { takePlans } from "./owner-cases-run";
+import { bunBinLine } from "./rig-test-fixtures";
 import { OWNER_CASES } from "./run-names";
 import { clauseOf, planOf, sha256 } from "./scored-run-fixtures";
 import {

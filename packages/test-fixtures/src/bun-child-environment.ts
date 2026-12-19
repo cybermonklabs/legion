@@ -23,14 +23,3 @@ export const bunCacheOff = { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } as const;
 export function runningBunFirst(path: string = process.env["PATH"] ?? ""): string {
   return `${dirname(process.execPath)}${delimiter}${path}`;
 }
-
-/**
- * The bash line that sets `bun_bin` to `bun`, the running Bun unless given. The skill-scenario rig
- * and the Claude Code backend proof start their Bun as `$bun_bin`, which pinned_bun
- * (scripts/e2e/lib/rig.sh) sets at the script's top; a test that runs such a script's functions
- * without that top puts this line above them. It sets a shell variable, not an environment
- * variable, so a stand-in that records its environment records nothing of it.
- */
-export function bunBinLine(bun: string = process.execPath): string {
-  return `bun_bin='${bun.replaceAll("'", "'\\''")}'`;
-}

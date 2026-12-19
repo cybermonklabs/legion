@@ -13,6 +13,16 @@ import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 export const SYSTEMCTL_USER_MANAGER =
   '#!/bin/sh\n[ "$#" = 2 ] && [ "$1" = --user ] && [ "$2" = show-environment ]\n';
 
+/**
+ * The bash line that sets `bun_bin` to `bun`, the running Bun unless given. rig.sh starts every Bun
+ * as `$bun_bin`, which pinned_bun (scripts/e2e/lib/rig.sh) sets at its top; a test that runs
+ * rig.sh's functions without that top puts this line above them. It sets a shell variable, not an
+ * environment variable, so a stand-in that records its environment records nothing of it.
+ */
+export function bunBinLine(bun: string = process.execPath): string {
+  return `bun_bin='${bun.replaceAll("'", "'\\''")}'`;
+}
+
 /** What the rows of a rig test file (rig.test.ts, rig-judge-omp.test.ts) start rig.sh with. */
 export interface RigChildren {
   /** The directory each rig.sh run's work directory goes in (below). */

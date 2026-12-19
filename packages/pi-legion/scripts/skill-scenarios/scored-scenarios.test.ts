@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { bunBinLine, runningBunFirst } from "@legion/test-fixtures/bun-child-environment";
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { bunBinLine } from "./rig-test-fixtures";
 import { SCORED, SCORED_SCENARIOS, scoredScenario } from "./scored-scenarios";
 import { SCRIPT_RUN } from "./test-limit";
 

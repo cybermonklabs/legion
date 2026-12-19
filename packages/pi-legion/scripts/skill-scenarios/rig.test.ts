@@ -17,7 +17,7 @@ import {
 import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { bunBinLine, bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, hostToolsBin, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
@@ -27,7 +27,7 @@ import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/
 import { readPluginBinDirs } from "./controller-p0-world-check";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
-import { SYSTEMCTL_USER_MANAGER, useRigChildren } from "./rig-test-fixtures";
+import { bunBinLine, SYSTEMCTL_USER_MANAGER, useRigChildren } from "./rig-test-fixtures";
 import { RIG_WORLD, WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { sha256 } from "./scored-run-fixtures";
 import { RunRow } from "./scored-runs-contracts";
