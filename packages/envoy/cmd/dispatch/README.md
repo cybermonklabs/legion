@@ -3488,7 +3488,7 @@ A search at a past time reads the table only at a cut the fill has reached ("A s
   So each version counts its entries while the rules decide, before the insert: a comment's, a message's or an ask's body counts its distinct words, at least as many as the lexemes of Postgres's `english` configuration; an issue's row counts those of its key and its title and the lexemes of the primary document version it names, read from that version's own vector (`artifact_versions.search`) beside its size.
   The rules end the batch before the first event that takes it past 50,000 entries, and an event that counts more is a batch alone.
   50,000 keeps a batch's insert within half of a statement's smallest bound (10 s) on a loaded runner: 5,000 ms over the slowest cost of an entry seen there, rounded down (`batchEntries` in `internal/dispatch/textversions/fill.go` gives the measurements).
-  A full 2 MB batch of production's text counts about 85,000 to 126,000 entries, so it closes on its entries at about half its bytes, and the fill takes about twice its batches for it.
+  A full 2 MB batch of production's text counts about 107,000 entries at the median and 126,000 at the most, so it closes on its entries at about half its bytes, and the fill takes about twice its batches for it.
   Each batch's line (`dispatch: the keyword fill wrote a batch`, at DEBUG) and each re-read batch's give `entries` beside `bytes`.
   A batch is one transaction.
   It locks the cursor row, checks that `duty_holds` still names this holder live, writes the rows, moves the cursor, stores the reach, and commits.

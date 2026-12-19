@@ -9,7 +9,8 @@ body: |-
   before the insert, at least as many as Postgres's english parser gives, and an issue's spec
   counts the lexemes of its stored vector. 50,000 keeps a batch's insert within half of its
   smallest statement bound on a loaded runner; a full 2 MB batch of production's text counts about
-  85,000 to 126,000 entries, so the fill now takes about twice its batches for it. Each batch's
+  107,000 entries at the median and 126,000 at the most, so the fill now takes about twice its
+  batches for it. Each batch's
   line, and each re-read batch's, logs `entries` beside `bytes`.
 time: 2026-12-07T02:43:32Z
 custom:
