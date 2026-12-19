@@ -372,7 +372,7 @@ func requireClaimedAtFollowsTheGrant(t *testing.T, live bool, holder, next, role
 	stamps.Advance(time.Millisecond)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := other.Remove(ctx, holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{}); err != nil {
+	if _, err := other.Remove(ctx, holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{}, nil); err != nil {
 		t.Fatalf("hand %s back from %s: %v", role, holder, err)
 	}
 	marked := epochLeaderClaim(t, other, role)
