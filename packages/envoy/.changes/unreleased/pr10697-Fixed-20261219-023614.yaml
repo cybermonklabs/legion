@@ -8,6 +8,8 @@ body: |-
   take of a hold now records a write id of its own (migration 20261219060036, duty_holds.token_write),
   and a token write lands only while the row records the id of a write of its own hold that it
   expects, so a late write finds another id and changes nothing, whatever token was written since.
+  During the rolling release that ships this, a holder still on the build before writes its token
+  as before, so the fix holds once every process runs this build.
 time: 2026-12-19T02:36:14Z
 custom:
     Issue: pr10697

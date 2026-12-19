@@ -720,6 +720,67 @@ func TestATokenWriteAHoldGaveUpLeavesTheTokenItWroteLater(t *testing.T) {
 	}
 }
 
+// A token write tried again after a try that got no answer lands, whether or not that try reached
+// the database first: a delivery intake's record of its deliver subject is tried again after a try
+// that ran out of its bound, and the try may have landed while its answer was on its way. The test
+// gives up the hold's first write, lets it reach the database, and then writes the next token,
+// which must land and expect the first write's id beside the last answered one's.
+func TestATokenWriteTriedAgainAfterATryThatGotNoAnswerButLandedLands(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	db := &lateTokenWrite{Holds: database.Pool, reached: make(chan struct{}), release: make(chan struct{}), landed: make(chan error, 1)}
+	// The hold renews on a fake clock the test never moves, so only the test's statements write.
+	opts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second, Token: "deliver.old start=3", Clock: clocktest.New(tickDue)}
+	ctx := context.Background()
+	hold := mustTakeHold(t, db, uuid.New(), opts)
+
+	abandoned, giveUp := context.WithCancel(ctx)
+	gaveUp := make(chan error, 1)
+	go func() { gaveUp <- hold.SetToken(abandoned, "deliver.new") }()
+	testwait.Receive(t, "the hold's first token write to reach the wrapper", db.reached)
+	giveUp()
+	if err := testwait.Receive(t, "the given-up token write to answer", gaveUp); err == nil {
+		t.Fatal("control: the given-up token write answered no error, so it was not given up")
+	}
+	close(db.release)
+	if err := testwait.Receive(t, "the given-up token write to reach the database", db.landed); err != nil {
+		t.Fatalf("the given-up token write: %v", err)
+	}
+	if _, token, _ := holdRow(t, database.Pool); token != "deliver.new" {
+		t.Fatalf("control: token = %q after the given-up write landed, want %q", token, "deliver.new")
+	}
+
+	const start = "deliver.new start=7"
+	if err := hold.SetToken(ctx, start); err != nil {
+		t.Fatalf("the write after a try that got no answer but landed: %v; want it to land", err)
+	}
+	if _, token, _ := holdRow(t, database.Pool); token != start {
+		t.Fatalf("token = %q, want %q", token, start)
+	}
+}
+
+// A token write of a hold whose row has lapsed, and which nobody has taken since, lands: the token
+// is what the next holder reads, so a delivery intake's record of a lost durable's start sent as
+// its hold runs out must reach the row rather than leave it recording no start. The hold renews on
+// a fake clock the test never moves, and the test lapses the row on the database's clock.
+func TestATokenWriteToItsOwnLapsedRowLands(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	opts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second, Token: "deliver.old", Clock: clocktest.New(tickDue)}
+	ctx := context.Background()
+	hold := mustTakeHold(t, database.Pool, uuid.New(), opts)
+	if _, err := database.Pool.Exec(ctx, `update duty_holds set expires_at = now() - interval '1 second' where name = $1`, holdName); err != nil {
+		t.Fatalf("lapse the row: %v", err)
+	}
+	const start = "deliver.old start=7"
+	if err := hold.SetToken(ctx, start); err != nil {
+		t.Fatalf("a token write to the hold's own lapsed row: %v; want it to land", err)
+	}
+	if _, token, _ := holdRow(t, database.Pool); token != start {
+		t.Fatalf("token = %q, want %q", token, start)
+	}
+}
+
 // The token the take records reads back, SetToken replaces it, and SetToken on a row another holder
 // has taken changes nothing and reports the loss. The TTL is testwait.PastTheRun, so the hold is
 // live for the first SetToken however long a loaded machine starves its renewals.

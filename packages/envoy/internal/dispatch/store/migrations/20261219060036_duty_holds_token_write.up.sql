@@ -9,7 +9,10 @@
 -- writes only rows it took, and its take sets the id.
 --
 -- A nullable column with no default: adding it rewrites no row and holds ACCESS EXCLUSIVE on
--- duty_holds only for the catalog write. The release before this one names its columns in every
+-- duty_holds only for the catalog write. While it waits for that lock, at most pgmigrate's
+-- LockTimeout, later statements on duty_holds queue behind it, and a hold whose renewals that wait
+-- holds past its loss deadline, as the events outbox's can (a 6 s TTL, a 2 s margin), hands off to
+-- a standby, which loses no message. The release before this one names its columns in every
 -- statement on the table, so it neither reads nor writes token_write, which is what a rolling update
 -- requires of a migration (cmd/dispatch/README.md, "Database migrations"); a holder of that release
 -- and a holder of this one are different holders, which the holder guard keeps apart.
