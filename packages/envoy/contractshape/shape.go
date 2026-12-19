@@ -100,7 +100,7 @@ func diff(want, got map[Pair]bool) (missing, extra []Pair) {
 
 // Check fails t with each pair of kind's example that the output lacks and each pair the output holds
 // that the example lacks: the envelope always, and the payload unless kind's payload is GitHub's body
-// (GitHubBodyKinds), in which case payload is not read. A kind with no example fails t.
+// (githubBodyKinds), in which case payload is not read. A kind with no example fails t.
 func Check(t testing.TB, kind string, envelope []byte, payload []byte) {
 	t.Helper()
 	example, err := Example(kind)
@@ -119,7 +119,7 @@ func Check(t testing.TB, kind string, envelope []byte, payload []byte) {
 		}
 	}
 	compare("envelope", example.Envelope, envelope, nil)
-	if GitHubBodyKinds[kind] {
+	if githubBodyKinds[kind] {
 		return
 	}
 	if payload == nil {
@@ -129,10 +129,10 @@ func Check(t testing.TB, kind string, envelope []byte, payload []byte) {
 	compare("payload", example.Payload, payload, example.Exempt)
 }
 
-// GitHubBodyKinds are the kinds whose payload is GitHub's delivery body byte for byte: Check compares
+// githubBodyKinds are the kinds whose payload is GitHub's delivery body byte for byte: Check compares
 // their envelope alone (the body's shape is GitHub's, and W1-B's tests hold it byte for byte). A
 // workflow_run marker is not one: its payload is the listener's own.
-var GitHubBodyKinds = map[string]bool{
+var githubBodyKinds = map[string]bool{
 	"workflow_job": true,
 	"workflow_run": true,
 	"check_run":    true,

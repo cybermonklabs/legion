@@ -322,11 +322,10 @@ func runVerify(ctx context.Context, js jetstream.JetStream, o verifyOptions, out
 			BodyOmitted string `json:"body_omitted"`
 		}
 		_ = json.Unmarshal([]byte(env.Payload), &marker)
+		body, known := bodies[s.file]
 		want := s.sha
-		if want == "" {
-			if body, ok := bodies[s.file]; ok {
-				want = sha(body)
-			}
+		if want == "" && known {
+			want = sha(body)
 		}
 		line.PayloadEqualsBody = want != "" && line.PayloadSHA256 == want
 		switch {
@@ -334,22 +333,18 @@ func runVerify(ctx context.Context, js jetstream.JetStream, o verifyOptions, out
 			k.Markers++
 			line.Problems = append(line.Problems, "a marker in place of the body")
 		case want == "":
-			k.BodyUnknown++
-			line.Problems = append(line.Problems, "the body "+s.file+" is in no -bodies directory")
+			// No SHA-256 to compare with: the body is unknown, which is counted below.
 		case !line.PayloadEqualsBody:
 			k.PayloadNotByteForByte++
 			line.Problems = append(line.Problems, "the payload is not the body byte for byte")
 		default:
 			k.PayloadByteForByte++
 		}
-		body, known := bodies[s.file]
 		if !known {
 			// The payload may have been judged by the SHA-256 the -sent line gives, but the
 			// envelope cannot be checked without the body: the delivery is not judged clean.
-			if want != "" {
-				k.BodyUnknown++
-				line.Problems = append(line.Problems, "the body "+s.file+" is in no -bodies directory, so its envelope is unchecked")
-			}
+			k.BodyUnknown++
+			line.Problems = append(line.Problems, "the body "+s.file+" is in no -bodies directory, so its envelope is unchecked")
 			return
 		}
 		expected := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: s.kind, Delivery: id, Body: decode(s.file)}, body)

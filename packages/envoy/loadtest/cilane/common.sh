@@ -24,6 +24,9 @@ SERVERS=nats://127.0.0.1:14222,nats://127.0.0.1:14223,nats://127.0.0.1:14224
 mkdir -p "$OUT" "$DATA" "$BIN" "$TOOLS"
 # A run's checks are its own: an OUT a run before used holds that run's lines.
 : > "$OUT/checks.jsonl"
+# fresh_outputs PREFIX: removes the files $OUT/PREFIX-* that a run before left, so a check that reads
+# one reads this run's.
+fresh_outputs() { rm -f -- "$OUT/$1"-*; }
 log() { echo "[$(date -u +%FT%TZ)] $*"; }
 FAILED=0
 CHECKED=0

@@ -151,23 +151,36 @@ func TestEachClassSendsItsEventAtItsRate(t *testing.T) {
 	}
 }
 
-// A schedule owes its arrivals by its context's deadline, however late it is called: called 20 ms
-// after its 1-second deadline was set, 4 a second issues all 4, the last, due at the deadline,
-// included. (A start read at the call would put the last 20 ms past the deadline, and miss it.)
-func TestAScheduleOwesEveryArrivalByItsDeadline(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	time.Sleep(20 * time.Millisecond)
+// runSchedule runs schedule from now at 4 a second for 4 arrivals under ctx and returns its counts
+// and the arrivals it issued, in order.
+func runSchedule(ctx context.Context) (issued, missed int, arrivals []int) {
 	var mu sync.Mutex
-	var arrivals []int
-	issued, missed := schedule(ctx, time.Second, 4, 4, func(n int) bool {
+	issued, missed = schedule(ctx, time.Now(), 4, 4, func(n int) bool {
 		mu.Lock()
 		defer mu.Unlock()
 		arrivals = append(arrivals, n)
 		return true
 	})
+	return issued, missed, arrivals
+}
+
+// A schedule issues its last arrival: 4 a second for 4 arrivals issues all 4, the last due at the
+// run's end, on that arrival's own timer.
+func TestAScheduleIssuesItsLastArrival(t *testing.T) {
+	issued, missed, arrivals := runSchedule(context.Background())
 	if issued != 4 || missed != 0 || len(arrivals) != 4 || arrivals[3] != 3 {
 		t.Errorf("issued %d, missed %d, arrivals %v; want 4, 0 and [0 1 2 3]", issued, missed, arrivals)
+	}
+}
+
+// A signal stops a schedule early: stopped at 0.6 s, 4 a second has issued the 2 arrivals due by
+// then, and the other 2 are missed.
+func TestASignalStopsAScheduleEarly(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel()
+	issued, missed, arrivals := runSchedule(ctx)
+	if issued != 2 || missed != 2 || len(arrivals) != 2 {
+		t.Errorf("issued %d, missed %d, arrivals %v; want 2, 2 and [0 1]", issued, missed, arrivals)
 	}
 }
 

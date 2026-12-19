@@ -161,8 +161,6 @@ part_deliveries() {
   done
   c github-lane-as-given "$(jq -e --argjson kinds "$(lane_kinds_json)" '. as $r | ($kinds | length) > 0 and all($kinds[]; $r.kinds[.].github_lane == "PASS")' "$v" > /dev/null; echo $?)" "each delivery's ENVOY_NOTIFICATIONS messages are the envelopes GithubEnvelopes gives, once: $(grep -h ' github lane: ' "$OUT/$SET-a-verify.txt" | tr '\n' ';')"
   "$BIN/hub" notif -dir "$H/cfg" -bodies "$DATA/bodies" -answers "$OUT/$SET-a-answers1.jsonl" -out "$OUT/$SET-a-notif.jsonl" | tee "$OUT/$SET-a-notif.txt"
-  # base-control compares the base's lines with these, which this run wrote.
-  DELIVERIES_RAN=1
   c github-lane-payload-kinds "$(jq -e -s --argjson kinds "$(jq -c '.surface.github_lane_payload_kinds' "$SETFILE")" 'map(select(.msg_id|test("^github\\.")))|length > 0 and all(.envelope.payload|fromjson|.kind as $k | $kinds | index($k) != null)' "$OUT/$SET-a-notif.jsonl" > /dev/null; echo $?)" "$(jq -r -s 'map(.envelope.payload|fromjson|.kind)|unique|join(",")' "$OUT/$SET-a-notif.jsonl")"
   "$BIN/hub" order -watch "$OUT/$SET-a-apiwatch.tsv" -answers "$OUT/$SET-a-answers1.jsonl" | tee "$OUT/$SET-a-order.txt"
   both=$(jq '[.kinds[].github_lane_as_given] | add // 0' "$v")
@@ -340,11 +338,11 @@ part_base_control() {
   stop_hub
 }
 
-# compare_against_head: the base's GitHub-lane lines and answers against the head's, which the part
-# deliveries wrote in this run (DELIVERIES_RAN); an OUT a run before used holds that run's files,
-# so without deliveries in this run both checks are UNKNOWN.
+# compare_against_head: the base's GitHub-lane lines and answers against the head's, which only the
+# part deliveries of this run can have written (surface.sh removes the set's files a run before
+# left, fresh_outputs); without them both checks are UNKNOWN.
 compare_against_head() {
-  if [ "${DELIVERIES_RAN:-}" = 1 ] && [ -s "$OUT/$SET-a-notif.jsonl" ]; then
+  if [ -s "$OUT/$SET-a-notif.jsonl" ]; then
     c github-lane-unchanged-against-base "$(cmp -s "$OUT/$SET-a-notif.jsonl" "$OUT/$SET-c-notif.jsonl"; echo $?)" "$(wc -l < "$OUT/$SET-a-notif.jsonl") head and $(wc -l < "$OUT/$SET-c-notif.jsonl") base GitHub-lane messages, subject, message id and envelope (volatile fields left out)"
     diff "$OUT/$SET-a-notif.jsonl" "$OUT/$SET-c-notif.jsonl" | head -10 | cut -c1-400
     c answers-equal-against-base "$(cmp -s <(jq -c '{file,status,answer}' "$OUT/$SET-a-answers.jsonl") <(jq -c '{file,status,answer}' "$OUT/$SET-c-answers.jsonl"); echo $?)"

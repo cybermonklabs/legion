@@ -218,13 +218,13 @@ func runReplay(ctx context.Context, args []string, stdout, stderr io.Writer, cli
 		r.sent = bufio.NewWriterSize(f, 1<<20)
 		defer func() { _ = r.sent.Flush(); _ = f.Close() }()
 	}
-	ctx, cancel := context.WithTimeout(ctx, o.duration)
-	defer cancel()
-	// Every class's schedule runs over the duration that ends at this deadline.
+	// Every class's schedule starts now and ends on its last arrival's timer; ctx (the signal) stops
+	// them early.
+	start := time.Now()
 	counts := make([]classCount, len(streams))
 	var wg sync.WaitGroup
 	for i, s := range streams {
-		wg.Go(func() { counts[i] = r.send(ctx, s.name, s.deliveries, s.rate, s.redeliverEvery, o.duration) })
+		wg.Go(func() { counts[i] = r.send(ctx, start, s.name, s.deliveries, s.rate, s.redeliverEvery, o.duration) })
 	}
 	wg.Wait()
 	r.inflight.Wait()
@@ -387,12 +387,13 @@ type classCount struct {
 // fails rather than passing on a rounded-down schedule.
 const rateTolerance = 0.01
 
-// send sends deliveries in turn at rate a second over duration on schedule, each under a new
-// delivery id, and with redeliverEvery above 0 every redeliverEvery-th one again under its id once
-// it is answered. An arrival that finds every slot of -concurrency taken is missed, not waited for.
-func (r *replayer) send(ctx context.Context, name string, deliveries []delivery, rate float64, redeliverEvery int, duration time.Duration) classCount {
+// send sends deliveries in turn from start at rate a second over duration on schedule, each under a
+// new delivery id, and with redeliverEvery above 0 every redeliverEvery-th one again under its id
+// once it is answered. An arrival that finds every slot of -concurrency taken is missed, not waited
+// for.
+func (r *replayer) send(ctx context.Context, start time.Time, name string, deliveries []delivery, rate float64, redeliverEvery int, duration time.Duration) classCount {
 	count := classCount{name: name, rate: rate, scheduled: int(rate * duration.Seconds())}
-	count.issued, count.missed = schedule(ctx, duration, rate, count.scheduled, func(n int) bool {
+	count.issued, count.missed = schedule(ctx, start, rate, count.scheduled, func(n int) bool {
 		select {
 		case r.slots <- struct{}{}:
 		default:

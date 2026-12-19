@@ -69,6 +69,7 @@ if wanted deliveries; then
 fi
 
 log "==== SETUP: set $SET, parts ${WANTED[*]}"
+fresh_outputs "$SET"
 fetch_tools || exit 70
 build_all || exit 70
 "$BIN/hub" bodies -fixtures "$FIX" -set "$SETFILE" -out "$DATA/bodies" || exit 70
