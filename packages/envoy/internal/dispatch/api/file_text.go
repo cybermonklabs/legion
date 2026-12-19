@@ -30,9 +30,10 @@ const fileTextExtractorInterval = 250 * time.Millisecond
 // read of the file store each, is read by the fresh lane at once and never waits behind a backlog
 // batch. Each lane runs a batch every fileTextExtractorInterval and another at once while one
 // comes back full (store.FileTextBatch, store.FileTextBacklogBatch), and reads one file at a time,
-// so the file store serves this process at most two reads at once. The backlog lane also waits for
-// the search items worker to write the item of the file it last wrote and pauses by the text it
-// wrote (extractFileTexts), so the backlog's search items do not hold up a person's write. objects
+// so the file store serves this process at most two reads at once. After a batch that wrote a
+// file's text the backlog lane waits for the search items worker to write that file's item, and
+// pauses by the text it wrote (extractFileTexts), so the backlog's search items do not hold up a
+// person's write. objects
 // is the file store a row with no bytes is read from, nil where none is configured. The boot
 // starts it in every process (cmd/dispatch/startup_store_loops.go).
 //
@@ -183,9 +184,10 @@ func runFileTextLane(ctx context.Context, database *store.Store, open store.File
 
 // extractFileTexts runs lane's batches until one claims fewer than a full batch
 // (store.FileTextBatch, store.FileTextBacklogBatch), fails, or ctx ends. The backlog lane runs a
-// batch only once the search items worker has written the items of queued, the files its last
-// batch wrote (store.DocumentItemsQueued), so the backlog has at most one item of its own in the
-// queue, and people's writes beside it neither wait behind a queue of backlog items nor hold the
+// batch only once the search items worker has written the items of queued, the text files its last
+// batch wrote (store.DocumentItemsQueued), so the backlog keeps at most one text file's item of its
+// own in the queue, and people's writes beside it neither wait behind a queue of backlog items nor
+// hold the
 // backlog back; and only on the turn the backlog lanes of every process share
 // (store.TakeFileTextBacklogTurn), which it ends the batch's pause ahead
 // (fileTextBacklogPausePerMiB, store.EndFileTextBacklogTurn). A backlog batch first queues the
