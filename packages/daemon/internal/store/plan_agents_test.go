@@ -137,7 +137,7 @@ func TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved(t *tes
 				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 					return err
 				}
-				if err := records.StopTask(ctx, tx, run.Ref.Task(), "Replace the original task."); err != nil {
+				if err := records.StopTask(ctx, tx, run.Ref.Task(), "Replace the original task.", record.StopOwner); err != nil {
 					return err
 				}
 				if err := records.DeleteTasks(ctx, tx, key, 1, []string{task.Task}); err != nil {

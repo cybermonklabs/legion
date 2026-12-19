@@ -362,7 +362,7 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 		}
 	}
 	stop := func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error {
-		return records.StopTask(ctx, tx, task, "the owner stopped it")
+		return records.StopTask(ctx, tx, task, "the owner stopped it", record.StopOwner)
 	}
 	// originUnknown holds a, at no act, from no phase the record knows, as the step-run upgrade
 	// writes the hold of an issue the release before held with no phase (plan_tasks.hold_origin_unknown,

@@ -398,7 +398,7 @@ func TestAnAgentStartedAgainIsToldWhatItsRecordLacks(t *testing.T) {
 	r.enter(reconcileRoot, "q", "ses-q", "")
 
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.StopTask(r.ctx, tx, storedTaskID(t, tx, r.records, reconcileRoot, 1, "a"), "the owner stopped it")
+		return r.records.StopTask(r.ctx, tx, storedTaskID(t, tx, r.records, reconcileRoot, 1, "a"), "the owner stopped it", record.StopOwner)
 	})
 	r.takes("q")
 	r.runStep("a", 1, "checker", tokens["p"], 3)

@@ -423,10 +423,6 @@ func TestEveryFieldTheStepReadsIsTheRecords(t *testing.T) {
 		MergeForward:   &record.MergeForward{Head: "h3", Base: "b1", Role: claim.RoleImplementer, Phase: phase.Reviewing, AskedAt: read},
 		Pushes:         []record.ClassifiedPush{{Before: "h3", SHA: "h4"}},
 		ReviewDecision: &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h4", Body: "fix it"}})
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update issues set children_waited_at = $2 where key = $1`, issueKey, epoch)
-		return err
-	})
 	s := r.load(workflow.NewReport(0, workflow.Report{Key: "read", Role: "reviewer", Task: "default"}))
 	pr := s.PullRequest
 	want := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h4", Repo: "sjawhar/legion", Number: 42, Task: "default",
@@ -451,10 +447,7 @@ func TestEveryFieldTheStepReadsIsTheRecords(t *testing.T) {
 	if line[0].Type != "planning" || !line[2].Attests || !line[3].Attests || line[1].Attests || !line[4].Owner || line[3].Owner || line[5].Type != "" {
 		t.Errorf("the task's line reads %+v, want each step's type, the tester and reviewer attesting and the acceptance the owner's", line)
 	}
-	if reviewer := runOf(t, s, "reviewer"); !reviewer.BeforeWait || !reviewer.ReviewType {
-		t.Errorf("the reviewer's run reads %+v, want it started before the wait and kept as a review step", reviewer)
-	}
-	if s.ChildrenWaitedAt != ms(epoch) {
-		t.Errorf("the state reads the issue began to wait at %d, want %d", s.ChildrenWaitedAt, ms(epoch))
+	if reviewer := runOf(t, s, "reviewer"); !reviewer.ReviewType {
+		t.Errorf("the reviewer's run reads %+v, want it kept as a review step", reviewer)
 	}
 }

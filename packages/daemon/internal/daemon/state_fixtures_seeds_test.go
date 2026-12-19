@@ -342,7 +342,7 @@ func seedTaskState(s *seeding) composition {
 			Branch: issueBranch, Base: "main", HeadSHA: "head-a", State: record.PullRequestOpen}); err != nil {
 			return err
 		}
-		if err := s.records.StopTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "a"), "its owner stopped it"); err != nil {
+		if err := s.records.StopTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "a"), "its owner stopped it", record.StopOwner); err != nil {
 			return err
 		}
 		if _, _, err := s.records.EndRun(ctx, tx, stopped, ""); err != nil {

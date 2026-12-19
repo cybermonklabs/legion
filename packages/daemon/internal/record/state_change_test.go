@@ -543,7 +543,7 @@ func TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep(t *testing.T) 
 
 	stop := func(ctx context.Context, tx pgx.Tx) {
 		t.Helper()
-		if err := r.records.StopTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, "the owner stopped it"); err != nil {
+		if err := r.records.StopTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, "the owner stopped it", record.StopOwner); err != nil {
 			t.Fatalf("stop the task of %s: %v", issue.Key, err)
 		}
 		endStep(t, ctx, tx, open)

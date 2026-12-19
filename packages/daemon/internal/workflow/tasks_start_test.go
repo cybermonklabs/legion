@@ -111,7 +111,7 @@ func stopTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
 		for _, task := range tasks {
-			if err := records.StopTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, task), "task "+task+" of "+key+" was stopped by its owner"); err != nil {
+			if err := records.StopTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, task), "task "+task+" of "+key+" was stopped by its owner", record.StopOwner); err != nil {
 				return err
 			}
 		}
@@ -841,8 +841,8 @@ func TestALostRoleAtTheFirstStepOfATaskOfSeveralStopsIt(t *testing.T) {
 	assertTask(t, tasks, "x", record.TaskDone, stepPlace(1))
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 	const why = "step 1 names the role checker, which the deployment no longer defines"
-	if b := tasks["b"]; b.State != record.TaskStopped || b.StoppedReason != why {
-		t.Fatalf("task b = %s stopped for %q, want stopped for %q", b.State, b.StoppedReason, why)
+	if b := tasks["b"]; b.State != record.TaskStopped || b.StoppedReason != why || b.StopCause != record.StopLostRole {
+		t.Fatalf("task b = %s stopped for %q by %q, want stopped for %q by a lost role", b.State, b.StoppedReason, b.StopCause, why)
 	}
 	if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 0 {
 		t.Fatalf("the checker's starts of %s = %+v, want none: the deployment no longer defines it", root.Key, starts)

@@ -59,7 +59,7 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 		v := record.PlanVersion{Issue: numberedIssue, Generation: 1, Version: 2, ArtifactID: "plan", Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: now}
 		tasks := []record.PlanTask{{Issue: numberedIssue, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build it.",
-			State: record.TaskStopped, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, StoppedReason: "the owner stopped it"}}
+			State: record.TaskStopped, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, StoppedReason: "the owner stopped it", StopCause: record.StopOwner}}
 		steps := []record.PlanStep{
 			{Issue: numberedIssue, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: implType, Agent: "implementer-2"},
 			{Issue: numberedIssue, Generation: 1, Task: "a", Position: 2, Role: string(claim.RoleTester), Type: testType, AgentKey: "a", Agent: "implementer"},
@@ -262,7 +262,7 @@ func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 		v := record.PlanVersion{Issue: carriedIssue, Generation: 1, Version: 2, ArtifactID: "plan", Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: now}
 		tasks := []record.PlanTask{{Issue: carriedIssue, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build it.",
-			State: record.TaskStopped, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, StoppedReason: "the owner stopped it"}}
+			State: record.TaskStopped, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, StoppedReason: "the owner stopped it", StopCause: record.StopOwner}}
 		steps := []record.PlanStep{
 			{Issue: carriedIssue, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: implType, Agent: "implementer"},
 			{Issue: carriedIssue, Generation: 1, Task: "a", Position: 2, Role: string(claim.RoleReviewer), Type: reviewType, Agent: "reviewer"},
@@ -392,7 +392,7 @@ func seedStoppedAfterEarlierRun(t *testing.T, ctx context.Context, tx pgx.Tx, re
 	if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 		return err
 	}
-	if err := records.StopTask(ctx, tx, id, "the owner stopped it"); err != nil {
+	if err := records.StopTask(ctx, tx, id, "the owner stopped it", record.StopOwner); err != nil {
 		return err
 	}
 	return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps)
