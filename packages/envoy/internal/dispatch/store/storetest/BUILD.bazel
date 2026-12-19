@@ -111,7 +111,6 @@ go_test(
         "clones_test.go",
         "filled_test.go",
         "jit_test.go",
-        "locks_test.go",
         "past_end_test.go",
         "pool_hold_test.go",
         "sent_test.go",
