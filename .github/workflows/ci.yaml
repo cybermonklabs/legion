@@ -5,8 +5,8 @@ name: CI
 # among them, keeps the title GitHub gives it.
 run-name: "${{ inputs.merge-bot-intent && format('merge-bot check {0}', inputs.merge-bot-intent) || inputs.request_id && format('CI · {0}', inputs.request_id) || '' }}"
 
-# Each job writes its own event condition out in full, so one job's route can be read where it
-# stands and changed without touching another's.
+# Each job writes its event condition out in full, and .github/scripts/ci-route.test.sh holds those
+# conditions to the routes ci-route.sh admits.
 
 on:
   # labeled, unlabeled: merge-window:held gates the tests; another label's run starts no job.
@@ -83,9 +83,9 @@ env:
   CI_DAILY_PAIR: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true }}
 
 jobs:
-  # First on each pull_request run, a draft's too: decides, and cancels older runs it replaces.
-  # targets does not wait for it (its runner's wait would delay every selection), and it holds the
-  # run's only actions: write, so targets keeps contents: read.
+  # First on each pull_request run, a draft's too: decides, and cancels older runs it replaces. A
+  # job of its own beside targets: targets does not wait for its runner, and its actions: write for
+  # cancel-runs.sh stays off targets, which keeps contents: read.
   gate:
     if: github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != 'merge-window:held')
     runs-on: ubuntu-24.04-arm
@@ -259,8 +259,8 @@ jobs:
         if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
-  # A dispatch starts no pr-title, and its name differs on a dispatch, so no dispatch posts a plain
-  # pr-title check run, even for the skipped job.
+  # The name is an expression, so a skipped run of a dispatch, which can run on a pull request's
+  # head, posts no plain pr-title check, which would count as a pass.
   pr-title:
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
     if: github.event_name != 'workflow_dispatch' && !(github.event.label.name && github.event.label.name != 'merge-window:held')
@@ -820,8 +820,8 @@ jobs:
       # (ci-leg.sh restores writes go-envoy-test=true for each such test-x86_64 leg).
       - *writable-go-modules
       - *restore-go-envoy-test
-      # go-envoy-infra, for host_pulumilive_test's host-go build of the provider: without it that
-      # build compiled the infra module's Pulumi SDKs from nothing and passed its 900 s timeout.
+      # go-envoy-infra, for host_pulumilive_test's host-go build of the provider, which otherwise
+      # compiles the infra module's Pulumi SDKs from nothing, past the test's 900 s deadline.
       - name: Make the module cache writable for the go-envoy-infra restore
         if: steps.restores.outputs.go-envoy-infra == 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi

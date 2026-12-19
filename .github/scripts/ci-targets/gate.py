@@ -39,7 +39,9 @@ HELD_LABEL = "merge-window:held"
 PUSH_ACTIONS = ("opened", "reopened", "synchronize", "ready_for_review")
 LABEL_ACTIONS = ("labeled", "unlabeled")
 APPROVED = "APPROVED"
-# The required check, and the names a run that tested nothing posts its verdict under instead.
+# The required check, and the names a run that tested nothing posts its verdict under instead. Never
+# a failed ci-ok for an untested head: a Legion reviewer holds its approval on a red required check,
+# and only the approval starts the tests.
 CHECK = "ci-ok"
 NOT_TESTED = {
     "draft": "ci-ok (not tested: a draft)",
