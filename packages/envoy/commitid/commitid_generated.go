@@ -5,12 +5,12 @@ package commitid
 // Hex is a commit id of any format inside a longer text, in lower-case hex. Its alternatives run
 // longest first, so an unanchored match takes all of a longer id. Generated from COMMIT_ID_HEX in
 // packages/contracts.
-const Hex = "(?:[0-9a-f]{64}|[0-9a-f]{40})"
+const Hex = "(?:[0-9a-f]{64})"
 
 // Pattern is a whole commit id of any format, in lower-case hex: what Valid takes. A Postgres
 // check that spells the form writes it out, held to it by its store's test. Generated from
 // COMMIT_ID.
-const Pattern = "^(?:[0-9a-f]{64}|[0-9a-f]{40})$"
+const Pattern = "^(?:[0-9a-f]{64})$"
 
 // PrefixHex is a commit id or a prefix of one: 7 digits, Git's shortest abbreviation, up to the
 // longest format's. Generated from COMMIT_ID_PREFIX_HEX.

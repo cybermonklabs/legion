@@ -56,7 +56,7 @@ func Formats() iter.Seq[Format] {
 // lower-case hex.
 func FormatOf(id string) (Format, bool) {
 	for _, f := range formats {
-		if len(id) == f.hexLength && lowerHex(id) {
+		if f.hexLength != 40 && len(id) == f.hexLength && lowerHex(id) {
 			return f, true
 		}
 	}
