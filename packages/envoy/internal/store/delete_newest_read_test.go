@@ -54,7 +54,7 @@ func TestADeleteOfAnInterestRecordCreatesNoConsumer(t *testing.T) {
 		t.Fatalf("store the record: %v", err)
 	}
 	created := consumersCreated(t, conn, "KV_"+bus.InterestBucket)
-	if _, err := reg.Remove(testwait.Context(t), session, nil, RoleReleaseAuthority{Force: true}); err != nil {
+	if _, err := reg.Remove(testwait.Context(t), session, nil, RoleReleaseAuthority{Force: true}, nil); err != nil {
 		t.Fatalf("remove the record: %v", err)
 	}
 	if got := created(); got != 0 {

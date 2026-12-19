@@ -15,7 +15,8 @@
 #      LEGION_CONTRACT_ORDER=v1:<B>,<A>,<C>, the stamp of HEAD, and PI_LEGION_VERSION and
 #      PI_ENVOY_VERSION each empty, since its environment holds neither, as worker-image.yaml's
 #      build gets them outside a release; it prints all four, runs the command it is given,
-#      unchanged, from the clone's root, and exits 0;
+#      unchanged, from the clone's root, and exits 0; with no WORKER_IMAGE_CACHE_DIGEST, it adds
+#      no cache source and prints one line saying so;
 #   2. the command's failure is its failure: the stand-in exits 4, and so does the script;
 #   3. in a shallow clone, as actions/checkout leaves a leg's checkout, it fetches nothing: it exits
 #      1 naming LEGION_CONTRACT_ORDER, passes on the order script's reason, and the clone stays
@@ -27,7 +28,14 @@
 #   6. where the order script prints no stamp, it exits 1 naming LEGION_CONTRACT_ORDER;
 #   7. in a directory that is no checkout, it exits 1 naming LEGION_REVISION;
 #   8. with no command, it exits 2;
-#   9. where its environment holds the plugin pair a release resolved, it passes each on unchanged.
+#   9. where its environment holds the plugin pair a release resolved, it passes each on unchanged;
+#  10. where WORKER_IMAGE_CACHE_DIGEST is a sha256 digest and GITHUB_REPOSITORY names the
+#      repository, it appends --cache-from and ghcr.io/<GITHUB_REPOSITORY>/worker-image-cache at that
+#      digest to the command, and prints it; a repository of another name gives that name's path;
+#  11. where WORKER_IMAGE_CACHE_DIGEST is anything else, a tag among them, it runs the command
+#      unchanged and prints one line naming the value;
+#  12. where GITHUB_REPOSITORY is unset, or holds a character buildx's --cache-from list would read
+#      (`,` `=` `@`), it runs the command unchanged and prints one line saying so.
 # In each failing case the command does not run.
 #
 # It prints a PASS: or FAIL: line per property and then `worker-image.test.sh: passed` or
@@ -46,7 +54,7 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME='Image test' GIT_AUTHOR_EMAIL=image-test@example.invalid
 export GIT_COMMITTER_NAME='Image test' GIT_COMMITTER_EMAIL=image-test@example.invalid
 export GIT_CEILING_DIRECTORIES="$work"
-unset LEGION_REVISION LEGION_CONTRACT_ORDER PI_LEGION_VERSION PI_ENVOY_VERSION
+unset LEGION_REVISION LEGION_CONTRACT_ORDER PI_LEGION_VERSION PI_ENVOY_VERSION WORKER_IMAGE_CACHE_DIGEST GITHUB_REPOSITORY
 
 passed=0
 failed=0
@@ -160,6 +168,9 @@ check "PI_LEGION_VERSION and PI_ENVOY_VERSION are each given, empty" \
 check "it prints both plugin versions, empty" \
   "$(is "$(printed whole 'worker-image.sh: PI_LEGION_VERSION=') $(printed whole 'worker-image.sh: PI_ENVOY_VERSION=')" "true true")" \
   "stdout $out"
+check "it prints that no registry cache is read, and why" \
+  "$(printed whole "worker-image.sh: no registry cache, so every step builds: WORKER_IMAGE_CACHE_DIGEST is empty (a CI leg sets it from the digest main's worker-image.yaml build saved)")" \
+  "stdout $out"
 
 echo "case 2: the command's failure is the script's"
 run failing "$dir" DOCKER_STATUS=4 -- "${build[@]}"
@@ -232,6 +243,56 @@ check "it prints both plugin versions" \
 check "LEGION_REVISION and LEGION_CONTRACT_ORDER are still HEAD and its stamp" \
   "$(is "$(given pair LEGION_REVISION) $(given pair LEGION_CONTRACT_ORDER)" "$change $stamp")" \
   "got $(given pair LEGION_REVISION) $(given pair LEGION_CONTRACT_ORDER)"
+
+echo "case 10: a cache digest, which the build reads by digest"
+digest=sha256:$(printf 'a%.0s' $(seq 64))
+run cached "$work/whole" WORKER_IMAGE_CACHE_DIGEST="$digest" GITHUB_REPOSITORY=cybermonklabs/legion -- "${build[@]}"
+check "exits 0" "$(is "$status" 0)" "exit $status, stderr $err"
+check "the command runs with --cache-from and the registry cache at that digest appended" \
+  "$(is "$(cat "$work/cached.log" 2>/dev/null)" "$(printf '%s\n' "${build[@]:1}" --cache-from \
+    "type=registry,ref=ghcr.io/cybermonklabs/legion/worker-image-cache@$digest")")" \
+  "docker got $(tr '\n' ' ' <"$work/cached.log" 2>/dev/null)"
+check "it prints the reference it reads" \
+  "$(printed cached "worker-image.sh: registry cache ghcr.io/cybermonklabs/legion/worker-image-cache@$digest, the digest WORKER_IMAGE_CACHE_DIGEST names")" \
+  "stdout $out"
+run moved "$work/whole" WORKER_IMAGE_CACHE_DIGEST="$digest" GITHUB_REPOSITORY=new-owner/new-name -- "${build[@]}"
+check "a repository of another name reads that name's cache repository" \
+  "$(is "$(tail -n 1 "$work/moved.log" 2>/dev/null)" "type=registry,ref=ghcr.io/new-owner/new-name/worker-image-cache@$digest")" \
+  "docker got $(tr '\n' ' ' <"$work/moved.log" 2>/dev/null)"
+
+echo "case 11: a value that is no digest, a tag among them"
+for value in main "ghcr.io/cybermonklabs/legion/worker-image-cache:main" "sha256:$(printf 'a%.0s' $(seq 63))"; do
+  run tagged "$work/whole" WORKER_IMAGE_CACHE_DIGEST="$value" -- "${build[@]}"
+  check "exits 0 for '$value'" "$(is "$status" 0)" "exit $status, stderr $err"
+  check "the command runs unchanged for '$value'" \
+    "$(is "$(cat "$work/tagged.log" 2>/dev/null)" "$(printf '%s\n' "${build[@]:1}")")" \
+    "docker got $(tr '\n' ' ' <"$work/tagged.log" 2>/dev/null)"
+  check "it prints one line naming '$value'" \
+    "$(printed tagged "worker-image.sh: no registry cache, so every step builds: WORKER_IMAGE_CACHE_DIGEST is '$value', not sha256:<64 hex digits>")" \
+    "stdout $out"
+done
+# Two digests on two lines: the anchors hold the whole value, so neither line passes alone.
+run twolines "$work/whole" WORKER_IMAGE_CACHE_DIGEST="$digest"$'\n'"$digest" GITHUB_REPOSITORY=cybermonklabs/legion -- "${build[@]}"
+check "two digests on two lines: the command runs unchanged" \
+  "$(is "$(cat "$work/twolines.log" 2>/dev/null)" "$(printf '%s\n' "${build[@]:1}")")" \
+  "docker got $(tr '\n' ' ' <"$work/twolines.log" 2>/dev/null)"
+
+echo "case 12: a digest with no GITHUB_REPOSITORY"
+run norepo "$work/whole" WORKER_IMAGE_CACHE_DIGEST="$digest" -- "${build[@]}"
+check "exits 0" "$(is "$status" 0)" "exit $status, stderr $err"
+check "the command runs unchanged" \
+  "$(is "$(cat "$work/norepo.log" 2>/dev/null)" "$(printf '%s\n' "${build[@]:1}")")" \
+  "docker got $(tr '\n' ' ' <"$work/norepo.log" 2>/dev/null)"
+check "it prints one line saying why" \
+  "$(printed norepo "worker-image.sh: no registry cache, so every step builds: GITHUB_REPOSITORY is '', not <owner>/<name>")" \
+  "stdout $out"
+run csvrepo "$work/whole" WORKER_IMAGE_CACHE_DIGEST="$digest" GITHUB_REPOSITORY='o/n@sha256:x,k=v' -- "${build[@]}"
+check "a repository name holding @ , = : the command runs unchanged" \
+  "$(is "$(cat "$work/csvrepo.log" 2>/dev/null)" "$(printf '%s\n' "${build[@]:1}")")" \
+  "docker got $(tr '\n' ' ' <"$work/csvrepo.log" 2>/dev/null)"
+check "it prints one line naming that value" \
+  "$(printed csvrepo "worker-image.sh: no registry cache, so every step builds: GITHUB_REPOSITORY is 'o/n@sha256:x,k=v', not <owner>/<name>")" \
+  "stdout $out"
 
 if [ "$failed" -eq 0 ]; then
   echo "worker-image.test.sh: passed"
