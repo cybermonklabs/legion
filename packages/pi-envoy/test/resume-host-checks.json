@@ -1,0 +1,177 @@
+{
+  "version": 2,
+  "contractRevisions": { "spec": 17, "verification": 21, "plan": 20 },
+  "executionOwner": "External verification freezes and formats the source, supplies all three integrated compiled binaries, and records executed commands and results separately. This manifest is an execution contract, not a passing result.",
+  "sourceContract": {
+    "plugins": "The proof files and both plugin entries at this checkout's frozen head, based on bcd9204d73a3e72e7c56013f756f9040f47d7d95; source-manifest.json records their exact bytes before and after each cell.",
+    "publishedReducerHead": "d9546cb5bee8407c981c8f4bac2a525d76842eaa",
+    "frozenReaderReference": "59f2fc77d7434bbffe4e0c40aa268574a9c66789",
+    "frozenHostProtocol": "External integrated-source input: scripts/build-resume-host.ts, test/session/resume-host-trace.ts and test/session/resume-tail-observer.ts under LEGION_TEST_OMP_SOURCE/packages/coding-agent. The wire and hold contract is packages/pi-envoy/test/resume-host-contract.ts at this frozen plugin head.",
+    "rule": "Birth, preparation, partial and full launches load the same exact frozen plugin modules and the unchanged last observer. No child imports a source SDK runtime. Spec v17 R6/R9 and Verification v21 govern this proof. R8's Redis writer barrier and bounded directory deletion belong to the storage implementation."
+  },
+  "requiredInputs": {
+    "LEGION_PLUGIN_WORKSPACE": "Absolute formatted frozen Legion checkout containing these proof files and both actual plugins.",
+    "LEGION_TEST_OMP": "Actual compiled proof CLI from the integrated reader/reducer source, built by scripts/build-resume-host.ts.",
+    "LEGION_TEST_OMP_SHA256": "SHA-256 of that proof executable from the parent's build manifest; checked before birth.",
+    "LEGION_TEST_OMP_ORDINARY": "Ordinary compiled CLI from the identical integrated source and native set, built by scripts/build-binary.ts. Required by both transparency lanes.",
+    "LEGION_TEST_OMP_ORDINARY_SHA256": "SHA-256 of the ordinary executable, checked before its transparency lives.",
+    "LEGION_TEST_OMP_LATE_ADMISSION": "Actual compiled CLI from the identical integrated source, built by scripts/build-resume-host.ts --late-admission. Used only by the late-admission semantic control.",
+    "LEGION_TEST_OMP_LATE_ADMISSION_SHA256": "SHA-256 of the late-admission executable, checked before its control birth.",
+    "LEGION_TEST_OMP_SOURCE": "Exact integrated source checkout used for the binaries, including generated SDK exports, installed source dependencies, native inputs and test/session/resume-tail-observer.ts. Only the outer SQL adapter loads the real source storage API.",
+    "LEGION_TEST_OMP_SOURCE_SHA": "Integrated source commit recorded by the external build, not a reducer-only commit.",
+    "LEGION_TEST_NATS_URL": "Real isolated NATS for this run. Core NATS suffices for the existing injected-relay transport. No live listener, daemon, Dispatch, credentials or session store is used.",
+    "LEGION_RESUME_PROOF_OUTPUT": "Fresh owned artifact root under /legion/scratch/tmp. All six cell directories must be under the same root for accounting. Do not reuse a root for unrelated runs.",
+    "LEGION_TEST_LOCK_FILE": "Parent's shared external verification lock; hold it across the complete command, including control children.",
+    "LEGION_TEST_MEMORY_RUNNER": "Absolute existing external memory-runner.sh supplied by the parent. It checks memory after locking, refuses below 3000 MiB with exit 75 and preserves command status. No local retry after refusal.",
+    "TMPDIR": "Private external-run directory under /legion/scratch/tmp; TMP and TEMP name it too.",
+    "XDG_CACHE_HOME": "Private cache directory under /legion/scratch/tmp, including each binary's native cache.",
+    "BUN_INSTALL_CACHE_DIR": "Private Bun cache under /legion/scratch/tmp. No install is part of a proof command.",
+    "runtime": "Bun 1.4.4 with the frozen workspace dependencies already installed; a linux-x64 glibc worker able to load the parent's genuine native addon. The rare stall scenario needs the real host's Python eval kernel, python3 and /bin/sleep, as the existing WARM_CELL/warmedWedge fixture does."
+  },
+  "postgresInputs": {
+    "LEGION_TEST_RESUME_PG_DSN_FILE": "Test-owned 0600 file naming an empty disposable PostgreSQL database collated en_US.UTF-8. Never read OMP_SESSION_SQL_DSN_FILE or copy a live session database.",
+    "LEGION_TEST_RESUME_PG_DISPOSABLE": "Must equal 1. The outer adapter checks the empty public schema and collation before the actual host creates its normal tables.",
+    "configuration": "Each child reads session.storage: sql and session.sql.dsnFile from its own config.yml. The adapter creates a private SQLite database or writes the supplied disposable PostgreSQL DSN to its own 0600 file. No session-store environment variable or invented CLI storage flag is used.",
+    "maximumDatabase": "Keep any disposable database below 2 GiB on a shared issue server. All verification belongs to the parent's external Job."
+  },
+  "contextEquivalenceInputs": {
+    "LEGION_RESUME_CONTEXT_EQUIVALENCE": "Equal to 1 only in the two live/RPC context equivalence commands, whose no-compaction arms alone negotiate RPC protocol v2 and write under <LEGION_RESUME_PROOF_OUTPUT>/context-equivalence/<backend>-<n>MiB. Every other command leaves it unset and keeps protocol v1 and its own output paths.",
+    "LEGION_TEST_OMP_RPC_DECODER": "Absolute path of the packet's bundled rpc-frame.js, built from packages/coding-agent/src/modes/rpc/rpc-frame.ts of LEGION_TEST_OMP_SOURCE. Only the outer test imports it; no host child loads it.",
+    "LEGION_TEST_OMP_RPC_DECODER_SHA256": "SHA-256 of that module from the packet's decoder binding, checked before the import.",
+    "LEGION_TEST_OMP_RPC_DECODER_SOURCE_SHA256": "SHA-256 of the rpc-frame.ts that binding names, checked against that file in LEGION_TEST_OMP_SOURCE. The module must also export RpcFrameDecoder with MAX_RPC_FRAME_BYTES 1048576 and MAX_RPC_REASSEMBLED_BYTES 67108864."
+  },
+  "build": {
+    "cwd": "$LEGION_TEST_OMP_SOURCE/packages/coding-agent",
+    "commands": [
+      "CROSS_TARGET=linux-x64 bun scripts/build-binary.ts",
+      "CROSS_TARGET=linux-x64 bun scripts/build-resume-host.ts",
+      "CROSS_TARGET=linux-x64 bun scripts/build-resume-host.ts --late-admission"
+    ],
+    "note": "All three overwrite dist/omp-linux-x64. The parent preserves each executable and SHA-256 before the next build. These are the actual CLI, generators, native embeds and normal compile settings; only proof builds inject the documented wrappers. No build is run by a test."
+  },
+  "commandWrapper": "proof_check() { (cd \"$LEGION_PLUGIN_WORKSPACE/packages/pi-envoy\" && env -u OMP_SESSION_STORAGE -u OMP_SESSION_SQL_DSN_FILE -u OMP_SESSION_SQL_DSN -u OMP_SESSION_SQL_CREATE_TABLE -u OMP_SESSION_EXCLUSIVE -u PI_CODING_AGENT_SESSION_DIR -u OMP_TEST_RESUME_HOST_TRACE -u OMP_TEST_RESUME_PREFIX_GATE_URL flock \"$LEGION_TEST_LOCK_FILE\" bash \"$LEGION_TEST_MEMORY_RUNNER\" \"$@\" < /dev/null); }",
+  "checks": [
+    {
+      "name": "HTTP and shared harness regressions",
+      "command": "proof_check bun test --preload @legion/test-fixtures/row-deadline --timeout 360000 test/resume-host-rpc.test.ts test/resume-host-coverage.test.ts ../pi-shared/test/serve-standin.test.ts ../pi-shared/test/omp-harness.test.ts",
+      "expectedExit": 0
+    },
+    {
+      "name": "Existing two-active-plugin relaunch regression",
+      "command": "proof_check bun test --preload @legion/test-fixtures/row-deadline --timeout 360000 ../pi-legion/extensions/legion-phase-stall-omp.test.ts -t 'a finished role relaunched over its transcript is reminded of nothing'",
+      "expectedExit": 0
+    },
+    {
+      "name": "Independent actual producer families and held old-attempt fence",
+      "command": "proof_check env -u LEGION_RESUME_NEGATIVE_CONTROL LEGION_RESUME_PROOF=1 LEGION_RESUME_BACKEND=file bun test --preload @legion/test-fixtures/row-deadline --timeout 360000 test/resume-real-host-omp.test.ts -t 'real compiled host producer families'",
+      "expectedExit": 0
+    },
+    {
+      "name": "Images, folded-card wake, interrupted held notices and rare producers",
+      "command": "proof_check env -u LEGION_RESUME_NEGATIVE_CONTROL LEGION_RESUME_PROOF=1 LEGION_RESUME_BACKEND=file bun test --preload @legion/test-fixtures/row-deadline --timeout 360000 test/resume-real-host-rare-omp.test.ts",
+      "expectedExit": 0
+    },
+    {
+      "name": "Undeclared-reader admission before every real startup callback",
+      "command": "proof_check env -u LEGION_RESUME_NEGATIVE_CONTROL LEGION_RESUME_PROOF=1 LEGION_RESUME_BACKEND=file bun test --preload @legion/test-fixtures/row-deadline --timeout 360000 test/resume-host-late-admission.test.ts",
+      "expectedExit": 0
+    },
+    {
+      "name": "Ordinary/proof binary transparency, partial and full lanes",
+      "command": "proof_check env -u LEGION_RESUME_NEGATIVE_CONTROL LEGION_RESUME_PROOF=1 LEGION_RESUME_BACKEND=file bun test --preload @legion/test-fixtures/row-deadline --timeout 360000 test/resume-real-host-omp.test.ts -t 'ordinary/proof binary transparency'",
+      "expectedExit": 0,
+      "note": "Both actual binaries run on reset copies of the same source transcript/private state. Actual driver observations require trace and gate variables absent, not empty. Provider requests, external effects, restoration and observations must match exactly."
+    },
+    {
+      "name": "All 270 actual compiled-host records",
+      "command": "proof_check env -u LEGION_RESUME_CELL -u LEGION_RESUME_NEGATIVE_CONTROL LEGION_RESUME_PROOF=1 LEGION_RESUME_BACKEND=file bun test --preload @legion/test-fixtures/row-deadline --timeout 360000 test/resume-real-host-omp.test.ts -t 'all records '",
+      "expectedExit": 0,
+      "note": "Optional separate cell commands use LEGION_RESUME_CELL equal to a cell directory name, the same output root, and this exact test filter. All six are required."
+    },
+    {
+      "name": "270-record artifact accounting",
+      "command": "proof_check bun run test/resume-host-accounting.ts",
+      "expectedExit": 0,
+      "note": "Run after all six cells. Missing rows, records, id sets, counters, producer witnesses, canonical review posts or early/middle/final full-history comparisons fail."
+    },
+    {
+      "name": "SQLite 1/10/50 MiB actual host reads and full fallbacks",
+      "command": "proof_check env -u LEGION_RESUME_NEGATIVE_CONTROL LEGION_RESUME_PROOF=1 LEGION_RESUME_BACKEND=sqlite bun test --preload @legion/test-fixtures/row-deadline --timeout 360000 test/resume-real-host-omp.test.ts -t 'sqlite actual plugin storage reads'",
+      "expectedExit": 0
+    },
+    {
+      "name": "PostgreSQL 1/10/50 MiB actual host reads and full fallbacks",
+      "command": "proof_check env -u LEGION_RESUME_NEGATIVE_CONTROL LEGION_RESUME_PROOF=1 LEGION_RESUME_BACKEND=postgres bun test --preload @legion/test-fixtures/row-deadline --timeout 360000 test/resume-real-host-omp.test.ts -t 'postgres actual plugin storage reads'",
+      "expectedExit": 0
+    },
+    {
+      "name": "Five isolated semantic negative controls",
+      "command": "proof_check bun run test/resume-host-controls.ts",
+      "expectedExit": 0,
+      "childExpectedExits": [1, 1, 1, 1, 1],
+      "note": "The driver records exact child commands/statuses/logs and rejects import/setup failures. Required failure markers: CONTROL_PATH_FILE, CONTROL_HANDLED_FENCE, CONTROL_FOUR_ANSWERS, normal startup must not complete older history, FULL_HISTORY_BEFORE_FIRST_HOOK. The omission record must first admit under its same mutated module/declarations then hit a genuine fence; late admission must show a real hook before the actual prefix load ends with complete stored-byte coverage."
+    },
+    {
+      "name": "SQLite 1/10/50 MiB live/RPC v2 context digest equivalence",
+      "command": "proof_check env -u LEGION_RESUME_NEGATIVE_CONTROL LEGION_RESUME_CONTEXT_EQUIVALENCE=1 LEGION_RESUME_PROOF=1 LEGION_RESUME_BACKEND=sqlite bun test --preload @legion/test-fixtures/row-deadline --timeout 360000 test/resume-real-host-omp.test.ts -t 'sqlite actual plugin storage reads (1|10|50) MiB fixture (generate through|actual tail bytes|full fallback: no-compaction)'",
+      "expectedExit": 0,
+      "note": "Needs contextEquivalenceInputs. Generates the real 1, 10 and 50 MiB SQL fixtures as the SQLite matrix does, under context-equivalence/. Each complete-history arm of their no-compaction comparison negotiates RPC protocol v2 before its first get_state, asks get_messages once for the whole reply, reads it through the host's own RpcFrameDecoder, and requires the reply array's SHA-256, message count and byte count to equal the driver's digest of the live array. At 50 MiB the host may refuse a reply past its unchanged 64 MiB reassembly limit; the refusal is then kept with the refused reply's byte size, which must exceed that limit, and the live digest comparison still runs. Each arm's no-compaction.json contexts record the negotiated version, the harness path and SHA-256, the decoder source and module SHA-256, the reassembly limit, the reply's chunk count and byte length or the refusal, and the reply's byte size in every case: the declared length of a chunked reply, the UTF-8 length of the JSON text of a reply that fit one physical frame, or, for a refusal, get_messages' envelope with the refused command's id plus the live array's bytes."
+    },
+    {
+      "name": "PostgreSQL 1/10/50 MiB live/RPC v2 context digest equivalence",
+      "command": "proof_check env -u LEGION_RESUME_NEGATIVE_CONTROL LEGION_RESUME_CONTEXT_EQUIVALENCE=1 LEGION_RESUME_PROOF=1 LEGION_RESUME_BACKEND=postgres bun test --preload @legion/test-fixtures/row-deadline --timeout 360000 test/resume-real-host-omp.test.ts -t 'postgres actual plugin storage reads (1|10|50) MiB fixture (generate through|actual tail bytes|full fallback: no-compaction)'",
+      "expectedExit": 0,
+      "note": "Needs contextEquivalenceInputs and its own empty disposable database (postgresInputs). The same lane as the SQLite one above, on PostgreSQL."
+    },
+    {
+      "name": "Context-digest semantic control",
+      "command": "proof_check env LEGION_RESUME_NEGATIVE_CONTROL=context-digest LEGION_RESUME_PROOF=1 LEGION_RESUME_BACKEND=file bun test --preload @legion/test-fixtures/row-deadline --timeout 360000 test/resume-real-host-omp.test.ts -t 'context-digest semantic control'",
+      "expectedExit": 0,
+      "note": "Not one of the five isolated controls above. One ASCII letter of the oldest generated user message, before the 512 KiB tail, changes in the second complete-history arm only. Both arms must keep equal message and byte counts and complete stored-byte coverage, and the comparison must fail on 'the complete-history opens differ in their context digest'. The transcript the comparison found is then back byte for byte, and the same comparison of the exactly restored input must pass."
+    }
+  ],
+  "recordAccounting": {
+    "cadence": "Four actual user turns per logical hour, accepted person and shell-command deliveries, full canonical answer blocks and words, a real reviewed CLI write, phase records, and follow/stream-gap/notice/phase-timer activity every six hours. Cards can also start real agent-initiated turns. Compaction is every four logical hours through the real manager.",
+    "cells": [
+      { "days": 5, "cardsPerHour": 2, "cards": 240, "records": 30 },
+      { "days": 5, "cardsPerHour": 6, "cards": 720, "records": 30 },
+      { "days": 5, "cardsPerHour": 12, "cards": 1440, "records": 30 },
+      { "days": 10, "cardsPerHour": 2, "cards": 480, "records": 60 },
+      { "days": 10, "cardsPerHour": 6, "cards": 1440, "records": 60 },
+      { "days": 10, "cardsPerHour": 12, "cards": 2880, "records": 60 }
+    ],
+    "totalRequiredRecords": 270,
+    "maxEncodedUtf8BytesExclusive": 262144,
+    "admission": "Every scheduled record is reopened in a new actual host process and must remain partial through its first actual provider request. No missing record, omitted id set, absent metric or zero-witness family passes.",
+    "comparisons": "Early, middle and final cuts of every cell use an independent full-history copy with no resume records. After comparing actual requests/effects, each arm calls the real appendCompaction once at the same kept entry: the partial arm composes the prior record, while the full arm folds the original prefix from init. Their complete production-encoded records must be equal. These comparison compactions are restored away and never counted among the 270 scheduled cuts. Every scheduled cut records actual admission, startup, before_agent_start, context and provider-boundary observations.",
+    "warmup": "Owned real host turns grow the file beyond the host's 512 KiB first suffix window. Warmup and observer preparation compactions are outside the six logical-day cells and never replace a scheduled record."
+  },
+  "helperContracts": {
+    "omp-harness.ts": "Preserves mandatory RPC stdin as a pipe. Correlates command responses and prompt_result completion separately; a routed extension command is not considered finished. Supports after-plugin extensions, per-life callbacks/binaries, real process-death fixtures and storage-aware transcript/id access from get_state. A life given protocolV2 alone negotiates RPC protocol v2 before its first get_state, failing unless the host answers version 2, and passes each physical line of that child through a decoder made for it, so a chunked frame reaches its frame callback and its reply once, reassembled. Every other life keeps protocol v1 unchanged.",
+    "resume-host-driver.ts": "Imports shared structural types. At run time it imports only node built-ins, the pure resume-host-context-digest.ts and, as its one SDK import, the compiled host's own embedded AgentRegistry from @oh-my-pi/pi-coding-agent, never a second or source SDK. Registers its valid reducer and reads mandatory actual constructor counters. Fixes the fixture wall clock and ids without fake timers. Its cut action appends a real soft compaction retaining an existing entry or no entry. Its context-digest action finds the command's own session in that registry, checks every member it reads at run time, refuses a missing export, no or several live sessions under the id and a session that is streaming or compacting, and digests the session's existing live messages array in the serialization get_messages writes; that action has no second context reader and makes no provider call, history load or compaction. The driver supplies neither synthetic transcript entries nor reader answers.",
+    "resume-host-context-digest.ts": "Pure, importing node:crypto alone. The one SHA-256 of a whole message array as get_messages serializes it (JSON.stringify, brackets and commas included, hashed one element at a time), with its message count and UTF-8 byte count, which the driver takes of the live array and the outer proof of a parsed get_messages reply.",
+    "resume-host-fixture.ts rpcV2Transport": "Outer test only, in the context-equivalence lane alone. Imports the packet's bundled RpcFrameDecoder module after checking its SHA-256 and the SHA-256 of the integrated source's rpc-frame.ts, and requires its exports to keep MAX_RPC_FRAME_BYTES 1048576 and MAX_RPC_REASSEMBLED_BYTES 67108864. A fresh decoder serves each child; the fixture only notes the chunk count and byte length of each frame that decoder completes, and re-implements none of its chunk, length or UTF-8 checks.",
+    "resume-tail-observer.ts": "Unchanged frozen host observer, loaded last in birth/preparation/partial/full lives. Only preparation requests history explicitly. Normal measured lives do not.",
+    "resume-host-contract.ts": "Exact metadata event and real prefix-I/O hold contract from the frozen protocol. Every observer row and trace event carries exactly the host's partial, full, history and recovery load counters. Missing or unknown counters, and missing maps, are errors, never inferred zero.",
+    "resume-host-storage.ts": "Outer, unmeasured client of the exact integrated source's actual SqlSessionStorage API. Refreshes its own index before reading child-written paths. Writes comparison arms through real writeText/openWriter with complete-line 64 KiB parts. No physical JSONL walk is used for SQL.",
+    "prefixGate": "A separate owned loopback listener is required because the frozen seam accepts 127.0.0.1, localhost or ::1, whereas serveStandin uses a random 127/8 address. The held test requires a real load.held, zero duplicate-sensitive effects before load.end, one actual load and unchanged shell count. No hook or relay action is replayed.",
+    "fullFallbacks": "No compaction, no record, oversized record, older format, structurally unreadable record, unreadable compressed state, invalid decoded state and no usable compaction in the second half. All require complete-history coverage before effects. Raw counters distinguish initial full reads from suffix plus strict-admission prefix completion. Normal partial, fallback and hook cells start no recovery read, so each shows recovery 0.",
+    "fullFallbackContextOnly": "No-compaction and before-half controls may exceed the provider context budget and one 1 MiB RPC frame, so each complete-history arm compares the SHA-256 of its actual fully opened live message array as get_messages serializes it (JSON.stringify, brackets and commas included, hashed one element at a time), with the message count and the UTF-8 byte count beside it. Counts and bytes are compared before the digest; those three values are the whole context comparison, kept in the case's contexts evidence, and effects still compare exactly for every arm. The live/RPC equivalence lanes also ask each no-compaction arm of the 1, 10 and 50 MiB SQL fixtures, on RPC protocol v2, for its whole get_messages reply once and require its digest to equal the live one; at 50 MiB a refusal past the unchanged 64 MiB reassembly limit is kept with the refused reply's size instead. The context-digest control requires a one-character change of an old user message to fail on the digest and its exact restoration to pass. Normal replayable fixtures and no-record baselines compare real provider requests.",
+    "externalEffects": "Provider requests and accept/reply/publish bodies compare exactly. Real listener restoration compares roles, sessions, ownership topics and resume points, excluding only per-process liveness fields. Actual hook errors fail the proof.",
+    "stdin": "Only the outer Bun test/driver has DEVNULL. Every real RPC child retains its required pipe."
+  },
+  "artifacts": [
+    "inputs.json: binary SHA-256, integrated source id, actual entry/module paths and hashes, observer/driver/input hashes, optional committed PNG hash",
+    "source-manifest.json: frozen plugin/shared/client/contracts source hashes before and after each multi-day cell",
+    "host.jsonl, observer.jsonl, driver.jsonl: actual host and observer observations; transparency host.jsonl must remain empty",
+    "producer-witnesses.json: independently produced pre-cut ids absent from carried raw bodies",
+    "compactions.jsonl: one admitted row per scheduled cut with its complete production-encoded record, recalculable UTF-8/base64 byte counts, cadence, complete review posts and actual host observations",
+    "270-record-accounting.json: all six cells, 270 unique scheduled compactions and maximum encoded UTF-8 size per cell",
+    "*-comparison.json, held-prefix-comparison.json, transparency.json: independent request/effect/order evidence",
+    "*-input.jsonl: exact owned generated comparison inputs, retained outside every measured manager for inspection of prefix witnesses and raw carried bodies",
+    "storage-measurement.json and fallback JSON: actual backend bytes, fetched part rows/bytes and complete-history coverage",
+    "context-equivalence/<backend>-<n>MiB/no-compaction.json contexts, and *-contexts.json where two digests differed: each arm's live digest and covered stored bytes; in the equivalence lanes also the negotiated protocol version, harness path and SHA-256, decoder source and module SHA-256, reassembly limit, the reply's digest with its chunk count and byte length, or the host's refusal, and the reply's byte size, sent or refused",
+    "negative-controls.json and control-*.log: exact commands, real statuses and intended semantic failures"
+  ],
+  "verificationStatus": "Source contract only. Build, test, typecheck, lint, format, runtime measurements and the 270-record result require separately recorded external commands and evidence."
+}

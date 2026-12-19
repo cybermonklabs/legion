@@ -1,4 +1,5 @@
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
+import { ENVOY_MESSAGE } from "@legion/pi-shared/envoy-notice";
 import type {
   MessageRendererTheme,
   MessageRenderOptions,
@@ -68,5 +69,5 @@ function renderEnvoyMessage(
 }
 
 export function registerEnvoyMessageRenderer(pi: Pick<PiApi, "registerMessageRenderer">): void {
-  pi.registerMessageRenderer("envoy-message", renderEnvoyMessage);
+  pi.registerMessageRenderer(ENVOY_MESSAGE, renderEnvoyMessage);
 }

@@ -15,6 +15,8 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - The steps every host takes alike: a person's turn from Dispatch, the live view's session side, the commit trailers and the role skills.
 
+- The session reducers through which both plugins read a session's history: bounded state a compaction's resume record stores, in place of a walk of the whole transcript.
+
 - The harness both plugins' tests share, which runs them on a real Oh My Pi host.
 
 ## The interface between the plugins
@@ -45,6 +47,8 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
   Each community skill it names, one a role loads but its release keeps for a person's command, loses its `disable-model-invocation` line in that row's copy, since no person types in a role.
 
+- Fresh evaluations of one installed plugin release share its temporary skill resources (`src/process-resources.ts`), which one cleanup removes at host exit, so a consumer that stops leaves another session's discovery paths valid.
+
 - A module claude-envoy bundles imports Oh My Pi as types only: that host has none.
 
 - The session and role commit trailers come from a jj config overlay, never from the role, and a failure gives no trailer rather than a wrong one.
@@ -53,6 +57,10 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - During a worker's declared wait, the phase reminder stays quiet only while the daemon's owed answer names that wait and the session has had no news of it: news ends the quiet whether or not its report reached the daemon, and news the session could not send is kept and sent after a relaunch.
   A tool call written as text still gets its correction during the wait, with no completion ask, and the architect's notice names that cause rather than an unanswered completion.
+
+- A session reducer answers only from what its bounded state holds: a read that needs more, a key the fixed-size omitted-key filter (`src/dropped-keys.ts`) may hold or a position inside a dropped timestamp span included, throws the host's history fence, and the caller loads the older entries and reads again.
+  A false positive of the filter costs a full read, never an answer from a shorter history.
+  A reducer's fence says the bound left the history out by design (`pastBound`), unless the state or the entries the caller holds do not match.
 
 ## Build and deploy
 

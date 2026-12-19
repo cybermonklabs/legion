@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { settled } from "@legion/test-fixtures/wait";
 import { type Cleanup, serveStandin } from "./omp-harness";
 
 const cleanup: Cleanup = [];
@@ -67,3 +68,47 @@ test.skipIf(process.platform !== "linux")(
     expect(answered).toEqual(["/v1/interests/subscribe"]);
   }
 );
+
+test("the resume stand-in dates actual replies on its logical listener clock without changing bodies", async () => {
+  let now = Date.parse("2026-12-01T00:00:00.000Z");
+  const { base, requests } = serveStandin(
+    cleanup,
+    (_url, body) => Response.json({ received: body }, { headers: { "x-preserved": "yes" } }),
+    { responseHeaders: () => ({ Date: new Date(now).toUTCString() }) }
+  );
+  const first = await fetch(`${base}/first`, { method: "POST", body: '{"number":1}' });
+  expect(first.headers.get("date")).toBe(new Date(now).toUTCString());
+  expect(first.headers.get("x-preserved")).toBe("yes");
+  expect(await first.json()).toEqual({ received: { number: 1 } });
+  now += 60_000;
+  const second = await fetch(`${base}/second`, { method: "POST", body: '{"number":2}' });
+  expect(second.headers.get("date")).toBe(new Date(now).toUTCString());
+  expect(await second.json()).toEqual({ received: { number: 2 } });
+  expect(requests).toEqual([
+    { path: "/first", body: { number: 1 } },
+    { path: "/second", body: { number: 2 } },
+  ]);
+});
+
+test("a held stand-in reply reads the listener clock when the actual reply completes", async () => {
+  const held = Promise.withResolvers<void>();
+  const received = Promise.withResolvers<void>();
+  let at = "Tue, 01 Dec 2026 00:00:00 GMT";
+  const { base } = serveStandin(
+    cleanup,
+    async () => {
+      received.resolve();
+      await settled("the held stand-in handler to be released", held.promise);
+      return Response.json({ complete: true });
+    },
+    { responseHeaders: () => ({ Date: at }) }
+  );
+  cleanup.push(async () => held.resolve());
+  const response = fetch(`${base}/held`);
+  await settled("the held request to reach the stand-in", received.promise);
+  at = "Tue, 01 Dec 2026 00:01:00 GMT";
+  held.resolve();
+  const actual = await settled("the held reply", response);
+  expect(actual.headers.get("date")).toBe(at);
+  expect(await actual.json()).toEqual({ complete: true });
+});

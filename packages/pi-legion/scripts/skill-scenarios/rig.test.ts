@@ -4663,8 +4663,6 @@ export default function routeProbe(pi) {
         }
       })();
       expect(control.off.length).toBeGreaterThan(0);
-      // A listing that read nothing passes no reading: OpenAI's catalog at the pin is 79 models, and
-      // the control lists and holds as many as the file does.
       expect(gpt.read.listed.length).toBeGreaterThanOrEqual(70);
       expect({
         listed: gpt.read.listed.length,

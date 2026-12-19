@@ -1792,6 +1792,72 @@ describe("gaps", () => {
     expect(gaps).toEqual([]);
   });
 
+  // A session whose process dies right after a frame told it of a replaced stream comes back
+  // from what it persisted. A snapshot still naming the old stream would make the next answer,
+  // which names the new one, tell the same replacement a second time.
+  const answerOn = (stream: string): DeliveryAnswer => ({
+    mode: "consumer",
+    subject: deliverSubject(SESSION),
+    stream_id: stream,
+    gap: false,
+  });
+  const savedSnapshot = (persisted: readonly ConsumerDeliverySnapshot[]) => {
+    const saved = persisted.at(-1);
+    if (saved === undefined) throw new Error("the delivery persisted no snapshot");
+    return saved;
+  };
+
+  test("a replacement told by a frame already written is persisted with its answer, and a restart from it tells nothing", () => {
+    const { delivery, gaps, handed, replies, persisted, clock } = setup({
+      ledger: { delivered: (identity) => identity.event_id === "evt-1" },
+    });
+    delivery.restore({ resume: { stream_id: "stream-old", seq: 9 }, follows: {} });
+    delivery.registration();
+
+    delivery.receive(relay({ seq: 1, streamID: "stream-new", gap: true, reply: "_INBOX.1" }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap", "stream_recreated"]);
+    expect(handed).toEqual([]);
+    expect(repliesTo(replies, "_INBOX.1")).toEqual(["received", "done"]);
+    expect(persisted).toEqual([{ resume: { stream_id: "stream-new", seq: 1 }, follows: {} }]);
+
+    const restarted = setup({ clock });
+    restarted.delivery.restore(savedSnapshot(persisted));
+    expect(restarted.delivery.registration().resume).toEqual({ stream_id: "stream-new", seq: 1 });
+    restarted.delivery.answered(answerOn("stream-new"));
+    restarted.delivery.receive(relay({ seq: 2, streamID: "stream-new" }));
+
+    expect(restarted.gaps).toEqual([]);
+    expect(seqs(restarted.handed)).toEqual([2]);
+  });
+
+  test("a replacement told by a frame still held is persisted below that frame, and a restart from it tells nothing", () => {
+    const { delivery, gaps, handed, persisted, state, clock } = setup();
+    // The host is still writing the frame when the process dies.
+    state.deliver = () => new Promise<void>(() => undefined);
+    delivery.restore({ resume: { stream_id: "stream-old", seq: 9 }, follows: {} });
+    delivery.registration();
+
+    delivery.receive(relay({ seq: 3, streamID: "stream-new", reply: "_INBOX.3" }));
+    // A redelivery of the held frame and the frame behind it tell nothing, so they persist nothing.
+    delivery.receive(relay({ seq: 3, streamID: "stream-new", delivered: 2, reply: "_INBOX.3b" }));
+    delivery.receive(relay({ seq: 4, streamID: "stream-new", reply: "_INBOX.4" }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["stream_recreated"]);
+    expect(seqs(handed)).toEqual([3]);
+    // The persisted point names the new stream and stays below the frame the host still holds.
+    expect(persisted).toEqual([{ resume: { stream_id: "stream-new", seq: 2 }, follows: {} }]);
+
+    const restarted = setup({ clock });
+    restarted.delivery.restore(savedSnapshot(persisted));
+    expect(restarted.delivery.registration().resume).toEqual({ stream_id: "stream-new", seq: 2 });
+    restarted.delivery.answered(answerOn("stream-new"));
+    restarted.delivery.receive(relay({ seq: 3, streamID: "stream-new", delivered: 2 }));
+
+    expect(restarted.gaps).toEqual([]);
+    expect(seqs(restarted.handed)).toEqual([3]);
+  });
+
   // A restore, or a loss that keeps the stream's id, takes the stream's sequences back under the
   // session's resume point, and the listener answers a point past the stream's end `gap: true` at
   // every registration, wherever the consumer starts. The answer lowers the point to the
@@ -1918,5 +1984,50 @@ describe("persisting the snapshot", () => {
     delivery.setFollowed([AGENT, ISSUE_TOPIC]);
 
     expect(delivery.snapshot().follows).toEqual({ [ISSUE_TOPIC]: T0 });
+  });
+});
+
+// A ledger restored from a bounded record answers a frame that record left out with a promise
+// (`DeliveryLedger.delivered`). The frame waits for the answer at the head of the queue and is
+// handed to the host at most once, after it.
+describe("a frame the ledger answers only after a load", () => {
+  const ticks = async () => {
+    for (let tick = 0; tick < 8; tick += 1) await Promise.resolve();
+  };
+
+  for (const [written, handedAfter, answered] of [
+    [false, [1, 2], ["received"]],
+    [true, [2], ["received", "done"]],
+  ] as const) {
+    test(`waits for the answer, and is ${written ? "answered done" : "handed once"} when it says ${written ? "written" : "not written"}`, async () => {
+      const answer = Promise.withResolvers<boolean>();
+      const { delivery, handed, replies } = setup({
+        ledger: { delivered: (frame) => (frame.event_id === "evt-1" ? answer.promise : false) },
+      });
+      delivery.receive(relay({ seq: 1, reply: "_INBOX.later" }));
+      delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
+      await ticks();
+      expect(seqs(handed)).toEqual([]);
+      expect(repliesTo(replies, "_INBOX.later")).toEqual(["received"]);
+
+      answer.resolve(written);
+      await ticks();
+      expect(seqs(handed)).toEqual([...handedAfter]);
+      expect(repliesTo(replies, "_INBOX.later")).toEqual([...answered]);
+    });
+  }
+
+  test("goes back to the stream when the answer cannot be read, and the next frame goes on", async () => {
+    const answer = Promise.withResolvers<boolean>();
+    const { delivery, handed, replies } = setup({
+      ledger: { delivered: (frame) => (frame.event_id === "evt-1" ? answer.promise : false) },
+    });
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.later" }));
+    delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
+    answer.reject(new Error("the session's entries could not be read"));
+    await ticks();
+
+    expect(repliesTo(replies, "_INBOX.later")).toEqual(["received", "nak"]);
+    expect(seqs(handed)).toEqual([2]);
   });
 });

@@ -15,6 +15,7 @@ import {
   STARTUP_TURN_CAP_MS,
   STARTUP_TURN_POLL_MS,
   startupTurnCap,
+  unreadCards,
 } from "./card-wake";
 
 // The Legion controller's start message is its session's first turn however slowly the pod
@@ -134,6 +135,8 @@ describe("the start-turn mark holds the startup wake until a fact clears it, or 
       startupTurn: () => ({ session: "ses_own", sentAt }),
       isOwnSession: (session) => session === "ses_own",
       startupTurnCapMs: TEST_CAP_MS,
+      unreadCards: (host, cards, owed) =>
+        unreadCards(host.sessionManager.getBranch?.() ?? [], cards, owed),
     });
     const context: CardWakeContext = {
       isIdle: () => true,
@@ -142,7 +145,7 @@ describe("the start-turn mark holds the startup wake until a fact clears it, or 
         timers.push(callback);
         delays.push(delayMs);
       },
-      sessionManager: { getBranch: () => [] },
+      sessionManager: { getBranch: () => [], getEntries: () => [] },
     };
     // The checks the wake arms over `ms` of the fake clock, run one poll apart: each holds and
     // arms the next read a poll later.

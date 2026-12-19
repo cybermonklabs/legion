@@ -66,6 +66,20 @@ export async function keepParseCache(kept: string, home: string): Promise<void> 
   }
 }
 
+/**
+ * Once one build of Oh My Pi has stopped in `home`, before another starts there: keeps `home`'s
+ * file as that build's kept file `from` (`keepParseCache`), then gives `home` a copy of the next
+ * build's kept file `to` in its place (`seedParseCache`), so neither build reads an answer the
+ * other wrote.
+ */
+export async function switchParseCache(from: string, to: string, home: string): Promise<void> {
+  await keepParseCache(from, home);
+  const file = path.join(home, PARSE_CACHE);
+  // SQLite would replay the earlier build's log into the copy that replaces the file.
+  for (const written of [file, `${file}-wal`, `${file}-shm`]) await rm(written, { force: true });
+  await seedParseCache(to, home);
+}
+
 /** How many answers the kept file `kept` holds: 0 where there is none. */
 async function keptAnswers(kept: string): Promise<number> {
   if (!(await exists(kept))) return 0;

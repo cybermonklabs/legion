@@ -3,7 +3,7 @@ import { expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import * as path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { keepParseCache, seedParseCache } from "./omp-parse-cache";
+import { keepParseCache, seedParseCache, switchParseCache } from "./omp-parse-cache";
 
 const fresh = temporaryDirectories("omp-parse-cache");
 
@@ -93,6 +93,26 @@ test("the answers in a writer's log are kept, and a HOME with no answers keeps n
   const next = fresh();
   await seedParseCache(other, next);
   expect(existsSync(cacheOf(next))).toBe(false);
+});
+
+// Catches: a HOME that moves to another build keeping the first build's answers, or losing them,
+// so one build's kept file holds another's; or the first build's log left beside the copy, which
+// SQLite would replay into it.
+test("a HOME that moves to another build keeps its answers as the first build's and starts from the next build's", async () => {
+  const first = path.join(fresh(), "first.parse-cache.db");
+  const next = path.join(fresh(), "next.parse-cache.db");
+  await keepParseCache(next, homeWith(["x"]).home);
+  // Left open, as a killed build leaves its file, until every read below is done.
+  const open = homeWith(["a", "b"], { close: false });
+  expect(existsSync(`${cacheOf(open.home)}-wal`)).toBe(true);
+
+  await switchParseCache(first, next, open.home);
+
+  expect(existsSync(`${cacheOf(open.home)}-wal`)).toBe(false);
+  expect(read(first).keys).toEqual(["a", "b"]);
+  expect(read(cacheOf(open.home))).toEqual({ keys: ["x"], version: 3 });
+  expect(read(next).keys).toEqual(["x"]);
+  open.database.close();
 });
 
 test("concurrent keepers cannot replace a fuller snapshot with a shorter one", async () => {

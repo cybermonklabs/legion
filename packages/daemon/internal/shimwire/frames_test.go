@@ -306,10 +306,10 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 	}
 }
 
-// The prompt_result lines the pinned Oh My Pi actually writes, with the members, and except where
-// a case says otherwise their order, as its own schema declares them (`PromptResultEvent { type,
-// id?, agentInvoked, status, error?: PromptError, sessionSettled }`, `PromptError { message,
-// provider?, model?, httpStatus?, retryable, code? }`, read in
+// The prompt_result lines the pinned Oh My Pi actually writes, with the members these cases use,
+// and except where a case says otherwise their order, from its schema (`PromptResultEvent { type,
+// id?, agentInvoked, status, error?: PromptError, sessionSettled }` and the failure fields preserved
+// here: `PromptError { message, provider?, model?, httpStatus?, retryable, code? }`, read in
 // packages/coding-agent/src/modes/rpc/wire/frames.ts of cybermonklabs/oh-my-pi at the pinned tag).
 // The daemon reads the result status as well as the delivery and error fields. An absent status
 // remains distinct from a completed turn.

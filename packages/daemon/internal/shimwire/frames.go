@@ -926,10 +926,10 @@ type PromptResult struct {
 	TurnSequence uint64       `json:"turnSequence,omitempty"`
 }
 
-// PromptError is how a prompt's work failed, as the pinned Oh My Pi declares it: `{message,
-// provider?, model?, httpStatus?, retryable, code?}`, the "Failure detail for a `prompt_result`
-// with `status: \"error\"`" (`RpcPromptError` in packages/coding-agent/src/modes/rpc/rpc-types.ts
-// of cybermonklabs/oh-my-pi at the pinned tag). Oh My Pi writes it for a prompt
+// PromptError preserves a failed prompt's reason, identity and retry metadata across this transport:
+// `{message, provider?, model?, httpStatus?, retryable, code?}`, from `RpcPromptError` in
+// packages/coding-agent/src/modes/rpc/rpc-types.ts of cybermonklabs/oh-my-pi at the pinned tag.
+// Oh My Pi writes it for a prompt
 // whose last assistant message ended with stopReason "error" — a provider request its own retries
 // could not get through, where Retryable says it may still succeed later — and for one it failed
 // outright before any turn.
@@ -952,10 +952,9 @@ type PromptResult struct {
 // PromptResult event. The daemon distinguishes failures by Code, not Message:
 // CodeSessionBusy is the agent's busy answer, and supervise's providerErrored decides on
 // HTTPStatus and Code: a `cyber_policy` failure clears whatever its status, and a
-// `cost_cap` one is named as the cause. Every member is modelled, read or not, so the frame
-// survives this package whole, the way every other frame does. A decode that kept only what
-// today's reader wants would quietly drop the class, the provider, the model and the status
-// behind a failure from anything that re-encodes it.
+// `cost_cap` one is named as the cause. Keeping these fields across re-encoding avoids dropping
+// the class, the provider, the model or the status behind a failure just because today's reader
+// does not use them. The host's optional `route` and `retryAtMs` fields are not preserved here.
 type PromptError struct {
 	Message    string `json:"message"`
 	Provider   string `json:"provider,omitempty"`

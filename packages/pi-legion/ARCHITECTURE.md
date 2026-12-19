@@ -16,6 +16,9 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 - `preload/`: the Bun preload a microVM pod's worker shim names by path, so the agent's process is not dumpable before its own code runs and no command it runs can act as it through ptrace.
   The shim cannot set this itself, since an exec makes a process dumpable again.
 
+- The session reducers (`src/session-reducers.ts`): the entry's readers of a session's history, for the phase stall, the workspace notice and the controller's records, declared to the host.
+  The controller's reducer keeps bounded message identities, anchored re-read text and the closed-record cursor; the context hook reads it on its own session manager without walking the raw branch.
+
 ## Invariants
 
 - In a Legion session the entry exits, which the daemon sees as a failed launch, when no pi-envoy is loaded, the loaded one speaks another interface version, or the pre-split package is still installed: every role claims through pi-envoy.
@@ -26,6 +29,8 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 - A Legion session's skills are its row of `packages/pi-shared/src/role-skills.json`, with no profile selection, and pi-shared's model-invocation policy applied.
 
 - The controller works no checkout, so the daemon sends its default repository's skills with its registration, and the entry serves them beside its row.
+
+- Fresh evaluations of one installed plugin release share its row collections and repository skill files, and `@legion/pi-shared/process-resources` removes them once at host exit, so a session's shutdown removes no surviving consumer's skills.
 
 - The daemon-launched controller's role owns its configured Slack-channel interests, so they follow its claim across relaunches rather than outlive the role as the session's own.
 

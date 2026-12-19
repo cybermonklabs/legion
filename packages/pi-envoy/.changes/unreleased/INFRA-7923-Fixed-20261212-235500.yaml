@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The role-claim bridge no longer owns factories that failed initialization, never started,
+    or finished shutting down. Stopped sessions still refuse late role claims and subscriptions
+    without retaining the live factory, and unmatched sessions still reach a live fallback.
+    Checkout loads of one installed release share their filtered skill directory and host-exit cleanup.
+time: 2026-12-12T23:55:00Z
+custom:
+    Issue: INFRA-7923

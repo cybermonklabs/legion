@@ -1,0 +1,30 @@
+kind: Changed
+body: |-
+    The replay ledger, card times, card reads and held notices that a compaction stores for a
+    resumed session no longer grow with the session's length.
+    The replay ledger keeps its newest 128 records and written cards (16 KiB at most). It puts each
+    older one younger than 72 hours into one of nine time slices of 9 hours, each a 2 KiB filter,
+    and drops a slice once every entry it can hold is 72 hours old. A frame a slice may hold, or a
+    written card that a dropped record may name, waits for one load of the session's whole history,
+    and then the ledger answers from every entry. The delivery never treats such a frame as unseen
+    before that load. A new `state` read gives the newest replay state alone and never needs the
+    session's history.
+    Card times keep one row of each card event younger than 72 hours, the delivery, ledger time or
+    card time its reads take, up to 1,536 events, and forget an older event. The two replayed
+    Legion sessions held at most 996 such events at a compaction, so a card shown again within 72
+    hours answers from that row, with no load of the session's history and no record built from
+    every entry. Past 1,536, the oldest events go to time slices like the ledger's.
+    Card reads keep the newest 64 card ids (8 KiB at most) and every card id shown in the same kind
+    of time slices, forgotten once 72 hours old, because the stream keeps a message 72 hours and so
+    shows a card again only within them. The 72 hours count back from the record's time, or from
+    the newest message before its cut when that is earlier, so a record built after an idle gap
+    still knows the cards the resumed session can show again. Held notices keep the newest 16
+    handed notice ids and a 1 KiB filter of older ones; a notice held again whose id the filter may
+    hold is read from the whole history, never taken as handed.
+    A record built on the previous record that could differ from one built from every entry (an
+    event past card times' cap or a notice met again after a bound dropped it) is refused, so the
+    host builds that record from every entry. Reducer versions: replay ledger 3, card times 4,
+    card reads 3, held notices 3.
+time: 2026-12-19T12:00:00Z
+custom:
+    Issue: INFRA-7923

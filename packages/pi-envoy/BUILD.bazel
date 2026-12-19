@@ -27,11 +27,12 @@ _PACK_DATA = _PACKAGE + [
 _PACKS = ["//:bun_install_inputs"]
 
 # Inputs shared by the package's tests and typecheck: the pack's inputs, the test helpers of
-# pi-shared and envoy-client, contracts' fixtures, the script the prepack test packs with, and
-# the daemon's prompts.
+# pi-shared and envoy-client, pi-legion's stall-watchdog fixture, contracts' fixtures, the script
+# the prepack test packs with, and the daemon's prompts.
 _TEST_DATA = _PACK_DATA + [
     "//packages/contracts:reads_pi_envoy",
     "//packages/daemon/internal/prompts:markdown",
+    "//packages/pi-legion:tree",
     "//packages/pi-shared:test_support",
     "//scripts/e2e/lib:pack-plugin.sh",
 ]
@@ -81,6 +82,10 @@ _DELIVERY_OMP = [
 # Oh My Pi lanes', with LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts
 # under the runner's Docker. That daemon is outside the sandbox's mounts, so the target runs outside
 # it, as every target that uses Docker does.
+# extensions/session-reducer-copies-omp.test.ts, which runs the pinned Oh My Pi that LEGION_TEST_OMP
+# names, bundles pi-legion's sources from the copy, and a bundle that has no packed manifest counts
+# its daemon API contract from the checkout's released-contracts.json
+# (packages/contracts/src/daemon-contract.ts), so the copy holds those fixtures too.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -89,7 +94,9 @@ bun_test(
         exclude = _ANSWERS_OMP + _DELIVERY_OMP,
     ),
     before = _SAME_TEST_SCRIPT,
-    data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP + _PACKS,
+    data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP + _PACKS + [
+        "//packages/contracts:daemon_api_fixtures",
+    ],
     env = {"LEGION_E2E": "1"},
     env_inherit = ["LEGION_TEST_OMP"],
     overlay = API_GENERATED,

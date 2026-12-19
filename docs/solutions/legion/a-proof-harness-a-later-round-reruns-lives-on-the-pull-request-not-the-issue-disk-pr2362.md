@@ -29,11 +29,14 @@ keeps the container's root filesystem small; it does not keep anything past the 
   `GOBIN=<dir> go install github.com/nats-io/nats-server/v2@v2.15.1`, never as a binary you
   expect to find. Then a rebuild is one pasted block.
 - **When it is already lost, the session still has it.** Under a database session store
-  (`OMP_SESSION_STORAGE=sql`), the session's JSONL is in the `omp_session_files_parts` table,
-  keyed by `path` and ordered by `start_offset`. Read it with `psql "$(cat
-  "$OMP_SESSION_SQL_DSN_FILE")"` (never print the DSN). Each `write` tool call's arguments hold a
-  file's full content, and each `bash` call holds the setup commands. An `edit` of the file after
-  its last `write` must be replayed too.
+  (`OMP_SESSION_STORAGE=sql`), the session's JSONL is its `omp_session_files` row's `content`
+  followed by its `omp_session_files_parts` rows in `start_offset` order. Read them by the
+  session's exact path (`SELECT content FROM public.omp_session_files_parts WHERE path = '<path>'
+  ORDER BY start_offset`, and the row's `content` by the same `WHERE path = '<path>'`), never by a
+  pattern or a scan of the parts table, through the deployment's read-only reader login, never the
+  agent login whose URL `$OMP_SESSION_SQL_DSN_FILE` names (never print a URL). Each `write` tool
+  call's arguments hold a file's full content, and each `bash` call holds the setup commands. An
+  `edit` of the file after its last `write` must be replayed too.
 
 ## Evidence
 

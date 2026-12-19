@@ -66,6 +66,7 @@ import type {
 } from "@legion/pi-shared/pi-types";
 import { everyRowSkills, roleSkills } from "@legion/pi-shared/role-skills";
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity";
+import { foldReducer } from "@legion/pi-shared/session-reducers";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import {
   STALL_EXIT_CODE,
@@ -108,6 +109,7 @@ import {
   CAPABILITY_TICK_MS,
 } from "../src/capability-schedule";
 import { classifySession } from "../src/classify";
+import { REREAD_ENTRY, REREAD_MARKER } from "../src/controller-open-records";
 import { STALL_RESTART_MESSAGE } from "../src/stall-abort";
 import {
   STALL_WATCH_ENTRY,
@@ -1399,6 +1401,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const foreignInterface = (version: number, from: string): EnvoyPluginInterface => ({
       version,
       publishers: [from],
+      sessionReducers: new Map(),
       roleClaim: {
         instances: [],
         managedSessions: new Set(),
@@ -1447,6 +1450,28 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(lines[0]).toContain(`found version ${other}`);
       expect(lines[0]).toContain("file:///plugins/pi-envoy-next/dist/envoy.js");
       expect(daemonRequests(pane.requests)).toEqual([]);
+    });
+
+    test("a worker refuses deployed v10 without a reducer map before claiming or exposing its tool", async () => {
+      const pane = await claimPane({ role: "implementer", bindEnvoy: false });
+      const from = "file:///plugins/pi-envoy-v10/dist/envoy.js";
+      const foreign = { ...foreignInterface(10, from) };
+      Reflect.deleteProperty(foreign, "sessionReducers");
+      store[ENVOY_PLUGIN_INTERFACE_KEY] = foreign;
+
+      const lines = await errorsLogged(() =>
+        expect(pane.start()).rejects.toThrow("process would exit")
+      );
+
+      expect(pane.exits).toEqual([1]);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain(`interface version ${ENVOY_PLUGIN_INTERFACE_VERSION}`);
+      expect(lines[0]).toContain("found version 10");
+      expect(lines[0]).toContain(from);
+      expect(daemonRequests(pane.requests)).toEqual([]);
+      expect(pane.tools.find((tool) => tool.name === "legion")).toBeUndefined();
+      expect(store[ENVOY_PLUGIN_INTERFACE_KEY]).toBe(foreign);
+      expect(Object.hasOwn(foreign, "sessionReducers")).toBe(false);
     });
 
     test("a worker beside the pre-split @sjawhar/pi-legion-envoy logs one line naming both entries and the uninstall, and exits", async () => {
@@ -5768,6 +5793,91 @@ const NOTHING_TO_DO = {
 const claimRefused = (error: string): CommandNotice => ({
   message: `legion: the controller claim failed: ${error}. Run /legion-claim-controller to claim again; it sends the start message once the claim succeeds.`,
   level: "warning",
+});
+
+describe.skipIf(skip)("controller record context", () => {
+  test("a partial controller request reads reducer state without walking the raw branch", async () => {
+    const session = "ses_controller_partial_records";
+    const controller = await launchedController({ sessionId: session });
+    const base = controller.context(session);
+    await startOperatorController(controller, base);
+    const message = { role: "user", timestamp: 73, content: [{ type: "text", text: "Continue" }] };
+    const branch = [{ type: "message", id: "kept", message }];
+    const context: SessionContext = {
+      ...base,
+      sessionManager: {
+        ...base.sessionManager,
+        getBranch: () => {
+          throw new Error("raw branch crossed the compaction cut");
+        },
+        getEntries: () => {
+          throw new Error("raw entries crossed the compaction cut");
+        },
+        isHistoryLoaded: () => false,
+        loadHistory: async () => {
+          throw new Error("the controller request loaded history");
+        },
+        readReducer: (reducer, query) =>
+          reducer.read(foldReducer(reducer, branch, branch), Date.now(), query),
+      },
+    };
+    const sent = await hook(controller.handlers, "context")({ messages: [message] }, context);
+    expect(sent).toMatchObject({
+      messages: [
+        message,
+        {
+          role: "user",
+          content: [{ type: "text", text: expect.stringContaining(REREAD_MARKER) }],
+        },
+      ],
+    });
+    expect(controller.entries.filter((entry) => entry.customType === REREAD_ENTRY)).toHaveLength(1);
+  });
+
+  test("an unrelated session and a task subagent receive no controller context or history read", async () => {
+    const session = "ses_controller_context_owner";
+    const controller = await launchedController({ sessionId: session });
+    const base = controller.context(session);
+    await startOperatorController(controller, base);
+    const messages = [{ role: "user", timestamp: 91, content: [] }];
+    for (const child of [
+      { ...base, taskDepth: 1, agent: { kind: "sub" as const } },
+      controller.context("ses_unrelated_context"),
+    ]) {
+      const context: SessionContext = {
+        ...child,
+        sessionManager: {
+          ...child.sessionManager,
+          getBranch: () => {
+            throw new Error("non-controller read the raw branch");
+          },
+          getEntries: () => {
+            throw new Error("non-controller read raw entries");
+          },
+          readReducer: () => {
+            throw new Error("non-controller read controller state");
+          },
+        },
+      };
+      expect(await hook(controller.handlers, "context")({ messages }, context)).toBeUndefined();
+    }
+    expect(controller.entries.filter((entry) => entry.customType === REREAD_ENTRY)).toEqual([]);
+  });
+
+  test("a claimed worker never reads controller records", async () => {
+    const worker = await bootPane({ role: "implementer", issue: "REPO-43" });
+    const context: SessionContext = {
+      ...worker.context,
+      sessionManager: {
+        ...worker.context.sessionManager,
+        readReducer: () => {
+          throw new Error("worker read controller history");
+        },
+      },
+    };
+    expect(await hook(worker.handlers, "context")({ messages: [] }, context)).toBeUndefined();
+    expect(worker.entries.filter((entry) => entry.customType === REREAD_ENTRY)).toEqual([]);
+  });
 });
 
 /** The one warning `/legion-controller-start` gives when its claim fails with `error` after the

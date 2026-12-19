@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    The real-host resume proof's complete-history input removes the resume record from every
+    compaction, older ones included, and pads each such line with spaces before its line ending
+    back to its original UTF-8 byte width. Before, removing the records shortened the file, so each
+    later message moved and the two arms' memory records named different byte offsets. Every other
+    line keeps its bytes, and a compaction whose other fields need more bytes than its line held is
+    refused rather than cut.
+time: 2026-12-14T01:35:09Z
+custom:
+    Issue: INFRA-7923

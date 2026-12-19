@@ -37,7 +37,6 @@ import {
   assistantRanTool,
   isInbound,
   PHASE_STALL_ENTRY,
-  restorePhaseStallEntry,
   turnEndOf,
 } from "@legion/pi-shared/phase-stall";
 import type {
@@ -47,6 +46,7 @@ import type {
   SessionContext,
   SessionStopEventResult,
 } from "@legion/pi-shared/pi-types";
+import { processResources } from "@legion/pi-shared/process-resources";
 import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
 import { everyRowSkills } from "@legion/pi-shared/role-skills";
 import {
@@ -58,6 +58,8 @@ import {
   sessionActivity,
   sessionActivityRequest,
 } from "@legion/pi-shared/session-activity";
+import { historyFence, readHistory } from "@legion/pi-shared/session-history";
+import { declareSessionReducers, readReducer } from "@legion/pi-shared/session-reducers";
 import { stallLimits, stallSweepMs } from "@legion/pi-shared/stall-limits";
 import {
   createStallWatchdog,
@@ -94,6 +96,7 @@ import { createModelFallback } from "../src/model-fallback";
 import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
 import { sessionActivityPeriodMs } from "../src/session-activity-period";
+import { LEGION_UNCARRIED, legionSessionReducers, PHASE_STALL } from "../src/session-reducers";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
 import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
 import { createStallAborter } from "../src/stall-abort";
@@ -103,7 +106,6 @@ import { createStallProcesses, type StallProcessesDeps } from "../src/stall-reco
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
 import {
-  branchHoldsWorkspaceRecreatedNotice,
   type WorkspaceRecreatedNotice,
   withoutRepeatedWorkspaceRecreatedNotice,
   workspaceRecreatedMessage,
@@ -120,18 +122,21 @@ const PI_LEGION_USER_AGENT = `pi-legion/${pkg.version}`;
 // neither refuses to load here rather than speak a number it guessed.
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 
-// The skills this plugin gives each session (src/role-skills.ts): its row, as links collected in
-// one private directory per row, made the first time a session of the process asks and removed as
-// the process exits. The plugin's root is one directory above this module in both layouts
-// (`<pkg>/dist/legion.js` packed, `<pkg>/extensions/legion.ts` in the repository).
-const skillCollections = new SkillCollections(path.resolve(import.meta.dir, ".."));
-process.once("exit", () => skillCollections.dispose());
-
-// The skills of the project's default repository the daemon's own controller is given at its
-// registration (src/repository-skills.ts), which the controller's session offers beside its row,
-// since it works no checkout where Oh My Pi would find them; removed as the process exits.
-const repositorySkills = new RepositorySkills();
-process.once("exit", () => repositorySkills.dispose());
+function legionSkillResources() {
+  const root = path.resolve(import.meta.dir, "..");
+  return processResources(`legion.pi-legion.skills.v1:${root}:${pkg.version}`, () => {
+    const collections = new SkillCollections(root);
+    const repository = new RepositorySkills();
+    return {
+      collections,
+      repository,
+      dispose() {
+        collections.dispose();
+        repository.dispose();
+      },
+    };
+  });
+}
 
 // Fatal bootstrap failures call this instead of `process.exit` directly, so a
 // test can substitute a throwing stand-in without killing the test runner. The stall watch's
@@ -219,6 +224,8 @@ function envoyPluginRefusal(): string | undefined {
 }
 
 export default function legionExtension(pi: PiApi): void {
+  const reducers = legionSessionReducers(historyFence);
+  declareSessionReducers(pi, LEGION_UNCARRIED, Object.values(reducers));
   // One instance per session (a `task` subagent gets its own); the id tells them apart in the log.
   const instance = randomUUID().slice(0, 8);
   logger.debug("extension instance loaded", { extension: import.meta.url, instance });
@@ -231,7 +238,7 @@ export default function legionExtension(pi: PiApi): void {
     from: import.meta.url,
     envoyInterface: ENVOY_PLUGIN_INTERFACE_VERSION,
     agentCatalogs: [path.resolve(import.meta.dir, "..")],
-    everyRowSkills: () => skillCollections.collection("every", everyRowSkills()),
+    everyRowSkills: () => legionSkillResources().collections.collection("every", everyRowSkills()),
   };
   // The skills of the session's row (src/role-skills.ts), which Oh My Pi asks for after
   // session_start and on every reload, for a `task` subagent's session too. A session whose
@@ -241,8 +248,9 @@ export default function legionExtension(pi: PiApi): void {
     try {
       const kind = classifySession(process.env);
       const { key, skills } = sessionSkills(kind);
-      const repository = kind.kind === "controller" ? repositorySkills.paths() : [];
-      return { skillPaths: [skillCollections.collection(key, skills), ...repository] };
+      const { collections, repository } = legionSkillResources();
+      const repositoryPaths = kind.kind === "controller" ? repository.paths() : [];
+      return { skillPaths: [collections.collection(key, skills), ...repositoryPaths] };
     } catch (error) {
       logger.error("Legion gives this session none of its role's skills", {
         error: messageFor(error),
@@ -575,7 +583,7 @@ export default function legionExtension(pi: PiApi): void {
     // goes on with none of its repository's skills, and the log says why.
     repositorySkills: (registration) => {
       try {
-        repositorySkills.write(registration);
+        legionSkillResources().repository.write(registration);
       } catch (error) {
         logger.error("Legion gives the controller none of its repository's skills", {
           error: messageFor(error),
@@ -607,14 +615,20 @@ export default function legionExtension(pi: PiApi): void {
 
   /** What the controller's re-read keeps of each session between its requests
    *  (`rereadRecords`): due to be read again at the session's first request in this process. */
-  const rereads = new Map<string, RereadMemory>();
-  const rereadMemory = (sessionID: string): RereadMemory => {
-    let memory = rereads.get(sessionID);
-    if (memory === undefined) {
-      memory = { text: undefined, due: true, readAt: undefined };
-      rereads.set(sessionID, memory);
+  const rereads = new WeakMap<
+    SessionContext["sessionManager"],
+    { readonly sessionID: string; readonly memory: RereadMemory }
+  >();
+  const rereadMemory = (
+    manager: SessionContext["sessionManager"],
+    sessionID: string
+  ): RereadMemory => {
+    let current = rereads.get(manager);
+    if (current?.sessionID !== sessionID) {
+      current = { sessionID, memory: { text: undefined, due: true, readAt: undefined } };
+      rereads.set(manager, current);
     }
-    return memory;
+    return current.memory;
   };
 
   /**
@@ -866,16 +880,21 @@ export default function legionExtension(pi: PiApi): void {
     // before classification, or the inherited LEGION_* environment would look like a fresh
     // root/worker boot and its failure would exit the parent process. See isSubagentSession.
     if (await checkSubagentSession(context)) return;
+    const restoring = readHistory(
+      context.sessionManager,
+      () => readReducer(context.sessionManager, PHASE_STALL, undefined),
+      "pi-legion phase-stall restore"
+    );
+    const restored = restoring instanceof Promise ? await restoring : restoring;
     await titleSession(context);
     // The session this pane's claim is on: the reminder's timers, which fire outside every hook,
     // are armed on it, and the owed check they run reads its claim.
     paneContext = context;
-    const branch = context.sessionManager.getBranch?.() ?? [];
     // A worker the daemon relaunched with --resume keeps its reminder's rhythm and count, and the
     // notice its run of reminders owes: the transcript is this host's store for that record, and
     // the runner is handed the record alone. What the worker owes is the daemon's answer, asked
     // afresh at every reminder, so nothing of the phase is restored.
-    phaseReminder.restore(restorePhaseStallEntry(branch));
+    phaseReminder.restore(restored);
     const session = classifySession(process.env);
     if (session.kind === "not-legion") return;
     // Every Legion session (a root architect, a phase worker, the controller) claims through the
@@ -1003,11 +1022,17 @@ export default function legionExtension(pi: PiApi): void {
   // the saved copy, so this handler finds it there and returns nothing.
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
-    if (recreatedNotice === undefined) return undefined;
-    const branch = context.sessionManager.getBranch?.() ?? [];
-    if (branchHoldsWorkspaceRecreatedNotice(branch, recreatedNotice.id)) return undefined;
-    resentNoticeId = recreatedNotice.id;
-    return { message: workspaceRecreatedMessage(recreatedNotice) };
+    const notice = recreatedNotice;
+    if (notice === undefined) return undefined;
+    const checking = readHistory(
+      context.sessionManager,
+      () => readReducer(context.sessionManager, reducers.notices, notice.id),
+      "pi-legion workspace notice"
+    );
+    if (checking instanceof Promise ? await checking : checking) return undefined;
+    if (recreatedNotice !== notice) return undefined;
+    resentNoticeId = notice.id;
+    return { message: workspaceRecreatedMessage(notice) };
   });
   pi.on("agent_start", async (_event, context) => {
     recreatedNotice = undefined;
@@ -1079,7 +1104,15 @@ export default function legionExtension(pi: PiApi): void {
     return await rereadRecords(
       {
         messages,
-        branch: context.sessionManager.getBranch?.() ?? [],
+        history: () =>
+          readHistory(
+            context.sessionManager,
+            () =>
+              context.sessionManager.getSessionId() === sessionID
+                ? readReducer(context.sessionManager, reducers.controllerRecords, messages)
+                : undefined,
+            "pi-legion controller records"
+          ),
         compacting: await hostCompacting(sessionID),
         read: async (since) => {
           try {
@@ -1103,7 +1136,7 @@ export default function legionExtension(pi: PiApi): void {
         project,
         now: Date.now,
       },
-      rereadMemory(sessionID)
+      rereadMemory(context.sessionManager, sessionID)
     );
   };
 

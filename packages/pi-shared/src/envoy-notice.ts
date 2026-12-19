@@ -1,3 +1,9 @@
+/** The custom type of every card the Envoy extension shows its session (`pi.sendMessage`): each
+ * Envoy message, and the extension's own notices to the session. Its readers name it from here
+ * (`./agent-stream`, `./phase-stall`, and the Envoy extension's), as `LOCAL_ENVOY_NOTICE` below,
+ * for the same reason. */
+export const ENVOY_MESSAGE = "envoy-message";
+
 /** The `details` of an `envoy-message` the Envoy extension writes into its own session (the
  * session-id-changed notice, and the wake that starts a turn for cards the host folded into the
  * context with no turn): the session's own doing, never an event from outside, so Legion's

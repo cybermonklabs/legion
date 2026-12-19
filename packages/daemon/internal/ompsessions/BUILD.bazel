@@ -25,9 +25,11 @@ go_test(
     name = "ompsessions_test",
     srcs = [
         "bound_test.go",
+        "keys_test.go",
         "left_test.go",
         "leftlog_test.go",
         "leftsettings_test.go",
+        "list_test.go",
         "ompsessions_test.go",
         "opening_owned_test.go",
         "opening_test.go",
@@ -39,7 +41,6 @@ go_test(
         "searchpath_test.go",
         "statements_test.go",
         "store_test.go",
-        "titles_parts_test.go",
     ],
     args = [
         "-test.skip",

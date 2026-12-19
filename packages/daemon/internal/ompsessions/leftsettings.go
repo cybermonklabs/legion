@@ -193,10 +193,11 @@ func temporary(table string) LeftSetting {
 //   - Exempt: it cannot change a result, an error or the durability of a statement of the client,
 //     or it acts only while no transaction of the client runs on the connection. Its Reason starts
 //     with one of the two and says why it holds for the package's statements: notTables joins
-//     pg_class and pg_namespace, Read runs UNION ALL … ORDER BY, Titles runs UNION ALL of a JOIN
-//     of omp_session_files_parts with omp_session_files, with substr() and ORDER BY, FindByID runs
-//     right() and ORDER BY … LIMIT 1, the writes run INSERT … ON CONFLICT, SELECT … FOR UPDATE,
-//     UPDATE and DELETE, and CreateTables runs CREATE TABLE IF NOT EXISTS.
+//     pg_class and pg_namespace, Read runs UNION ALL … ORDER BY, FindByID runs to_regclass(), a
+//     JOIN of omp_session_files_ids with omp_session_files or right(), each with ORDER BY, and
+//     UNION ALL with substr() and ORDER BY, the writes run INSERT … ON CONFLICT, SELECT … FOR
+//     UPDATE, SELECT … FOR SHARE, UPDATE and DELETE, and CreateTables runs CREATE TABLE IF NOT
+//     EXISTS.
 //
 // A setting that changes how the server plans a statement of the client, how much memory it may
 // use and where it spills what does not fit, or how fast it reads, writes, flushes or compresses
@@ -375,8 +376,8 @@ var LeftSettings = []LeftSetting{
 		"the client reads one: the catalogs it reads are pg_class, pg_namespace and pg_settings.", "snapshot"),
 	exempt("synchronize_seqscans", "it changes only where a scan of a large table starts, and so the order of the "+
 		"rows the scan returns, and each statement of the client that returns more than one row of a table orders "+
-		"them all: Read by kind and start_offset, FindByID by mtime_ms and path, notTables by relname, "+
-		"Titles by path, kind and start_offset.", "off"),
+		"them all: Read and FindByID's head by kind and start_offset, FindByID's candidates by mtime_ms and path, "+
+		"notTables by relname, and the writes' reads of references and blobs by sha256.", "off"),
 	setLocal("synchronous_commit", "= on", "Off, a commit returns before its WAL is flushed, so a write the client "+
 		"reports can be lost in a crash of the server.", "off"),
 	exempt("tcp_keepalives_count", tcpKeepalives, "1"),
@@ -454,12 +455,12 @@ var LeftSettings = []LeftSetting{
 		"google_ml_integration extension, and no statement of the client calls a function of it.", "off").on(CloudSQLOnly),
 
 	exempt("enable_distinct_reordering", "it plans only DISTINCT, and no statement of the client has one: Read's "+
-		"and Titles' UNION ALL keep every row.", "off").on(PostgreSQL18AndLater),
+		"and FindByID's UNION ALL keep every row.", "off").on(PostgreSQL18AndLater),
 	exempt("enable_group_by_reordering", "it plans only GROUP BY, and no statement of the client has one.", "off").
 		on(PostgreSQL17AndLater),
 	exempt("enable_self_join_elimination", "it acts only on a join of a table with itself, and neither join of the "+
-		"client joins a table with itself: notTables' joins pg_class with pg_namespace, and Titles' joins "+
-		"omp_session_files_parts with omp_session_files.", "off").on(PostgreSQL18AndLater),
+		"client joins a table with itself: notTables' joins pg_class with pg_namespace, and FindByID's joins "+
+		"omp_session_files_ids with omp_session_files.", "off").on(PostgreSQL18AndLater),
 	exempt("file_copy_method", "it acts only when a statement creates a database or moves one to another "+
 		"tablespace, and no statement of the client does either.", "clone").on(PostgreSQL18AndLater),
 	setConfig("io_combine_limit", ioReason, "1", PostgreSQL17AndLater),

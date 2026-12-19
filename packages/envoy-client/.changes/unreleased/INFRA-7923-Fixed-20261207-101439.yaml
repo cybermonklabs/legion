@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    `createConsumerDelivery`'s `receive` offers the snapshot to the host's `persist` as soon as a
+    relay frame tells the session of a retention gap or a replaced stream: on a frame answered
+    `done` at once (already written, or not followed), on a frame it holds for the host, with a
+    resume point below that frame, and on a redelivery of a held frame. A restart from that
+    snapshot resumes on the new stream and does not tell the replacement again. A frame that tells
+    nothing still persists nothing until its host writes it.
+time: 2026-12-07T10:14:39Z
+custom:
+    Issue: INFRA-7923

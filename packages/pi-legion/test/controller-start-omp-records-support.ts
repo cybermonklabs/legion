@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
@@ -31,6 +31,7 @@ import {
   type FixtureArgs,
   newHold,
   PROJECT,
+  recordProof,
   START_MESSAGE,
   type StandinHooks,
   startDaemonController,
@@ -581,17 +582,6 @@ interface ClosedRequest extends PersonRequest {
   readonly outcome: string;
 }
 
-/**
- * Appends `entry`, with the time it was written, as one JSON line to the file
- * LEGION_TEST_CONTROLLER_REREAD_RECORD names, which a person sets by hand to keep what the case
- * read (nothing in CI or in this repository sets it); nothing where it is unset.
- */
-async function recordProof(entry: Readonly<Record<string, unknown>>): Promise<void> {
-  const file = process.env.LEGION_TEST_CONTROLLER_REREAD_RECORD;
-  if (file === undefined || file === "") return;
-  await appendFile(file, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
-}
-
 /** Each place outside the re-read `words` appear in `rest`: the 300 characters before, and the
  *  words. */
 function placesOutsideTheReread(rest: string, words: string): string[] {
@@ -838,7 +828,6 @@ export {
   placesOutsideTheReread,
   RELAY_FAILURES_BEFORE_NOTICE,
   REREAD_OFF_EXTENSION,
-  recordProof,
   rereadArm,
   rereadIn,
   useControllerDispatchServer,

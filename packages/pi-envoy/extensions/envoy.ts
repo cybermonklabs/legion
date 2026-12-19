@@ -46,6 +46,7 @@ import {
   type BrokerSessionName,
   forgetBrokerSession,
 } from "@legion/envoy-client/broker-credential";
+import type { ConsumerDeliverySnapshot } from "@legion/envoy-client/consumer-delivery";
 import {
   type CloseRefusal,
   type ConsumerDelivery,
@@ -78,6 +79,7 @@ import {
   type DeliveryLedger,
   envoyNoticeText,
   failureNoticeFields,
+  type LedgerSnapshot,
   ledgerIdentity,
   releasedOnResume,
   storedText,
@@ -199,22 +201,18 @@ import {
   isUserTurnCandidate,
 } from "@legion/pi-shared/accept-user-turn";
 import {
+  type AgentStreamHistoryRead,
   AgentStreamPublisher,
   type AgentStreamSettingsState,
   type DispatchMessageCardDetails,
   modelReference,
 } from "@legion/pi-shared/agent-stream";
-import {
-  liveContext,
-  transcriptPictures,
-  withDeliveredPictures,
-} from "@legion/pi-shared/delivery-pictures";
+import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures";
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
 import {
   type AcceptedUserTurn,
   HANDLED_ATTEMPT_ENTRY,
   handledAttemptKey,
-  handledAttempts,
   handledMessages,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
@@ -222,6 +220,7 @@ import {
   type TypedInputOutcome,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn";
+import { ENVOY_MESSAGE } from "@legion/pi-shared/envoy-notice";
 import {
   dropInjectedUserTurn,
   endInjectedUserTurns,
@@ -242,15 +241,20 @@ import type {
   SideTurn,
   ToolResult,
 } from "@legion/pi-shared/pi-types";
+import { processResources } from "@legion/pi-shared/process-resources";
 import {
+  claimEnvoyRole,
   type LegionNoticeSubscription,
   type LegionRoleClaim,
   type LegionRoleClaimInstance,
   legionRoleClaimBridge,
   RoleNotHeldError,
+  subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
 import { everyRowSkills } from "@legion/pi-shared/role-skills";
+import { historyFence, isHistoryNotLoaded, readHistory } from "@legion/pi-shared/session-history";
+import { declareSessionReducers, readReducer } from "@legion/pi-shared/session-reducers";
 import { dispatchCommandHead } from "@legion/pi-shared/shell-command";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
@@ -268,7 +272,7 @@ import { connect, Events, StringCodec } from "nats";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
-import { CARD_DELIVERED_ENTRY, CardAges } from "../src/card-age";
+import { CARD_DELIVERED_ENTRY, CardAges, NO_CARD_TIMES } from "../src/card-age";
 import {
   CardWake,
   cardWakeRecord,
@@ -281,7 +285,6 @@ import {
   COMMAND_RECEIPT_ENTRY,
   type CommandAddress,
   type CommandReceipt,
-  commandReceipts,
   readLateCommandReceipt,
   recordLateCommandReceipt,
 } from "../src/dispatch-command-receipts";
@@ -291,13 +294,10 @@ import { recordEnvoySession, resolveEnvoySession } from "../src/envoy-session";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import {
   CONSUMER_STATE_ENTRY,
-  consumerSnapshot,
-  heldReplayNotices,
-  newestReplayState,
   REPLAY_DELIVERED_ENTRY,
   REPLAY_NOTICE_ENTRY,
   REPLAY_STATE_ENTRY,
-  replaySnapshot,
+  replayOmissions,
 } from "../src/missed-messages";
 import { opensAsk } from "../src/opens-ask";
 import {
@@ -311,6 +311,8 @@ import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { ServerClock } from "../src/server-clock";
 import {
   ANSWERS_SENT_ENTRY,
+  type AnswersWithdrawals,
+  answersTakesReducer,
   type CarriedAnswers,
   carriedAnswers,
   isPrivateContextRequest,
@@ -318,6 +320,13 @@ import {
   withSessionAnswers,
 } from "../src/session-answers-context";
 import { type SessionInbound, sessionInbound } from "../src/session-inbound";
+import {
+  ASK_REMINDER_MESSAGE,
+  LEGION_MANAGED_ENTRY,
+  ROLE_CLAIM_ENTRY,
+  type RoleClaimEntry,
+} from "../src/session-records";
+import { ENVOY_UNCARRIED, envoySessionReducers } from "../src/session-reducers";
 import {
   deregisterAndDrain,
   SHUTDOWN_DEADLINE_MS,
@@ -327,14 +336,17 @@ import { sideTurn } from "../src/side-turn";
 import { registerStaleAsksStop } from "../src/stale-asks-stop";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
-import { STOP_WITHDRAWN_ENTRY, type StopWithdrawn } from "../src/stop-withdrawn";
+import { STOP_WITHDRAWN_ENTRY, type StopWithdrawn, withdrawnMessages } from "../src/stop-withdrawn";
 import { stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
   AGENT_STREAM_BRANCH_ENTRY,
+  branchAfter,
+  branchNewestFirst,
   DISPATCH_FIRST_ENTRY,
   isControllerStartTurn,
   journalMessageFingerprint,
   journalUserTurn,
+  journalUserTurnIds,
   type LegionTurnOrigin,
   type NativeUserTurn,
   nativeMessageFingerprint,
@@ -343,16 +355,19 @@ import {
   ordinaryStreamMessage,
   RUNTIME_CONTEXT_ENTRY,
   runtimeTranscriptOrder,
+  type TranscriptBranchDecision,
   type TranscriptBranchPosition,
   type TranscriptBranchRebuild,
+  type TranscriptBranchView,
+  type TurnOrigins,
   transcriptBranchDecision,
-  transcriptBranchId,
   transcriptBranchLeaf,
   transcriptEntryId,
   transcriptHistoryStart,
-  transcriptMayHaveHistory,
   transcriptMessage,
   transcriptMessages,
+  transcriptTags,
+  transcriptViewBranch,
   USER_TURN_ORIGIN_ENTRY,
   type UserTurnOrigin,
   type UserTurnOriginRecord,
@@ -374,11 +389,15 @@ import {
   messageTaken,
   NO_TAKES,
   type SessionTakes,
-  sessionTakes,
 } from "../src/untaken-messages";
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
+
+const SESSION_REDUCERS = {
+  ...envoySessionReducers(historyFence),
+  takes: answersTakesReducer(historyFence),
+};
 
 // The host's built-in slash commands, each marked when only its terminal runs it, which our fork
 // exports beside `sendUserInput`. Loaded once and never awaited, through
@@ -623,17 +642,6 @@ const ClaimIdentitySchema = DedupeIdentitySchema.extend({
   source_event_id: DedupeIdentitySchema.shape.source_event_id.catch(undefined),
 });
 
-/**
- * Transcript entry recording the role this session holds. A successful claim writes
- * `{ role, session_id, client_instance_id }`: the role, the session it was claimed for and the
- * process that claimed it, since one transcript can be read by two processes at once (a
- * continuation resuming a live session's id) and only the process that wrote a record acts on
- * it while it holds a role. A `{ role: null }` release record, and any record from a build
- * before the two fields existed, names no process and is read as this process's own, exactly as
- * it was read then.
- */
-const ROLE_CLAIM_ENTRY = "envoy-role-claim";
-
 const OPEN_ASKS_TIMEOUT_MS = 3_000;
 
 /**
@@ -643,14 +651,6 @@ const OPEN_ASKS_TIMEOUT_MS = 3_000;
  */
 const USER_TURN_ACCEPT_TIMEOUT_MS = 10_000;
 
-/**
- * Transcript entry marking a session Legion drives. The process-wide bridge knows the same
- * thing until the process ends; this is what a resumed session reads.
- */
-const LEGION_MANAGED_ENTRY = "legion-managed-session";
-
-/** Custom-message type of the run-end nudge itself; never displayed. */
-const ASK_REMINDER_MESSAGE = "dispatch-ask-reminder";
 /**
  * What the hidden self-check asks the agent, over a snapshot of its own conversation. It names
  * the session's own open asks, each with its age, then asks whether the agent is waiting on a
@@ -773,33 +773,6 @@ interface AskSettle {
   readonly generation: number;
 }
 
-interface LegionManagedEntry {
-  readonly type: "custom";
-  readonly customType: typeof LEGION_MANAGED_ENTRY;
-  readonly data: { readonly session_id: string };
-}
-
-function isLegionManagedEntry(entry: unknown): entry is LegionManagedEntry {
-  if (typeof entry !== "object" || entry === null) return false;
-  if (!("type" in entry) || entry.type !== "custom") return false;
-  if (!("customType" in entry) || entry.customType !== LEGION_MANAGED_ENTRY) return false;
-  if (!("data" in entry) || typeof entry.data !== "object" || entry.data === null) return false;
-  return "session_id" in entry.data && typeof entry.data.session_id === "string";
-}
-
-interface RoleClaimEntry {
-  readonly type: "custom";
-  readonly customType: typeof ROLE_CLAIM_ENTRY;
-  readonly data: {
-    readonly role: string | null;
-    /** The session the claim was made for; absent on a record a build before it wrote. */
-    readonly session_id?: string;
-    /** The client instance that wrote the record: one Oh My Pi Envoy extension instance, the
-     *  same id its registrations carry. Absent on a record a build before it wrote. */
-    readonly client_instance_id?: string;
-  };
-}
-
 // A claim refused, or handed back, because the session it was decided for was no longer open:
 // told apart from a claim that failed, since the session may be open again by the time its caller
 // reads (a resume Oh My Pi rolled back during the hand-back).
@@ -823,23 +796,6 @@ class InboundError extends Error {
   }
 }
 
-function isRoleClaimEntry(entry: unknown): entry is RoleClaimEntry {
-  if (typeof entry !== "object" || entry === null) return false;
-  if (!("type" in entry) || entry.type !== "custom") return false;
-  if (!("customType" in entry) || entry.customType !== ROLE_CLAIM_ENTRY) return false;
-  if (!("data" in entry) || typeof entry.data !== "object" || entry.data === null) return false;
-  if (!("role" in entry.data)) return false;
-  if (!(entry.data.role === null || typeof entry.data.role === "string")) return false;
-  // Both are absent on a record written before they existed, and a record that carries either as
-  // something other than a string names neither session nor process: it records nothing this
-  // process can read, so it is no claim record at all.
-  if ("session_id" in entry.data && typeof entry.data.session_id !== "string") return false;
-  if ("client_instance_id" in entry.data && typeof entry.data.client_instance_id !== "string") {
-    return false;
-  }
-  return true;
-}
-
 // Packed layout: this file is bundled to dist/envoy.js and prepack stages the repo skills/
 // directory beside it at dist/skills.
 const PACKED_SKILLS_DIRECTORY = resolve(MODULE_DIRECTORY, "skills");
@@ -858,12 +814,16 @@ function resolveSkillsDirectory(): string {
   return found;
 }
 const SKILLS_DIRECTORY = resolveSkillsDirectory();
-let checkoutEnvoySkills: string | undefined;
 
 function envoySkillsDirectory(): string {
   if (SKILLS_DIRECTORY === PACKED_SKILLS_DIRECTORY) return PACKED_SKILLS_DIRECTORY;
-  if (checkoutEnvoySkills !== undefined) return checkoutEnvoySkills;
+  return processResources(
+    `legion.pi-envoy.skills.v1:${resolve(MODULE_DIRECTORY, "..")}:${packageVersion}`,
+    createCheckoutEnvoySkills
+  ).directory;
+}
 
+function createCheckoutEnvoySkills() {
   // Exclude Legion's partition: every skill a row of the role skill table names.
   const legion = new Set(everyRowSkills().legion);
   const directory = mkdtempSync(join(tmpdir(), "envoy-skills-"));
@@ -878,9 +838,10 @@ function envoySkillsDirectory(): string {
     rmSync(directory, { recursive: true, force: true });
     throw error;
   }
-  process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
-  checkoutEnvoySkills = directory;
-  return directory;
+  return {
+    directory,
+    dispose: () => rmSync(directory, { recursive: true, force: true }),
+  };
 }
 
 // Read once at load, so a plugin packed without the skill fails to load naming the file. A throw
@@ -1014,6 +975,58 @@ type AgentStreamTurn = {
   };
 };
 
+/** A rebuild of a session's ring (`restoreAgentStream`), with the Dispatch messages its view's
+ *  live entries delivered and what the journal records of its live user turns. */
+type AgentStreamRebuild = TranscriptBranchRebuild & {
+  readonly handled: ReadonlySet<string>;
+  readonly origins: TurnOrigins;
+};
+
+/** What a page of a session's older turns reads before it projects them (`restoreAgentStream`):
+ *  the whole branch, its entries from its last `/clear`, the Dispatch messages those delivered and
+ *  what the journal records of their user turns. */
+interface AgentStreamPageRead {
+  readonly active: readonly unknown[];
+  readonly shown: readonly unknown[];
+  readonly handled: ReadonlySet<string>;
+  readonly origins: TurnOrigins;
+}
+
+type AgentStreamBranchRefreshCause = "navigation" | "arm";
+
+/** What a branch refresh read before it changes anything (`readAgentStreamBranch`): the move the
+ *  host made since the position the session's ring observed, a rebuild with the Dispatch messages
+ *  its view's live entries delivered, and that position and its leaf as the read saw them, which
+ *  a refresh that waited acts on only while the ring still observes both. */
+interface AgentStreamBranchRead {
+  readonly previous: TranscriptBranchPosition | undefined;
+  readonly leaf: TranscriptBranchPosition["leaf"];
+  readonly decision:
+    | Exclude<TranscriptBranchDecision, TranscriptBranchRebuild>
+    | AgentStreamRebuild;
+}
+
+/** The Dispatch messages the messages of `entries` delivered: of the tags those messages carry,
+ *  the ones whose handled attempts the session records (`SESSION_REDUCERS.handled`). */
+function handledLiveMessages(
+  manager: SessionContext["sessionManager"],
+  entries: readonly unknown[]
+): ReadonlySet<string> {
+  return readReducer(manager, SESSION_REDUCERS.handled, {
+    attempts: [],
+    messages: transcriptTags(entries),
+  }).messages;
+}
+
+/** What the session's journal records of the user turns among `entries`
+ *  (`SESSION_REDUCERS.origins`). */
+function turnOriginsOf(
+  manager: SessionContext["sessionManager"],
+  entries: readonly unknown[]
+): TurnOrigins {
+  return readReducer(manager, SESSION_REDUCERS.origins, journalUserTurnIds(entries));
+}
+
 /** When a Stop reply expires: its own deadline, plus the late window while the stop's answer
  *  names withdrawals. The expiry and its timer both read this one rule. */
 function stopReplyCutoff(
@@ -1025,10 +1038,67 @@ function stopReplyCutoff(
   );
 }
 
+function removeClaimBinding(
+  instances: LegionRoleClaimInstance[],
+  binding: LegionRoleClaimInstance
+): void {
+  const index = instances.indexOf(binding);
+  if (index !== -1) instances.splice(index, 1);
+  claimBindingFinalizer.unregister(binding);
+}
+
+const claimBindingFinalizer = new FinalizationRegistry<{
+  readonly instances: LegionRoleClaimInstance[];
+  readonly binding: LegionRoleClaimInstance;
+}>(({ instances, binding }) => removeClaimBinding(instances, binding));
+
+// Declaration-only loads have no shutdown event; only the host's hooks own their live factory.
+function weakClaimBinding(
+  weak: WeakRef<LegionRoleClaimInstance>,
+  instances: LegionRoleClaimInstance[]
+): LegionRoleClaimInstance {
+  const binding: LegionRoleClaimInstance = {
+    sessionID: () => weak.deref()?.sessionID() ?? "",
+    claim: async (...args) => {
+      const live = weak.deref();
+      if (live !== undefined) return live.claim(...args);
+      removeClaimBinding(instances, binding);
+      return claimEnvoyRole(...args);
+    },
+    subscribe: async (...args) => {
+      const live = weak.deref();
+      if (live !== undefined) return live.subscribe(...args);
+      removeClaimBinding(instances, binding);
+      return subscribeLegionNotice(...args);
+    },
+  };
+  return binding;
+}
+
+// A stopped route must remember its refusal without reaching the factory or its host manager.
+function stoppedClaimBinding(sessionID: string): LegionRoleClaimInstance {
+  const refuse = (target: string, role: string, call: string): never => {
+    if (target === sessionID) throw new RoleClaimStoppingError(role);
+    throw new Error(`Envoy has no active session for Legion ${call}: ${target}`);
+  };
+  return {
+    sessionID: () => sessionID,
+    claim: async (target, role) => refuse(target, role, "role claim"),
+    subscribe: async (target, _topic, _context, role) =>
+      refuse(target, role, "notice subscription"),
+  };
+}
+
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // Every notice, tool answer and tool error this extension gives the host passes the scrub of
   // the secrets this process holds, the backstop under the rules that name no peer's text.
   const pi = scrubbedHost(hostApi);
+  // Register synchronously before any hook can run or a resume snapshot can be admitted.
+  declareSessionReducers(
+    pi,
+    [...ENVOY_UNCARRIED, MESSAGE_TAKEN_ENTRY],
+    Object.values(SESSION_REDUCERS)
+  );
   // Whether this session's stop has begun (`shutDownSession`), the one stop reading every gate
   // and every control-flow read below takes.
   let shuttingDown = false;
@@ -1258,10 +1328,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const legionManaged = (id: string): boolean =>
     legionManagedTranscript || legionRoleClaimBridge().managedSessions.has(id);
   // The attempts of a person's direct message this session delivered, as a card or as a turn
-  // (`HANDLED_ATTEMPT_ENTRY`): read from every entry of the session file, so a resume, a switch to
-  // another branch of the tree, or both keep a delivered attempt from being accepted again.
+  // (`HANDLED_ATTEMPT_ENTRY`), and each attempt's newest command receipt: what this process
+  // recorded, and what a frame's attempt read from every entry of the session file when the frame
+  // arrived (`resolveAttemptHistory`), so a resume, a switch to another branch of the tree, or both
+  // keep a delivered attempt from being accepted again.
   let handledDispatchAttempts = new Set<string>();
   let dispatchCommands = new Map<string, CommandReceipt>();
+  // The attempts whose handled record and receipt were read from the session's entries since the
+  // session was taken up (`resolveAttemptHistory`).
+  let resolvedAttempts = new Set<string>();
   // A same-id return can receive the frame again before its former relay's accept answers.
   // Wait for that answer to be classified before deciding whether this copy can become a card.
   const acceptingDispatchAttempts = new Map<
@@ -1359,7 +1434,55 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     for (const address of addresses) shown.add(address);
   };
 
-  const restoreLocalSessionState = (context: SessionContext, starting = false): void => {
+  // Every ledger entry of session `restoredID`, which a restore from a bounded record left out
+  // (`replayOmissions`): read once the session's older entries are loaded, and only while that
+  // session is still the one open.
+  const wholeReplayLedger = async (
+    manager: SessionContext["sessionManager"],
+    restoredID: string
+  ): Promise<LedgerSnapshot> => {
+    const reading = readHistory(
+      manager,
+      () => readReducer(manager, SESSION_REDUCERS.replay, "whole"),
+      "pi-envoy replay ledger"
+    );
+    const whole = reading instanceof Promise ? await reading : reading;
+    if (!sessionOpen(restoredID)) {
+      throw new Error(`session ${restoredID} is no longer open to read its replay ledger`);
+    }
+    return whole;
+  };
+
+  const restoreLocalSessionState = (
+    context: SessionContext,
+    starting = false
+  ): void | Promise<void> => {
+    const manager = context.sessionManager;
+    const restored = readHistory(
+      manager,
+      () => {
+        const live = readReducer(manager, SESSION_REDUCERS.live, undefined);
+        // The live context's pictures read its bodies: here, inside the read, so a fence on one
+        // loads the older entries before the other readers and any effect.
+        const { pictures } = live;
+        return {
+          managed: readReducer(manager, SESSION_REDUCERS.managed, undefined),
+          replay: readReducer(manager, SESSION_REDUCERS.replay, "restore"),
+          notices: readReducer(manager, SESSION_REDUCERS.notices, undefined),
+          pictures,
+          // The branch move the session's ring observes, read against the same live view.
+          stream: readAgentStreamBranch(manager.getSessionId(), manager, {
+            view: live.branch,
+            handled: handledLiveMessages(manager, live.branch.live),
+            origins: turnOriginsOf(manager, live.branch.live),
+          }),
+        };
+      },
+      "pi-envoy session restore"
+    );
+    if (restored instanceof Promise) {
+      return restored.then(() => restoreLocalSessionState(context, starting));
+    }
     const previousSessionID = sessionID;
     sessionDirectory = context.cwd;
     sessionID = context.sessionManager.getSessionId();
@@ -1379,7 +1502,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     });
     activeSessionContext = context;
     if (resetTurn) publishAgentStreamTurn(sessionID);
-    const branch = context.sessionManager.getBranch?.() ?? [];
     // Only a genuine session change clears the armed period — a `/fork`, `/handoff`, resume or
     // switch, each of which mints a different id and leaves the period describing a
     // conversation this session is no longer in. Re-establishing the *same* session is not one:
@@ -1397,24 +1519,34 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       };
       awarenessGeneration++;
     }
-    legionManagedTranscript = branch.some(isLegionManagedEntry);
-    const entries = context.sessionManager.getEntries();
-    handledDispatchAttempts = handledAttempts(entries);
-    dispatchCommands = commandReceipts(entries, sessionID);
+    legionManagedTranscript = restored.managed;
+    // The attempts and receipts this session's process records from here on; a frame's attempt is
+    // read from the session's entries when the frame arrives (`resolveAttemptHistory`).
+    handledDispatchAttempts = new Set();
+    dispatchCommands = new Map();
+    resolvedAttempts = new Set();
     // The turns of the conversation the session's terminal shows, for a viewer who opens the
     // session: a process that takes a session up records none of them itself
     // (`restoreAgentStream`). That is its live context: Oh My Pi draws a resumed session from the
     // latest compaction's cut on (`display.collapseCompacted`, on by default), and no body before
-    // the cut is read (`liveContext`).
-    const live = liveContext(branch);
-    refreshAgentStreamBranch(sessionID, context, { branch, live, entries });
+    // the cut is read (`liveContext`). The branch it was read from is the reducer's view too, so
+    // the conversation the ring names and the position it observes survive the cut.
+    applyAgentStreamBranch(sessionID, context, restored.stream);
     bindStreamRuntimeContext(context);
     // The delivery ledger, from every entry of the session file as handled attempts are: what
     // this session was shown, on any branch, with the cards the host wrote, and the topics it
-    // follows. The notices it records held and not handed, which a
+    // follows; a frame of what a bounded record left out is answered once every entry is read.
+    // The notices it records held and not handed, which a
     // restart or a session change cut short, are held again for the first settled heartbeat.
-    ledger?.restore(replaySnapshot(entries));
-    unwritten.requeueNotices(heldReplayNotices(entries));
+    const restoredID = sessionID;
+    const omitted = restored.replay.omitted;
+    ledger?.restore(
+      restored.replay,
+      omitted === undefined
+        ? undefined
+        : replayOmissions(omitted, () => wholeReplayLedger(manager, restoredID))
+    );
+    unwritten.requeueNotices(restored.notices);
     // The pictures the live context of the transcript the session is now on already shows (a
     // fork's, a handoff's, a resume's, a restart's) are in the history every request sends, so
     // they count as shown; one a compaction or a `/clear` cut off is no longer sent, so it does
@@ -1423,7 +1555,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // it (every match asks under the live id; another instance in the process may still serve the
     // id) and its typed turns already handed their pictures (`TypedPictures.dropOtherSessions`
     // says which survive).
-    markPicturesShown(shownPictures(sessionID), transcriptPictures(live));
+    markPicturesShown(shownPictures(sessionID), restored.pictures);
     if (previousSessionID !== sessionID) {
       forgetShownPictures(previousSessionID);
       if (notedSessionIDs.delete(previousSessionID)) forgetInjectedUserTurns(previousSessionID);
@@ -1765,6 +1897,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // an idle card back while it names the session open here (`sessionOpen`: this instance's own and
   // the host's live one), never a `task` subagent's.
   const cardWake = new CardWake({
+    unreadCards: (context, cards, owed) => {
+      const manager = context.sessionManager;
+      return readHistory(
+        manager,
+        () => readReducer(manager, SESSION_REDUCERS.reads, { cards, owed }),
+        "pi-envoy card wake"
+      );
+    },
     now: () => Date.now(),
     sendMessage: (message, options) => pi.sendMessage(message, options),
     startupTurn: () => publishedInterface?.startupTurn,
@@ -1804,6 +1944,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     },
   });
 
+  const readCardTimes = (
+    manager: SessionContext["sessionManager"],
+    events: readonly string[],
+    reason: string
+  ) =>
+    events.length === 0
+      ? NO_CARD_TIMES
+      : readHistory(manager, () => readReducer(manager, SESSION_REDUCERS.cards, events), reason);
+
   // A card's message: its `details` name the frame (`ledgerIdentity`), which the host keeps
   // on the message it writes, beside the wake's card marker, and the Dispatch message the card
   // delivers to the session, if it delivers one: the agent stream carries the card with that id,
@@ -1832,7 +1981,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (deliverAs === "inert") {
       void pi.sendMessage(
         {
-          customType: "envoy-message",
+          customType: ENVOY_MESSAGE,
           content,
           display: true,
           details: { ...known, handOver: "inert" } satisfies Pick<EnvoyCardMarker, "handOver">,
@@ -1846,7 +1995,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       activeSessionContext
     );
     void pi.sendMessage(
-      { customType: "envoy-message", content, display: true, details: { ...known, ...details } },
+      { customType: ENVOY_MESSAGE, content, display: true, details: { ...known, ...details } },
       options
     );
   };
@@ -1922,7 +2071,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     cardNotShown,
     handNotice: (content) => {
       void pi.sendMessage(
-        { customType: "envoy-message", content, display: true, details: LOCAL_ENVOY_NOTICE },
+        { customType: ENVOY_MESSAGE, content, display: true, details: LOCAL_ENVOY_NOTICE },
         { deliverAs: "steer", triggerTurn: false }
       );
     },
@@ -2336,7 +2485,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             void pi.sendMessage(
               {
                 content: shellCommandMessage(report),
-                customType: "envoy-message",
+                customType: ENVOY_MESSAGE,
                 details: {
                   ...LOCAL_ENVOY_NOTICE,
                   ...({ dispatchMessageId: messageId } satisfies DispatchMessageCardDetails),
@@ -2489,6 +2638,31 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (pi.sendUserInput !== undefined && shellCommandFrom(body) !== undefined) return "shell";
     if (slashCommandFrom(body) !== undefined) return "slash";
     return undefined;
+  };
+
+  // Reads from session `session`'s entries whether the attempt `key` names was handled and its
+  // newest receipt, before anything acts on the frame that names it, and keeps the answers beside
+  // what this process recorded since: the accept check (`handled`) and the receipt lookups that
+  // follow read them synchronously. A read the session's older entries must serve loads them
+  // first. A session the host left meanwhile keeps nothing.
+  const resolveAttemptHistory = async (session: string, key: string): Promise<void> => {
+    const manager = activeSessionContext?.sessionManager;
+    if (manager === undefined || manager.getSessionId() !== session || resolvedAttempts.has(key)) {
+      return;
+    }
+    const reading = readHistory(
+      manager,
+      () => ({
+        handled: readReducer(manager, SESSION_REDUCERS.handled, { attempts: [key], messages: [] }),
+        receipt: readReducer(manager, SESSION_REDUCERS.commands, { session, keys: [key] }).get(key),
+      }),
+      "pi-envoy accept check"
+    );
+    const { handled, receipt } = reading instanceof Promise ? await reading : reading;
+    if (manager.getSessionId() !== session || sessionID !== session) return;
+    resolvedAttempts.add(key);
+    if (handled.attempts.has(key)) handledDispatchAttempts.add(key);
+    if (receipt !== undefined && !dispatchCommands.has(key)) dispatchCommands.set(key, receipt);
   };
 
   // Ask Dispatch whether a direct Send or Aside is a user turn. The shared accept step
@@ -2999,11 +3173,31 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         return settleMovedBtw(owner, relayed, replyToMovedBtw(session, btw, btwFile));
       }
     }
+    // An in-memory claim cannot see a frame written before this process restored the transcript.
+    // A ledger restored from a bounded record answers a frame that record left out only once
+    // every entry is read (`DeliveryLedger.delivered`): before the claim or any other effect.
+    let written = false;
+    if (!rendered.skip && identity !== undefined && ledger !== undefined) {
+      const known = ledger.delivered(identity);
+      if (known instanceof Promise) {
+        try {
+          written = await known;
+        } catch (error) {
+          logger.warn("envoy: could not read the replay ledger for a frame; it comes again", {
+            error: messageFor(error),
+          });
+          relayed.nak("other");
+          return;
+        }
+        if (!relayOpen(owner)) {
+          relayed.nak(closedRelayRefusal());
+          return;
+        }
+      } else written = known;
+    }
     const held = rendered.skip ? undefined : delivered.claim(identity);
     const claim = held === undefined ? undefined : createRelayDeliveryClaim(owner, relayed, held);
-    // An in-memory claim cannot see a frame written before this process restored the transcript.
-    const repeat =
-      held !== undefined && identity !== undefined && ledger?.delivered(identity) === true;
+    const repeat = held !== undefined && written;
     // Keep a live BTW on the closing relay's list until it can start its side turn.
     const returnBtw =
       held !== undefined && !repeat && btw !== undefined && btwFile !== undefined && !relayed.late
@@ -3055,6 +3249,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         const scoped = commandAnswerKey(address);
         const inFlight = acceptingDispatchAttempts.get(scoped);
         if (inFlight !== undefined) await inFlight;
+        await resolveAttemptHistory(session, key);
         if (relayOpen(owner)) {
           resumedCommand = dispatchCommands.get(key) ?? returnedShells.get(scoped)?.receipt;
           if (resumedCommand?.state !== "answered" && resumedCommand?.state !== "spent") {
@@ -4034,26 +4229,37 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
   // The relay of session `id`, its snapshot restored from `entries` (before any `setFollowed`),
   // and every later change of it appended to the transcript of the session it is for
-  // (`CONSUMER_STATE_ENTRY`): after a frame is written, after the followed topics change, and
-  // after a registration answer moves the stream. The follows map goes with an entry only when it
-  // changed, so a written frame costs one resume point beside the frame's own entries; what the
-  // relay restored is stored already and is not appended again.
-  const createRelay = (id: string, entries: readonly unknown[], ledger: DeliveryLedger): Relay => {
+  // (`CONSUMER_STATE_ENTRY`): after a frame is written, after the followed topics change, after
+  // a registration answer moves the stream, and as soon as a relay frame tells the session of a
+  // gap or a replaced stream, so a restart resumes on the new stream and tells it nothing again.
+  // The follows map goes with an entry only when it changed, so a written frame costs one resume
+  // point beside the frame's own entries; what the relay restored is stored already and is not
+  // appended again.
+  const createRelay = (
+    id: string,
+    restored: ConsumerDeliverySnapshot | undefined,
+    ledger: DeliveryLedger
+  ): Relay => {
     let persistedFollows = "";
     const delivery: ConsumerDelivery = createConsumerDelivery({
       sessionID: id,
       ledger: {
         liveFailed: ledger.liveFailed,
         delivered: (identity) => {
-          if (!ledger.delivered(identity)) return false;
-          if (identity.source !== "dispatch" || identity.event_id === undefined) return true;
           // A live BTW records its event just before the side turn. If closure won while that
           // write was finishing, the returned frame must still wait for Dispatch's refusal.
-          try {
-            return readMovedBtw(movedBtwFile(id, `event:${identity.event_id}`)) !== "pending";
-          } catch {
-            return false; // Let deliver read the receipt before answering the frame.
-          }
+          const settledBtw = (): boolean => {
+            if (identity.source !== "dispatch" || identity.event_id === undefined) return true;
+            try {
+              return readMovedBtw(movedBtwFile(id, `event:${identity.event_id}`)) !== "pending";
+            } catch {
+              return false; // Let deliver read the receipt before answering the frame.
+            }
+          };
+          const known = ledger.delivered(identity);
+          return known instanceof Promise
+            ? known.then((seen) => seen && settledBtw())
+            : known && settledBtw();
         },
       },
       host: {
@@ -4083,7 +4289,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         return true;
       },
     });
-    const restored = consumerSnapshot(entries, id);
     if (restored !== undefined) delivery.restore(restored);
     persistedFollows = JSON.stringify(delivery.snapshot().follows);
     return {
@@ -4152,8 +4357,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   ): Promise<void> => {
     if (ledger === undefined) return;
     if (relay?.sessionID !== id) {
+      const state = readHistory(
+        context.sessionManager,
+        () => readReducer(context.sessionManager, SESSION_REDUCERS.consumer, id),
+        "pi-envoy consumer restore"
+      );
+      const restored = state instanceof Promise ? await state : state;
+      if (context.sessionManager.getSessionId() !== id || shuttingDown) return;
       closeRelay();
-      relay = createRelay(id, context.sessionManager.getEntries(), ledger);
+      relay = createRelay(id, restored, ledger);
     }
     await subscribeRelay(relay, connect);
   };
@@ -4294,11 +4506,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     return ring;
   };
-  const managedStreamSession = (session: string, readBranch: () => readonly unknown[]): boolean =>
+  // A session other than this instance's own is Legion's when the bridge says so or its branch
+  // holds the mark (`SESSION_REDUCERS.managed`, which keeps the mark however old).
+  const managedStreamSession = (
+    session: string,
+    manager: SessionContext["sessionManager"]
+  ): boolean =>
     session === sessionID
       ? legionManaged(session)
       : legionRoleClaimBridge().managedSessions.has(session) ||
-        readBranch().some(isLegionManagedEntry);
+        readReducer(manager, SESSION_REDUCERS.managed, undefined);
 
   // Neither an untagged daemon RPC prompt nor a tagged controller start may use the legacy
   // text matcher, even if a pending Send contains the same words.
@@ -4346,6 +4563,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return origin === undefined && daemonRpc ? "legion-daemon" : undefined;
   };
 
+  // `branch` is what `transcriptMessages` reads before `live` (`transcriptViewBranch`), and the
+  // journal's record of every user turn of `live` was learned first (`UserTurnOrigins`).
   const projectStreamBranch = (
     stream: AgentStreamPublisher,
     branch: readonly unknown[],
@@ -4354,7 +4573,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     session: string,
     dispatchIdOf: (message: unknown) => string | undefined
   ): unknown[] => {
-    const daemonRpc = context.mode === "rpc" && managedStreamSession(session, () => branch);
+    const daemonRpc =
+      context.mode === "rpc" && managedStreamSession(session, context.sessionManager);
     const { hasDispatchFirst, messages } = transcriptMessages(branch, live, (entry) => {
       const turn = journalUserTurn(entry);
       if (turn === undefined) return undefined;
@@ -4379,34 +4599,30 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // context (`liveContext`), as the process that ran those turns recorded them. A person's
   // Send the session took as its typed turn carries its Dispatch message as it did then: the
   // turn's tag, where the transcript records that the session handled that message
-  // (`handledMessages`), which is the turn `matchInjectedUserTurn` finds live. A session whose
-  // ring is held already keeps it until the branch is replaced. Where the live context starts
-  // after a compaction's cut, a message in it can belong after turns behind the cut, so the ring
-  // is also handed the whole branch, which it reads only when a viewer first arms it (`restore`'s
-  // `whole`): a session's start reads no message behind the cut.
+  // (`SESSION_REDUCERS.handled`), which is the turn `matchInjectedUserTurn` finds live. A session
+  // whose ring is held already keeps it until the branch is replaced. Where the live context
+  // starts after a compaction's cut, a message in it can belong after turns behind the cut, so the
+  // ring is also handed the whole branch, which it reads only when a viewer first arms it
+  // (`restore`'s `whole`): a session's start reads no message behind the cut. What a rebuild
+  // reads of the branch is the reducers' view of it (`TranscriptBranchView`), so a session resumed
+  // from its newest compaction rebuilds without its older entries; only a page and the arm's
+  // `whole` read the whole branch, and each waits for those entries first.
   const restoreAgentStream = (
     session: string,
     context: SessionContext,
-    { branch, kind, position }: TranscriptBranchRebuild,
-    known?: { readonly live: readonly unknown[]; readonly entries: readonly unknown[] }
+    { kind, position, view, handled, origins }: AgentStreamRebuild
   ): void => {
     const manager = context.sessionManager;
     const replace = kind !== "initial";
-    const { historyStart, resetId } = position;
     const ring = agentStreamOf(session);
     const subject = agentStreamFramesSubject(session);
     if (replace) {
       ring.resetConversation();
       ring.replaceConversation(subject, undefined, undefined, false);
     }
-    const entries = known?.entries ?? manager.getEntries();
-    agentStreamUserOrigins
-      .get(ring)
-      ?.restore(entries, context.mode === "tui" && legionManaged(session));
-    const handled = handledMessages(entries);
+    const userOrigins = agentStreamUserOrigins.get(ring);
+    userOrigins?.restore(origins, context.mode === "tui" && legionManaged(session));
     const dispatchIdOf = (message: unknown) => recordedDispatchTurn(handled, message);
-    const live = known?.live ?? liveContext(branch);
-    const liveStart = Math.max(historyStart, branch.length - live.length);
     let whole: (() => Iterable<unknown> | undefined) | undefined;
     if (manager.getBranch !== undefined) {
       let conversationId: string;
@@ -4419,188 +4635,352 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             ? transcriptBranchLeaf(manager.getBranch())
             : manager.getLeafId();
       } else {
-        conversationId =
-          transcriptBranchId(branch, historyStart) ?? resetId ?? `session:${session}`;
+        conversationId = view.branchId ?? view.resetId ?? `session:${session}`;
       }
       ring.setConversation(subject, conversationId, replace);
-      const hasEarlier = transcriptMayHaveHistory(branch, historyStart, liveStart);
-      const activeMessages = (): unknown[] | undefined => {
-        const current = activeSessionContext?.sessionManager;
-        if (!sessionOpen(session) || current?.getBranch === undefined) return undefined;
-        const active = current.getBranch();
-        const activeHandled = handledMessages(current.getEntries());
-        return projectStreamBranch(
-          ring,
+      const { hasEarlier } = view;
+      // The branch the session is on now, from its last `/clear`, which pages read: through
+      // `current` alone, and only while it is the manager of the open session, with the Dispatch
+      // messages its turns delivered and what the journal records of them. One that holds only
+      // the entries from its newest compaction on throws the host's fence for it.
+      const readActive = (
+        current: SessionContext["sessionManager"]
+      ): AgentStreamPageRead | undefined => {
+        if (!sessionOpen(session) || activeSessionContext?.sessionManager !== current) {
+          return undefined;
+        }
+        const active = current.getBranch?.();
+        if (active === undefined) return undefined;
+        const shown = active.slice(transcriptHistoryStart(active));
+        return {
           active,
-          active.slice(transcriptHistoryStart(active)),
-          context,
-          session,
-          (message) => recordedDispatchTurn(activeHandled, message)
-        );
+          shown,
+          handled: handledLiveMessages(current, shown),
+          origins: turnOriginsOf(current, shown),
+        };
       };
-      if (hasEarlier) whole = activeMessages;
+      const historyRead = (
+        read: AgentStreamPageRead | undefined
+      ): AgentStreamHistoryRead<unknown> | undefined => {
+        if (read === undefined) return undefined;
+        userOrigins?.learn(read.origins);
+        const dispatchMessageIdOf = (message: unknown) =>
+          recordedDispatchTurn(read.handled, message);
+        return {
+          messages: projectStreamBranch(
+            ring,
+            read.active,
+            read.shown,
+            context,
+            session,
+            dispatchMessageIdOf
+          ),
+          dispatchMessageIdOf,
+          withMessageBodies: (use) => use(async (message) => message),
+        };
+      };
+      if (hasEarlier) {
+        // Synchronous, so it answers that it cannot read a branch whose older entries are not
+        // loaded; a viewer's watch or replay waits for them before it arms
+        // (`readAgentStreamBranch`).
+        whole = () => {
+          const current = activeSessionContext?.sessionManager;
+          if (current === undefined || current.isHistoryLoaded?.() === false) return undefined;
+          return historyRead(readActive(current))?.messages;
+        };
+      }
       ring.attachHistory(
         session,
         {
+          // A page the viewer asked for: the manager it reads from loads its older entries first
+          // (`readHistory`), and the read after that load is again only that manager's.
           read: () => {
-            const messages = activeMessages();
-            if (messages === undefined) return undefined;
-            let handledOnBranch: ReadonlySet<string> | undefined;
-            return {
-              messages,
-              dispatchMessageIdOf: (message) => {
-                handledOnBranch ??= handledMessages(manager.getEntries());
-                return recordedDispatchTurn(handledOnBranch, message);
-              },
-              withMessageBodies: (use) => use(async (message) => message),
-            };
+            const current = activeSessionContext?.sessionManager;
+            if (current === undefined) return undefined;
+            const read = readHistory(
+              current,
+              () => readActive(current),
+              "pi-envoy agent stream history page"
+            );
+            return read instanceof Promise ? read.then(historyRead) : historyRead(read);
           },
         },
         () => hasEarlier
       );
     }
     restoredAgentStreams.set(session, position);
-    const tip = transcriptEntryId(branch.at(-1));
-    if (tip !== undefined) agentStreamTip.set(ring, tip);
+    if (typeof view.leaf === "string") agentStreamTip.set(ring, view.leaf);
     else agentStreamTip.delete(ring);
     ring.restore(
-      projectStreamBranch(ring, branch, branch.slice(liveStart), context, session, dispatchIdOf),
+      projectStreamBranch(
+        ring,
+        transcriptViewBranch(view),
+        view.live,
+        context,
+        session,
+        dispatchIdOf
+      ),
       dispatchIdOf,
       whole
     );
     if (replace) ring.publishReplacement(subject);
   };
 
-  const refreshAgentStreamBranch = (
-    session: string,
-    context: SessionContext,
-    known?: {
-      readonly branch: readonly unknown[];
-      readonly live: readonly unknown[];
-      readonly entries: readonly unknown[];
-    },
-    navigated = false
-  ): void => {
-    if (session === "") return;
-    const manager = context.sessionManager;
-    const previous = restoredAgentStreams.get(session);
-    if (known === undefined && (previous === undefined || manager.getBranch === undefined)) return;
-    const decision = transcriptBranchDecision(manager, previous, known?.branch, navigated);
-    if (decision === undefined) return;
-    if (decision.kind === "continued") {
-      if (previous !== undefined) previous.leaf = decision.leaf;
-    } else {
-      restoreAgentStream(session, context, decision, known);
+  // The whole branch a viewer's arm orders a partly restored ring against (`restore`'s `whole`),
+  // which a manager that holds only the entries from its newest compaction on cannot hand over
+  // yet: the read throws the fence, as a reducer's read past its stored state does, so its caller
+  // loads the older entries before it arms or rebuilds anything.
+  const requireWholeBranch = (manager: SessionContext["sessionManager"]): void => {
+    if (manager.isHistoryLoaded?.() === false) {
+      throw historyFence(
+        "read pi-envoy agent stream order (the whole branch a viewer's arm reads)",
+        false
+      );
     }
   };
 
+  // What a branch refresh reads before it changes anything, through the session's reducers: the
+  // move the host made since the position the session's ring observed (`transcriptBranchDecision`
+  // over `SESSION_REDUCERS.live`'s branch view, which reads no message body), and for a rebuild
+  // the Dispatch messages its live entries delivered (`SESSION_REDUCERS.handled`) and what the
+  // journal records of its live user turns (`SESSION_REDUCERS.origins`); `known` is what the
+  // session's restore already read. A read that needs the session's older entries throws the
+  // fence before any effect, so `readHistory` loads them and reads again. A viewer's watch or
+  // replay (`"arm"`), and a rebuild of a ring a viewer watches, also need the whole branch the arm
+  // orders the ring against, so they wait for those entries too.
+  const readAgentStreamBranch = (
+    session: string,
+    manager: SessionContext["sessionManager"],
+    known?: {
+      readonly view: TranscriptBranchView;
+      readonly handled: ReadonlySet<string>;
+      readonly origins: TurnOrigins;
+    },
+    cause?: AgentStreamBranchRefreshCause
+  ): AgentStreamBranchRead | undefined => {
+    if (session === "") return undefined;
+    const previous = restoredAgentStreams.get(session);
+    if (known === undefined && (previous === undefined || manager.getBranch === undefined)) {
+      return undefined;
+    }
+    const decision = transcriptBranchDecision(
+      manager,
+      previous,
+      () => known?.view ?? readReducer(manager, SESSION_REDUCERS.live, undefined).branch,
+      cause === "navigation"
+    );
+    const ring = agentStreams.get(session);
+    const leaf = previous?.leaf;
+    if (decision === undefined || decision.kind === "continued") {
+      if (cause === "arm" && ring?.ordersOnArm === true) requireWholeBranch(manager);
+      return { previous, leaf, decision };
+    }
+    if ((cause === "arm" || ring?.watched === true) && decision.view.hasEarlier) {
+      requireWholeBranch(manager);
+    }
+    const handled = known?.handled ?? handledLiveMessages(manager, decision.view.live);
+    const origins = known?.origins ?? turnOriginsOf(manager, decision.view.live);
+    return { previous, leaf, decision: { ...decision, handled, origins } };
+  };
+
+  // Acts on a branch read: a continuation moves the observed leaf, a rebuild refills the ring.
+  const applyAgentStreamBranch = (
+    session: string,
+    context: SessionContext,
+    read: AgentStreamBranchRead | undefined
+  ): void => {
+    if (read === undefined) return;
+    const { decision, previous } = read;
+    if (decision === undefined) return;
+    if (decision.kind === "continued") {
+      if (previous !== undefined) previous.leaf = decision.leaf;
+      return;
+    }
+    restoreAgentStream(session, context, decision);
+  };
+
+  // Reads the branch move and acts on it, in one turn where the read needs no wait. Every read runs
+  // only while the session is still the one open on this manager, which the host moves to another
+  // session at any await: a refresh queued behind another's wait, and the read again after its own
+  // wait, read and change nothing once the host has moved. One that waited for the session's older
+  // entries acts only while that still holds and its ring still observes the position the read
+  // saw; a change meanwhile has it read again.
+  const refreshAgentStreamBranchNow = (
+    session: string,
+    context: SessionContext,
+    cause?: AgentStreamBranchRefreshCause
+  ): void | Promise<void> => {
+    const manager = context.sessionManager;
+    const read = readHistory(
+      manager,
+      () =>
+        !shuttingDown && sessionOpen(session) && manager.getSessionId() === session
+          ? readAgentStreamBranch(session, manager, undefined, cause)
+          : undefined,
+      "pi-envoy agent stream branch"
+    );
+    if (!(read instanceof Promise)) {
+      applyAgentStreamBranch(session, context, read);
+      return;
+    }
+    return read.then((loaded) => {
+      if (shuttingDown || !sessionOpen(session) || manager.getSessionId() !== session) return;
+      const current = restoredAgentStreams.get(session);
+      if (current !== loaded?.previous || current?.leaf !== loaded?.leaf) {
+        return refreshAgentStreamBranchNow(session, context, cause);
+      }
+      applyAgentStreamBranch(session, context, loaded);
+    });
+  };
+
+  // Branch refreshes apply in the order the host's events and the viewer's controls asked for
+  // them: one that waits for the session's older entries holds the ones after it, so none
+  // classifies against a position an earlier one has yet to move, and no move appends its marker
+  // or resets the ring twice. Cause `"navigation"` classifies a tree navigation
+  // (`transcriptBranchDecision`); `"arm"` is a viewer's watch or replay, which arms the ring
+  // once this settles.
+  let agentStreamBranchWait: Promise<void> | undefined;
+  const refreshAgentStreamBranch = (
+    session: string,
+    context: SessionContext,
+    cause?: AgentStreamBranchRefreshCause
+  ): void | Promise<void> => {
+    const refresh = () => refreshAgentStreamBranchNow(session, context, cause);
+    const waiting = agentStreamBranchWait;
+    const refreshed = waiting === undefined ? refresh() : waiting.then(refresh, refresh);
+    if (!(refreshed instanceof Promise)) return;
+    const tracked = refreshed.finally(() => {
+      if (agentStreamBranchWait === tracked) agentStreamBranchWait = undefined;
+    });
+    agentStreamBranchWait = tracked;
+    return tracked;
+  };
+
   /** Read new records in journal order. A branch move or reset replaces the conversation;
-   *  a linear compaction adds its summary without republishing the turns already shown. */
+   *  a linear compaction adds its summary without republishing the turns already shown. The
+   *  records after the last one inspected are read back from the branch's leaf to it
+   *  (`branchAfter`), so no older entry is read. A ring that inspected none yet reads the
+   *  reducers' view of the branch, as a restore does; where that read needs the session's older
+   *  entries, it runs again once they are loaded. */
   const recordStreamBranchEvents = (
     session: string,
     context: SessionContext,
-    readBranch = () => context.sessionManager.getBranch?.() ?? [],
     settled = false
   ): void => {
-    if (sessionID === "" || session === "" || context.sessionManager.getSessionId() !== session) {
-      return;
-    }
-    try {
-      const stream = agentStreamOf(session);
-      const previous = agentStreamTip.get(stream);
-      if (previous !== undefined && previous === context.sessionManager.getLeafId?.()) return;
-      const branch = readBranch();
-      const tip = transcriptEntryId(branch.at(-1));
-      if (tip === previous) return;
-      const from =
-        previous === undefined
-          ? -1
-          : branch.findLastIndex((entry) => transcriptEntryId(entry) === previous);
-      let replace = previous !== undefined && from === -1;
-      for (let index = from + 1; !replace && index < branch.length; index += 1) {
-        const entry = branch[index];
-        replace =
-          entry !== null &&
-          typeof entry === "object" &&
-          "type" in entry &&
-          entry.type === "reset_boundary";
-      }
-      if (replace) {
-        refreshAgentStreamBranch(session, context, {
-          branch,
-          live: liveContext(branch),
-          entries: context.sessionManager.getEntries(),
-        });
-        return;
-      }
-      const subject = agentStreamFramesSubject(session);
-      const order = runtimeTranscriptOrder(branch, from + 1, settled);
-      const end = order?.end ?? branch.length;
-      const managed = managedStreamSession(session, () => branch);
-      const daemonRpc = managed && context.mode === "rpc";
-      let handled: ReadonlySet<string> | undefined;
-      if (from === -1) {
-        const entries = context.sessionManager.getEntries();
-        handled = handledMessages(entries);
-        agentStreamUserOrigins.get(stream)?.restore(entries, managed && context.mode === "tui");
-      }
-      const dispatchIdOf = (message: unknown) => {
-        const live = matchStreamTurn(session, message, daemonRpc);
-        const tag = messageTag(message);
-        if (live !== undefined || tag === undefined || tag === CONTROLLER_START_TAG) return live;
-        handled ??= handledMessages(context.sessionManager.getEntries());
-        return recordedDispatchTurn(handled, message);
-      };
-      if (from === -1) {
-        const inspectedBranch = end === branch.length ? branch : branch.slice(0, end);
-        const messages = projectStreamBranch(
-          stream,
-          inspectedBranch,
-          liveContext(inspectedBranch),
-          context,
-          session,
-          dispatchIdOf
-        );
-        for (const message of messages) {
-          stream.record(subject, message, false, dispatchIdOf(message), "journal");
-        }
-      } else {
-        for (let index = from + 1; index < end; index += 1) {
-          const entry = order === undefined ? branch[index] : order.entries[index - from - 1];
-          const turn = journalUserTurn(entry);
-          const dispatch = turn === undefined ? undefined : dispatchIdOf(turn);
-          const origin =
-            turn === undefined
-              ? undefined
-              : legionTurnOrigin(
-                  stream,
-                  context,
-                  session,
-                  entry,
-                  turn,
-                  daemonRpc,
-                  dispatch !== undefined
-                );
-          const message = transcriptMessage(entry, origin);
-          if (message === undefined) continue;
-          stream.record(
-            subject,
-            message,
-            false,
-            turn === undefined ? dispatchIdOf(message) : dispatch,
-            "journal"
-          );
-        }
-      }
-      const inspected = end === branch.length ? tip : transcriptEntryId(branch[end - 1]);
-      if (inspected === undefined) agentStreamTip.delete(stream);
-      else agentStreamTip.set(stream, inspected);
-    } catch (error) {
-      // A live-view failure must not change the context the hook returns to the host.
+    const manager = context.sessionManager;
+    if (sessionID === "" || session === "" || manager.getSessionId() !== session) return;
+    // A live-view failure must not change the context the hook returns to the host.
+    const warn = (error: unknown): void => {
       logger.warn("envoy: could not stream agent conversation events", {
         error: messageFor(error),
         sessionID: session,
       });
+    };
+    try {
+      const stream = agentStreamOf(session);
+      const previous = agentStreamTip.get(stream);
+      if (previous !== undefined && previous === manager.getLeafId?.()) return;
+      const subject = agentStreamFramesSubject(session);
+      const managed = managedStreamSession(session, manager);
+      const daemonRpc = managed && context.mode === "rpc";
+      let handled: ReadonlySet<string> | undefined;
+      const dispatchIdOf = (read: readonly unknown[]) => (message: unknown) => {
+        const live = matchStreamTurn(session, message, daemonRpc);
+        const tag = messageTag(message);
+        if (live !== undefined || tag === undefined || tag === CONTROLLER_START_TAG) return live;
+        handled ??= handledLiveMessages(manager, read);
+        return recordedDispatchTurn(handled, message);
+      };
+      if (previous === undefined) {
+        const reading = readHistory(
+          manager,
+          () => {
+            const view = readReducer(manager, SESSION_REDUCERS.live, undefined).branch;
+            return {
+              view,
+              handled: handledLiveMessages(manager, view.live),
+              origins: turnOriginsOf(manager, view.live),
+            };
+          },
+          "pi-envoy agent stream records"
+        );
+        if (reading instanceof Promise) {
+          void reading.then(() => recordStreamBranchEvents(session, context, settled)).catch(warn);
+          return;
+        }
+        const { view, origins } = reading;
+        handled = reading.handled;
+        agentStreamUserOrigins.get(stream)?.restore(origins, managed && context.mode === "tui");
+        const end = runtimeTranscriptOrder(view.live, 0, settled)?.end ?? view.live.length;
+        const live = view.live.slice(0, end);
+        const identify = dispatchIdOf(live);
+        const messages = projectStreamBranch(
+          stream,
+          transcriptViewBranch({ ...view, live }),
+          live,
+          context,
+          session,
+          identify
+        );
+        for (const message of messages) {
+          stream.record(subject, message, false, identify(message), "journal");
+        }
+        const inspected =
+          end === view.live.length ? (view.leaf ?? undefined) : transcriptEntryId(live.at(-1));
+        if (inspected === undefined) agentStreamTip.delete(stream);
+        else agentStreamTip.set(stream, inspected);
+        return;
+      }
+      const fresh = branchAfter(manager, previous);
+      if (
+        fresh === undefined ||
+        fresh.some(
+          (entry) =>
+            entry !== null &&
+            typeof entry === "object" &&
+            "type" in entry &&
+            entry.type === "reset_boundary"
+        )
+      ) {
+        const refreshed = refreshAgentStreamBranch(session, context);
+        if (refreshed instanceof Promise) refreshed.catch(warn);
+        return;
+      }
+      if (fresh.length === 0) return;
+      const order = runtimeTranscriptOrder(fresh, 0, settled);
+      const end = order?.end ?? fresh.length;
+      const identify = dispatchIdOf(fresh);
+      for (let index = 0; index < end; index += 1) {
+        const entry = order === undefined ? fresh[index] : order.entries[index];
+        const turn = journalUserTurn(entry);
+        const dispatch = turn === undefined ? undefined : identify(turn);
+        const origin =
+          turn === undefined
+            ? undefined
+            : legionTurnOrigin(
+                stream,
+                context,
+                session,
+                entry,
+                turn,
+                daemonRpc,
+                dispatch !== undefined
+              );
+        const message = transcriptMessage(entry, origin);
+        if (message === undefined) continue;
+        stream.record(
+          subject,
+          message,
+          false,
+          turn === undefined ? identify(message) : dispatch,
+          "journal"
+        );
+      }
+      const inspected = end === 0 ? previous : transcriptEntryId(fresh[end - 1]);
+      if (inspected === undefined) agentStreamTip.delete(stream);
+      else agentStreamTip.set(stream, inspected);
+    } catch (error) {
+      warn(error);
     }
   };
 
@@ -4631,24 +5011,26 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         return;
       }
       try {
-        const branch = manager.getBranch?.() ?? [];
         let after: string | undefined;
         if (prior?.session === session) {
           const preceding = nativeMessageFingerprint(prior.message);
           if (preceding !== undefined) {
+            // Whether the preceding message is written yet, read back from the leaf no further
+            // than the leaf its end saw (`branchNewestFirst`).
             const boundary = prior.leaf;
-            const index =
-              boundary === undefined
-                ? 0
-                : branch.findLastIndex((entry) => transcriptEntryId(entry) === boundary);
-            if (index !== -1) {
-              after = preceding;
-              for (let position = branch.length - 1; position >= index; position -= 1) {
-                if (journalMessageFingerprint(branch[position]) !== preceding) continue;
-                after = undefined;
+            let reached = boundary === undefined;
+            let written = false;
+            for (const entry of branchNewestFirst(manager)) {
+              if (journalMessageFingerprint(entry) === preceding) {
+                written = true;
+                break;
+              }
+              if (boundary !== undefined && transcriptEntryId(entry) === boundary) {
+                reached = true;
                 break;
               }
             }
+            if (reached && !written) after = preceding;
           }
         }
         pi.appendEntry(RUNTIME_CONTEXT_ENTRY, after === undefined ? note : { ...note, after });
@@ -4773,10 +5155,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // The interval holds the frame back, never the read: a reading a turn's last message is owed -
   // a short reply, a quick tool round - is taken here and published when the interval is up, so
   // the ring follows the turn rather than holding the figure before its last message for as long
-  // as the session then stays idle. The read cannot wait for the timer, because the host answers
-  // for the turn that is running: measured on the pinned binary, a session whose turn read 7,661
-  // tokens answers 5 two seconds later, with the turn over, and a ring drawn from that would show
-  // a full session as empty.
+  // as the session then stays idle.
   //
   // Each frame carries the session's own record of when it read and published: the number of the
   // interval it went out in (`interval`), when it went out under that number (`at`), and when its
@@ -4887,6 +5266,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     ) {
       return;
     }
+    const manager = context.sessionManager;
     const current = (): boolean => {
       if (
         shuttingDown ||
@@ -4904,14 +5284,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       // `/clear` and tree navigation can move the leaf without changing the session id.
       // Check the attached branch without rebuilding it; watch/replay observes the move.
-      const decision = transcriptBranchDecision(context.sessionManager, branch);
+      const decision = transcriptBranchDecision(
+        manager,
+        branch,
+        () => readReducer(manager, SESSION_REDUCERS.live, undefined).branch
+      );
       return decision === undefined || decision.kind === "continued";
     };
-    if (!current()) return;
+    // A check whose view needs the session's older entries waits for them (`readHistory`) and is
+    // made again once they are loaded, so the page is read, and published, in the same turn as a
+    // check that passed.
+    const checking = readHistory(manager, current, "pi-envoy agent stream history");
+    if (!(checking instanceof Promise ? (await checking) && current() : checking)) return;
     const answer = await ring.history(session, before);
-    if (answer !== undefined && current()) {
-      transport.publish(reply, codec.encode(JSON.stringify(answer)));
-    }
+    if (answer === undefined) return;
+    const checked = readHistory(manager, current, "pi-envoy agent stream history");
+    if (!(checked instanceof Promise ? (await checked) && current() : checked)) return;
+    transport.publish(reply, codec.encode(JSON.stringify(answer)));
   };
 
   let agentStreamTurn: AgentStreamTurn | undefined;
@@ -5203,6 +5592,58 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
+  // A viewer's watch or replay once the ring observes the branch the host is on: the settings and
+  // commands it shows, the replay answer, and the arm. `firstWatch` is whether it is the first
+  // this control subscription answers.
+  const answerAgentStreamControl = (
+    session: string,
+    transport: SessionInbound,
+    type: AgentStreamControlMessage["type"],
+    reply: string | undefined,
+    firstWatch: boolean
+  ): void => {
+    refreshAgentStreamSettings(session);
+    const attached = agentStreamViewerAttached;
+    if (
+      type === "replay" ||
+      !attached ||
+      Date.now() - agentStreamCommandsRefreshedOnWatchAt >= AGENT_STREAM_WATCH_INTERVAL_MS
+    ) {
+      // A list is optional. A host getter or a third-party command with an invalid description
+      // must not suppress the replay answer or leave this viewer unarmed.
+      try {
+        refreshAgentStreamCommands(session);
+      } catch (error) {
+        logger.warn("envoy: could not refresh agent stream commands", {
+          error: messageFor(error),
+          sessionID: session,
+        });
+      }
+      if (type === "watch" && attached) {
+        agentStreamCommandsRefreshedOnWatchAt = Date.now();
+      }
+    }
+    // The answer is taken before this message arms anything, so a bare replay request
+    // from a client that never attached a viewer gets an empty history, not the ring. It is
+    // this session's own ring, which holds this session's turns alone.
+    const ring = agentStreamOf(session);
+    if (activeSessionContext !== undefined) {
+      recordStreamBranchEvents(session, activeSessionContext);
+    }
+    const answer =
+      type === "replay" && reply !== undefined ? JSON.stringify(ring.replay(session)) : undefined;
+    // Arming a previously unwatched session sends its current state and can ask the view
+    // to replay turns written before streaming resumed.
+    const arming = !ring.watched;
+    ring.noteViewer();
+    agentStreamViewerAttached = true;
+    const subject = agentStreamFramesSubject(session);
+    if (arming) ring.publishState(subject);
+    if (arming || firstWatch) ring.publishReplacement(subject);
+    if (answer === undefined || reply === undefined) return;
+    transport.publish(reply, codec.encode(answer));
+  };
+
   const pumpAgentStreamControl = async (
     subscription: InboundSubscription,
     session: string,
@@ -5215,6 +5656,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         sessionID: session,
       });
     };
+    // The watch or replay whose answer waits for the session's older entries, if any: the ones
+    // after it are answered behind it, in the order they came.
+    let answering: Promise<void> | undefined;
     try {
       for await (const message of subscription) {
         // Everything a control message can do runs inside this guard. Any client on the bus can
@@ -5263,53 +5707,42 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           // A message already queued when the control subject moved belongs to a session whose
           // ring was dropped: answered, it would make that ring again and arm it.
           if (agentStreamControlSession !== session) continue;
-          if (activeSessionContext !== undefined && sessionOpen(session)) {
-            refreshAgentStreamBranch(session, activeSessionContext);
-          }
-          refreshAgentStreamSettings(session);
-          const attached = agentStreamViewerAttached;
-          if (
-            request.type === "replay" ||
-            !attached ||
-            Date.now() - agentStreamCommandsRefreshedOnWatchAt >= AGENT_STREAM_WATCH_INTERVAL_MS
-          ) {
-            // A list is optional. A host getter or a third-party command with an invalid description
-            // must not suppress the replay answer or leave this viewer unarmed.
-            try {
-              refreshAgentStreamCommands(session);
-            } catch (error) {
-              logger.warn("envoy: could not refresh agent stream commands", {
-                error: messageFor(error),
-                sessionID: session,
-              });
-            }
-            if (request.type === "watch" && attached) {
-              agentStreamCommandsRefreshedOnWatchAt = Date.now();
-            }
-          }
-          // The answer is taken before this message arms anything, so a bare replay request
-          // from a client that never attached a viewer gets an empty history, not the ring. It is
-          // this session's own ring, which holds this session's turns alone.
-          const ring = agentStreamOf(session);
-          if (activeSessionContext !== undefined) {
-            recordStreamBranchEvents(session, activeSessionContext);
-          }
+          // The ring first observes the branch the host is on. Where that read, or the arm's
+          // read of the whole branch, waits for the session's older entries, the request is
+          // answered once they are loaded, while this subscription still serves the session and,
+          // where its refresh waited, the session is still the one open here: a refresh the host's
+          // move cancelled leaves nothing of that session's to answer. The pump goes on meanwhile,
+          // so a Stop is never held behind that load.
           const reply = message.reply;
-          const answer =
-            request.type === "replay" && reply !== undefined
-              ? JSON.stringify(ring.replay(session))
+          const refreshed =
+            activeSessionContext !== undefined && sessionOpen(session)
+              ? refreshAgentStreamBranch(session, activeSessionContext, "arm")
               : undefined;
-          // Arming a previously unwatched session sends its current state and can ask the view
-          // to replay turns written before streaming resumed.
-          const arming = !ring.watched;
-          ring.noteViewer();
-          agentStreamViewerAttached = true;
-          const subject = agentStreamFramesSubject(session);
-          if (arming) ring.publishState(subject);
-          if (arming || firstWatch) ring.publishReplacement(subject);
-          firstWatch = false;
-          if (answer === undefined || reply === undefined) continue;
-          transport.publish(reply, codec.encode(answer));
+          const answer = () => {
+            answerAgentStreamControl(session, transport, request.type, reply, firstWatch);
+            firstWatch = false;
+          };
+          if (answering === undefined && !(refreshed instanceof Promise)) {
+            answer();
+            continue;
+          }
+          const answered = Promise.all([answering, refreshed])
+            .then(() => {
+              if (
+                shuttingDown ||
+                agentStreamControl !== subscription ||
+                agentStreamControlSession !== session ||
+                (refreshed instanceof Promise && !sessionOpen(session))
+              ) {
+                return;
+              }
+              answer();
+            })
+            .catch(warn);
+          answering = answered;
+          void answered.then(() => {
+            if (answering === answered) answering = undefined;
+          });
         } catch (error) {
           warn(error);
         }
@@ -5409,7 +5842,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       userTurn !== undefined &&
       !controllerStart &&
       context.mode === "rpc" &&
-      managedStreamSession(host, () => context.sessionManager.getBranch?.() ?? []);
+      managedStreamSession(host, context.sessionManager);
     const dispatch = matchStreamTurn(host, message, daemonRpc);
     if (userTurn !== undefined) {
       let origin: UserTurnOrigin = "ordinary";
@@ -5439,8 +5872,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const shown = typedPictures.started(event.message);
     if (shown !== undefined) markPicturesShown(shownPictures(sessionID), shown);
     const session = eventSessionID(context);
+    // The message joins the conversation of the branch it starts on, so a move it follows is
+    // observed first, once any older entries that read needs are loaded.
     if (activeSessionContext !== undefined && sessionOpen(session)) {
-      refreshAgentStreamBranch(session, activeSessionContext);
+      const refreshed = refreshAgentStreamBranch(session, activeSessionContext);
+      if (refreshed instanceof Promise) await refreshed;
     }
     recordAgentStreamMessage(event.message, true, session, context);
   });
@@ -5464,7 +5900,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       userTurn === undefined ||
       messageTag(message) !== undefined ||
       context.mode !== "rpc" ||
-      !managedStreamSession(host, () => context.sessionManager.getBranch?.() ?? []);
+      !managedStreamSession(host, context.sessionManager);
     const recorded = recordAgentStreamMessage(message, false, host, context);
     // Unlike a typed turn or card, a sendUserMessage turn names no Dispatch message. Match it
     // at the actual write, independently of the delivery claim, which may already have settled
@@ -5479,19 +5915,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const origins = stream === undefined ? undefined : agentStreamUserOrigins.get(stream);
     if (origins !== undefined && userTurn !== undefined) {
       const write = (data: UserTurnOriginRecord) => writeUserTurnOrigin(context, host, data);
-      const readBranch = () => context.sessionManager.getBranch?.() ?? [];
       // The committed entry may already exist when the detached notification arrives.
       // Bind it before yielding, including when a branch read already advanced the cursor.
       if (
         context.sessionManager.getSessionId() === host &&
-        !origins.bindIfCommitted(userTurn, readBranch, write)
+        !origins.bindIfCommitted(userTurn, branchNewestFirst(context.sessionManager), write)
       ) {
         // Otherwise give the host's separate persistence tail a turn to commit the message.
         await setImmediate();
         if (context.sessionManager.getSessionId() === host) {
-          const branch = readBranch();
-          recordStreamBranchEvents(host, context, () => branch);
-          origins.bindIfCommitted(userTurn, () => branch, write);
+          recordStreamBranchEvents(host, context);
+          origins.bindIfCommitted(userTurn, branchNewestFirst(context.sessionManager), write);
         }
       }
       origins.finish(userTurn);
@@ -5506,11 +5940,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // Every message of a turn moves the context window's filling, and this is where the host has
     // finished one.
     refreshAgentStreamContext(host);
-    cardAges.written(
-      message,
-      context.sessionManager.getSessionId(),
-      () => context.sessionManager.getBranch?.() ?? []
-    );
+    const manager = context.sessionManager;
+    const deliveredTo = manager.getSessionId();
+    const events = cardAges.writtenEvents(message, deliveredTo);
+    const reading = readCardTimes(manager, events, "pi-envoy card delivery");
+    const times = reading instanceof Promise ? await reading : reading;
+    if (manager.getSessionId() !== deliveredTo) return;
+    cardAges.written(message, deliveredTo, times);
     if (mayMatchDispatch) await unwritten.written(message);
   });
   // The host asks whether any extension handles `session_before_compact`, which turns its
@@ -5529,12 +5965,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     cardWake.noteIfIdle(context);
     recordStreamBranchEvents(session, context);
     refreshAgentStreamContext(session);
+    // The pictures read the live bodies inside the read, so a fence on one loads the older entries
+    // before the set changes. The host can move its manager to another session while that load
+    // waits, so the read, when it runs, and the change of the set after it, are made only while
+    // the manager is still on the session that compacted: the id the event named, which a task
+    // subagent's instance reads from its own manager as the host's does.
+    const manager = context.sessionManager;
+    const reading = readHistory(
+      manager,
+      () =>
+        manager.getSessionId() === session
+          ? readReducer(manager, SESSION_REDUCERS.live, undefined).pictures
+          : undefined,
+      "pi-envoy pictures after compaction"
+    );
+    const pictures = reading instanceof Promise ? await reading : reading;
+    if (pictures === undefined || manager.getSessionId() !== session) return;
     const shown = shownPictures(session);
     shown.clear();
-    markPicturesShown(
-      shown,
-      transcriptPictures(liveContext(context.sessionManager.getBranch?.() ?? []))
-    );
+    markPicturesShown(shown, pictures);
   });
   pi.on("auto_compaction_end", async (_event, context) => {
     refreshAgentStreamContext(eventSessionID(context));
@@ -5585,14 +6034,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (shuttingDown) throw new RoleClaimStoppingError(role);
   };
 
-  // The start of the plugin bridge's claim and of its role-bound notice subscription once this
-  // instance's stop has begun. The instance stays on the bridge after its stop
-  // (`shutDownSession`), so this answers for as long as the process lives. A call for the session
-  // this instance serves, which the bridge routes to it by that id, is refused naming the stop
-  // (`RoleClaimStoppingError`), and no other instance gets it. A call for a session this instance
-  // does not serve reached it through the bridge's fallback (`instances.at(-1)`), and this stop is
-  // not that session's: it is refused as an instance that serves no such session refuses it, so
-  // the Legion entry does not take it for its own session's stop.
+  // During the stop the live instance still owns in-flight claims; once it ends, an id-only
+  // entry keeps the same refusal without retaining that state (`stoppedClaimBinding`).
   const refuseBridgeWhileStopping = (targetSessionID: string, role: string, call: string): void => {
     if (!shuttingDown) return;
     if (targetSessionID === hostSessionID()) throw new RoleClaimStoppingError(role);
@@ -5692,8 +6135,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // process — writes nothing. A stopping session writes no record at all (the write gate).
       if (shuttingDown) return;
       const newest =
-        role === sessionRole
-          ? transcriptRoleRecord(activeSessionContext?.sessionManager.getBranch?.() ?? [])
+        role === sessionRole && activeSessionContext !== undefined
+          ? readReducer(activeSessionContext.sessionManager, SESSION_REDUCERS.role, undefined)
           : undefined;
       const recorded =
         newest?.role === role &&
@@ -6226,7 +6669,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const slackRetired = publishedInterface?.roleClaim.slackRoleOwned === true;
     const githubRetired = publishedInterface?.roleClaim.controllerProcess === true;
     const registered = registry.known ? (registry.row?.topics ?? []) : [];
-    const state = newestReplayState(activeSessionContext?.sessionManager.getEntries() ?? []);
+    const state =
+      activeSessionContext === undefined
+        ? undefined
+        : readReducer(activeSessionContext.sessionManager, SESSION_REDUCERS.replay, "state").state;
     const remembered = rememberedTopics(state?.topics);
     const own = new Set(remembered);
     const agentSubject = legacyAgentSubject(sessionID);
@@ -6303,7 +6749,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const wanted = await desiredRole(
       handle,
       sessionID,
-      activeSessionContext?.sessionManager.getBranch?.() ?? [],
+      activeSessionContext === undefined
+        ? undefined
+        : readReducer(activeSessionContext.sessionManager, SESSION_REDUCERS.role, undefined),
       registry.known ? (registry.row ?? false) : false
     );
     // `ROLE_READ_FAILED` opens nothing, as an unknown holder does: the pass reads the rows again
@@ -6381,11 +6829,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  // The newest role claim entry on `branch`, whatever process wrote it: the last one wins, since
-  // a claim followed by a release is no claim.
-  const transcriptRoleRecord = (branch: readonly unknown[]): RoleClaimEntry["data"] | undefined =>
-    branch.findLast(isRoleClaimEntry)?.data;
-
   // What that record asks of this process: the role it claims, `null` for a release, and
   // `undefined` where this process acts on no record at all — which `mayActOnRoleRecord`, the
   // one rule both clients read, decides from the writer the record names. Two processes can
@@ -6393,8 +6836,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // instance wrote ends nothing here while this process holds a role, and a claim it wrote is
   // pressed only when there is no role to lose, where the listener decides the claim on the two
   // processes rather than this side guessing.
-  const recordedRole = (branch: readonly unknown[]): string | null | undefined => {
-    const record = transcriptRoleRecord(branch);
+  const recordedRole = (record: RoleClaimEntry["data"] | undefined): string | null | undefined => {
     if (record === undefined) return undefined;
     return mayActOnRoleRecord(
       record.client_instance_id,
@@ -6438,7 +6880,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const desiredRole = async (
     handle: TaskHandle,
     id: string,
-    branch: readonly unknown[],
+    record: RoleClaimEntry["data"] | undefined,
     // True reads the rows here; an `Interest | undefined` is `id`'s own row, already read by the
     // caller, so neither reads it twice; false reads none.
     rows: boolean | Interest | undefined
@@ -6447,7 +6889,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       registrationState.refusalFor(id) === role || sessionRoleRefusal(id, role) !== undefined
         ? undefined
         : role;
-    const recorded = recordedRole(branch);
+    const recorded = recordedRole(record);
     if (recorded === null) return undefined;
     if (recorded !== undefined) return want(recorded);
     if (sessionRole !== undefined && sessionRoleRefusal(id, sessionRole) === undefined) {
@@ -6508,7 +6950,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (shuttingDown) return;
     void pi.sendMessage(
       {
-        customType: "envoy-message",
+        customType: ENVOY_MESSAGE,
         content,
         display: true,
         details: LOCAL_ENVOY_NOTICE,
@@ -6596,7 +7038,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // queues converges from there.
     handle.actFor(host);
     noteMove(host);
-    if (sessionID !== host) restoreLocalSessionState(context);
+    if (sessionID !== host) {
+      const restoring = restoreLocalSessionState(context);
+      if (restoring instanceof Promise) await restoring;
+      handle.check();
+    }
     if (registrationState.establishedFor() !== host) {
       // A move with no session event refreshed no shell environment: name the live id, and
       // refresh the snapshot the shell takes, as the host does after a session event.
@@ -6671,7 +7117,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         await openRelay(context, host, handle.connect);
         await watchAgentStream(host, handle.connect);
         if (opening) {
-          if ((context.sessionManager.getBranch?.() ?? []).length > 0) {
+          if (readReducer(context.sessionManager, SESSION_REDUCERS.started, undefined)) {
             await recoverRegisteredInterests(handle);
           }
           handle.markInboundOpen(host);
@@ -6836,16 +7282,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // and the move the next pass queues converges from the state this one left. A step is never
     // preceded by a check here, because it checks itself.
     handle.actFor(host);
-    const branch = context.sessionManager.getBranch?.() ?? [];
+    const record = readReducer(context.sessionManager, SESSION_REDUCERS.role, undefined);
     // The rows are read until a pass has decided for this session, except for a brand-new first
     // session, which has none.
     const settled = registrationState.roleSettledSession();
-    const readRows = settled !== host && (branch.length > 0 || settled !== "");
+    const readRows =
+      settled !== host &&
+      (readReducer(context.sessionManager, SESSION_REDUCERS.started, undefined) || settled !== "");
     // A refusal this session carries stands until a session event lands on it. The one refusal
     // that is never recorded is a claim the listener refused because this very session id holds
     // the role under another process, which it grants as soon as that process stops renewing
     // it: nothing latches it, so the pass below claims again.
-    const read = await desiredRole(handle, host, branch, readRows);
+    const read = await desiredRole(handle, host, record, readRows);
     // A row read that failed says nothing about the role, which is not the same as wanting none:
     // the move does its other work, then decides nothing and settles nothing, so the next pass
     // reads the rows again and the topics this session opened for a role only a row lane names
@@ -7158,7 +7606,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // `sessionID` follows only once this instance's own rebind has run.
     sessionID: hostSessionID,
   };
-  if (publishedInterface !== undefined) publishedInterface.roleClaim.instances.push(claimInstance);
+  let bridgeInstance: LegionRoleClaimInstance | undefined;
 
   // A `task` subagent loads its own instance of this module in the parent's process and fires
   // its own session_start. It shares the parent's Envoy identity: registering it would list an
@@ -7199,7 +7647,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       exitOnly: true,
     });
     bindDispatchSession(context.sessionManager.getSessionId());
-    restoreLocalSessionState(context, true);
+    const restoring = restoreLocalSessionState(context, true);
+    if (restoring instanceof Promise) await restoring;
     lastHeard = context.sessionManager.getSessionId();
     if (startNotice !== "") notify(context, `envoy: ${startNotice}`, "warning");
     if (askNudge.error !== null) {
@@ -7281,10 +7730,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // Close the old relay now, even if the registration pass waits behind another pass.
     if (relay !== undefined && relay.sessionID !== host) closeRelay();
     if (sessionID !== host) {
-      restoreLocalSessionState(context);
+      const restoring = restoreLocalSessionState(context);
+      if (restoring instanceof Promise) await restoring;
+      if (context.sessionManager.getSessionId() !== host || shuttingDown) return;
     } else {
       activeSessionContext = context;
-      refreshAgentStreamBranch(host, context);
+      const refreshed = refreshAgentStreamBranch(host, context);
+      if (refreshed instanceof Promise) {
+        await refreshed;
+        if (context.sessionManager.getSessionId() !== host || shuttingDown) return;
+      }
       if (reason !== undefined) {
         settleAgentStreamTurn();
         publishAgentStreamTurn(host);
@@ -7301,7 +7756,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const launchRoleRefused = held !== undefined && sessionRoleRefusal(host, held) !== undefined;
     registrationState.endUnwantedRole(
       host,
-      launchRoleRefused ? null : recordedRole(context.sessionManager.getBranch?.() ?? []),
+      launchRoleRefused
+        ? null
+        : recordedRole(readReducer(context.sessionManager, SESSION_REDUCERS.role, undefined)),
       continuedBy(host)
     );
     // With inbound messages off the session opens no agent subject; a heartbeat's pass, when a
@@ -7341,10 +7798,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return rebindDispatch(event.reason, context);
   });
   pi.on("session_branch", (_event, context) => rebindDispatch(undefined, context));
-  pi.on("session_tree", (_event, context) => {
+  pi.on("session_tree", async (_event, context) => {
     if (!shuttingDown) {
       const session = context.sessionManager.getSessionId();
-      if (sessionOpen(session)) refreshAgentStreamBranch(session, context, undefined, true);
+      if (sessionOpen(session)) {
+        const refreshed = refreshAgentStreamBranch(session, context, "navigation");
+        if (refreshed instanceof Promise) await refreshed;
+      }
       recordStreamBranchEvents(session, context);
     }
     return rebind(undefined, context);
@@ -7417,6 +7877,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     unsubscribeRuntime?.();
     unsubscribeRuntime = undefined;
     shuttingDown = true;
+    const stoppedSessionID = claimInstance.sessionID();
     settleAgentStreamTurn();
     // A reading still away answers nobody from here on: the DELETE below is what the session
     // leaves behind, and a place written after it would be a registration the heartbeat has
@@ -7430,15 +7891,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // `!` that arrives from here on is refused saying so (`runShellCommandTurn`).
     for (const key of returnedShells.keys()) cancelReturnedShell(key);
     for (const running of runningShellCommands.values()) running.stop();
-    // The instance stays on the role-claim bridge, stopped, after this stop too: a claim or a
-    // role-bound notice subscription the bridge routes to this session from here on is refused
-    // naming the stop (`refuseBridgeWhileStopping`). The bridge never answers that it has no
-    // instance for this session, and never hands its claim to another instance. The instance moves
-    // to the front of the bridge's list, so the bridge's fallback for a session no instance serves
-    // (`instances.at(-1)`) reaches a live instance where one is bound.
-    if (publishedInterface !== undefined) {
+    // Keep stopped routes ahead of live ones, so the bridge's last-entry fallback stays live.
+    if (publishedInterface !== undefined && bridgeInstance !== undefined) {
       const { instances } = publishedInterface.roleClaim;
-      const bound = instances.indexOf(claimInstance);
+      const bound = instances.indexOf(bridgeInstance);
       if (bound !== -1) instances.unshift(...instances.splice(bound, 1));
     }
     // This session is about to deregister with the listener, so it stops being an address a
@@ -7511,13 +7967,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       restoredAgentStreams.clear();
       forgetShownPictures(sessionID);
       if (liveSessionID !== sessionID) forgetShownPictures(liveSessionID);
-      // An instance that served no session (a `task` subagent's, whose `sessionID` stayed empty)
-      // leaves the role-claim bridge now: the bridge routes nothing to it by id, and kept there
-      // it would hold this instance's state for the life of the process. An instance that served
-      // a session stays on it, stopped (above).
-      if (publishedInterface !== undefined && hostSessionID() === "") {
-        const bound = publishedInterface.roleClaim.instances.indexOf(claimInstance);
-        if (bound !== -1) publishedInterface.roleClaim.instances.splice(bound, 1);
+      if (publishedInterface !== undefined && bridgeInstance !== undefined) {
+        const { instances } = publishedInterface.roleClaim;
+        const bound = instances.indexOf(bridgeInstance);
+        claimBindingFinalizer.unregister(bridgeInstance);
+        if (bound !== -1) {
+          if (stoppedSessionID === "") instances.splice(bound, 1);
+          else instances[bound] = stoppedClaimBinding(stoppedSessionID);
+        }
       }
     }
   };
@@ -7581,50 +8038,60 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  // What the durable record of `session`, the session whose list a request reads, proves it took
-  // of the people's targeted Dispatch messages (`sessionTakes`): every entry of that session's
-  // file, read off its live session manager, which is `own`'s, the request's, for the session the
-  // request was built from (`ownID`), and the host roster's for a `task` subagent's parent. No
-  // other session's file stands in: an unreadable record proves no local take. Explicit final
-  // command outcomes still count, and every untargeted item stays. The failure is logged once
-  // until the record can be read again. It awaits nothing and asks the network nothing.
+  // Read the owning session's file-scoped take reducer, not getEntries on each request.
+  // A dropped identity lifts that manager's history fence; unreadable files prove no take.
   const takesUnread = new Set<string>();
   const answersTakes = (
     session: string,
     own: SessionContext["sessionManager"],
-    ownID: string
-  ): SessionTakes => {
+    ownID: string,
+    ids: readonly string[],
+    messages: readonly unknown[]
+  ): SessionTakes | Promise<SessionTakes> => {
     if (session === "") return NO_TAKES;
-    let entries: unknown;
-    let unread = "no live session in this process holds its file";
+    const failed = (error: unknown): SessionTakes => {
+      if (isHistoryNotLoaded(error)) throw error;
+      if (!takesUnread.has(session)) {
+        takesUnread.add(session);
+        logger.warn(
+          `envoy: the people's Dispatch messages session ${session} took could not be read (${messageFor(error)}); targeted messages need a posted final command outcome, and every other item stays`
+        );
+      }
+      return NO_TAKES;
+    };
     try {
-      if (session !== ownID) {
-        // The host's declared roster surface leaves `getEntries` out, as it does the compaction
-        // getters `liveSessionCompacting` reads.
-        const parent = liveAgentSession(session)?.sessionManager;
-        if (parent !== undefined && "getEntries" in parent) {
-          entries = typeof parent.getEntries === "function" ? parent.getEntries() : undefined;
-        }
-      } else if (own.getSessionId() === session) {
-        entries = own.getEntries();
-      } else {
-        unread = "the host moved to another session while the request waited on the read";
-      }
-      if (Array.isArray(entries)) {
-        const takes = sessionTakes(entries, session);
-        takesUnread.delete(session);
-        return takes;
-      }
-    } catch (error) {
-      unread = messageFor(error);
-    }
-    if (!takesUnread.has(session)) {
-      takesUnread.add(session);
-      logger.warn(
-        `envoy: the people's Dispatch messages session ${session} took could not be read (${unread}); targeted messages need a posted final command outcome, and every other item stays`
+      const manager = session === ownID ? own : liveAgentSession(session)?.sessionManager;
+      if (manager === undefined) return failed("no live session in this process holds its file");
+      const reading = readHistory(
+        manager,
+        () => {
+          if (manager.getSessionId() !== session) {
+            return failed("the host moved to another session while the request waited on the read");
+          }
+          const source =
+            manager.readReducer !== undefined
+              ? manager
+              : {
+                  getBranch: () => manager.getBranch?.() ?? [],
+                  getEntries: () => {
+                    const getter: unknown = Reflect.get(manager, "getEntries");
+                    const entries: unknown =
+                      typeof getter === "function" ? getter.call(manager) : undefined;
+                    if (!Array.isArray(entries))
+                      throw new Error("the session exposes no take-state reader");
+                    return entries;
+                  },
+                };
+          const takes = readReducer(source, SESSION_REDUCERS.takes, { session, ids, messages });
+          takesUnread.delete(session);
+          return takes;
+        },
+        "pi-envoy targeted-message takes"
       );
+      return reading instanceof Promise ? reading.catch(failed) : reading;
+    } catch (error) {
+      return failed(error);
     }
-    return NO_TAKES;
   };
 
   if (atStart.dispatch.enabled || inbound) {
@@ -7651,50 +8118,99 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // branch it reads again after the read, belongs to this one alone.
       const id = context.sessionManager.getSessionId();
       const mainContext = sessionID !== "" && id !== "" && !isPrivateContextRequest(event.messages);
-      let branch: readonly unknown[] | undefined;
-      const readBranch = () => (branch ??= context.sessionManager.getBranch?.() ?? []);
-      if (mainContext) recordStreamBranchEvents(id, context, readBranch);
-      const aged = cardAges.annotate(event.messages, readBranch, id, context.models?.current());
+      if (mainContext) recordStreamBranchEvents(id, context);
+      // The model the request is built for, read with the id, before the card times' read waits.
+      const model = context.models?.current();
+      const events = cardAges.requestEvents(event.messages, id);
+      const reading = readCardTimes(context.sessionManager, events, "pi-envoy request card times");
+      const times = reading instanceof Promise ? await reading : reading;
+      if (context.sessionManager.getSessionId() !== id) return undefined;
+      const aged = cardAges.annotate(event.messages, times, id, model);
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
       const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
       if (mainContext && withSkill !== undefined) recordStreamDispatchFirst(id, context);
-      const branchForAnswers = (session: string): (() => readonly unknown[]) | undefined => {
+      const queryMessages = withSkill ?? aged ?? event.messages;
+      // The Stop withdrawals a `task` subagent's inherited list follows: those of its parent, the
+      // session whose list it reads (`replyAddress`), read through the parent's answers reducer as
+      // this request reads its own branch, so a parent resumed from its newest compaction is not
+      // made to load its older entries, and read again as the request decides, since the parent
+      // can Stop while the read waits. A parent this process does not list has none. Undefined for
+      // a session that reads its own list, whose request takes them from its own branch read.
+      const withdrawalsOf = (
+        session: string
+      ): (() => AnswersWithdrawals | Promise<AnswersWithdrawals>) | undefined => {
         if (session === "" || session === id) return undefined;
         const manager = liveAgentSession(session)?.sessionManager;
-        const initial = manager?.getBranch?.() ?? [];
+        if (manager === undefined) return () => new Set<string>();
+        let last: AnswersWithdrawals | undefined;
         return () =>
-          manager?.getSessionId() === session ? (manager.getBranch?.() ?? initial) : initial;
+          readHistory(
+            manager,
+            () => {
+              if (manager.getSessionId() !== session) {
+                return (
+                  last ?? {
+                    unavailable:
+                      "The answers parent left its session before its Stop state was read",
+                  }
+                );
+              }
+              // The local SessionManager exposes the optional reducer/history APIs. Older hosts
+              // have no partial history; their full branch uses the same Stop entry reader.
+              if (manager.readReducer !== undefined) {
+                last = readReducer(manager, SESSION_REDUCERS.answers, {
+                  messages: [],
+                  position: false,
+                }).withdrawn;
+              } else {
+                last =
+                  manager.getBranch === undefined
+                    ? { unavailable: "The live answers parent exposes no Stop-state reader" }
+                    : withdrawnMessages(manager.getBranch());
+              }
+              return last;
+            },
+            "pi-envoy inherited Stop withdrawals"
+          );
       };
       const knownAnswersSession =
         sessionID === "" ? resolveEnvoySession(context.sessionManager.getSessionFile()) : id;
-      let answersBranch = branchForAnswers(knownAnswersSession);
-      // The session whose list the request reads, once its read resolved it: the one whose
-      // record of the people's messages it took decides which targeted messages the list holds.
+      let answersWithdrawals = withdrawalsOf(knownAnswersSession);
       let answersSession = knownAnswersSession;
       const resolveAnswersSession = async (): Promise<string> => {
         const session = await replyAddress(context, id);
         answersSession = session;
-        if (session !== knownAnswersSession) answersBranch = branchForAnswers(session);
+        if (session !== knownAnswersSession) {
+          answersWithdrawals = withdrawalsOf(session);
+          // Preserve a newly resolved parent's last complete Stop state across the Dispatch wait.
+          const initial = answersWithdrawals?.();
+          if (initial instanceof Promise) await initial;
+        }
         return session;
       };
-      const messages = await withSessionAnswers(withSkill ?? aged ?? event.messages, {
-        // The session's branch, read before the read and again after it: undefined once the host
-        // is on another session than `id`, whose branch is not this request's, and the request
-        // then decides from the branch as it began, and `record` below writes nothing.
-        branch: () =>
-          context.sessionManager.getSessionId() === id
-            ? (context.sessionManager.getBranch?.() ?? [])
-            : undefined,
+      // Every pure query lifts its owning manager's fence. After any load all readers run again.
+      const messages = await withSessionAnswers(queryMessages, {
+        branch: (messages, position, listed) => {
+          const manager = context.sessionManager;
+          return readHistory(
+            manager,
+            () =>
+              manager.getSessionId() !== id
+                ? undefined
+                : readReducer(manager, SESSION_REDUCERS.answers, { messages, position, listed }),
+            "pi-envoy answer anchors and Stop withdrawals"
+          );
+        },
         session: context.sessionManager,
         id,
-        // Read off the live `AgentSession` (`liveSessionCompacting`). A session the registry does
-        // not list reads as not compacting. It is read after the read too, so it asks about `id`,
-        // the session the request was built from, and not the one the host may have moved to
-        // while the read waited.
+        // Read off the live `AgentSession` after every await (`liveSessionCompacting`):
+        // compaction may have started while Dispatch or a history load waited, and the host
+        // may now serve another session. A session absent from the registry is not compacting.
         compacting: () => liveSessionCompacting(id),
         read: async () => sessionAnswersText(await resolveAnswersSession()),
-        withdrawals: () => answersBranch?.(),
-        takes: () => answersTakes(answersSession, context.sessionManager, id),
+        withdrawals: () => answersWithdrawals?.(),
+        takes: (ids, messages) =>
+          answersTakes(answersSession, context.sessionManager, id, ids, messages),
         legacySnapshot: async (text, reason) => {
           await resolveAnswersSession();
           const url = await sessionDispatchUrl(CONFIG_FILE, process.env, { cwd: process.cwd() });
@@ -7718,11 +8234,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             `envoy: ${LEGACY_OMISSIONS[cause].log}. This request omits only that list and keeps the current list, the omission notice or the failure line.`,
             { sessionID: id }
           ),
-        // The answers message this request appends goes into the session file as it is sent, so
-        // every later request, and the first of a process that resumes the session, rebuilds it
-        // where it went. The write is guarded as `recordNotice` is: when the host moved to another
-        // session while the read waited, the entry would land in that session's file, so nothing
-        // is written and the log says so; the request still carries the message.
+        // Never append into another session after a switch while the request waited.
         record: (entry) => {
           if (context.sessionManager.getSessionId() !== id) {
             logger.warn(
@@ -7741,13 +8253,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
           if (mainContext) recordStreamBranchEvents(id, context);
         },
-        // The first failed read of a failure episode, which runs until a read Dispatch answers,
-        // whether the request shows the model a message for it (the failure line, or the cached
-        // list when it shows something new, after the last message) or keeps the answers messages
-        // sent, which do not name this read's failure. Logged once per episode, so a lasting
-        // failure logs one line. The reason is this copy's read's own, as its failure line would
-        // carry it, or the sentence an older copy's read line names, as that copy's renderer wrote
-        // it, ending with a full stop, `?` or `!`.
+        // A failed read is logged once until Dispatch answers, whether its list was appended.
         readFailed: (reason, shown) =>
           logger.warn(
             shown
@@ -7881,7 +8387,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       settleAgentStreamTurn();
     }
     cardWake.agentEnd(context);
-    recordStreamBranchEvents(id, context, undefined, true);
+    recordStreamBranchEvents(id, context, true);
     const lastReply = event.messages?.findLast((message) => message.role === "assistant");
     // An interrupted run may have taken back the cards it held (`UnwrittenFrames`): those handed
     // before its end are looked at by the next heartbeat.
@@ -8077,9 +8583,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // "you just said you are waiting on a human" would describe a reply it has left behind.
     if (superseded) return;
     if (verdict === undefined || !isWaitingVerdict(verdict.trim())) return;
-    // `deliverAs: "nextTurn"` with `triggerTurn` is the host's documented form for a message
-    // sent during prompt teardown; on the pin this steer produced exactly one continuation in
-    // every interactive and RPC run, so it stays the channel `deliver` already uses.
     void pi.sendMessage(
       { customType: ASK_REMINDER_MESSAGE, content: UNASKED_WAIT_REMINDER, display: false },
       { deliverAs: "steer", triggerTurn: true }
@@ -8528,6 +9031,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     } catch (error) {
       return toolFailure(error);
     }
+  }
+  if (publishedInterface !== undefined) {
+    const { instances } = publishedInterface.roleClaim;
+    bridgeInstance = weakClaimBinding(new WeakRef(claimInstance), instances);
+    claimBindingFinalizer.register(
+      claimInstance,
+      { instances, binding: bridgeInstance },
+      bridgeInstance
+    );
+    instances.push(bridgeInstance);
   }
 }
 

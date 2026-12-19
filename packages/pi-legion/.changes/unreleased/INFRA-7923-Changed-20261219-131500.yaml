@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+    The controller's re-read reducer no longer grows its resume record with the session. It keeps
+    no message position, re-read record or failed call: of the dropped positions it keeps each
+    role's timestamp span, of the dropped re-reads their anchors' time span and a filter asked only
+    inside it, and of the failed calls a filter of their own. A resumed controller reads its older
+    entries only for a request that ends at or holds a message from before the compaction, where
+    before it read them at almost every request once its filter filled. Reducer version:
+    controller records 3.
+time: 2026-12-19T13:15:00Z
+custom:
+    Issue: INFRA-7923

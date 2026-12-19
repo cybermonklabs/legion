@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+    Worker images use Oh My Pi `v18.18.6-sami.20261214-063349` (`0725ac15`) in place of
+    `v18.18.6-sami.20261212-072304`, with indexed session lookup, scoped store reads and
+    bounded reducer state for partial resumes. The worker and CI installers verify the
+    release's linux-x64 archive against the same SHA-256. On a keyed session store, `omp
+    --continue` reads the session directory once, and `omp gc` loads all session metadata
+    before it decides which blobs are unused. A keyed store's failed refresh now fails a
+    continue or a resume of the most recent session, where it used to start an empty session.
+    The release also keeps the skill folders an extension's `resources_discover` hook adds when
+    a session rediscovers its skills.
+
+    `ompsessions.FindByID`, the role launcher's lookup of a session named by its id alone, reads
+    its candidates from the id table `omp_session_files_ids` through its `session_id` index, newest
+    by `mtime_ms`, then the least path. It reads each candidate's first bytes and answers the first
+    whose session header names the id, so it never hands Oh My Pi a file that holds another
+    session. A database with no id table is read by name, as before, with the same header check.
+    `Import`, `Append` and `Replace` write, in their own transaction, the id row and the blob
+    references Oh My Pi's store writes for the content, where the database holds those tables.
+    `ompsessions.Titles` is removed: its one caller outside its tests, the agent-history backfill,
+    now lists the session table by path and title alone (`ompsessions.List`) and reads a session's
+    head or content only where neither its path nor its title rules it out.
+time: 2026-12-05T10:03:08Z
+custom:
+    Issue: INFRA-7923

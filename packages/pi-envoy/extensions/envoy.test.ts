@@ -97,8 +97,10 @@ import { matchInjectedUserTurn, noteInjectedUserTurn } from "@legion/pi-shared/i
 import { envoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type {
   ContextUsage,
+  HostEntry,
   HostSlashCommand,
   MessageRendererTheme,
+  SessionReducer,
   UserInputResult,
 } from "@legion/pi-shared/pi-types";
 import {
@@ -107,7 +109,11 @@ import {
   subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
-import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
+import {
+  TestSessionHistoryNotLoadedError,
+  testAgentRoster,
+} from "@legion/pi-shared/test/host-registry";
+import { fullAnswer, storedState } from "@legion/pi-shared/test/session-reducers";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -123,6 +129,7 @@ import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.
   type: "json",
 };
 import { version as packageVersion } from "../package.json" with { type: "json" };
+import { CARD_DELIVERED_ENTRY } from "../src/card-age";
 import { COMMAND_RECEIPT_ENTRY, readLateCommandReceipt } from "../src/dispatch-command-receipts";
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
@@ -429,6 +436,59 @@ function acceptResponse(
 }
 
 /**
+ * The session manager members of a host with session reducers on a session resumed from the
+ * compaction whose first kept entry is `cut`. Each reducer answers from the state the
+ * compaction's record stores, built from the entries before the cut while the host held their
+ * bodies (`bodies(true)` around that build), and from the entries from the cut on. A read past
+ * what that state keeps loads the session, and every read after the load folds every entry.
+ */
+function resumedHost(
+  resumeAt: { readonly cut: string; readonly bodies: (readable: boolean) => void },
+  entries: () => readonly HostEntry[],
+  branch: () => readonly HostEntry[]
+) {
+  const records = new Map<string, { readonly cut: string; readonly state: unknown }>();
+  let loaded = false;
+  return {
+    isHistoryLoaded: () => loaded,
+    loadHistory: async () => {
+      loaded = true;
+    },
+    readReducer<State, Answer, Query>(
+      reducer: SessionReducer<State, Answer, Query>,
+      query: Query
+    ): Answer {
+      const file = entries();
+      const path = branch();
+      if (loaded) return fullAnswer(reducer, file, path, Date.now(), query);
+      const onPath = new Set(path.map((entry) => entry.id));
+      let record = records.get(reducer.id);
+      if (record === undefined) {
+        resumeAt.bodies(true);
+        try {
+          record = storedState(
+            reducer as SessionReducer<State, unknown, never>,
+            file,
+            onPath,
+            resumeAt.cut,
+            Date.now()
+          );
+        } finally {
+          resumeAt.bodies(false);
+        }
+        records.set(reducer.id, record);
+      }
+      const state = JSON.parse(JSON.stringify(record.state)) as State;
+      const tail = reducer.scope === "path" ? path : file;
+      for (const entry of tail.slice(tail.findIndex((entry) => entry.id === resumeAt.cut))) {
+        reducer.step(state, entry, { onPath: onPath.has(entry.id) });
+      }
+      return reducer.read(state, Date.now(), query);
+    },
+  };
+}
+
+/**
  * Boots ses_delivery against a Dispatch whose accept answers `accept` for the nth accept
  * (Dispatch's own once-only rule by default), recording every accept and every other Dispatch
  * message call. `entries` are what the session's file already holds, as a restarted session reads
@@ -445,6 +505,11 @@ async function bootDirectSession(
     readonly replyRefusal?: (count: number) => Response | undefined;
     readonly entries?: readonly unknown[];
     readonly branch?: readonly unknown[];
+    /** Where the session resumes as a host with session reducers resumes it (`resumedHost`): the
+     *  compaction's first kept entry, and what makes the bodies before it readable while the
+     *  compaction's record is built. Without it the host has no session reducers and loads the
+     *  whole session, every body readable. */
+    readonly resumeAt?: { readonly cut: string; readonly bodies: (readable: boolean) => void };
     readonly appendEntry?: TestPi["appendEntry"];
     /** Answers a Dispatch request the fixture has no answer of its own for: the pictures a
      *  delivery reads, or the read of a message the event carried in part (`wholeCarriedBody`),
@@ -639,6 +704,12 @@ async function bootDirectSession(
         getEntries: () => [...prior, ...fixture.entries],
         ...(options.ensureOnDisk !== undefined && { ensureOnDisk: options.ensureOnDisk }),
         ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
+        ...(options.resumeAt !== undefined &&
+          resumedHost(
+            options.resumeAt,
+            () => [...prior, ...fixture.entries] as HostEntry[],
+            () => (options.branch ?? [...prior, ...fixture.entries]) as HostEntry[]
+          )),
       },
     },
     options.abort
@@ -23537,7 +23608,9 @@ describe("envoy OMP extension", () => {
     // 1,564.4 MiB, and it counted as shown the pictures a compaction had taken from the model.
     // Only the live context counts (`liveContext`), so a picture before the cut is sent again.
     // The rest of the restore reads custom entries, and the `details` of the Envoy cards the
-    // plugin wrote, on both sides of the cut, so no body before it is read.
+    // plugin wrote, on both sides of the cut, so no body before it is read. The host resumes the
+    // session as one with session reducers does (`resumedHost`): from the compaction's record,
+    // which it built while it still held the bodies before the cut, and the entries after it.
     test("a session started on a compacted transcript counts only its live context's pictures as shown, and restores its ledger and handled attempts from both sides of the cut without reading a body before it", async () => {
       const earlySlug = "live-context-early";
       const early = `dispatch://LEGION-1/artifact/${earlySlug}@v1`;
@@ -23558,8 +23631,10 @@ describe("envoy OMP extension", () => {
         data: { event_id: `dispatch-${key}`, dedupe_key: key, at: Date.now() },
       });
       const reads: string[] = [];
+      let building = false;
+      const beforeCut = () => !building;
       const file = [
-        withBody({ type: "message", id: "e0" }, "message", pictureTurn(early), reads),
+        withBody({ type: "message", id: "e0" }, "message", pictureTurn(early), reads, beforeCut),
         handled("e1", handledBefore),
         // A card the host wrote, whose `details` name its frame as `handCard` writes them.
         withBody(
@@ -23573,16 +23648,18 @@ describe("envoy OMP extension", () => {
           },
           "content",
           [{ type: "text", text: "envoy:\n  id: dispatch-live-context-card" }],
-          reads
+          reads,
+          beforeCut
         ),
         withBody(
           { type: "custom_message", id: "e3", customType: "legion-notice", display: true },
           "content",
           "Another extension's message.",
-          reads
+          reads,
+          beforeCut
         ),
         recorded("e4", "live-context-recorded-before"),
-        withBody({ type: "message", id: "e5" }, "message", assistantReply, reads),
+        withBody({ type: "message", id: "e5" }, "message", assistantReply, reads, beforeCut),
         // The compaction's first kept entry: the model still sees the picture it shows.
         {
           type: "message",
@@ -23617,6 +23694,12 @@ describe("envoy OMP extension", () => {
         accept: () => ({ accepted: true }),
         dispatch: pictureRoutes(earlySlug),
         entries: file,
+        resumeAt: {
+          cut: "e6",
+          bodies: (readable) => {
+            building = readable;
+          },
+        },
       });
 
       expect([...shownPictures("ses_delivery")].sort()).toEqual([kept, late].sort());
@@ -23737,6 +23820,168 @@ describe("envoy OMP extension", () => {
 
       expect([...shownPictures("ses_delivery")]).toEqual([address("kept")]);
       expect(reads).toEqual([]);
+    });
+
+    // Oh My Pi moves its one session manager to another session before it tells extensions, and
+    // it can do so while a compaction's picture read waits for the session's older entries. The
+    // read again after that load, and the change of the shown set, are the compacted session's
+    // alone: the session the host moved to is not read for it, and neither session's shown set
+    // takes the other's pictures. A compaction of the session the host is on, once its own load
+    // settles, still makes its shown set its new live context's. One whose read ran for its
+    // session, where the host moves before the handler acts on it, changes no shown set.
+    test("a compaction whose picture read waits while the host moves leaves each session its own shown pictures", async () => {
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?pictures-compaction-moved"
+      );
+      const address = (slug: string) => `dispatch://LEGION-1/artifact/compaction-moved-${slug}@v1`;
+      // One of the host's sessions, resumed from its newest compaction: a person's turn that
+      // shows its picture, whose body reads are counted. Once the host compacts it again
+      // (`compact`), its live read needs the entries before the loaded cut, and fences until the
+      // load the test holds is released. `moveAfterLoadedRead` has the host move at once after the
+      // session's next read once that load settles, before the reader goes on.
+      const opened = (id: string, slug: string) => {
+        const counts = { bodies: 0, loads: 0, reads: 0 };
+        const load = Promise.withResolvers<void>();
+        let loaded = false;
+        let compacted = false;
+        let afterLoadedRead: (() => void) | undefined;
+        const { role, content } = pictureTurn(address(slug));
+        const entries = [
+          {
+            id: `${slug}-turn`,
+            type: "message",
+            message: {
+              role,
+              get content() {
+                counts.bodies += 1;
+                return content;
+              },
+            },
+          },
+        ];
+        return {
+          counts,
+          id,
+          compact: () => {
+            compacted = true;
+          },
+          moveAfterLoadedRead: (move: () => void) => {
+            afterLoadedRead = move;
+          },
+          release: () => load.resolve(),
+          manager: {
+            getBranch: () => entries,
+            getEntries: () => entries,
+            isHistoryLoaded: () => loaded,
+            loadHistory: async () => {
+              counts.loads += 1;
+              await load.promise;
+              loaded = true;
+            },
+            readReducer<State, Answer, Query>(
+              reducer: SessionReducer<State, Answer, Query>,
+              query: Query
+            ): Answer {
+              counts.reads += 1;
+              if (compacted && !loaded) {
+                throw new TestSessionHistoryNotLoadedError("read before the loaded cut");
+              }
+              if (loaded && afterLoadedRead !== undefined) {
+                queueMicrotask(afterLoadedRead);
+                afterLoadedRead = undefined;
+              }
+              return fullAnswer(reducer, entries, entries, Date.now(), query);
+            },
+          },
+        };
+      };
+      const compacting = opened("ses_pictures_compacting", "compacting");
+      const movedTo = opened("ses_pictures_moved_to", "moved-to");
+      const elsewhere = opened("ses_pictures_elsewhere", "elsewhere");
+      // The host's one session manager, on the compacting session until the host moves it.
+      let open = compacting;
+      const base = sessionContext(compacting.id);
+      const manager = {
+        ...base.sessionManager,
+        getSessionId: () => open.id,
+        getBranch: () => open.manager.getBranch(),
+        getEntries: () => open.manager.getEntries(),
+        isHistoryLoaded: () => open.manager.isHistoryLoaded(),
+        loadHistory: () => open.manager.loadHistory(),
+        readReducer: <State, Answer, Query>(
+          reducer: SessionReducer<State, Answer, Query>,
+          query: Query
+        ): Answer => open.manager.readReducer(reducer, query),
+      };
+      const context: SessionContext = { ...base, sessionManager: manager };
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      try {
+        expect([...shownPictures(compacting.id)]).toEqual([address("compacting")]);
+
+        // The host compacts the session, and the compaction's picture read waits for its older
+        // entries. The host moves its manager to the other session, and that load then settles
+        // before the event that names the move.
+        compacting.compact();
+        const stale = fixture.handlers.get("session_compact")?.({}, context);
+        await until("the compaction's load", () => compacting.counts.loads === 1);
+        open = movedTo;
+        compacting.release();
+        await settled("the compaction the host moved away from", Promise.resolve(stale));
+        expect([...shownPictures(compacting.id)]).toEqual([address("compacting")]);
+        expect(shownPictures(movedTo.id).size).toBe(0);
+        expect(movedTo.counts).toEqual({ bodies: 0, loads: 0, reads: 0 });
+
+        // The event takes the other session up: its shown set is its own live context's, and the
+        // session the host left forgets what it was shown.
+        await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+        expect([...shownPictures(movedTo.id)]).toEqual([address("moved-to")]);
+        expect(shownPictures(compacting.id).size).toBe(0);
+
+        shownPictures(movedTo.id).add(address("cut-off"));
+        movedTo.compact();
+        const own = fixture.handlers.get("session_compact")?.({}, context);
+        await until("the open session's compaction load", () => movedTo.counts.loads === 1);
+        movedTo.release();
+        await settled("the open session's compaction", Promise.resolve(own));
+        expect([...shownPictures(movedTo.id)]).toEqual([address("moved-to")]);
+
+        // The host moves on to a third session, and that session compacts. Its picture read runs
+        // for it once its load settles, and the host moves back before the handler acts on what
+        // the read found: neither the session the read was for nor the one the host is on changes
+        // its shown set.
+        open = elsewhere;
+        await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+        expect([...shownPictures(elsewhere.id)]).toEqual([address("elsewhere")]);
+        expect(shownPictures(movedTo.id).size).toBe(0);
+        shownPictures(elsewhere.id).add(address("elsewhere-cut-off"));
+        elsewhere.compact();
+        elsewhere.moveAfterLoadedRead(() => {
+          open = movedTo;
+        });
+        const left = fixture.handlers.get("session_compact")?.({}, context);
+        await until("the third session's compaction load", () => elsewhere.counts.loads === 1);
+        const readsBefore = { elsewhere: elsewhere.counts.reads, movedTo: movedTo.counts.reads };
+        elsewhere.release();
+        await settled("the compaction the host left after its read", Promise.resolve(left));
+        expect(context.sessionManager.getSessionId()).toBe(movedTo.id);
+        expect(elsewhere.counts.reads).toBeGreaterThan(readsBefore.elsewhere);
+        expect(movedTo.counts.reads).toBe(readsBefore.movedTo);
+        expect([...shownPictures(elsewhere.id)]).toEqual([
+          address("elsewhere"),
+          address("elsewhere-cut-off"),
+        ]);
+        expect(shownPictures(movedTo.id).size).toBe(0);
+      } finally {
+        compacting.release();
+        movedTo.release();
+        elsewhere.release();
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      }
     });
 
     test("a session that shuts down forgets the pictures it was shown", async () => {
@@ -24371,8 +24616,7 @@ describe("envoy OMP extension", () => {
     });
     // The session records the message as it was sent, after the message it followed, so every
     // later request rebuilds it there with these bytes.
-    expect(answersSent(fixture.entries)).toHaveLength(1);
-    expect(structuredClone(answersSent(fixture.entries))).toMatchObject([
+    expect(structuredClone(answersSent(fixture.entries))).toEqual([
       {
         type: "custom",
         customType: ANSWERS_SENT,
@@ -24380,6 +24624,12 @@ describe("envoy OMP extension", () => {
           after: "toolResult@3#call-1",
           blocks: [list, REPLACES],
           words: [expect.any(String)],
+          snapshot: {
+            items: [item],
+            options: { now: expect.any(Number), total: 1, asOf: undefined },
+            shown: [{ kind: "answer", id: "ask_1" }],
+          },
+          taken_rule: true,
         },
       },
     ]);
@@ -24714,12 +24964,21 @@ describe("envoy OMP extension", () => {
       };
       expect(first).toEqual([skill, prompt, placed]);
       const recorded = answersSent(fixture.entries);
-      expect(recorded).toHaveLength(1);
-      expect(structuredClone(recorded)).toMatchObject([
+      expect(structuredClone(recorded)).toEqual([
         {
           type: "custom",
           customType: ANSWERS_SENT,
-          data: { after: "user@1", blocks, words: [expect.any(String)] },
+          data: {
+            after: "user@1",
+            blocks,
+            words: [expect.any(String)],
+            snapshot: {
+              items: [item],
+              options: { now: expect.any(Number), total: 1, asOf: undefined },
+              shown: [{ kind: "answer", id: "ask_1" }],
+            },
+            taken_rule: true,
+          },
         },
       ]);
 
@@ -24781,6 +25040,230 @@ describe("envoy OMP extension", () => {
       expect(messages.slice(1, -1)).toEqual([prompt]);
       expect(JSON.stringify(messages.at(-1))).toContain("Go the parent's way.");
     } finally {
+      fixture.remove();
+    }
+  });
+
+  test("a parent switching during a newly resolved inherited read keeps its captured Stop state", async () => {
+    const fixture = transcriptFixture();
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const warnings: string[] = [];
+    const stopSink = logger.registerLogSink((entry) => {
+      if (entry.level === "warn" && entry.message.includes("people's answers")) {
+        warnings.push(entry.message);
+      }
+    });
+    try {
+      const { item } = answeringDispatch("Keep the parent's answer after its session switches.");
+      const queued: SessionAnswer = {
+        ...item,
+        kind: "message",
+        relation: "sent_you_a_message",
+        id: "parent-switched-withdrawal",
+        text: "Do not restore this parent's stopped Send.",
+        ask: undefined,
+      };
+      const parentID = "ses_answers_parent_switch";
+      const answering = rowFetch();
+      let networkReads = 0;
+      globalThis.fetch = standInFetch(async (input, init) => {
+        if (new URL(input.toString()).pathname !== `/api/v1/agents/${parentID}/answers`) {
+          return answering(input, init);
+        }
+        networkReads++;
+        reading.resolve();
+        await release.promise;
+        return Response.json({ session_id: parentID, total: 2, items: [queued, item] });
+      });
+      const host = await subagentProcess(
+        "session-answers-parent-switch",
+        parentID,
+        fixture.transcript
+      );
+      host.parent.pi.appendEntry(STOP_WITHDRAWN_ENTRY, {
+        turnId: "before-parent-switch",
+        messageIds: [queued.id],
+        at: Date.now(),
+      });
+      let live = parentID;
+      let parentReads = 0;
+      const manager = {
+        getSessionId: () => live,
+        getBranch: () => {
+          parentReads++;
+          if (live !== parentID) throw new Error("The switched manager holds another branch");
+          return host.parent.entries;
+        },
+      };
+      testAgentRoster().push({
+        id: "answers-switching-parent",
+        kind: "main",
+        session: { sessionManager: manager },
+        sessionFile: host.parentFile,
+      });
+      const childFile = fixture.transcript(`2026-09-23T00-00-00-000Z_${parentID}/Scout.jsonl`);
+      const child = await host.boot("ses_answers_child_switch", childFile);
+      let published = false;
+      const context = {
+        ...child.context,
+        sessionManager: {
+          ...child.context.sessionManager,
+          getBranch: () => child.entries,
+          // The transcript becomes available between the initial lookup and replyAddress.
+          // Its parent's reader is therefore created inside read(), not the first branch pass.
+          getSessionFile: () => {
+            if (published) return childFile;
+            published = true;
+            return undefined;
+          },
+        },
+      };
+      const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
+      const pending = child.handlers.get("context")?.({ messages: [prompt] }, context);
+      await settled("the newly resolved parent's inherited answers read", reading.promise);
+      live = "ses_answers_parent_after_switch";
+      release.resolve();
+      const messages = contextMessages(await pending);
+      const list = renderSessionAnswers([item], { now: Date.now() }).text;
+      expect(JSON.stringify(messages[0])).toContain("<dispatch-first-skill>");
+      expect(messages.slice(1, -1)).toEqual([prompt]);
+      expect(messages.at(-1)).toEqual({
+        role: "user",
+        content: [
+          { type: "text", text: list },
+          { type: "text", text: REPLACES },
+        ],
+        timestamp: 0,
+      });
+      expect(JSON.stringify(messages)).not.toContain(queued.text);
+      expect([parentReads, networkReads]).toEqual([1, 1]);
+      expect(structuredClone(answersSent(child.entries))).toEqual([
+        {
+          type: "custom",
+          customType: ANSWERS_SENT,
+          data: {
+            after: "user@1",
+            blocks: [list, REPLACES],
+            words: [expect.any(String)],
+            snapshot: {
+              items: [item],
+              options: { now: expect.any(Number), total: 1, asOf: undefined },
+              shown: [{ kind: "answer", id: "ask_1" }],
+            },
+            taken_rule: true,
+          },
+        },
+      ]);
+      expect(warnings).toEqual([]);
+    } finally {
+      release.resolve();
+      stopSink();
+      fixture.remove();
+    }
+  });
+
+  test("a nonlocal parent's unavailable Stop reader keeps skill and card annotations and fails answers closed once", async () => {
+    const fixture = transcriptFixture();
+    const warnings: string[] = [];
+    const stopSink = logger.registerLogSink((entry) => {
+      if (entry.level === "warn" && entry.message.includes("people's answers")) {
+        warnings.push(entry.message);
+      }
+    });
+    try {
+      const { item, reads } = answeringDispatch("An unchecked inherited list must not be shown.");
+      const parentID = "ses_answers_nonlocal_parent";
+      const host = await subagentProcess(
+        "session-answers-nonlocal-parent",
+        parentID,
+        fixture.transcript
+      );
+      // Cross-thread peer handles expose identity, but neither a reducer nor a full branch.
+      testAgentRoster().push({
+        id: "answers-nonlocal-parent",
+        kind: "main",
+        session: { sessionManager: { getSessionId: () => parentID } },
+        sessionFile: host.parentFile,
+      });
+      const child = await host.boot(
+        "ses_answers_nonlocal_child",
+        fixture.transcript(`2026-09-23T00-00-00-000Z_${parentID}/Scout.jsonl`)
+      );
+      const context = {
+        ...child.context,
+        sessionManager: { ...child.context.sessionManager, getBranch: () => child.entries },
+      };
+      const now = Date.now();
+      const list = renderSessionAnswers([item], { now });
+      if (list.text === undefined) throw new Error("The inherited fixture rendered no list");
+      const old = {
+        role: "user",
+        content: [{ type: "text", text: list.text }],
+        timestamp: 0,
+      };
+      child.pi.appendEntry(ANSWERS_SENT, {
+        after: "user@1",
+        blocks: [list.text, REPLACES],
+        snapshot: { items: [item], options: { now }, shown: list.shown },
+      });
+      const delivered = "2026-10-31T11:13:02Z";
+      const card = {
+        role: "custom",
+        customType: "envoy-message",
+        content: 'envoy:\n  at: "2026-10-31T06:27:17Z"\n  summary: Keep this card.',
+        display: true,
+        details: { event_id: "unavailable-parent-card" },
+        timestamp: Date.parse(delivered),
+      };
+      child.pi.appendEntry(CARD_DELIVERED_ENTRY, {
+        event_id: card.details.event_id,
+        at: Date.parse(delivered),
+      });
+      const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
+      const reason = "The live answers parent exposes no Stop-state reader";
+      const failure = {
+        role: "user",
+        content: [{ type: "text", text: sessionAnswersFailureLine(reason) }],
+        timestamp: 0,
+      };
+      const request = async (messages: readonly unknown[]) =>
+        contextMessages(await child.handlers.get("context")?.({ messages }, context));
+      const first = await request([card, prompt, old]);
+      const [skill, annotated] = first;
+      expect(JSON.stringify(skill)).toContain("<dispatch-first-skill>");
+      expect(annotated).toEqual({
+        ...card,
+        content: expect.stringContaining(`\n  delivered: "${delivered}"\n`),
+      });
+      expect(JSON.stringify(annotated)).toContain("Keep this card.");
+      expect(first).toEqual([skill, annotated, prompt, failure]);
+      expect(JSON.stringify(first)).not.toContain(item.text);
+      const round = toolRound(1);
+      expect(await request([card, prompt, ...round])).toEqual([
+        skill,
+        annotated,
+        prompt,
+        failure,
+        ...round,
+      ]);
+      expect(structuredClone(answersSent(child.entries).slice(1))).toEqual([
+        {
+          type: "custom",
+          customType: ANSWERS_SENT,
+          data: { after: "user@1", blocks: [sessionAnswersFailureLine(reason)], taken_rule: true },
+        },
+      ]);
+      expect(answersSent(child.entries)).toHaveLength(2);
+      expect(warnings).toEqual([
+        `envoy: people's answers could not be read (${reason}); the request tells the model after its last message`,
+      ]);
+      expect(reads).toEqual([
+        `/api/v1/agents/${parentID}/answers`,
+        `/api/v1/agents/${parentID}/answers`,
+      ]);
+    } finally {
+      stopSink();
       fixture.remove();
     }
   });
@@ -24851,6 +25334,124 @@ describe("envoy OMP extension", () => {
       fixture.remove();
     }
   });
+
+  test.each(["before", "after", "own"] as const)(
+    "a subagent lifts the %s history fence on the right manager and records its filtered list once",
+    async (fenceAt) => {
+      const fixture = transcriptFixture();
+      const release = Promise.withResolvers<void>();
+      try {
+        const { item } = answeringDispatch("Keep the parent's answer through the history load.");
+        const queued: SessionAnswer = {
+          ...item,
+          kind: "message",
+          relation: "sent_you_a_message",
+          id: `parent-fenced-message-${fenceAt}`,
+          text: "Never restore this parent's queued Send.",
+          ask: undefined,
+        };
+        const reading = Promise.withResolvers<void>();
+        const answering = rowFetch();
+        let networkReads = 0;
+        globalThis.fetch = standInFetch(async (input, init) => {
+          if (
+            new URL(input.toString()).pathname !== "/api/v1/agents/ses_answers_parent_fence/answers"
+          ) {
+            return answering(input, init);
+          }
+          networkReads++;
+          reading.resolve();
+          await release.promise;
+          return Response.json({
+            session_id: "ses_answers_parent_fence",
+            total: 2,
+            items: [queued, item],
+          });
+        });
+        const host = await subagentProcess(
+          `session-answers-parent-fence-${fenceAt}`,
+          "ses_answers_parent_fence",
+          fixture.transcript
+        );
+        let loaded = fenceAt !== "before";
+        let ownLoaded = true;
+        let parentLoads = 0;
+        let childLoads = 0;
+        let rawBranchReads = 0;
+        const manager = {
+          getSessionId: () => "ses_answers_parent_fence",
+          getBranch: () => {
+            rawBranchReads++;
+            throw new Error("A reducer-capable parent's Stop reader must not walk its branch");
+          },
+          isHistoryLoaded: () => loaded,
+          loadHistory: async () => {
+            parentLoads++;
+            loaded = true;
+          },
+          readReducer<State, Answer, Query>(
+            reducer: SessionReducer<State, Answer, Query>,
+            query: Query
+          ): Answer {
+            if (!loaded) throw new TestSessionHistoryNotLoadedError("read parent Stop state");
+            return fullAnswer(reducer, host.parent.entries, host.parent.entries, Date.now(), query);
+          },
+        };
+        testAgentRoster().push({
+          id: "answers-fenced-parent",
+          kind: "main",
+          session: { sessionManager: manager },
+          sessionFile: host.parentFile,
+        });
+        const child = await host.boot(
+          "ses_answers_child_fence",
+          fixture.transcript("2026-09-23T00-00-00-000Z_ses_answers_parent_fence/Scout.jsonl")
+        );
+        const context = {
+          ...child.context,
+          sessionManager: {
+            ...child.context.sessionManager,
+            isHistoryLoaded: () => ownLoaded,
+            loadHistory: async () => {
+              childLoads++;
+              ownLoaded = true;
+            },
+            readReducer<State, Answer, Query>(
+              reducer: SessionReducer<State, Answer, Query>,
+              query: Query
+            ): Answer {
+              if (!ownLoaded) throw new TestSessionHistoryNotLoadedError("read child answers");
+              return fullAnswer(reducer, child.entries, child.entries, Date.now(), query);
+            },
+          },
+        };
+        const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
+        const pending = child.handlers.get("context")?.({ messages: [prompt] }, context);
+        await settled("the child's read after parent admission", reading.promise);
+        if (fenceAt === "after") loaded = false;
+        if (fenceAt === "own") ownLoaded = false;
+        host.parent.entries.push({
+          type: "custom",
+          customType: STOP_WITHDRAWN_ENTRY,
+          data: { turnId: "parent-fenced-stop", messageIds: [queued.id], at: Date.now() },
+        });
+        release.resolve();
+        const messages = contextMessages(await pending);
+        expect(JSON.stringify(messages)).not.toContain(queued.text);
+        expect(JSON.stringify(messages)).toContain(item.text);
+        expect(JSON.stringify(messages)).not.toContain(STOP_WITHDRAWN_ENTRY);
+        expect([parentLoads, childLoads, rawBranchReads, networkReads]).toEqual(
+          fenceAt === "own" ? [0, 1, 0, 1] : [1, 0, 0, 1]
+        );
+        const records = answersSent(child.entries);
+        expect(records).toHaveLength(1);
+        expect(JSON.stringify(records)).not.toContain(queued.text);
+      } finally {
+        release.resolve();
+        fixture.remove();
+      }
+    }
+  );
 
   test("a subagent of a subagent names the process's top-level session", async () => {
     const fixture = transcriptFixture();

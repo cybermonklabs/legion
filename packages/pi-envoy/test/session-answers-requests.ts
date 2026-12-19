@@ -3,7 +3,11 @@
 // `src/session-answers-read.test.ts`, whose reads go through the real `readSessionAnswers`.
 import type { SessionAnswer } from "@legion/contracts";
 import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
-import type { CarriedAnswers, SessionAnswersRequest } from "../src/session-answers-context";
+import {
+  type CarriedAnswers,
+  onWholeBranch,
+  type SessionAnswersRequest,
+} from "../src/session-answers-context";
 import { NO_TAKES } from "../src/untaken-messages";
 
 // Message shapes as Oh My Pi hands them to a `context` handler.
@@ -108,10 +112,15 @@ export function requestOf(
 ): SessionAnswersRequest {
   return {
     read,
-    branch: () => [
-      ...branch(),
-      ...recordedFor(session, id).map((data, index) => answersSentEntry(data, `a${index}`)),
-    ],
+    branch: (messages, _position, listed) =>
+      onWholeBranch(
+        [
+          ...branch(),
+          ...recordedFor(session, id).map((data, index) => answersSentEntry(data, `a${index}`)),
+        ],
+        messages,
+        listed
+      ),
     session,
     id,
     compacting: () => compacting,

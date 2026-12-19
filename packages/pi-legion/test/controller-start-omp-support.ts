@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   controllerToken,
@@ -740,12 +740,28 @@ interface DaemonController {
   abort(): Promise<void>;
   /** Sends one RPC `compact`, Oh My Pi's own compaction, and resolves on its answer's data. */
   compact(): Promise<unknown>;
+  /** Sends the proof observer's `/controller-proof-flush` and resolves once its result completed. */
+  flush(): Promise<void>;
+  /** Every `extension_error` frame Oh My Pi printed, in every life. */
+  readonly extensionErrors: readonly object[];
   /**
    * Kills Oh My Pi with SIGKILL, as a process dies, and launches it again as before, against the
    * same stand-in and in the same scratch root, with `args` after its flags (`--resume <id>`
    * resumes the session the transcript under `sessions` names; none starts a new session).
+   * `options.stopped` runs once the killed process has exited, before the next starts, and
+   * `options.environment` goes over the launch's own for the next life.
    */
-  restart(args?: readonly string[]): Promise<void>;
+  restart(
+    args?: readonly string[],
+    options?: {
+      readonly environment?: Readonly<Record<string, string>>;
+      readonly stopped?: (paths: {
+        readonly root: string;
+        readonly home: string;
+        readonly state: string;
+      }) => Promise<void>;
+    }
+  ): Promise<void>;
   /** The one transcript's lines, raw; none until Oh My Pi writes the file. */
   transcriptLines(): Promise<string[]>;
   /** Waits through the shared wait until `probe` returns a value, failing at the row's deadline
@@ -804,10 +820,12 @@ async function startDaemonController(
     string,
     ReturnType<typeof Promise.withResolvers<Record<string, unknown>>>
   >();
+  const extensionErrors: object[] = [];
   // One life of the process: its RPC stream, and the error its stream closed on. A restart
   // replaces it, so the stream of the process the restart killed fails no later wait.
   const spawn = (
-    args: readonly string[]
+    args: readonly string[],
+    overrides: Readonly<Record<string, string>> = {}
   ): { readonly rpc: Rpc; readonly closed: { error?: unknown } } => {
     const closed: { error?: unknown } = {};
     const rpc = spawnRpc(
@@ -835,9 +853,11 @@ async function startDaemonController(
           ENVOY_URL: base,
           ENVOY_NATS_URL: nats,
           ...environment,
+          ...overrides,
         },
         args,
         onFrame: (frame) => {
+          if ("type" in frame && frame.type === "extension_error") extensionErrors.push(frame);
           if ("type" in frame && frame.type === "response" && "id" in frame) {
             responses.get(String(frame.id))?.resolve(frame as Record<string, unknown>);
           }
@@ -852,11 +872,21 @@ async function startDaemonController(
   };
   let life = spawn([]);
 
+  const assertNoExtensionErrors = async (): Promise<void> => {
+    if (extensionErrors.length === 0) return;
+    await recordProof({
+      when: "the actual host reported extension_error",
+      frames: extensionErrors,
+    });
+    throw new Error(`an actual extension failed: ${JSON.stringify(extensionErrors)}`);
+  };
+
   const waitFor = async <T>(
     what: string,
     probe: () => T | undefined | Promise<T | undefined>
   ): Promise<T> => {
     const answered = await until(what, async () => {
+      await assertNoExtensionErrors();
       if (life.closed.error !== undefined) throw life.closed.error;
       // As in `startController`: a refusal a stand-in callback recorded ends this wait at once.
       const fault = hooks.fault?.();
@@ -875,6 +905,7 @@ async function startDaemonController(
     responses.set(id, waiting);
     life.rpc.send({ ...body, id });
     const response = await Promise.race([waiting.promise, life.rpc.closed]);
+    await assertNoExtensionErrors();
     if (response.success !== true) {
       throw new Error(`omp refused ${String(body.type)}: ${JSON.stringify(response)}`);
     }
@@ -884,6 +915,7 @@ async function startDaemonController(
   let taken = 0;
   return {
     turns,
+    extensionErrors,
     async nextTurn(what) {
       const turn = await waitFor(what, () => turns[taken]);
       taken += 1;
@@ -901,11 +933,19 @@ async function startDaemonController(
     async compact() {
       return (await command({ type: "compact" })).data;
     },
-    async restart(args = []) {
+    async flush() {
+      const result = await life.rpc.prompt("/controller-proof-flush");
+      await assertNoExtensionErrors();
+      if (result.type !== "prompt_result" || result.status !== "completed") {
+        throw new Error(`the actual host did not flush the proof: ${JSON.stringify(result)}`);
+      }
+    },
+    async restart(args = [], options = {}) {
       const { rpc } = life;
       process.kill(rpc.pid, "SIGKILL");
       await rpc.exited;
-      life = spawn(args);
+      await options.stopped?.({ root, home, state });
+      life = spawn(args, options.environment);
     },
     // As in `startController`, the writer's state is read before the file: the RPC stream closes
     // when Oh My Pi exits, so an error on `closed` is a transcript nothing appends to any more.
@@ -1218,6 +1258,17 @@ async function answerUntilWordsReachTheModel(
   );
 }
 
+/**
+ * Appends `entry`, with the time it was written, as one JSON line to the file
+ * LEGION_TEST_CONTROLLER_REREAD_RECORD names, which a person sets by hand to keep what the case
+ * read (nothing in CI or in this repository sets it); nothing where it is unset.
+ */
+async function recordProof(entry: Readonly<Record<string, unknown>>): Promise<void> {
+  const file = process.env.LEGION_TEST_CONTROLLER_REREAD_RECORD;
+  if (file === undefined || file === "") return;
+  await appendFile(file, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
+}
+
 export type { ControllerFixture, ControllerSession, DaemonController, FixtureArgs, StandinHooks };
 export {
   answerTurnsUntil,
@@ -1226,12 +1277,14 @@ export {
   BUSY_FIRST_DELAY_MS,
   COLD_PANE_GUARD_MS,
   CONTROLLER_ARGS,
+  CONTROLLER_EXTENSIONS,
   conversation,
   createControllerFixture,
   isSettledOn,
   MessageEntrySchema,
   newHold,
   PROJECT,
+  recordProof,
   SLACK_CHANNEL,
   START_COMMAND,
   START_MESSAGE,

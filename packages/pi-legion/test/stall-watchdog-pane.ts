@@ -33,6 +33,8 @@ import {
 import { stallExitsFile } from "../src/stall-exits";
 import { awaitSettled, transcriptEntries } from "./transcript-entries";
 
+export type { StallWatchRecord };
+
 /** The binary (LEGION_TEST_OMP) and the NATS server (LEGION_TEST_NATS_URL) every case here runs
  *  against: a run without both skips, except on GitHub Actions, where it throws (`ompNatsGuard`). */
 const ompNats = ompNatsGuard();
@@ -235,7 +237,7 @@ export function warmedWedge(
  * waits after the gate covers the reading of the child's start (`wedgeCell`), far more than any
  * gap between the two handlers of one event. Nothing of the plugin is replaced.
  */
-const gateExtension = (pidFile: string): string => `import { writeFileSync } from "node:fs";
+export const gateExtension = (pidFile: string): string => `import { writeFileSync } from "node:fs";
 export default function gate(pi) {
   pi.on("tool_execution_start", (event) => {
     if (!JSON.stringify(event.args ?? {}).includes(${JSON.stringify(pidFile)})) return;

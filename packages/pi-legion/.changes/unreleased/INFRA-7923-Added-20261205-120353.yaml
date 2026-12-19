@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+    Register session reducers at factory load for phase-stall restoration and recreated-workspace
+    notice checks. A resumed role reads the branch's newest readable stall state, including legacy
+    normalization and report fields, without walking pre-cut history. Notice ids retain their
+    branch semantics when failed-turn recovery moves the branch. On reducer-enabled hosts no
+    Legion custom entries are copied into the resume record; older hosts use the same reducers
+    over full history. A history-fence load retries only a pure read, never a claim or other hook
+    effect.
+time: 2026-12-05T12:03:53Z
+custom:
+    Issue: INFRA-7923

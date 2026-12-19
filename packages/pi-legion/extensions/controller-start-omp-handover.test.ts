@@ -14,7 +14,6 @@ import {
   fileRequest,
   forwardToStack,
   RELAY_FAILURES_BEFORE_NOTICE,
-  recordProof,
   rereadIn,
   useControllerDispatchServer,
 } from "../test/controller-start-omp-records-support";
@@ -27,6 +26,7 @@ import {
   createControllerFixture,
   newHold,
   PROJECT,
+  recordProof,
   SLACK_CHANNEL,
   START_MESSAGE,
   START_MESSAGE_JSON,

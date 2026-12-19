@@ -1,7 +1,8 @@
 import type { RouteAnswer } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
-  branchPosition,
+  entryMessage,
+  failedCalls,
   isHandoffPrompt,
   isPerRequestMessage,
   isSideTurn,
@@ -9,8 +10,26 @@ import {
   messageKey,
   userTextMessage,
 } from "@legion/pi-shared/context-request";
-import { customEntries } from "@legion/pi-shared/custom-entry";
+import { customEntryData } from "@legion/pi-shared/custom-entry";
 import { withinBudget } from "@legion/pi-shared/daemon-client";
+import {
+  DROPPED_KEYS_FORMAT,
+  DROPPED_MESSAGE_KEYS_FORMAT,
+  DROPPED_POSITIONS_FORMAT,
+  type DroppedMessageKeys,
+  type DroppedPositions,
+  isDroppedKeys,
+  isDroppedMessageKeys,
+  isDroppedPositions,
+  mayHaveDropped,
+  mayHaveDroppedMessageKey,
+  mayHaveDroppedPosition,
+  NO_DROPPED_MESSAGE_KEYS,
+  withDropped,
+  withDroppedMessageKeys,
+  withDroppedPositions,
+} from "@legion/pi-shared/dropped-keys";
+import type { HistoryFence, SessionReducer } from "@legion/pi-shared/pi-types";
 
 /**
  * The controller's re-read: after each compaction and each restart, the first model request of
@@ -598,12 +617,191 @@ function isReread(data: unknown): data is Reread {
   );
 }
 
+interface MessagePosition {
+  readonly role?: unknown;
+  readonly timestamp?: unknown;
+  readonly failed: boolean;
+  readonly call: string;
+}
+
+interface ControllerRecordsState {
+  /** The positions, re-read records and failed calls met since the cut: a record keeps none. */
+  messages: MessagePosition[];
+  records: Reread[];
+  failedCalls: string[];
+  readAt: string | null;
+  cursorDropped: boolean;
+  /** A dropped position held a value JSON does not keep, or its roles passed their bound. */
+  uncertainPositions: boolean;
+  droppedPositions: DroppedPositions[];
+  droppedAnchors: DroppedMessageKeys;
+  droppedCalls: string;
+}
+
+export interface ControllerRecordsHistory {
+  readonly before: boolean;
+  readonly records: readonly Reread[];
+  readonly readAt?: string;
+}
+
+/**
+ * Only identities decide whether a conversion ends before the branch's last usable message. A
+ * record keeps no position, re-read record or failed call: of the dropped positions it keeps each
+ * role's timestamp span (`DroppedPositions`), of the dropped records their anchors' time span and
+ * filter (`DroppedMessageKeys`), and of the failed calls a filter of their own. A request ends at
+ * the branch's last message or one not yet written, both after the cut, and carries messages
+ * from the cut on, so it reads the history only for a pre-cut message, a reused or stamp-0 key
+ * among them. The stored state is under 24 KiB: two 10,924-byte base64 filters, 32 roles'
+ * spans, a 256-byte cursor and fixed field overhead.
+ */
+export function controllerRecordsReducer(
+  fence: HistoryFence
+): SessionReducer<ControllerRecordsState, ControllerRecordsHistory, readonly unknown[]> {
+  return {
+    id: "pi-legion.controller-records",
+    version: 3,
+    scope: "path",
+    retains: `no message position, re-read record or failed call; of the dropped positions, ${DROPPED_POSITIONS_FORMAT}, or a fence for a position value JSON does not keep; of the dropped re-read records' anchors, ${DROPPED_MESSAGE_KEYS_FORMAT}; ${DROPPED_KEYS_FORMAT} of the dropped failed calls; the newest successful cursor up to 256 JSON bytes or a fence`,
+    init: () => ({
+      messages: [],
+      records: [],
+      failedCalls: [],
+      readAt: null,
+      cursorDropped: false,
+      uncertainPositions: false,
+      droppedPositions: [],
+      droppedAnchors: NO_DROPPED_MESSAGE_KEYS,
+      droppedCalls: "",
+    }),
+    step(state, entry) {
+      const message = entryMessage(entry);
+      if (message !== undefined) {
+        for (const call of failedCalls(message)) {
+          if (!state.failedCalls.includes(call)) state.failedCalls.push(call);
+        }
+        state.messages.push({
+          role: message.role,
+          timestamp: message.timestamp,
+          failed:
+            message.role === "assistant" &&
+            (message.stopReason === "error" || message.stopReason === "aborted"),
+          call: String(message.toolCallId),
+        });
+      }
+      const record = customEntryData(entry, REREAD_ENTRY);
+      if (!isReread(record)) return;
+      state.records.push({
+        after: record.after,
+        text: record.text,
+        ...(record.readAt === undefined ? {} : { readAt: record.readAt }),
+      });
+      if (record.readAt !== undefined) {
+        state.readAt = record.readAt;
+        state.cursorDropped = false;
+      }
+    },
+    bound(state) {
+      const positions = state.uncertainPositions
+        ? undefined
+        : withDroppedPositions(state.droppedPositions, state.messages);
+      const cursorDropped =
+        state.cursorDropped || Buffer.byteLength(JSON.stringify(state.readAt), "utf8") > 256;
+      return {
+        messages: [],
+        records: [],
+        failedCalls: [],
+        readAt: cursorDropped ? null : state.readAt,
+        cursorDropped,
+        uncertainPositions: positions === undefined,
+        droppedPositions: positions ?? [],
+        droppedAnchors: withDroppedMessageKeys(
+          state.droppedAnchors,
+          state.records.map((record) => record.after)
+        ),
+        droppedCalls: withDropped(state.droppedCalls, state.failedCalls),
+      };
+    },
+    read(state, _now, messages) {
+      const last = messages.at(-1);
+      if (typeof last === "object" && last !== null && "role" in last && "timestamp" in last) {
+        if (state.uncertainPositions)
+          throw fence("read pi-legion.controller-records (a position not preserved by JSON)");
+        const found = state.messages.findLastIndex(
+          (message) => message.role === last.role && message.timestamp === last.timestamp
+        );
+        if (found === -1) {
+          if (mayHaveDroppedPosition(state.droppedPositions, last.role, last.timestamp))
+            throw fence("read pi-legion.controller-records (a request position before the cut)");
+        } else {
+          let uncertain = false;
+          for (let index = found + 1; index < state.messages.length; index++) {
+            const message = state.messages[index];
+            if (message === undefined || message.failed) continue;
+            if (message.role === "toolResult") {
+              if (state.failedCalls.includes(message.call)) continue;
+              if (mayHaveDropped(state.droppedCalls, message.call)) {
+                uncertain = true;
+                continue;
+              }
+            }
+            return { before: true, records: [] };
+          }
+          if (uncertain) throw fence("read pi-legion.controller-records (a dropped failed call)");
+        }
+      }
+      const anchors = new Set<string>();
+      for (const message of messages) {
+        if (isPerRequestMessage(message)) continue;
+        const key = messageKey(message);
+        if (mayHaveDroppedMessageKey(state.droppedAnchors, key))
+          throw fence("read pi-legion.controller-records (a re-read anchor before the cut)");
+        anchors.add(key);
+      }
+      if (state.cursorDropped)
+        throw fence("read pi-legion.controller-records (a dropped closed-record cursor)");
+      return {
+        before: false,
+        records: state.records.filter((record) => anchors.has(record.after)),
+        ...(state.readAt === null ? {} : { readAt: state.readAt }),
+      };
+    },
+    validate: (state): state is ControllerRecordsState => {
+      const value = row(state);
+      return (
+        value !== undefined &&
+        Array.isArray(value.messages) &&
+        value.messages.every((message: unknown) => {
+          const position = row(message);
+          return (
+            position !== undefined &&
+            typeof position.failed === "boolean" &&
+            typeof position.call === "string"
+          );
+        }) &&
+        Array.isArray(value.records) &&
+        value.records.every(isReread) &&
+        Array.isArray(value.failedCalls) &&
+        value.failedCalls.every((call: unknown) => typeof call === "string") &&
+        (value.readAt === null || typeof value.readAt === "string") &&
+        typeof value.cursorDropped === "boolean" &&
+        typeof value.uncertainPositions === "boolean" &&
+        isDroppedPositions(value.droppedPositions) &&
+        isDroppedMessageKeys(value.droppedAnchors) &&
+        isDroppedKeys(value.droppedCalls)
+      );
+    },
+  };
+}
+
 /** What one re-read needs from its host. */
 export interface RereadRequest {
   /** The messages the request is about to carry. */
   readonly messages: readonly unknown[];
-  /** The session's branch (`sessionManager.getBranch`). */
-  readonly branch: readonly unknown[];
+  /** The canonical reducer's answer, read on this request's session manager. */
+  readonly history: () =>
+    | ControllerRecordsHistory
+    | undefined
+    | Promise<ControllerRecordsHistory | undefined>;
   /** Whether the host is compacting the session now: its conversions carry nothing of this. */
   readonly compacting: boolean;
   /** The read of the records closed since `since` and the open ones (`readOpenRecords` with its
@@ -650,17 +848,17 @@ export async function rereadRecords(
   request: RereadRequest,
   memory: RereadMemory
 ): Promise<unknown[] | undefined> {
-  const { messages, branch } = request;
+  const { messages } = request;
   if (isSideTurn(messages) || isHandoffPrompt(messages) || request.compacting) return undefined;
-  if (branchPosition(messages, branch).at === "before") return undefined;
-  // A copy of the message the request already carries, as another handler left it, is not added
-  // twice.
   if (leadingText(messages.at(-1), "user")?.startsWith(REREAD_MARKER) === true) return undefined;
+  const reading = request.history();
+  const history = reading instanceof Promise ? await reading : reading;
+  if (history === undefined || history.before) return undefined;
+  const recorded = history.records;
   const lastAt = new Map<string, number>();
   for (const [index, message] of messages.entries()) {
     if (!isPerRequestMessage(message)) lastAt.set(messageKey(message), index);
   }
-  const recorded = customEntries(branch, REREAD_ENTRY).filter(isReread);
   const after = new Map<number, Reread[]>();
   const present: Reread[] = [];
   for (const reread of recorded) {
@@ -679,7 +877,7 @@ export async function rereadRecords(
   if (memory.due || text === undefined || present.length === 0) {
     const since =
       memory.readAt ??
-      recorded.findLast((reread) => reread.readAt !== undefined)?.readAt ??
+      history.readAt ??
       new Date(request.now() - FIRST_READ_LOOKBACK_MS).toISOString();
     const read = await request.read(since);
     text = rereadText(request.project, read);

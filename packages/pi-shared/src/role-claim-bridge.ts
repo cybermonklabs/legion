@@ -145,9 +145,9 @@ export function legionRoleClaimBridge(): LegionRoleClaimBridge {
  * OMP dispatched envoy.ts's rebind for the same event before or after it. With several instances
  * on the same id (a fixture that binds one per test) the one later in the list wins. A target no
  * instance serves yet falls back to the last instance in the list, which establishes the session
- * itself; a stopped instance moves to the front, so the fallback is a live one where there is
- * one. A session whose stop has begun keeps its instance on the bridge, which refuses the call
- * naming the stop, so no other instance gets it. With no instance bound, it throws naming `what`.
+ * itself; a stopped route moves to the front, so the fallback is a live one where there is
+ * one. A session whose stop has begun keeps a route on the bridge, reduced to its id and refusal
+ * after the stop completes, so no other instance gets its call. With none bound, it throws naming `what`.
  */
 function boundInstance(sessionID: string, what: string): LegionRoleClaimInstance {
   const { instances } = legionRoleClaimBridge();

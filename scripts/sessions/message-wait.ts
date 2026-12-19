@@ -19,9 +19,10 @@ import {
  * `OMP_SESSION_SQL_DSN_FILE` names is never used for a read: the role's own agent writes its
  * transcript with it. Each session is its `omp_session_files.content` row followed
  * by its `omp_session_files_parts` rows in `start_offset` order, which is the shape
- * `packages/daemon/internal/ompsessions/ompsessions.go` defines and reads back, and every read is
- * scoped by `path`, the primary key of both tables, since a scan of the parts table takes
- * minutes.
+ * `packages/daemon/internal/ompsessions/ompsessions.go` defines and reads back. Each session is
+ * read by its `path`, the primary key of both tables, since a scan of the parts table takes
+ * minutes; the one read of either table that is not keyed by `path` is the listing of the
+ * sessions, which reads the `path` column of `omp_session_files` alone, in one statement per run.
  *
  * The store keeps 14 days of sessions: an older session group is copied to the session archive
  * and its rows are then deleted. Where the environment's SESSION_ARCHIVE names that archive, a
@@ -545,8 +546,12 @@ interface ArchiveRead {
 }
 
 /**
- * The live store. Each read is one read-only transaction, which drops that state when it commits;
- * both statements are scoped by `path`, and neither scans the parts table.
+ * The live store. Each read is one read-only transaction, which drops that state when it commits.
+ * `paths` is the run's one listing of the sessions: one statement, which `measure` sends once per
+ * run, reading the `path` column of `omp_session_files` alone, of every row, and no content and
+ * no part; the sessions launched in the run's window are then picked from those paths by the
+ * launch instant each names (`sessionsInScope`). `text` reads each of them by its `path`, the
+ * primary key of both tables, and neither scans the parts table.
  *
  * `archived` is the archive the run reads, and null where it reads none: no archive is named, or
  * the window does not reach back to what an archive can hold (`reaches`). With none, the store is
@@ -579,9 +584,10 @@ function liveStore(dsn: string, archived: ArchiveRead | null): LiveStore {
   };
   return {
     async paths() {
-      // Sorted here, by UTF-16 code unit, whatever the database's collation: `report` breaks ties
-      // in this order, so a run with an archive's sessions added and one without them print tied
-      // sessions alike, on a store of any collation. The statement keeps its own `order by`.
+      // The run's one listing: a single statement, of the `path` column alone. Sorted here, by
+      // UTF-16 code unit, whatever the database's collation: `report` breaks ties in this order,
+      // so a run with an archive's sessions added and one without them print tied sessions alike,
+      // on a store of any collation. The statement keeps its own `order by`.
       const held = await readOnly(sql, async (tx) => {
         const rows: { path: string }[] =
           await tx`select path from public.omp_session_files order by path`;

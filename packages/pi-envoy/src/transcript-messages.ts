@@ -1,7 +1,20 @@
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
-import type { SessionContext } from "@legion/pi-shared/pi-types";
+import { liveContext, transcriptPictures } from "@legion/pi-shared/delivery-pictures";
+import {
+  DROPPED_KEYS_FORMAT,
+  isDroppedKeys,
+  mayHaveDropped,
+  withDropped,
+} from "@legion/pi-shared/dropped-keys";
+import type {
+  HistoryFence,
+  HostEntry,
+  SessionContext,
+  SessionReducer,
+} from "@legion/pi-shared/pi-types";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
+import { pushRow, rowAt } from "./keyed-rows";
 import { ANSWERS_SENT_ENTRY, isAnswersSent } from "./session-answers-context";
 
 /** The branch record of the Dispatch instructions inserted in the main conversation. */
@@ -310,41 +323,73 @@ function userTurnKey(message: NativeUserTurn): string {
   return `${message.role}:${String(message.timestamp)}:${tag}`;
 }
 
+/** The origins a record can hold. A controller start has none: its tag is already durable. */
+function isTurnOrigin(value: unknown): value is UserTurnOrigin {
+  return (
+    value === "legion-daemon" ||
+    value === "interactive" ||
+    value === "dispatch" ||
+    value === "rpc" ||
+    value === "ordinary"
+  );
+}
+
+/** The origin record (`USER_TURN_ORIGIN_ENTRY`) a turn's projection wrote, if `raw` is one. */
+function originRecord(raw: unknown): UserTurnOriginRecord | undefined {
+  const entry = fields(raw);
+  if (entry?.type !== "custom" || entry.customType !== USER_TURN_ORIGIN_ENTRY) return undefined;
+  const data = fields(entry.data);
+  const origin = data?.origin;
+  return typeof data?.message_entry_id === "string" && isTurnOrigin(origin)
+    ? { message_entry_id: data.message_entry_id, origin }
+    : undefined;
+}
+
+/** What the session's journal records of one user turn: its place among the journal's user
+ *  turns, in the order they were written, and the origin recorded for it. */
+export interface TurnOrigin {
+  readonly place?: number;
+  readonly origin?: UserTurnOrigin;
+}
+
+/** What the session's journal records of the user turns a read names (`userTurnOriginsReducer`):
+ *  how many user turns it holds, and each named turn's `TurnOrigin`. */
+export interface TurnOrigins {
+  readonly turns: number;
+  readonly of: ReadonlyMap<string, TurnOrigin>;
+}
+
+/** The ids of the journal user turns among `entries`, which an origins read names. */
+export function journalUserTurnIds(entries: readonly unknown[]): string[] {
+  return entries.flatMap((entry) => {
+    const id = journalUserTurn(entry) === undefined ? undefined : transcriptEntryId(entry);
+    return id === undefined ? [] : [id];
+  });
+}
+
 /** Join notifications to committed records by the host's message timestamp and optional tag.
- * The durable key is the entry id, which survives branch moves and detached notifications. */
+ * The durable key is the entry id, which survives branch moves and detached notifications. What
+ * the journal recorded of a turn is learned before the turn is projected (`restore`, `learn`). */
 export class UserTurnOrigins {
   readonly #written = new Map<string, UserTurnOrigin>();
+  readonly #places = new Map<string, number>();
   readonly #observed = new Map<string, { origin: UserTurnOrigin; bound: boolean }>();
-  #historicalTerminalTurns: Set<string> | undefined;
+  /** How many user turns the journal held at the first restore of a managed terminal session:
+   *  a turn at that place or later was written after it. */
+  #historicalTerminalTurns: number | undefined;
 
-  restore(entries: readonly unknown[], managedTerminal: boolean): void {
+  restore(origins: TurnOrigins, managedTerminal: boolean): void {
     // The watcher can see a new terminal turn before its notifications arrive. Treat it as
     // interactive by default, but leave the origin of already loaded turns as recorded.
-    const historical =
-      managedTerminal && this.#historicalTerminalTurns === undefined
-        ? new Set<string>()
-        : undefined;
-    this.#historicalTerminalTurns ??= historical;
+    if (managedTerminal) this.#historicalTerminalTurns ??= origins.turns;
     this.#written.clear();
-    for (const raw of entries) {
-      const entry = fields(raw);
-      if (historical !== undefined && journalUserTurn(entry) !== undefined) {
-        const id = transcriptEntryId(entry);
-        if (id !== undefined) historical.add(id);
-      }
-      if (entry?.type !== "custom" || entry.customType !== USER_TURN_ORIGIN_ENTRY) continue;
-      const data = fields(entry.data);
-      const origin = data?.origin;
-      if (
-        typeof data?.message_entry_id === "string" &&
-        (origin === "legion-daemon" ||
-          origin === "interactive" ||
-          origin === "dispatch" ||
-          origin === "rpc" ||
-          origin === "ordinary")
-      ) {
-        this.#written.set(data.message_entry_id, origin);
-      }
+    this.learn(origins);
+  }
+
+  learn(origins: TurnOrigins): void {
+    for (const [id, { place, origin }] of origins.of) {
+      if (origin !== undefined) this.#written.set(id, origin);
+      if (place !== undefined) this.#places.set(id, place);
     }
   }
 
@@ -359,18 +404,27 @@ export class UserTurnOrigins {
     this.#observed.delete(userTurnKey(message));
   }
 
+  /** `newestFirst` is the branch read back from its leaf: no entry written before the turn's
+   *  own stamp is its record, so the read stops at the first one. */
   bindIfCommitted(
     message: NativeUserTurn,
-    readBranch: () => readonly unknown[],
+    newestFirst: Iterable<unknown>,
     write: (data: UserTurnOriginRecord) => void
   ): boolean {
     const key = userTurnKey(message);
     const observed = this.#observed.get(key);
     if (observed === undefined || observed.bound) return true;
-    const entry = readBranch().findLast((raw) => {
+    const stamped = typeof message.timestamp === "number" ? message.timestamp : undefined;
+    let entry: unknown;
+    for (const raw of newestFirst) {
       const turn = journalUserTurn(raw);
-      return turn !== undefined && userTurnKey(turn) === key;
-    });
+      if (turn !== undefined && userTurnKey(turn) === key) {
+        entry = raw;
+        break;
+      }
+      const written = fields(raw);
+      if (stamped !== undefined && written !== undefined && entryTime(written) < stamped) break;
+    }
     if (entry === undefined) return false;
     this.originOf(entry, message, write, observed.origin === "dispatch");
     return true;
@@ -393,14 +447,103 @@ export class UserTurnOrigins {
       return "legion-controller";
     }
     if (existing !== undefined) return dispatch ? "dispatch" : existing;
+    const place = this.#places.get(id);
     const newTerminalTurn =
-      this.#historicalTerminalTurns !== undefined && !this.#historicalTerminalTurns.has(id);
+      this.#historicalTerminalTurns !== undefined &&
+      (place === undefined || place >= this.#historicalTerminalTurns);
     if (observed === undefined && !newTerminalTurn) return dispatch ? "dispatch" : undefined;
     const origin = dispatch ? "dispatch" : (observed?.origin ?? "interactive");
     write({ message_entry_id: id, origin });
     this.#written.set(id, origin);
     return origin;
   }
+}
+
+/** User turns whose place and origin a record's state keeps. */
+const TURNS_KEPT = 256;
+
+type TurnRow = [id: string, place: number | null, origin: UserTurnOrigin | null];
+
+interface TurnOriginsState {
+  turns: number;
+  rows: TurnRow[];
+  dropped: string;
+}
+
+const turnOf = (row: TurnRow) => row[0];
+
+/**
+ * Of each user turn a read names, on every branch, its place among the journal's user turns and
+ * the origin recorded for it, and how many user turns the journal holds: what `UserTurnOrigins`
+ * learns before a turn is projected. A record's state keeps the newest `TURNS_KEPT` turns and a
+ * filter of the older turns' ids: a read of a turn it holds nothing of, and may have dropped,
+ * throws the fence.
+ */
+export function userTurnOriginsReducer(
+  fence: HistoryFence
+): SessionReducer<TurnOriginsState, TurnOrigins, readonly string[]> {
+  return {
+    id: "pi-envoy.user-turn-origins",
+    version: 2,
+    scope: "file",
+    retains: `the count of the user turns of every branch, the place and recorded origin of the newest ${TURNS_KEPT}, and ${DROPPED_KEYS_FORMAT} of the older turns' entry ids`,
+    init: () => ({ turns: 0, rows: [], dropped: "" }),
+    step(state, entry) {
+      const record = originRecord(entry);
+      if (record !== undefined) {
+        const at = rowAt(state.rows, turnOf, record.message_entry_id);
+        const row = at === undefined ? undefined : state.rows[at];
+        if (row === undefined) pushRow(state.rows, [record.message_entry_id, null, record.origin]);
+        else row[2] = record.origin;
+        return;
+      }
+      const id = journalUserTurn(entry) === undefined ? undefined : transcriptEntryId(entry);
+      if (id === undefined) return;
+      if (rowAt(state.rows, turnOf, id) === undefined) pushRow(state.rows, [id, state.turns, null]);
+      state.turns += 1;
+    },
+    bound: (state) => ({
+      turns: state.turns,
+      rows: state.rows.slice(-TURNS_KEPT),
+      dropped: withDropped(state.dropped, state.rows.slice(0, -TURNS_KEPT).map(turnOf)),
+    }),
+    read(state, _now, ids) {
+      const of = new Map<string, TurnOrigin>();
+      for (const id of ids) {
+        const at = rowAt(state.rows, turnOf, id);
+        const row = at === undefined ? undefined : state.rows[at];
+        if (row !== undefined) {
+          const [, place, origin] = row;
+          of.set(id, {
+            ...(place !== null && { place }),
+            ...(origin !== null && { origin }),
+          });
+        } else if (mayHaveDropped(state.dropped, id)) {
+          throw fence(
+            `read pi-envoy.user-turn-origins (user turn ${id}, older than the newest ${TURNS_KEPT})`
+          );
+        }
+      }
+      return { turns: state.turns, of };
+    },
+    validate: (state): state is TurnOriginsState =>
+      typeof state === "object" &&
+      state !== null &&
+      "turns" in state &&
+      typeof state.turns === "number" &&
+      Number.isSafeInteger(state.turns) &&
+      "rows" in state &&
+      Array.isArray(state.rows) &&
+      state.rows.every(
+        (row: unknown) =>
+          Array.isArray(row) &&
+          typeof row[0] === "string" &&
+          (row[1] === null || (typeof row[1] === "number" && Number.isSafeInteger(row[1]))) &&
+          (row[2] === null || isTurnOrigin(row[2]))
+      ) &&
+      "dropped" in state &&
+      isDroppedKeys(state.dropped),
+  };
 }
 
 function legionTurn(
@@ -798,13 +941,34 @@ export interface TranscriptBranchPosition {
   readonly resetId: string | undefined;
 }
 
+/**
+ * What a stream restore reads of the branch the session is on, from entry metadata alone: its
+ * last entry (`transcriptBranchLeaf`), where its latest `/clear` leaves it and that `/clear`'s id,
+ * the marker the latest navigation after that `/clear` wrote (`transcriptBranchId`), whether a
+ * message lies between that `/clear` and the live context (`transcriptMayHaveHistory`), the live
+ * context's entries from that `/clear` on, the host's own objects, whose bodies nothing here
+ * reads, and the newest Dispatch instructions entry after that `/clear` and before the live
+ * context, which `transcriptMessages` places first (`transcriptViewBranch`).
+ * `liveContextReducer` answers it from a resumed session's loaded tail and what the resume
+ * record kept of the entries before its cut; `transcriptBranchView` from a whole branch.
+ */
+export interface TranscriptBranchView {
+  readonly leaf: string | null | undefined;
+  readonly historyStart: number;
+  readonly resetId: string | undefined;
+  readonly branchId: string | undefined;
+  readonly hasEarlier: boolean;
+  readonly live: readonly unknown[];
+  readonly dispatchFirst: HostEntry | undefined;
+}
+
 export interface TranscriptBranchRebuild {
   readonly kind: "initial" | "reset" | "navigation";
-  readonly branch: readonly unknown[];
+  readonly view: TranscriptBranchView;
   readonly position: TranscriptBranchPosition;
 }
 
-type TranscriptBranchDecision =
+export type TranscriptBranchDecision =
   | TranscriptBranchRebuild
   | { readonly kind: "continued"; readonly leaf: TranscriptBranchPosition["leaf"] }
   | undefined;
@@ -893,11 +1057,59 @@ function branchContinues(branch: readonly unknown[], previous: string | null): b
   return previous === null;
 }
 
-/** Classify the branch without touching message bodies or changing the observed position. */
+/**
+ * The entries of the branch the session is on, newest first: read back from its leaf through each
+ * entry's parent (`getEntry`), so a reader that stops early reads no older entry, and a read that
+ * reaches an entry the session has not loaded ends there. An older host without ancestry reads its
+ * whole branch, which it always holds.
+ */
+export function* branchNewestFirst(manager: SessionManager): Generator<unknown, void> {
+  const leaf = manager.getLeafId?.();
+  if (leaf === undefined || manager.getEntry === undefined) {
+    const branch = manager.getBranch?.() ?? [];
+    for (let index = branch.length - 1; index >= 0; index -= 1) yield branch[index];
+    return;
+  }
+  for (let id = leaf; id !== null; ) {
+    const entry = fields(manager.getEntry(id));
+    if (entry === undefined) return;
+    yield entry;
+    const parent = entry.parentId;
+    if (typeof parent !== "string") return;
+    id = parent;
+  }
+}
+
+/** The entries of the branch after the one `since` names, oldest first (`branchNewestFirst`), or
+ *  undefined where `since` is not on the branch. */
+export function branchAfter(manager: SessionManager, since: string): unknown[] | undefined {
+  const after: unknown[] = [];
+  for (const entry of branchNewestFirst(manager)) {
+    if (transcriptEntryId(entry) === since) return after.reverse();
+    after.push(entry);
+  }
+  return undefined;
+}
+
+/** The tags of the messages `entries` hold, the Dispatch messages a projection of them can name. */
+export function transcriptTags(entries: readonly unknown[]): string[] {
+  return entries.flatMap((raw) => {
+    const entry = fields(raw);
+    const tag = entry?.type === "message" ? fields(entry.message)?.tag : entry?.tag;
+    return typeof tag === "string" ? [tag] : [];
+  });
+}
+
+/** Classify the branch without touching message bodies or changing the observed position.
+ * Undefined means the leaf did not move. A tree hook can revisit an existing descendant, so
+ * ancestry alone does not establish continuation for that hook. `readView` reads the branch's
+ * view, once no cheaper check settles the move: a resumed session reads it through its reducers
+ * (`liveContextReducer`), so neither the decision nor its view walks the branch to its root. An
+ * older host without ancestry shows its leaf and a continuation through its branch alone. */
 export function transcriptBranchDecision(
   manager: SessionManager,
   previous: TranscriptBranchPosition | undefined,
-  knownBranch?: readonly unknown[],
+  readView: () => TranscriptBranchView,
   navigated = false
 ): TranscriptBranchDecision {
   const nativeLeaf = manager.getLeafId?.();
@@ -908,20 +1120,18 @@ export function transcriptBranchDecision(
   if (!navigated && hasAncestry && transcriptContinues(manager, previousLeaf, nativeLeaf)) {
     return { kind: "continued", leaf: nativeLeaf };
   }
-  const branch = knownBranch ?? manager.getBranch?.() ?? [];
-  const leaf = nativeLeaf === undefined ? transcriptBranchLeaf(branch) : nativeLeaf;
-  if (previous !== undefined) {
-    if (leaf !== undefined && leaf === previousLeaf) return undefined;
-    if (
-      !navigated &&
-      !hasAncestry &&
-      previousLeaf !== undefined &&
-      branchContinues(branch, previousLeaf)
-    )
-      return { kind: "continued", leaf };
+  if (previous !== undefined && !hasAncestry) {
+    const branch = manager.getBranch?.() ?? [];
+    const branchLeaf = nativeLeaf === undefined ? transcriptBranchLeaf(branch) : nativeLeaf;
+    if (branchLeaf !== undefined && branchLeaf === previousLeaf) return undefined;
+    if (!navigated && previousLeaf !== undefined && branchContinues(branch, previousLeaf)) {
+      return { kind: "continued", leaf: branchLeaf };
+    }
   }
-  const historyStart = transcriptHistoryStart(branch);
-  const resetId = transcriptResetId(branch, historyStart);
+
+  const view = readView();
+  const leaf = nativeLeaf === undefined ? view.leaf : nativeLeaf;
+  const { historyStart, resetId } = view;
   if (
     previous !== undefined &&
     !navigated &&
@@ -937,5 +1147,214 @@ export function transcriptBranchDecision(
       : !navigated && resetId !== undefined && resetId !== previous.resetId
         ? "reset"
         : "navigation";
-  return { branch, kind, position: { historyStart, leaf, resetId } };
+  return { kind, position: { historyStart, leaf, resetId }, view };
+}
+
+/**
+ * What a compaction's resume record keeps of the branch's entries before its cut for the stream's
+ * branch view (`TranscriptBranchView`): how many lie on the branch, where the latest `/clear`
+ * among them leaves it and that `/clear`'s id, the marker the latest navigation after that
+ * `/clear` wrote, whether a message follows that `/clear`, and the newest Dispatch instructions
+ * entry after it: two numbers, two ids, a flag and one entry, however long the session, with no
+ * message body and no entry's ancestry. An absent id or entry is `null`, which the record's JSON
+ * keeps.
+ */
+interface BranchPrefix {
+  readonly length: number;
+  readonly historyStart: number;
+  readonly resetId: string | null;
+  readonly branchId: string | null;
+  readonly hasMessages: boolean;
+  readonly dispatchFirst: HostEntry | null;
+}
+
+/** No entry before the ones read: a fold from the branch's root. */
+const NO_PREFIX: BranchPrefix = {
+  length: 0,
+  historyStart: 0,
+  resetId: null,
+  branchId: null,
+  hasMessages: false,
+  dispatchFirst: null,
+};
+
+function isBranchPrefix(value: unknown): value is BranchPrefix {
+  if (typeof value !== "object" || value === null) return false;
+  const length: unknown = Reflect.get(value, "length");
+  const historyStart: unknown = Reflect.get(value, "historyStart");
+  const resetId: unknown = Reflect.get(value, "resetId");
+  const branchId: unknown = Reflect.get(value, "branchId");
+  const dispatchFirst: unknown = Reflect.get(value, "dispatchFirst");
+  return (
+    typeof length === "number" &&
+    typeof historyStart === "number" &&
+    Number.isSafeInteger(length) &&
+    Number.isSafeInteger(historyStart) &&
+    historyStart >= 0 &&
+    historyStart <= length &&
+    (resetId === null || typeof resetId === "string") &&
+    (branchId === null || typeof branchId === "string") &&
+    typeof Reflect.get(value, "hasMessages") === "boolean" &&
+    (dispatchFirst === null || (typeof dispatchFirst === "object" && dispatchFirst !== null))
+  );
+}
+
+/** The newest Dispatch instructions entry of `entries` from `start` up to `end`, if any. */
+function newestDispatchFirst(
+  entries: readonly unknown[],
+  start: number,
+  end: number
+): HostEntry | undefined {
+  for (let index = end - 1; index >= start; index -= 1) {
+    const entry = fields(entries[index]);
+    if (entry?.type === "custom" && entry.customType === DISPATCH_FIRST_ENTRY) return entry;
+  }
+  return undefined;
+}
+
+/** `prefix` followed by `entries`, the next entries of the branch: what a record whose cut
+ *  follows them keeps. A `/clear` among `entries` starts the view over at it; `start` is where
+ *  the latest one leaves them (`transcriptHistoryStart`), for a caller that already has it. */
+function branchPrefix(
+  prefix: BranchPrefix,
+  entries: readonly unknown[],
+  start = transcriptHistoryStart(entries)
+): BranchPrefix {
+  const cleared = start > 0;
+  return {
+    length: prefix.length + entries.length,
+    historyStart: cleared ? prefix.length + start : prefix.historyStart,
+    resetId: cleared ? (transcriptResetId(entries, start) ?? null) : prefix.resetId,
+    branchId: transcriptBranchId(entries, start) ?? (cleared ? null : prefix.branchId),
+    hasMessages:
+      transcriptMayHaveHistory(entries, start, entries.length) || (!cleared && prefix.hasMessages),
+    dispatchFirst:
+      newestDispatchFirst(entries, start, entries.length) ??
+      (cleared ? null : prefix.dispatchFirst),
+  };
+}
+
+/** The view of the branch `prefix` and then `entries` make, whose live context is `live`, a
+ *  suffix of `entries` (`liveContext`). */
+function branchView(
+  prefix: BranchPrefix,
+  entries: readonly unknown[],
+  live: readonly unknown[]
+): TranscriptBranchView {
+  const start = transcriptHistoryStart(entries);
+  const liveStart = Math.max(start, entries.length - live.length);
+  const through = branchPrefix(prefix, entries, start);
+  return {
+    leaf: transcriptBranchLeaf(entries),
+    historyStart: through.historyStart,
+    resetId: through.resetId ?? undefined,
+    branchId: through.branchId ?? undefined,
+    hasEarlier:
+      (start === 0 && prefix.hasMessages) || transcriptMayHaveHistory(entries, start, liveStart),
+    live: entries.slice(liveStart),
+    dispatchFirst:
+      newestDispatchFirst(entries, start, liveStart) ??
+      (start === 0 ? (prefix.dispatchFirst ?? undefined) : undefined),
+  };
+}
+
+/** The view of `branch`, a whole branch, root first: the reading `liveContextReducer` answers
+ *  from a resumed session's record and loaded tail. */
+export function transcriptBranchView(branch: readonly unknown[]): TranscriptBranchView {
+  return branchView(NO_PREFIX, branch, liveContext(branch));
+}
+
+/** The entries of the branch `transcriptMessages` reads to project `view`: its Dispatch
+ *  instructions entry before the live context, if any, then the live context. */
+export function transcriptViewBranch(view: TranscriptBranchView): readonly unknown[] {
+  return view.dispatchFirst === undefined ? view.live : [view.dispatchFirst, ...view.live];
+}
+
+interface LiveState {
+  entries: HostEntry[];
+  bounded: boolean;
+  /** What the bound kept of the entries before the loaded cut (`BranchPrefix`). */
+  before: BranchPrefix;
+}
+
+/** The pictures of the host's current transcript context, shared by stream and picture
+ *  restoration, and the branch view the stream's ring restores from and observes moves against.
+ *  `pictures` reads the live bodies when it is first read, and only then, so a reader of the
+ *  branch alone reads no body; a reader of the pictures reads them inside its `readHistory`
+ *  read, where a fence on a body loads the older entries before any effect. */
+export interface LiveContext {
+  readonly pictures: readonly string[];
+  readonly branch: TranscriptBranchView;
+}
+
+/** Reads only live bodies. A record stores no pre-cut bodies: its cut and compaction are in the
+ *  host's loaded tail. A later compaction asking for an older body raises the fence; one whose
+ *  `firstKeptEntryId` is empty keeps no entry, and `liveContext` starts at it. The branch view's
+ *  marker, `/clear` and Dispatch instructions entry survive the cut as the record's
+ *  `BranchPrefix`. */
+export function liveContextReducer(fence: HistoryFence): SessionReducer<LiveState, LiveContext> {
+  return {
+    id: "pi-envoy.live-context",
+    version: 3,
+    scope: "path",
+    retains:
+      "live transcript context from the host's compaction cut or reset boundary; no pre-cut bodies; of the entries before the cut, their count, the latest reset's place and id, the agent stream branch marker after it, whether a message follows it and the newest Dispatch instructions entry after it",
+    init: () => ({ entries: [], bounded: false, before: { ...NO_PREFIX } }),
+    step(state, entry) {
+      state.entries.push(entry);
+    },
+    bound: (state) => ({
+      entries: [],
+      bounded: true,
+      before: branchPrefix(state.before, state.entries),
+    }),
+    read(state) {
+      if (state.bounded) {
+        let found = false;
+        for (let index = state.entries.length - 1; index >= 0; index--) {
+          const entry = state.entries[index];
+          if (entry?.type === "reset_boundary") {
+            found = true;
+            break;
+          }
+          if (entry?.type !== "compaction") continue;
+          const kept = entry.firstKeptEntryId;
+          if (
+            typeof kept === "string" &&
+            kept !== "" &&
+            kept !== entry.id &&
+            !state.entries.slice(0, index).some((candidate) => candidate.id === kept)
+          ) {
+            throw fence(
+              "read pi-envoy.live-context (a compaction keeping entries before the loaded cut)"
+            );
+          }
+          found = true;
+          break;
+        }
+        // The tail from a record's cut holds the record's own compaction, so a tail without a
+        // boundary is entries that do not match the record, not a read the bound planned for.
+        if (!found) throw fence("read pi-envoy.live-context (no loaded context boundary)", false);
+      }
+      const live = liveContext(state.entries);
+      let pictures: readonly string[] | undefined;
+      return {
+        get pictures() {
+          pictures ??= transcriptPictures(live);
+          return pictures;
+        },
+        branch: branchView(state.before, state.entries, live),
+      };
+    },
+    validate: (state): state is LiveState =>
+      typeof state === "object" &&
+      state !== null &&
+      "entries" in state &&
+      Array.isArray(state.entries) &&
+      state.entries.every((entry: unknown) => typeof entry === "object" && entry !== null) &&
+      "bounded" in state &&
+      typeof state.bounded === "boolean" &&
+      "before" in state &&
+      isBranchPrefix(state.before),
+  };
 }

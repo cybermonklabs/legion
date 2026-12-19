@@ -9,6 +9,8 @@ claude-envoy is the same design for Claude Code.
 
 - The extension: the session's registration and role state at the listener, inbound delivery, a person's turns from Dispatch, and the model-request context.
   It publishes the plugin interface from its factory.
+  A factory that succeeds publishes weak role-claim routes, and a completed stop replaces them with refusals that hold only the session id.
+  So a stopped session is still refused, and the process-wide bridge owns no finished factory.
 
 - The `dispatch` command: a second bundle of `@legion/envoy-client`'s CLI, on the session's `PATH`.
   The extension registers no Dispatch tool, so every host reaches Dispatch through one executor.
@@ -37,6 +39,7 @@ claude-envoy is the same design for Claude Code.
 `scripts/pi-plugin-prepack.sh` packs both Oh My Pi plugins: for this one, the entry and the `dispatch` CLI bundled into `dist/` with every dependency but Oh My Pi's host packages, and this plugin's share of `skills/` (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 The release workflow (`.github/workflows/release.yaml`) points the manifest at the bundle in a tree it discards, packs, publishes to npm and tags `pi-envoy-v<version>`; nothing commits a version.
 A session installs it with `omp plugin install @sjawhar/pi-envoy`, the worker image carries it, and this checkout's root `package.json` loads the source entry (`README.md`, "Published package").
+A checkout's filtered skill directory is shared by fresh evaluations of the same installation and release, with one host-exit cleanup through `@legion/pi-shared/process-resources`.
 
 ## Where to start
 
