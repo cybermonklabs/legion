@@ -47,10 +47,10 @@ const rankEarlierDaemonCommit = "47a8e01774cf45e16632cd7156c2213f4b5af4bb"
 // (20261217064910_drop_search_items_bm25_counts, say), is a version the earlier release does not
 // hold, and its runner leaves that row as it is (pgmigrate.Reconcile).
 // build-dispatch-build.sh also requires a commit no older than rankFloorTag. The default is
-// 1f7daa84, main just before the one board order: main edited 20261125125702_after_merge_states
-// after c508a7cd, so that earlier default no longer holds HEAD's text and refuses the branch's
-// database.
-const rankEarlierDispatchDefault = "1f7daa84b39e6b7d585eeb99fc80db281e36bf9e"
+// 18d52322, a main this branch merged before the one board order: main edited
+// 20261125125702_after_merge_states after c508a7cd, so that earlier default no longer holds HEAD's
+// text and refuses the branch's database.
+const rankEarlierDispatchDefault = "18d523222b3c71b95ad8f762eb41b08d54f19fa0"
 
 // rankFloorTag is the oldest release build-dispatch-build.sh builds, which it reads by its tag.
 const rankFloorTag = "legion-envoy-v30.11.0"
