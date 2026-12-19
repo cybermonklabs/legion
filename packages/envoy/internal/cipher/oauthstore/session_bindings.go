@@ -119,17 +119,17 @@ type ExchangeClaim struct {
 	// Key is the thumbprint of the key the trade's DPoP proof is signed with, which the exchange
 	// gives only for a machine's own trade whose token names no person, and "" for every other.
 	//
-	// Where another principal holds the name and Key is the key of the holder's own live session
-	// enrollment of that name, the trade writes under the name and the name stays the holder's:
-	// the claim extends the holder's own hold, as the holder's claim would, and changes no holder.
-	// The enrollment is the holder's own statement that this key writes as that session: an
+	// Where another principal holds the name, its hold live or lapsed, and Key is the key of the
+	// holder's own live session enrollment of that name, the trade writes under the name and the
+	// name stays the holder's: the claim extends the holder's own hold, as the holder's claim
+	// would, and changes no holder. Only the holder can have put such a key there: a session
 	// enrollment binds its name to the principal that made it and is refused a name any other
-	// principal holds (enroll.Service.Create), so only the holder's own credential can have put
-	// the key under the name. A process that holds the subject token and not the key is refused
-	// by this rule, as is a key enrolled under another name and one whose enrollment has ended or
-	// lapsed. It takes no fixed or reserved name, and a fixed claim never reaches it. Ending the
-	// enrollment refuses the next such trade and ends no token already minted, which lives to its
-	// own expiry.
+	// principal holds (enroll.Service.Create), and the rule reads session enrollments alone, since
+	// a pod's enrollment may take a name its paired account holds. A process that holds the
+	// subject token and not the key is refused by this rule, as is a key enrolled under another
+	// name and one whose enrollment has ended or lapsed. It takes no fixed or reserved name, and a
+	// fixed claim never reaches it. Ending the enrollment refuses the next such trade and ends no
+	// token already minted, which lives to its own expiry.
 	Key string
 }
 
@@ -185,8 +185,7 @@ func (s *Store) BindExchangeSession(ctx context.Context, claim ExchangeClaim) (S
 }
 
 // bindSession is the shared claim of BindSession and BindExchangeSession, made in the transaction
-// ctx carries. Its update's where alone decides whether the locked name may be taken; a write
-// under a name its holder enrolled the claim's key under (enrolledKey) is decided before it.
+// ctx carries. Its update's where alone decides whether the locked name may be taken.
 func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTake, error) {
 	session, principal, fixed := claim.Session, claim.Principal, claim.Fixed
 	db, until := s.db(ctx), claim.Expires.Add(SessionRetention)
@@ -196,8 +195,6 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 	if declared {
 		from = handover.From
 	}
-	// holder, live and pinned are the name's row as its lock read it: the principal holding it,
-	// whether that hold had not run out, and whether the configuration holds it with no expiry.
 	var holder string
 	var live, pinned bool
 	for {
@@ -225,7 +222,7 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 	}
 	_, reserved := s.Reserved[session]
 	if holder != principal && !fixed && !reserved && !pinned {
-		enrollment, err := enrolledKey(ctx, db, session, holder, claim.Key)
+		enrollment, err := holderEnrollment(ctx, db, session, holder, claim.Key)
 		if err != nil {
 			return SessionTake{}, err
 		}
@@ -257,24 +254,19 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 	return SessionTake{}, nil
 }
 
-// enrolledKey answers the id of holder's live session enrollment of session whose key is key,
-// which admits a write under a name holder keeps (ExchangeClaim.Key), or "" when there is none.
-// Live is what authenticates an enrollment's own requests (enroll.Service.Lookup): not revoked, so
-// neither ended nor dormant, and a lease enrollment_lease_live holds live. carry_principal is the
-// principal a session enrollment's name is bound to (enroll.Service.Create), so it is the holder
-// exactly when the holder enrolled the key; a pod's is the pair its grants follow, never a name's
-// holder, and kind holds pods out regardless. The read takes no lock, so it answers the
-// enrollment as the exchange's transaction reads it: an end committed after that read refuses the
-// next trade, not this one.
-func enrolledKey(ctx context.Context, db Querier, session, holder, key string) (string, error) {
-	if key == "" {
+// holderEnrollment answers the id of holder's live session enrollment of session whose key's
+// thumbprint is thumbprint (ExchangeClaim.Key), or "" when there is none. Live is the test
+// enroll.Service.Lookup authenticates an enrollment's own requests by. The read takes no lock: an
+// end committed after it refuses the next trade, not this one.
+func holderEnrollment(ctx context.Context, db Querier, session, holder, thumbprint string) (string, error) {
+	if thumbprint == "" {
 		return "", nil
 	}
 	var enrollment string
 	err := db.QueryRow(ctx, `select id::text from enrollments
 		where kind = 'session' and session_id = $1 and carry_principal = $2 and thumbprint = $3
 			and revoked_at is null and enrollment_lease_live(lease_expires_at)
-		order by created_at desc, id limit 1`, session, holder, key).Scan(&enrollment)
+		order by created_at desc, id limit 1`, session, holder, thumbprint).Scan(&enrollment)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

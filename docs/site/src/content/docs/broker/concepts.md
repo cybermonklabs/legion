@@ -1886,8 +1886,11 @@ No other trade is offered the rule: a token that acts for a person, the holder i
 of another kind of credential are refused the name as before.
 The token names what the machine's entry gives it, its fleet and no person, so it writes nothing to
 Dispatch that needs a person.
-The rule changes no holder, and takes no name the configuration fixes; fixed names, account pairs,
-declared handovers and lapsed names keep the rules above.
+The rule changes no holder, and takes no name the configuration fixes; fixed names, account pairs
+and declared handovers keep the rules above.
+A name whose holder's hold has run out while that holder's enrollment of it is still live is
+renewed for the holder by such a trade, not taken by the trader: the enrollment says the name is
+still in use.
 Ending the enrollment refuses the next such trade; a token already minted lives to its own expiry.
 The broker logs each such trade at INFO once it has committed:
 `broker: the token exchange wrote under a session name with the key of its holder's own enrollment

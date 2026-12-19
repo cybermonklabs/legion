@@ -257,26 +257,26 @@ export function tradeProjects(env: BrokerEnvironment): string[] {
 const ROLE_KEY_NAMED = `this role's agent-secrets key in the directory ${KEY_DIR_VAR} names`;
 
 /**
- * The key a machine trade proves. Where {@link KEY_DIR_VAR} names a directory, the trade proves
- * the key in its {@link ROLE_KEY_FILE}, the key the broker knows that session by:
+ * The key a machine trade proves: the key in the {@link ROLE_KEY_FILE} of the directory
+ * {@link KEY_DIR_VAR} names, the key the broker knows that session by, and one this process makes
+ * where the variable names no directory.
  *
- * - a role in a pod ({@link IDENTITY_KUBERNETES}): the broker refuses a pod session's exchange
- *   whose DPoP key is not the one its registration names, which is that key, so the file must
- *   be there (Go's `MachineKey` reads it the same way);
- * - an agent box, which trades its machine's identity ({@link IDENTITY_METADATA}): its session's
- *   key, which the person's launcher enrolled under the session's name. The broker holds that name
- *   for the person, and admits a machine's trade under it only when the trade proves the key of
- *   the person's own live enrollment of the name (`ExchangeClaim.Key`,
- *   `packages/envoy/internal/cipher/oauthstore/session_bindings.go`), so the box presents its
- *   session's token to the Envoy hub and every other process of the machine is refused the name.
- *   A directory with no such file, a box its launcher enrolled no key for, proves a key of this
- *   process's own.
+ * - A role in a pod ({@link IDENTITY_KUBERNETES}): the broker refuses a pod session's exchange
+ *   whose DPoP key is not the one its registration names, which is that key, so the file must be
+ *   there (Go's `MachineKey` reads it the same way).
+ * - An agent box, which trades its machine's identity ({@link IDENTITY_METADATA}): its session's
+ *   key, which the person's launcher enrolled under the session's name. The broker admits a
+ *   machine's trade under that name, which it holds for the person, only when the trade proves
+ *   the key of the person's own live enrollment of it (`ExchangeClaim.Key`,
+ *   `packages/envoy/internal/cipher/oauthstore/session_bindings.go`), so no other process of the
+ *   machine writes under it.
  *
- * A file there that cannot be read, or is no P-256 key, throws naming the directory by
- * {@link KEY_DIR_VAR} and a read's failure by its code ({@link readErrorCode}), with no cause,
- * since the runtime's error repeats the path: a fresh key in its place would be refused at the
- * broker in words that name neither the file nor the key. Every other machine proves a key of
- * this process's own, made here.
+ * For every identity but {@link IDENTITY_KUBERNETES}, a directory that holds no such file (a box
+ * its launcher enrolled no key for) proves a key this process makes. Any other failure to read the
+ * file, the missing file of a pod included, or a file that holds no P-256 key, throws naming the
+ * directory by {@link KEY_DIR_VAR} and a read's failure by its code ({@link readErrorCode}), with
+ * no cause, since the runtime's error repeats the path: a fresh key in its place would be refused
+ * at the broker in words that name neither the file nor the key.
  */
 async function machineKey(env: BrokerEnvironment): Promise<DpopKey> {
   const dir = value(env, KEY_DIR_VAR);
