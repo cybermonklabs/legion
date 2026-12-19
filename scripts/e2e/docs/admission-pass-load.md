@@ -14,7 +14,7 @@ It runs as a Job on the build farm, never on a shared host: a check's run takes 
 
 ## What it runs
 
-For each arm the script archives its commit (`git archive <commit> | tar -x`), applies the rig's sleeps patch and the selected turn and rank patches, builds its `legion` (`go build ./cmd/legion`) and reads its daemon API contract (`scripts/daemon-contract.sh`).
+For each arm the script archives its commit (`git archive <commit> | tar -x`), applies the rig's sleeps patch and the selected turn and rank patches, builds its `legion` (`go build ./cmd/legion`), and its `legiond` beside it where its tree has `cmd/legiond`, into a directory of its own, and reads its daemon API contract (`scripts/daemon-contract.sh`).
 It builds the driver, the daemon package's `-tags e2e` test binary, and the OMP stand-in (`internal/runtime/tmux/testdata/omp-standin.go`) from the head once, so two-arm runs are seeded and driven by the same code.
 It refuses an arm whose tree the sleeps patch, the turn patch, the rank patch, or the base's instrumentation patch, does not apply to, with a `FAIL` line.
 A run whose two trees' migrations differ prints `VERDICT not-run` before any build and exits 0, since one seed serves both arms.

@@ -99,6 +99,10 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 	p.baseLegion = filepath.Join(work, "legion")
 	p.baseDispatch = filepath.Join(work, "dispatch")
 	rankRun(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", p.baseLegion, "./cmd/legion")
+	// `legion start` execs the legiond beside it, in a base whose tree has one.
+	if _, err := os.Stat(filepath.Join(p.baseRoot, "packages/daemon/cmd/legiond")); err == nil {
+		rankRun(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", filepath.Join(work, "legiond"), "./cmd/legiond")
+	}
 	rankRun(t, filepath.Join(p.baseRoot, "packages/envoy"), "go", "build", "-o", p.baseDispatch, "./cmd/dispatch")
 	p.baseStandin = filepath.Join(work, "omp-standin")
 	rankRun(t, filepath.Join(p.root, "packages/daemon"), "go", "build", "-o", p.baseStandin, "./internal/runtime/tmux/testdata/omp-standin.go")
