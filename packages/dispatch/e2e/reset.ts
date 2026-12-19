@@ -172,6 +172,11 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
+  // The write counts of embeddings (migration 20261216191120_embeddings_write_counts), which no
+  // foreign key reaches. embeddings' triggers append a row here for each write statement, the
+  // reset's own delete of embeddings included, after that delete's pass; embeddings carries a
+  // delete trigger, so the loop below runs another pass, which empties what it appended.
+  "embeddings_write_counts",
   // The meaning-vector owners queued for repair (migration 20261212052520), which carries no
   // foreign key. The triggers of issues, artifacts, comments, messages and asks queue a row here
   // on each delete, the reset's own included, and the delete pass that follows empties them: a

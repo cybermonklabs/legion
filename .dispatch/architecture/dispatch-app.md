@@ -9,6 +9,7 @@ depends_on: {dispatch-lib: build, dispatch-platform: build, dispatch-projects: b
 paths:
   - packages/envoy/cmd/dispatch
   - packages/envoy/cmd/dispatch-seed
+  - packages/envoy/cmd/dispatch-write-counts-test
   - packages/envoy/cmd/merge-bot-check
   - packages/envoy/internal/dispatch/app
   - packages/envoy/internal/dispatch/issuerecords
