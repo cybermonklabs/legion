@@ -5,7 +5,6 @@ import { render, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { answerRegistry } from "../../__tests__/registry-states";
-import { api } from "../../__tests__/shared-api";
 import { DispatchQueryClient } from "../../api/query-client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { passageItem, ReplyQuote } from "./ReplyQuote";

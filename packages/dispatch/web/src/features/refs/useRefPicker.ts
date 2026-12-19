@@ -2,7 +2,7 @@ import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { withoutComments } from "@legion/proof-editor/raw-html";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 
 import { apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";

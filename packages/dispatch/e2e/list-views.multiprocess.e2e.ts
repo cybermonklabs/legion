@@ -437,8 +437,7 @@ test("roster: two processes", async ({ browser }) => {
 test("credentials: dismissal on the other process", async ({ browser }) => {
   test.setTimeout(65_000);
   const sources = await seedListGapSources();
-  const count = () =>
-    readerReads("credential_requests", "broker", { counted: true, process: "b" });
+  const count = () => readerReads("credential_requests", "broker", { counted: true, process: "b" });
   let anchor = Date.now();
   const before = await count();
   const tab = await openTab(browser, "/", "b");

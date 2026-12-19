@@ -950,7 +950,11 @@ test("a role an incomplete view lists no holder of reads as its token when the r
   const client = clientWithParties();
   serveRegistry([renamed, reviewing, stalled]).agents.complete(false);
   const view = draw(
-    <MarkdownBody markdown={`Ask dispatch://role/${STOPPED_ROLE}.`} source={COMMENT} taskComments={WHOLE_TEXT} />,
+    <MarkdownBody
+      markdown={`Ask dispatch://role/${STOPPED_ROLE}.`}
+      source={COMMENT}
+      taskComments={WHOLE_TEXT}
+    />,
     client
   );
   try {

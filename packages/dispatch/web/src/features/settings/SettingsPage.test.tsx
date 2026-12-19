@@ -1,5 +1,5 @@
-import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -8,7 +8,7 @@ import { type ServedListViews, serveListViews } from "../../__tests__/live-socke
 import { api } from "../../__tests__/shared-api";
 import { liveSocketFor } from "../../api/live-socket";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
+import type { CredentialPendingRow } from "../../api/types";
 import { credentialPendingQuery } from "../credentials/pending";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";

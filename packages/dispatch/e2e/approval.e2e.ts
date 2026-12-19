@@ -47,7 +47,6 @@ import {
 } from "./inbox-threads";
 import { pressOnceTheShellListens } from "./keyboard";
 import { gateListFrames } from "./list-views";
-import { isLiveSocketUrl } from "./live-socket-watch";
 import { hasReadingPane } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";

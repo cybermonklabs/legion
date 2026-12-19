@@ -1,8 +1,8 @@
 /** @stack real drives the fake Envoy listener's refusal states and asserts the page's reading of
  *  them */
 import {
-  type FakeSession,
   agentRow,
+  type FakeSession,
   setInterests,
   setListsState,
   setLiveSessions,
@@ -102,17 +102,6 @@ function refillingNotice(scope: Page | Locator): Locator {
  *  two retries, which wait on the page's timers. */
 async function untilRefilling(scope: Page | Locator): Promise<void> {
   await untilShown(refillingNotice(scope), "the refilling notice shows");
-}
-
-/** Moves the page's clock until `scope` shows no refilling notice: the view's next frame, or the
- *  retry the read was waiting on, brings the complete list again. */
-async function untilNotRefilling(scope: Page | Locator): Promise<void> {
-  const notice = refillingNotice(scope);
-  await spendPageTimeUntil(
-    notice.page(),
-    async () => (await notice.count()) === 0,
-    "the refilling notice goes"
-  );
 }
 
 /** Moves the page's clock until `locator` shows: how the row whose listener cannot answer waits

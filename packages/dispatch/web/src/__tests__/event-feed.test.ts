@@ -50,7 +50,6 @@ import {
   messageQuery,
 } from "../features/refs/reference-target";
 import { serveListViews } from "./live-socket-harness";
-import { api } from "./shared-api";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.

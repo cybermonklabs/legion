@@ -21,7 +21,7 @@ import {
 import { serveRegistry } from "../../__tests__/registry-states";
 import { api } from "../../__tests__/shared-api";
 import { ApiError } from "../../api/client";
-import { READ_SCOPE_QUIET_MS, openPageLoadScope, readerOf } from "../../api/read-purpose";
+import { openPageLoadScope, READ_SCOPE_QUIET_MS, readerOf } from "../../api/read-purpose";
 import type {
   Agent,
   ArtifactText,

@@ -6,7 +6,6 @@ import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { answerRegistry, serveRegistry } from "../../__tests__/registry-states";
-import { api } from "../../__tests__/shared-api";
 import { projectIssuesQueryKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, IssueClaim, IssueSummary } from "../../api/types";

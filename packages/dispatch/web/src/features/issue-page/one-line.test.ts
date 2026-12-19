@@ -25,7 +25,6 @@ import {
 import { tick } from "../../__tests__/fake-clock";
 import { page, session } from "../../__tests__/registry-page";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
-import { api } from "../../__tests__/shared-api";
 import { liveSocketFor } from "../../api/live-socket";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Actor, Agent } from "../../api/types";

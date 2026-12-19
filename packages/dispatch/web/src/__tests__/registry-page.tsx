@@ -1,10 +1,10 @@
+import { jest } from "bun:test";
 import type { AgentsLiveView } from "@legion/contracts";
-import { QueryClientProvider, environmentManager } from "@tanstack/react-query";
-import { jest, spyOn } from "bun:test";
+import { environmentManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
-
+import { isAgentListRefilling } from "../api/client";
 import { liveSocketFor } from "../api/live-socket";
 import { DispatchQueryClient } from "../api/query-client";
 import type { Agent } from "../api/types";
@@ -12,8 +12,6 @@ import { AgentRegistryViews } from "../features/refs/agent-registry";
 import { realClock, tick } from "./fake-clock";
 import type { FakeLiveSocket } from "./live-socket-harness";
 import { answerRegistry } from "./registry-states";
-import { api } from "./shared-api";
-import { isAgentListRefilling } from "../api/client";
 
 export const NOW = Date.parse("2026-12-06T12:00:00Z");
 

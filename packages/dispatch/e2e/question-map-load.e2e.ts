@@ -120,7 +120,6 @@ import {
   rotateLiveSockets,
 } from "./api";
 import { admissionClaims } from "./background-read-fixture";
-import { expectTimeout } from "./expect-timeout";
 import { stackValue } from "./harness-ports";
 import { openIssueDetails } from "./issue-details";
 import { issueReferenceName } from "./reference-surfaces";

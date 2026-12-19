@@ -7,7 +7,7 @@ import { errorFrame, serveListViews } from "../../__tests__/live-socket-harness"
 import { api } from "../../__tests__/shared-api";
 import { liveSocketFor } from "../../api/live-socket";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
+import type { CredentialPendingRow } from "../../api/types";
 import {
   credentialPendingQuery,
   useCredentialRequests,

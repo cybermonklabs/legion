@@ -19,6 +19,7 @@ import { usePageWords } from "../../components/tooltips";
 import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/classes";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { askArtifactId } from "../inbox/ask-comment";
+import { inboxQuery } from "../inbox/inbox-query";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import {
   type AskHandOnWrite,
@@ -41,7 +42,6 @@ import { Timestamp } from "../refs/Timestamp";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { ASK_HAND_ON_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
-import { inboxQuery } from "../inbox/inbox-query";
 
 /** The row that heads the people: no pick takes it, and it is the value where the server names
  *  nobody. */

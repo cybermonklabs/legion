@@ -1,7 +1,8 @@
 /** @stack real the answer is a write; approval is the server's computation; the withdrawal is the
  *  server's */
-import { MAX_BACKOFF_MS } from "../web/src/features/writes/keyed-write";
+
 import type { DeliveryLiveBody } from "@legion/contracts";
+import { MAX_BACKOFF_MS } from "../web/src/features/writes/keyed-write";
 import {
   createAsk,
   createIssue,

@@ -1,13 +1,12 @@
+import { expect, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import { expect, spyOn, test } from "bun:test";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
 import { pickNamed } from "../../__tests__/list-picks";
 import { answerRegistry } from "../../__tests__/registry-states";
 import { plannerAgent } from "../../__tests__/search-fixture";
-import { api } from "../../__tests__/shared-api";
 import { DispatchQueryClient } from "../../api/query-client";
 import { AgentRecipientList } from "./AgentRecipientList";
 

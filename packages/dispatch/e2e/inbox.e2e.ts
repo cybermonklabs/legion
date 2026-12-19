@@ -1,7 +1,8 @@
 /** @stack real writes a reply and re-reads the thread; live event feed; lands in the document's
  *  live room */
-import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
+
 import type { LiveClientFrame, LiveServerFrame } from "@legion/contracts";
+import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
@@ -30,7 +31,6 @@ import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { controlRow, listTrigger, pickFromList } from "./filters";
-import { frameAndTask } from "./focus";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { peekTrigger } from "./inbox-drawer";
 import {
@@ -61,7 +61,6 @@ import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, test } from "./test";
-import { watchTraffic } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -223,19 +222,6 @@ test("an ask thread shows its newest two replies, expands the earlier ones, and 
     await alice.close();
   }
 });
-
-/** Whether `payload`, a frame the page's live socket received, is an event that names `id`. */
-function liveEventNames(payload: string | Buffer, id: string): boolean {
-  const text = String(payload);
-  const frame: unknown = JSON.parse(text);
-  return (
-    typeof frame === "object" &&
-    frame !== null &&
-    "type" in frame &&
-    frame.type === "event" &&
-    text.includes(id)
-  );
-}
 
 test("a reply on the live event feed refreshes a thread hydrated by the Inbox response", async ({
   browser,

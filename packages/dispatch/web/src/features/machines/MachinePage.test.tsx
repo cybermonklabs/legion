@@ -8,11 +8,11 @@ import { MemoryRouter } from "react-router-dom";
 import { errorFrame } from "../../__tests__/live-socket-harness";
 import { serveRegistry } from "../../__tests__/registry-states";
 import { api } from "../../__tests__/shared-api";
+import { AGENT_LIST_REFILLING } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, SessionAskCount, TmuxPlace, UserAgentStates } from "../../api/types";
 import { MachinePage } from "./MachinePage";
-import { AGENT_LIST_REFILLING } from "../../api/client";
 
 const HOST = "sand-devbox";
 const SOCKET_A = "/tmp/a-socket";

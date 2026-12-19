@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { Query, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Query, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";

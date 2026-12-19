@@ -4,11 +4,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import {
-  type ServedListViews,
-  installFakeLiveSockets,
-  serveListViews,
-} from "../../__tests__/live-socket-harness";
+import { type ServedListViews, serveListViews } from "../../__tests__/live-socket-harness";
 import { api } from "../../__tests__/shared-api";
 import { isRetryableQueryError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
