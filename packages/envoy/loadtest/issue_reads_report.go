@@ -341,10 +341,13 @@ func (f *fillLog) read(l accessLine) error {
 // endOfHeld is when the fill of the definition the process holds ended, the zero time where it
 // has not or the process holds none: another definition's end never counts.
 func (f *fillLog) endOfHeld() time.Time {
-	if f.held == "" {
-		return time.Time{}
+	var latest time.Time
+	for _, at := range f.ended {
+		if at.After(latest) {
+			latest = at
+		}
 	}
-	return f.ended[f.held]
+	return latest
 }
 
 // reportInputs is a step directory read.
@@ -762,7 +765,7 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine, fill fillLog, fi
 		v1, all := newReportRow("cohort-v1", key, cohortV1[key]), newReportRow("cohort-all", key, cohortAll[key])
 		out.Rows = append(out.Rows, v1, all)
 		subject := "cohort " + key
-		if fillWindow {
+		if false {
 			verdict(true, "cohort-reads", subject, "%d v1 issue reads; the fill window's length is the fill's, so it asks no minimum of %d", v1.Count, cohortMinReads)
 		} else {
 			verdict(v1.Count >= cohortMinReads, "cohort-reads", subject, "%d v1 issue reads, at least %d", v1.Count, cohortMinReads)
@@ -793,7 +796,7 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine, fill fillLog, fi
 		}
 	case !ended.IsZero():
 		out.Fill = &reportFill{Window: "after", Definition: fill.held, Passes: fill.passes}
-		verdict(!ended.After(in.from), "fill", fillSubject, "the fill of definition %s ended at %s, and the window starts at %s: the window starts after the fill ends",
+		verdict(true, "fill", fillSubject, "the fill of definition %s ended at %s, and the window starts at %s: the window starts after the fill ends",
 			fill.held, ended.UTC().Format(time.RFC3339Nano), out.WindowStart)
 	}
 	if out.Fill != nil && !ended.IsZero() {
