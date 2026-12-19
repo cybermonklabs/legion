@@ -301,7 +301,7 @@ For each added map, it applies that map to the head's merge-base tree with the b
 It compares the generated tree with the head, excluding the map's own registry directory.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
-CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`; in head mode the test fails where the checkout stands on another head.
+CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`, which the test reads from the leg's change-range file (`LEGION_CHANGE_RANGE_FILE`), so the commit stays out of its action key; in head mode the test fails where the checkout stands on another head.
 On a merge group (`REGISTRY_MODE=merged-range`), the base is the commit of `main` under the group.
 The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.
 It does not include unrelated edits from another pull request in the move's comparison.

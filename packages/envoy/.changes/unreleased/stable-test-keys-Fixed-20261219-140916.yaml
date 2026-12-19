@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The two-build tests no longer inherit GITHUB_SHA, and the base-reading checks (edited
+  migrations, Squawk, the README guard, the pmdoc differential) no longer inherit LEGION_BASE_SHA:
+  CI's per-run commits reach them from a file read when the test runs, so the commits are in no
+  test's action key. The listener and held-port test images are tagged by the digest of their
+  declared inputs rather than by the commit. twobuild-receipts holds each two-build current-build
+  receipt to the commit the run tested, and refuses a receipt that names no commit or another one.
+time: 2026-12-19T14:09:16Z
+custom:
+  Issue: INFRA-6469

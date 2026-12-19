@@ -326,9 +326,12 @@ def tree_checks_targets():
     # every shell file the change adds or edits with ShellCheck at error severity", each a target of
     # its own. Both compare the change with its base, LEGION_BASE_SHA, which with-legion-base.sh
     # hands each once it has checked that the checkout holds the commit; git fetches a file of the
-    # base that the blobless checkout lacks as it reads it (requires-network). With no
-    # LEGION_BASE_SHA each fails, naming it, but where the run carries the no-base fact
-    # CI_COMPARISON_KIND=none, which the daemon API contract check reads for its head-only rules.
+    # base that the blobless checkout lacks as it reads it (requires-network). The base changes
+    # whenever main moves, so it reaches each from the leg's change-range file, which checkout.sh
+    # reads when the test runs (LEGION_CHANGE_RANGE_FILE, a path the same in every run), never from
+    # the environment, which is in the action key. With no LEGION_BASE_SHA each fails, naming it,
+    # but where the run carries the no-base fact CI_COMPARISON_KIND=none, which the daemon API
+    # contract check reads for its head-only rules.
     harness_test(
         name = "check_daemon_api_contract",
         src = "with-legion-base.sh",
@@ -343,7 +346,7 @@ def tree_checks_targets():
         ],
         env_inherit = [
             "CI_COMPARISON_KIND",
-            "LEGION_BASE_SHA",
+            "LEGION_CHANGE_RANGE_FILE",
         ],
         tags = [
             "no-sandbox",
@@ -370,7 +373,7 @@ def tree_checks_targets():
             "shellcheck-changed.sh",
             "//:tree",
         ],
-        env_inherit = ["LEGION_BASE_SHA"],
+        env_inherit = ["LEGION_CHANGE_RANGE_FILE"],
         tags = [
             "cpu:4",
             "no-sandbox",

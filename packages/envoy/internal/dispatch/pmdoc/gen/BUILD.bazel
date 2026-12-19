@@ -74,8 +74,10 @@ harness_test(
 
 # Job test-x86_64: the comparison of pmdoc's reading with the browser editor's, run from the pmdoc
 # package: `bash gen/differential.sh --base <base> --out <dir> --rendering-reported`, the base
-# the commit the change lands onto (LEGION_BASE_SHA), within a 3-minute deadline. It builds
-# pmdoc at the base from git and at the head with the host go (GOWORK=off) and reads the corpus with
+# the commit the change lands onto (LEGION_BASE_SHA, which checkout.sh reads from the leg's
+# change-range file when the test runs, so the base is in no action key), within a 3-minute
+# deadline. It builds pmdoc at the base from git and at the head with the host go (GOWORK=off) and
+# reads the corpus with
 # bun through the checkout's node_modules (`bun install`), so it runs in the checkout. Its data are
 # what it reads: the envoy module (pmdoc, its corpus and gen/), the proof editor's sources and the
 # Bun install.
@@ -97,7 +99,7 @@ step_test(
     ],
     deadline = 180,
     directory = "packages/envoy/internal/dispatch/pmdoc",
-    env_inherit = ["LEGION_BASE_SHA"],
+    env_inherit = ["LEGION_CHANGE_RANGE_FILE"],
     tags = [
         "no-sandbox",
         "requires-network",

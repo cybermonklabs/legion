@@ -22,6 +22,15 @@ harness_test(
     data = ["deadline.sh"],
 )
 
+# checkout.sh's change-range file (LEGION_CHANGE_RANGE_FILE), from a scratch checkout: each
+# variable it names reaches the command and its ${NAME} arguments, the test's environment wins, and
+# a missing file or a line of another variable is refused by name.
+harness_test(
+    name = "checkout_test",
+    src = "checkout.test.sh",
+    data = ["checkout.sh"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

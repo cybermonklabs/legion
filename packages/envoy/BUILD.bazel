@@ -1567,9 +1567,10 @@ step_test(
 
 # Job test-x86_64: the Squawk lint of the migrations this change adds
 # (scripts/squawk-migrations-check.sh): .github/scripts/squawk-migrations.sh over the migrations
-# added since the base, the commit the change lands onto (LEGION_BASE_SHA), with Squawk's image of
-# .github/ci-images.yaml run through Docker, within a 3-minute deadline. x86_64: the image is
-# published for linux/amd64 alone.
+# added since the base, the commit the change lands onto (LEGION_BASE_SHA, which checkout.sh reads
+# from the leg's change-range file when the test runs, so the base is in no action key), with
+# Squawk's image of .github/ci-images.yaml run through Docker, within a 3-minute deadline. x86_64:
+# the image is published for linux/amd64 alone.
 # keep
 step_test(
     name = "squawk_migrations",
@@ -1586,7 +1587,7 @@ step_test(
         "//packages/envoy/scripts:squawk-migrations-check.sh",
     ],
     deadline = 180,
-    env_inherit = ["LEGION_BASE_SHA"],
+    env_inherit = ["LEGION_CHANGE_RANGE_FILE"],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -1596,8 +1597,9 @@ step_test(
 
 # Job test-x86_64: the check that no migration a database may have run is edited without its
 # replaces line, run from the root: the edited-migrations command with `--base`, the commit
-# the change lands onto (LEGION_BASE_SHA), which reads the migrations at that commit and in the tree
-# through git. `env` runs the command by its runfiles path, which checkout.sh expands.
+# the change lands onto (LEGION_BASE_SHA, from the leg's change-range file, which checkout.sh reads
+# when the test runs), which reads the migrations at that commit and in the tree through git. `env`
+# runs the command by its runfiles path, which checkout.sh expands.
 # keep
 step_test(
     name = "edited_migrations",
@@ -1611,7 +1613,7 @@ step_test(
         ":tree",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
     ],
-    env_inherit = ["LEGION_BASE_SHA"],
+    env_inherit = ["LEGION_CHANGE_RANGE_FILE"],
     tags = [
         "no-sandbox",
         "x86_64",

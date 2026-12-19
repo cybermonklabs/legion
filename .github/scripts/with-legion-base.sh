@@ -8,9 +8,11 @@
 # (NAME BASE). The base is the one the targets job computes with
 # .github/scripts/edited-migrations-base.sh and writes to base.txt: on a
 # pull request the first parent of its merge commit, on a merge group main's commit under the
-# group, on a dispatch its migration-base or the merge base with main. The leg passes it to the
-# tests that declare env_inherit = ["LEGION_BASE_SHA"]. A test that runs without it fails here,
-# naming the variable, rather than comparing with a base of its own choosing.
+# group, on a dispatch its migration-base or the merge base with main. The leg writes it to its
+# change-range file, which the tests that declare env_inherit = ["LEGION_CHANGE_RANGE_FILE"] read
+# through checkout.sh when they run, so the base, which changes whenever main moves, is in no
+# action key. A test that runs without it fails here, naming the variable, rather than comparing
+# with a base of its own choosing.
 #
 # The checkout holds that commit already: every job of .github/workflows/ci.yaml that reads
 # history runs .github/scripts/fetch-main-history.sh right after actions/checkout, which leaves
@@ -51,7 +53,7 @@ if [ -n "${CI_COMPARISON_KIND+set}" ]; then
   exec "$@"
 fi
 if [ -z "$base" ]; then
-  echo "::error::LEGION_BASE_SHA is not set, so this check has no base to compare the change with: the targets job writes the base to base.txt and the leg passes it to the tests that declare env_inherit = [\"LEGION_BASE_SHA\"]; outside CI, run bazel test with --test_env=LEGION_BASE_SHA=<commit>" >&2
+  echo "::error::LEGION_BASE_SHA is not set, so this check has no base to compare the change with: the targets job writes the base to base.txt and the leg to its change-range file, which a test that declares env_inherit = [\"LEGION_CHANGE_RANGE_FILE\"] reads through bazel/sh/checkout.sh; outside CI, run bazel test with --test_env=LEGION_BASE_SHA=<commit>" >&2
   exit 2
 fi
 

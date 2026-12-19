@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_test(
+    name = "twobuild-receipts_test",
+    srcs = ["main_test.go"],
+    embed = [":twobuild-receipts_lib"],
+)
+
+go_library(
+    name = "twobuild-receipts_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/twobuild-receipts",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "twobuild-receipts",
+    embed = [":twobuild-receipts_lib"],
+    visibility = ["//visibility:public"],
+)

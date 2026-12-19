@@ -254,8 +254,9 @@ case "$command" in
       "${ENVOY_SMOKE_IMAGE-unset}" "${ENVOY_SMOKE_HELD_PORT_IMAGE-unset}" >> "$STUB_LOG"
     printf 'stack LEGION_ENVOY_STACK_BIN=%s\n' "${LEGION_ENVOY_STACK_BIN-unset}" >> "$STUB_LOG"
     printf 'omp LEGION_TEST_OMP=%s\n' "${LEGION_TEST_OMP-unset}" >> "$STUB_LOG"
-    printf 'registry REGISTRY_MODE=%s REGISTRY_HEAD_SHA=%s REGISTRY_BASE_SHA=%s\n' \
-      "${REGISTRY_MODE-unset}" "${REGISTRY_HEAD_SHA-unset}" "${REGISTRY_BASE_SHA-unset}" >> "$STUB_LOG"
+    printf 'registry REGISTRY_MODE=%s REGISTRY_HEAD_SHA=%s REGISTRY_BASE_SHA=%s range %s\n' \
+      "${REGISTRY_MODE-unset}" "${REGISTRY_HEAD_SHA-unset}" "${REGISTRY_BASE_SHA-unset}" \
+      "$(if [ -n "${LEGION_CHANGE_RANGE_FILE:-}" ]; then paste -sd ' ' "$LEGION_CHANGE_RANGE_FILE"; else echo unset; fi)" >> "$STUB_LOG"
     case "$bep" in
       */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
       */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
@@ -445,6 +446,14 @@ if [ "$(basename "$0")" = "${STUB_FAILING_SCRIPT:-}" ]; then
 fi
 STUB
 done
+# The stand-in image-input-tag.sh: <name>:<sha256 of the target's label>, in place of the digest of
+# the target's declared inputs, which the real script reads with bazel query.
+cat > "$root/.github/scripts/image-input-tag.sh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+digest=$(printf '%s' "$2" | sha256sum)
+printf '%s:%s\n' "$1" "${digest%% *}"
+STUB
 
 # new_case <what it tests>: a fresh runner temporary directory, $temp, holding the targets
 # artifact's directory, a pull-request event, and no stand-in setting left from the case before.
@@ -676,24 +685,27 @@ unset LEGION_BASE_SHA
 check "Bazel's client environment holds the no-base fact and no LEGION_BASE_SHA, though the caller's had one" \
   "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=unset LEGION_KEPT_PROPERTY_RUNS=unset LEGION_BASE_SHA=unset GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=none")"
 
-new_case "registry range follows the event and the selected base"
+new_case "registry range follows the event and the selected base, and reaches the tests as a file"
 select_leg test-arm64 1 '["//tools/moves/registry:registry_test"]'
 leg service test-arm64 1
 leg ordinary test-arm64 1
+# The range is in Bazel's client environment neither as REGISTRY_HEAD_SHA nor as REGISTRY_BASE_SHA,
+# which a test would inherit into its action key: it is the file LEGION_CHANGE_RANGE_FILE names.
+range="REGISTRY_HEAD_SHA=unset REGISTRY_BASE_SHA=unset range REGISTRY_HEAD_SHA=$head_sha LEGION_BASE_SHA=$base_sha REGISTRY_BASE_SHA=$base_sha"
 check "pull requests check the named head against the selected base" \
-  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+  "$(has "$calls" "registry REGISTRY_MODE=head $range")"
 event=merge_group
 leg ordinary test-arm64 1
 check "merge groups check each commit in the merged range" \
-  "$(has "$calls" "registry REGISTRY_MODE=merged-range REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+  "$(has "$calls" "registry REGISTRY_MODE=merged-range $range")"
 event=workflow_dispatch ref=refs/heads/main
 leg ordinary test-arm64 1
 check "a manual main run checks the merged range" \
-  "$(has "$calls" "registry REGISTRY_MODE=merged-range REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+  "$(has "$calls" "registry REGISTRY_MODE=merged-range $range")"
 event=workflow_dispatch ref=refs/heads/feature
 leg ordinary test-arm64 1
 check "a branch dispatch checks its head" \
-  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+  "$(has "$calls" "registry REGISTRY_MODE=head $range")"
 # The merge bot's push of its branch takes the group route (the manifest's route): a group's merged
 # range, as a merge group's. A push of another branch, and a named job on the bot's ref, check
 # their head.
@@ -706,32 +718,32 @@ event=push ref=refs/heads/automation/merge-bot/0193b6c4-0000-7000-8000-000000000
 rm -f "$temp/bazel.log"
 leg ordinary test-arm64 1
 check "the merge bot's push of $ref checks the merged range" \
-  "$(has "$calls" "registry REGISTRY_MODE=merged-range REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+  "$(has "$calls" "registry REGISTRY_MODE=merged-range $range")"
 event=push ref=refs/heads/feature
 rm -f "$temp/bazel.log"
 leg ordinary test-arm64 1
 check "a push of another branch checks its head" \
-  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+  "$(has "$calls" "registry REGISTRY_MODE=head $range")"
 route_to named
 event=workflow_dispatch ref=refs/heads/automation/merge-bot/0193b6c4-0000-7000-8000-000000000001/1
 rm -f "$temp/bazel.log"
 leg ordinary test-arm64 1
 check "a named job on the bot's ref checks its head" \
-  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+  "$(has "$calls" "registry REGISTRY_MODE=head $range")"
 route_to group
 ref=refs/heads/force-march/train-1
 rm -f "$temp/bazel.log"
 leg ordinary test-arm64 1
 check "the group route on the train's ref checks its head" \
-  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+  "$(has "$calls" "registry REGISTRY_MODE=head $range")"
 route_to pull_request
 actions=false
 printf 'CI_COMPARISON_KIND=none\n' > "$temp/ci-targets/base.txt"
 export REGISTRY_BASE_SHA=stale
 leg ordinary test-arm64 1
 unset REGISTRY_BASE_SHA
-check "a no-base run does not inherit a stale registry base" \
-  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=unset")"
+check "a no-base run does not inherit a stale registry base, and its range names the head alone" \
+  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=unset REGISTRY_BASE_SHA=unset range REGISTRY_HEAD_SHA=$head_sha")"
 
 new_case "with a base, Bazel's client environment holds no CI_COMPARISON_KIND, though the caller's had one"
 select_leg test-arm64 1 '["//:pass_test"]'
@@ -1642,8 +1654,12 @@ check "the fresh run and the comparator ran" \
 
 smoke_test=//packages/envoy/internal/smoke:smoke_test
 held_port_test=//packages/envoy/infra/host:host_pulumilive_test
-smoke_tag=legion-envoy-smoke:$head_sha
-held_port_tag=legion-envoy-smoke-heldport:$head_sha
+# The stand-in image-input-tag.sh names each image target's inputs by the sha256 of its label.
+smoke_inputs=$(printf '%s' //packages/envoy:smoke_image | sha256sum)
+smoke_tag=legion-envoy-smoke:${smoke_inputs%% *}
+held_port_inputs=$(printf '%s' //packages/envoy/infra/host/heldportwrapper:heldport_image | sha256sum)
+held_port_digest=$(printf '%s\n%s\n' "${held_port_inputs%% *}" "$smoke_tag" | sha256sum)
+held_port_tag=legion-envoy-smoke-heldport:${held_port_digest%% *}
 merge_order_test=//packages/daemon/internal/api:api_merge_order_test
 group2_test=//packages/envoy/internal/dispatch/api:api_group2_test
 smoke_role_test=//packages/pi-envoy:smoke_role_takeover

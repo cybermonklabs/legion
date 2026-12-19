@@ -604,9 +604,9 @@ harness_test(
 # DISPATCH_TEST_DATABASE_URL and builds with the host go in the checkout (testcheckout), so each
 # reads _TWO_BUILD_DATA beyond its inner's data. A twobuild scenario's current-build receipts
 # (twobuild_consumption_test.go) record the commit the checkout stood on when it built
-# envoy-dispatch and dispatch.js: GITHUB_SHA puts the commit CI checked out into the test spawn's
-# environment, which Bazel's execution log records, so a reader compares each receipt with it. No
-# test reads it.
+# envoy-dispatch and dispatch.js, and a reader holds each receipt to the commit the run tested
+# (//tools/bazelci/cmd/twobuild-receipts). That commit is in no test's environment: it changes on
+# every run, and the environment is in the action key.
 # Their 1,800 s deadline covers the preparation (a build of a release takes about two minutes on
 # a miss) and the run. release-comparison: the release route's population (a two-builds-previous
 # dispatch runs these with the previous build that dispatch names, TWO_BUILDS_PREVIOUS); the
@@ -644,7 +644,6 @@ dispatch_build_test(
     },
     data = _TWO_BUILD_DATA,
     deadline = 1800,
-    env_inherit = ["GITHUB_SHA"],
     inner = ":dispatch_twobuild_inner",
     tag = "twobuild",
     tags = [
@@ -665,7 +664,6 @@ dispatch_build_test(
     builds = {"DISPATCH_PREVIOUS_BUILD": "first-rollout"},
     data = _TWO_BUILD_DATA,
     deadline = 1800,
-    env_inherit = ["GITHUB_SHA"],
     inner = ":dispatch_twobuild_inner",
     tags = [
         "merge-group-placement",
@@ -708,7 +706,6 @@ dispatch_build_test(
     builds = {"DISPATCH_PREVIOUS_BUILD": "same"},
     data = _TWO_BUILD_DATA,
     deadline = 1800,
-    env_inherit = ["GITHUB_SHA"],
     inner = ":dispatch_twobuild_inner",
     tag = "twobuild",
     tags = [

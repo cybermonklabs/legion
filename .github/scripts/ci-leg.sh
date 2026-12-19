@@ -16,13 +16,18 @@
 #   parts/<job>-<leg>.txt  the leg's labels, one a line, in the manifest's order; empty for a leg
 #                          that takes none;
 #   base.txt               the change base targets computed, one commit id, which the script
-#                          exports as LEGION_BASE_SHA to every Bazel command, so the tests that
-#                          read history take it through env_inherit; or, from a run outside
-#                          GitHub Actions, edited-migrations-base.sh's no-base fact
-#                          CI_COMPARISON_KIND=none, which it exports in place of LEGION_BASE_SHA.
-#                          With a base it exports no CI_COMPARISON_KIND, and in Actions it refuses
-#                          the fact, since a run of ci.yaml always has its base. GITHUB_EVENT_NAME,
-#                          which the runner sets in every step, reaches the tests the same way.
+#                          exports as LEGION_BASE_SHA to every Bazel command, for the change_base
+#                          repositories (bazel/change_base.bzl), and writes with the tested commit
+#                          to the change-range file $RUNNER_TEMP/change-range.env, which it names
+#                          in LEGION_CHANGE_RANGE_FILE: the tests that read history inherit that
+#                          path, the same in every run, and read the file when they run
+#                          (bazel/sh/checkout.sh, tools/moves/registry), so neither commit enters
+#                          an action key; or, from a run outside GitHub Actions,
+#                          edited-migrations-base.sh's no-base fact CI_COMPARISON_KIND=none, which
+#                          it exports in place of LEGION_BASE_SHA. With a base it exports no
+#                          CI_COMPARISON_KIND, and in Actions it refuses the fact, since a run of
+#                          ci.yaml always has its base. GITHUB_EVENT_NAME, which the runner sets in
+#                          every step, reaches the tests through env_inherit.
 # What it writes: everything under $RUNNER_TEMP/leg/, which the job uploads whole, with hidden
 # files, as the artifact bazel-bep-<job>-<leg>, in place of the one an earlier attempt of the run
 # uploaded for the leg where a re-run runs the leg again; $RUNNER_TEMP/runtime.bazelrc, whose
@@ -102,8 +107,11 @@
 #             targets.py puts every such test in test-x86_64's image leg, so one leg of a run
 #             builds them, and no other waits for it. Each image target is built here once: both
 #             carry ci-shared-image, which every route leaves out of the selection, so a part that
-#             holds one, whose ordinary run would build it again, fails the leg by name. The
-#             tags are legion-envoy-smoke:<GITHUB_SHA> and legion-envoy-smoke-heldport:<GITHUB_SHA>.
+#             holds one, whose ordinary run would build it again, fails the leg by name. Each tag
+#             names the digest of its image's declared inputs (image-input-tag.sh), and the
+#             held-port image's names the listener image's tag too, since it is built on that
+#             image: a tag named by the commit would change on every run, and with it the action
+#             key of every test that reads the image.
 #             A failed build fails the leg by name, and so does a build after which Docker holds
 #             no image of the tag, or one whose platform is not linux/amd64, the platform the
 #             readers run (`docker image inspect`, its ID and platform). The images are recorded
@@ -369,8 +377,7 @@ validate_selection() {
     unset CI_COMPARISON_KIND
     export LEGION_BASE_SHA=$base
   fi
-  unset REGISTRY_BASE_SHA
-  export REGISTRY_MODE=head REGISTRY_HEAD_SHA="$GITHUB_SHA"
+  export REGISTRY_MODE=head
   # A merge group checks each commit of its merged range, and so does a dispatch of main and the
   # merge bot's staging push on the group route, which merges members as a group does.
   if [ "$GITHUB_EVENT_NAME" = merge_group ] ||
@@ -379,9 +386,17 @@ validate_selection() {
        [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; }; then
     export REGISTRY_MODE=merged-range
   fi
-  if [ -n "${LEGION_BASE_SHA:-}" ]; then
-    export REGISTRY_BASE_SHA="$LEGION_BASE_SHA"
-  fi
+  # The change range changes on every run, so it reaches the tests as a file at a path that is the
+  # same in every run, never as their environment, which is in their action keys.
+  local range=$RUNNER_TEMP/change-range.env
+  {
+    printf 'REGISTRY_HEAD_SHA=%s\n' "$GITHUB_SHA"
+    if [ -n "${LEGION_BASE_SHA:-}" ]; then
+      printf 'LEGION_BASE_SHA=%s\nREGISTRY_BASE_SHA=%s\n' "$LEGION_BASE_SHA" "$LEGION_BASE_SHA"
+    fi
+  } > "$range"
+  unset REGISTRY_BASE_SHA REGISTRY_HEAD_SHA
+  export LEGION_CHANGE_RANGE_FILE=$range
   export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
 }
 
@@ -469,16 +484,18 @@ cmd_prepare() {
     ! holds "$image" ||
       fail "the part holds $image, an image target this step builds for the tests that read its image, so the ordinary run would build it again: tag it ci-shared-image, which targets.py leaves out of every selection"
   done
-  local smoke held_port readers
+  local smoke held_port readers smoke_tag held_port_tag
   smoke=$(inheritors ENVOY_SMOKE_IMAGE)
   held_port=$(inheritors ENVOY_SMOKE_HELD_PORT_IMAGE)
   if [ -n "$smoke$held_port" ]; then
     readers=$(printf '%s\n' "$smoke" "$held_port" | sed '/^$/d' | sort -u)
-    build_image ENVOY_SMOKE_IMAGE "legion-envoy-smoke:$GITHUB_SHA" "$readers" \
+    smoke_tag=$(image_tag legion-envoy-smoke "$SMOKE_IMAGE_TARGET")
+    build_image ENVOY_SMOKE_IMAGE "$smoke_tag" "$readers" \
       --nocache_test_results --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE "$SMOKE_IMAGE_TARGET"
   fi
   if [ -n "$held_port" ]; then
-    build_image ENVOY_SMOKE_HELD_PORT_IMAGE "legion-envoy-smoke-heldport:$GITHUB_SHA" "$held_port" \
+    held_port_tag=$(image_tag legion-envoy-smoke-heldport "$HELD_PORT_IMAGE_TARGET" "$smoke_tag")
+    build_image ENVOY_SMOKE_HELD_PORT_IMAGE "$held_port_tag" "$held_port" \
       --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE \
       "$HELD_PORT_IMAGE_TARGET"
   fi
@@ -583,6 +600,21 @@ stamp_leg() {
   mkdir -p "$rc_lines" "$legdir"
   printf '%s\n' "test:ci --stamp=true" "test:ci --workspace_status_command=bazel/go/contract-order-status.sh" > "$rc_lines/stamp.bazelrc"
   printf '%s\n' "$stamped" > "$legdir/stamp"
+}
+
+# image_tag <image name> <image target> [<base image tag>]: the tag of the image the target builds,
+# <name>:<digest>, the digest that of the target's declared inputs (image-input-tag.sh), and for an
+# image built on another image, the digest of that digest and the base image's tag: a tag changes
+# when the image's inputs do, and only then.
+image_tag() {
+  local tag digest
+  tag=$(bash "$script_dir/image-input-tag.sh" "$1" "$2") ||
+    fail "image-input-tag.sh could not name the declared inputs of $2, so the image it builds has no tag"
+  if [ "$#" -eq 3 ]; then
+    digest=$(printf '%s\n%s\n' "${tag#*:}" "$3" | sha256sum)
+    tag="$1:${digest%% *}"
+  fi
+  printf '%s\n' "$tag"
 }
 
 # build_image <variable> <tag> <labels, one a line> <bazel test argument>...: builds the image the

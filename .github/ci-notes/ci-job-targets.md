@@ -261,7 +261,8 @@ The quality report's `pr-title` job runs that same writer independently over the
 It needs no selection artifact or job output; the report does not delay selection or the legs.
 A main dispatch must supply `migration-base`.
 The clone gate reads `inputs.migration-base` from the event payload as well, so a bypass run compares the pushed change's baseline with the commit before the push.
-Each leg exports the result as `LEGION_BASE_SHA` and points origin/main there for tests that read that ref.
+Each leg exports the result as `LEGION_BASE_SHA` to Bazel's client environment, for the change-base repositories below, and points origin/main there for tests that read that ref.
+A test reads the base, and the commit the leg tests, from the leg's change-range file (`$RUNNER_TEMP/change-range.env`), whose path it inherits as `LEGION_CHANGE_RANGE_FILE` and which `bazel/sh/checkout.sh` reads when the test runs, never from its own environment: both commits change on every run, a test's environment is in its action key, and a file no target declares is not.
 A leg chooses no base of its own: `ci-leg.sh validate` checks that `base.txt`'s commit is in the leg's checkout and is an ancestor of the leg's HEAD, and fails the leg by name otherwise.
 Main can move between `targets` and a leg, and on a merge group whose group ahead merged in between, main's merge base with the group's head is that group's head: a leg that recomputed the base would compare with a newer commit than the one `targets` selected with, and run 49732616412 failed every leg that way.
 A group must check all entries from main through its head because the queue can merge preceding entries on that group's passing verdict.

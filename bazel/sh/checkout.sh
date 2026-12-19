@@ -20,6 +20,12 @@
 # NAME, which the unit passes with --test_env (a job's output, such as the connection limit a leg
 # reads, or the tag a build gives its image), and the run fails when it is unset; Bazel expands
 # make variables in args, so a BUILD file writes it $${NAME}.
+# The change range of a CI leg, the change base and the tested commit, changes on every run, so it
+# reaches the test as a file that .github/scripts/ci-leg.sh writes and LEGION_CHANGE_RANGE_FILE
+# names (a path that is the same in every run), read here when the test runs: a value in the test's
+# environment is in its action key, and a file no target declares is not. Each LEGION_BASE_SHA,
+# REGISTRY_BASE_SHA and REGISTRY_HEAD_SHA line of it sets that variable, unless the environment
+# already holds it, as --test_env=LEGION_BASE_SHA=<commit> does outside CI.
 set -euo pipefail
 
 usage='usage: checkout.sh [--in <directory>] (<script from the root> | -- <command>) [<argument>...]'
@@ -45,6 +51,15 @@ else
 fi
 shift
 cd "$root/$directory"
+if [ -n "${LEGION_CHANGE_RANGE_FILE:-}" ]; then
+  [ -f "$LEGION_CHANGE_RANGE_FILE" ] || { echo "checkout.sh: LEGION_CHANGE_RANGE_FILE names $LEGION_CHANGE_RANGE_FILE, which is no file" >&2; exit 2; }
+  while IFS='=' read -r name value || [ -n "$name" ]; do
+    case $name in
+      LEGION_BASE_SHA | REGISTRY_BASE_SHA | REGISTRY_HEAD_SHA) [ -n "${!name+set}" ] || export "$name=$value" ;;
+      *) echo "checkout.sh: $LEGION_CHANGE_RANGE_FILE holds the line \"$name=$value\", and a change range names only LEGION_BASE_SHA, REGISTRY_BASE_SHA and REGISTRY_HEAD_SHA" >&2; exit 2 ;;
+    esac
+  done < "$LEGION_CHANGE_RANGE_FILE"
+fi
 # Playwright keeps its transform cache at /tmp/playwright-transform-cache-<uid> on Linux, and the
 # steps Bazel runs at once from the checkout would share it (bazel/bun/runner.sh says why that
 # fails), so each run keeps its own.

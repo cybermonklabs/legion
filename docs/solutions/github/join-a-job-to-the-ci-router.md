@@ -56,9 +56,11 @@ CI by being a Bazel test target, and by nothing else.
    - `e2e-lane:<l>`, `e2e-shard:<n>` and `e2e-project:<p>`: a browser test's rows, which `ci-ok`'s
      row accounting reads.
 5. Its environment through Bazel: a test that reads history declares
-   `env_inherit = ["LEGION_BASE_SHA"]`. The job's server addresses reach only an `external` test,
-   or a service owner that names the server in `job_services`, through the `env_inherit` its
-   macro adds (`bazel/go/services.bzl`, `JOB_URLS`). The leg's runtime.bazelrc
+   `env_inherit = ["LEGION_CHANGE_RANGE_FILE"]` and reads the change base from that file when it
+   runs (`bazel/sh/checkout.sh` does it for a step or a harness in the checkout), since a per-run
+   value in the environment would be in its action key. The job's server addresses reach only an
+   `external` test, or a service owner that names the server in `job_services`, through the
+   `env_inherit` its macro adds (`bazel/go/services.bzl`, `JOB_URLS`). The leg's runtime.bazelrc
    (`.github/scripts/ci-leg.sh`, its `service` step) keys no job service: a test that reads one
    must be `external`. A container job's own container (test-browser's image and options) keys
    every test of that job.
