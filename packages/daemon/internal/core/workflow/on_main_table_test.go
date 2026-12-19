@@ -107,7 +107,7 @@ func TestOnMainTable(t *testing.T) {
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
 			on: []string{"x"}, event: NewSettle(300),
 			want: []string{"task x: at=2 state=passed wait= pass=0 pull=open joinAttempt=0", "effect notice",
-				"effect end_step task=x result=passed returnedTo=0"},
+				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"},
 			control: []string{"task x: at=2 state=running wait=attestation pass=0 pull=open joinAttempt=0"}},
 		// returnsLacking: c passed, and its read of its own head lacks its input a.
 		{name: "a_passed_task_on_main_whose_read_lacks_an_input_is_not_returned",

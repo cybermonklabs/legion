@@ -395,7 +395,7 @@ func TestMergedStandsTable(t *testing.T) {
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
 			event: NewSettle(300),
 			want: []string{"task x: at=2 state=passed wait= pass=0 pull=merged joinAttempt=0", "effect notice",
-				"effect end_step task=x result=passed returnedTo=0"}},
+				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"}},
 		// Go only: the same for x whose line merges (the copy's Step.lean:479-482 and its mergeAttested,
 		// merged-gate item 3): x moves on, its gate opens on its own merge, and its merge takes the merge
 		// already made (the state's pull request is x's own, merged to main). No read of x's head is asked
