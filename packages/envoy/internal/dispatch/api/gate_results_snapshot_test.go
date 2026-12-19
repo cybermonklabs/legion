@@ -6,8 +6,10 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -275,5 +277,57 @@ func TestTheGateReportsTheHeadsItDidNotList(t *testing.T) {
 				t.Fatalf("the gate answers %+v (%v); want CIHeads %d", got, err, row.want)
 			}
 		})
+	}
+}
+
+// TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails: the owner acceptance's carry from a pass
+// at #71's head needs a conflict worker and a base head, and the rig gives the gate neither, so the
+// read after the gate's read at #70's head fails. The gate answers that error with CIHeads 12, the
+// heads its read at head selected, and nothing else: a read that lists check runs had listed them
+// before it failed.
+func TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails(t *testing.T) {
+	t.Parallel()
+	r := newTwelveHeadGateRig(t)
+	acceptancePlan(t, r, []string{"implementer", "acceptance:owner"}, 1)
+	passOwnerAcceptance(t, r, gateHeadOf(71))
+	checks := mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}}
+	got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, checks)
+	if want := (mergebot.IssueResults{CIHeads: 12}); err == nil || !strings.Contains(err.Error(), "read acceptance carry") || !reflect.DeepEqual(got, want) {
+		t.Fatalf("the gate answers %+v (%v); want the acceptance carry's error with %+v", got, err, want)
+	}
+}
+
+// TestTheGateAnswersEachFailedStepOfItsOrdinaryReadWithTheHeadsAlone: on the part rig
+// (newPartCIGateRig), whose checks name branches, the gate's read at #70's head selects c1's three
+// open heads, and the ordinary read then places the checks. Each step of the ordinary read that can
+// fail, failed in turn (GateReader.faults), answers an error that carries the planted one, in the
+// step's own words, with CIHeads 3 and nothing else, as the failed carry of the owner's acceptance
+// does (TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails): the read itself, its comparison, the
+// resolve of the issue's repository and the issue's attributed heads.
+func TestTheGateAnswersEachFailedStepOfItsOrdinaryReadWithTheHeadsAlone(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	useTheNextReleasesManifest(t)
+	r := newPartCIGateRig(t)
+	checks := mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}}
+	if got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, checks); err != nil || !got.Read || got.CIHeads != 3 {
+		t.Fatalf("with no step failed the gate answers %+v (%v); want a read with CIHeads 3", got, err)
+	}
+	for _, row := range []struct {
+		step string
+		// says is what the step's error says: the planted error's words, and the step's own where it
+		// has an error of its own.
+		says string
+	}{
+		{step: "ordinary read", says: "the planted failure of the ordinary read"},
+		{step: "comparison", says: "read the checks of " + r.issue + ": the ordinary read answered no comparison\nthe planted failure of the comparison"},
+		{step: "resolve", says: "read the repository of " + r.issue + ": the resolve did not answer\nthe planted failure of the resolve"},
+		{step: "attributed heads", says: "the planted failure of the attributed heads"},
+	} {
+		planted := errors.New("the planted failure of the " + row.step)
+		r.gate.faults = map[string]error{row.step: planted}
+		got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, checks)
+		if want := (mergebot.IssueResults{CIHeads: 3}); !errors.Is(err, planted) || err.Error() != row.says || !reflect.DeepEqual(got, want) {
+			t.Errorf("with the %s failed the gate answers %+v (%v); want an error that says %q, with %+v", row.step, got, err, row.says, want)
+		}
 	}
 }

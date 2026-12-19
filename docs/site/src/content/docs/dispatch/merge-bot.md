@@ -208,8 +208,11 @@ Each step that read results for the window's judgements logs
 `issues`. It counts those reads, one for each pull request with an issue that Ready passed in a
 judgement and whose design gate, where the bot reads one, reads open. It counts neither the read
 when a staging run ends nor the landing's read again before each merge. `ci_heads` is the number
-of heads the counted reads selected for checks CI proves: a read that listed check runs listed
-each of them once.
+of heads that a read listing check runs would have listed for the counted reads, each head once a
+read; `ci_reads` is the number of counted reads with at least one such head. A read that failed
+after its read at the head, in the ordinary read or in the read of the owner's acceptance, counts
+its heads, since a listing read had listed them by then. One that failed within the read at the
+head counts none, since a listing read fails there before it lists.
 
 ## Mergeability freshness
 
