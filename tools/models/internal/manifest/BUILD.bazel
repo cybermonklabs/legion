@@ -46,6 +46,8 @@ go_test(
         "//packages/envoy/internal/cipher/proxyrules:tree",  # keep
         "//packages/envoy/internal/fold:tree",  # keep
         "//packages/envoy/internal/store:all_files",  # keep
+        "//packages/envoy/listenerwire/native:all_files",  # keep
+        "//packages/envoy/modelreplay/deliverypromise:all_files",  # keep
         "//packages/envoy/modelreplay/fixturelock:tree",  # keep
         "//packages/envoy/modelreplay/roleepoch:tree",  # keep
         "//packages/envoy/scripts:airlock-lean-axioms.sh",  # keep
