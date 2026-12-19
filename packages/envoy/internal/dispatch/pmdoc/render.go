@@ -264,7 +264,11 @@ func Render(doc *Node) (string, error) {
 // spends one budget in all. It writes each node no markdown spells as LossyAsBaseBytes does, as
 // the release before wrote it, so a write that leaves one is refused where that release refuses it.
 func renderSpanless(doc *Node) (string, error) {
-	r, err := renderDocumentWith(doc, 0, true, false, renderAsGiven)
+	rungs, err := asGivenRungs(doc, 0)
+	if err != nil {
+		return "", err
+	}
+	r, err := renderWithRungs(doc, 0, true, false, renderAsGiven, rungs)
 	if err != nil {
 		return "", err
 	}

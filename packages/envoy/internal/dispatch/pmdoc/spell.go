@@ -186,24 +186,35 @@ func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
 // of an edit), never stored: a write that leaves a node no markdown spells is refused where, and in
 // the words in which, that release refuses it.
 func LossyAsBaseBytes(tree *Node) (string, error) {
-	var rungs *spellRungs
-	if tree != nil && tree.Type == "doc" && tree.Validate() == nil && holdsCandidate(tree) {
-		s, err := spellDocument(tree, maxSpanCells, false)
-		if err != nil {
-			return "", err
-		}
-		rungs = &spellRungs{}
-		for index, b := range s.blocks {
-			if b != nil {
-				b.addRungs(rungs, index, true)
-			}
-		}
+	rungs, err := asGivenRungs(tree, maxSpanCells)
+	if err != nil {
+		return "", err
 	}
 	r, err := renderWithRungs(tree, maxSpanCells, true, false, renderAsGiven, rungs)
 	if err != nil {
 		return "", err
 	}
 	return r.b.String(), nil
+}
+
+// asGivenRungs is the rung Spell writes each faithful node of tree at, for a render of tree as
+// given (renderAsGiven); nil where tree holds no candidate, or is no valid document, which the
+// render then refuses.
+func asGivenRungs(tree *Node, spanCells int) (*spellRungs, error) {
+	if tree == nil || tree.Type != "doc" || tree.Validate() != nil || !holdsCandidate(tree) {
+		return nil, nil
+	}
+	s, err := spellDocument(tree, spanCells, false)
+	if err != nil {
+		return nil, err
+	}
+	rungs := &spellRungs{}
+	for index, b := range s.blocks {
+		if b != nil {
+			b.addRungs(rungs, index, true)
+		}
+	}
+	return rungs, nil
 }
 
 // holdsCandidate reports whether doc holds a node of the five writers that a render may write
