@@ -2664,14 +2664,18 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // One script runs text no reading of this tree can know, by design: plan-pointer-drive.sh reads a
-  // stand-in's recorded arguments back with eval. The scan refuses that eval by name, and that
-  // refusal, exactly as the scan writes it but for its line (withoutLines), is all it may refuse:
-  // a new refusal anywhere, in that script too, fails this row, and so does this one once it no
-  // longer occurs.
-  test("every library a script of scripts/e2e sources can be read, but for the one eval named here", () => {
+  // Two sources no reading of this tree can follow, by design. plan-pointer-drive.sh reads a
+  // stand-in's recorded arguments back with eval. dispatch-spec-job-container.sh is the body a
+  // Job's container runs with `bash -c` (dispatch-spec-job.sh writes it into the manifest), from
+  // the root of the tree the Job checked out, so the ci-tools.sh it sources by a relative path is
+  // that tree's, and the script has no file of its own there to name it by. The scan refuses each
+  // by name, and those refusals, exactly as the scan writes them but for their lines
+  // (withoutLines), are all it may refuse: a new refusal anywhere, in those scripts too, fails this
+  // row, and so does either one once it no longer occurs.
+  test("every library a script of scripts/e2e sources can be read, but for the two sources named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([
+        "scripts/e2e/lib/dispatch-spec-job-container.sh:110: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
         'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
       ])
     );
