@@ -266,7 +266,7 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) : Calm x.s (rejoinAttester x ti).s
   dsimp only [Id.run, pure, bind]
   split
   · exact Calm.refl _
-  · rw [mootOwed_eq]
+  · rw [clearRejoinedRound_eq, mootOwed_eq]
     refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) ?_
     rintro - ⟨-, -, hw | ⟨o, ho, hot, -⟩⟩ -
     · exact absurd hw waitJoin_ne

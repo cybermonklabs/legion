@@ -995,7 +995,11 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 // (rejoinAttester), whether or not its own work is on main, as main's settle does (6ad3bb3e
 // workflow/attestation.go:672-677 and :719; LEGION 2026-12-18 20:16Z, which LEGION extended to the
 // wait on 2026-12-19 02:28:59Z): the rejoin sends none of its merged work back, since it implements
-// nothing; and a task that waits for attestation at a step whose work stands passes it. The wait of
+// nothing; and a task that waits for attestation at a step whose work stands passes it, at reviewing
+// on a person's approval only where its reviewer's row holds a report, a Commit or a Record, as the
+// round reads a person's approval (pullRound): the rejoin keeps of the row's report only what this
+// settle's rejoin reads (rejoinedRow), so the report of the round before it passes nothing (LEGION
+// 2026-12-19 11:30:16Z). The wait of
 // a task whose work is on main is not held for its review (LEGION 2026-12-17 22:52Z, INFRA-3570). A
 // running task that has not started (At 0, its first step not yet entered) is not rejoined: its
 // first start reads its inputs, and a rejoin in its place would count a pass and move a start back
@@ -1032,14 +1036,20 @@ func (st *stepping) settleAttestations() {
 			continue
 		}
 		rejected := row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested
-		if !implements(t) && (rejected || !joinedCurrent(settled.Tasks, t)) {
+		// A reviewer's row that holds only the completion a rejoin kept (rejoinedRow) holds no report on this join:
+		// the task is joined again, whatever a person decided, unless its reviewer's own approval decides
+		// it, and a person's approval it holds stays held for the report of the new join (LEGION's ruling
+		// (A), 2026-12-19 12:50:38Z, (2a)'s recovery widened).
+		if !implements(t) && (rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {
 			st.rejoinAttester(ti)
 			continue
 		}
 		// A merged task's wait is not held for its review: it moves on, and its gate opens on its own
-		// merge (mergeAttested).
+		// merge (mergeAttested). A person's approval waits for its reviewer's report, as the round reads
+		// it (pullRound): a row the rejoin cleared holds none (rejoinedRow).
 		if step.Phase == Reviewing && !onMain(t) &&
-			!(row.Decision.State == DecisionApproved && row.Decision.Head == t.PullHead) {
+			!(row.Decision.State == DecisionApproved && row.Decision.Head == t.PullHead &&
+				(!row.Decision.Person || row.Commit != "" || row.Record != "")) {
 			continue
 		}
 		word, writer := handoffOf(step.Phase)
@@ -1123,6 +1133,12 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 // rejoinAttester sends the task at index ti, which attests and implements nothing, back to its
 // first attesting step to read its inputs' corrected work: a pass is counted, the task's owed
 // tasks are withdrawn, and the step's start waits for the join of its needs at the next attempt.
+// The rejoin enters that step, so it clears the step's round as an entry does (clearRejoinedRound:
+// as enteredRow does, and at the reviewer's step every linked pull request's decision), but its
+// row keeps of the report it held the completion's time and verdict, which this settle's rejoin
+// reads (rejoinedRow). So a
+// decision recorded before the rejoin neither passes nor rejects the new join, and a person's
+// approval waits for a report given on it (LEGION 2026-12-19 11:30:16Z).
 func (st *stepping) rejoinAttester(ti int) {
 	t := st.s.Tasks[ti]
 	place := firstAttesting(t)
@@ -1134,6 +1150,7 @@ func (st *stepping) rejoinAttester(ti int) {
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
 	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.clearRejoinedRound(t, place, step)
 	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase,
 		From: from, Reason: rejoinReason}})
 }

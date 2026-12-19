@@ -162,6 +162,72 @@ func TestLean_Faults_OweLeavesPlace_control_current_b(t *testing.T) {
 	oweLeavesPlace.Check(t, "Workflow.Faults.OweLeavesPlace.control_current_b")
 }
 
+// LEGION's ruling of 2026-12-19 11:30:16Z (ClassifyJoinWait's cases (ii) and (iv)) and its ruling (A) of 12:50:38Z: the
+// rejoin clears its entered step's round but for the completion the settle's rejoin reads and a person's approval held
+// on an unreported row, so a person's approval passes a rejoined task only on a report given on the new join, no
+// decision from before the rejoin decides it, and a task waiting on an unreported row is joined again.
+var rejoinRound = leanlink.NewTheorems("../../lean", "Cores.Workflow.RejoinRound",
+	"Workflow.RejoinRound.rowOf_map", "Workflow.RejoinRound.rejoin_clears",
+	"Workflow.RejoinRound.pullRound_unreported_person", "Workflow.RejoinRound.unreported_rejoins",
+	"Workflow.RejoinRound.approval_after_rejoin")
+
+var approvalAfterRejoin = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ApprovalAfterRejoin",
+	"Workflow.Faults.ApprovalAfterRejoin.fires_ii_round", "Workflow.Faults.ApprovalAfterRejoin.fires_ii",
+	"Workflow.Faults.ApprovalAfterRejoin.refutes_ii", "Workflow.Faults.ApprovalAfterRejoin.control_2a",
+	"Workflow.Faults.ApprovalAfterRejoin.fires_stall", "Workflow.Faults.ApprovalAfterRejoin.refutes_stall",
+	"Workflow.Faults.ApprovalAfterRejoin.held_approval_decides", "Workflow.Faults.ApprovalAfterRejoin.fires_iv",
+	"Workflow.Faults.ApprovalAfterRejoin.held_approval_moved_head", "Workflow.Faults.ApprovalAfterRejoin.refutes_iv",
+	"Workflow.Faults.ApprovalAfterRejoin.control_iv")
+
+func TestLean_RejoinRound_rowOf_map(t *testing.T) {
+	rejoinRound.Check(t, "Workflow.RejoinRound.rowOf_map")
+}
+func TestLean_RejoinRound_rejoin_clears(t *testing.T) {
+	rejoinRound.Check(t, "Workflow.RejoinRound.rejoin_clears")
+}
+func TestLean_RejoinRound_pullRound_unreported_person(t *testing.T) {
+	rejoinRound.Check(t, "Workflow.RejoinRound.pullRound_unreported_person")
+}
+func TestLean_RejoinRound_unreported_rejoins(t *testing.T) {
+	rejoinRound.Check(t, "Workflow.RejoinRound.unreported_rejoins")
+}
+func TestLean_RejoinRound_approval_after_rejoin(t *testing.T) {
+	rejoinRound.Check(t, "Workflow.RejoinRound.approval_after_rejoin")
+}
+func TestLean_Faults_ApprovalAfterRejoin_fires_ii_round(t *testing.T) {
+	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.fires_ii_round")
+}
+func TestLean_Faults_ApprovalAfterRejoin_fires_ii(t *testing.T) {
+	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.fires_ii")
+}
+func TestLean_Faults_ApprovalAfterRejoin_refutes_ii(t *testing.T) {
+	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.refutes_ii")
+}
+func TestLean_Faults_ApprovalAfterRejoin_control_2a(t *testing.T) {
+	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.control_2a")
+}
+func TestLean_Faults_ApprovalAfterRejoin_fires_stall(t *testing.T) {
+	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.fires_stall")
+}
+func TestLean_Faults_ApprovalAfterRejoin_refutes_stall(t *testing.T) {
+	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.refutes_stall")
+}
+func TestLean_Faults_ApprovalAfterRejoin_held_approval_decides(t *testing.T) {
+	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.held_approval_decides")
+}
+func TestLean_Faults_ApprovalAfterRejoin_held_approval_moved_head(t *testing.T) {
+	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.held_approval_moved_head")
+}
+func TestLean_Faults_ApprovalAfterRejoin_fires_iv(t *testing.T) {
+	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.fires_iv")
+}
+func TestLean_Faults_ApprovalAfterRejoin_refutes_iv(t *testing.T) {
+	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.refutes_iv")
+}
+func TestLean_Faults_ApprovalAfterRejoin_control_iv(t *testing.T) {
+	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.control_iv")
+}
+
 func TestLean_start_point_coverage(t *testing.T) { proofs.Check(t, "Workflow.start_point_coverage") }
 func TestLean_stale_reads_the_first_task(t *testing.T) {
 	proofs.Check(t, "Workflow.stale_reads_the_first_task")

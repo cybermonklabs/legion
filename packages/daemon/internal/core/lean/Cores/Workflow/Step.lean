@@ -475,6 +475,32 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» 
     return openRound (stuckRound st t row before r) ti worked
   return openRound st ti worked
 
+/-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
+attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
+step's start waits for the join of its needs at the next attempt. The rejoin enters that step, so it clears the step's
+round as an entry does (`clearRejoinedRound`: as `enteredRow` does, and at the reviewer's step every linked pull
+request's decision), but its row keeps of the report it held the completion's time and verdict, which the settle's
+rejoin reads (`rejoinedRow`). So a decision recorded before the rejoin neither passes nor rejects the new join, and a
+person's approval waits for a report given on it (LEGION 2026-12-19 11:30:16Z). It moves a task and calls into
+`review.go`, so it stands here. -/
+def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
+  let mut st := st
+  let mut t := st.s.tasks.getD ti default
+  let place := firstAttesting t
+  let (step, ok) := stepAt t place
+  if implements t || !ok then
+    return st
+  let «from» := standing t
+  st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
+  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
+  st := { st with s.tasks := putTask st.s.tasks ti t }
+  st := clearRejoinedRound st t place step
+  st := (emit st { (default : Effect) with
+    kind := EffectJoin
+    join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase, «from»,
+              reason := rejoinReason } }).2
+  return st
+
 def settleAttestations (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -506,12 +532,18 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     -- (`workflow/attestation.go:719` at 6ad3bb3e; LEGION 2026-12-19 02:28:59Z, its 20:16Z rule for this branch): the
     -- rejoin runs its attesting step again and sends none of its merged work back, since it implements nothing. Moved
     -- on instead, such a task passes at its rejected row's head ("" where it never passed), which no finish takes.
-    if !implements t && (rejected || !joinedCurrent settled.tasks t) then
+    -- A row that holds only the completion a rejoin kept holds no report on this join: the task is joined again,
+    -- whatever a person decided, unless its reviewer's own approval decides it (`unreported`; LEGION's ruling (A),
+    -- 2026-12-19 12:50:38Z, (2a)'s recovery widened).
+    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
-    -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge.
+    -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge. A
+    -- person's approval waits for its reviewer's report, as the round reads it (`pullRound`): a row the rejoin cleared
+    -- holds none (`rejoinedRow`; LEGION 2026-12-19 11:30:16Z).
     if step.phase == Reviewing && !onMain t &&
-        !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
+        !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+          (!row.decision.person || row.commit != "" || row.record != "")) then
       continue
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word

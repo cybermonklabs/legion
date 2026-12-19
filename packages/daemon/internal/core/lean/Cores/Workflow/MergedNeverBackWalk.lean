@@ -1062,6 +1062,11 @@ theorem KeepsMerged.returnMoved {a p : Stepping} {id : String} {why : FailedInpu
   refine KeepsMerged.markAgentWait (KeepsMerged.oweFailedFrom (KeepsMerged.enter (KeepsMerged.mk hput ?_) hst))
   simp only [SettleFrame.leftFrom_tasks]
 
+theorem KeepsMerged.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64} {step : LineStep}
+    (h : KeepsMerged a x) : KeepsMerged a (clearRejoinedRound x t place step) := by
+  obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
+  rw [hr]; exact h
+
 /-- A rejoin of a task not on main. -/
 theorem KeepsMerged.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsMerged a x)
     (hm : onMain (x.s.tasks.getD ti default) = false) : KeepsMerged a (rejoinAttester x ti) := by
@@ -1357,10 +1362,11 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && (rejected || !joinedCurrent settled.tasks t) then
+  if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
+      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+        (!row.decision.person || row.commit != "" || row.record != "")) then
     return .yield st
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word

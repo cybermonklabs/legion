@@ -478,6 +478,11 @@ theorem Rf.passAttested {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (pas
   ok_unfold [Workflow.passAttested]
   repeat' rf_step
 
+theorem Rf.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : Rf X G st) :
+    Rf X G (clearRejoinedRound st t place step) := by
+  obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
+  rw [hr]; exact h
+
 theorem Rf.rejoinAttester {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (rejoinAttester st ti) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' rf_step
