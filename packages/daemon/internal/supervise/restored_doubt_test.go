@@ -275,16 +275,16 @@ type firstAdoptionGate struct {
 	calls   atomic.Int32
 }
 
-func (g *firstAdoptionGate) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) (runtime.Adoption, error) {
+func (g *firstAdoptionGate) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
 	if g.calls.Add(1) == 1 {
 		g.entered <- string(loc.Claim)
 		select {
 		case err := <-g.answer:
 			if err != nil {
-				return runtime.Adoption{}, err
+				return err
 			}
 		case <-ctx.Done():
-			return runtime.Adoption{}, ctx.Err()
+			return ctx.Err()
 		}
 	}
 	return g.Runtime.AdoptWorkingCopy(ctx, loc, id, branch)

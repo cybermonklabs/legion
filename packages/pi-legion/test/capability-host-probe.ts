@@ -4,17 +4,14 @@
 // binary's bundle, and `capability-report.test.ts` and `turn-outcome.test.ts` fake them, so only
 // an extension the real binary loads shows what they answer.
 //
-// It measures two things. The repository-extensions and mcp rows of a capability report measured
-// through `probeHost`, using the production host's own modules. The mcp row reads the MCP servers
-// the session's workspace and its test profile configure: none, unless a case writes one.
-// And the host's cyber-policy classifier (`isCyberPolicyRefusal` of `@oh-my-pi/pi-ai/error`),
-// which `extensions/legion.ts` hands the turn-outcome reporter: pi-legion's one runtime import of a
-// pi-ai subpath, which a reporter that cannot read it absorbs as a report with no `code`
-// (`src/turn-outcome.ts`), so no other case would see it fail.
+// It measures two things. The repository-extensions row of a capability report measured through
+// `probeHost`. And the host's cyber-policy classifier (`isCyberPolicyRefusal` of
+// `@oh-my-pi/pi-ai/error`), which `extensions/legion.ts` hands the turn-outcome reporter:
+// pi-legion's one runtime import of a pi-ai subpath, which a reporter that cannot read it absorbs
+// as a report with no `code` (`src/turn-outcome.ts`), so no other case would see it fail.
 import { rename, writeFile } from "node:fs/promises";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import {
-  type CapabilityBudgets,
   type CapabilityHost,
   measureCapabilities,
   ompCapabilityHost,
@@ -58,11 +55,8 @@ export interface CapabilityProbeReport {
     | {
         /** `discoverExtensionPaths(cwd)` as the production host answers it. */
         readonly extensionPaths: readonly unknown[];
-        /** The rows of a report measured through that host that its own modules answer. */
-        readonly rows: {
-          readonly "repository-extensions": unknown;
-          readonly mcp: unknown;
-        };
+        /** The repository-extensions row of a report measured through that host. */
+        readonly row: unknown;
       }
     | ProbeFailure;
   /** The host classifier's answer for each of `CYBER_POLICY_PROBE_MESSAGES`. */
@@ -71,17 +65,19 @@ export interface CapabilityProbeReport {
     | ProbeFailure;
 }
 
-/** The host the probe measures through: the repository-extensions and mcp rows use the production
- *  host's members (`ompCapabilityHost`), and every other member answers at once with nothing, so
- *  no other row reaches a network or a child command. */
+/** The host the probe measures through: the repository-extensions row is measured on the
+ *  production host's members (`ompCapabilityHost`), and every other member answers at once with
+ *  nothing, so no other row reaches a network, a child command or the profile's MCP servers. */
 function probeHost(): CapabilityHost {
   const real = ompCapabilityHost();
   return {
     discoverAgents: async () => ({ agents: [] }),
     disabledAgents: async () => [],
     runSearchQuery: async () => ({}),
-    loadMCPConfigs: real.loadMCPConfigs,
-    discoverMCPServers: real.discoverMCPServers,
+    loadMCPConfigs: async () => ({ configs: {}, sources: {} }),
+    discoverMCPServers: async () => {
+      throw new Error("the probe configures no MCP server");
+    },
     discoverExtensionPaths: real.discoverExtensionPaths,
     loadSkills: real.loadSkills,
     namesIn: real.namesIn,
@@ -89,16 +85,6 @@ function probeHost(): CapabilityHost {
     run: async () => ({ code: 0, stdout: "", stderr: "" }),
   };
 }
-
-/** The budgets the probe measures under, far above the production ones
- *  (`CAPABILITY_CHECK_TIMEOUT_MS` and `CAPABILITY_REPORT_TIMEOUT_MS` in
- *  `src/capability-report.ts`). The probe runs on the host's event loop while the host is still
- *  starting, and under load that start can hold a check past the production check budget: the row
- *  would then read that the check did not finish within it, a measure of the host's start and not
- *  of what the row reads. They stay below each case's guard (`COLD_START_GUARD_MS` in
- *  `extensions/capability-host-omp.test.ts`), so a check that never finishes still ends as a row
- *  that says so before the case gives up. */
-const PROBE_BUDGETS: CapabilityBudgets = { checkMs: 120_000, reportMs: 150_000 };
 
 async function measured<T>(measure: () => Promise<T>): Promise<T | ProbeFailure> {
   try {
@@ -113,26 +99,17 @@ async function probe(context: SessionContext, out: string): Promise<void> {
     capabilities: await measured(async () => {
       const host = probeHost();
       const extensionPaths = await host.discoverExtensionPaths(context.cwd);
-      const capabilities = await measureCapabilities(
-        host,
-        {
-          cwd: context.cwd,
-          sessionId: context.sessionManager.getSessionId(),
-          issue: "PROBE-1",
-          promptAgents: [],
-          activeTools: [],
-          agentsExposed: false,
-        },
-        PROBE_BUDGETS
-      );
+      const capabilities = await measureCapabilities(host, {
+        cwd: context.cwd,
+        sessionId: context.sessionManager.getSessionId(),
+        issue: "PROBE-1",
+        promptAgents: [],
+        activeTools: [],
+        agentsExposed: false,
+      });
       return {
         extensionPaths,
-        rows: {
-          "repository-extensions": capabilities.rows.find(
-            (row) => row.name === "repository-extensions"
-          ),
-          mcp: capabilities.rows.find((row) => row.name === "mcp"),
-        },
+        row: capabilities.rows.find((row) => row.name === "repository-extensions"),
       };
     }),
     cyberPolicyRefusal: await measured(async () => {

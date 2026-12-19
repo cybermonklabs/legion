@@ -391,7 +391,7 @@ func (m *Machine) markFromOutside() {
 	}
 	if held := m.unjudgedRecord(); held != nil {
 		held.retype(m.deps.Clock.Now(), endFromOutside, "")
-		m.unmarkCarried(sentences{ended: true})
+		m.carried.ended = false
 	}
 	held.FromOutside = true
 }
@@ -416,7 +416,7 @@ func (m *Machine) markDisplaced() {
 	if held := m.unjudgedRecord(); held != nil {
 		held.retype(m.deps.Clock.Now(), endDisplaced, "")
 		held.Displaced = true
-		m.unmarkCarried(sentences{ended: true})
+		m.carried.ended = false
 		return
 	}
 	if held := m.claim.EndedWork; held.Cause != "" && held.Generation == m.claim.Generation {

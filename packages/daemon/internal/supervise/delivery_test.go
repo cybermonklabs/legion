@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -529,11 +528,11 @@ func TestATransportErrorRequeuesWithoutACharge(t *testing.T) {
 	}
 }
 
-// A prompt the agent refuses is its answer, so the agent is live and nothing is charged, and it
-// is retried at the next sweep rather than on the spot, so an agent that refuses is not
-// re-prompted into another refusal at once. Oh My Pi's busy answer is charged nothing either
-// (TestABusyAgentsRefusalOfTheSendIsChargedNothingAndItsTurnsEndSendsTheTask).
-func TestARefusedPromptIsChargedNothingAndRetriedAtTheNextSweep(t *testing.T) {
+// A prompt the agent refuses is charged like an acknowledged prompt that started no turn
+// (LEGION-60), and retried at the next sweep rather than on the spot, so an agent that refuses is
+// not re-prompted into another refusal at once. Oh My Pi's busy answer is no refusal of the work
+// and is charged nothing (TestABusyAgentsRefusalOfTheSendIsChargedNothingAndItsTurnsEndSendsTheTask).
+func TestARefusedPromptIsChargedAndRetriedAtTheNextSweep(t *testing.T) {
 	t.Parallel()
 	for _, state := range prompted {
 		t.Run(string(state), func(t *testing.T) {
@@ -545,7 +544,7 @@ func TestARefusedPromptIsChargedNothingAndRetriedAtTheNextSweep(t *testing.T) {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 
 			first := h.wantPrompts(base + 1)[base]
-			h.wantBudgets(Budgets{})
+			h.wantBudgets(Budgets{PromptFailures: 1})
 			if p := h.pending(); p.ID != first.DeliveryID || !p.DeliveredAt.IsZero() {
 				t.Errorf("pending %+v, want the refused delivery queued under its own id", p)
 			}
@@ -559,30 +558,31 @@ func TestARefusedPromptIsChargedNothingAndRetriedAtTheNextSweep(t *testing.T) {
 			if second := h.wantPrompts(base + 2)[base+1]; second.DeliveryID != first.DeliveryID {
 				t.Errorf("re-sent under %s, want %s", second.DeliveryID, first.DeliveryID)
 			}
-			h.wantBudgets(Budgets{})
+			h.wantBudgets(Budgets{PromptFailures: 1})
 		})
 	}
 }
 
-// An agent that refuses every prompt is answering, so it is live, and a live worker is not stopped
-// for prompt failures: however often it refuses, the process is kept and the task waits for the
-// next sweep. Only a claim whose agent takes no turn and answers nothing is retired
-// (TestPromptFailuresRetireAndRelaunchThenFail).
-func TestAnAgentThatRefusesEveryPromptIsNotStopped(t *testing.T) {
+// An agent that refuses every prompt is not retried forever: its refusals spend the prompt
+// budget, and the retirement that follows is the same as for prompts that start no turn.
+func TestAnAgentThatRefusesEveryPromptRunsOutOfItsBudget(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
+	refusing := h.locator()
 	h.conn.RefusePrompt("the model provider refused the request")
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-	for range 6 {
-		h.observe(runtime.Alive)
-	}
+	h.observe(runtime.Alive)
+	h.wantBudgets(Budgets{PromptFailures: 2})
 
-	h.wantPrompts(7)
-	h.wantCalls("Suspend", 0)
-	h.wantCalls("Resume", 0)
-	h.wantBudgets(Budgets{})
-	h.wantState(StateReady)
+	h.observe(runtime.Alive)
+
+	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != refusing {
+		t.Errorf("suspended %+v, want the refusing process", suspend.Locator)
+	}
+	h.wantCalls("Resume", 1)
+	h.wantBudgets(Budgets{PromptRetires: 1})
+	h.wantState(StateLaunching)
 }
 
 // Oh My Pi answers a prompt that reaches it mid-turn with the busy code, which the
@@ -1287,7 +1287,6 @@ func TestTheFirstPromptsResultDecidesTheTaskWhileItsResendIsInFlight(t *testing.
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 			first := h.wantPrompts(1)[0].DeliveryID
 			h.advance(testRPC)
-			h.wantBudgets(Budgets{PromptFailures: 1})
 
 			gated := newGatedConn()
 			h.conns.Register(testToken, gated)
@@ -1334,7 +1333,7 @@ func TestTheFirstPromptsResultDecidesTheTaskWhileItsResendIsInFlight(t *testing.
 				if again.DeliveryID != first {
 					t.Fatalf("sent %+v after the resend's moot outcome, want the task again under %s", again, first)
 				}
-				h.wantBudgets(Budgets{})
+				h.wantBudgets(Budgets{PromptFailures: 1})
 			case tc.status != 0:
 				if p := h.pending(); p.ID != first || p.SendFailures != 0 || !p.ConfirmedAt.IsZero() || !h.armed(TimerPromptRetry) {
 					t.Fatalf("pending after the provider error and resend refusal = %+v, want the task waiting under its id on the retry ladder", p)
@@ -1821,17 +1820,18 @@ func TestALateRefusalForAnotherDeliveryIsDroppedAndLoggedOnce(t *testing.T) {
 // A prompt refused after a foreign turn already confirmed the send (B1's matching) was never taken:
 // the confirmation is taken back. The refusal lands while the daemon's record holds the claim in
 // that turn, so it is the agent's busy answer whatever its words or its code (agentRefusalOutcome),
-// and, an answer, is charged nothing. A prompt lost to the transport takes the confirmation back
-// too, at no charge — the shim answers the same id again without a second turn if the turn was in
-// fact the delivery's.
+// and is charged nothing. A prompt lost to the transport takes the confirmation back too, at no
+// charge — the shim answers the same id again without a second turn if the turn was in fact the
+// delivery's.
 func TestAFailedSendAfterAConfirmingTurnTakesTheConfirmationBack(t *testing.T) {
 	t.Parallel()
 	for _, failure := range []struct {
-		name   string
-		script func(*gatedConn)
+		name    string
+		script  func(*gatedConn)
+		charged Budgets
 	}{
-		{"refused", func(g *gatedConn) { g.RefusePrompt("the model provider refused the request") }},
-		{"transport", func(g *gatedConn) { g.FailPrompt(errBoom) }},
+		{"refused", func(g *gatedConn) { g.RefusePrompt("the model provider refused the request") }, Budgets{}},
+		{"transport", func(g *gatedConn) { g.FailPrompt(errBoom) }, Budgets{}},
 	} {
 		t.Run(failure.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -1852,7 +1852,7 @@ func TestAFailedSendAfterAConfirmingTurnTakesTheConfirmationBack(t *testing.T) {
 			h.m.Wait()
 
 			h.wantState(StateWorking)
-			h.wantBudgets(Budgets{})
+			h.wantBudgets(failure.charged)
 			if p := h.pending(); p.ID != id || !p.ConfirmedAt.IsZero() {
 				t.Fatalf("pending %+v, want %s unconfirmed", p, id)
 			}
@@ -1862,7 +1862,7 @@ func TestAFailedSendAfterAConfirmingTurnTakesTheConfirmationBack(t *testing.T) {
 			if prompts := gated.Prompts(); len(prompts) != 2 || prompts[1].DeliveryID != id {
 				t.Errorf("prompts %+v, want the delivery sent again under its own id after the turn", prompts)
 			}
-			h.wantBudgets(Budgets{})
+			h.wantBudgets(failure.charged)
 		})
 	}
 }
@@ -2443,7 +2443,9 @@ func TestAForgottenSendsRefusalAfterANewerAcknowledgement(t *testing.T) {
 		if p := h.pending(); p.ID != id || !p.ConfirmedAt.IsZero() || p.SendFailures != 1 {
 			t.Fatalf("after the only send's refusal, pending = %+v, want %s unconfirmed with one send failure", p, id)
 		}
-		h.wantBudgets(Budgets{})
+		if got := h.budgets(); got.PromptFailures != 1 {
+			t.Fatalf("after the only send's refusal, budgets = %+v, want one prompt failure", got)
+		}
 	})
 }
 
@@ -2809,10 +2811,12 @@ func TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume(t *testing.T) {
 
 // An agent that cannot start a turn at all answers every prompt with a late refusal: Oh My Pi
 // acknowledges the prompt and then rejects it, and a provider failure thrown before the turn
-// begins ("No API key found for …") arrives by that same route. Resending on the spot made that a
-// loop as fast as the agent could refuse. The refusal is an answer, so the agent is live and
-// nothing is charged, but the retry waits for the sweep that follows.
-func TestAPersistentLateRefusalIsNotResentOnTheSpot(t *testing.T) {
+// begins ("No API key found for …") arrives by that same route. Resending on the spot and
+// charging nothing made that an unbounded loop — the worker was never relaunched, failed or
+// held, and the prompt budget that exists to end it never moved. A refusal with no turn of the
+// agent's own running is the agent refusing to work: it is charged, and the retry waits for the
+// sweep that follows the charge.
+func TestAPersistentLateRefusalIsChargedAndNotResentOnTheSpot(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -2822,19 +2826,12 @@ func TestAPersistentLateRefusalIsNotResentOnTheSpot(t *testing.T) {
 
 	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: refused, Error: "No API key found for anthropic."})
 
-	h.wantBudgets(Budgets{})
+	h.wantBudgets(Budgets{PromptFailures: 1})
 	if prompts := h.conn.Prompts(); len(prompts) != 1 {
 		t.Fatalf("prompts = %d, want the refused one alone: the retry waits for the sweep", len(prompts))
 	}
-	kept := h.pending()
-	if kept.ID != refused || !kept.ConfirmedAt.IsZero() {
+	if kept := h.pending(); kept.ID != refused || !kept.ConfirmedAt.IsZero() {
 		t.Fatalf("pending after the refusal = %+v, want the task %s kept, unconfirmed, under its id", kept, refused)
-	}
-	if kept.SendFailures != 1 || !strings.Contains(kept.LastSendError, "No API key found") {
-		t.Fatalf("pending after the refusal = %+v, want the late refusal counted on the task with its text", kept)
-	}
-	if stored, ok := h.store.delivery(testToken); !ok || stored.SendFailures != 1 {
-		t.Fatalf("stored delivery = %+v (held %t), want the late refusal's count persisted", stored, ok)
 	}
 
 	// The sweep that follows sends it again, once, under its id: the refusal ended the shim's
@@ -2846,7 +2843,7 @@ func TestAPersistentLateRefusalIsNotResentOnTheSpot(t *testing.T) {
 	if sent := h.wantPrompts(2)[1]; sent.DeliveryID != refused {
 		t.Fatalf("re-sent %+v at the sweep, want the task under its id %s", sent, refused)
 	}
-	h.wantBudgets(Budgets{})
+	h.wantBudgets(Budgets{PromptFailures: 1})
 }
 
 // Confirming a turn writes the claim and the delivery, and a daemon can die between them. The

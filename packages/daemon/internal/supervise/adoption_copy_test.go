@@ -129,7 +129,7 @@ func TestAPhaseTaskOfAnotherWorkingCopyGoesWhileAClaimOfItsIssueWorks(t *testing
 				return
 			}
 			r.wantTesterHeld("task a's turn ran in its working copy")
-			if lines := r.tester.logs.lines("phase task waits rather than adopt or start the working copy they share",
+			if lines := r.tester.logs.lines("phase task waits rather than adopt the working copy they share",
 				"inTurn="+string(testToken), "branch="+issueCopy); len(lines) != 1 {
 				t.Fatalf("turn hold lines = %v, want one naming the implementer and the copy", lines)
 			}

@@ -1457,12 +1457,11 @@ func TestADeathThatStandsTellsNothingOfTheToldRecordItKeeps(t *testing.T) {
 // behind G-1's end, told in its own words as the end that interrupted the task's turn, and the
 // note of the pod's memory, the marks G-1's take-back left on the task. In the second the turn is
 // the task's own, whose confirmation of the prompt that carried the sentence the death takes back
-// with the task (untellInFlight, interrupted), keeping the task's id (EndedWork.TookBack). The read
-// restores the task's earlier interruption and memory marks, so that prompt reads the same as in
-// the first row, with the sent-again sentence after the memory guidance. The false death invalidates
-// the copy's sentence credit (unmarkCarried), and the task keeps its id, so its next turn leaves
-// the earlier record untold (creditSentences). The next task carries the earlier record's sentence
-// and its turn tells it; the task after that goes as its text alone.
+// with the task (untellInFlight, interrupted), naming the id it gives the task
+// (EndedWork.TookBack). The read restores the task's earlier interruption and memory marks, so
+// that prompt reads the same as in the first row, with the sent-again sentence after the memory
+// guidance. In both, the turn that confirms that prompt tells the record, and the next task goes
+// as its text alone.
 //
 // Marking the joined record told whole fails every row: the prompt no longer carries G-1's
 // record. Reading a joined record's take-back by its turn and the task's marks fails the
@@ -1599,32 +1598,14 @@ func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
 				}
 
 				h.must(StreamTurnStart{Claim: h.token})
-				if p := h.pending(); p.ID != got.DeliveryID || p.ConfirmedAt.IsZero() {
-					t.Fatalf("the turn left task %+v, want %s confirmed under its one id", p, got.DeliveryID)
+				if e := h.claim().EndedWork; e.Tells() || e.ToldBy != got.DeliveryID {
+					t.Fatalf("the turn of the task left the record %+v, want it told by %s", e, got.DeliveryID)
 				}
-				h.wantEndedTold(false, "", "the turn of the same id after the false death")
 				sent = len(h.prompts())
 				h.must(StreamTurnEnd{Claim: h.token})
-				if p := h.claim().Pending; p != nil {
-					t.Fatalf("the task's turn ended holding %+v, want it retired", p)
-				}
-				h.wantEndedTold(false, "", "after the task's turn ended")
 				h.must(RequestDeliver{Claim: h.token, Task: next})
-				again := h.wantPrompts(sent + 1)[sent]
-				wantNext := "Your previous process ended because " + wantCause + ". The turn you were in was interrupted. " + cut + instruction + next
-				if again.DeliveryID == got.DeliveryID || again.Message != wantNext {
-					t.Fatalf("G's next task went as %+v, want a new task behind G-1's record:\n%q", again, wantNext)
-				}
-				h.wantEndedTold(false, "", "before the next task's turn")
-				h.must(StreamTurnStart{Claim: h.token})
-				h.wantEndedTold(true, again.DeliveryID, "the next task's turn")
-				h.must(StreamTurnEnd{Claim: h.token})
-				h.wantEndedTold(true, again.DeliveryID, "after the next task's turn")
-				sent = len(h.prompts())
-				const after = "the task after"
-				h.must(RequestDeliver{Claim: h.token, Task: after})
-				if last := h.wantPrompts(sent + 1)[sent].Message; last != after {
-					t.Fatalf("G's task after the record was told went as %q, want its text alone", last)
+				if again := h.wantPrompts(sent + 1)[sent].Message; again != next {
+					t.Fatalf("G's next task went as %q, want its text alone", again)
 				}
 			})
 		}

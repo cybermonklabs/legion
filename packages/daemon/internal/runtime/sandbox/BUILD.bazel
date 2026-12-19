@@ -147,7 +147,6 @@ go_test(
         "kept_release_end_test.go",
         "kept_reset_interrupted_test.go",
         "kept_round_volume_test.go",
-        "launch_adapter_fixtures_test.go",
         "launch_baseline_test.go",
         "launch_bound_test.go",
         "launch_credential_test.go",
@@ -252,7 +251,6 @@ go_test(
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon:files_docker_claude_code_all",  # keep
         "//packages/daemon/cmd/legion",  # keep
-        "//packages/daemon/internal/daemon:launch_adapter_frames",  # keep
     ],
     deadline = 900,  # keep
     embed = [":sandbox"],
@@ -315,7 +313,6 @@ go_test(
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testdoc",
-        "//packages/daemon/internal/testlaunch",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",

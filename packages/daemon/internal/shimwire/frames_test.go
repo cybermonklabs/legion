@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -304,102 +303,6 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 	}
 	if state.IsStreaming != nil {
 		t.Fatalf("StateData.IsStreaming = %v, want nil for an answer that omits it", *state.IsStreaming)
-	}
-}
-
-// The adoption's answer names each commit in which bringing a stale working copy up to date left
-// the edits that no jj command had recorded (EditsCommits), on an answer that succeeds and on one
-// that refuses. The field is optional both ways, so a shim and a daemon of different releases still
-// read each other's frames: a frame with the field round-trips it, and a frame a shim of an earlier
-// release writes with no field decodes to no commit. A daemon of an earlier release decodes the
-// new frame with a plain json.Unmarshal (decodeInto), which ignores the field.
-func TestAnAdoptWorkingCopyResultCarriesItsEditsCommitsAndAnOlderFrameReadsAsNone(t *testing.T) {
-	const commit = "c45ff7e33d4899a2b99db849241fe128115021b0"
-	for _, tc := range []struct {
-		name  string
-		line  string
-		frame AdoptWorkingCopyResult
-	}{
-		{"an adoption that succeeded and left the edits in a commit",
-			`{"type":"adopt-working-copy-result","id":"r4","ok":true,"editsCommits":["` + commit + `"]}`,
-			AdoptWorkingCopyResult{ID: "r4", OK: true, EditsCommits: []string{commit}}},
-		{"an adoption refused after the update left the edits in a commit",
-			`{"type":"adopt-working-copy-result","id":"r4","ok":false,"error":"Command failed (exit 1): jj metaedit","editsCommits":["` + commit + `"]}`,
-			AdoptWorkingCopyResult{ID: "r4", Error: "Command failed (exit 1): jj metaedit", EditsCommits: []string{commit}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			decoded, err := Decode([]byte(tc.line))
-			if err != nil || !reflect.DeepEqual(decoded, tc.frame) {
-				t.Fatalf("Decode(%s) = %#v, %v; want %#v", tc.line, decoded, err, tc.frame)
-			}
-			if encoded, err := json.Marshal(tc.frame); err != nil || string(encoded) != tc.line {
-				t.Fatalf("Marshal(%#v) = %s, %v; want %s", tc.frame, encoded, err, tc.line)
-			}
-		})
-	}
-
-	// The frame a shim of an earlier release writes, with no field.
-	const olderLine = `{"type":"adopt-working-copy-result","id":"r4","ok":true}`
-	decoded, err := Decode([]byte(olderLine))
-	result, ok := decoded.(AdoptWorkingCopyResult)
-	if err != nil || !ok || !result.OK || result.EditsCommits != nil {
-		t.Fatalf("Decode(%s) = %#v, %v; want a successful adoption that names no commit", olderLine, decoded, err)
-	}
-}
-
-// The adoption's answer names its edits commits to the role's prompt and to the claim's record, so
-// an answer that names something other than a commit id is refused by name, on a success and on a
-// refusal alike: an empty id, an id of 39 or of 41 digits, one in upper case, one holding a
-// character that is no hexadecimal digit and one holding a newline are each ErrMalformedFrame,
-// wherever in the list they stand. No list, an empty list and a list of MaxWorkspaceWorkCommits
-// (20) ids pass, and a list of 21 is ErrMalformedFrame whose reason names the count and the limit.
-// An answer to no request and a refusal with no reason are refused too.
-func TestAnAdoptWorkingCopyResultHoldsOnlyCommitIDs(t *testing.T) {
-	t.Parallel()
-	const commit = "c45ff7e33d4899a2b99db849241fe128115021b0"
-	for answer, naming := range map[string]func(commits []string) AdoptWorkingCopyResult{
-		"a success": func(commits []string) AdoptWorkingCopyResult {
-			return AdoptWorkingCopyResult{ID: "r4", OK: true, EditsCommits: commits}
-		},
-		"a refusal": func(commits []string) AdoptWorkingCopyResult {
-			return AdoptWorkingCopyResult{ID: "r4", Error: "Command failed (exit 1): jj metaedit", EditsCommits: commits}
-		},
-	} {
-		for list, commits := range map[string][]string{
-			"no list":       nil,
-			"an empty list": {},
-			"20 ids":        commitIDs(MaxWorkspaceWorkCommits),
-		} {
-			if err := naming(commits).Validate(); err != nil {
-				t.Errorf("%s naming %s: Validate = %v, want nil", answer, list, err)
-			}
-		}
-		over := MaxWorkspaceWorkCommits + 1
-		if err := naming(commitIDs(over)).Validate(); !errors.Is(err, ErrMalformedFrame) ||
-			!strings.Contains(err.Error(), strconv.Itoa(over)) || !strings.Contains(err.Error(), strconv.Itoa(MaxWorkspaceWorkCommits)) {
-			t.Errorf("%s naming %d ids: Validate = %v, want ErrMalformedFrame naming %d and the limit %d", answer, over, err, over, MaxWorkspaceWorkCommits)
-		}
-		for offence, named := range map[string]string{
-			"an empty id":                    "",
-			"39 digits":                      commit[:39],
-			"41 digits":                      commit + "0",
-			"upper case":                     strings.ToUpper(commit),
-			"a character no hexadecimal one": commit[:39] + "g",
-			"an embedded newline":            commit[:20] + "\n" + commit[21:],
-		} {
-			commits := append(commitIDs(2), named)
-			if err := naming(commits).Validate(); !errors.Is(err, ErrMalformedFrame) {
-				t.Errorf("%s naming a commit of %s: Validate = %v, want ErrMalformedFrame", answer, offence, err)
-			}
-		}
-	}
-	for name, frame := range map[string]AdoptWorkingCopyResult{
-		"an answer with no id":     {OK: true, EditsCommits: []string{commit}},
-		"a refusal with no reason": {ID: "r4", EditsCommits: []string{commit}},
-	} {
-		if err := frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Errorf("%s: Validate = %v, want ErrMalformedFrame", name, err)
-		}
 	}
 }
 

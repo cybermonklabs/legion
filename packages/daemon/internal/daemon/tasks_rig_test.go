@@ -469,20 +469,19 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 
 // AdoptWorkingCopy records the adoption (the embedded fake) and makes the working copy it names
 // where it is not there yet (adoptionDir).
-func (p *tasksPod) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) (runtime.Adoption, error) {
-	adoption, err := p.Runtime.AdoptWorkingCopy(ctx, loc, id, branch)
-	if err != nil {
-		return adoption, err
+func (p *tasksPod) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
+	if err := p.Runtime.AdoptWorkingCopy(ctx, loc, id, branch); err != nil {
+		return err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	dir, err := p.adoptionDir(loc.Claim, branch)
 	if err != nil {
 		p.adoptions = append(p.adoptions, fmt.Sprintf("%s %q -> error: %v", loc.Claim, branch, err))
-		return adoption, err
+		return err
 	}
 	p.adoptions = append(p.adoptions, fmt.Sprintf("%s %q -> %s", loc.Claim, branch, dir))
-	return adoption, nil
+	return nil
 }
 
 // adoptionDir is the working copy the adoption of branch by claim's process runs in, as the

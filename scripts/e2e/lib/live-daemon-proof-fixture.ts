@@ -50,8 +50,8 @@ const stopHere = `stop_here() {
  *   - `python3` answers lib/loopback-dsn.py with 127.0.0.1, the host a loopback DSN names;
  *   - `jj` answers `jj --version` with the oldest release the daemon's boot starts with, which
  *     lib/live-daemon-proof.sh's check_jj reads, on a host that has no jj;
- *   - the nats-server LEGION_E2E_NATS_BIN names honors the bind address and monitoring flag,
- *     logs the endpoints and ready line the `broker` check reads, then waits to be stopped;
+ *   - the nats-server LEGION_E2E_NATS_BIN names logs the two lines the `broker` check reads, then
+ *     waits to be stopped;
  *   - the driver prints `run.driverOutput`.
  *
  * With `run.kill`, the stand-in at that point signals its whole process group before it does
@@ -93,23 +93,7 @@ echo "jj 0.38.0"`
   script(
     join(dir, "nats-server"),
     `if [ "\${1:-}" = --version ]; then echo "nats-server: v2.15.1"; exit 0; fi
-host=127.0.0.1
-port=4222
-monitor=0
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -a) host=$2; shift 2 ;;
-    -p) port=$2; shift 2 ;;
-    -m) monitor=$2; shift 2 ;;
-    -sd) shift 2 ;;
-    -js) shift ;;
-    *) echo "the fixture's nats-server received an unexpected argument: $1" >&2; exit 1 ;;
-  esac
-done
-[ "$port" != -1 ] || port=4222
-[ "$monitor" != -1 ] || monitor=8222
-if [ "$monitor" != 0 ]; then echo "[1] Starting http monitor on $host:$monitor"; fi
-echo "[1] Listening for client connections on $host:$port"
+echo "[1] Listening for client connections on 127.0.0.1:4222"
 echo "[1] Server is ready"
 exec sleep 60`
   );

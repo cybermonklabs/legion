@@ -131,16 +131,16 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 }
 
 // claimInTurn names a claim of the adoption's issue other than the adopting one whose turn or send
-// holds a phase task's adoption of the working copy the adoption is of, or its start at the
-// issue's branch (supervise's Deps.IssueInTurn). An architect's live turn does not hold adoption:
-// it can supervise the phase while its worker runs. Every other role's StateWorking does hold it.
-// Every role's send in flight still holds it (supervise.ClaimView.SendInFlight): the prompt is on
-// its way and the adoption it goes behind may be rewriting the working copy now. Without that
-// guard two phase tasks to two roles of one issue each read the other as idle and adopt together,
-// and a turn's end wakes a held claim whose own next send has already started. It counts only
-// where that turn or send may be in the adopted copy (supervise.ClaimView.TurnIn, the one rule it
-// runs): the tasks of a plan of several each work a copy of their own and run at one time, while a
-// claim whose copy its machine does not know holds every copy of its issue.
+// holds a phase task's adoption of the working copy the adoption is of (supervise's
+// Deps.IssueInTurn). An architect's live turn does not hold adoption: it can supervise the phase
+// while its worker runs. Every other role's StateWorking does hold it. Every role's send in flight
+// still holds it (supervise.ClaimView.SendInFlight): the prompt is on its way and the adoption it
+// goes behind may be rewriting the working copy now. Without that guard two phase tasks to two
+// roles of one issue each read the other as idle and adopt together, and a turn's end wakes a held
+// claim whose own next send has already started. It counts only where that turn or send may be in
+// the adopted copy (supervise.ClaimView.TurnIn): the tasks of a plan of several each work a copy of
+// their own and run at one time, while a claim whose copy its machine does not know holds every
+// copy of its issue.
 //
 // It reads each machine's published claim rather than any record of turns kept beside them, and
 // it iterates the lock-free snapshot of the machines (supervised) rather than taking s.mu:

@@ -8,12 +8,10 @@ go_library(
         "commands.go",
         "config.go",
         "forwarder.go",
-        "freshness.go",
         "outbox.go",
         "shim.go",
         "start_at_branch.go",
         "totals.go",
-        "workspace_lock.go",
         "workspace_work.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/shim",
@@ -36,22 +34,13 @@ go_test(
     name = "shim_test",
     timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 220.2 s
     srcs = [
-        "adopt_task_copy_test.go",
         "adopt_task_test.go",
-        "adoption_again_test.go",
-        "adoption_large_test.go",
-        "adoption_lost_test.go",
-        "adoption_overlap_test.go",
-        "adoption_pod_test.go",
-        "adoption_stale_test.go",
         "agentpreload_test.go",
         "agentsecrets_test.go",
         "childstarts_test.go",
         "config_test.go",
         "drain_test.go",
-        "export_test.go",
         "forwarder_test.go",
-        "freshness_test.go",
         "outbox_test.go",
         "reap_linux_test.go",
         "shim_test.go",
@@ -62,7 +51,7 @@ go_test(
         "unpushed_read_test.go",
         "workspace_work_test.go",
     ],
-    data = glob(["testdata/**"]) + [
+    data = [
         # The sources startwalk's child-start walk loads with the declared go: this package and
         # workspace, and every package of this repository they import (childstarts_test.go).
         ":shim_walk_go_srcs",  # keep
@@ -83,7 +72,6 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",

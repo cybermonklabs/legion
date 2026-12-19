@@ -175,9 +175,8 @@ func codelessBusy() mintedRefusal {
 // and unread, a ready claim is recorded working, and the turn's end sends the task again. That
 // turn is the agent's own, so its end line names no delivery, though a start seen under the
 // prompt named the task it was taken for (disownTurn). Where neither fact holds — the agent says
-// it is in no turn, or does not answer get_state — the answer is read as the stream minted it: the
-// agent's answer all the same, charged nothing, the task counted as one failed send and left for
-// the next sweep, and a result that ran no turn keeps the task's read mark.
+// it is in no turn, or does not answer get_state — the answer is charged as the stream minted it,
+// and a result that ran no turn keeps the task's read mark.
 func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
 	t.Parallel()
 	paths := []struct {
@@ -186,7 +185,7 @@ func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
 		// code-less busy answer by this path, after a turn of the agent's own started under the
 		// prompt where turnSeen. It returns the connection the task's sends go through.
 		answer func(t *testing.T, h *harness, turnSeen bool) *fake.Conn
-		// read is whether an answer read as a refusal leaves the task's read mark standing.
+		// read is whether a charged answer leaves the task's read mark standing.
 		read bool
 	}{
 		{name: "the send refused", answer: func(t *testing.T, h *harness, turnSeen bool) *fake.Conn {
@@ -263,13 +262,10 @@ func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
 					t.Fatalf("pending after the answer = %+v, want it unconfirmed", p)
 				}
 				if !row.busy {
-					h.wantBudgets(Budgets{})
+					h.wantBudgets(Budgets{PromptFailures: 1})
 					h.wantState(StateReady)
-					if p.SendFailures != 1 {
-						t.Fatalf("pending after the answer read as a refusal = %+v, want it counted as one failed send", p)
-					}
 					if read := !p.DeliveredAt.IsZero(); read != path.read {
-						t.Fatalf("pending after the answer read as a refusal = %+v, read %t; want read %t", p, read, path.read)
+						t.Fatalf("pending after the charged answer = %+v, read %t; want read %t", p, read, path.read)
 					}
 					return
 				}
@@ -339,9 +335,7 @@ func TestABusyAnswerToAWaitedOutPromptHoldsTheTaskUntilTheTurnEnds(t *testing.T)
 			t.Fatalf("sends into the turn = %d (%+v), want the %d made before the busy answer", len(sent), sent, sends)
 		}
 		h.wantState(StateWorking)
-		// The busy answer is the agent's answer, so it ends the run of silent charges the bound
-		// began: the agent is live.
-		h.wantBudgets(Budgets{})
+		h.wantBudgets(Budgets{PromptFailures: 1})
 	}
 
 	for _, tc := range []struct {

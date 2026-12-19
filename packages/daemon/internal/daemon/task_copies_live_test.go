@@ -380,7 +380,7 @@ func (l *taskCopiesLive) implementerGone(c *stepClaimant) (*stepClaimant, taskSt
 type branchlessPod struct{ *tasksPod }
 
 // AdoptWorkingCopy is the pod's adoption (tasksPod.AdoptWorkingCopy) of no branch.
-func (p branchlessPod) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, _ string) (runtime.Adoption, error) {
+func (p branchlessPod) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, _ string) error {
 	return p.tasksPod.AdoptWorkingCopy(ctx, loc, id, "")
 }
 
