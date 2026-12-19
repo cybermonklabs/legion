@@ -53,7 +53,12 @@ type Servers struct {
 	Hooks *testnats.Hooks
 }
 
-// Start starts topo's servers, with the hooks armed.
+// Start starts topo's servers, with the hooks armed. A cluster's members keep their stores in memory
+// (testnats.StartClusterOnMemoryFilesystem): each Raft group's members sync every term, vote and
+// peer set to the store before they act on it (nats-server's writeTermVote, writePeerState), so a
+// node's disk under write-back, whose syncs take seconds, can split a new cluster's meta election
+// for longer than the rows may run, and keep an R3 consumer's create past the bound the session
+// consumers give it. A lone server runs no Raft group, and keeps its store on disk.
 func Start(t *testing.T, topo Topology) *Servers {
 	t.Helper()
 	s := &Servers{Topology: topo}
@@ -61,7 +66,7 @@ func Start(t *testing.T, topo Topology) *Servers {
 		srv, uri := testnats.Start(t)
 		s.Servers, s.URL = []*testnats.Server{srv}, uri
 	} else {
-		s.Cluster = testnats.StartCluster(t, topo.Members)
+		s.Cluster = testnats.StartClusterOnMemoryFilesystem(t, topo.Members, "")
 		s.Servers, s.URL = s.Cluster.Servers, s.Cluster.URL()
 	}
 	s.Hooks = testnats.Hook(t)
