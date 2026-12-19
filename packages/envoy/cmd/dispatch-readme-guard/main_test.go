@@ -318,7 +318,7 @@ func gitForTest(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	cmd.Env = append(withoutRepositoryVariables(cmd.Environ()), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -387,6 +387,26 @@ func TestFindsREADMEEditFromEnvoyDirectory(t *testing.T) {
 	gitForTest(t, "", "checkout", "--", "cmd/dispatch/README.md")
 	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
 	t.Log("control: an added route and a README edit fail; reverting the edit passes")
+}
+
+// A git hook's commands can inherit GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE, which name the
+// repository git reads whatever directory it runs in or -C names. Here they name the repository
+// that the guard's checkout is cloned from, whose README is the base's, and they are set before
+// that checkout is made: the guard reads the checkout it runs in and refuses its README edit.
+func TestFindsREADMEEditUnderAnotherRepositorysGitDir(t *testing.T) {
+	f := newGuardFixture(t)
+	f.addRoute("v1", "get", "/api/v1/new-route", map[string]any{})
+	other, base := scratchHistory(t)
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_WORK_TREE", other)
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(other, ".git", "index"))
+	root := filepath.Join(t.TempDir(), "checkout")
+	gitForTest(t, "", "clone", "--quiet", other, root)
+	if err := os.WriteFile(filepath.Join(root, readme), []byte("Edited README.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(root, "packages/envoy"))
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1, readme, "v1 GET /api/v1/new-route")
 }
 
 // A merge group's head as the queue builds it: the base, then one commit for
