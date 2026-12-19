@@ -2052,7 +2052,16 @@ restored cache entries (a colon-separated list), it copies the entry whose `COMM
 commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
 incomplete; with no such entry it builds. `builder` is the step of
 `//packages/envoy/scripts:dispatch_previous_build` and `:dispatch_first_rollout_build`. All three
-need `origin/main` and the release tags fetched, and run from the checkout, never a runfiles copy.
+read `origin/main`, the release tags and the history that joins them to `HEAD`, and run from the
+checkout, never a runfiles copy. A CI leg fetches that history before its tests
+(`.github/scripts/fetch-main-history.sh`). In a shallow checkout, as an agent's clone or a test
+pod's is, all three first fetch it themselves, without its files:
+`git fetch --filter=blob:none --unshallow origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'`.
+Without it, git reads a commit beneath the shallow cut as an ancestor of nothing, so each earlier
+build would be refused as older than the floor release or outside the history of `HEAD`. The
+two-build targets run at once on one checkout, so the check and the fetch hold an exclusive `flock`
+of `dispatch-build-history.lock` in the repository's directory, and a run that waited finds the
+checkout whole. A whole checkout fetches nothing. `dispatch-build-prepare.test.sh` proves this.
 
 `dispatch-build-pins.txt` holds the first-rollout, base, retry-rollback and rank-first commits.
 The two-build targets and the steps with id `builds` of `.github/workflows/ci.yaml` and of

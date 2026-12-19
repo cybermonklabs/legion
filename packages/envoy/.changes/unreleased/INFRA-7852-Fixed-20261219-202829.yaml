@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  `packages/envoy/scripts/dispatch-build-prepare.sh` (`resolve`, `prepare` and `builder`) now
+  makes a shallow checkout whole before it resolves an earlier Dispatch build. It fetches HEAD's
+  and main's whole history and the `legion-envoy-v*` tags, without their files, as
+  `.github/scripts/fetch-main-history.sh` does in CI, less HEAD's sha. Before, in a shallow clone,
+  such as an agent's or a test pod's, git read each commit beneath the cut as an ancestor of
+  nothing. So `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test` and the other
+  two-build targets failed with a false reason: an earlier build "older than the release
+  legion-envoy-v30.11.0" or "not an ancestor of HEAD". The check and the fetch hold an exclusive
+  `flock` of `dispatch-build-history.lock` in the repository's directory, so two-build targets that
+  run at once fetch once. A whole checkout, such as a CI leg's, fetches nothing.
+time: 2026-12-19T20:28:29Z
+custom:
+    Issue: INFRA-7852

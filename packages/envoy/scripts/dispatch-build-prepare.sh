@@ -41,9 +41,14 @@
 #
 # Run it from the checkout, never a runfiles copy: build-dispatch-build.sh reads git history from
 # the repository its own path is in. A two-build target runs the checkout's copy (bazel/sh/checkout.sh
-# for a step, packages/envoy/scripts/dispatch-build-test.sh for a Go scenario), with main's history
-# and the release tags fetched (.github/scripts/fetch-main-history.sh), which the leg does before
-# its tests, since that script can end every git process of the machine.
+# for a step, packages/envoy/scripts/dispatch-build-test.sh for a Go scenario). That history must
+# hold main's history and the release tags. A CI leg fetches them before its tests
+# (.github/scripts/fetch-main-history.sh, which no test runs, since it can end every git process of
+# the machine). Where the checkout is shallow, as an agent's clone or a test pod's is, resolve,
+# prepare and builder first fetch that history themselves (whole_history): a shallow clone's
+# history ends at a cut, and git reads a commit beneath the cut as an ancestor of nothing, so
+# build-dispatch-build.sh would call each earlier build older than its floor release or outside
+# the history of HEAD.
 set -euo pipefail
 
 usage() {
@@ -81,8 +86,37 @@ commit_pin() {
   printf '%s\n' "$commit"
 }
 
+# whole_history: where the checkout is shallow, fetch HEAD's and main's whole history and the
+# release tags, without their files: the fetch .github/scripts/fetch-main-history.sh makes, less
+# HEAD's sha, which origin lacks until HEAD is pushed (--unshallow deepens HEAD's history anyway).
+# A whole checkout, as a CI leg's is after that script, fetches nothing. The two-build targets run
+# at once on one checkout, so the check and the fetch run under an exclusive flock of
+# dispatch-build-history.lock in the repository's common directory, and a run that waited reads
+# the checkout again and finds it whole.
+whole_history() {
+  local shallow common
+  shallow=$(git -C "$here" rev-parse --is-shallow-repository) ||
+    fail "git could not read whether the checkout of $here is shallow."
+  [[ "$shallow" == true ]] || return 0
+  command -v flock >/dev/null ||
+    fail "the checkout of $here is shallow, and the command flock, which keeps two-build targets from fetching its history at once, is missing. Install it (util-linux) and run this again."
+  common=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir) ||
+    fail "git could not name the repository directory of the checkout of $here."
+  # A subshell whose status || tests runs without set -e, so each step names its own exit.
+  (
+    flock 9 || exit 1
+    shallow=$(git -C "$here" rev-parse --is-shallow-repository) || exit 1
+    [[ "$shallow" == true ]] || exit 0
+    note "the checkout of $here is shallow; fetching HEAD's and main's whole history and the release tags, without their files"
+    git -C "$here" fetch --quiet --no-tags --filter=blob:none --unshallow origin \
+      '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*' >&2
+  ) 9>"$common/dispatch-build-history.lock" ||
+    fail "the checkout of $here is shallow, so git reads a commit beneath its cut as an ancestor of nothing, and the fetch of its whole history failed: git fetch --filter=blob:none --unshallow origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'. Make that fetch work from origin, then run this again."
+}
+
 resolve() {
   local commit tag resolved
+  whole_history
   case "$1" in
   previous)
     if [[ -n "${TWO_BUILDS_PREVIOUS:-}" ]]; then
@@ -142,6 +176,7 @@ builder() {
   esac
   if [[ -n "${!out_variable:-}" ]]; then
     [[ -n "${!commit_variable:-}" ]] || fail "$out_variable is set and $commit_variable is not: name the commit to build into it."
+    whole_history
     exec "$build_script" --commit "${!commit_variable}" --out "${!out_variable}"
   fi
   : "${TEST_TMPDIR:?builder runs as a Bazel test, which sets TEST_TMPDIR, unless $out_variable names the directory}"
