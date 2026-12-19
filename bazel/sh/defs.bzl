@@ -33,7 +33,8 @@ images, not a harness_test: with-tools.sh loads them before the harness runs.
 
 deadline: each macro here, and those of bazel/go/defs.bzl and bazel/bun/defs.bzl, takes a hard
 outer deadline in whole seconds. deadline.sh bounds setup, execution and cleanup, and the public
-test carries deadline:<seconds> and the shortest Bazel timeout category that covers it.
+test carries deadline:<seconds>. The deadline never raises its timeout (bazel/timeouts.bzl):
+deadline.sh runs it under the lesser of the deadline and the timeout's seconds.
 
 requires-docker: the tag of a test that starts containers. It runs in the sandbox, with Bazel's
 requires-network, so it shares the runner's network namespace, where Docker answers and publishes
@@ -55,6 +56,7 @@ also be.
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:timeouts.bzl", "deadline_limits", "test_timeout")
 load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "SERVICES", "job_service_inherit", "job_services_error", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
@@ -150,39 +152,7 @@ def test_tags(tags, cacheable = False):
         return tags + ["external"]
     return tags
 
-# Bazel's four timeout categories with their seconds (--test_timeout's defaults), shortest first,
-# and the category each size implies when a test gives no timeout.
-_TIMEOUTS = [("short", 60), ("moderate", 300), ("long", 900), ("eternal", 3600)]
-_SIZE_TIMEOUTS = {"small": "short", "medium": "moderate", "large": "long", "enormous": "eternal"}
-
 _DEADLINE_TAG = "deadline:"
-
-def deadline_timeout(deadline, timeout = None, size = None):
-    """The Bazel timeout of a test with a hard deadline of `deadline` seconds.
-
-    The category the test gives (its timeout, or else the one its size implies) when its seconds
-    cover the deadline, and otherwise the shortest category whose seconds do. A deadline above
-    3,600 s takes eternal, whose seconds bazel/rc/ci.bazelrc's --test_timeout raises to cover it.
-
-    Args:
-      deadline: the deadline, in whole seconds above 0.
-      timeout: the timeout the test gives, if any.
-      size: the size the test gives, if any.
-    """
-    if type(deadline) != "int" or deadline <= 0:
-        fail("deadline %r: a deadline is a whole number of seconds above 0" % (deadline,))
-    seconds = dict(_TIMEOUTS)
-    given = timeout or _SIZE_TIMEOUTS.get(size)
-    if given and given not in seconds:
-        fail("timeout %r is none of Bazel's categories %s" % (given, ", ".join(seconds.keys())))
-    needed = "eternal"
-    for category, limit in _TIMEOUTS:
-        if limit >= deadline:
-            needed = category
-            break
-    if given and seconds[given] >= seconds[needed]:
-        return given
-    return needed
 
 def deadline_of(rule):
     """The deadline, in seconds, of a test written earlier in this package with one (its
@@ -197,10 +167,11 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
 
     With a deadline, the test's src is deadline.sh, which runs src (put in data) with args,
     setup and cleanup included, and fails naming the deadline when the run passes it. The test is
-    tagged deadline:<seconds>, and its timeout is deadline_timeout's. Without one, src is the
-    test's src. Either way a deadline:<seconds> tag the test inherited (from a go_test_part's or a
-    go_tagged_test's `of`) is dropped, so the tag always names the test's own deadline. Every
-    other attribute is the test's own.
+    tagged deadline:<seconds>, its declared deadline, and its timeout and the deadline deadline.sh
+    takes are deadline_limits' (bazel/timeouts.bzl). Without one, src is the test's src and its
+    timeout is test_timeout's. Either way a deadline:<seconds> tag the test inherited
+    (from a go_test_part's or a go_tagged_test's `of`) is dropped, so the tag always names the
+    test's own deadline. Every other attribute is the test's own.
 
     With services, src is `<name>_run` under a service_test that starts and healthchecks the
     servers and gives src their URLs, as harness_test's services do; the deadline then bounds the
@@ -228,19 +199,20 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
         return
     tags = test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable)
     if deadline == None:
-        sh_test(name = name, srcs = [src], data = data, args = args, tags = tags, timeout = timeout, size = size, **kwargs)
+        sh_test(name = name, srcs = [src], data = data, args = args, tags = tags, timeout = test_timeout(tags, timeout, size), size = size, **kwargs)
         return
     if type(data) == "tuple":
         data = list(data)
     if type(data) != "list" or src not in data:
         data = [src] + data
+    limits = deadline_limits(tags, deadline, timeout, size)
     sh_test(
         name = name,
         srcs = ["//bazel/sh:deadline.sh"],
         data = data,
-        args = [str(deadline), "$(rootpath %s)" % src] + list(args),
+        args = [str(limits.deadline), "$(rootpath %s)" % src] + list(args),
         tags = tags + [_DEADLINE_TAG + str(deadline)],
-        timeout = deadline_timeout(deadline, timeout, size),
+        timeout = limits.timeout,
         size = size,
         **kwargs
     )
@@ -279,7 +251,7 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         args = args,
         env_inherit = env_inherit,
         tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
-        timeout = None if deadline != None else timeout,
+        timeout = None if deadline != None else test_timeout(public_tags, timeout, size),
         size = None if deadline != None else size,
         **run_attrs
     )
@@ -322,14 +294,17 @@ timed_service_test = rule(
 )
 
 def service_deadline_test(name, service, deadline, args, tags, data = [], timeout = None, size = None, **kwargs):
-    """Run a service_test and all its startup and cleanup under the hard deadline."""
+    """Run a service_test and all its startup and cleanup under the hard deadline; its timeout and
+    the deadline deadline.sh takes are deadline_limits' (bazel/timeouts.bzl)."""
+    tags = [tag for tag in tags if not tag.startswith(_DEADLINE_TAG)]
+    limits = deadline_limits(tags, deadline, timeout, size)
     timed_service_test(
         name = name,
         service = service,
         data = [service] + data,
-        args = [str(deadline), "$(rootpath %s)" % service] + list(args),
-        tags = [tag for tag in tags if not tag.startswith(_DEADLINE_TAG)] + [_DEADLINE_TAG + str(deadline)],
-        timeout = deadline_timeout(deadline, timeout, size),
+        args = [str(limits.deadline), "$(rootpath %s)" % service] + list(args),
+        tags = tags + [_DEADLINE_TAG + str(deadline)],
+        timeout = limits.timeout,
         size = size,
         **kwargs
     )
@@ -445,6 +420,8 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
     public_tags = service_test_tags(test_tags(tags, cacheable = cacheable), [])
     run_attrs = {attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
     service_name = name + "_service" if deadline != None else name
+    if deadline == None:
+        run_attrs["timeout"] = test_timeout(public_tags, run_attrs.get("timeout"), run_attrs.get("size"))
     service_test(
         name = service_name,
         test = ":" + name + "_inner",

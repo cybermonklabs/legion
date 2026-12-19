@@ -15,6 +15,7 @@ go_library(
 
 go_test(
     name = "websearch_test",
+    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
     srcs = ["websearch_test.go"],
     embed = [":websearch"],
     deps = [

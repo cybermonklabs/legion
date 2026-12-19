@@ -15,6 +15,7 @@ go_library(
 
 go_test(
     name = "buckets_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 96.0 s
     srcs = [
         "break_glass_test.go",
         "buckets_test.go",

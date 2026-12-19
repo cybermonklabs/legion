@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "dispatchtool_test",
+    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
     srcs = ["dispatchtool_test.go"],
     data = [
         "//packages/contracts:src/dispatch-tools-constants.ts",  # keep
