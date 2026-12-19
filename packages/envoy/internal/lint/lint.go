@@ -2,7 +2,9 @@
 // golang.org/x/tools/go/analysis in a package of its own under internal/lint, and Analyzers lists
 // them. The command cmd/code-rules runs them over the module in the Bazel test
 // //packages/envoy:code_rules_vet, once for each linux build tag set, so a change that breaks a
-// rule fails there with the file, the line and the analyzer's name.
+// rule fails there with the file, the line and the analyzer's name. The sleep rule of the tests of
+// every Go module, internal/lint/testsleep, is no analyzer: it reads files by their syntax alone,
+// and the Bazel test //.github/scripts:check_test_sleeps runs it over the modules of go.work.
 package lint
 
 import (
@@ -59,7 +61,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
 	"github.com/sjawhar/envoy/internal/lint/storereads"
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
-	"github.com/sjawhar/envoy/internal/lint/testsleep"
 	"github.com/sjawhar/envoy/internal/lint/threadwrites"
 	"github.com/sjawhar/envoy/internal/lint/v2rawquery"
 )
@@ -116,7 +117,6 @@ var Analyzers = []*analysis.Analyzer{
 	specgraphimports.Analyzer,
 	storereads.Analyzer,
 	storewriters.Analyzer,
-	testsleep.Analyzer,
 	threadwrites.Analyzer,
 	v2rawquery.Analyzer,
 }
