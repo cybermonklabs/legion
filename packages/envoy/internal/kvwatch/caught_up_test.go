@@ -5,8 +5,6 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nats-io/nats.go/jetstream"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -81,24 +79,14 @@ func TestWaitCaughtUpAnswersBehindWhileTheCurrentReadLacksARecordTheReplacedWatc
 }
 
 // A barrier whose stream read a copy of the stream other than its leader answered proves nothing
-// either way, in either shape nats-server v2.15.4 answers so: a member during an election names no
-// leader, and the preferred member of a scale-up from one copy names another server leader among
-// its peers. Such a copy's LastSeq and Msgs can lack a write the stream acknowledged, so a barrier
-// that took them would answer caught up for a copy that lacks it, and the chunk collection
-// (kvchunk.CollectionReady) would then delete a chunk that write names. Here the copy has applied
-// everything the copy's answer shows, as a copy behind the leader's write would have, and the
-// barrier answers ErrNotFromLeader rather than caught up.
+// either way (ErrNotFromLeader says why; notLeaderAnswers names the shapes): a barrier that took
+// it could answer caught up for a cache that lacks a write, and the chunk collection
+// (kvchunk.CollectionReady) would then delete a chunk that write names. Here the cache has applied
+// everything that answer shows, as a cache behind the leader's write would have, and the barrier
+// answers ErrNotFromLeader rather than caught up.
 func TestWaitCaughtUpRefusesAStreamReadAnotherCopyAnswered(t *testing.T) {
 	t.Parallel()
-	for _, answered := range []struct {
-		name    string
-		cluster *jetstream.ClusterInfo
-	}{
-		{name: "a member during an election, naming no leader", cluster: &jetstream.ClusterInfo{Name: "envoy-nats",
-			Replicas: []*jetstream.PeerInfo{{Name: "envoy-nats-0", Current: true}, {Name: "envoy-nats-1"}}}},
-		{name: "the preferred member of a scale-up, naming another server leader among its peers", cluster: &jetstream.ClusterInfo{Name: "envoy-nats",
-			Leader: "envoy-nats-0", Replicas: []*jetstream.PeerInfo{{Name: "envoy-nats-0", Current: true}, {Name: "envoy-nats-2"}}}},
-	} {
+	for _, answered := range notLeaderAnswers {
 		t.Run(answered.name, func(t *testing.T) {
 			t.Parallel()
 			_, kv := bucket(t, testnats.URL(t))

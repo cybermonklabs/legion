@@ -162,16 +162,15 @@ type Progress struct {
 // when a new epoch installs during the wait, or when bound passes before applied reaches LastSeq;
 // a read installed in the same epoch during the wait starts applied again, and the wait goes on
 // for that read's progress. It returns the stream read's error when that read fails,
-// ErrNotFromLeader when a copy other than the stream's leader answered it
-// (bus.StreamState.FromLeader: such a copy's LastSeq and Msgs can lack a write the stream
-// acknowledged, so its answer proves nothing either way), and ctx.Err() when ctx ends the wait.
+// ErrNotFromLeader when a copy other than the stream's leader answered it, and ctx.Err() when ctx
+// ends the wait.
 func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progress, error) {
 	state, err := w.KV().ReadStreamState(ctx)
 	if err != nil {
 		return Progress{}, err
 	}
 	if !state.FromLeader {
-		return Progress{}, fmt.Errorf("%w: the read of %s's stream", ErrNotFromLeader, w.bucket)
+		return Progress{}, fmt.Errorf("read %s's stream: %w", w.bucket, ErrNotFromLeader)
 	}
 	expired := bound <= 0
 	var passed <-chan struct{}

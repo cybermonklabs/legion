@@ -115,12 +115,12 @@ func (c *Chunks) Unnamed(named func(generation string) bool, cutoff time.Time) [
 // CollectionReady reports whether a pass of a store's chunk collection may judge from watcher's
 // copy (Unnamed), and each pass asks it first. The copy must follow its bucket
 // (kvwatch.Watcher.Following), then its current read must have applied a record at or past the
-// bucket stream's last sequence, read once at the pass's start from the stream's leader, within
-// wait (kvwatch.Watcher.WaitCaughtUp; zero waits WriteBound, and only tests give another), and the
-// copy must still follow. A copy that stays behind skips the pass with one WARN on log, naming the
-// store, the current read's applied sequence and the stream's last sequence; a stream read that
-// fails, or that a copy other than the leader answered (kvwatch.ErrNotFromLeader, whose last
-// sequence can lack a manifest the stream acknowledged), skips it with that read's error.
+// bucket stream's last sequence, read once at the pass's start, within wait
+// (kvwatch.Watcher.WaitCaughtUp; zero waits WriteBound, and only tests give another), and the
+// copy must still follow. Only an answer the stream's leader gave counts
+// (kvwatch.ErrNotFromLeader). A copy that stays behind skips the pass with one WARN on log, naming
+// the store, the current read's applied sequence and the stream's last sequence; a stream read
+// that fails, or that another copy answered, skips it with WaitCaughtUp's error.
 //
 // Following alone proves only that a full read of the bucket completed since the copy last stopped
 // following, not how far behind the live watch is now. Past the barrier, the current read has
