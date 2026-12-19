@@ -371,7 +371,8 @@ bun_script_test(
 # each of the tree's 36,836 files took 232 s of a CPU-starved run where the ids took 21 s. A copy of
 # the tree and three groups that read all of it are the check's own work, and they grow with a leg's
 # load (a loaded arm64 leg ran out of 300 s in the scripts group, INFRA-7852), so it has the 900 s
-# deadline every other test of //:tree has.
+# deadline of the other tests that walk the whole tree: textcheck's walks, the api repository walk,
+# the daemon's api census and the models runner.
 bun_script_test(
     name = "census_structure",
     bun_args = [
