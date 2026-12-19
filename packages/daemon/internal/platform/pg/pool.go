@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -77,6 +78,51 @@ func (p *Pool) logRefusal() {
 		"error", poolguard.ErrNestedAcquire, "stack", string(debug.Stack()))
 }
 
+// nonPoolNoWriteSites deduplicates the no-write warnings of a BeginPool with no layer pool under it
+// (layerOf), such as a test's pgx pool.
+var nonPoolNoWriteSites = refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}
+
+// logWroteNothing reports a read-write transaction that committed with no id, once per calling
+// stack of pool's layer pool, else once per stack of the process (nonPoolNoWriteSites).
+func logWroteNothing(pool BeginPool, stack *[refusalDepth]uintptr) {
+	if layer := layerOf(pool); layer != nil {
+		layer.logWroteNothing(stack)
+		return
+	}
+	nonPoolNoWriteSites.logWroteNothing(slog.Default(), stack)
+}
+
+// logWroteNothing reports a stack once for this pool.
+func (p *Pool) logWroteNothing(stack *[refusalDepth]uintptr) {
+	p.wroteNothing.logWroteNothing(p.logger(), stack)
+}
+
+// logWroteNothing logs the first no-write commit at each calling stack in sites. A stack already
+// seen costs a map lookup and no allocation.
+func (sites *refusalSites) logWroteNothing(logger *slog.Logger, stack *[refusalDepth]uintptr) {
+	sites.Lock()
+	_, seen := sites.seen[*stack]
+	if !seen {
+		sites.seen[*stack] = struct{}{}
+	}
+	sites.Unlock()
+	if seen {
+		return
+	}
+	pcs := *stack
+	var text strings.Builder
+	frames := runtime.CallersFrames(pcs[:])
+	for {
+		frame, more := frames.Next()
+		fmt.Fprintf(&text, "%s\n\t%s:%d\n", frame.Function, frame.File, frame.Line)
+		if !more {
+			break
+		}
+	}
+	logger.Warn("legion: a read-write transaction committed without writing; a candidate for a read-only transaction or a read before its write",
+		"stack", text.String())
+}
+
 // Pool is the daemon's connection pool. Every way it hands out a connection refuses one asked for
 // while the caller already holds one; see poolguard.ErrNestedAcquire. The pgx pool is private so no caller
 // can reach past the refusal: Store.Pool hands out this type and nothing else.
@@ -88,6 +134,8 @@ type Pool struct {
 	log *slog.Logger
 	// refused records stacks that logged a nested-acquire refusal on this pool.
 	refused refusalSites
+	// wroteNothing records stacks that logged a no-write commit on this pool.
+	wroteNothing refusalSites
 	// counts holds each class's connections in use and its waits for a hand-out (Acquire).
 	counts classCounters
 }
@@ -103,7 +151,8 @@ func Wrap(pool *pgxpool.Pool, opts ...Option) *Pool {
 
 func wrap(pool *pgxpool.Pool, o options) *Pool {
 	return &Pool{pool: pool, maxConns: int(pool.Config().MaxConns), log: o.log,
-		refused: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
+		refused:      refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}},
+		wroteNothing: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
 }
 
 // logger is the pool's log (Pool.log), the process's default logger where it has none.

@@ -446,7 +446,7 @@ const confirmationClaims = `select coalesce(string_agg(token || ' (' || state ||
 func (s *Store) PodReleaseConfirmationNow(ctx context.Context, project, issue, pod string) (PodReleaseConfirmation, bool, error) {
 	var found PodReleaseConfirmation
 	var holds bool
-	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactWith(pg.InClass(ctx, pg.ClassFacts), s.pool, readOnlyUnlessJoined(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}

@@ -575,7 +575,11 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		return ReleaseDecision{}, errors.New("issue release requires issue, tree, both generations and its outbox row")
 	}
 	var decision ReleaseDecision
-	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	opts := pgx.TxOptions{}
+	if !commit {
+		opts = readOnlyUnlessJoined(ctx)
+	}
+	err := TransactWith(pg.InClass(ctx, pg.ClassFacts), s.pool, opts, func(ctx context.Context, tx pgx.Tx) error {
 		decision = ReleaseDecision{}
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
@@ -723,4 +727,13 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		return ReleaseDecision{}, fmt.Errorf("authorize issue release: %w", err)
 	}
 	return decision, nil
+}
+
+// readOnlyUnlessJoined opens a standalone read read-only; a read inside a caller's write asks for
+// the write's mode, since a join refuses another (pg.ErrJoinOfOtherOptions).
+func readOnlyUnlessJoined(ctx context.Context) pgx.TxOptions {
+	if pg.CommitScoped(ctx) {
+		return pgx.TxOptions{}
+	}
+	return pgx.TxOptions{AccessMode: pgx.ReadOnly}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"runtime"
 	"runtime/debug"
 	"sync/atomic"
 	"time"
@@ -339,7 +340,9 @@ func LoggerOf(ctx context.Context) *slog.Logger {
 //   - The commit runs on a context that the caller's cancel ends only commitReplyBound after that
 //     cancel. A caller whose context never ends waits for the reply as long as the server takes.
 //     The outcome read's own transaction has no such grace (readOutcome).
-//   - A commit that succeeded runs the hooks, in order, on this goroutine.
+//   - A commit that succeeded runs the hooks, in order, on this goroutine. A read-write
+//     transaction that read no id first logs its calling stack, once per stack of its layer pool
+//     (logWroteNothing): it paid for a read-write transaction that a read-only one could serve.
 //   - A commit the server answered as not committed (an ERROR, or a ROLLBACK) returns its error,
 //     and so does one that never reached the server (fault.TransactCommitReply). No hook runs.
 //   - Any other failure lost the reply, and the server may have committed. A transaction that
@@ -384,6 +387,8 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 		return fmt.Errorf("%w: %w", ErrSavepointNotEnded, scope.savepointNotEnded)
 	}
 	xid := ""
+	var noWriteStack [refusalDepth]uintptr
+	noWrite := false
 	if options.AccessMode != pgx.ReadOnly {
 		var assigned *string
 		if err := tx.QueryRow(ctx, "select pg_current_xact_id_if_assigned()::text").Scan(&assigned); err != nil {
@@ -391,6 +396,9 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 		}
 		if assigned != nil {
 			xid = *assigned
+		} else {
+			noWrite = true
+			runtime.Callers(1, noWriteStack[:])
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -401,6 +409,9 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	stop()
 	switch {
 	case err == nil:
+		if noWrite {
+			logWroteNothing(pool, &noWriteStack)
+		}
 		runHooks(scope.hooks)
 		return nil
 	case fault.TransactCommitReply(err) != fault.CommitAmbiguous:
