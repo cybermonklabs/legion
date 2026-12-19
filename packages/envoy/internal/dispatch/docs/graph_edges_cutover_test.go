@@ -335,11 +335,14 @@ func movedArms(t *testing.T, read []graphEdgesArm, deletedBy string, want int) [
 // tupleJoins are the joins the tuple arm makes to the projection row of each kind it renders, as
 // the catalogue prints them with their whitespace folded: the table, then the row naming the
 // tuple's own node. An arm with no join to one of them answers that table's kinds from the tuples
-// alone, which is what leaves a row a previous release deleted answered for good.
+// alone, which is what leaves a row a previous release deleted answered for good. The block_refs
+// probe tests to_id joined to the empty string, an expression no index keys, so the planner keys
+// the probe by the block's node (migration 20261218220100); to_id is text and never null, so it is
+// the same row.
 var tupleJoins = map[string]*regexp.Regexp{
 	"document_blocks": regexp.MustCompile(`FROM document_blocks (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
 	"block_refs": regexp.MustCompile(`FROM block_refs (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id` +
-		` AND (\w+)\.kind = edge\.stated AND (\w+)\.to_kind = edge\.to_kind AND (\w+)\.to_id = edge\.to_id`),
+		` AND (\w+)\.kind = edge\.stated AND (\w+)\.to_kind = edge\.to_kind AND \(?(\w+)\.to_id(?: \|\| ''::text\))? = edge\.to_id`),
 	"comments": regexp.MustCompile(`FROM comments (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
 	"asks":     regexp.MustCompile(`FROM asks (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
 	"ask_followers": regexp.MustCompile(`FROM ask_followers (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id` +
