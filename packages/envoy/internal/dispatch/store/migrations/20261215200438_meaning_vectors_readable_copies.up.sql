@@ -107,8 +107,8 @@ $$;
 -- trigger, since their keys refer to it), a document's own, and a post's own. It deletes from the
 -- partition of the project the owner had, read as the trigger runs, and from every partition where
 -- that project can no longer be read: a post whose issue or document went first in the same
--- transaction. An owner of no project, a post on an agent conversation's file, has no copy, and
--- nothing is deleted.
+-- transaction. An owner of no project, a post on an agent conversation's file or a direct message,
+-- has no copy, and nothing is deleted.
 create function public.meaning_vectors_owner_hidden() returns trigger
 language plpgsql as $$
 declare
@@ -131,8 +131,11 @@ begin
         perform public.meaning_vectors_delete_copies(v_project, 'comment_block', array[old.id::text], array['comment/' || old.id::text]);
       end if;
     when 'messages' then
-      v_project := (select i.project_key from public.issues i where i.key = old.issue_key);
-      perform public.meaning_vectors_delete_copies(v_project, 'message_block', array[old.id::text], array['message/' || old.id::text]);
+      select i.project_key, old.issue_key is null or i.key is not null into v_project, v_found
+        from (select) s left join public.issues i on i.key = old.issue_key;
+      if v_project is not null or not v_found then
+        perform public.meaning_vectors_delete_copies(v_project, 'message_block', array[old.id::text], array['message/' || old.id::text]);
+      end if;
     when 'asks' then
       select coalesce(i.project_key, a.project_key), i.key is not null or a.id is not null into v_project, v_found
         from (select) s left join public.issues i on i.key = old.issue_key
@@ -150,8 +153,9 @@ $$;
 -- no migration holds SHARE ROW EXCLUSIVE on one owner table while it waits for another, and a
 -- write waits behind a migration for at most its lock_timeout
 -- (TestTheHidingTriggerMigrationsApplyBesideWritesInBothLockOrders). A hide that commits after
--- this migration and before its table's trigger queues no repair and deletes no copy; migration
--- 20261216122529, after them all, deletes every such copy.
+-- this migration and before its table's trigger deletes no copy here; the repair that
+-- meaning_vectors_owner_changed still queues for it until migration 20261216122528 deletes its
+-- copies.
 
 
 -- A document's deleted mark makes it no owner (meaning_vectors_owner): the mark deletes its copies
@@ -198,11 +202,31 @@ language sql stable as $$
        and c.model = p_model and c.embedding = p_embedding::public.halfvec(1536))
 $$;
 
+-- meaning_vectors_window_of is true of the embeddings row of kind e_kind and id e_id where it is a
+-- window of the owner p_owner of kind p_kind: an issue's own row, or a window of a document or a
+-- post, whose id is the owner's key, '#' and the window. meaning_vectors_owner_probe is the id
+-- meaning_vectors_owner reads the owner by. The repair batch locks and copies the windows the first
+-- selects, and meaning_vectors_owner_copied checks the same windows: were the two selections to
+-- differ, a queue row would be dropped with windows left uncopied, or moved behind the queue for
+-- ever. Each is one immutable SQL expression, which the planner inlines into its caller's
+-- statement, so the read of an owner's windows is the one index scan of embeddings_window_owner
+-- (or of the primary key, for an issue) the text it replaces made.
+create function public.meaning_vectors_owner_probe(p_kind text, p_owner text) returns text
+language sql immutable as $$
+  select case when p_kind = 'issue' then p_owner else p_owner || '#' end
+$$;
+
+create function public.meaning_vectors_window_of(p_kind text, p_owner text, e_kind text, e_id text) returns boolean
+language sql immutable as $$
+  select e_kind = p_kind and (p_kind = 'issue' and e_id = p_owner
+         or e_kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and split_part(e_id, '#', 1) = p_owner)
+$$;
+
 create function public.meaning_vectors_repair_owner_batch(p_kind text, p_owner text, p_limit integer) returns void
 language plpgsql as $$
 declare
   v_owner text := case when p_kind in ('issue', 'document_block') then p_owner else split_part(p_owner, '/', 2) end;
-  v_probe text := case when p_kind = 'issue' then p_owner else p_owner || '#' end;
+  v_probe text := public.meaning_vectors_owner_probe(p_kind, p_owner);
   v_locked_kinds text[];
   v_locked_ids text[];
   v_metadata record;
@@ -212,8 +236,7 @@ begin
     into v_locked_kinds, v_locked_ids
     from (
       select e.kind, e.id from public.embeddings e
-       where e.kind = p_kind and (p_kind = 'issue' and e.id = p_owner
-              or e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and split_part(e.id, '#', 1) = p_owner)
+       where public.meaning_vectors_window_of(p_kind, p_owner, e.kind, e.id)
        order by e.kind, e.id for share nowait
     ) locked;
   select * into v_metadata from public.meaning_vectors_owner(p_kind, v_probe);
@@ -262,10 +285,8 @@ create function public.meaning_vectors_owner_copied(p_kind text, p_owner text) r
 language sql stable as $$
   select not exists (
     select 1
-      from public.meaning_vectors_owner(p_kind, case when p_kind = 'issue' then p_owner else p_owner || '#' end) o
-      join public.embeddings e
-        on e.kind = p_kind and (p_kind = 'issue' and e.id = p_owner
-           or e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and split_part(e.id, '#', 1) = p_owner)
+      from public.meaning_vectors_owner(p_kind, public.meaning_vectors_owner_probe(p_kind, p_owner)) o
+      join public.embeddings e on public.meaning_vectors_window_of(p_kind, p_owner, e.kind, e.id)
      where e.embedding is not null and e.model is not null
        and not public.meaning_vectors_window_copied(o.project_key, e.kind, e.id, e.model, e.embedding))
 $$;

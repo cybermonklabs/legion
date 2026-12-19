@@ -159,6 +159,65 @@ func TestAHidingWriteDeletesItsOwnersCopiesInItsOwnTransaction(t *testing.T) {
 	}
 }
 
+// A deleted direct message, a message of no issue, has no copy in any partition, so its hiding
+// trigger (meaning_vectors_owner_hidden's messages branch) deletes from none: inside the deleting
+// transaction, the deferred trigger fired (set constraints all immediate), the transaction holds a
+// lock on no partition of meaning_vectors. The control is a message deleted with its issue in one
+// transaction: its project can no longer be read, so the trigger deletes from every partition and
+// holds a lock on each, which shows the probe sees a delete across the partitions.
+func TestADeletedDirectMessageDeletesFromNoPartition(t *testing.T) {
+	t.Parallel()
+	const message = "55555555-5555-4555-8555-555555555555"
+	for _, row := range []struct {
+		name, seed, write string
+		everyPartition    bool
+	}{
+		{"a direct message deleted",
+			`insert into messages (id, author, body, target) values ('` + message + `', '{"kind":"user","id":"alice"}', 'Direct', 'session:s1')`,
+			`delete from messages where id = '` + message + `'`, false},
+		{"the control: a message deleted with its issue",
+			`insert into issues (key, project_key, number, title, created_by, rank)
+				values ('LABL-9', 'LABL', 9, 'An issue', '{"kind":"user","id":"alice"}', '00000009');
+			 insert into messages (id, issue_key, author, body) values ('` + message + `', 'LABL-9', '{"kind":"user","id":"alice"}', 'Message')`,
+			`delete from messages where id = '` + message + `'; delete from issues where key = 'LABL-9'`, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			db := openLabelTestStore(t)
+			ctx := context.Background()
+			execFixture(t, ctx, db, "seed the message", row.seed)
+			execFixture(t, ctx, db, "seed a second project", `insert into projects (key, name, default_assignee) values ('MSGP', 'Second', 'alice@d.example')`)
+			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var partitions int
+			if err := db.Pool.QueryRow(ctx, `select count(*) from pg_inherits where inhparent = 'public.meaning_vectors'::regclass`).Scan(&partitions); err != nil || partitions < 3 {
+				t.Fatalf("meaning_vectors has %d partitions (%v), want LABL's, MSGP's and the default, so a delete across them differs from one in a partition", partitions, err)
+			}
+			tx, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, row.write+"; set constraints all immediate"); err != nil {
+				t.Fatalf("%s: %v", row.name, err)
+			}
+			var locked int
+			if err := tx.QueryRow(ctx, `select count(distinct l.relation) from pg_locks l
+				join pg_inherits h on h.inhrelid = l.relation and h.inhparent = 'public.meaning_vectors'::regclass
+				where l.pid = pg_backend_pid()`).Scan(&locked); err != nil {
+				t.Fatal(err)
+			}
+			if row.everyPartition && locked != partitions {
+				t.Errorf("control: the message deleted with its issue left its transaction holding locks on %d of %d partitions, want every one", locked, partitions)
+			}
+			if !row.everyPartition && locked != 0 {
+				t.Errorf("the deleted direct message left its transaction holding locks on %d of %d partitions, want none: it has no copy", locked, partitions)
+			}
+		})
+	}
+}
+
 // TestAnUndeleteQueuesTheRepairThatCopiesThePostAgain holds the one owner write after a hide that
 // still queues a repair: a comment's undelete hides nothing, and its repair copies the comment's
 // window into its partition again. It is also the control of

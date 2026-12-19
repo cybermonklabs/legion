@@ -83,4 +83,6 @@ end;
 $$;
 drop function public.meaning_vectors_repair_owner_batch(text, text, integer);
 drop function public.meaning_vectors_window_copied(text, text, text, text, public.vector);
+drop function public.meaning_vectors_window_of(text, text, text, text);
+drop function public.meaning_vectors_owner_probe(text, text);
 alter table public.meaning_vectors_owner_repairs drop column order_at;
