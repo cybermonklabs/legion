@@ -595,6 +595,143 @@ test("the scroll of a box that reaches no float hit-tests nothing, even once it 
   }
 });
 
+// A scroll brings a box that overflows under the float - a field of a handoff's JSON - and the
+// reader scrolls that box on to its end at once, before the scroll settles. The pass the hook ran
+// before had not read the box, so the box's own first scroll asks for one at the next frame, and
+// the box takes its room then; a reader already at its end is kept at the new end, so its last
+// lines come out from under the float. A box the last pass read asks for no pass at its scroll.
+
+/** A ref like `sized` whose content grows by the end room the hook gives the box, as the spacer,
+ *  or the padding, lengthens a browser's scroll: `content` px in a padding box `client` px tall. */
+function sizedWithRoom(client: number, content: number) {
+  return (element: HTMLElement | null) => {
+    if (element === null) return;
+    Object.defineProperties(element, {
+      clientHeight: { configurable: true, get: () => client },
+      scrollHeight: {
+        configurable: true,
+        get: () =>
+          content +
+          (Number.parseFloat(element.style.getPropertyValue("--foot-clearance")) ||
+            Number.parseFloat(element.style.paddingBottom) ||
+            0),
+      },
+    });
+  };
+}
+
+/** `main`, which the document scrolls, holding a line and a field of a handoff's JSON, a box 256px
+ *  tall around 320px of lines. */
+function PageWithJson() {
+  return (
+    <>
+      <main data-testid="main" id="main-content" {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}>
+        <p data-testid="line">The last line of the page.</p>
+        <pre data-testid="json" ref={sizedWithRoom(256, 320)} style={{ overflowY: "auto" }}>
+          <code data-testid="json-line" style={{ display: "block" }}>
+            {'{ "needs": ["gate"] }'}
+          </code>
+        </pre>
+      </main>
+      <Float />
+    </>
+  );
+}
+
+test("a box a scroll brought under a float, which the reader scrolls to its end at once, takes its end room at the next frame and keeps the reader at its new end", async () => {
+  boxes = {
+    json: { bottom: window.innerHeight, top: window.innerHeight - 256 },
+    line: { bottom: window.innerHeight, top: window.innerHeight - 20 },
+  };
+  under = "line";
+  const view = render(<PageWithJson />);
+  const json = screen.getByTestId("json");
+  try {
+    await nextFrame();
+    expect(json).not.toHaveAttribute(MARK_ATTRIBUTE);
+    // The document's scroll carries the box under the float.
+    under = "json-line";
+    window.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    json.scrollTop = 64;
+    json.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    expect(json).toHaveAttribute(MARK_ATTRIBUTE);
+    expect(json.scrollTop).toBeGreaterThan(64);
+    expect(json.scrollTop).toBe(json.scrollHeight - json.clientHeight);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the scroll of a box the last pass walked through under a float, a scroller or not, asks for no pass", async () => {
+  const height = window.innerHeight;
+  boxes = { code: { bottom: height, top: height - 60 } };
+  under = "code-line";
+  const view = render(
+    <>
+      <main data-testid="main" id="main-content" {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}>
+        <pre
+          data-testid="code"
+          ref={sized(60, 60)}
+          style={{ overflowX: "auto", overflowY: "auto" }}
+        >
+          <code data-testid="code-line" style={{ display: "inline" }}>
+            let parsed = parse(source);
+          </code>
+        </pre>
+      </main>
+      <Float />
+    </>
+  );
+  const code = screen.getByTestId("code");
+  try {
+    await nextFrame();
+    const asked = points;
+    code.scrollLeft = 40;
+    code.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    expect(points).toBe(asked);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a box that reaches a float but lies under none of its points asks for one pass at its first scroll, and none at the next", async () => {
+  const height = window.innerHeight;
+  boxes = {
+    line: { bottom: height, top: height - 20 },
+    notes: { bottom: height, top: height - 200 },
+  };
+  under = "line";
+  const view = render(
+    <>
+      <main data-testid="main" id="main-content" {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}>
+        <p data-testid="line">The last line of the page.</p>
+      </main>
+      <div data-testid="notes" ref={sized(200, 400)} style={{ overflowY: "auto" }}>
+        <p>A note.</p>
+      </div>
+      <Float />
+    </>
+  );
+  const notes = screen.getByTestId("notes");
+  try {
+    await nextFrame();
+    const asked = points;
+    notes.scrollTop = 50;
+    notes.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    expect(points).toBe(asked + 9);
+    notes.scrollTop = 100;
+    notes.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    expect(points).toBe(asked + 9);
+  } finally {
+    view.unmount();
+  }
+});
+
 /** A page element in the page's flow, not fixed, so a scroll of the document moves it, as one
  *  moves the Agents page's broadcast composer at the end of its list. */
 function FlowingPageElement() {

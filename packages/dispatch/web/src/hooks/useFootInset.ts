@@ -315,14 +315,31 @@ import { type RefObject, useLayoutEffect } from "react";
  *   (`followScroll`): a scroller's foot moves with its box, and room the reader stands in or
  *   leaves is read as at a pass. It hit-tests the page once no scroll has arrived for
  *   `SCROLL_SETTLE_MS`, longer than the gaps between the events of one wheel or touch gesture, so
- *   the room is right at the end of every scroll, and a scroller a scroll brings under a float
- *   takes its room then, not in the middle of the scroll. That pass runs only after a scroll that
- *   can move what lies under a float (`scrollMovesUnderAFloat`): the document's own, which moves
- *   all that is neither fixed nor stuck, or one whose box reaches a float or holds an element the
- *   last pass found under one. A box's scroll moves only content it clips, which lies inside its
- *   box, so the scroll of a box that reaches no float and holds no such element moves nothing
- *   under the floats. A float whose box changed moves its points, and the update runs the pass in
- *   its place.
+ *   the room is right at the end of every scroll. That pass runs only after a scroll that can move
+ *   what lies under a float (`scrollMovesUnderAFloat`): the document's own, which moves all that is
+ *   neither fixed nor stuck, or one whose box reaches a float or holds an element the last pass
+ *   found under one. A box's scroll moves only content it clips, which lies inside its box, so the
+ *   scroll of a box that reaches no float and holds no such element moves nothing under the
+ *   floats. A float whose box changed moves its points, and the update runs the pass in its place.
+ * - Why a box the last pass did not read asks for a pass at its own first scroll. A scroll can
+ *   bring under a float a box that overflows, a field of a handoff's JSON, and the reader can
+ *   scroll that box on to its end at once, with no pause for the scroll to settle. The update
+ *   knows only the scrollers the last pass found, so the box would reach its end with no room,
+ *   and its last lines behind the float. So the scroll of a box that can move what lies under a
+ *   float, and that the last pass neither found nor walked through (`lastChecked`), asks for a
+ *   pass at the next frame. The pass reads that box, found or not, so its next scroll asks for
+ *   none, and a box no float lies over asks for none at all.
+ * - Why a scroll keeps the reader at the end of a box it gives room. Room added below the end of a
+ *   scroll moves nothing, so a reader who reached a box's end before the box had room would stay
+ *   where its last lines lie behind the float, until they scrolled the box again. So where a
+ *   scroll asked for the pass or the update - once it settled, or for a box the last pass had not
+ *   read - and it gives more room to a box that scrolled since the last pass and whose reader
+ *   holds it at its end, off its start, it scrolls that box to its new end, as if the room had
+ *   been there when the reader arrived. Room a float gives when it shows, with no scroll asking,
+ *   moves no one: a float that shows after the reader reached the end - the chord indicator -
+ *   adds room below them and moves no content. The document's scroller is left out: its room is
+ *   padding the page can give way to (the issues table's box does), so a scroll of the document
+ *   for it would move the page itself, not only the content at its end.
  * - Why text that joins or leaves asks for no pass. Text added or removed adds and removes no
  *   element, and the lines it changes move what text changed in place would, which the observer
  *   never hears (`characterData`): the next pass - once a scroll settles, at a resize, a
@@ -645,6 +662,26 @@ let lastFound: ReadonlyMap<HTMLElement, FoundUnder> = new Map();
  *  under the floats (`scrollMovesUnderAFloat`). */
 let lastHits: ReadonlySet<Element> = new Set();
 
+/** Every box whose place under the floats the last pass read: each scroll container its walks
+ *  went through, a scroller or not, and each box whose scroll asked for that pass
+ *  (`followScrollEvent`). A scroll of any other box that can move what lies under a float asks
+ *  for a pass at the next frame. */
+let lastChecked: ReadonlySet<Element> = new Set();
+
+/** The boxes whose scroll asked for the next pass because the last pass had not read them. */
+const askedChecks = new Set<Element>();
+
+/** The boxes that scrolled since the last pass, of which a pass or update a scroll asked for
+ *  keeps at its end a box the reader holds there (`giveRoom`). */
+const scrolledBoxes = new Set<Element>();
+
+/** Whether a scroll asked for the pass at the next frame: once it settled, or for a box the last
+ *  pass had not read. */
+let scrollAskedPass = false;
+
+/** No box: what a pass no scroll asked for keeps at its end (`giveRoom`). */
+const NO_BOXES: ReadonlySet<Element> = new Set();
+
 /**
  * The foot of the content `parent` lays out (`FOOT_LAYERS` says why): the lowest bottom margin
  * edge of its element children that have a box, and of the children of a `display: contents`
@@ -702,13 +739,15 @@ function scrollsOnBlockAxis(box: HTMLElement, computed: CSSStyleDeclaration, top
  * (`scrollsOnBlockAxis`, read once per pass for each box and held in `blockScrolls`), which is
  * the scroller; a box that is fixed, or sticky on the block axis, under which no scroller is;
  * and an element that carries `data-document-scroll`, which is the document's scroller, with a
- * foot of 0. A walk that reaches `body` finds none.
+ * foot of 0. A walk that reaches `body` finds none. Each scroll container it goes through, a
+ * scroller or not, it adds to `checked` (`lastChecked`).
  */
 function scrollerUnder(
   hit: Element,
   hi: number,
   screen: number,
-  blockScrolls: Map<HTMLElement, boolean>
+  blockScrolls: Map<HTMLElement, boolean>,
+  checked: Set<Element>
 ): FoundScroller | undefined {
   for (
     let element: Element | null = hit;
@@ -718,10 +757,9 @@ function scrollerUnder(
     if (!(element instanceof HTMLElement)) continue;
     const computed = getComputedStyle(element);
     const { overflowY, position } = computed;
-    if (
-      (overflowY === "auto" || overflowY === "scroll") &&
-      SELF_DRAWN_SCROLLERS[element.tagName] !== true
-    ) {
+    const scrollsItself = overflowY === "auto" || overflowY === "scroll";
+    if (scrollsItself) checked.add(element);
+    if (scrollsItself && SELF_DRAWN_SCROLLERS[element.tagName] !== true) {
       const { bottom, top } = element.getBoundingClientRect();
       const lo = footOffset(bottom, screen);
       if (lo < hi) {
@@ -902,6 +940,8 @@ function floatPoint(stack: readonly Element[], float: Element): FloatPoint {
 function findScrollers(screen: number): Map<HTMLElement, FoundUnder> {
   const found = new Map<HTMLElement, FoundUnder>();
   const hits = new Set<Element>();
+  const checked = new Set<Element>(askedChecks);
+  askedChecks.clear();
   const blockScrolls = new Map<HTMLElement, boolean>();
   for (const float of placedFloats) {
     const { band, element, left, right } = float;
@@ -919,7 +959,7 @@ function findScrollers(screen: number): Map<HTMLElement, FoundUnder> {
       if (hidden || stands === "covered" || hit === undefined || walked.has(hit)) continue;
       walked.add(hit);
       hits.add(hit);
-      const under = scrollerUnder(hit, band.hi, screen, blockScrolls);
+      const under = scrollerUnder(hit, band.hi, screen, blockScrolls, checked);
       if (under === undefined) continue;
       const over = found.get(under.scroller) ?? { ...under, floats: [] };
       found.set(under.scroller, over);
@@ -928,6 +968,7 @@ function findScrollers(screen: number): Map<HTMLElement, FoundUnder> {
   }
   lastFound = found;
   lastHits = hits;
+  lastChecked = checked;
   return found;
 }
 
@@ -959,9 +1000,15 @@ function refindScrollers(screen: number): Map<HTMLElement, FoundUnder> {
  * does not hold it unmarks. Between unmarking and marking a scroller it reads only styles, so
  * the browser never lays out a scroller without its end room and clips a scroll at its end.
  * The document's scroller that holds an element sticky to its foot the spacer lands above takes
- * its room above that element (`footHeldAbove`), from that element's top.
+ * its room above that element (`footHeldAbove`), from that element's top. A box of `scrolled`
+ * (the boxes a scroll moved, where a scroll asked for this) that the reader holds at its end,
+ * off its start, and that this gives more room, it scrolls to its new end once the room is
+ * written (`FOOT_LAYERS` says why).
  */
-function giveRoom(found: ReadonlyMap<HTMLElement, FoundUnder>): void {
+function giveRoom(
+  found: ReadonlyMap<HTMLElement, FoundUnder>,
+  scrolled: ReadonlySet<Element>
+): void {
   const gap = remPixels();
   const next = new Map<HTMLElement, Mark>();
   for (const [scroller, { byDocument, floats, lo }] of found) {
@@ -983,10 +1030,19 @@ function giveRoom(found: ReadonlyMap<HTMLElement, FoundUnder>): void {
     const room = next.get(scroller)?.room ?? 0;
     if (room < held.room && standsInRoom(scroller, held.room - room)) kept.add(scroller);
   }
+  // Boxes the reader holds at their end that this gives more room, read before any write.
+  const toEnd: HTMLElement[] = [];
+  for (const [scroller, taken] of next) {
+    if (!scrolled.has(scroller) || found.get(scroller)?.byDocument) continue;
+    if (taken.room <= (marks.get(scroller)?.room ?? 0) || scroller.scrollTop <= 0) continue;
+    const left = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    if (left <= 1) toEnd.push(scroller);
+  }
   for (const scroller of marks.keys()) {
     if (!next.has(scroller) && !kept.has(scroller)) unmark(scroller);
   }
   for (const [scroller, taken] of next) if (!kept.has(scroller)) mark(scroller, taken);
+  for (const scroller of toEnd) scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
 }
 
 /**
@@ -997,7 +1053,8 @@ function giveRoom(found: ReadonlyMap<HTMLElement, FoundUnder>): void {
  * gives each its end room (`giveRoom`). After a window resize it unmarks every scroller first,
  * so each mark it keeps is read afresh. Once the floats are placed it reads every box before it
  * writes anything. It stands for any scroll's update or pass still asked for, and then listens,
- * or stops, as `listenWhileNeeded` says.
+ * or stops, as `listenWhileNeeded` says. Where a scroll asked for it, it keeps at its end each
+ * box that scrolled since the last pass and that the reader holds there (`giveRoom`).
  */
 function clearScrollers(): void {
   clearFrame = 0;
@@ -1005,11 +1062,14 @@ function clearScrollers(): void {
   scrollFrame = 0;
   clearTimeout(settleTimer);
   settleTimer = undefined;
+  const forScroll = scrollAskedPass;
+  scrollAskedPass = false;
   measureHeldFloats();
   const found = findScrollers(window.innerHeight);
   if (resized) for (const scroller of marks.keys()) unmark(scroller);
   resized = false;
-  giveRoom(found);
+  giveRoom(found, forScroll ? scrolledBoxes : NO_BOXES);
+  scrolledBoxes.clear();
   listenWhileNeeded();
   for (const waiting of afterPass.splice(0)) waiting();
 }
@@ -1033,7 +1093,7 @@ function followScroll(): void {
     passNow();
     return;
   }
-  giveRoom(refindScrollers(window.innerHeight));
+  giveRoom(refindScrollers(window.innerHeight), scrolledBoxes);
   listenWhileNeeded();
 }
 
@@ -1093,6 +1153,7 @@ function followScrollNextFrame(): void {
 /** Asks for the pass at the next animation frame, once a scroll has settled. */
 function passWhenScrollSettles(): void {
   settleTimer = undefined;
+  scrollAskedPass = true;
   clearNextFrame();
 }
 
@@ -1119,10 +1180,19 @@ function scrollMovesUnderAFloat(target: EventTarget | null): boolean {
 
 /** What a scroll asks for (`FOOT_LAYERS` says why): the scroll's update at the next frame
  *  (`followScroll`), and, where the scroll can move what lies under a float
- *  (`scrollMovesUnderAFloat`), the pass once no scroll has arrived for `SCROLL_SETTLE_MS`. */
+ *  (`scrollMovesUnderAFloat`), the pass once no scroll has arrived for `SCROLL_SETTLE_MS`, and the
+ *  pass at the next frame too where the box that scrolled is one the last pass had not read
+ *  (`lastChecked`). */
 function followScrollEvent(event: Event): void {
+  const { target } = event;
+  if (target instanceof Element) scrolledBoxes.add(target);
   followScrollNextFrame();
-  if (!scrollMovesUnderAFloat(event.target)) return;
+  if (!scrollMovesUnderAFloat(target)) return;
+  if (target instanceof Element && !lastChecked.has(target) && !askedChecks.has(target)) {
+    askedChecks.add(target);
+    scrollAskedPass = true;
+    clearNextFrame();
+  }
   clearTimeout(settleTimer);
   settleTimer = setTimeout(passWhenScrollSettles, SCROLL_SETTLE_MS);
 }
@@ -1149,10 +1219,10 @@ function clearAfterElementsJoinOrLeave(records: readonly MutationRecord[]): void
 /**
  * Listens for what moves content under the floats while a float has a box or a scroller still
  * holds end room, and stops once neither holds (`FOOT_LAYERS` says why): a scroll asks for its
- * update and, where it can move what lies under a float, the pass once it settles
- * (`followScrollEvent`); a window resize and an element that joins or leaves ask for a pass. A
- * pass leaves a scroller its room while the reader stands in it, and only an update or a pass
- * after the scroll that leaves it takes it away.
+ * update and, where it can move what lies under a float, the pass once it settles, and at the
+ * next frame for a box the last pass had not read (`followScrollEvent`); a window resize and an
+ * element that joins or leaves ask for a pass. A pass leaves a scroller its room while the reader
+ * stands in it, and only an update or a pass after the scroll that leaves it takes it away.
  */
 function listenWhileNeeded(): void {
   const wanted = placedFloats.length > 0 || marks.size > 0;
