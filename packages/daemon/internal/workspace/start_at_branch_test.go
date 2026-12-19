@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -410,6 +411,85 @@ func TestStartAtBranchChangesNothingWhereTheWorkspaceIsAtTheBranch(t *testing.T)
 	}
 }
 
+// Each jj command run without --ignore-working-copy first snapshots the working copy, and a
+// snapshot reads every file of it: on the checkout of a large repository under a slow filesystem
+// one takes about a minute, so a start whose fetch snapshots too spends its budget before it moves.
+// The start snapshots the working copy to read it, at its first command, and `jj new` snapshots it
+// again to move it. No other command of the start snapshots: the fetch, the track and the reads
+// that follow the first one leave the working copy alone.
+func TestStartAtBranchSnapshotsOnlyToReadTheWorkingCopyAndToMoveIt(t *testing.T) {
+	t.Parallel()
+	t.Run("a start that changes nothing snapshots at its first read alone", func(t *testing.T) {
+		t.Parallel()
+		f := newBranchFixture(t)
+		started, snapshots, err := f.snapshotsOfStart(0)
+		if err != nil || started.Moved {
+			t.Fatalf("StartAtBranch = %+v, %v; want no move: the working copy already stands at the branch", started, err)
+		}
+		if snapshots != 1 {
+			t.Fatalf("the start took %d snapshots of the working copy, want 1, its first read's", snapshots)
+		}
+	})
+	// A move refuses to leave an edit its first read snapshots, so the edits begin after that read,
+	// whose snapshot then reads no change and records nothing.
+	t.Run("a move snapshots after its first read only to move", func(t *testing.T) {
+		t.Parallel()
+		f := newBranchFixture(t)
+		f.squashMerge()
+		started, snapshots, err := f.snapshotsOfStart(1)
+		if err != nil || !started.Moved {
+			t.Fatalf("StartAtBranch = %+v, %v; want a move to the moved branch", started, err)
+		}
+		if snapshots != 1 {
+			t.Fatalf("the start took %d snapshots of the working copy after its first read, want 1, its move's", snapshots)
+		}
+	})
+	t.Run("a move that tracks the recreated branch snapshots after its first read only to move", func(t *testing.T) {
+		t.Parallel()
+		f := newBranchFixture(t)
+		f.recreateBranch()
+		started, snapshots, err := f.snapshotsOfStart(1)
+		if err != nil || !started.Moved {
+			t.Fatalf("StartAtBranch = %+v, %v; want a move to the recreated branch", started, err)
+		}
+		if snapshots != 1 {
+			t.Fatalf("the start took %d snapshots of the working copy after its first read, want 1, its move's", snapshots)
+		}
+	})
+}
+
+// snapshotsOfStart is StartAtBranch of the issue's branch in which each command from the first-th
+// on (0 for every one) runs with a file in the working copy that no snapshot has read, and how
+// many snapshots of the working copy those commands took: jj records an operation for each
+// snapshot that reads a change, so each such command that snapshots records one.
+func (f *branchFixture) snapshotsOfStart(first int) (runtime.StartedAt, int, error) {
+	f.t.Helper()
+	run, ran := f.runner(), 0
+	edited := func(args ...string) (string, error) {
+		if ran >= first {
+			f.writeIn(f.ws, fmt.Sprintf("edit-%d.txt", ran))
+		}
+		ran++
+		return run(args...)
+	}
+	before := f.snapshots()
+	started, err := StartAtBranch(edited, f.jj, f.ws, nextBranch, "main", f.mergedHead)
+	return started, f.snapshots() - before, err
+}
+
+// snapshots is how many snapshots that read a change the clone's operation log holds.
+func (f *branchFixture) snapshots() int {
+	f.t.Helper()
+	ops := OutputLines(f.inWorkspace("op", "log", "--no-graph", "-T", `description ++ "\n"`, "--ignore-working-copy"))
+	count := 0
+	for _, op := range ops {
+		if op == "snapshot working copy" {
+			count++
+		}
+	}
+	return count
+}
+
 // A base that moved on after the branch moved, by a later merge of another issue, holds commits the
 // branch does not. The answer says so, and the working copy still stands where the branch is.
 func TestStartAtBranchSaysWhereTheBaseMovedOnSince(t *testing.T) {
@@ -631,19 +711,7 @@ func TestStartAtBranchMovesWhenTheBranchWasDeletedThenRecreated(t *testing.T) {
 	t.Parallel()
 	f := newBranchFixture(t)
 	old := f.workingCopy()
-	f.writeIn(f.seed, "feature.txt")
-	f.git("add", "-A")
-	f.git("commit", "--quiet", "-m", "feat: the change (#1)")
-	f.git("push", "--quiet", "origin", "main")
-	f.git("push", "--quiet", "origin", "--delete", nextBranch)
-	recreated := f.git("rev-parse", "HEAD")
-	// An earlier fetch deletes the local bookmark the deleted branch tracked.
-	f.inWorkspace("git", "fetch", "--remote", "origin", "--branch", nextBranch, "--branch", "main")
-	// The daemon recreates the branch at the base for the next change, and the fetch on the next line
-	// brings it back as an untracked origin row with no local row. The start tracks it itself before
-	// it moves.
-	f.git("push", "--quiet", "origin", "main:refs/heads/"+nextBranch)
-	f.inWorkspace("git", "fetch", "--remote", "origin", "--branch", nextBranch, "--branch", "main")
+	recreated := f.recreateBranch()
 
 	started, err := f.start()
 	if err != nil {
@@ -655,6 +723,24 @@ func TestStartAtBranchMovesWhenTheBranchWasDeletedThenRecreated(t *testing.T) {
 	if got := f.read("parents(@)"); got != recreated {
 		t.Fatalf("the working copy's parent is %q after the move, want the recreated branch's head %s", got, recreated)
 	}
+}
+
+// recreateBranch is GitHub's merge of the branch into main, which deletes the branch, then an
+// earlier fetch that deletes the local bookmark the branch tracked, then the daemon's recreation of
+// the branch at main's head for the next change, which a second fetch brings back as an untracked
+// origin row with no local row. It answers main's head.
+func (f *branchFixture) recreateBranch() string {
+	f.t.Helper()
+	f.writeIn(f.seed, "feature.txt")
+	f.git("add", "-A")
+	f.git("commit", "--quiet", "-m", "feat: the change (#1)")
+	f.git("push", "--quiet", "origin", "main")
+	f.git("push", "--quiet", "origin", "--delete", nextBranch)
+	recreated := f.git("rev-parse", "HEAD")
+	f.inWorkspace("git", "fetch", "--remote", "origin", "--branch", nextBranch, "--branch", "main")
+	f.git("push", "--quiet", "origin", "main:refs/heads/"+nextBranch)
+	f.inWorkspace("git", "fetch", "--remote", "origin", "--branch", nextBranch, "--branch", "main")
+	return recreated
 }
 
 // An empty merged head is refused before the start fetches or runs any jj command: without the
