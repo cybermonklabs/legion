@@ -51,8 +51,9 @@ import (
 // (lockedItemWrite.meanwhile). That is the reader this table could not otherwise have: waiting is
 // proved by waiting, but what a writer does with the row it finds once it has the lock - whether
 // it decides on the row as the lock froze it, or on a row it read before it - shows only where the
-// row changed underneath it while it waited. The anchor-block backfill is driven that way, and why
-// is written at readyAnchorBlockBackfill.
+// row changed underneath it while it waited. The anchor-block backfill and the anchor artifact
+// spelling fill are driven that way, and why is written at readyAnchorBlockBackfill and
+// readyAnchorArtifactSpellingFill.
 
 // lockedItemWrite is one writer readied to run against a held owner lock.
 type lockedItemWrite struct {
@@ -110,9 +111,10 @@ func (c itemRowLockCase) writer() string { return c.file + " " + c.function }
 // itemRowLockTable is the table: the serving writers of item rows this test holds behind an owner
 // lock. Every writer the census names that takes its owner lock in a transaction of its own is
 // here - the five comment routes, the comment delete's clear, the four ask routes, the two
-// approval-request writers, the three message writers and the anchor-block backfill - and such a
-// writer added to the census is added here too, as a row of its own. A route's row names the
-// function that writes its row, which the route's handler runs (writeComment, writeAskEdit).
+// approval-request writers, the three message writers, the anchor-block backfill and the anchor
+// artifact spelling fill - and such a writer added to the census is added here too, as a row of
+// its own. A route's row names the function that writes its row, which the route's handler runs
+// (writeComment, writeAskEdit).
 // Those that write inside a transaction their caller opened rest on that caller's lock, which no
 // row here drives; the gap map (itemRowLockNoRow) names each with why, and
 // TestTheLockTablePlacesEveryWriterTheCensusNames keeps the two lists one.
@@ -214,6 +216,12 @@ var itemRowLockTable = []itemRowLockCase{
 		file:     "internal/dispatch/docs/anchor_blocks.go",
 		function: "backfillAnchorBlock",
 		ready:    readyAnchorBlockBackfill,
+	},
+	{
+		name:     "the anchor artifact spelling fill",
+		file:     "internal/dispatch/docs/anchor_blocks.go",
+		function: "respellAnchorArtifact",
+		ready:    readyAnchorArtifactSpellingFill,
 	},
 }
 
@@ -981,6 +989,80 @@ func readyAnchorBlockBackfill(t *testing.T) lockedItemWrite {
 	}
 }
 
+// readyAnchorArtifactSpellingFill drives docs.FillAnchorArtifactSpellings, the boot's one
+// rewrite of the document ids an anchor spells as only a release before migration
+// 0148_asks_anchor_artifact_id spelled them, a row at a time, under that row's owner lock
+// (respellAnchorArtifact, refs.LockItemOwner). It is driven through its function, as the
+// anchor-block backfill is, on a document service of its own whose store has one connection.
+//
+// The row it writes is an ask anchored on the issue's spec whose anchor names the spec in upper
+// case, the one row of this fixture's database the fill has to rewrite. Its read and its update
+// take no lock the holder holds, so a fill with refs.LockItemOwner deleted rewrites the row past
+// the holder and the wait fails.
+//
+// The meanwhile reads the order of the re-read, which the wait does not: the row's contract is
+// that the anchor is read under the lock, so the spelling written is that of the document the
+// row names once the lock is taken. The holder re-anchors the ask to the issue's other document,
+// spelled in upper case too, and commits, as a writer of the row's anchor would. Read under the
+// lock, the fill writes the other document's canonical id; read before it, the fill writes the
+// spec's id, which the update's guard lets through since the row still holds a legacy spelling,
+// and the ask is moved back onto the document the holder took it off.
+func readyAnchorArtifactSpellingFill(t *testing.T) lockedItemWrite {
+	t.Helper()
+	ctx := context.Background()
+	fixture := newItemRowFixture(t, testServerOptions{settle: pastTheRun}, "Anchor artifact spelling fill", "Introduction.\n\nTarget passage.\n")
+	created := dispatchRequest(t, fixture.handler, http.MethodPost, "/api/v1/issues/"+fixture.issueKey+"/asks", map[string]any{
+		"question": "Is this passage right?",
+		"anchor":   map[string]any{"artifact": "spec", "quote": backfillAnchorQuote},
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the anchored ask: status=%d body=%s", created.Code, created.Body.String())
+	}
+	askID := decodeBody[model.Ask](t, created).ID
+	other := uploadVersionsTo(t, fixture.handler, fixture.issueKey, "other.md", "Another passage.\n")
+	if _, err := fixture.database.Pool.Exec(ctx,
+		`update asks set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1`,
+		askID, strings.ToUpper(fixture.artifactID)); err != nil {
+		t.Fatalf("store the ask's document in a legacy spelling: %v", err)
+	}
+
+	service, pid := oneConnectionDocs(t, fixture.deps)
+	var rewritten int64
+	var fillErr error
+	return lockedItemWrite{
+		database: fixture.database,
+		owner:    store.IssueOwner(fixture.issueKey),
+		pid:      pid,
+		writes:   "the ask anchor it respells",
+		call: func() string {
+			rewritten, fillErr = service.FillAnchorArtifactSpellings(ctx)
+			return fmt.Sprintf("%d row(s) with error %v", rewritten, fillErr)
+		},
+		meanwhile: func(t *testing.T, holder pgx.Tx) {
+			if _, err := holder.Exec(ctx,
+				`update asks set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1`,
+				askID, strings.ToUpper(other)); err != nil {
+				t.Fatalf("re-anchor the ask to the other document while the fill waits: %v", err)
+			}
+		},
+		wrote: func(t *testing.T) {
+			if fillErr != nil {
+				t.Fatalf("run the anchor artifact spelling fill once the lock was released: %v", fillErr)
+			}
+			if rewritten != 1 {
+				t.Fatalf("the fill rewrote %d row(s), want the one ask this fixture spelled in a legacy form", rewritten)
+			}
+			if held := fixture.askAnchorArtifactID(t, askID); held != other {
+				t.Fatalf("the ask's anchor names %q, want %q, the canonical id of the document the "+
+					"holder re-anchored it to: %q is the spec's, the document the anchor named before "+
+					"the holder moved it, so the fill read the anchor before it took the row's owner "+
+					"lock and moved the ask back. Take the owner's lock (refs.LockItemOwner) first and "+
+					"re-read the anchor under it (respellAnchorArtifact).", held, other, fixture.artifactID)
+			}
+		},
+	}
+}
+
 // commentBody is the comment's stored body, read from the pool.
 func (f itemRowFixture) commentBody(t *testing.T, commentID string) string {
 	t.Helper()
@@ -1070,6 +1152,17 @@ func (f itemRowFixture) anchorBlockID(t *testing.T, commentID string) string {
 		return ""
 	}
 	return *blockID
+}
+
+// askAnchorArtifactID is the document the ask's anchor names, as its artifact_id spells it.
+func (f itemRowFixture) askAnchorArtifactID(t *testing.T, askID string) string {
+	t.Helper()
+	var artifactID string
+	if err := f.database.Pool.QueryRow(context.Background(),
+		`select anchor->>'artifact_id' from asks where id = $1`, askID).Scan(&artifactID); err != nil {
+		t.Fatalf("read the document the ask's anchor names: %v", err)
+	}
+	return artifactID
 }
 
 // oneConnectionStore opens a store of one connection onto deps' database and answers it with the

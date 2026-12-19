@@ -560,14 +560,14 @@ func (r *docsWriterRig) settledAskAndVersion() docsWriter {
 }
 
 // anchorSpelling is the one row the rewrite of the legacy document spellings writes
-// (respellAnchorArtifact, through refs.CommentAnchorSpelling's Queue and
-// queueCommentAnchorTuple). It writes no node and appends no event: the comment's node and the
-// comment.created that caused its anchored_to tuple are both there already, so the pass states
-// that tuple again - the append drops it, since nothing of it moved - and writes the canonical
-// spelling on the comment's row. Its steps are therefore the comment's owner lock, which every
-// writer of a comments row takes first (refs.LockItemOwner), the tuple append, and the comments
-// row. The tuple append writes no node, so it is graphstore's plain insert, and each of the two
-// writes is the pass's first of its table, so each is held as its table.
+// (respellAnchorArtifact, through refs.CommentAnchorSpelling's Queue). It writes no node and
+// appends no event: the comment's node and the comment.created that caused its anchored_to tuple
+// are both there already, so the pass states that tuple again - the append drops it, since
+// nothing of it moved - and writes the canonical spelling on the comment's row. Its steps are
+// therefore the comment's owner lock, which every writer of a comments row takes first
+// (refs.LockItemOwner), the tuple append, and the comments row. The tuple append writes no node,
+// so it is graphstore's plain insert, and each of the two writes is the pass's first of its
+// table, so each is held as its table.
 //
 // Each run seeds a comments row of its own, spelled in a legacy form and naming its node, and
 // puts the rewrite's record back to not done, since the run before it finished the rewrite and a

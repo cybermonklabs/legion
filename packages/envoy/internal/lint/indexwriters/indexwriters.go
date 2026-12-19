@@ -323,6 +323,13 @@ var IndexPasses = map[string]string{
 	// (refs.CommentWrite.Queue). It reads no side of a projection to mend the other and
 	// leaves alone a row that names its node.
 	"refs/comment_nodes.go#Queue": "each comments row whose node the write states, read from the row's own content, and the event that stored it",
+	// The one rewrite of the legacy document spellings in comments' anchors
+	// (docs.Service.FillAnchorArtifactSpellings, refs.RespellCommentAnchor): the canonical
+	// spelling of the document the row's anchor already names, and the anchored_to tuple the
+	// comment's create stated, restated beside it from the row's own content with the event that
+	// stored the comment as its cause, which the append drops. It reads no side of a projection to
+	// mend the other: the document does not move, and a row that names no node states no tuple.
+	"refs/comment_anchor_spelling.go#Queue": "the comments row's own anchor, author and time, the address of the document its anchor names, and the event that stored the comment",
 	// The backfill of the roles. A role, its page and the page's part_of it have no projection
 	// row, so there is no projection to read one side of: the batch's input is the roles the
 	// store census holds to a node, which a row addresses now or an event of the log ever

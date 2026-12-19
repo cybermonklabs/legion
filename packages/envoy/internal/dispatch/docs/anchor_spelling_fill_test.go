@@ -186,8 +186,8 @@ func TestTheAnchorArtifactSpellingFillCanonicalisesEveryCastableSpelling(t *test
 // that finishes counts its own beside it: the record's counts and the line the finishing pass
 // logs are the whole rewrite's, not one pass's.
 func TestTheAnchorArtifactSpellingFillCountsTheWholeRewriteAcrossAStop(t *testing.T) {
-	// Not parallel, for TestTheAnchorArtifactSpellingFillCanonicalisesEveryCastableSpelling's
-	// reason: it reads the line the rewrite logs.
+	// Not parallel: it reads the line the rewrite logs, which goes to the process's default
+	// logger (logtest.SetDefault).
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	ctx := context.Background()

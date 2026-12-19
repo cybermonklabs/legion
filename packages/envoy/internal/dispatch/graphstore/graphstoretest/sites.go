@@ -228,10 +228,10 @@ var storeWriteCallSites = map[string]string{
 	// The one rewrite of the legacy document spellings in anchors
 	// (docs.Service.FillAnchorArtifactSpellings): a comment's row is written beside the comment's
 	// anchored_to tuple, which the projection census reads a write of the anchor's artifact_id as
-	// a write of, and the tuple is stated in a call of its own name so that this writer is named
-	// apart from the comment node write in the same file (refs.CommentWrite.Queue, above). Its
-	// driver runs the fill itself, under the comment's owner lock.
-	"refs/comment_nodes.go#queueCommentAnchorTuple": "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+	// a write of (refs.CommentAnchorSpelling.Queue, in a file apart from the comment node write
+	// above so that the two are named apart). Its driver runs the fill itself, under the comment's
+	// owner lock.
+	"refs/comment_anchor_spelling.go#Queue": "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The backfill's passes over the project of every node: the nodes of the issues, documents,
 	// asks and messages that their marker does not mark, in one node write (PlanUncaused,
 	// QueueNodes) and Caused over each run of the batch's nodes of one cause (a row's own create

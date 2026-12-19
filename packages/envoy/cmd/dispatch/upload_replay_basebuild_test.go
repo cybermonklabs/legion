@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // replayInput is the replay a caller read from Dispatch: a document's text before and after one
@@ -142,13 +143,12 @@ func uniqueContents(blocks []replayBlock) map[string]string {
 func settledReplay(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, artifactID string) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Minute)
-	for {
-		time.Sleep(2 * oneAnswerSettleDelay)
+	testwait.Until(t, fmt.Sprintf("%s to owe no settlement", artifactID), func() (string, bool) {
 		// A server still settling a document of many thousands of blocks answers the quiesce hook
-		// after the hook's own wait, which then times out; the loop asks again until its deadline.
+		// after the hook's own wait, which then times out; the wait asks again until its deadline.
 		answer := p.send(t, http.MethodPost, "/api/v1/artifacts/_test/quiesce", "", asUser(dispatchTestLogin))
 		if answer.status == http.StatusGatewayTimeout && answer.code() == "TEST_HOOK_TIMEOUT" && time.Now().Before(deadline) {
-			continue
+			return "the quiesce hook timed out", false
 		}
 		if answer.status != http.StatusOK {
 			t.Fatalf("POST /api/v1/artifacts/_test/quiesce: %s, want 200", answer)
@@ -157,13 +157,11 @@ func settledReplay(t *testing.T, ctx context.Context, p *dispatchProcess, databa
 		if err := database.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
 			t.Fatalf("read whether %s owes a settlement: %v", artifactID, err)
 		}
-		if !owed {
-			return
-		}
-		if time.Now().After(deadline) {
+		if owed && time.Now().After(deadline) {
 			t.Fatalf("%s still owes a settlement after 15m", artifactID)
 		}
-	}
+		return "owed", !owed
+	})
 }
 
 // replayFindings is what a replay found against one build: each block both texts hold, once

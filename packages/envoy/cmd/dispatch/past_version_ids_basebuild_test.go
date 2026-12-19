@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // pastVersionDocument is the document the base release writes at round: a heading, two paragraphs
@@ -154,15 +155,13 @@ func storedVersionTree(t *testing.T, ctx context.Context, database *pgx.Conn, te
 func awaitStoredVersionTree(t *testing.T, ctx context.Context, database *pgx.Conn, text string) []byte {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if tree, held := storedVersionTree(t, ctx, database, text); held {
-			return tree
-		}
-		if time.Now().After(deadline) {
+	return testwait.Until(t, fmt.Sprintf("the text_trees row of %q", text), func() ([]byte, bool) {
+		tree, held := storedVersionTree(t, ctx, database, text)
+		if !held && time.Now().After(deadline) {
 			t.Fatalf("no text_trees row of %q after 30s", text)
 		}
-		time.Sleep(200 * time.Millisecond)
-	}
+		return tree, held
+	})
 }
 
 // withMarkerText is the stored tree with the first text node reading from, rewritten to read

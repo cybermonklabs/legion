@@ -50,6 +50,11 @@ var itemRowLockNoRow = map[string]map[string]string{
 			"holds it behind both owners' locks (graphcensus' " +
 			"TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows)",
 	},
+	"internal/dispatch/refs/comment_anchor_spelling.go": {
+		"Queue": "runs inside the anchor artifact spelling fill's transaction of one row, which takes " +
+			"the row's owner lock before it reads the row (docs' respellAnchorArtifact, a row of the " +
+			"lock table), so a row of its own would prove the fill's lock again",
+	},
 	"internal/dispatch/refs/comment_nodes.go": {"Queue": itemRowCallersTransaction},
 	"internal/dispatch/refs/item_blocks.go": {
 		"clearItemWindowsOwed": itemRowCallersTransaction,

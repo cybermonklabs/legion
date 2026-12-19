@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // costShape is a document and a whole-document upload over it whose pairing costs most where the
@@ -182,20 +183,17 @@ func settledAndIndexed(t *testing.T, ctx context.Context, server timedServer, ar
 	t.Helper()
 	settledReplay(t, ctx, server.process, server.database, artifactID)
 	deadline := time.Now().Add(15 * time.Minute)
-	for {
+	testwait.Until(t, fmt.Sprintf("%s to owe no block index", artifactID), func() (string, bool) {
 		var owed bool
 		if err := server.database.QueryRow(ctx, `select exists (select 1 from document_block_versions
 			where artifact_id = $1::uuid and (version is null or store_owed_at is not null))`, artifactID).Scan(&owed); err != nil {
 			t.Fatalf("read whether %s owes a block index: %v", artifactID, err)
 		}
-		if !owed {
-			return
-		}
-		if time.Now().After(deadline) {
+		if owed && time.Now().After(deadline) {
 			t.Fatalf("%s still owes a block index after 15m", artifactID)
 		}
-		time.Sleep(time.Second)
-	}
+		return "owed", !owed
+	})
 }
 
 // uploadTimes writes each shape's live text as a document under each binary, each on a server and
