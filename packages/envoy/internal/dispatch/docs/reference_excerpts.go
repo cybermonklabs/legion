@@ -661,6 +661,9 @@ func planAskPartsCounted(
 	questionReconciled bool,
 	beside model.ReferenceChanges,
 ) (model.ReferenceChanges, WriteStep, error) {
+	if err := refs.ResolveAskBlockHeld(ctx, tx, &ask); err != nil {
+		return model.ReferenceChanges{}, nil, err
+	}
 	indexing, index, err := planAskPartIndex(ctx, tx, r, ask, at)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
@@ -701,8 +704,13 @@ func planAskPartsCounted(
 // planAskReferences is planReplaceCounted for the ask's own references: the ones the text its
 // refs rows are written from cites (refs.AskIndexedText), read with the whole grammar through r
 // (refs.Reader.Mentions). An ask a document block holds writes none: its question is the
-// block's, which the document's own index holds.
+// block's, which the document's own index holds. An ask read from the database learns whether
+// its block still stands first (refs.ResolveAskBlockHeld); settlement passes the asks it matches
+// to a block of the tree it settles as held (refs.HeldByTree).
 func planAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask) (model.ReferenceChanges, WriteStep, error) {
+	if err := refs.ResolveAskBlockHeld(ctx, tx, &ask); err != nil {
+		return model.ReferenceChanges{}, nil, err
+	}
 	found := text.Refs(r.Mentions(refs.AskIndexedText(ask).Question))
 	return planReplaceCounted(ctx, tx, "ask", ask.ID, found, nil, nil)
 }
@@ -713,6 +721,9 @@ func planAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model
 // texts are read by the one rule, so an edit of an ask a document block holds moves nothing at
 // all (refs.AskText.Before).
 func planEditedAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, previous string) (model.ReferenceChanges, WriteStep, error) {
+	if err := refs.ResolveAskBlockHeld(ctx, tx, &ask); err != nil {
+		return model.ReferenceChanges{}, nil, err
+	}
 	indexed := refs.AskIndexedText(ask)
 	found := text.Refs(r.Mentions(indexed.Question))
 	moved := refs.EditedTargets(indexed.Before(previous), indexed.Question, r.Origins(), found)

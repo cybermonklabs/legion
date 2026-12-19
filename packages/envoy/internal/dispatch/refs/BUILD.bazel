@@ -87,6 +87,7 @@ go_test(
     srcs = [
         "ask_anchor_artifact_test.go",
         "ask_anchor_spelling_test.go",
+        "ask_block_held_test.go",
         "ask_blocks_test.go",
         "author_private_reads_test.go",
         "backlink_comment_blocks_cost_test.go",
@@ -144,6 +145,7 @@ go_test(
         "refs_decisions_forms_owed_test.go",
         "refs_forms_owed_test.go",
         "refs_grammar_owed_test.go",
+        "refs_one_source_indexer_oracle_test.go",
         "refs_one_source_owed_test.go",
         "refs_one_source_predicate_test.go",
         "refs_one_source_seed_test.go",

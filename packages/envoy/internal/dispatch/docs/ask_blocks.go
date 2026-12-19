@@ -977,7 +977,9 @@ func (s *Service) reconcileAskBlocks(
 			// fields that row will hold rather than read from the row, and read only if the
 			// question names a block (refs.PendingAskDocument).
 			reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.origins, refs.PendingAskDocument(ask))
-			changes, index, err := planAskReferences(ctx, tx, reader, ask)
+			// The tree this settles holds the new ask's block, which the version's block index
+			// may write after this (refs.HeldByTree).
+			changes, index, err := planAskReferences(ctx, tx, reader, refs.HeldByTree(ask))
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index new ask block: %w", err)
 			}
@@ -989,7 +991,7 @@ func (s *Service) reconcileAskBlocks(
 			// row's own insert, which this transaction has queued (createAskBlock), since every
 			// part row names its ask, and after the question's reconciliation just queued
 			// (questionReconciled).
-			changes, parts, err := planAskPartsCounted(ctx, tx, reader, ask, ask.CreatedAt, true, changes)
+			changes, parts, err := planAskPartsCounted(ctx, tx, reader, refs.HeldByTree(ask), ask.CreatedAt, true, changes)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index the parts of new ask block %s: %w", ask.ID, err)
 			}
@@ -1032,7 +1034,7 @@ func (s *Service) reconcileAskBlocks(
 			// and settles the forms queue there (questionReconciled false).
 			restoredAt := refs.AskPartsAt(ask)
 			changes, parts, err := planAskPartsCounted(ctx, tx, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, s.origins),
-				ask, restoredAt, false, model.ReferenceChanges{})
+				refs.HeldByTree(ask), restoredAt, false, model.ReferenceChanges{})
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index the parts of restored ask %s: %w", ask.ID, err)
 			}
@@ -1089,7 +1091,7 @@ func (s *Service) reconcileAskBlocks(
 			recordAskBlock(ctx, tx, artifactID, ask)
 			// The question and the parts through one reader (refs.NewReader).
 			reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, s.origins)
-			changes, index, err := planEditedAskReferences(ctx, tx, reader, ask, previous.Question)
+			changes, index, err := planEditedAskReferences(ctx, tx, reader, refs.HeldByTree(ask), previous.Question)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index reconciled ask: %w", err)
 			}
@@ -1101,7 +1103,7 @@ func (s *Service) reconcileAskBlocks(
 			// references. The parts are written after the queued update that gives the row that
 			// wording, which the row this plans from carries already (edited_at), and after the
 			// question's reconciliation queued above (questionReconciled).
-			changes, parts, err := planAskPartsCounted(ctx, tx, reader, ask, editedAt, true, changes)
+			changes, parts, err := planAskPartsCounted(ctx, tx, reader, refs.HeldByTree(ask), editedAt, true, changes)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index the parts of reconciled ask %s: %w", ask.ID, err)
 			}

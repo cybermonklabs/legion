@@ -1080,6 +1080,7 @@ go_test(
         "ask_asked_of_test.go",
         "ask_block_drop_test.go",
         "ask_block_edit_settlement_test.go",
+        "ask_block_left_test.go",
         "ask_block_mention_test.go",
         "ask_blocks_test.go",
         "ask_close_authority_test.go",

@@ -122,9 +122,9 @@ func assertRef(t *testing.T, database *store.Store, fromKind, fromID, toKind, to
 // reconciliation, with no edit and no command run: the bare issue key a comment, an ask and a
 // document write, the `#id` a message writes for a settled question block, and the short id a
 // comment writes, each stored as an edge dated the time that source's text was written, and the
-// document mention keeping the excerpt its block is cut to. The queue is empty after it. The ask
-// that writes the bare key is one no block holds; the ask a document block settles writes no edge
-// of its own, as its question's one source is the document (INFRA-7366 R2, refs.AskIndexedText).
+// document mention keeping the excerpt its block is cut to. The queue is empty after it. Both asks
+// write the bare key: the one no block holds, and the one q1 settles, whose block the spec's block
+// index does not hold (INFRA-7366 R2, refs.AskBlockHeld), so the key keeps one source.
 func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -196,8 +196,15 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	assertRef(t, database, "comment", comment, "ask", ask, refsGrammarWritten)
 	assertRef(t, database, "message", message, "ask", ask, refsGrammarWritten)
 	assertRef(t, database, "ask", standing, "issue", "CORE-2", refsGrammarWritten)
-	if refs := refsFrom(t, database, "ask", ask); len(refs) != 0 {
-		t.Fatalf("the ask block q1 settles has the edges %#v, want none: the document is its question's one source", refs)
+	// The ask q1 settles writes its question's edge as well: the spec's block index, as a build
+	// with no block index left it, holds no block q1 (refs.AskBlockHeld), and the spec's text does
+	// not write CORE-2, so the ask is the key's one source. The rule that read any block id as held
+	// left CORE-2 with no source at all here.
+	assertRef(t, database, "ask", ask, "issue", "CORE-2", refsGrammarWritten)
+	for _, ref := range refsFrom(t, database, "artifact", spec) {
+		if ref.ToKind == "issue" && ref.ToID == "CORE-2" {
+			t.Fatalf("the spec has an edge to CORE-2, which its text does not write")
+		}
 	}
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
 	holder := holderOf(t, service, notes, "CORE-2")

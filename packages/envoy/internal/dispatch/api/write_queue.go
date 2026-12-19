@@ -107,6 +107,9 @@ func (s *server) queueLoggedEventOn(
 // question the document's own index holds.
 func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
+	if err := refs.ResolveAskBlockHeld(ctx, tx, &ask); err != nil {
+		return model.ReferenceChanges{}, err
+	}
 	document := refs.PendingAskDocument(ask)
 	reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.Origins, document)
 	located := reader.Mentions(refs.AskIndexedText(ask).Question)

@@ -43,16 +43,18 @@ func steppingClock(step time.Duration) clock.Clock {
 // seedCorpus writes, in tx, a text of each kind the one source seed owes and one beside it it
 // must pass over, and answers the rows it owes, the rows its pre-filter holds for and it parses
 // without owing them, and the rows only the one-statement seed it replaced owed, each as
-// "kind id" in kind then id order. It owes every ask a document block holds; every document whose
-// latest version holds `:::` and an `answer=` or a `selected=`; and every comment, ask, issue
-// message and document whose code (a code span, a tilde fence, a tab or four spaces at a line's
-// start past its containers' markers, a block quote's among them, an ask's option read part by
-// part) holds a bare key. It parses and does not owe a comment and an ask that write a code span
-// and a key in prose beside it, the control that the parse, not the pre-filter, decides. It passes
-// over a comment, an ask and a document with no marker, a direct message holding code, which no
-// index reads, a document with no markdown version, and a document whose earlier version holds
-// code where its latest does not, since the drain indexes the latest. The old seed owed the two it
-// parses, and a comment with code and no key and one with four spaces mid-line besides.
+// "kind id" in kind then id order. It owes every ask whose block its document's block index holds;
+// every document whose latest version holds `:::` and an `answer=` or a `selected=`; and every
+// comment, ask, issue message and document whose code (a code span, a tilde fence, a tab or four
+// spaces at a line's start past its containers' markers, a block quote's among them, an ask's
+// option read part by part) holds a bare key. It parses and does not owe a comment and an ask that
+// write a code span and a key in prose beside it, the control that the parse, not the pre-filter,
+// decides, nor a block ask whose block left its document and whose question holds no code, which
+// both rules read whole. It passes over a comment, an ask and a document with no marker, a direct
+// message holding code, which no index reads, a document with no markdown version, and a document
+// whose earlier version holds code where its latest does not, since the drain indexes the latest.
+// The old seed owed the three it parses, and a comment with code and no key and one with four
+// spaces mid-line besides.
 func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 	t.Helper()
 	ctx := context.Background()
@@ -89,6 +91,12 @@ func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 	held := id("block ask", `
 		insert into asks (issue_key, author, question, block_id, block_artifact_id)
 		values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which way for CORE-1?', 'q1', $1) returning id::text`, answered)
+	execAll(t, tx, []any{answered}, `
+		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+		values ($1::uuid, 'q1', $1::text || '#q1', 'ask', '', 'Which way?', 2, now())`)
+	left := id("block ask whose block left", `
+		insert into asks (issue_key, author, question, block_id, block_artifact_id)
+		values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which way for CORE-1 now?', 'q2', $1) returning id::text`, answered)
 	codeQuestion := id("code question", `insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"session","id":"s1"}', $1) returning id::text`, "Run `CORE-1`?")
 	codeOption := id("code option", `
 		insert into asks (issue_key, author, question, options)
@@ -111,7 +119,7 @@ func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 		"message " + spannedMessage,
 	}
 	slices.Sort(want)
-	parsedOnly = []string{"ask " + proseAsk, "comment " + proseBeside}
+	parsedOnly = []string{"ask " + left, "ask " + proseAsk, "comment " + proseBeside}
 	slices.Sort(parsedOnly)
 	onlyOld = []string{"comment " + codeNoKey, "comment " + midLine}
 	slices.Sort(onlyOld)
@@ -147,8 +155,9 @@ func seedInBatches(t *testing.T, tx pgx.Tx, limit int, clk clock.Clock) []OneSou
 
 // The batched seed owes exactly the corpus's own list of rows (seedCorpus) whatever its batch
 // size: one source a batch, two, three, or more than any kind holds. Its pre-filter holds for
-// those and two more, a comment and an ask whose key stands in prose beside a code span, which it
-// parses and does not owe: the control that the parse decides. The one-statement seed this one
+// those and three more, a comment and an ask whose key stands in prose beside a code span and a
+// block ask whose block left its document, which it parses and does not owe: the control that the
+// parse decides. The one-statement seed this one
 // replaced (unbatchedOneSourceSeed) owed every one of those and two more besides, texts whose
 // edges the rule does not move. Each batch reads one kind, in the cursor's order (ask, comment,
 // message, artifact), and the batch that reads a kind to its end says so; the last says the seed

@@ -310,16 +310,22 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 		answers = append(answers, wording.answerText)
 		// The restored ask as the row leaves it: its restored wording, the answer the decision
 		// was given on, which the restore leaves as it is, and the block a document holds it as,
-		// which the plan read with the wording (decidedWordingPlan). The block decides what each
-		// of the ask's own indexes reads of that text (refs.AskIndexedText): a decided wording
-		// restored into a block ask is the block's question, which the document indexes, so the
-		// ask writes no reference of its own and only its answer's part pairs links.
+		// which the plan read with the wording (decidedWordingPlan). Whether that document still
+		// holds the block decides what each of the ask's own indexes reads of that text
+		// (refs.AskIndexedText, refs.ResolveAskBlockHeld): a decided wording restored into a block
+		// the document holds is the block's question, which the document indexes, so the ask
+		// writes no reference of its own and only its answer's part pairs links; one whose block
+		// a person took out of the document is read whole.
 		ask := model.Ask{
-			ID:       wording.ask,
-			BlockID:  wording.block,
-			Question: wording.wording.Question,
-			Options:  wording.wording.Options,
-			Answer:   wording.answer,
+			ID:              wording.ask,
+			BlockID:         wording.block,
+			BlockArtifactID: wording.document,
+			Question:        wording.wording.Question,
+			Options:         wording.wording.Options,
+			Answer:          wording.answer,
+		}
+		if err := refs.ResolveAskBlockHeld(ctx, tx, &ask); err != nil {
+			return nil, err
 		}
 		// The question and the parts of the restored ask through one reader, which holds what
 		// the database answered for the first of them and resolves their short ids for the ask's

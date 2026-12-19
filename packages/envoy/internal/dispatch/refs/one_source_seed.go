@@ -50,8 +50,10 @@ import (
 //     tests DocumentIndexed makes before it scans any block. Any reference written in an opener's
 //     answer moves, an address included, so it is not narrowed by a token.
 //
-// An ask a document block holds (block_id) is owed whatever its text: the release before indexed
-// its question and options as the ask's own edges beside the document's (AskIndexedText).
+// An ask whose block its document still holds (askBlockHeldSQL) is owed whatever its text: the
+// release before indexed its question and options as the ask's own edges beside the document's
+// (AskIndexedText). An ask whose block has left its document is read whole by both rules, so only
+// its code can move its edges, and it is parsed as any other ask is.
 // kept for one release: one-source-ref-repair
 const (
 	OneSourceCodeMarker     = "'`|(^|\\n)\\ufeff?([ \\t>*+.)0-9-]|\\[\\^[^]\\n]*\\]:)*( {4}|\\t|~~~)'"
@@ -112,10 +114,10 @@ const oneSourceTextColumns = `case when c.candidate then b.%s end, null::jsonb, 
 // artifact with no markdown version owes nothing.
 var oneSourceSeedKinds = map[string]oneSourceSeedKind{
 	"ask": oneSourceSeedRead(
-		`select id, block_id, question, options, answer from asks %s order by id limit $1`,
+		`select id, block_id, block_artifact_id, question, options, answer from asks %s order by id limit $1`,
 		OneSourceAskOwed,
 		`case when c.candidate then b.question end, case when c.candidate then coalesce(b.options, '[]'::jsonb) end,
-		 case when c.candidate then b.answer end, b.block_id is not null`),
+		 case when c.candidate then b.answer end, coalesce(`+askBlockHeldSQL("b")+`, false)`),
 	"comment": oneSourceSeedRead(
 		`select id, body from comments %s order by id limit $1`,
 		OneSourceCodeOwed("body"),
@@ -145,7 +147,7 @@ const oweOneSourceQuery = `
 
 // oneSourceCandidate is a source a batch's pre-filter holds for, with the columns its text is
 // parsed from (oneSourceSeedRead). unparsed is that the source is owed whatever its text: an ask
-// a document block holds, and a document that can hold an old ask opener's answer.
+// whose block its document still holds, and a document that can hold an old ask opener's answer.
 type oneSourceCandidate struct {
 	id              string
 	text            string
@@ -206,11 +208,12 @@ func OneSourceCodeRuleMoves(body string, origins text.Origins) (bool, error) {
 }
 
 // oneSourceMoves reports whether this build's rule moves an edge of the candidate, a source of
-// kind. An ask a document block holds and a document that can hold an old ask opener's answer are
-// owed unparsed (oneSourceCandidate.unparsed): the rule before indexed the first's question and
-// options as its own edges, which this one leaves to the document (AskIndexedText), and every
-// reference in the second's answer moves, an address included (DocumentIndexed). Any other text
-// is owed where the code rule moves an edge of it (OneSourceCodeRuleMoves); an ask is read part
+// kind. An ask whose block its document still holds and a document that can hold an old ask
+// opener's answer are owed unparsed (oneSourceCandidate.unparsed): the rule before indexed the
+// first's question and options as its own edges, which this one leaves to the document
+// (AskIndexedText), and every reference in the second's answer moves, an address included
+// (DocumentIndexed). Any other text is owed where the code rule moves an edge of it
+// (OneSourceCodeRuleMoves), an ask whose block left its document among them; an ask is read part
 // by part, as its index reads it (AskParts).
 func oneSourceMoves(origins text.Origins, kind string, candidate oneSourceCandidate) (bool, error) {
 	if candidate.unparsed {

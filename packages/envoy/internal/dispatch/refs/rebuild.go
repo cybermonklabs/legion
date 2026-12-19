@@ -381,10 +381,11 @@ func sourceRead(kind, id string) (string, error) {
 		return `select markdown, authors->0, created_at from artifact_versions
 			where artifact_id = $1::uuid and markdown is not null order by number desc limit 1`, nil
 	case "ask":
-		// AskIndexedText's rule in SQL: an ask a document block holds writes no refs rows of its
-		// own, so its text is empty here and its question is the document's to index.
-		return `select case when block_id is null then question else '' end, author, coalesce(edited_at, created_at)
-			from asks where id = $1::uuid`, nil
+		// AskIndexedText's rule in SQL (askBlockHeldSQL): an ask a document block holds writes no
+		// refs rows of its own, so its text is empty here and its question is the document's to
+		// index; an ask whose block has left its document is read whole again.
+		return `select case when ` + askBlockHeldSQL("a") + ` then '' else a.question end, a.author, coalesce(a.edited_at, a.created_at)
+			from asks a where a.id = $1::uuid`, nil
 	case "comment":
 		return `select body, author, coalesce(edited_at, created_at) from comments where id = $1::uuid`, nil
 	case "message":
