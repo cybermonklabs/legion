@@ -1849,13 +1849,16 @@ func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.
 		// more, and a written one learns whether its key is still its own. A transaction with no
 		// transaction id wrote nothing, and is not asked further. The locks are this backend's,
 		// which are this transaction's: a backend runs one transaction, and its locks end with it.
+		// The rows' insert takes its table's lock as the statement starts, whatever it inserts, so
+		// that table is no sign of a write.
 		var wrote, marked bool
 		if err := tx.QueryRow(ctx, `
 			with wrote as (
 				select txid_current_if_assigned() is not null and exists (
 					select 1 from pg_locks l join pg_class c on c.oid = l.relation
 					where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.mode = 'RowExclusiveLock'
-					  and c.relkind in ('r', 'p') and c.oid not in ('request_keys'::regclass, 'request_key_steps'::regclass)
+					  and c.relkind in ('r', 'p')
+					  and c.oid not in ('request_keys'::regclass, 'request_key_steps'::regclass, 'writing_check_events'::regclass)
 				) as yes
 			), marked as (
 				update request_keys set committed_at = coalesce(committed_at, now())

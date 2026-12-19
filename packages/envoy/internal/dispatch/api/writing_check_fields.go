@@ -57,6 +57,7 @@ var (
 	// comments, messages, documents and check results, and no other kind of text.
 	markNotAKind     = proseMark{why: "text of a kind the writing check does not read: it reads asks, issues, comments, messages, documents and check results"}
 	markRatingReason = proseMark{why: "a retro's reason for its rating of the plan its issue ran, which is not a kind of text the writing check reads"}
+	markTestFixture  = proseMark{why: "a test hook's fixture text, which only a test sends and no person reads as a write"}
 )
 
 // rawAs is the mark of a json.RawMessage member that holds an object of type T, whose own members
@@ -94,7 +95,8 @@ var proseRegistry = map[reflect.Type]map[string]proseMark{
 		"title": markProse, "components": rawAs[issueComponentsInput](),
 		"status": markEnum, "labels": markName, "labels_add": markName, "priority": markRawPayload,
 		"route": markPerson, "assignee": markPerson, "parent": markIdentifier,
-		"blocked_by": markIdentifier, "needs": markIdentifier, "repo": markConfig, "advances": markIdentifier, "due_date": markTime,
+		"blocked_by": markIdentifier, "needs": markIdentifier, "needs_add": markIdentifier, "needs_remove": markIdentifier,
+		"repo": markConfig, "advances": markIdentifier, "due_date": markTime,
 	},
 	reflect.TypeFor[issueComponentsInput]():    {"reason": markProse, "mode": markEnum, "ids": markIdentifier},
 	reflect.TypeFor[rankInput]():               {"before": markIdentifier, "after": markIdentifier},
@@ -104,8 +106,8 @@ var proseRegistry = map[reflect.Type]map[string]proseMark{
 	reflect.TypeFor[statusChangeInput]():       {"status": markEnum},
 	reflect.TypeFor[issueRoleHolder]():         {"role": markEnum, "session": markPerson},
 	reflect.TypeFor[issueRoleHolderSetEntry](): {"role": markEnum, "session": markPerson, "claim": markIdentifier},
-	reflect.TypeFor[createHandoffInput]():      {"body": markHandoff},
-	reflect.TypeFor[createHandoffV2Input]():    {"phase": markEnum, "body": markHandoff},
+	reflect.TypeFor[createHandoffInput]():      {"body": markHandoff, "step_session": markPerson},
+	reflect.TypeFor[createHandoffV2Input]():    {"phase": markEnum, "body": markHandoff, "step_session": markPerson},
 	reflect.TypeFor[stepIdentityInput](): {
 		"task": markIdentifier, "kind": markEnum, "role": markIdentifier, "type": markIdentifier,
 		"agent": markName,
@@ -313,6 +315,11 @@ var proseRegistry = map[reflect.Type]map[string]proseMark{
 	// Test hooks.
 	reflect.TypeFor[holdPersistenceInput](): {"duration": markTime},
 	reflect.TypeFor[slowWriteInput]():       {"method": markEnum, "path": markConfig},
+	reflect.TypeFor[blockCutInput]():        {"block_id": markIdentifier, "excerpt": markTestFixture, "text": markTestFixture},
+	reflect.TypeFor[storedVersionInput]():   {"markdown": markTestFixture, "task_progress": markEnum},
+	reflect.TypeFor[githubAgeInput](): {
+		"kind": markEnum, "repository": markConfig, "github_user_id": markIdentifier, "person": markPerson,
+	},
 }
 
 // artifactUploadFormValues marks the form values a multipart artifact upload reads
