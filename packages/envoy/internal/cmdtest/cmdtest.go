@@ -368,12 +368,14 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 	// returns, then end any compiler or linker left in the owned process group.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	timingStart := time.Now()
 	err := cmd.Start()
 	if err == nil {
 		pid := cmd.Process.Pid
 		err = cmd.Wait()
 		procgroup.KillLeft(pid)
 	}
+	fmt.Fprintf(os.Stderr, "cmdtest-timing: build %s start=%d end=%d seconds=%.1f ok=%t\n", c.Name, timingStart.UnixMilli(), time.Now().UnixMilli(), time.Since(timingStart).Seconds(), err == nil)
 	if err != nil && ctx.Err() != nil {
 		err = fmt.Errorf("build canceled: %w", ctx.Err())
 	}
