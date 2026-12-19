@@ -432,11 +432,37 @@ func TestMeaningFillPausePausesARunningFill(t *testing.T) {
 	rig.expectChanged("pause on a paused fill", rig.run("pause"), paused, paused)
 }
 
-// A blank `--backup-ref`, the empty one among them, is refused before the command reads or writes
-// the row: it answers while another transaction holds the row's lock, and prints no row, since it
-// read none. The control: under the same lock the same command with a reference has its own
-// backend queue behind it, so a command that reached the row could not have answered, and it
-// succeeds once the lock is let go.
+// A --backup-ref whose value starts with "-", which Go's flag package would take as the value
+// (`--backup-ref -h` would record "-h" and start the fill), and a second --backup-ref, which would
+// replace the first, are usage errors: exit 2, no row printed, and the row unchanged. The control:
+// the same command with one reference that reads as no flag succeeds from the same row.
+func TestMeaningFillRefusesABackupRefThatReadsAsAFlagOrComesTwice(t *testing.T) {
+	t.Parallel()
+	rig := newMeaningFillRig(t)
+	rig.set(awaitingBackup)
+	for _, args := range [][]string{
+		{"resume", "--backup-ref", "-h"},
+		{"resume", "--backup-ref", "--help"},
+		{"resume", "--backup-ref", "--backup-ref=snapshot-1"},
+		{"resume", "--backup-ref=-x"},
+		{"resume", "--backup-ref", "snapshot-1", "--backup-ref", "snapshot-2"},
+	} {
+		run := rig.run(args...)
+		if run.code != 2 || run.stdout != "" || !strings.Contains(run.stderr, "invalid value") ||
+			!strings.Contains(run.stderr, "usage: envoy-dispatch meaning-fill") {
+			t.Errorf("meaning-fill %v: %v, want exit 2, no row, and the refused value with the usage", args, run)
+		}
+		rig.expect(fmt.Sprintf("meaning-fill %v", args), awaitingBackup)
+	}
+	rig.expectChanged("the control, resume with one --backup-ref that reads as no flag",
+		rig.run("resume", "--backup-ref", "snapshot-1"), awaitingBackup, startedWith("snapshot-1"))
+}
+
+// A blank `--backup-ref`, the empty one among them, is refused before the command locks or writes
+// the row: it answers while another transaction holds the row's lock, and prints no row. The
+// control: under the same lock the same command with a reference has its own backend queue behind
+// it, so a command that reached the row's lock could not have answered, and it succeeds once the
+// lock is let go.
 func TestMeaningFillRefusesABlankBackupRefBeforeAnyWrite(t *testing.T) {
 	t.Parallel()
 	rig := newMeaningFillRig(t)

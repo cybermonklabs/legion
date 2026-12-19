@@ -26,14 +26,15 @@ database DATABASE_URL names. It migrates nothing and writes no other row.
   resume --backup-ref <backup identifier and time>
             the first start: records the backup the fill starts after and unpauses the fill, in
             one statement. Refused unless the fill is paused and records no backup: a recorded
-            reference is never overwritten, not even by the same value.
+            reference is never overwritten, not even by the same value. --backup-ref is given
+            once, and its value may not start with "-", which reads as a flag.
   resume    the resume after a pause: unpauses a fill that records a backup or requires none.
             Refused when the fill requires a backup and records none.
   pause     pauses the paced fill and each partition's first graph build. A batch stops at its
             next boundary; a concurrent index build already sent runs to its end.
 
-resume and pause print the row before and after the change, and a refusal by the row prints the
-row it found.
+resume and pause lock the row first, so they wait for a fill batch under way to commit. They print
+the row before and after the change, and a refusal by the row prints the row it found.
 
 Exit 0 when the read or the change was made; 1 when resume was refused, naming the state it found
 and the next step, or a blank --backup-ref, with nothing written; 2 when it could not run (an
@@ -58,9 +59,9 @@ func meaningFill(ctx context.Context, args []string, databaseURL string, out, er
 	flags := flag.NewFlagSet("meaning-fill "+operation, flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	flags.Usage = func() { fmt.Fprint(errOut, meaningFillUsage) }
-	var backupRef string
+	var backupRef backupRefFlag
 	if operation == "resume" {
-		flags.StringVar(&backupRef, "backup-ref", "", "the backup the fill starts after: its identifier and time")
+		flags.Var(&backupRef, "backup-ref", "the backup the fill starts after: its identifier and time")
 	}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -74,8 +75,7 @@ func meaningFill(ctx context.Context, args []string, databaseURL string, out, er
 	}
 	// A --backup-ref given empty is a first start with a blank reference, which the store refuses,
 	// and never the resume after a pause.
-	recordBackup := false
-	flags.Visit(func(given *flag.Flag) { recordBackup = recordBackup || given.Name == "backup-ref" })
+	recordBackup := backupRef.given
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(errOut, "meaning-fill: DATABASE_URL is required")
 		return 2
@@ -102,11 +102,11 @@ func meaningFill(ctx context.Context, args []string, databaseURL string, out, er
 	case operation == "pause":
 		change, err = database.PauseMeaningVectorsFill(ctx)
 	case recordBackup:
-		change, err = database.RecordBackupAndResumeMeaningVectorsFill(ctx, backupRef)
+		change, err = database.RecordBackupAndResumeMeaningVectorsFill(ctx, backupRef.value)
 	default:
 		change, err = database.ResumeMeaningVectorsFill(ctx)
 	}
-	if refusal := meaningFillRefusal(change.Before, backupRef, err); refusal != "" {
+	if refusal := meaningFillRefusal(change.Before, backupRef.value, err); refusal != "" {
 		if !errors.Is(err, store.ErrMeaningVectorsFillBackupRefBlank) {
 			writeMeaningFillRow(out, "found ", change.Before)
 		}
@@ -121,6 +121,28 @@ func meaningFill(ctx context.Context, args []string, databaseURL string, out, er
 	writeMeaningFillRow(out, "after ", change.After)
 	fmt.Fprintf(out, "meaning-fill: %s\n", meaningFillState(change.After))
 	return 0
+}
+
+// backupRefFlag is --backup-ref. Go's flag package takes the argument after a flag as its value even
+// when it starts with "-", so `resume --backup-ref -h` would record "-h" as the backup and start the
+// fill; a value that starts with "-" is refused as a usage error instead, and so is a second
+// --backup-ref, which would otherwise replace the first without a word.
+type backupRefFlag struct {
+	value string
+	given bool
+}
+
+func (f *backupRefFlag) String() string { return f.value }
+
+func (f *backupRefFlag) Set(value string) error {
+	switch {
+	case f.given:
+		return errors.New("--backup-ref is given more than once; give it once")
+	case strings.HasPrefix(value, "-"):
+		return errors.New(`the value starts with "-", which reads as a flag; give the backup's identifier and time`)
+	}
+	f.value, f.given = value, true
+	return nil
 }
 
 // meaningFillFirstStart is the next step of a fill that requires a backup and records none.
