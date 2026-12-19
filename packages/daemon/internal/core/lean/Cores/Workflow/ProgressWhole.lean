@@ -1,13 +1,15 @@
 import Cores.Workflow.Progress
 
 /-!
-# Progress over every fact and every run, from its three parts
+# The invariant over a fact's acts and its close, for any step function
 
-`fact_keeps_progress_of` puts the parts of `Progress.lean` together for any step function: every event keeps the
-invariant within a fact (`AllEventsKeep`), every write of the engine does (`WriteKeeps`), and the close leaves a next
-move for each open task (`CloseProgress`). The close (`closeFact`, `Fact.lean`) is the `Settle`, the engine's acts at
-the end of its apply, then `AgentAvailable`; its acts meet the same contract as a fact's. `run_keeps_progress_of`
-carries it over a run of facts.
+The parts of guarantee 1 (`ProgressStated.lean`) that read no `Kept`: every event keeps the invariant within a fact
+(`AllEventsKeep`, and `allEventsKeep_step` for the copy's `step` from each kind it reads), so with every write of the
+engine (`WriteKeeps`) a fact's acts keep it (`acts_keep`), and so does its close (`close_inv`): the `Settle`, the
+engine's acts at the end of its apply, then `AgentAvailable` (`closeFact`, `Fact.lean`), whose acts meet the same
+contract as a fact's. `CloseProgress` is the close's next move without `Kept`, which `ProgressCloseCx` refutes; the
+guarantee's close part is `Close.CloseProgressKept` (`ProgressCloseWhole.lean`), and `ProgressFact.lean` puts the
+parts together.
 -/
 
 namespace Workflow
@@ -71,52 +73,8 @@ theorem close_inv {stepFn : State → Event → State × List Effect} (hE : AllE
   rw [pendAfter_agentAvailable] at a3
   exact a3
 
-/-- **Progress over a fact**, from its three parts, for any step function. -/
-theorem fact_keeps_progress_of {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn)
-    (hW : WriteKeeps) (hC : CloseProgress stepFn) : FactKeepsProgress stepFn := by
-  intro reaches s acts «at» mid h hF hR
-  obtain ⟨h', hc⟩ := acts_keep hE hW acts s [] h hF
-  have hI := close_inv hE hW (runActs stepFn s acts) «at» mid h' hc
-  exact ⟨hI, hC reaches (runActs stepFn s acts) «at» mid h' hI hc hR⟩
-
-/-- **Progress over a run**, from progress over a fact. -/
-theorem run_keeps_progress_of {stepFn : State → Event → State × List Effect} (hF : FactKeepsProgress stepFn) :
-    RunKeepsProgress stepFn := by
-  have keep : ∀ (reaches : Notice → Prop) (facts : List (List Act × Core.Time × List Act)) (s : State), Inv s →
-      FactsOK stepFn s facts → ∀ k, k ≤ facts.length →
-        Inv (runFacts stepFn s (facts.take k)) ∧
-          (0 < k → (∀ t n, NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
-            Progressing reaches (runFacts stepFn s (facts.take k))) := by
-    intro reaches facts
-    induction facts with
-    | nil =>
-      intro s h _ k hk
-      have : k = 0 := by simpa using hk
-      subst this
-      exact ⟨h, fun h0 => absurd h0 (Nat.lt_irrefl 0)⟩
-    | cons f facts ih =>
-      intro s h hok k hk
-      obtain ⟨acts, «at», mid⟩ := f
-      obtain ⟨hF1, hrest⟩ := hok
-      cases k with
-      | zero => exact ⟨h, fun h0 => absurd h0 (Nat.lt_irrefl 0)⟩
-      | succ k =>
-        have hk' : k ≤ facts.length := by simpa using hk
-        have step1 : Inv (factOf stepFn s acts «at» mid) :=
-          (hF (fun _ => True) s acts «at» mid h hF1 (fun _ _ _ => trivial)).1
-        obtain ⟨hI, hP⟩ := ih (factOf stepFn s acts «at» mid) step1 hrest k hk'
-        refine ⟨by simpa [runFacts] using hI, fun _ hR => ?_⟩
-        cases k with
-        | zero =>
-          have := (hF reaches s acts «at» mid h hF1 (by simpa [runFacts] using hR)).2
-          simpa [runFacts] using this
-        | succ k =>
-          simpa [runFacts] using hP (Nat.succ_pos k) (by simpa [runFacts] using hR)
-  intro reaches s facts h hok k hk hle hR
-  exact ((keep reaches facts s h hok k hle).2 hk hR)
-
 /-- The copy's `step` keeps the invariant at every event where it keeps it at each kind the step reads; any other event
-changes nothing (`Step.lean:928-939`). -/
+changes nothing (`Step.lean:1024-1035`). -/
 theorem allEventsKeep_step (hR : EventKeeps step EventReport) (hD : EventKeeps step EventDelivered)
     (hP : EventKeeps step EventPullRequest) (hA : EventKeeps step EventAgentAvailable)
     (hW : EventKeeps step EventAwaitAgent) (hS : EventKeeps step EventSettle)
@@ -148,9 +106,5 @@ theorem allEventsKeep_step (hR : EventKeeps step EventReport) (hD : EventKeeps s
 end Progress
 end Workflow
 
-/-- info: 'Workflow.Progress.fact_keeps_progress_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.fact_keeps_progress_of
-/-- info: 'Workflow.Progress.run_keeps_progress_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.run_keeps_progress_of
 /-- info: 'Workflow.Progress.allEventsKeep_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.allEventsKeep_step
