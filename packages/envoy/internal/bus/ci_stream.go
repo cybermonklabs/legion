@@ -4,22 +4,36 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/sjawhar/envoy/topology"
 )
 
-// CIStreamState is what one STREAM.INFO reads of topology.CIEventsStream: the first sequence it still
-// holds and its publish time, the last it stored and its publish time, and its epoch.
-type CIStreamState struct {
+// StreamConfig is the notification stream as this binary creates it (streamCfg), before a
+// deployment's replica count and byte limit: a test that makes the stream itself takes it, so its
+// copy stores exactly the subjects, and keeps messages for exactly the retention, the deployed
+// stream does. Each call returns fresh values.
+func StreamConfig() nats.StreamConfig {
+	cfg := *streamCfg
+	cfg.Subjects = slices.Clone(streamCfg.Subjects)
+	return cfg
+}
+
+// NotificationStreamState is what one STREAM.INFO reads of the notification stream (Stream): the
+// first sequence it still holds and the last it stored, with their publish times, its epoch, and
+// the server's clock when it answered.
+type NotificationStreamState struct {
 	FirstSeq, LastSeq   uint64
 	FirstTime, LastTime time.Time
 	// Epoch is the stream's created time in microseconds since the Unix epoch (StreamEpoch), the one
 	// canonical value every sequence Dispatch keeps or compares is stored with: a stream created
 	// again starts its sequences again.
 	Epoch int64
+	// Now is the server's time when it gathered the answer (its ts), the clock the CI intake's gap
+	// check measures a message's age by, since the server's MaxAge removes a message by that clock.
+	Now time.Time
 }
 
 // StreamEpoch is the canonical epoch of a stream created at created: microseconds since the Unix
@@ -28,15 +42,16 @@ type CIStreamState struct {
 // boundary_epoch, a replay's id), never as a time.
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
 
-// CIStreamInfo reads topology.CIEventsStream's state with one STREAM.INFO, within ctx's bound, on a
-// subject Dispatch's grant holds ($JS.API.STREAM.INFO.ENVOY_CI_EVENTS).
-func (c *Client) CIStreamInfo(ctx context.Context) (CIStreamState, error) {
-	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+topology.CIEventsStream, nil)
+// NotificationStreamInfo reads the notification stream's state with one STREAM.INFO, within ctx's
+// bound, on a subject Dispatch's grant holds ($JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS).
+func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStreamState, error) {
+	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+Stream, nil)
 	if err != nil {
-		return CIStreamState{}, err
+		return NotificationStreamState{}, err
 	}
 	var response struct {
 		Created time.Time `json:"created"`
+		Now     time.Time `json:"ts"`
 		State   struct {
 			FirstSeq  uint64    `json:"first_seq"`
 			FirstTime time.Time `json:"first_ts"`
@@ -46,14 +61,53 @@ func (c *Client) CIStreamInfo(ctx context.Context) (CIStreamState, error) {
 		Error *jetstream.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return CIStreamState{}, fmt.Errorf("bus: read the info of %s: %w", topology.CIEventsStream, err)
+		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, err)
 	}
 	if response.Error != nil {
-		return CIStreamState{}, fmt.Errorf("bus: read the info of %s: %w", topology.CIEventsStream, response.Error)
+		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, response.Error)
 	}
-	return CIStreamState{
+	return NotificationStreamState{
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
-		Epoch: StreamEpoch(response.Created),
+		Epoch: StreamEpoch(response.Created), Now: response.Now,
 	}, nil
+}
+
+// FirstStoredAfter reads, for each of filters, the first message the notification stream holds
+// under it at a sequence above seq, with one STREAM.MSG.GET each (next_by_subj, from seq + 1, on
+// $JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS, which Dispatch's grant holds), each within ctx's
+// bound, and answers the earliest publish time among them; found is false where the stream holds
+// none under any filter above seq.
+func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []string) (published time.Time, found bool, err error) {
+	for _, filter := range filters {
+		request, err := json.Marshal(struct {
+			Seq      uint64 `json:"seq"`
+			NextFor  string `json:"next_by_subj"`
+			NoHeader bool   `json:"no_hdr"`
+		}{Seq: seq + 1, NextFor: filter, NoHeader: true})
+		if err != nil {
+			return time.Time{}, false, err
+		}
+		reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.MSG.GET."+Stream, request)
+		if err != nil {
+			return time.Time{}, false, err
+		}
+		var response struct {
+			Message *struct {
+				Time time.Time `json:"time"`
+			} `json:"message"`
+			Error *jetstream.APIError `json:"error"`
+		}
+		if err := json.Unmarshal(reply.Data, &response); err != nil {
+			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, err)
+		}
+		switch {
+		case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
+		case response.Error != nil:
+			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, response.Error)
+		case response.Message != nil && (!found || response.Message.Time.Before(published)):
+			published, found = response.Message.Time, true
+		}
+	}
+	return published, found, nil
 }

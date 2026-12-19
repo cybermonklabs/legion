@@ -67,8 +67,8 @@ func DispatchDurables() []string {
 }
 
 // DispatchPermissions is the grant of Dispatch's one NATS user, which envoy-dispatch and the
-// envoy-listener beside it share (natsgrant.Dispatch). It denies GitHub's lane and keeps Dispatch's
-// lane and the CI lane open.
+// envoy-listener beside it share (natsgrant.Dispatch). It keeps Dispatch's lane, GitHub's lane and
+// the CI lane open, and denies the listener's resume lane alone.
 func DispatchPermissions(machineID string) Permissions {
 	return rules(natsgrant.Dispatch(machineID))
 }

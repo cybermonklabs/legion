@@ -13,6 +13,9 @@ import (
 // GithubCheckRun is the GitHub event of a check run.
 const GithubCheckRun = "check_run"
 
+// GithubCheckSuite is the GitHub event of a check suite.
+const GithubCheckSuite = "check_suite"
+
 // githubCIToken is the kind token of the GitHub lane's CI subjects,
 // notifications.github.<owner>.<repo>.ci.…, which Dispatch's durable dispatch-ci reads.
 const githubCIToken = "ci"
@@ -27,6 +30,25 @@ const GithubCIRepair = "repair"
 // lane makes them (GithubRepositoryPrefix).
 func GithubCIRepairSubject(owner, repo string) string {
 	return GithubSubject(owner, repo, githubCIToken) + "." + GithubCIRepair
+}
+
+// dispatchCIEvents are the GitHub events whose CI copies Dispatch's durable dispatch-ci reads: the
+// kinds its CI record handles or parks for a handler (DispatchCIFilterSubjects). A copy of any other
+// event (status, merge_group, a pull request's queue actions) never reaches the durable, so the
+// change that adds a handler for one adds its event here.
+var dispatchCIEvents = []string{GithubWorkflowJob, GithubWorkflowRun, GithubCheckRun, GithubCheckSuite}
+
+// DispatchCIFilterSubjects are the filter subjects of Dispatch's durable dispatch-ci on the
+// notification stream (bus.DispatchCIDurableConfig): notifications.github.*.*.ci.<event>.> for each
+// event of dispatchCIEvents, then every repository's repair subject (GithubCIRepairSubject). The CI
+// intake refuses a message under none of them. Each call returns a fresh slice.
+func DispatchCIFilterSubjects() []string {
+	prefix := GithubTopicPrefix + "*.*." + githubCIToken + "."
+	filters := make([]string, 0, len(dispatchCIEvents)+1)
+	for _, event := range dispatchCIEvents {
+		filters = append(filters, prefix+event+".>")
+	}
+	return append(filters, prefix+GithubCIRepair)
 }
 
 // CIRepairSource is the envelope source of every repair message (GithubCIRepairEnvelope).
