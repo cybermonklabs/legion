@@ -1,4 +1,6 @@
-/** What the tools of the upload line (INFRA-5478's `k-forced` and `k-e2e`) share.
+/** What the tools of the upload line share: the stand-in Dispatch, the slow-line proxy, the two
+ *  drivers, and the two runs, `run-matrix.ts` against the stand-in and `run-e2e.ts` through a real
+ *  Dispatch.
  *
  *  The line's pace, which its two ends keep: the stand-in Dispatch (`stand-in.ts`) reads each
  *  keyed body at it, and the proxy (`proxy.ts`) forwards each connection's bytes at it. Neither
@@ -8,20 +10,25 @@
  *  end rises at least eight times a second at any rate: the count Dispatch reports moves well
  *  inside the quarter of a silence bound between two of a client's asks (3.75 s for the page).
  *
- *  What the two drivers (`drive-client.ts`, `drive-page.ts`) record of an upload, the name each
- *  uploads its file under, which the stand-in's answer names back, the route of the clients' ask
- *  of how much of a body Dispatch has read, how a command line of the kit gives a number, and what
- *  a result names of a tree: its commit and each client's silence bound. */
+ *  What a client sends of an upload and how a driver's line records it, the name each driver
+ *  uploads its file under, which the stand-in's answer names back, the routes of an upload and of
+ *  the clients' ask of how much of a body Dispatch has read, how a command line of the kit gives a
+ *  number, and what a result names of a tree: its commit and each client's silence bound. */
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** The repository this kit is a file of: the head's, in a run of `k-forced` at either tree. */
+import type * as DispatchHttp from "@legion/envoy-client/dispatch-http";
+
+/** The repository this kit is a file of, whichever tree's clients a run drives. */
 export const KIT_TREE = fileURLToPath(new URL("../../../../../", import.meta.url));
 
 /** The name a driver uploads its file under, which the stand-in's answer names back. */
 export const UPLOAD_NAME = "upload-line.bin";
+
+/** The route of an upload (`POST /api/v{1,2}/issues/{key}/artifacts`), the issue its first group. */
+export const UPLOAD_PATH = /^\/api\/v[12]\/issues\/([^/]+)\/artifacts$/;
 
 /** The route a client asks how much of the body under `{key}` Dispatch has read
  *  (`GET /api/v{1,2}/request-keys/{key}/received`), the key its first group. */
@@ -46,6 +53,23 @@ export interface DriverAsks {
   failed: number;
 }
 
+/** What a driver's JSON line holds that every run reads: `drive-client.ts`'s `ClientUpload` and
+ *  `drive-page.ts`'s `PageUpload` each add what is its own. */
+export interface DriverLine {
+  readonly client: "DispatchClient" | "Chromium";
+  readonly ended: string;
+  readonly ms: number;
+  readonly error: string | null;
+  readonly attempts: readonly DriverAttempt[];
+  readonly asks: DriverAsks;
+}
+
+/** How each driver's upload can end. */
+const DRIVER_ENDS: Record<DriverLine["client"], readonly string[]> = {
+  DispatchClient: ["landed", "failed"],
+  Chromium: ["landed", "unfinished", "driver failed"],
+};
+
 /** A record of the kit's while it is being written. */
 export type Mutable<T> = { -readonly [Field in keyof T]: T[Field] };
 
@@ -57,6 +81,138 @@ export function errorText(error: unknown): string {
 /** The most bytes one step of a line moves: an eighth of a second of `rate`, at most 16 KiB. */
 export function stepBytes(rate: number): number {
   return Math.max(1, Math.min(16 << 10, Math.floor(rate / 8)));
+}
+
+/** How long the page driver waits for an upload of `size` bytes on a line of `rate`: the time the
+ *  line takes to carry it, and a minute more. The page retries a cut attempt for as long as it is
+ *  let, so this ends its upload. */
+export function patienceMs(size: number, rate: number): number {
+  return Math.ceil((size * 1000) / rate) + 60_000;
+}
+
+/** One line `recordingFetch` records: an attempt of an upload once it has ended, or an ask of how
+ *  much of its body Dispatch has read, by the status it was answered or `failed`. */
+export type RecordedLine = DriverAttempt | { readonly ask: number | "failed" };
+
+/**
+ * A fetch that sends through `sent` and changes nothing a request sends or receives, and hands
+ * `record` what an upload's client sends of it: each attempt of an upload (`UPLOAD_PATH`), as it
+ * ends, and each ask of how much of its body Dispatch has read (`RECEIVED_PATH`), as it is
+ * answered or fails. `drive-client.ts` gives it to the `DispatchClient` it makes, and
+ * `record-attempts.ts` puts it in place of the `dispatch` command's global `fetch`.
+ */
+export function recordingFetch(sent: typeof fetch, record: (line: RecordedLine) => void) {
+  let attempts = 0;
+  const recorded = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const { pathname } = new URL(input instanceof Request ? input.url : input);
+    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+    if (method === "GET" && RECEIVED_PATH.test(pathname)) {
+      try {
+        const response = await sent(input, init);
+        record({ ask: response.status });
+        return response;
+      } catch (error) {
+        record({ ask: "failed" });
+        throw error;
+      }
+    }
+    if (method !== "POST" || !UPLOAD_PATH.test(pathname)) return sent(input, init);
+    attempts += 1;
+    const attempt: Mutable<DriverAttempt> = {
+      n: attempts,
+      key: new Headers(init?.headers).get("Idempotency-Key"),
+      startedAt: Date.now(),
+      endedAt: null,
+      ended: null,
+    };
+    try {
+      const response = await sent(input, init);
+      attempt.ended = `answered ${response.status}`;
+      return response;
+    } catch (error) {
+      attempt.ended = `failed: ${errorText(error)}`;
+      throw error;
+    } finally {
+      attempt.endedAt = Date.now();
+      record(attempt);
+    }
+  };
+  return Object.assign(recorded, { preconnect: sent.preconnect });
+}
+
+/** The attempts `lines` recorded, in the order they began, and the asks they count. */
+export function tally(lines: readonly RecordedLine[]) {
+  const attempts: DriverAttempt[] = [];
+  const asks: DriverAsks = { sent: 0, answered: {}, failed: 0 };
+  for (const line of lines) {
+    if (!("ask" in line)) {
+      attempts.push(line);
+      continue;
+    }
+    asks.sent += 1;
+    if (line.ask === "failed") asks.failed += 1;
+    else asks.answered[line.ask] = (asks.answered[line.ask] ?? 0) + 1;
+  }
+  return { attempts: attempts.sort((one, other) => one.n - other.n), asks };
+}
+
+/** Whether `value` is an attempt as a driver's line records it. */
+function isDriverAttempt(value: unknown): value is DriverAttempt {
+  if (typeof value !== "object" || value === null) return false;
+  const attempt = value as Record<string, unknown>;
+  return (
+    Number.isSafeInteger(attempt.n) &&
+    typeof attempt.startedAt === "number" &&
+    (attempt.key === null || typeof attempt.key === "string") &&
+    (attempt.endedAt === null || typeof attempt.endedAt === "number") &&
+    (attempt.ended === null || typeof attempt.ended === "string")
+  );
+}
+
+/** Whether `value` holds a driver's asks as its line records them. */
+function isDriverAsks(value: unknown): value is DriverAsks {
+  if (typeof value !== "object" || value === null) return false;
+  const asks = value as Record<string, unknown>;
+  const { answered } = asks;
+  return (
+    Number.isSafeInteger(asks.sent) &&
+    Number.isSafeInteger(asks.failed) &&
+    typeof answered === "object" &&
+    answered !== null &&
+    !Array.isArray(answered) &&
+    Object.values(answered).every((count) => Number.isSafeInteger(count))
+  );
+}
+
+/** The last line of a driver's `output` that is its JSON line, every field a run reads checked, or
+ *  undefined: a runtime can print beside the driver, and a line that only looks like the driver's
+ *  must not stand for an upload that ran. */
+export function driverLine(output: string): DriverLine | undefined {
+  for (const text of output.trim().split("\n").reverse()) {
+    let candidate: unknown;
+    try {
+      candidate = JSON.parse(text);
+    } catch {
+      continue;
+    }
+    if (typeof candidate !== "object" || candidate === null) continue;
+    const line = candidate as Record<string, unknown>;
+    const { client, ended } = line;
+    if (
+      (client === "DispatchClient" || client === "Chromium") &&
+      typeof ended === "string" &&
+      DRIVER_ENDS[client].includes(ended) &&
+      typeof line.ms === "number" &&
+      Number.isFinite(line.ms) &&
+      (line.error === null || typeof line.error === "string") &&
+      Array.isArray(line.attempts) &&
+      line.attempts.every(isDriverAttempt) &&
+      isDriverAsks(line.asks)
+    ) {
+      return candidate as DriverLine;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -117,27 +273,28 @@ export function commitOf(root: string): string | null {
   return read.exitCode === 0 ? read.stdout.toString().trim() : null;
 }
 
-/** Where each client of a tree holds its silence bound: the page's `KEYED_SEND_ATTEMPT_MS`, and
- *  `DispatchClient`'s `DISPATCH_WRITE_RETRY.silenceMs`, the `dispatch` command's. */
-const BOUNDS = {
-  page: {
-    file: "packages/dispatch/web/src/features/writes/keyed-write.ts",
-    pattern: /export const KEYED_SEND_ATTEMPT_MS = ([\d_]+);/,
-  },
-  client: {
-    file: "packages/envoy-client/src/dispatch-http.ts",
-    pattern: /export const DISPATCH_WRITE_RETRY: DispatchWriteRetry = \{[^}]*?silenceMs: ([\d_]+),/,
-  },
+/** Where the page's silence bound is, `KEYED_SEND_ATTEMPT_MS`, and the line that sets it. */
+const PAGE_BOUND = {
+  file: "packages/dispatch/web/src/features/writes/keyed-write.ts",
+  pattern: /^export const KEYED_SEND_ATTEMPT_MS = ([\d_]+);$/m,
 } as const;
 
-/** The silence bound `client` holds in `tree`, read from its source rather than loaded, since the
- *  module is the page's or the command's; null where the source says none. */
-export function boundMs(tree: string, client: keyof typeof BOUNDS): number | null {
-  const { file, pattern } = BOUNDS[client];
-  try {
-    const bound = pattern.exec(readFileSync(join(tree, file), "utf8"))?.[1];
-    return bound === undefined ? null : Number(bound.replaceAll("_", ""));
-  } catch {
-    return null;
+/** The page's silence bound in `tree`, read from its source, since the module is the page's and
+ *  loads only in a browser. Throws where the source no longer sets it as `PAGE_BOUND` reads it. */
+export function pageBoundMs(tree: string): number {
+  const file = join(tree, PAGE_BOUND.file);
+  const bound = PAGE_BOUND.pattern.exec(readFileSync(file, "utf8"))?.[1];
+  if (bound === undefined) {
+    throw new Error(`${file} sets no KEYED_SEND_ATTEMPT_MS that ${PAGE_BOUND.pattern} reads`);
   }
+  return Number(bound.replaceAll("_", ""));
+}
+
+/** The `dispatch` command's silence bound in `tree`: `DISPATCH_WRITE_RETRY.silenceMs` of the
+ *  tree's own `DispatchClient`, loaded by path, since the tree is the run's to choose. */
+export async function commandBoundMs(tree: string): Promise<number> {
+  const http: typeof DispatchHttp = await import(
+    join(tree, "packages/envoy-client/src/dispatch-http.ts")
+  );
+  return http.DISPATCH_WRITE_RETRY.silenceMs;
 }

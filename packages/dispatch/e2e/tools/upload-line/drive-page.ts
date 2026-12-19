@@ -1,6 +1,6 @@
 /** `bun e2e/tools/upload-line/drive-page.ts --url=<origin> --size=<bytes> --patience-ms=<ms>
  *  [--issue=<key>] [--name=<file>] [--sign-in=<url>] [--proxy=<host>:<port>]`: one upload from the
- *  web app's write path in Chromium, for INFRA-5478's checks `k-forced` and `k-e2e`.
+ *  web app's write path in Chromium, on the upload line.
  *
  *  It opens the issue's Artifacts tab (`/issues/<issue>/artifacts`, CORE-1 when absent) of the
  *  web app `--url` serves - the stand-in's, which serves the built web app of the tree under test
@@ -31,6 +31,7 @@ import { chromium, type Request } from "@playwright/test";
 import {
   type DriverAsks,
   type DriverAttempt,
+  type DriverLine,
   errorText,
   type Mutable,
   RECEIVED_PATH,
@@ -38,7 +39,7 @@ import {
   wholeArgument,
 } from "./kit";
 
-export interface PageUpload {
+interface PageUpload extends DriverLine {
   readonly client: "Chromium";
   readonly url: string;
   readonly issue: string;
@@ -46,14 +47,10 @@ export interface PageUpload {
   readonly patienceMs: number;
   readonly startedAt: number;
   readonly endedAt: number;
-  readonly ms: number;
   readonly ended: "landed" | "unfinished" | "driver failed";
-  readonly error: string | null;
-  readonly attempts: readonly DriverAttempt[];
-  readonly asks: DriverAsks;
 }
 
-export interface PageDrive {
+interface PageDrive {
   readonly url: string;
   readonly issue: string;
   readonly size: number;
@@ -64,7 +61,7 @@ export interface PageDrive {
   readonly proxy?: string | undefined;
 }
 
-export async function drivePage(drive: PageDrive): Promise<PageUpload> {
+async function drivePage(drive: PageDrive): Promise<PageUpload> {
   const uploadPath = `/api/v1/issues/${drive.issue}/artifacts`;
   const attempts: Mutable<DriverAttempt>[] = [];
   const sent = new Map<Request, Mutable<DriverAttempt>>();

@@ -1,7 +1,7 @@
 /** `bun e2e/tools/upload-line/drive-client.ts --url=<dispatch> --size=<bytes> --deadline-ms=<ms>
  *  [--tree=<root>] [--issue=<key>] [--token-file=<path>] [--session=<id>]`: one upload through
- *  `DispatchClient` (packages/envoy-client), the client of the `dispatch` command, for INFRA-5478's
- *  checks `k-forced` and `k-e2e`.
+ *  `DispatchClient` (packages/envoy-client), the client of the `dispatch` command, on the upload
+ *  line.
  *
  *  It loads `DispatchClient` from the tree at `--tree` (this kit's own repository when absent), so
  *  the one text of the kit runs `main`'s client from a checkout of the merge base and the head's
@@ -13,10 +13,10 @@
  *  stand-in takes), acting as the session `--session` where it is given.
  *
  *  It prints one JSON line (`ClientUpload`): the bound, the deadline, each attempt the client
- *  sent (its key, when it began and ended, and how: `answered <status>` or `failed: <error>`),
- *  the asks of how much Dispatch has read by status, the time the upload took and how it ended,
- *  `landed` or `failed` with the client's error. It exits 0 once it has printed that line, and 2
- *  for a bad command line. `run-matrix.ts` runs it for each `DispatchClient` case. */
+ *  sent and the asks of how much Dispatch has read by status, as the kit's `recordingFetch`
+ *  records them, the time the upload took and how it ended, `landed` or `failed` with the
+ *  client's error. It exits 0 once it has printed that line, and 2 for a bad command line.
+ *  `run-matrix.ts` runs it for each `DispatchClient` case. */
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -25,17 +25,17 @@ import type * as Bearer from "@legion/envoy-client/bearer";
 import type * as DispatchHttp from "@legion/envoy-client/dispatch-http";
 
 import {
-  type DriverAsks,
-  type DriverAttempt,
+  type DriverLine,
   errorText,
   KIT_TREE,
-  type Mutable,
-  RECEIVED_PATH,
+  type RecordedLine,
+  recordingFetch,
+  tally,
   UPLOAD_NAME,
   wholeArgument,
 } from "./kit";
 
-export interface ClientUpload {
+interface ClientUpload extends DriverLine {
   readonly client: "DispatchClient";
   readonly tree: string;
   readonly url: string;
@@ -45,14 +45,10 @@ export interface ClientUpload {
   readonly deadlineMs: number;
   readonly startedAt: number;
   readonly endedAt: number;
-  readonly ms: number;
   readonly ended: "landed" | "failed";
-  readonly error: string | null;
-  readonly attempts: readonly DriverAttempt[];
-  readonly asks: DriverAsks;
 }
 
-export interface ClientDrive {
+interface ClientDrive {
   readonly tree: string;
   readonly url: string;
   readonly issue: string;
@@ -62,55 +58,18 @@ export interface ClientDrive {
   readonly session?: string | undefined;
 }
 
-export async function driveClient(drive: ClientDrive): Promise<ClientUpload> {
+async function driveClient(drive: ClientDrive): Promise<ClientUpload> {
   // Imported by path, not by name: the tree is the run's to choose, `main`'s or the head's, and
   // the kit's own package names only the head's. The types are the kit's, which the two share.
   const source = join(drive.tree, "packages/envoy-client/src");
   const http: typeof DispatchHttp = await import(join(source, "dispatch-http.ts"));
   const bearer: typeof Bearer = await import(join(source, "bearer.ts"));
-  const uploadPath = `/api/v1/issues/${drive.issue}/artifacts`;
-  const attempts: Mutable<DriverAttempt>[] = [];
-  const asks: DriverAsks = { sent: 0, answered: {}, failed: 0 };
-
-  const seen = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const { pathname } = new URL(input instanceof Request ? input.url : input);
-    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
-    if (method === "POST" && pathname === uploadPath) {
-      const attempt: Mutable<DriverAttempt> = {
-        n: attempts.length + 1,
-        key: new Headers(init?.headers).get("Idempotency-Key"),
-        startedAt: Date.now(),
-        endedAt: null,
-        ended: null,
-      };
-      attempts.push(attempt);
-      try {
-        const response = await fetch(input, init);
-        attempt.ended = `answered ${response.status}`;
-        return response;
-      } catch (error) {
-        attempt.ended = `failed: ${errorText(error)}`;
-        throw error;
-      } finally {
-        attempt.endedAt = Date.now();
-      }
-    }
-    if (!RECEIVED_PATH.test(pathname)) return fetch(input, init);
-    asks.sent += 1;
-    try {
-      const response = await fetch(input, init);
-      asks.answered[response.status] = (asks.answered[response.status] ?? 0) + 1;
-      return response;
-    } catch (error) {
-      asks.failed += 1;
-      throw error;
-    }
-  };
+  const lines: RecordedLine[] = [];
 
   const client = new http.DispatchClient(
     drive.url,
     bearer.bearerCredential(drive.token),
-    Object.assign(seen, { preconnect: fetch.preconnect }),
+    recordingFetch(fetch, (line) => lines.push(line)),
     { deadlineMs: drive.deadlineMs }
   );
   const startedAt = Date.now();
@@ -125,6 +84,7 @@ export async function driveClient(drive: ClientDrive): Promise<ClientUpload> {
     error = errorText(thrown);
   }
   const endedAt = Date.now();
+  const { attempts, asks } = tally(lines);
   return {
     client: "DispatchClient",
     tree: drive.tree,

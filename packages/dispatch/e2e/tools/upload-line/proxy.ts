@@ -1,6 +1,6 @@
 /** `bun e2e/tools/upload-line/proxy.ts --to=<host>:<port> --rate=<bytes/s> [--stop-after=<bytes>]
  *  [--host=<address>]`: the slow line of the upload line, a TCP proxy in front of a real Dispatch,
- *  which INFRA-5478's check `k-e2e` puts each upload through.
+ *  which `run-e2e.ts` puts each upload through.
  *
  *  For each connection it takes, it opens one to `--to` and forwards the client's bytes there at
  *  `--rate`, a step of `kit.ts` at a time, reading no more of the client's bytes than it has
@@ -34,7 +34,7 @@ export interface ProxyOptions {
 
 /** The count of a connection's forwarded client bytes at which `megabyteAt` is taken: no request
  *  but an upload's carries as much (`run-e2e.ts` reads a connection past it as an upload's). */
-export const MEGABYTE = 1 << 20;
+const MEGABYTE = 1 << 20;
 
 /** One connection the proxy took: its number, when it opened, how many of its client's bytes it
  *  forwarded, when the `MEGABYTE`th of them went and when the last of them went, when it stopped

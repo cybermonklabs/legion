@@ -1,7 +1,7 @@
 /** `bun e2e/tools/upload-line/stand-in.ts --rate=<bytes/s> [--stop-after=<bytes>] [--route=404]
  *  [--web-dist=<dir> --reads=<har>] [--host=<address>]`: the stand-in Dispatch of the upload line,
- *  which INFRA-5478's check `k-forced` runs both clients against (`run-matrix.ts` starts it for
- *  each case, through `startStandIn`).
+ *  which `run-matrix.ts` runs both clients against (it starts one for each case, through
+ *  `startStandIn`).
  *
  *  It reads the body of each keyed upload (`POST /api/v{1,2}/issues/{key}/artifacts` under an
  *  `Idempotency-Key`) at `--rate` and at no other pace, a step of `kit.ts` at a time, so what a
@@ -41,9 +41,16 @@ import { routeAnswer } from "@legion/envoy-client/test/route-answers";
 import { isLiveSocketUrl } from "../../live-socket-watch";
 import { answerTo, type LiveClientFrame } from "../../stub/live-frames";
 import type { Har } from "../../stub/recording";
-import { Line, type Mutable, RECEIVED_PATH, stepBytes, UPLOAD_NAME, wholeArgument } from "./kit";
+import {
+  Line,
+  type Mutable,
+  RECEIVED_PATH,
+  stepBytes,
+  UPLOAD_NAME,
+  UPLOAD_PATH,
+  wholeArgument,
+} from "./kit";
 
-const UPLOAD_PATH = /^\/api\/v[12]\/issues\/([^/]+)\/artifacts$/;
 const BUILDS_PATH = "/api/v1/dashboard/builds";
 const API_PATH = /^\/(api|auth)(\/|$)/;
 
@@ -80,20 +87,10 @@ export interface BodyRecord {
   readonly ended: "answered" | "cut by the client" | "the stand-in stopped" | null;
 }
 
-/** One ask of the route: its key, when it came, the status it was answered and the count it was
- *  told, null for a refusal. */
-export interface AskRecord {
-  readonly key: string;
-  readonly at: number;
-  readonly status: number;
-  readonly received: number | null;
-}
-
 export interface StandIn {
   readonly url: string;
   /** Every body it took, in the order they began. */
   readonly bodies: readonly BodyRecord[];
-  readonly asks: readonly AskRecord[];
   /** Stops it: each body it still holds ends as stopped. */
   stop(): Promise<void>;
 }
@@ -151,7 +148,6 @@ export function startStandIn(options: StandInOptions): StandIn {
   const entry = webDist === undefined ? undefined : entryChunk(webDist);
   const builds = entry === undefined ? undefined : { live: [entry], serving: entry };
   const bodies: Mutable<BodyRecord>[] = [];
-  const asks: AskRecord[] = [];
   let stopping = false;
 
   const end = (body: Mutable<BodyRecord>, how: NonNullable<BodyRecord["ended"]>): void => {
@@ -230,28 +226,19 @@ export function startStandIn(options: StandInOptions): StandIn {
   };
 
   const received = (path: string, key: string): Response => {
-    const ask = (answer: Response, count: number | null): Response => {
-      asks.push({ key, at: Date.now(), status: answer.status, received: count });
-      return answer;
-    };
-    if (route === "404") {
-      return ask(refusal(404, "NOT_FOUND", `no route for GET ${path}`), null);
-    }
+    if (route === "404") return refusal(404, "NOT_FOUND", `no route for GET ${path}`);
     if (!IDEMPOTENCY_KEY_PATTERN.test(key)) {
-      return ask(refusal(400, "KEY_INVALID", "the key is no Idempotency-Key"), null);
+      return refusal(400, "KEY_INVALID", "the key is no Idempotency-Key");
     }
     for (let index = bodies.length - 1; index >= 0; index--) {
       const body = bodies[index];
       if (body.key !== key || body.ended !== null) continue;
-      return ask(Response.json({ received: body.read, length: body.length }), body.read);
+      return Response.json({ received: body.read, length: body.length });
     }
-    return ask(
-      refusal(
-        404,
-        "KEY_NOT_RECEIVING",
-        "this Dispatch process is reading no body of yours under that key"
-      ),
-      null
+    return refusal(
+      404,
+      "KEY_NOT_RECEIVING",
+      "this Dispatch process is reading no body of yours under that key"
     );
   };
 
@@ -326,7 +313,6 @@ export function startStandIn(options: StandInOptions): StandIn {
   return {
     url: server.url.href,
     bodies,
-    asks,
     async stop() {
       stopping = true;
       for (const body of bodies) end(body, "the stand-in stopped");

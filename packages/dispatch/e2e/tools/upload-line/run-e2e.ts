@@ -1,5 +1,5 @@
 /** `bun e2e/tools/upload-line/run-e2e.ts [--tree=<root>] [--dry-run]`, from `packages/dispatch`:
- *  INFRA-5478's check `k-e2e`, the two clients' uploads through a real Dispatch on a slow line.
+ *  the two clients' uploads through a real Dispatch on a slow line.
  *
  *  It starts one stack of the e2e harness (`startStacks` of `e2e/harness-pool.ts`, as
  *  `e2e/harness-up.ts` does: Postgres, the fakes, the file store's bucket and the Dispatch server,
@@ -11,7 +11,7 @@
  *  to a proxy whole, its own origin in its request line, so the server sees the `Host` its
  *  dev sign-in fence and its CSRF guard admit, and the proxy forwards its bytes as it forwards any.
  *  `--tree` is the checkout whose clients run (this kit's own repository when absent): a checkout
- *  of the head's merge base with `main` is the check's control, against the same server.
+ *  of the head's merge base with `main` is the control, against the same server.
  *
  *  It makes a project and an issue as alice, then runs two rounds, each an upload through the
  *  `dispatch` command of `--tree` (`packages/envoy-client/bin/dispatch.ts artifact`, 5 MiB, with
@@ -21,15 +21,16 @@
  *  client's bytes. The command runs under `record-attempts.ts`, which records each attempt its
  *  `fetch` sends; the page's attempts are the page driver's own.
  *
- *  It prints `uname -r` first, since a run is a result only on the kernel the check names, then one
- *  JSON line per upload (`E2eUpload`): the round and the client, the kit's and the tree's commits,
- *  the client's silence bound, how the upload ended and how long it took, each attempt with the
+ *  It prints `uname -r` first, since a run is a result only on the kernel it names, then one JSON
+ *  line per upload (`E2eUpload`): the round and the client, the kit's and the tree's commits, the
+ *  client's silence bound, how the upload ended and how long it took, each attempt with the
  *  proxy's connection that carried it (`carried`) and, for an attempt the client cut, either how
  *  long after that connection's last forwarded byte it was cut (`cutAfterLastForwardMs`) or, where
  *  the proxy went on forwarding it after the cut, for how long (`forwardedAfterCutMs`), and the
  *  versions Dispatch stores under the upload's name, read back through its API
  *  (`GET /api/v1/issues/{key}/artifacts`). It exits 0 once every upload printed its line, 1 where
- *  the stack or an upload could not run, and 2 for a bad command line or a missing input.
+ *  the stack, an upload or a client's bound could not be read, and 2 for a bad command line or a
+ *  missing input.
  *
  *  `--dry-run` starts nothing: it prints `uname -r` and one JSON line of the plan, the uploads and
  *  the commands it would run, with each input it would read and whether it is there. */
@@ -41,25 +42,28 @@ import { parseArgs } from "node:util";
 
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 
-import type { PageUpload } from "./drive-page";
 import {
-  boundMs,
+  commandBoundMs,
   commitOf,
   cutAgainst,
   type DriverAsks,
   type DriverAttempt,
+  driverLine,
   errorText,
   KIT_TREE,
+  pageBoundMs,
+  patienceMs,
+  type RecordedLine,
+  tally,
 } from "./kit";
 import { type ConnectionRecord, type LineProxy, startProxy } from "./proxy";
-import { patienceMs } from "./run-matrix";
 
 const KiB = 1 << 10;
 const MiB = 1 << 20;
 
-/** The check's line: its rate, and where it stops in the round that stops it. */
-export const LINE_RATE = 128 * KiB;
-export const STOP_AFTER = 2 * MiB;
+/** The line: its rate, and where it stops in the round that stops it. */
+const LINE_RATE = 128 * KiB;
+const STOP_AFTER = 2 * MiB;
 
 const DRIVE_PAGE = fileURLToPath(new URL("./drive-page.ts", import.meta.url));
 const RECORDER = fileURLToPath(new URL("./record-attempts.ts", import.meta.url));
@@ -68,8 +72,8 @@ const RECORDER = fileURLToPath(new URL("./record-attempts.ts", import.meta.url))
  *  `DISPATCH_AGENT_TOKEN`, `e2eAgentToken` of e2e/api.ts), which the `dispatch` command sends. */
 const AGENT_TOKEN = "e2e-token";
 
-/** One upload of the check: its round, its client, its size and the name it is stored under. */
-export interface PlannedUpload {
+/** One upload of the run: its round, its client, its size and the name it is stored under. */
+interface PlannedUpload {
   readonly round: "line" | "stopped";
   readonly client: "dispatch command" | "Chromium";
   readonly size: number;
@@ -77,23 +81,23 @@ export interface PlannedUpload {
   readonly name: string;
 }
 
-/** `k-e2e`'s uploads, in the order it runs them: the command's 5 MiB and the page's 12 MiB on the
- *  line, then the two again on the line that stops after 2 MiB, each under a name of its own, since
+/** The uploads, in the order it runs them: the command's 5 MiB and the page's 12 MiB on the line,
+ *  then the two again on the line that stops after 2 MiB, each under a name of its own, since
  *  Dispatch refuses an upload under a name the issue already holds that names no version. */
-export const UPLOADS: readonly PlannedUpload[] = (["line", "stopped"] as const).flatMap((round) => [
+const UPLOADS: readonly PlannedUpload[] = (["line", "stopped"] as const).flatMap((round) => [
   {
     round,
     client: "dispatch command" as const,
     size: 5 * MiB,
     stopAfter: round === "stopped" ? STOP_AFTER : null,
-    name: `k-e2e-command-${round}.bin`,
+    name: `upload-line-command-${round}.bin`,
   },
   {
     round,
     client: "Chromium" as const,
     size: 12 * MiB,
     stopAfter: round === "stopped" ? STOP_AFTER : null,
-    name: `k-e2e-page-${round}.bin`,
+    name: `upload-line-page-${round}.bin`,
   },
 ]);
 
@@ -101,7 +105,7 @@ export const UPLOADS: readonly PlannedUpload[] = (["line", "stopped"] as const).
  *  `MEGABYTE`th byte went and when its last, when the line stopped it, and, for an attempt the
  *  client cut (ended `failed: ...`), how long after that last byte the client cut it, or how long
  *  the proxy went on forwarding it after the cut (`cutAgainst`). */
-export interface CarriedAttempt extends DriverAttempt {
+interface CarriedAttempt extends DriverAttempt {
   readonly forwarded: number | null;
   readonly megabyteAt: number | null;
   readonly lastForwardAt: number | null;
@@ -122,7 +126,7 @@ export interface CarriedAttempt extends DriverAttempt {
  * stop forwards what its client had sent ahead after the cut (`cutAgainst`). Nor is the request's
  * `Idempotency-Key`, since every attempt of a write carries one key.
  */
-export function carried(
+function carried(
   attempts: readonly DriverAttempt[],
   connections: readonly ConnectionRecord[]
 ): CarriedAttempt[] {
@@ -153,13 +157,18 @@ export function carried(
   });
 }
 
+/** Each client's silence bound in the tree whose clients run. */
+interface Bounds {
+  readonly command: number;
+  readonly page: number;
+}
+
 /** One upload's line. */
-export interface E2eUpload extends PlannedUpload {
-  readonly check: "k-e2e";
+interface E2eUpload extends PlannedUpload {
   readonly rate: number;
   readonly kit: { readonly root: string; readonly commit: string | null };
   readonly tree: { readonly root: string; readonly commit: string | null };
-  readonly boundMs: number | null;
+  readonly boundMs: number;
   readonly ended: string;
   readonly ms: number | null;
   readonly attempts: readonly CarriedAttempt[];
@@ -172,7 +181,7 @@ export interface E2eUpload extends PlannedUpload {
 }
 
 /** What a run reads, by name, and whether each is there. */
-export function inputsOf(tree: string): Record<string, { path: string; present: boolean }> {
+function inputsOf(tree: string): Record<string, { path: string; present: boolean }> {
   const named = (path: string) => ({ path, present: existsSync(path) });
   const serverBin = process.env.DISPATCH_E2E_SERVER_BIN;
   return {
@@ -222,7 +231,7 @@ function pageArgv(upload: PlannedUpload, issue: string, server: string, proxy: s
     `--issue=${issue}`,
     `--size=${upload.size}`,
     `--name=${upload.name}`,
-    `--patience-ms=${patienceMs({ id: upload.name, client: "Chromium", size: upload.size, rate: LINE_RATE, route: "count" })}`,
+    `--patience-ms=${patienceMs(upload.size, LINE_RATE)}`,
   ];
 }
 
@@ -235,9 +244,6 @@ function lastLine(text: string): string | null {
       .at(-1) ?? null
   );
 }
-
-/** A line `record-attempts.ts` writes: an attempt, or an ask's status. */
-type RecordedLine = DriverAttempt | { readonly ask: number | "failed" };
 
 /** Runs `argv` to its end, and answers its exit and output. */
 async function ran(argv: string[], env: Record<string, string | undefined>, cwd: string) {
@@ -286,22 +292,10 @@ async function commandUpload(
         .filter((line) => line !== "")
         .map((line) => JSON.parse(line))
     : [];
-  const attempts: DriverAttempt[] = [];
-  const asks: DriverAsks = { sent: 0, answered: {}, failed: 0 };
-  for (const line of lines) {
-    if (!("ask" in line)) {
-      attempts.push(line);
-      continue;
-    }
-    asks.sent += 1;
-    if (line.ask === "failed") asks.failed += 1;
-    else asks.answered[line.ask] = (asks.answered[line.ask] ?? 0) + 1;
-  }
   return {
     ended: exit === 0 ? "landed" : "failed",
     ms,
-    attempts,
-    asks,
+    ...tally(lines),
     exit,
     said: lastLine(exit === 0 ? stdout : `${stdout}\n${stderr}`),
   };
@@ -320,49 +314,8 @@ async function pageUpload(
     { ...process.env },
     dir
   );
-  let driven: PageUpload | undefined;
-  // A runtime can print beside the driver's diagnostic. As in run-matrix's driverLine, read
-  // backwards for its own JSON line, not merely the last line of stdout. Validate the fields
-  // consumed below so malformed diagnostics cannot turn a run that did nothing into success.
-  for (const line of stdout.trim().split("\n").reverse()) {
-    let candidate: PageUpload | null;
-    try {
-      candidate = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (
-      typeof candidate !== "object" ||
-      candidate === null ||
-      candidate.client !== "Chromium" ||
-      !["landed", "unfinished", "driver failed"].includes(candidate.ended) ||
-      typeof candidate.ms !== "number" ||
-      !Number.isFinite(candidate.ms) ||
-      (candidate.error !== null && typeof candidate.error !== "string") ||
-      !Array.isArray(candidate.attempts) ||
-      !candidate.attempts.every(
-        (attempt) =>
-          typeof attempt === "object" &&
-          attempt !== null &&
-          Number.isSafeInteger(attempt.n) &&
-          typeof attempt.startedAt === "number" &&
-          (attempt.key === null || typeof attempt.key === "string") &&
-          (attempt.endedAt === null || typeof attempt.endedAt === "number") &&
-          (attempt.ended === null || typeof attempt.ended === "string")
-      ) ||
-      typeof candidate.asks !== "object" ||
-      candidate.asks === null ||
-      !Number.isSafeInteger(candidate.asks.sent) ||
-      !Number.isSafeInteger(candidate.asks.failed) ||
-      typeof candidate.asks.answered !== "object" ||
-      candidate.asks.answered === null ||
-      Array.isArray(candidate.asks.answered) ||
-      !Object.values(candidate.asks.answered).every((count) => Number.isSafeInteger(count))
-    )
-      continue;
-    driven = candidate;
-    break;
-  }
+  const line = driverLine(stdout);
+  const driven = line?.client === "Chromium" ? line : undefined;
   return {
     ended: driven?.ended ?? "driver printed no line",
     ms: driven?.ms ?? null,
@@ -373,8 +326,8 @@ async function pageUpload(
   };
 }
 
-/** Runs the check against one stack, and answers whether every upload printed its line. */
-async function run(tree: string): Promise<boolean> {
+/** Runs the uploads against one stack, and answers whether every upload printed its line. */
+async function run(tree: string, bounds: Bounds): Promise<boolean> {
   const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "upload-line-e2e-"));
   const kit = { root: KIT_TREE, commit: commitOf(KIT_TREE) };
   const treeLine = { root: tree, commit: commitOf(tree) };
@@ -392,8 +345,8 @@ async function run(tree: string): Promise<boolean> {
     const server = api.baseUrl;
     const { port } = new URL(server);
     proxy = await startProxy({ to: { host: "127.0.0.1", port: Number(port) }, rate: LINE_RATE });
-    await api.createProject({ key: "KE", name: "k-e2e" });
-    const issue = await api.createIssue({ project: "KE", title: "Uploads on a slow line" });
+    await api.createProject({ key: "UL", name: "Upload line" });
+    const issue = await api.createIssue({ project: "UL", title: "Uploads on a slow line" });
     let ranAll = true;
     for (const upload of UPLOADS) {
       proxy.stopEach(upload.stopAfter ?? undefined);
@@ -407,12 +360,11 @@ async function run(tree: string): Promise<boolean> {
       const versions =
         stored.find((artifact) => artifact.name === upload.name)?.versions?.length ?? 0;
       const line: E2eUpload = {
-        check: "k-e2e",
         ...upload,
         rate: LINE_RATE,
         kit,
         tree: treeLine,
-        boundMs: boundMs(tree, upload.client === "Chromium" ? "page" : "client"),
+        boundMs: upload.client === "Chromium" ? bounds.page : bounds.command,
         ended: outcome.ended,
         ms: outcome.ms,
         attempts: carried(outcome.attempts, proxy.connections.slice(before)),
@@ -425,7 +377,7 @@ async function run(tree: string): Promise<boolean> {
     }
     return ranAll;
   } catch (error) {
-    console.error(`k-e2e could not run: ${errorText(error)}`);
+    console.error(`run-e2e could not run: ${errorText(error)}`);
     return false;
   } finally {
     await proxy?.close();
@@ -461,19 +413,19 @@ if (import.meta.main) {
   const missing = Object.entries(inputs)
     .filter(([, input]) => !input.present)
     .map(([name]) => name);
+  const bounds: Bounds = { command: await commandBoundMs(tree), page: pageBoundMs(tree) };
   if (dryRun) {
     const issue = "<issue>";
     const server = "http://127.0.0.1:<server port>";
     console.log(
       JSON.stringify({
-        check: "k-e2e",
         dryRun: true,
         kit: { root: KIT_TREE, commit: commitOf(KIT_TREE) },
         tree: { root: tree, commit: commitOf(tree) },
         inputs,
         missing,
         rate: LINE_RATE,
-        bounds: { command: boundMs(tree, "client"), page: boundMs(tree, "page") },
+        bounds,
         uploads: UPLOADS.map((upload) => ({
           ...upload,
           argv:
@@ -487,9 +439,9 @@ if (import.meta.main) {
   }
   if (missing.length > 0) {
     console.error(
-      `k-e2e needs ${missing.map((name) => `${name} (${inputs[name]?.path})`).join(", ")}`
+      `run-e2e needs ${missing.map((name) => `${name} (${inputs[name]?.path})`).join(", ")}`
     );
     process.exit(2);
   }
-  process.exit((await run(tree)) ? 0 : 1);
+  process.exit((await run(tree, bounds)) ? 0 : 1);
 }

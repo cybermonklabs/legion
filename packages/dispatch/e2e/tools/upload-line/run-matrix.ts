@@ -1,8 +1,8 @@
-/** `bun e2e/tools/upload-line/run-matrix.ts --tree=<root> [--only=<case>]...`: INFRA-5478's check
- *  `k-forced` at one tree, every case of `K_FORCED` through the stand-in Dispatch, one after
- *  another. `--tree` is the root of the checkout whose clients run: a checkout of the head's merge
- *  base with `main` for `main`'s clients, the head for the head's. The kit is this file's own
- *  tree, so the one text of it runs both.
+/** `bun e2e/tools/upload-line/run-matrix.ts --tree=<root> [--only=<case>]...`: the upload line's
+ *  matrix at one tree, every case of `CASES` through the stand-in Dispatch, one after another.
+ *  `--tree` is the root of the checkout whose clients run: a checkout of the head's merge base
+ *  with `main` for `main`'s clients, the head for the head's. The kit is this file's own tree, so
+ *  the one text of it runs both.
  *
  *  For each case it starts the stand-in (`stand-in.ts`) at the case's rate, stop and route, and
  *  runs the case's driver against it in a process of its own: `drive-client.ts` with the tree's
@@ -11,13 +11,13 @@
  *  serves the issue page of a recording of the stubbed layer (`PAGE_READS`) and which waits for the
  *  upload for the time the line takes to carry it and a minute more (`patienceMs`).
  *
- *  It prints `uname -r` first, since a run is a result only on the kernel the check names, then
- *  one JSON line per case as it ends (`CaseLine`): the case, the kit's and the tree's commits, the
- *  client's silence bound, how the upload ended and how long it took, and each attempt with the
- *  bytes the stand-in read of it and, for one the client cut, either how long after the stand-in's
- *  last read it was cut (`cutAfterLastReadMs`) or, where the stand-in went on reading it after the
- *  cut, for how long (`readAfterCutMs`, `cutAgainst`). It exits 0 once every case printed its
- *  line, 1 where a driver printed none, and 2 for a bad command line.
+ *  It prints `uname -r` first, since a run is a result only on the kernel it names, then one JSON
+ *  line per case as it ends (`CaseLine`): the case, the kit's and the tree's commits, the client's
+ *  silence bound, how the upload ended and how long it took, and each attempt with the bytes the
+ *  stand-in read of it and, for one the client cut, either how long after the stand-in's last read
+ *  it was cut (`cutAfterLastReadMs`) or, where the stand-in went on reading it after the cut, for
+ *  how long (`readAfterCutMs`, `cutAgainst`). It exits 0 once every case printed its line, 1 where
+ *  a driver printed none or a client's bound cannot be read, and 2 for a bad command line.
  *
  *  One case of your own runs in place of the matrix with `--client=DispatchClient|Chromium
  *  --size=<bytes> --rate=<bytes/s> [--deadline-ms=<ms>] [--stop-after=<bytes>] [--route=404]`. */
@@ -27,15 +27,16 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import type { ClientUpload } from "./drive-client";
-import type { PageUpload } from "./drive-page";
 import {
-  boundMs,
+  commandBoundMs,
   commitOf,
   cutAgainst,
   type DriverAsks,
   type DriverAttempt,
+  driverLine,
   KIT_TREE,
+  pageBoundMs,
+  patienceMs,
   wholeArgument,
 } from "./kit";
 import { type BodyRecord, type ReceivedRoute, startStandIn } from "./stand-in";
@@ -45,7 +46,7 @@ const MiB = 1 << 20;
 
 /** The recording whose issue page the stand-in serves to Chromium: the stubbed layer's row that
  *  opens an issue's Artifacts tab (e2e/project.stub.e2e.ts), and the scene that names its issue. */
-export const PAGE_READS = fileURLToPath(
+const PAGE_READS = fileURLToPath(
   new URL(
     "../../__recordings__/stub/project/an-issue-s-artifacts-tab-lists-its-reference-closure-and-a-document-page-lists-its-referrers-pr.har",
     import.meta.url
@@ -55,9 +56,9 @@ export const PAGE_READS = fileURLToPath(
 const DRIVE_CLIENT = fileURLToPath(new URL("./drive-client.ts", import.meta.url));
 const DRIVE_PAGE = fileURLToPath(new URL("./drive-page.ts", import.meta.url));
 
-/** One upload of the check: which client, how many bytes, the line's rate, `DispatchClient`'s call
- *  deadline, where the line stops and what the stand-in's route answers. */
-export interface UploadCase {
+/** One upload of the matrix: which client, how many bytes, the line's rate, `DispatchClient`'s
+ *  call deadline, where the line stops and what the stand-in's route answers. */
+interface UploadCase {
   readonly id: string;
   readonly client: "DispatchClient" | "Chromium";
   readonly size: number;
@@ -67,12 +68,11 @@ export interface UploadCase {
   readonly route: ReceivedRoute;
 }
 
-/** `k-forced`'s matrix: through `DispatchClient` 12 MiB at 128 and
- *  64 KiB/s with the 300 s deadline, and 5 MiB at 128 KiB/s and 2.5 MiB at 64 KiB/s with the
- *  `dispatch` command's 60 s; through Chromium 12 MiB at 128 and 64 KiB/s; then, for each
- *  client, a line that stops after 2 MiB and a stand-in that answers the route 404, each 12 MiB
- *  at 128 KiB/s. */
-export const K_FORCED: readonly UploadCase[] = [
+/** The matrix: through `DispatchClient` 12 MiB at 128 and 64 KiB/s with the 300 s deadline, and
+ *  5 MiB at 128 KiB/s and 2.5 MiB at 64 KiB/s with the `dispatch` command's 60 s; through Chromium
+ *  12 MiB at 128 and 64 KiB/s; then, for each client, a line that stops after 2 MiB and a stand-in
+ *  that answers the route 404, each 12 MiB at 128 KiB/s. */
+const CASES: readonly UploadCase[] = [
   {
     id: "client-12mib-128kibps-300s",
     client: "DispatchClient",
@@ -141,17 +141,11 @@ export const K_FORCED: readonly UploadCase[] = [
   { id: "page-route-404", client: "Chromium", size: 12 * MiB, rate: 128 * KiB, route: "404" },
 ];
 
-/** How long the page driver waits for a case's upload: the time the line takes to carry it, and a
- *  minute more. The page retries a cut attempt for as long as it is let, so this ends the case. */
-export function patienceMs(upload: UploadCase): number {
-  return Math.ceil((upload.size * 1000) / upload.rate) + 60_000;
-}
-
 /** A driver's attempt with what the stand-in read of it: its bytes, its length, the moment of its
  *  last byte, and, for an attempt the client cut (ended `failed: ...`), how long after that last
  *  byte the client cut it, or how long the stand-in went on reading it after the cut
  *  (`cutAgainst`). */
-export interface PairedAttempt extends DriverAttempt {
+interface PairedAttempt extends DriverAttempt {
   readonly read: number | null;
   readonly length: number | null;
   readonly lastReadAt: number | null;
@@ -163,7 +157,7 @@ export interface PairedAttempt extends DriverAttempt {
  *  bodies under it, each in the order they began, pair one to one. A body is the stand-in's record
  *  of one request, made as the request reaches it, so the order its bodies began in is the order
  *  the client sent its attempts in, on whichever connections it sent them. */
-export function paired(
+function paired(
   attempts: readonly DriverAttempt[],
   bodies: readonly BodyRecord[]
 ): PairedAttempt[] {
@@ -185,8 +179,14 @@ export function paired(
   });
 }
 
+/** Each client's silence bound in the tree whose clients run. */
+interface Bounds {
+  readonly page: number;
+  readonly client: number;
+}
+
 /** One case's line. */
-export interface CaseLine {
+interface CaseLine {
   readonly case: string;
   readonly client: UploadCase["client"];
   readonly size: number;
@@ -195,7 +195,7 @@ export interface CaseLine {
   readonly stopAfter: number | null;
   readonly route: ReceivedRoute;
   readonly patienceMs: number | null;
-  readonly boundMs: number | null;
+  readonly boundMs: number;
   readonly kit: { readonly root: string; readonly commit: string | null };
   readonly tree: { readonly root: string; readonly commit: string | null };
   readonly ended: string;
@@ -207,24 +207,13 @@ export interface CaseLine {
   readonly bodies: readonly BodyRecord[];
 }
 
-/** The last line of `output` that is a driver's JSON line, or undefined. */
-function driverLine(output: string): ClientUpload | PageUpload | undefined {
-  const lines = output.trim().split("\n");
-  for (let index = lines.length - 1; index >= 0; index--) {
-    let line: ClientUpload | PageUpload | null;
-    try {
-      line = JSON.parse(lines[index]);
-    } catch {
-      // Not JSON: a line the driver's runtime printed beside its own.
-      continue;
-    }
-    if (typeof line === "object" && line !== null && "client" in line) return line;
-  }
-  return undefined;
-}
-
 /** Runs `upload` against a stand-in of its own with the clients of `tree`, and answers its line. */
-export async function runCase(upload: UploadCase, tree: string, issue: string): Promise<CaseLine> {
+async function runCase(
+  upload: UploadCase,
+  tree: string,
+  issue: string,
+  bounds: Bounds
+): Promise<CaseLine> {
   const page = upload.client === "Chromium";
   const standIn = startStandIn({
     rate: upload.rate,
@@ -232,7 +221,7 @@ export async function runCase(upload: UploadCase, tree: string, issue: string): 
     route: upload.route,
     ...(page ? { webDist: join(tree, "packages/dispatch/web/dist"), reads: PAGE_READS } : {}),
   });
-  const patience = page ? patienceMs(upload) : null;
+  const patience = page ? patienceMs(upload.size, upload.rate) : null;
   const deadlineMs = upload.deadlineMs ?? 60_000;
   const command = page
     ? [DRIVE_PAGE, `--patience-ms=${patience}`]
@@ -264,7 +253,7 @@ export async function runCase(upload: UploadCase, tree: string, issue: string): 
     stopAfter: upload.stopAfter ?? null,
     route: upload.route,
     patienceMs: patience,
-    boundMs: page ? boundMs(tree, "page") : line?.client === "DispatchClient" ? line.boundMs : null,
+    boundMs: page ? bounds.page : bounds.client,
     kit: { root: KIT_TREE, commit: commitOf(KIT_TREE) },
     tree: { root: tree, commit: commitOf(tree) },
     ended: line?.ended ?? "driver printed no line",
@@ -297,7 +286,7 @@ const usage =
   "usage: bun e2e/tools/upload-line/run-matrix.ts --tree=<root> [--only=<case>]...\n" +
   "   or: bun e2e/tools/upload-line/run-matrix.ts --tree=<root> --client=DispatchClient|Chromium " +
   "--size=<bytes> --rate=<bytes/s> [--deadline-ms=<ms>] [--stop-after=<bytes>] [--route=404]\n" +
-  `  cases: ${K_FORCED.map((upload) => upload.id).join(", ")}`;
+  `  cases: ${CASES.map((upload) => upload.id).join(", ")}`;
 
 /** The tree and the cases the command line names, or the usage and exit 2. */
 function readArguments(): { tree: string; cases: readonly UploadCase[] } {
@@ -337,9 +326,9 @@ function readArguments(): { tree: string; cases: readonly UploadCase[] } {
       return { tree, cases: [own] };
     }
     const only = values.only ?? [];
-    const unknown = only.filter((id) => !K_FORCED.some((upload) => upload.id === id));
+    const unknown = only.filter((id) => !CASES.some((upload) => upload.id === id));
     if (unknown.length > 0) throw new Error(`no case is named ${unknown.join(", ")}`);
-    const cases = K_FORCED.filter((upload) => only.length === 0 || only.includes(upload.id));
+    const cases = CASES.filter((upload) => only.length === 0 || only.includes(upload.id));
     return { tree, cases };
   } catch (error) {
     console.error(`${error instanceof Error ? error.message : error}\n${usage}`);
@@ -350,10 +339,11 @@ function readArguments(): { tree: string; cases: readonly UploadCase[] } {
 if (import.meta.main) {
   const { tree, cases } = readArguments();
   console.log(release());
+  const bounds: Bounds = { page: pageBoundMs(tree), client: await commandBoundMs(tree) };
   const issue = recordedIssue();
   let silent = 0;
   for (const upload of cases) {
-    const line = await runCase(upload, tree, issue);
+    const line = await runCase(upload, tree, issue, bounds);
     if (line.ended === "driver printed no line") silent += 1;
     console.log(JSON.stringify(line));
   }
