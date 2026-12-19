@@ -2,6 +2,8 @@ package docs
 
 import (
 	"fmt"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -81,16 +83,37 @@ func BenchmarkLiveDocumentRead(b *testing.B) {
 	}
 }
 
+// The keystroke schedule of BenchmarkKeystrokeBesideReads: a run types keystrokesPerRun
+// keystrokes, whose gaps are drawn from an exponential distribution with mean keystrokeArrivalMean
+// by a generator seeded with keystrokeArrivalSeed, so every process types to the same schedule and
+// two runs differ only in what happened beside it.
+const (
+	keystrokesPerRun     = 120
+	keystrokeArrivalMean = 20 * time.Millisecond
+	keystrokeArrivalSeed = 1
+)
+
 // BenchmarkKeystrokeBesideReads measures how long a peer's keystroke holds up the room's other
 // browsers while reads of the room run beside it: none, one every 250 ms, or one after another,
 // each through a copy or through readLive (crdt.Doc.View). ygo broadcasts a peer's update only
 // once the room's update observer has returned, so a keystroke's latency here is its transaction
 // on the live document, under whose lock the room's commit note classifies it (roomRendering.note:
 // a splice of the block it changed), and the observer's whole turn with the room's log
-// (roomRendering.observe). Each run types 120 keystrokes 20 ms apart into a 200 KiB document of its
+// (roomRendering.observe). Each run types keystrokesPerRun keystrokes into a 200 KiB document of its
 // own and reports the latencies' percentiles in milliseconds. The keystrokes stay in the document,
 // so a run that typed into another run's document, as -count's repeats in one process would, would
 // start from a longer paragraph.
+//
+// The keystrokes arrive open-loop, at the times of the schedule above, however long each one takes,
+// and each latency runs from the keystroke's scheduled arrival. A typist that waited a fixed span
+// after each keystroke returned would arrive at a fixed point of the read it last waited behind, so
+// its percentiles would follow how that read's length falls against the span, not what a keystroke
+// arriving at any moment waits; and a latency taken from when a late keystroke was sent would leave
+// out the time it was held behind the one before it. With readers beside the keystrokes, a run also
+// reports the median length of its reads (read-p50-ms) and p50-ms over it (p50/read-p50): a
+// keystroke arriving at a random moment of reads that run back to back waits for the rest of the
+// read under way, so that ratio sits a little under one half, the part of a read that validates its
+// tree outside the document's lock never holding a keystroke up.
 func BenchmarkKeystrokeBesideReads(b *testing.B) {
 	readers := []struct {
 		name string
@@ -124,6 +147,9 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 			} else if every == 0 {
 				continue
 			}
+			// -count runs the row's function once for each sample, so the generator lives outside it
+			// and each sample types to the next stretch of the row's schedule.
+			arrivals := rand.New(rand.NewPCG(keystrokeArrivalSeed, 0))
 			b.Run(name, func(b *testing.B) {
 				live := benchmarkLiveDocument(b, 200<<10)
 				texts := paragraphTexts(live)
@@ -135,6 +161,7 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 				for b.Loop() {
 					stop := make(chan struct{})
 					var reading sync.WaitGroup
+					var reads []time.Duration
 					if reader.read != nil {
 						reading.Go(func() {
 							// Back to back it reads again as soon as a read returns; a closed stop ends
@@ -155,27 +182,46 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 									default:
 									}
 								}
+								readFrom := time.Now()
 								reader.read(service, live)
+								reads = append(reads, time.Since(readFrom))
 							}
 						})
 					}
-					latencies := make([]time.Duration, 0, 120)
-					for range 120 {
-						testwait.Span(b, 20*time.Millisecond, "the span is the benchmark's load, a typist's 20 ms between keystrokes, "+
+					latencies := make([]time.Duration, 0, keystrokesPerRun)
+					arrival := time.Now()
+					for range keystrokesPerRun {
+						arrival = arrival.Add(time.Duration(arrivals.ExpFloat64() * float64(keystrokeArrivalMean)))
+						testwait.Span(b, time.Until(arrival), "the span is the benchmark's load, the typist's wait for its next scheduled keystroke, "+
 							"not a wait for a fact; no state, synctest.Wait or later action stands in for it, "+
 							"because the latencies the benchmark reports are the real clock's")
-						start := time.Now()
 						live.Transact(func(txn *crdt.Transaction) { texts[0].Insert(txn, 0, "y", nil) })
 						rendering.observe()
-						latencies = append(latencies, time.Since(start))
+						latencies = append(latencies, time.Since(arrival))
 					}
 					close(stop)
 					testwait.Returns(b, "the reader beside the keystrokes to stop", reading.Wait)
 					reportLatencyPercentiles(b, latencies)
+					reportReadShare(b, latencies, reads)
 				}
 			})
 		}
 	}
+}
+
+// reportReadShare reports a run's keystroke count and, where reads ran beside the keystrokes, the
+// median read length in milliseconds and the keystrokes' median latency over it, with the median
+// taken as reportLatencyPercentiles takes it.
+func reportReadShare(b *testing.B, latencies, reads []time.Duration) {
+	b.Helper()
+	b.ReportMetric(float64(len(latencies)), "keystrokes")
+	if len(latencies) == 0 || len(reads) == 0 {
+		return
+	}
+	latencies, reads = slices.Sorted(slices.Values(latencies)), slices.Sorted(slices.Values(reads))
+	readP50 := reads[len(reads)*50/100]
+	b.ReportMetric(float64(readP50)/float64(time.Millisecond), "read-p50-ms")
+	b.ReportMetric(float64(latencies[len(latencies)*50/100])/float64(readP50), "p50/read-p50")
 }
 
 // benchmarkRendering is live's rendering state as a room keeps it (keepRendering), with its log
