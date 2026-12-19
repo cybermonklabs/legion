@@ -47,6 +47,13 @@ import (
 // the host share, so that listener owns no stream. SessionPattern and Session hold no stream call.
 // So no session can configure a stream, whether it connects as a host's shared user, as a hub's
 // shared session user or through the auth service.
+//
+// A session on a host can still have the server store its bytes under Dispatch's lane or GitHub's,
+// with no stream call: the answer to a JetStream request of its own, a direct get of its own key,
+// with its reply subject on that lane, which the notification stream captures and stores (route 3
+// of the CI lane's plan), and the Legion daemon applies no header or message-id check to it. That
+// gap stays open until every reader of the notification stream on those lanes applies the CI
+// lane's reader rules (2) to (4) through one shared rule (W1-A6 of INFRA-3663's lane plan v32).
 const (
 	dispatchLane = bus.DispatchTopicPrefix + ">"
 	githubLane   = contracts.GithubTopicPrefix + ">"

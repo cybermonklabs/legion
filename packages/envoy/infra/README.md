@@ -6384,21 +6384,30 @@ so any user that holds a JetStream request, every set here but `SessionPermissio
 
 - An API request's answer goes to whatever reply subject its sender names. A direct get of a bucket
   the sender writes stores a body of its choice under a lane subject, with the headers of a direct
-  get's answer (`Nats-Stream`, `Nats-Subject`, `Nats-Sequence`, `Nats-Time-Stamp`).
+  get's answer (`Nats-Stream`, `Nats-Subject`, `Nats-Sequence`, `Nats-Time-Stamp`), or, sent with
+  `{"no_hdr":true}`, with no header at all.
 - A pull request (`CONSUMER.MSG.NEXT`) delivers to its reply subject, and the stream stores each
   delivery under the subject the message was published on, with that message's own headers. A
   forged envelope pulled this way lands under a subject outside the lane, and a pull of ClickHouse's
-  durable stores a genuine envelope again, under its own lane subject.
+  durable stores a genuine envelope again, under its own lane subject and message id, which the
+  stream drops as a duplicate within its duplicate window.
 - A stream's republish onto the lane, which only the users that keep a stream's update can add,
   stores each copy under the lane subject with all four headers above.
 
 No grant can refuse these. So a reader of the lane applies a message only when it is stored under a
-subject of the lane (its filter subject), carries none of those four headers, and reads as a lane
-envelope, and it applies each dedupe key once. `natsgrant`'s
+subject of the lane (its filter subject), carries none of those four headers, reads as a lane
+envelope, and carries as its `Nats-Msg-Id` the envelope's `source_event_id`, as
+`bus.Client.PublishCI` sets it, or `<source_event_id>.republish.<stream sequence>`; and it applies
+each dedupe key once. `natsgrant`'s
 `TestEveryMessageAUserStoresOnTheCILaneIsRefusedByTheReadersRuleOrRepeatsAKey` holds the server to
 that. The stream discards its oldest messages at its byte limit, so enough of these messages can
 evict genuine ones before a reader reads them. A reader must therefore record the sequences it
 lost and repair them from their source.
+
+The same answers reach Dispatch's lane and GitHub's: a host session can have a direct get of its own
+key answered on either, and `ENVOY_NOTIFICATIONS`, which captures both lanes, stores the answer. The
+Legion daemon checks no header or message id there yet; that gap stays open until every reader of
+those lanes applies the same rules (2) to (4).
 
 After those entries, and in `ListenerPermissions`, `ListenerHostPermissions` and
 `WebhookListenerHostPermissions` alone, come the

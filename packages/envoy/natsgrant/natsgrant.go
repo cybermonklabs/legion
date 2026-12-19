@@ -849,7 +849,11 @@ func Daemon() Permissions {
 // shares takes ListenerHost instead, which holds those calls beside the same notifications.>
 // subscribe. The publish direction keeps the listener grant's deny too, joined with the session's
 // as the allows are, so no session on a host and no listener connecting as a host user may publish
-// directly on Dispatch's lane, GitHub's or the CI lane.
+// directly on Dispatch's lane, GitHub's or the CI lane. A session on a host can still have the
+// server store its bytes under Dispatch's lane or GitHub's, through the answer to a direct get of
+// its own key whose reply subject is on that lane, which the notification stream stores and the
+// Legion daemon checks no header or message id of; the comment on dispatchLane says what closes
+// that gap (W1-A6 of INFRA-3663's lane plan v32).
 //
 // That subscribe is this set's own, not one it takes from the session's: SessionPattern holds it
 // no longer. It is the reach the sessions sharing a host user already have - one user is one
