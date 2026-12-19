@@ -1855,6 +1855,7 @@ go_test(
         "search_coverage_kinds_test.go",
         "search_coverage_test.go",
         "search_deleted_post_test.go",
+        "search_file_text_test.go",
         "search_headline_test.go",
         "search_index_test.go",
         "search_indexes_test.go",
