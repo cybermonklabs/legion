@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -388,12 +389,18 @@ const (
 // the turn's end (decision 4). The claim's rows are those of project, the Dispatch key, that its
 // outbox runs: keyed by issue, or keyed by the project and naming issue in their payload
 // (record.SuperviseRequest.Issue), as the row of a claim of another project's issue is. The
-// caller wakes the lifecycle lane of each key once the transaction commits.
+// caller wakes the lifecycle lane of each key once the transaction commits. A row this build cannot
+// read (outboxread.LockReadable) is left as it is.
 func ExpeditePauseStopRowsTx(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role, at time.Time) ([]string, error) {
+	const claimStops = pauseStopRows + ` and project = $1 and (issue = $2 or payload->>'issue' = $2)
+		and payload->>'role' = $3 and next_at > $4`
+	locked, err := outboxread.LockReadable(ctx, tx, claimStops, project, issue, string(role), at)
+	if err != nil {
+		return nil, fmt.Errorf("make the pause stops of %s's %s due: %w", issue, role, err)
+	}
 	rows, err := tx.Query(ctx, `update outbox set next_at = $4
-		where `+pauseStopRows+` and project = $1 and (issue = $2 or payload->>'issue' = $2)
-		and payload->>'role' = $3 and next_at > $4 returning issue`,
-		project, issue, string(role), at)
+		where `+claimStops+` and outbox.id = any($5) and `+outboxReadable+` returning issue`,
+		project, issue, string(role), at, locked.IDs)
 	if err != nil {
 		return nil, fmt.Errorf("make the pause stops of %s's %s due: %w", issue, role, err)
 	}
@@ -410,14 +417,18 @@ func ExpeditePauseStopRowsTx(ctx context.Context, tx pgx.Tx, project, issue stri
 // stop its claim held for a turn or a launch waits on the row's bounded retry (the outbox's
 // pauseStop) while the hold itself lives in the machine's memory, which a restart loses: the boot
 // of a paused project makes each of those rows due, so its stop is asked again as soon as the
-// outbox runs and the restarted machine holds it again (decision 4 of dispatch://INFRA-3759: a
-// restart holds the stop again).
+// outbox runs and the restarted machine holds it again. A row this build cannot read
+// (outboxread.LockReadable) is left as it is.
 func (s *Store) ExpeditePauseStops(ctx context.Context, pause int64, at time.Time) (int64, error) {
 	var moved int64
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `update outbox set next_at = $2
-			where `+pauseStopRowsOfPause+` and next_at > $2`,
-			pause, at)
+		const pauseStops = pauseStopRowsOfPause + ` and next_at > $2`
+		locked, err := outboxread.LockReadable(ctx, tx, pauseStops, pause, at)
+		if err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `update outbox set next_at = $2 where `+pauseStops+` and outbox.id = any($3) and `+outboxReadable,
+			pause, at, locked.IDs)
 		moved = tag.RowsAffected()
 		return err
 	})
