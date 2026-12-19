@@ -184,10 +184,11 @@ func TestEachCaseJudgementFailsOnItsWrongReading(t *testing.T) {
 			func() error { return judgeLeftoverDropped(leftover, leftover, nil) }},
 		{"release_first", // the lock watch does not cancel a maintenance backend (g)
 			func() error {
-				return judgeReleaseFirst(5*time.Second, 12*time.Second, nil, line(rebuild, "outcome", "cancelled"), []Line{line(gave, "application", storeReindex)})
+				return judgeReleaseFirst(5*time.Second, 12*time.Second, nil, line(rebuild, "outcome", "cancelled"),
+					[]Line{line(gave, "pid", 5, "application", storeReindex)}, 5)
 			},
 			func() error {
-				return judgeReleaseFirst(5*time.Minute, 12*time.Second, errors.New("lock timeout"), line(rebuild, "outcome", "completed"), nil)
+				return judgeReleaseFirst(5*time.Minute, 12*time.Second, errors.New("lock timeout"), line(rebuild, "outcome", "completed"), nil, 5)
 			}},
 		{"release_after_deadlock", // a release that dies of a deadlock with the rebuild is not tried again (g)
 			func() error {
@@ -405,5 +406,28 @@ func TestEachCaseJudgementFailsOnItsWrongReading(t *testing.T) {
 				t.Fatalf("the wrong reading gave %v, want a failure of %s", err, row.predicate)
 			}
 		})
+	}
+}
+
+// TestReleaseFirstNeedsTheArmsOwnGiveWay: case g's arms run one after another on one harness, so
+// the give-way lines a later arm reads may hold an earlier arm's. Each arm passes release_first
+// only on a give-way of its own statement's backend: the reading of an arm whose statement ended
+// cancelled and whose waiter finished in time, but whose only give-way line names another backend,
+// an earlier arm's, fails as a reading with no line does. The same reading with a line of its own
+// backend beside the earlier arm's passes.
+func TestReleaseFirstNeedsTheArmsOwnGiveWay(t *testing.T) {
+	gave := indexupkeep.LineGaveWay
+	ended := line(indexupkeep.LineRebuild, "outcome", "cancelled")
+	earlier := line(gave, "pid", 4141, "application", storeReindex)
+	own := line(gave, "pid", 4242, "application", storeReindex)
+	if err := judgeReleaseFirst(5*time.Second, 12*time.Second, nil, ended, []Line{earlier, own}, 4242); err != nil {
+		t.Fatalf("the arm's own give-way beside an earlier arm's gave %v, want a pass", err)
+	}
+	for name, lines := range map[string][]Line{"an earlier arm's give-way alone": {earlier}, "no give-way": nil} {
+		err := judgeReleaseFirst(5*time.Second, 12*time.Second, nil, ended, lines, 4242)
+		var failure *Failure
+		if !errors.As(err, &failure) || failure.Predicate != "release_first" {
+			t.Errorf("%s: judgeReleaseFirst gave %v, want a failure of release_first", name, err)
+		}
 	}
 }

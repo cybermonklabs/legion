@@ -371,8 +371,9 @@ func judgeLeftoverDropped(atEnd, after []Index, dropped []Line) error {
 }
 
 // judgeReleaseFirst: a release's waiter cancels the maintenance statement within one interval of
-// its lock watch and finishes, and the canceller logs the give-way.
-func judgeReleaseFirst(waited, interval time.Duration, waiterErr error, ended Line, gaveWay []Line) error {
+// its lock watch and finishes, and the canceller logs the give-way of that statement's backend,
+// pid.
+func judgeReleaseFirst(waited, interval time.Duration, waiterErr error, ended Line, gaveWay []Line, pid int32) error {
 	if waiterErr != nil || waited > interval+10*time.Second || len(gaveWay) == 0 ||
 		ended.Field("outcome") != string(indexupkeep.OutcomeCancelled) {
 		return failed("release_first", "the waiter ended %v after %s (watch %s), %d give-way lines, the statement ended %q",

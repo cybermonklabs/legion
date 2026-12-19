@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -112,7 +113,7 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
-		if err = judgeReleaseFirst(waited, interval, waiterErr, ended, h.gaveWay()); err != nil {
+		if err = judgeReleaseFirst(waited, interval, waiterErr, ended, h.gaveWay(), pid); err != nil {
 			return err
 		}
 		if err = release(); err != nil {
@@ -171,7 +172,8 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		field("statement", string(indexupkeep.StatementCleanup))); err != nil {
 		return err
 	}
-	if _, err = h.backendOf(ctx, storeCleanup, t.name); err != nil {
+	cleanupPID, err := h.backendOf(ctx, storeCleanup, t.name)
+	if err != nil {
 		return err
 	}
 	// The running cleanup keeps the slow cost it started with; the one the next pass starts after
@@ -186,7 +188,7 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 	if err != nil {
 		return failed("release_first", "cleanup: %v", err)
 	}
-	if err = judgeReleaseFirst(migrated, migrationWatch, migrateErr, cleanupEnd, h.gaveWay()); err != nil {
+	if err = judgeReleaseFirst(migrated, migrationWatch, migrateErr, cleanupEnd, h.gaveWay(), cleanupPID); err != nil {
 		return err
 	}
 	evidence["cleanup"] = map[string]any{"waited_seconds": migrated.Seconds(), "ended": cleanupEnd}
@@ -481,9 +483,13 @@ func (h Harness) searchBuildArm(ctx context.Context, s table, evidence map[strin
 		return err
 	}
 	defer stopped(&err, p)
-	if _, err = h.waitLine(ctx, "the partial graph's rebuild start", p, 0, indexupkeep.LineStarted, name,
-		field("index", qualified(partial))); err != nil {
+	startLine, err := h.waitLine(ctx, "the partial graph's rebuild start", p, 0, indexupkeep.LineStarted, name, field("index", qualified(partial)))
+	if err != nil {
 		return err
+	}
+	pid, err := strconv.ParseInt(startLine.Field("backend"), 10, 32)
+	if err != nil {
+		return fmt.Errorf("the partial graph's start line names no backend: %s", startLine)
 	}
 	// The search index goes once the rebuild runs, so the booted server is the one that builds it:
 	// a server builds every missing search index at its boot, the arm's own server too.
@@ -509,7 +515,7 @@ func (h Harness) searchBuildArm(ctx context.Context, s table, evidence map[strin
 		bootLines = Lines(booted.Logs(), indexupkeep.LineGaveWay, "")
 	}
 	readyErr := h.wait(endCtx, "the booted server's search indexes built", func() (bool, error) { return h.DB.SearchIndexesReady(ctx) })
-	if err = judgeReleaseFirst(waited, buildWatch+20*time.Second, errors.Join(bootErr, readyErr), ended, bootLines); err != nil {
+	if err = judgeReleaseFirst(waited, buildWatch+20*time.Second, errors.Join(bootErr, readyErr), ended, bootLines, int32(pid)); err != nil {
 		return err
 	}
 	evidence["search_build"] = map[string]any{"seconds_to_end": waited.Seconds(), "ended": ended}
