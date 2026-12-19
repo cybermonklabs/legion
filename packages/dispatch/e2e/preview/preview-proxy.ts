@@ -65,9 +65,15 @@ const listener = Bun.serve<RelaySocket>({
     if (!location.startsWith(`${target.origin}/`)) return relayed;
     const rewritten = new Headers(relayed.headers);
     rewritten.set("location", location.slice(target.origin.length));
-    return new Response(relayed.body, { headers: rewritten, status: relayed.status, statusText: relayed.statusText });
+    return new Response(relayed.body, {
+      headers: rewritten,
+      status: relayed.status,
+      statusText: relayed.statusText,
+    });
   },
   websocket: relayWebSocket(),
 });
 
-console.log(`preview proxy on http://${listener.hostname}:${listener.port} for ${target.origin}, answering ${host}`);
+console.log(
+  `preview proxy on http://${listener.hostname}:${listener.port} for ${target.origin}, answering ${host}`
+);

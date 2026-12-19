@@ -19,7 +19,10 @@ let exitCode = 0;
 try {
   const refusal = databaseUrlRefusal(process.env.DATABASE_URL ?? "");
   if (refusal !== undefined) throw new Error(refusal);
-  harness = await startHarness({ logDir: process.env.PREVIEW_LOG_DIR || undefined, signal: stop.signal });
+  harness = await startHarness({
+    logDir: process.env.PREVIEW_LOG_DIR || undefined,
+    signal: stop.signal,
+  });
   // The e2e modules read the harness's ports when they are first imported, so reset.ts can be
   // imported only once the harness has set them: a static import would read none.
   Object.assign(process.env, harness.env);
@@ -29,7 +32,9 @@ try {
   await Promise.race([harness.firstExit(), stopped.promise]);
 } catch (error) {
   if (!stop.signal.aborted) {
-    console.error(`PREVIEW-FAILED instance: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(
+      `PREVIEW-FAILED instance: ${error instanceof Error ? error.message : String(error)}`
+    );
     exitCode = 1;
   }
 }
