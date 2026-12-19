@@ -55,10 +55,12 @@ body: |-
   turns; a prompt, a delivery or a task notification that comes while a call runs ends no turn,
   even one whose words are those of the row a stop writes. A subagent's call with no result reads
   incomplete on its card and on its page once the subagent ended. A subagent a subagent starts in
-  the background is now listed under that subagent's call, with its own card and page, and ends
-  with Claude Code's notice of it, where it was only a job of its parent's; and an image a
-  subagent's own row holds now goes out on its page with a cursor that answers its bytes, where the
-  page showed `[image]` alone.
+  the background is now listed under that subagent's call, with its own card and page, and drawn
+  there on its parent's page, and ends with Claude Code's notice of it, also one its parent took
+  mid-turn, where it was only a job of its parent's; and an image a subagent's own row holds now
+  goes out on its page with a cursor that answers its bytes, where the page showed `[image]` alone.
+  A result an earlier page drew goes out again when the work its call started ends after the
+  result left the live replay, so a viewer holding that page draws the new status and end.
 time: 2026-12-18T23:30:00Z
 custom:
   Issue: LINUX-2501
