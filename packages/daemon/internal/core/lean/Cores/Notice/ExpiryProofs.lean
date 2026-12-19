@@ -1,20 +1,23 @@
 import Cores.Notice.KeptProofs
 
 /-!
-# The exactly-one pair at each stage, and Envoy's take receipt
+# The exactly-one pair, Envoy's take receipt, and one move per notice
 
-`exactly_one_on_expiry` and `exactly_one_at_controller`: under Envoy's contract for a target's copy,
-a session of that target takes it, and the daemon hears of the take, only before the copy's end;
-Envoy's dead letter of that copy and a refusal of it come no earlier than that end; and the end comes
-no later than the publish's time plus the keep plus the lag. In a run whose runner time never goes
-back, a take after the first move from the target therefore comes before the copy's end, so that
-move came before it too: not at the dead letter, not at a refusal, and before the bound.
-`controller_only_when_due` leaves one cause for it: after the move the target no longer took the
-notice, the at-once move (R14 at the recipient, R42 at the controller).
+`exactly_one_on_expiry`: under Envoy's contract for the recipient's copy, a session of the
+recipient takes it, and the daemon hears of the take, only before the copy's end; Envoy's dead
+letter of that copy and a refusal of it come no earlier than that end; and the end comes no later
+than the raise's time plus the keep plus the lag. In a run whose runner time never goes back, a take
+after the first move onto the issue page therefore comes before the copy's end, so that move came
+before it too: not at the dead letter, not at a refusal, and before the bound.
+`controller_only_when_due` leaves one cause for it: after the move the recipient no longer took the
+notice, the at-once move. The same holds at every recipient, the controller included.
 
 `no_escalation_after_take`: Envoy's receipt that a session took a kept copy ends the notice in its
 step, with no effect, and from then on the core holds no notice of that id until a producer raises it
-afresh, so no step publishes it to the controller or writes it into the outage item.
+afresh, so no step publishes it, writes it on its issue or alerts it.
+
+`moved_on_once`: a step that writes a notice on its issue or alerts it ends it, each effect once
+(`moved_once_step`), and from then on, until a producer raises the id afresh, no step names it.
 -/
 
 namespace Notice
@@ -63,30 +66,14 @@ theorem before_end {l : Limits} {evs : List Event} {i : Nat} {n : Id} {t : Targe
 
 /-- `exactly_one_on_expiry`. -/
 theorem exactlyOneOnExpiry : ExactlyOneOnExpiry step := by
-  intro l evs i n r kd tm d k ek j hm hi hn hkeeps hik hk hmv hfirst hkj htake
+  intro l evs i n t kd tm d k ek j hm hi hn hkeeps hik hk hmv hfirst hkj htake
   obtain ⟨hlt, notExpired, notRefused⟩ := before_end hm hkeeps hik hk hkj htake
-  have beforeBound : ek.time < tm + l.bound (.role r) := by
+  have beforeBound : ek.time < tm + l.bound t := by
     show ek.time < tm + (l.keep + l.lag)
-    exact Nat.lt_of_lt_of_le hlt (by rw [← Nat.add_assoc]; exact envoy_end_role hm hi hn hkeeps)
+    exact Nat.lt_of_lt_of_le hlt (by rw [← Nat.add_assoc]; exact envoy_end hm hi hn hkeeps)
   refine ⟨notExpired, beforeBound, ?_⟩
-  rcases when_due_recipient l evs i n (.role r) kd tm k ek hm hi hn hik hk hmv hfirst with
+  rcases when_due_recipient l evs i n t kd tm k ek hm hi hn hik hk hmv hfirst with
       hw | hrf | hx | hb
-  · exact hw
-  · exact absurd hrf notRefused
-  · exact absurd hx notExpired
-  · exact absurd hb (Nat.not_le.mpr beforeBound)
-
-/-- `exactly_one_at_controller`. -/
-theorem exactlyOneAtController : ExactlyOneAtController step := by
-  intro l evs i n r tm k a kf ek d m em j hm hi hn hik hesc hk hfirst hkeeps hkm hmm hout hfirst2
-    hmj htake
-  obtain ⟨hlt, notExpired, notRefused⟩ := before_end hm hkeeps hkm hmm hmj htake
-  have beforeBound : em.time < ek.time + l.bound .controller := by
-    show em.time < ek.time + (l.keep + l.lag)
-    exact Nat.lt_of_lt_of_le hlt (by rw [← Nat.add_assoc]; exact envoy_end_ctl hm hesc hk hkeeps)
-  refine ⟨notExpired, beforeBound, ?_⟩
-  rcases when_due_controller l evs i n r tm k a kf ek m em hm hi hn hik hesc hk hfirst hkm hmm hout
-      hfirst2 with hw | hrf | hx | hb
   · exact hw
   · exact absurd hrf notRefused
   · exact absurd hx notExpired
@@ -122,17 +109,15 @@ theorem step_taken (l : Limits) (s : State) (n : Id) (t : Target) (tk : Time) (h
   · simp at hg
   · exact sweepEffects_named_none (fun w => (keeps_settle _ _ w).2) hmf hg hgn
 
-/-- From the receipt on, until a producer raises the id afresh, the core holds no notice `n`. -/
-theorem absent_after_take {l : Limits} {evs : List Event} {j : Nat} {n : Id} {t : Target}
-    {tk : Time} (hj : evs[j]? = some (.taken n t tk)) :
+/-- From a step at which the core holds no notice `n` after it, until a producer raises the id
+afresh, the core holds none. -/
+theorem absent_from {l : Limits} {evs : List Event} {j : Nat} {n : Id}
+    (hj : heldAt step l evs (j + 1) n = none) :
     ∀ d, j + 1 + d ≤ evs.length → (∀ i', j < i' → i' < j + 1 + d → ¬ RaisedFresh step l evs i' n) →
       heldAt step l evs (j + 1 + d) n = none := by
   intro d
   induction d with
-  | zero =>
-    intro _ _
-    rw [Nat.add_zero, heldAt_succ hj]
-    exact (step_taken l _ n t tk (stateAt_unique l evs j)).1
+  | zero => intro _ _; rw [Nat.add_zero]; exact hj
   | succ d ih =>
     intro hjl hno
     have hjlt : j + 1 + d < evs.length := by omega
@@ -145,29 +130,37 @@ theorem absent_after_take {l : Limits} {evs : List Event} {j : Nat} {n : Id} {t 
     rw [show j + 1 + (d + 1) = (j + 1 + d) + 1 by omega, heldAt_succ he]
     exact (step_absent hn hnr).1
 
+/-- After a step that ends notice `n`, until a producer raises the id afresh, no step names `n` in
+an effect. -/
+theorem unnamed_after {l : Limits} {evs : List Event} {j k : Nat} {n : Id}
+    (hj : heldAt step l evs (j + 1) n = none) (hjk : j < k)
+    (hno : ∀ i', j < i' → i' ≤ k → ¬ RaisedFresh step l evs i' n) :
+    ∀ g ∈ effectsAt step l evs k, g.id ≠ n := by
+  rcases Nat.lt_or_ge k evs.length with hkl | hkl
+  · obtain ⟨e, he⟩ : ∃ e, evs[k]? = some e := ⟨_, List.getElem?_eq_getElem hkl⟩
+    rw [effectsAt_of he]
+    have hn := absent_from (l := l) hj (k - (j + 1)) (by omega) (fun i' h1 h2 => hno i' h1 (by omega))
+    rw [show j + 1 + (k - (j + 1)) = k by omega] at hn
+    have hnr : ∀ t' kd tm, e ≠ .raise n t' kd tm := by
+      intro t' kd tm hr
+      apply hno k hjk (Nat.le_refl _)
+      unfold RaisedFresh; rw [he, hr]; exact ⟨rfl, hn⟩
+    exact (step_absent hn hnr).2
+  · simp [effectsAt, List.getElem?_eq_none hkl]
+
 /-- `no_escalation_after_take`. -/
 theorem noEscalationAfterTake : NoEscalationAfterTake step := by
   refine ⟨fun l s n t tk hu => step_taken l s n t tk hu, ?_⟩
   intro l evs j n t tk k hj hjk hno f hf
   -- every effect of event `k` names some other notice
   have hother : ∀ g ∈ effectsAt step l evs k, g.id ≠ n := by
-    rcases Nat.lt_or_ge k evs.length with hkl | hkl
-    · obtain ⟨e, he⟩ : ∃ e, evs[k]? = some e := ⟨_, List.getElem?_eq_getElem hkl⟩
-      rw [effectsAt_of he]
-      rcases Nat.lt_or_eq_of_le hjk with hlt | rfl
-      · have hn := absent_after_take (l := l) hj (k - (j + 1)) (by omega)
-          (fun i' h1 h2 => hno i' h1 (by omega))
-        rw [show j + 1 + (k - (j + 1)) = k by omega] at hn
-        have hnr : ∀ t' kd tm, e ≠ .raise n t' kd tm := by
-          intro t' kd tm hr
-          apply hno k hlt (Nat.le_refl _)
-          unfold RaisedFresh; rw [he, hr]; exact ⟨rfl, hn⟩
-        exact (step_absent hn hnr).2
-      · rw [hj] at he; cases he
-        exact (step_taken l _ n t tk (stateAt_unique l evs j)).2
-    · simp [effectsAt, List.getElem?_eq_none hkl]
+    rcases Nat.lt_or_eq_of_le hjk with hlt | rfl
+    · exact unnamed_after (by rw [heldAt_succ hj]; exact (step_taken l _ n t tk (stateAt_unique l evs j)).1)
+        hlt hno
+    · rw [effectsAt_of hj]
+      exact (step_taken l _ n t tk (stateAt_unique l evs j)).2
   have hfn := hother f hf
-  refine ⟨?_, ?_⟩
+  refine ⟨?_, ?_, ?_⟩
   · cases f with
     | escalate m a =>
       simp only [Effect.escalates, beq_eq_false_iff_ne]
@@ -175,5 +168,23 @@ theorem noEscalationAfterTake : NoEscalationAfterTake step := by
     | _ => rfl
   · rintro rfl
     exact hfn rfl
+  · rintro rfl
+    exact hfn rfl
 
+/-! ## `moved_on_once` -/
+
+/-- `moved_on_once`. -/
+theorem movedOnOnce : MovedOnOnce step := by
+  refine ⟨fun l s e n hu hia => moved_once_step l s e n hu hia, ?_⟩
+  intro l evs k k' n hkk' hia hno
+  have hkl : k < evs.length := by
+    rcases Nat.lt_or_ge k evs.length with h | h
+    · exact h
+    · simp [effectsAt, List.getElem?_eq_none h] at hia
+  obtain ⟨ek, hek⟩ : ∃ e, evs[k]? = some e := ⟨_, List.getElem?_eq_getElem hkl⟩
+  rw [effectsAt_of hek] at hia
+  have hgone : heldAt step l evs (k + 1) n = none := by
+    rw [heldAt_succ hek]
+    exact (moved_once_step l _ ek n (stateAt_unique l evs k) hia).2.1
+  exact unnamed_after hgone hkk' hno
 end Notice

@@ -3,13 +3,29 @@
 
 A notice holds no obligation (INFRA-3570 R42, spec v107: "The daemon holds no obligation for these
 waits, which changes R7 of dispatch://INFRA-6532/spec"). A pure notice core decides each notice
-from its recipient, the state of the recipient's role holder and the clock (INFRA-6532 R14, as
-LEGION aligned it on 2026-12-17 22:36Z): it delivers the notice to the recipient; it sends the
-notice to the controller at once when Legion cannot start the recipient, and when the notice
-reached no session within Envoy's one-hour keep; under R42's upgrade exception (a held stale-plugin
-refresh, or a pod notice that its owner architect cannot take) it writes the notice on the issue as
-a Dispatch message, alerts once and sends the controller no copy; and a notice the controller
-itself cannot take goes to the project's outage item.
+from its recipient, the state of the recipient's holder and the clock (INFRA-6532 R14, as LEGION
+aligned it on 2026-12-17 22:36Z). It delivers the notice to its recipient, a role or the project's
+controller. Where Legion cannot start the recipient, where the recipient refuses it, and where it
+reached no session within Envoy's one-hour keep, the core writes the notice on its issue as a
+Dispatch message, and the deployment's alert route takes one alert of it (one post in
+#fleet-alerts), as R42's upgrade exception already did. So each notice reaches one of two places:
+its recipient, or its issue page with one alert.
+
+No agent carries a notice for another, the controller included (the owner's answer of 2026-12-19
+00:47:49Z, by his proxy, citing his words of 12-05: the controller "should not be the one responding
+to outages" and "should not be an agent that ferries messages",
+dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39). LEGION's restatement of 00:49Z
+removed the controller as a carrier, and its ruling of 00:52-00:59Z removed R7's controller point,
+so a notice addressed to the controller follows the same rule as any other: published to the
+controller where Legion can start it, else onto its issue page with one alert. The notice core
+writes nothing into the project's outage item any more; that item stays in the composed table core,
+for obligations at their outage point.
+
+The issue-page write is the runner's obligation, which the guarantee rests on: the daemon queues the
+message as an outbox row of its own, in the transaction that settles the effect, and that row's
+executor posts it, retried until Dispatch takes it (`noticeOnIssue`,
+`internal/daemon/notice_core.go:266-275` and `:795-808` on `origin/infra-3570/notice-core`
+`5b6a52c8`). So the core reads the effect as done once the runner settles it.
 
 This module holds one project's state. Every identity is a `Nat`: a notice's id (producer-qualified
 in Go, so two producers never share one), a role, a time in milliseconds of runner time.
@@ -17,22 +33,21 @@ in Go, so two producers never share one), a role, a time in milliseconds of runn
 - `Target`: whom a notice is addressed to: a role the producer names (for an architect notice, the
   architect today's owner walk finds, `notice_routing.go:373-386`), or the project's controller.
 - `Kind`: `upgrade` is R42's upgrade exception, a held stale-plugin refresh or a pod notice
-  (`workspace-kept`, `workspace-taken`); every other notice is `plain`.
+  (`workspace-kept`, `workspace-taken`), which never goes to the controller; every other notice is
+  `plain`.
 - `Holder`: what the core was last told of a role's holder: its `HolderState` and whether its
   issue is eligible (R14: "An owner is eligible when its issue is in the workflow, neither in
   backlog nor without its `legion` label, with no issue above it in backlog or without that label,
   and its project is not paused"). For the controller, eligible is its project not paused (R42: "A
   person stops the controller by pausing its project").
-- `Notice`: one notice the core holds: published to its current target (`Notice.target`) and not
-  yet taken by a session there. `attempts` counts its publishes; `escalated` says it went on to the
-  controller; `sent` is when the publish to its current target went out, so that target's bound
-  ends at `sent` plus `Limits.bound` of the target; `awaiting` says its current publish has no
+- `Notice`: one notice the core holds: published to its recipient (`Notice.target`) and not yet
+  taken by a session there. `attempts` counts its publishes; `sent` is when its first publish went
+  out, so its bound ends at `sent` plus `Limits.bound`; `awaiting` says its current publish has no
   answer yet (#10368).
-- `expired`: Envoy's dead letter of a notice's kept copy for one target (#10289's `keep_for`: a
-  daemon's kept copy that no session takes goes back to the daemon as a dead letter). LEGION decided
-  at 2026-12-18 04:39Z, for the recipient, and at 08:25Z, for the controller, that the core sends a
-  notice on from that target on that dead letter, and keeps its own bound only for when no dead
-  letter comes.
+- `expired`: Envoy's dead letter of a notice's kept copy (#10289's `keep_for`: a daemon's kept copy
+  that no session takes goes back to the daemon as a dead letter). LEGION decided at 2026-12-18
+  04:39Z that the core sends a notice on from its recipient on that dead letter, and keeps its own
+  bound only for when no dead letter comes; at 08:25Z, the same at the controller.
 - `taken`: Envoy's receipt that a session took a notice, sent once the holder's session consumer
   acknowledged the frame: the one input that ends a notice as taken (LEGION, 2026-12-18 08:25Z, and
   for #10420 at 15:35Z and 15:58Z). A publish answered 200 `holder` (`Outcome.stored`) still owes it.
@@ -93,21 +108,20 @@ structure Notice where
   created : Time
   /-- Its publishes so far; a result names the publish it answers by this count. -/
   attempts : Nat
-  /-- It went on to the controller. -/
-  escalated : Bool
-  /-- When its publish to its current target went out: that target's bound ends at `sent` plus
-  `Limits.bound` of the target. -/
+  /-- When its first publish went out: its bound ends at `sent` plus `Limits.bound`. -/
   sent : Time
   /-- Its current publish has no answer yet: set by the publish of its current attempt (a `deliver`
   or an `escalate`), cleared by Envoy's answer to that attempt. A notice that awaits an answer stays
   put: no move until that publish is answered (ProtocolModels' Quint model, #10368, as LEGION
   relayed it on 2026-12-18), so the core never moves a notice while its copy may be in flight to
-  its current target, across a daemon restart between the publish and its answer too. -/
+  its recipient, across a daemon restart between the publish and its answer too. -/
   awaiting : Bool
   deriving DecidableEq, Repr
 
-/-- Where a notice waits now: its recipient, until it went on to the controller. -/
-def Notice.target (x : Notice) : Target := if x.escalated then .controller else x.to
+/-- Where a notice waits: its recipient. No notice goes on to another agent (the owner's answer of
+2026-12-19), so this is `to`; the statements name it as the target its publishes go to and its
+bound counts at. -/
+def Notice.target (x : Notice) : Target := x.to
 
 structure State where
   /-- The notices the core holds, in the order they came. -/
@@ -199,36 +213,34 @@ def Event.time : Event → Time
 /-- The core's outputs.
 
 - `deliver`: publish `attempt` of notice `n` to role `r`'s topic, asking Envoy to keep it for
-  `keepFor`: the time left of the notice's keep at that role, its first publish there plus
-  `Limits.keep` less the clock (ProtocolModels' Quint model, #10368, as LEGION relayed its fault
-  and chose the fix on 2026-12-18).
+  `keepFor`: the time left of the notice's keep, its first publish plus `Limits.keep` less the clock
+  (ProtocolModels' Quint model, #10368, as LEGION relayed its fault and chose the fix on
+  2026-12-18).
 - `start`: a session of `t` is wanted for notice `n` (design row 21: "A session started for a
   message stays wanted until its first turn ends").
-- `escalate`: publish `attempt` of notice `n` to the project's controller, asking Envoy to keep it
-  for `keepFor`, the time left of the notice's keep at the controller: the whole keep at its first
-  publish there, and what is left of it at each republish (LEGION's rule (2) of 2026-12-18 covers
-  the controller stage too).
+- `escalate`: publish `attempt` of notice `n`, addressed to the project's controller, to the
+  controller, asking Envoy to keep it for `keepFor`, the time left of its keep. Only a notice
+  addressed to the controller is published there, and only while the controller takes it
+  (`Cores.Notice.Spec.ControllerNeverCarries`).
 - `issue`: write notice `n` on its issue as a Dispatch message.
-- `alert`: the deployment's alert route takes one alert of notice `n`, or the daemon writes the
-  log line where no alert topic is set.
-- `outage`: write notice `n` into the project's outage item (R14's person stage).
+- `alert`: the deployment's alert route takes one alert of notice `n` (one post in #fleet-alerts),
+  or the daemon writes the log line where no alert topic is set.
 
 Each publish asks for the time left, never the full keep again, so no copy Envoy keeps outlives the
-notice's bound at its target (`Cores.Notice.Spec.KeptWithinBound`). -/
+notice's bound (`Cores.Notice.Spec.KeptWithinBound`). -/
 inductive Effect where
   | deliver (n : Id) (r : Role) (attempt : Nat) (keepFor : Time)
   | start (n : Id) (t : Target)
   | escalate (n : Id) (attempt : Nat) (keepFor : Time)
   | issue (n : Id)
   | alert (n : Id)
-  | outage (n : Id)
   deriving DecidableEq, Repr
 
 /-- The core's allowances.
 
 - `keep`: Envoy's keep, the time a published message waits for a session of its role (design row
-  22: "A message that reaches no session in the hour goes to the controller"; `roleKeepWindow`,
-  one hour, `packages/envoy/cmd/listener/role_keep.go:53`, the most a daemon's `keep_for` may ask,
+  22, which kept Envoy's keep; `roleKeepWindow`, one hour,
+  `packages/envoy/cmd/listener/role_keep.go:53`, the most a daemon's `keep_for` may ask,
   `send_role.go:189-204` on #10289's head `2d385593`).
 - `lag`: Envoy's longest lag from a kept copy's keep end to its drop. Envoy keeps a copy from its
   store time, which is at or after the daemon's publish, until `keptCopyDeadline` (store time plus
@@ -255,9 +267,9 @@ inductive Effect where
   (NoticeCore's port of LEGION's keep-left rule in Envoy's units, 2026-12-18). One minute
   deployed; 1 ms in the tables, where flooring changes nothing.
 
-At either target the core's bound is `keep + lag`: it sends a notice on from its target on Envoy's
-dead letter of that target's copy (LEGION, 2026-12-18 04:39Z for the recipient, 08:25Z for the
-controller), and at `keep + lag` only where no dead letter came. -/
+The core's bound is `keep + lag`: it sends a notice on from its recipient on Envoy's dead letter of
+the recipient's copy (LEGION, 2026-12-18 04:39Z for a role, 08:25Z for the controller), and at
+`keep + lag` only where no dead letter came. -/
 structure Limits where
   keep : Time
   lag : Time
@@ -278,8 +290,8 @@ def Limits.Grained (l : Limits) : Prop := 0 < l.grain ∧ l.grain ≤ l.keep ∧
 instance (l : Limits) : Decidable l.Grained := by unfold Limits.Grained; infer_instance
 
 /-- The core's bound at target `t`: Envoy's keep plus its longest expiry lag, where the core waits
-for Envoy's dead letter of `t`'s copy. It is the same at both targets; it names the target so that a
-statement reads which stage it bounds. -/
+for Envoy's dead letter of `t`'s copy. It is the same at every target; it names the target so that a
+statement reads which recipient it bounds. -/
 def Limits.bound (l : Limits) (_t : Target) : Time := l.keep + l.lag
 
 /-- The first notice of id `n`. -/

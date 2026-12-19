@@ -10,8 +10,13 @@ read is logged and dropped, and that lane has no redelivery (`notice_exceptions.
 
 The plant: Envoy's `held` answer (it took the message and no session took it yet) removes the notice
 with no effect, leaving only a report that may never come. It breaks `NoNoticeDropped` clause 1,
-where the model keeps the notice until a session takes it or its keep ends. `refutes` proves that the
-plant breaks clause 1 at this answer, and `control` that the model meets the same instance of it.
+where the model keeps the notice until a session takes it, or until its dead letter or its bound
+moves it onto its issue page. `refutes` proves that the plant breaks clause 1 at this answer, and
+`control` that the model meets the same instance of it.
+
+The witness's notice lost its `escalated` field with the controller stage (the owner's answer of
+2026-12-19, dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39); the plant, the witness
+and the control are otherwise as before, since the model holds the notice at this answer.
 -/
 
 namespace Notice.Faults.F11ListenerTook
@@ -28,10 +33,10 @@ def before : State := after [ctlUp, role1 up, .raise 1 r1 .plain 0]
 def took : Event := .result 1 1 .held 1
 
 /-- The notice `before` holds: published once to role 1, at 0, awaiting the answer. -/
-def waiting : Notice := ⟨1, r1, .plain, 0, 1, false, 0, true⟩
+def waiting : Notice := ⟨1, r1, .plain, 0, 1, 0, true⟩
 
 /-- Clause 1 fails for the plant at the `held` answer: it removes the held notice with no session
-having taken it and with no outage write. -/
+having taken it, and with no issue write and no alert. -/
 theorem refutes : ¬ NoNoticeDropped step := by
   intro h
   exact absurd (h.1 l before took 1 waiting (by decide) (by decide)) (by decide)

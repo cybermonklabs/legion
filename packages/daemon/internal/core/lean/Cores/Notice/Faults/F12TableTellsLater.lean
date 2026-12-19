@@ -10,11 +10,18 @@ so F1 to F10 apply to it. For a step or start obligation the table's controller 
 (`core/daemon/table.go:370-373`), at the deadline minus (s/2 + n + 3r): `gap`, 1,880,000 ms (31
 minutes 20 seconds) after the owner check under `DefaultLimits` (`core/daemon/table.go:63-71`).
 
-The plant: a notice whose target cannot take it waits there, unpublished, and goes to the
-controller only `gap` after its creation. It breaks `NoticeReachesSomeone` clause 4: the raise of a
-notice to a suspended owner moves it nowhere in that step, where the model sends it to the
-controller at once. `refutes` proves that the plant breaks clause 4 at this raise, and `control`
-that the model meets the same instance of it.
+The plant: a notice whose recipient cannot take it waits there, unpublished, and moves on (onto its
+issue page with one alert) only `gap` after its creation, at the table's controller point. It
+breaks `NoticeReachesSomeone` clause 4: the raise of a notice to a suspended owner moves it nowhere
+in that step, where the model writes it on its issue with one alert at once. `refutes` proves that
+the plant breaks clause 4 at this raise, and `control` that the model meets the same instance of it.
+
+Restated for the owner's answer of 2026-12-19
+(dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39: "When Legion cannot start the agent
+that a notice is for", the notice goes on its issue page with one post in #fleet-alerts, with
+LEGION's rulings of 00:49Z and 00:52-00:59Z): the model's move at the raise, and the plant's late
+one, are now that write and that alert, where both were a publish to the controller. The plant
+still differs from the model only in when it moves: at `gap` after creation, not at once.
 -/
 
 namespace Notice.Faults.F12TableTellsLater
@@ -49,13 +56,14 @@ info: 'Notice.Faults.F12TableTellsLater.refutes' depends on axioms: [propext]
 #guard_msgs in #print axioms refutes
 
 /-- The model meets the same instance of clause 4: the owner cannot take the notice, and the step
-sends it to the controller. The plant sends it nowhere at the raise, and to the controller only at
-`1 + gap`. -/
+writes it on its issue with one alert. The plant moves it nowhere at the raise, and onto its issue
+page only at `1 + gap`. -/
 theorem control : find 1 before.notices = none ∧ ¬ MayWait (Notice.step l before raise).1 r1 .plain ∧
-    MovesOn 1 r1 .plain (Notice.step l before raise).2 ∧
-    (Notice.step l before raise).2 = [.escalate 1 1 10] ∧
-    ¬ MayWait (step l before raise).1 r1 .plain ∧ ¬ MovesOn 1 r1 .plain (step l before raise).2 ∧
-    (step l (step l before raise).1 (.tick (1 + gap))).2 = [.escalate 1 1 10] := by
+    MovesOn 1 (Notice.step l before raise).2 ∧
+    (Notice.step l before raise).2 = [.issue 1, .alert 1] ∧
+    ¬ MayWait (step l before raise).1 r1 .plain ∧ ¬ MovesOn 1 (step l before raise).2 ∧
+    (step l (step l before raise).1 (.tick gap)).2 = [] ∧
+    (step l (step l before raise).1 (.tick (1 + gap))).2 = [.issue 1, .alert 1] := by
   decide
 
 /--

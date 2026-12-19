@@ -14,12 +14,20 @@ its receipt owed, and that only Envoy's take receipt says a session took the not
 
 The plant: the model with a publish answered 200 `holder` (`stored`) ending the notice, as today's
 daemon and core do together. It breaks `NoNoticeDropped` clause 1 (`refutes`): at that answer the
-plant removes the notice, with no receipt and no outage write. It breaks `NoticeReachesSomeone`
-clause 6, G6 (`refutes_reach`): in the run where the holder loses the role before it acknowledges
-and the takeover's copy dead-letters at 12, every publish answered within 1 ms, the notice reaches
-no one by 16, the raise's time plus the bound plus 1. `control` and `control_reach` prove that the
-model meets the same instances: it holds the notice at the answer, and sends it to the controller at
-the dead letter.
+plant removes the notice, with no receipt, no issue write and no alert. It breaks
+`NoticeReachesSomeone` clause 6, G6 (`refutes_reach`): in the run where the holder loses the role
+before it acknowledges and the takeover's copy dead-letters at 12, every publish answered within
+1 ms, the notice reaches no one by 16, the raise's time plus the bound plus 1. `control` and
+`control_reach` prove that the model meets the same instances: it holds the notice at the answer,
+and writes it on its issue with one alert at the dead letter.
+
+Restated for the owner's answer of 2026-12-19
+(dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39, with LEGION's rulings of 00:49Z
+and 00:52-00:59Z): a notice that reached no session goes onto its issue page with one alert, and no
+longer to the controller, so `control_reach` now has the model write the notice on its issue with
+its alert at the dead letter, where before it published the notice to the controller there. The
+plant and the witnesses are as before; the witness's notice lost its `escalated` field with the
+controller stage.
 -/
 
 namespace Notice.Faults.H1HolderReached
@@ -36,10 +44,10 @@ def before : State := after [ctlUp, role1 up, .raise 1 r1 .plain 0]
 def storedAnswer : Event := .result 1 1 .stored 1
 
 /-- The notice `before` holds: published once to role 1, at 0, awaiting the answer. -/
-def waiting : Notice := ⟨1, r1, .plain, 0, 1, false, 0, true⟩
+def waiting : Notice := ⟨1, r1, .plain, 0, 1, 0, true⟩
 
 /-- Clause 1 fails for the plant at the 200 `holder` answer: it removes the held notice with no
-receipt and no outage write. -/
+receipt, no issue write and no alert. -/
 theorem refutes : ¬ NoNoticeDropped step := by
   intro h
   exact absurd (h.1 l before storedAnswer 1 waiting (by decide) (by decide)) (by decide)
@@ -70,7 +78,7 @@ def evs : List Event :=
 
 /-- Clause 6 fails for the plant in `evs`, whose every publish is answered within 1 ms: from the
 raise (event 2, at 0) to event 5 (at 16, the raise's time plus the bound plus 1), no receipt comes
-and the plant moves the notice on to no one. -/
+and the plant never writes the notice on its issue. -/
 theorem refutes_reach : ¬ NoticeReachesSomeone step := by
   intro h
   obtain ⟨m, hi, hj, hm⟩ := h.2.2.2.2.2.1 l evs 1 2 1 r1 .plain 0 5 (.tick 16)
@@ -84,10 +92,11 @@ info: 'Notice.Faults.H1HolderReached.refutes_reach' depends on axioms: [propext,
 -/
 #guard_msgs in #print axioms refutes_reach
 
-/-- The model meets the same instance of clause 6: it sends the notice to the controller at the
-dead letter (event 4). The plant drops it at the answer and does nothing at the dead letter. -/
-theorem control_reach : MovesOn 1 r1 .plain (effectsAt Notice.step l evs 4) ∧
-    effectsAt Notice.step l evs 4 = [.escalate 1 2 10] ∧
+/-- The model meets the same instance of clause 6: it writes the notice on its issue with one alert
+at the dead letter (event 4). The plant drops it at the answer and does nothing at the dead
+letter. -/
+theorem control_reach : MovesOn 1 (effectsAt Notice.step l evs 4) ∧
+    effectsAt Notice.step l evs 4 = [.issue 1, .alert 1] ∧
     effectsAt step l evs 3 = [] ∧ (stateAt step l evs 4).notices = [] ∧
     effectsAt step l evs 4 = [] ∧ effectsAt step l evs 5 = [] := by
   decide

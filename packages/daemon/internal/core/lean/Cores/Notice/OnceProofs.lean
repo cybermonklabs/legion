@@ -1,11 +1,12 @@
 import Cores.Notice.RunProofs
 
 /-!
-# `escalated_at_most_once`: the controller gets each notice once
+# `escalated_at_most_once`: the controller gets each notice addressed to it once
 
-Per step, each decision on a notice publishes it to the controller at most once, and a decision that
-does leaves it at the controller or ends it, where the settle publishes nothing more to the
-controller (`step_escalates_le_one`). Over a run, a notice at the controller stays there or ends
+Only a notice addressed to the controller is published there (`controller_never_carries`). Per
+step, each decision on a notice publishes it to the controller at most once, and a decision that
+does leaves it at the controller awaiting the answer, where the settle publishes nothing more
+(`step_escalates_le_one`). Over a run, a notice at the controller stays there or ends
 (`controller_stays`), and its next publish to the controller comes only at Envoy's answer that the
 current one failed (`escalate_at_controller`); a dead letter, a refusal, a tick or a holder event
 publishes nothing to the controller.
@@ -21,12 +22,10 @@ def FailedBy (e : Event) (x : Notice) : Prop :=
   | .result n a .failed _ => n = x.id ∧ a = x.attempts
   | _ => False
 
-theorem moveOn_at_controller {l : Limits} {σ : State} {y : Notice} (ht : y.target = .controller)
-    (m : Id) : (moveOn l σ y).1 = none ∧ ∀ a kf, Effect.escalate m a kf ∉ (moveOn l σ y).2 := by
-  rcases moveOn_cases l σ y with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, hne, -⟩ | ⟨-, hne, -⟩
-  · rw [he]; simp
-  · rw [he]; simp
-  all_goals exact absurd ht hne
+/-- A move ends the notice and publishes it nowhere. -/
+theorem moveOn_no_escalate (l : Limits) (σ : State) (y : Notice) (m : Id) :
+    (moveOn l σ y).1 = none ∧ ∀ a kf, Effect.escalate m a kf ∉ (moveOn l σ y).2 := by
+  simp [moveOn]
 
 theorem settle_at_controller {l : Limits} {σ : State} {y : Notice} (ht : y.target = .controller)
     (m : Id) : (∀ z, (settle l σ y).1 = some z → z.target = .controller) ∧
@@ -35,7 +34,7 @@ theorem settle_at_controller {l : Limits} {σ : State} {y : Notice} (ht : y.targ
   · rw [settle_of_stay hm]
     exact ⟨(fun z hz => by simp at hz; subst hz; exact ht), by simp⟩
   · rw [settle_of_move hm]
-    obtain ⟨hn, hesc⟩ := moveOn_at_controller (l := l) (σ := σ) ht m
+    obtain ⟨hn, hesc⟩ := moveOn_no_escalate l σ y m
     exact ⟨(fun z hz => by rw [hn] at hz; cases hz), hesc⟩
 
 /-- The event's change to a notice at the controller leaves it there or ends it, and publishes it to
@@ -51,19 +50,19 @@ theorem evolve_at_controller {l : Limits} {s : State} {e : Event} {y : Notice}
     | stored => exact ⟨(fun z hz => by simp [onResult] at hz; subst hz; exact ht), by simp [onResult]⟩
     | held => exact ⟨(fun z hz => by simp [onResult] at hz; subst hz; exact ht), by simp [onResult]⟩
     | refused w =>
-      obtain ⟨hn, hesc⟩ := moveOn_at_controller (l := l)
-        (σ := clocked s (.result y.id y.attempts (.refused w) tm)) ht m
+      obtain ⟨hn, hesc⟩ := moveOn_no_escalate l
+        (clocked s (.result y.id y.attempts (.refused w) tm)) y m
       exact ⟨(fun z hz => by simp only [onResult] at hz; rw [hn] at hz; cases hz),
         fun a kf ha => absurd ha (hesc a kf)⟩
     | failed =>
       rcases failed_cases l (clocked s (.result y.id y.attempts .failed tm)) y with ⟨-, hf⟩ |
           ⟨-, -, -, hf⟩ | ⟨-, -, -, hf⟩ <;> rw [hf]
-      · obtain ⟨hn, hesc⟩ := moveOn_at_controller (l := l)
-          (σ := clocked s (.result y.id y.attempts .failed tm)) ht m
+      · obtain ⟨hn, hesc⟩ := moveOn_no_escalate l
+          (clocked s (.result y.id y.attempts .failed tm)) y m
         exact ⟨(fun z hz => by rw [hn] at hz; cases hz), fun a kf ha => absurd ha (hesc a kf)⟩
       · exact ⟨(fun z hz => by simp at hz; subst hz; exact ht), fun _ _ _ => ⟨rfl, rfl⟩⟩
       · exact ⟨(fun z hz => by simp at hz; subst hz; exact ht), by simp⟩
-  · obtain ⟨hn, hesc⟩ := moveOn_at_controller (l := l) (σ := clocked s e) ht m
+  · obtain ⟨hn, hesc⟩ := moveOn_no_escalate l (clocked s e) y m
     rw [he]
     exact ⟨(fun z hz => by rw [hn] at hz; cases hz), fun a kf ha => absurd ha (hesc a kf)⟩
   · rw [he]; exact ⟨(fun z hz => by simp at hz), by simp⟩
@@ -181,14 +180,7 @@ theorem countP_escalates_sendTo (l : Limits) (σ : State) (y : Notice) (n : Id) 
 
 theorem countP_escalates_moveOn (l : Limits) (σ : State) (x : Notice) (n : Id) :
     (moveOn l σ x).2.countP (Effect.escalates n) ≤ 1 := by
-  rcases moveOn_cases l σ x with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ |
-      ⟨-, -, -, he⟩ <;> rw [he]
-  · simp [Effect.escalates]
-  · simp [Effect.escalates]
-  · simp [Effect.escalates]
-  · have h1 := countP_escalates_one x.id n (x.attempts + 1) (l.floor l.keep)
-    split <;> simp only [List.countP_append, List.countP_cons, List.countP_nil, Effect.escalates] at h1 ⊢ <;>
-      simp at h1 ⊢ <;> omega
+  simp [moveOn, Effect.escalates]
 
 theorem countP_escalates_publish (l : Limits) (σ : State) (x : Notice) (n : Id) :
     (publish l σ x).2.countP (Effect.escalates n) ≤ 1 := by
@@ -210,13 +202,13 @@ theorem countP_escalates_evolve (l : Limits) (s : State) (e : Event) (x : Notice
   · cases o with
     | stored => simp [onResult]
     | held => simp [onResult]
-    | refused _ => exact countP_escalates_moveOn l _ x n
+    | refused _ => exact countP_escalates_moveOn l (clocked s e) x n
     | failed =>
       rcases failed_cases l (clocked s e) x with ⟨-, hf⟩ | ⟨hc, -, -, hf⟩ | ⟨-, -, -, hf⟩ <;> rw [hf]
-      · exact countP_escalates_moveOn l _ x n
+      · exact countP_escalates_moveOn l (clocked s e) x n
       · rw [← publish_of_canSend (l := l) hc]; exact countP_escalates_publish l _ x n
       · simp
-  · exact countP_escalates_moveOn l _ x n
+  · exact countP_escalates_moveOn l (clocked s e) x n
   · simp
 
 theorem escalates_of_countP {L : List Effect} {n : Id} (h : 0 < L.countP (Effect.escalates n)) :
@@ -226,7 +218,7 @@ theorem escalates_of_countP {L : List Effect} {n : Id} (h : 0 < L.countP (Effect
   exact ⟨a, kf, hg⟩
 
 /-- A decision on `w` that publishes it to the controller at most once, and leaves it at the
-controller or ends it where it does, followed by the settle, publishes it there at most once. -/
+controller where it does, followed by the settle, publishes it there at most once. -/
 theorem once_core {l : Limits} {σ : State} {w : Notice} {q : Option Notice × List Effect} {n : Id}
     (hwn : w.id = n) (hq : q.2.countP (Effect.escalates n) ≤ 1) (hok : EscOk w q) :
     q.2.countP (Effect.escalates n) +
@@ -239,14 +231,13 @@ theorem once_core {l : Limits} {σ : State} {w : Notice} {q : Option Notice × L
     · rw [h0, Nat.zero_add]; exact countP_escalates_settle l σ z n
     · obtain ⟨a, kf, ha⟩ := escalates_of_countP hpos
       rw [← hwn] at ha
-      rcases hok a kf ha with ⟨hn, -⟩ | ⟨y, hy, hyt, -⟩
-      · rw [hz] at hn; cases hn
-      · rw [hz] at hy; cases hy
-        have h0 : (settle l σ z).2.countP (Effect.escalates n) = 0 :=
-          List.countP_eq_zero.mpr (fun g hg hpg => by
-            obtain ⟨b, bk, rfl⟩ := escalates_eq hpg
-            exact (settle_at_controller (l := l) (σ := σ) hyt n).2 b bk hg)
-        rw [h0, Nat.add_zero]; exact hq
+      obtain ⟨y, hy, hyt, -, -⟩ := hok a kf ha
+      rw [hz] at hy; cases hy
+      have h0 : (settle l σ z).2.countP (Effect.escalates n) = 0 :=
+        List.countP_eq_zero.mpr (fun g hg hpg => by
+          obtain ⟨b, bk, rfl⟩ := escalates_eq hpg
+          exact (settle_at_controller (l := l) (σ := σ) hyt n).2 b bk hg)
+      rw [h0, Nat.add_zero]; exact hq
 
 /-- Clause 1: with one notice of each id, a step publishes a notice to the controller at most once. -/
 theorem step_escalates_le_one (l : Limits) (s : State) (e : Event) (n : Id) (hu : Unique s) :
@@ -333,10 +324,8 @@ theorem escalate_again_failed (l : Limits) (evs : List Event) (i : Nat) (n : Id)
   have hafter : heldAt step l evs (k + 1) n = none ∨
       ∃ y, heldAt step l evs (k + 1) n = some y ∧ y.target = .controller := by
     rw [heldAt_succ hek]
-    rcases escalate_after (stateAt_unique l evs k) (stateAt_sentLe l evs k) hesc with ho |
-        ⟨y, hy, hyt, -, -⟩
-    · exact Or.inl (outage_ends (stateAt_unique l evs k) ho)
-    · exact Or.inr ⟨y, hy, hyt⟩
+    obtain ⟨y, hy, hyt, -, -⟩ := escalate_after (stateAt_unique l evs k) (stateAt_sentLe l evs k) hesc
+    exact Or.inr ⟨y, hy, hyt⟩
   rcases gone_or_controller hafter k' (by omega) (Nat.le_of_lt hk'l)
       (fun i' h1 h2 => hfresh i' (by omega) (by omega)) with hgone | ⟨y, hy, hyt⟩
   · rw [effectsAt_of hek'] at hesc'

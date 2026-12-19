@@ -107,10 +107,11 @@ theorem clause_published (l : Limits) (s : State) (n : Id) (t : Target) (k : Kin
     have hs : (holderOf (clocked s (.raise n t k tm)) t).startable = true := (Holder.startable_iff _).mpr hh
     simp [startFor, bump, fresh, Notice.target, hs]
 
-/-- Clause 4: a raise whose recipient cannot take the notice moves it on in that step. -/
+/-- Clause 4: a raise whose recipient cannot take the notice moves it onto its issue page in that
+step. -/
 theorem clause_raise_at_once (l : Limits) (s : State) (n : Id) (t : Target) (k : Kind) (tm : Time)
     (hn : find n s.notices = none) (hw : ¬ MayWait (step l s (.raise n t k tm)).1 t k) :
-    MovesOn n t k (step l s (.raise n t k tm)).2 := by
+    MovesOn n (step l s (.raise n t k tm)).2 := by
   have he := raise_not_holder n t k tm
   have hc : canSend (clocked s (.raise n t k tm)) (fresh (clocked s (.raise n t k tm)) n t k) = false := by
     rw [canSend_clocked_mid he]
@@ -122,15 +123,15 @@ theorem clause_raise_at_once (l : Limits) (s : State) (n : Id) (t : Target) (k :
       exact absurd hm hw
   have hp := publish_of_not (l := l) hc
   have hmov := moveOn_movesOn l (clocked s (.raise n t k tm)) (fresh (clocked s (.raise n t k tm)) n t k)
-  rw [fresh_target, ← hp] at hmov
+  rw [← hp] at hmov
   have hmid := (mid_new_mem (l := l) (t := t) (k := k) (tm := tm) hn).2
   exact hmov.mono (fun g hg => step_effects_of_mid (by rw [hmid]; exact hg))
 
-/-- Clause 5: a held notice whose target cannot take it after a step is taken in that step, moved on
-in it, or still awaits the answer to its current publish. -/
+/-- Clause 5: a held notice whose recipient cannot take it after a step is taken in that step, moved
+onto its issue page in it, or still awaits the answer to its current publish. -/
 theorem clause_later_at_once (l : Limits) (s : State) (e : Event) (n : Id) (x : Notice)
     (hx : find n s.notices = some x) (hw : ¬ MayWait (step l s e).1 x.target x.kind) :
-    ReachedBy e x ∨ MovesOn n x.target x.kind (step l s e).2 ∨
+    ReachedBy e x ∨ MovesOn n (step l s e).2 ∨
       ∃ y ∈ (step l s e).1.notices, y.id = n ∧ y.awaiting = true := by
   by_cases hr : ReachedBy e x
   · exact Or.inl hr
@@ -142,9 +143,9 @@ theorem clause_later_at_once (l : Limits) (s : State) (e : Event) (n : Id) (x : 
     · rfl
     · exact absurd ((mayWait_post_iff_canSend_mid l s e x).mpr h) hw
   obtain ⟨hzm, hge⟩ := mid_held_mem (l := l) (e := e) hx
-  -- a notice the event leaves at `x`'s target: the settle moves it on, or it awaits its answer
+  -- a notice the event leaves at `x`'s recipient: the settle moves it on, or it awaits its answer
   have kept : ∀ z, (evolve l s e x).1 = some z → z.id = x.id → z.target = x.target →
-      z.kind = x.kind → MovesOn x.id x.target x.kind (step l s e).2 ∨
+      z.kind = x.kind → MovesOn x.id (step l s e).2 ∨
         ∃ y ∈ (step l s e).1.notices, y.id = x.id ∧ y.awaiting = true := by
     intro z hz hzi hzt hzk
     have hcz : canSend (mid l s e).1 z = false := by
@@ -154,7 +155,7 @@ theorem clause_later_at_once (l : Limits) (s : State) (e : Event) (n : Id) (x : 
     · have hmm : mustMove l (mid l s e).1 z = true := by simp [mustMove, hcz, ha]
       left
       have hmov := moveOn_movesOn l (mid l s e).1 z
-      rw [← settle_of_move hmm, hzi, hzt, hzk] at hmov
+      rw [← settle_of_move hmm, hzi] at hmov
       exact hmov.mono (fun g hg => step_effects_of_settle (hzm z hz) hg)
     · right
       have hmm : mustMove l (mid l s e).1 z = false := by simp [mustMove, ha]
@@ -162,30 +163,28 @@ theorem clause_later_at_once (l : Limits) (s : State) (e : Event) (n : Id) (x : 
   rcases evolve_cases l s e x with hev | ⟨o, tm, rfl, hev⟩ | ⟨tm, rfl, -, hev⟩ | ⟨t, tm, rfl, -⟩
   · exact kept x (by rw [hev]) rfl rfl rfl
   · have he := result_not_holder x.id x.attempts o tm
-    have fromEvolve : MovesOn x.id x.target x.kind (evolve l s (.result x.id x.attempts o tm) x).2 →
-        MovesOn x.id x.target x.kind (step l s (.result x.id x.attempts o tm)).2 :=
+    have fromEvolve : MovesOn x.id (evolve l s (.result x.id x.attempts o tm) x).2 →
+        MovesOn x.id (step l s (.result x.id x.attempts o tm)).2 :=
       fun h => h.mono (fun g hg => step_effects_of_mid (hge g hg))
     cases o with
     | stored => exact kept (answered x) (by rw [hev]; rfl) rfl rfl rfl
     | held => exact kept (answered x) (by rw [hev]; rfl) rfl rfl rfl
-    | refused w => exact Or.inl (fromEvolve (by rw [hev]; exact moveOn_movesOn l _ x))
+    | refused w => exact Or.inl (fromEvolve (by rw [hev]; exact moveOn_movesOn l s x))
     | failed =>
       rcases failed_cases l (clocked s (.result x.id x.attempts .failed tm)) x with ⟨-, hf⟩ |
           ⟨hc, -, -, -⟩ | ⟨hc, -, -, -⟩
-      · exact Or.inl (fromEvolve (by rw [hev, hf]; exact moveOn_movesOn l _ x))
+      · exact Or.inl (fromEvolve (by rw [hev, hf]; exact moveOn_movesOn l s x))
       · rw [canSend_clocked_mid he, hcm] at hc; cases hc
       · rw [canSend_clocked_mid he, hcm] at hc; cases hc
-  · exact Or.inl ((moveOn_movesOn l _ x).mono
+  · exact Or.inl ((moveOn_movesOn l s x).mono
       (fun g hg => step_effects_of_mid (hge g (by rw [hev]; exact hg))))
   · exact absurd rfl hr
 
 /-! ## `no_notice_dropped` -/
 
-theorem ends_of_endEffects {x : Notice} {e : Event} {effs : List Effect} (h : EndEffects x effs) :
-    Ends x e effs := by
-  rcases h with h | h
-  · exact Or.inr (Or.inl h)
-  · exact Or.inr (Or.inr h)
+theorem ends_of_movesOn {x : Notice} {e : Event} {effs : List Effect} (h : MovesOn x.id effs) :
+    Ends x e effs :=
+  Or.inr h
 
 theorem dropped_held (l : Limits) (s : State) (e : Event) (n : Id) (x : Notice)
     (hx : find n s.notices = some x) (hgone : find n (step l s e).1.notices = none) :
@@ -197,7 +196,7 @@ theorem dropped_held (l : Limits) (s : State) (e : Event) (n : Id) (x : Notice)
   obtain ⟨hzm, hge⟩ := mid_held_mem (l := l) (e := e) hx
   cases hz : (evolve l s e x).1 with
   | none =>
-    exact ends_of_endEffects ((hde.ended hz).transfer rfl rfl (fun g hg => step_effects_of_mid (hge g hg)))
+    exact ends_of_movesOn ((hde.ended hz).mono (fun g hg => step_effects_of_mid (hge g hg)))
   | some z =>
     have hzk := hde.keeps.1 z hz
     have hds := dec_settle l (mid l s e).1 z
@@ -207,29 +206,18 @@ theorem dropped_held (l : Limits) (s : State) (e : Event) (n : Id) (x : Notice)
       have hyk := hds.keeps.1 y hy
       exact absurd (hyk.1.trans (hzk.1.trans hxn)) (find_none.mp hgone y hym)
     | none =>
-      exact ends_of_endEffects ((hds.ended hy).transfer hzk.1 hzk.2.2.1
-        (fun g hg => step_effects_of_settle (hzm z hz) hg))
+      have hm := (hds.ended hy).mono (fun g hg => step_effects_of_settle (hzm z hz) hg)
+      rw [hzk.1] at hm
+      exact ends_of_movesOn hm
 
 theorem dropped_new (l : Limits) (s : State) (n : Id) (t : Target) (k : Kind) (tm : Time)
     (hn : find n s.notices = none) :
-    find n (step l s (.raise n t k tm)).1.notices ≠ none ∨
-      (k = .plain ∧ Effect.outage n ∈ (step l s (.raise n t k tm)).2) ∨
-      (k = .upgrade ∧ Effect.issue n ∈ (step l s (.raise n t k tm)).2 ∧
-        Effect.alert n ∈ (step l s (.raise n t k tm)).2) := by
+    find n (step l s (.raise n t k tm)).1.notices ≠ none ∨ MovesOn n (step l s (.raise n t k tm)).2 := by
   obtain ⟨hzm, hmid⟩ := mid_new_mem (l := l) (t := t) (k := k) (tm := tm) hn
   have hdp := dec_publish l (clocked s (.raise n t k tm)) (fresh (clocked s (.raise n t k tm)) n t k)
-  have ofEnd : ∀ z : Notice, z.id = n → z.kind = k → ∀ effs : List Effect,
-      (∀ g ∈ effs, g ∈ (step l s (.raise n t k tm)).2) → EndEffects z effs →
-      (k = .plain ∧ Effect.outage n ∈ (step l s (.raise n t k tm)).2) ∨
-      (k = .upgrade ∧ Effect.issue n ∈ (step l s (.raise n t k tm)).2 ∧
-        Effect.alert n ∈ (step l s (.raise n t k tm)).2) := by
-    intro z hzn hzk effs hsub h
-    rcases h with ⟨h1, h2⟩ | ⟨h1, h2, h3⟩
-    · exact Or.inl ⟨hzk ▸ h1, hzn ▸ hsub _ h2⟩
-    · exact Or.inr ⟨hzk ▸ h1, hzn ▸ hsub _ h2, hzn ▸ hsub _ h3⟩
   cases hp : (publish l (clocked s (.raise n t k tm)) (fresh (clocked s (.raise n t k tm)) n t k)).1 with
   | none =>
-    exact Or.inr (ofEnd _ rfl rfl _ (fun g hg => step_effects_of_mid (by rw [hmid]; exact hg)) (hdp.ended hp))
+    exact Or.inr ((hdp.ended hp).mono (fun g hg => step_effects_of_mid (by rw [hmid]; exact hg)))
   | some z =>
     have hzk := hdp.keeps.1 z hp
     have hds := dec_settle l (mid l s (.raise n t k tm)).1 z
@@ -239,8 +227,9 @@ theorem dropped_new (l : Limits) (s : State) (n : Id) (t : Target) (k : Kind) (t
       have hym := step_notices_of_settle (hzm z hp) hy
       exact find_none.mp hgone y hym ((hds.keeps.1 y hy).1.trans hzk.1)
     | none =>
-      exact Or.inr (ofEnd z hzk.1 hzk.2.2.1 _ (fun g hg => step_effects_of_settle (hzm z hp) hg)
-        (hds.ended hy))
+      have hm := (hds.ended hy).mono (fun g hg => step_effects_of_settle (hzm z hp) hg)
+      rw [hzk.1] at hm
+      exact Or.inr hm
 
 /-- `no_notice_dropped`. -/
 theorem noNoticeDropped : NoNoticeDropped step :=

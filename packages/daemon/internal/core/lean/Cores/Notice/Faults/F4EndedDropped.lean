@@ -10,9 +10,12 @@ controller, and every other kind is told to nobody.
 
 The plant: a notice to a role whose holder has no claim or a failed or retired one is removed with no
 effect. It breaks `NoNoticeDropped` clause 2: the raise of a notice to an owner whose claim failed
-leaves nothing held and writes nothing, where the model sends it to the controller. `refutes` proves
-that the plant breaks clause 2 at this raise, and `control` that the model meets the same instance
-of it.
+leaves nothing held and writes nothing, where the model writes it on its issue with one alert.
+Restated from "keeps it, sent to the controller": no agent carries a notice, the controller
+included, and a notice whose recipient Legion cannot start goes on its issue page with one post in
+#fleet-alerts, so the model ends it by `MovesOn` rather than holding it (the owner's answer of
+2026-12-19, dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39). `refutes` proves that
+the plant breaks clause 2 at this raise, and `control` that the model meets the same instance of it.
 -/
 
 namespace Notice.Faults.F4EndedDropped
@@ -46,16 +49,17 @@ info: 'Notice.Faults.F4EndedDropped.refutes' depends on axioms: [propext]
 -/
 #guard_msgs in #print axioms refutes
 
-/-- The model meets the same instance of clause 2: it keeps the notice, sent to the controller. The
-plant holds nothing and writes nothing. -/
+/-- The model meets the same instance of clause 2: it holds nothing after the raise, and writes the
+notice on its issue with one alert. The plant holds nothing and writes nothing. -/
 theorem control : find 1 before.notices = none ∧
-    find 1 (Notice.step l before raise).1.notices ≠ none ∧
-    (Notice.step l before raise).2 = [.escalate 1 1 10] ∧
+    find 1 (Notice.step l before raise).1.notices = none ∧
+    MovesOn 1 (Notice.step l before raise).2 ∧
+    (Notice.step l before raise).2 = [.issue 1, .alert 1] ∧
     find 1 (step l before raise).1.notices = none ∧ (step l before raise).2 = [] := by
   decide
 
 /--
-info: 'Notice.Faults.F4EndedDropped.control' does not depend on any axioms
+info: 'Notice.Faults.F4EndedDropped.control' depends on axioms: [propext]
 -/
 #guard_msgs in #print axioms control
 

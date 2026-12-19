@@ -9,9 +9,13 @@ and no person is told.
 
 The plant: a notice to the controller while the controller has no holder waits, unpublished, with
 no keep. It breaks `NoticeReachesSomeone` clause 4: the raise moves it nowhere, where the model
-writes it into the outage item at once (R42: "A notice the controller itself cannot take goes to the
-project's outage item"). `refutes` proves that the plant breaks clause 4 at this raise, and
-`control` that the model meets the same instance of it.
+moves it onto its issue page with one alert at once (the owner's answer of 2026-12-19,
+dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39: when Legion cannot start the agent
+a notice is for, the notice goes on its issue page with one post in #fleet-alerts; LEGION's ruling of
+00:52-00:59Z gives a notice addressed to the controller the same rule). Restated from "writes it into
+the outage item" (R42: "A notice the controller itself cannot take goes to the project's outage
+item"): the core writes nothing into the outage item any more. `refutes` proves that the plant
+breaks clause 4 at this raise, and `control` that the model meets the same instance of it.
 -/
 
 namespace Notice.Faults.C1NoControllerWaits
@@ -41,12 +45,14 @@ info: 'Notice.Faults.C1NoControllerWaits.refutes' depends on axioms: [propext]
 #guard_msgs in #print axioms refutes
 
 /-- The model meets the same instance of clause 4: the controller cannot take the notice, and the
-step writes it into the outage item. The plant keeps it and writes nothing. -/
+step writes it on its issue with one alert and holds it no more. The plant keeps it and writes
+nothing. -/
 theorem control : ¬ MayWait (Notice.step l State.init raise).1 .controller .plain ∧
-    MovesOn 1 .controller .plain (Notice.step l State.init raise).2 ∧
-    (Notice.step l State.init raise).2 = [.outage 1] ∧
+    MovesOn 1 (Notice.step l State.init raise).2 ∧
+    (Notice.step l State.init raise).2 = [.issue 1, .alert 1] ∧
+    find 1 (Notice.step l State.init raise).1.notices = none ∧
     ¬ MayWait (step l State.init raise).1 .controller .plain ∧
-    ¬ MovesOn 1 .controller .plain (step l State.init raise).2 ∧
+    ¬ MovesOn 1 (step l State.init raise).2 ∧
     find 1 (step l State.init raise).1.notices ≠ none := by
   decide
 

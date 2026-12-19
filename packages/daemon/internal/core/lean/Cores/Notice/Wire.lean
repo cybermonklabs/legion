@@ -89,17 +89,16 @@ instance : Wire Holder where
 
 instance : Wire Notice where
   put x rest := Wire.put x.id <| Wire.put x.to <| Wire.put x.kind <| Wire.put x.created <|
-    Wire.put x.attempts <| Wire.put x.escalated <| Wire.put x.sent <| Wire.put x.awaiting rest
+    Wire.put x.attempts <| Wire.put x.sent <| Wire.put x.awaiting rest
   get bs := do
     let (id, bs) ← Wire.get bs
     let (to, bs) ← Wire.get bs
     let (kind, bs) ← Wire.get bs
     let (created, bs) ← Wire.get bs
     let (attempts, bs) ← Wire.get bs
-    let (escalated, bs) ← Wire.get bs
     let (sent, bs) ← Wire.get bs
     let (awaiting, bs) ← Wire.get bs
-    pure (⟨id, to, kind, created, attempts, escalated, sent, awaiting⟩, bs)
+    pure (⟨id, to, kind, created, attempts, sent, awaiting⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire State where
@@ -196,7 +195,6 @@ instance : Wire Effect where
     | .escalate n a kf, rest => putCount 2 (Wire.put n (Wire.put a (Wire.put kf rest)))
     | .issue n, rest => putCount 3 (Wire.put n rest)
     | .alert n, rest => putCount 4 (Wire.put n rest)
-    | .outage n, rest => putCount 5 (Wire.put n rest)
   get bs := do
     let (tag, bs) ← getCount bs
     match tag with
@@ -221,9 +219,6 @@ instance : Wire Effect where
     | 4 =>
       let (n, bs) ← Wire.get bs
       pure (.alert n, bs)
-    | 5 =>
-      let (n, bs) ← Wire.get bs
-      pure (.outage n, bs)
     | _ => none
   get_put x rest := by cases x <;> simp [bind, Option.bind, getCount_putCount]
 
@@ -270,8 +265,8 @@ instance : Mark Holder where
 
 instance : Mark Notice where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.to, Mark.mark (p + 3) x.kind,
-    Mark.mark (p + 4) x.created, Mark.mark (p + 5) x.attempts, Mark.mark (p + 6) x.escalated,
-    Mark.mark (p + 7) x.sent, Mark.mark (p + 8) x.awaiting⟩
+    Mark.mark (p + 4) x.created, Mark.mark (p + 5) x.attempts, Mark.mark (p + 6) x.sent,
+    Mark.mark (p + 7) x.awaiting⟩
 
 instance : Mark State where
   mark p x := ⟨Mark.mark (p + 1) x.notices, Mark.mark (p + 2) x.holders,
@@ -302,7 +297,6 @@ instance : Mark Effect where
         (Mark.mark (p + 3) kf)
     | .issue n => .issue (Mark.mark (p + 1) n)
     | .alert n => .alert (Mark.mark (p + 1) n)
-    | .outage n => .outage (Mark.mark (p + 1) n)
 
 instance : Mark Limits where
   mark p x := ⟨Mark.mark (p + 1) x.keep, Mark.mark (p + 2) x.lag, Mark.mark (p + 3) x.grain⟩

@@ -13,9 +13,9 @@ const project = "../../lean"
 var proofs = leanlink.NewTheorems(project, "Cores.Notice.Proofs",
 	"Notice.notice_reaches_someone", "Notice.controller_only_when_due", "Notice.no_notice_dropped",
 	"Notice.upgrade_notice_never_to_controller", "Notice.no_start_for_ineligible", "Notice.ids_unique",
-	"Notice.escalated_at_most_once", "Notice.exactly_one_on_expiry", "Notice.exactly_one_at_controller",
-	"Notice.no_escalation_after_take", "Notice.no_move_while_awaiting", "Notice.kept_within_bound",
-	"Notice.keep_in_grains")
+	"Notice.escalated_at_most_once", "Notice.exactly_one_on_expiry", "Notice.controller_never_carries",
+	"Notice.moved_on_once", "Notice.runner_keep_within", "Notice.no_escalation_after_take",
+	"Notice.no_move_while_awaiting", "Notice.kept_within_bound", "Notice.keep_in_grains")
 
 func TestLean_notice_reaches_someone(t *testing.T) { proofs.Check(t, "Notice.notice_reaches_someone") }
 
@@ -41,9 +41,13 @@ func TestLean_escalated_at_most_once(t *testing.T) {
 
 func TestLean_exactly_one_on_expiry(t *testing.T) { proofs.Check(t, "Notice.exactly_one_on_expiry") }
 
-func TestLean_exactly_one_at_controller(t *testing.T) {
-	proofs.Check(t, "Notice.exactly_one_at_controller")
+func TestLean_controller_never_carries(t *testing.T) {
+	proofs.Check(t, "Notice.controller_never_carries")
 }
+
+func TestLean_moved_on_once(t *testing.T) { proofs.Check(t, "Notice.moved_on_once") }
+
+func TestLean_runner_keep_within(t *testing.T) { proofs.Check(t, "Notice.runner_keep_within") }
 
 func TestLean_no_escalation_after_take(t *testing.T) {
 	proofs.Check(t, "Notice.no_escalation_after_take")
@@ -72,12 +76,12 @@ func TestLean_noticeRun_get_put(t *testing.T) { wire.Check(t, "Notice.noticeRun_
 
 var conflictRows = leanlink.NewTheorems(project, "Cores.Notice.ConflictRows",
 	"Notice.ConflictRows.live_reached", "Notice.ConflictRows.not_delivered_publishes_again",
-	"Notice.ConflictRows.holder_refusal_to_controller", "Notice.ConflictRows.denied_to_controller",
-	"Notice.ConflictRows.no_subscriber_kept_then_controller", "Notice.ConflictRows.no_claim_to_controller",
-	"Notice.ConflictRows.released_delivers_and_starts", "Notice.ConflictRows.paused_to_controller",
-	"Notice.ConflictRows.paused_with_controller_to_outage",
+	"Notice.ConflictRows.holder_refusal_to_issue", "Notice.ConflictRows.denied_to_issue",
+	"Notice.ConflictRows.no_subscriber_kept_then_issue", "Notice.ConflictRows.no_claim_to_issue",
+	"Notice.ConflictRows.released_delivers_and_starts", "Notice.ConflictRows.paused_to_issue",
+	"Notice.ConflictRows.paused_with_controller_to_issue",
 	"Notice.ConflictRows.paused_controller_first_never_published",
-	"Notice.ConflictRows.paused_owner_first_publishes")
+	"Notice.ConflictRows.paused_owner_first_to_issue")
 
 func TestLean_ConflictRows_live_reached(t *testing.T) {
 	conflictRows.Check(t, "Notice.ConflictRows.live_reached")
@@ -87,40 +91,40 @@ func TestLean_ConflictRows_not_delivered_publishes_again(t *testing.T) {
 	conflictRows.Check(t, "Notice.ConflictRows.not_delivered_publishes_again")
 }
 
-func TestLean_ConflictRows_holder_refusal_to_controller(t *testing.T) {
-	conflictRows.Check(t, "Notice.ConflictRows.holder_refusal_to_controller")
+func TestLean_ConflictRows_holder_refusal_to_issue(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.holder_refusal_to_issue")
 }
 
-func TestLean_ConflictRows_denied_to_controller(t *testing.T) {
-	conflictRows.Check(t, "Notice.ConflictRows.denied_to_controller")
+func TestLean_ConflictRows_denied_to_issue(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.denied_to_issue")
 }
 
-func TestLean_ConflictRows_no_subscriber_kept_then_controller(t *testing.T) {
-	conflictRows.Check(t, "Notice.ConflictRows.no_subscriber_kept_then_controller")
+func TestLean_ConflictRows_no_subscriber_kept_then_issue(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.no_subscriber_kept_then_issue")
 }
 
-func TestLean_ConflictRows_no_claim_to_controller(t *testing.T) {
-	conflictRows.Check(t, "Notice.ConflictRows.no_claim_to_controller")
+func TestLean_ConflictRows_no_claim_to_issue(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.no_claim_to_issue")
 }
 
 func TestLean_ConflictRows_released_delivers_and_starts(t *testing.T) {
 	conflictRows.Check(t, "Notice.ConflictRows.released_delivers_and_starts")
 }
 
-func TestLean_ConflictRows_paused_to_controller(t *testing.T) {
-	conflictRows.Check(t, "Notice.ConflictRows.paused_to_controller")
+func TestLean_ConflictRows_paused_to_issue(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.paused_to_issue")
 }
 
-func TestLean_ConflictRows_paused_with_controller_to_outage(t *testing.T) {
-	conflictRows.Check(t, "Notice.ConflictRows.paused_with_controller_to_outage")
+func TestLean_ConflictRows_paused_with_controller_to_issue(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.paused_with_controller_to_issue")
 }
 
 func TestLean_ConflictRows_paused_controller_first_never_published(t *testing.T) {
 	conflictRows.Check(t, "Notice.ConflictRows.paused_controller_first_never_published")
 }
 
-func TestLean_ConflictRows_paused_owner_first_publishes(t *testing.T) {
-	conflictRows.Check(t, "Notice.ConflictRows.paused_owner_first_publishes")
+func TestLean_ConflictRows_paused_owner_first_to_issue(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.paused_owner_first_to_issue")
 }
 
 var expiryRows = leanlink.NewTheorems(project, "Cores.Notice.ExpiryRows",
@@ -128,7 +132,7 @@ var expiryRows = leanlink.NewTheorems(project, "Cores.Notice.ExpiryRows",
 	"Notice.ExpiryRows.envoy_down_bound", "Notice.ExpiryRows.late_dead_letter_no_change",
 	"Notice.ExpiryRows.taken_before_expiry", "Notice.ExpiryRows.controller_dead_letter",
 	"Notice.ExpiryRows.taken_at_controller", "Notice.ExpiryRows.dead_letter_while_awaiting",
-	"Notice.ExpiryRows.holder_receipt_ends", "Notice.ExpiryRows.holder_dead_letter_escalates",
+	"Notice.ExpiryRows.holder_receipt_ends", "Notice.ExpiryRows.holder_dead_letter_to_issue",
 	"Notice.ExpiryRows.republish_keeps_time_left", "Notice.ExpiryRows.no_publish_without_keep_left",
 	"Notice.ExpiryRows.controller_republish_keeps_time_left", "Notice.ExpiryRows.grain_boundary")
 
@@ -168,8 +172,8 @@ func TestLean_ExpiryRows_holder_receipt_ends(t *testing.T) {
 	expiryRows.Check(t, "Notice.ExpiryRows.holder_receipt_ends")
 }
 
-func TestLean_ExpiryRows_holder_dead_letter_escalates(t *testing.T) {
-	expiryRows.Check(t, "Notice.ExpiryRows.holder_dead_letter_escalates")
+func TestLean_ExpiryRows_holder_dead_letter_to_issue(t *testing.T) {
+	expiryRows.Check(t, "Notice.ExpiryRows.holder_dead_letter_to_issue")
 }
 
 func TestLean_ExpiryRows_republish_keeps_time_left(t *testing.T) {
@@ -190,7 +194,7 @@ func TestLean_ExpiryRows_grain_boundary(t *testing.T) {
 
 var exactlyOne = leanlink.NewTheorems(project, "Cores.Notice.ExactlyOne",
 	"Notice.ExactlyOne.two_clock_case", "Notice.ExactlyOne.at_once_two_clock",
-	"Notice.ExactlyOne.controller_two_clock_case")
+	"Notice.ExactlyOne.controller_two_clock_case", "Notice.ExactlyOne.at_once_two_clock_ctl")
 
 func TestLean_ExactlyOne_two_clock_case(t *testing.T) {
 	exactlyOne.Check(t, "Notice.ExactlyOne.two_clock_case")
@@ -202,6 +206,10 @@ func TestLean_ExactlyOne_at_once_two_clock(t *testing.T) {
 
 func TestLean_ExactlyOne_controller_two_clock_case(t *testing.T) {
 	exactlyOne.Check(t, "Notice.ExactlyOne.controller_two_clock_case")
+}
+
+func TestLean_ExactlyOne_at_once_two_clock_ctl(t *testing.T) {
+	exactlyOne.Check(t, "Notice.ExactlyOne.at_once_two_clock_ctl")
 }
 
 // fault is a planted fault's module: refutes proves the plant breaks a statement, and control that
@@ -246,7 +254,10 @@ var (
 	h1HolderReached           = fault("H1HolderReached", "refutes_reach", "control_reach")
 	k1FullKeepRepublish       = fault("K1FullKeepRepublish", "control_no_publish", "refutes_ctl",
 		"control_ctl")
-	g1SubGrainKeep = fault("G1SubGrainKeep", "control_floor")
+	g1SubGrainKeep      = fault("G1SubGrainKeep", "control_floor")
+	c4ControllerCarries = fault("C4ControllerCarries", "control_delivered", "control_upgrade")
+	d1DoubleAlert       = fault("D1DoubleAlert", "refutes_held")
+	k2RunnerKeepAsGiven = fault("K2RunnerKeepAsGiven", "control_at_step")
 )
 
 func TestLean_Faults_F1UnheldWaits_refutes(t *testing.T) {
@@ -546,4 +557,44 @@ func TestLean_Faults_G1SubGrainKeep_control(t *testing.T) {
 
 func TestLean_Faults_G1SubGrainKeep_control_floor(t *testing.T) {
 	g1SubGrainKeep.Check(t, "Notice.Faults.G1SubGrainKeep.control_floor")
+}
+
+func TestLean_Faults_C4ControllerCarries_refutes(t *testing.T) {
+	c4ControllerCarries.Check(t, "Notice.Faults.C4ControllerCarries.refutes")
+}
+
+func TestLean_Faults_C4ControllerCarries_control(t *testing.T) {
+	c4ControllerCarries.Check(t, "Notice.Faults.C4ControllerCarries.control")
+}
+
+func TestLean_Faults_C4ControllerCarries_control_delivered(t *testing.T) {
+	c4ControllerCarries.Check(t, "Notice.Faults.C4ControllerCarries.control_delivered")
+}
+
+func TestLean_Faults_C4ControllerCarries_control_upgrade(t *testing.T) {
+	c4ControllerCarries.Check(t, "Notice.Faults.C4ControllerCarries.control_upgrade")
+}
+
+func TestLean_Faults_D1DoubleAlert_refutes(t *testing.T) {
+	d1DoubleAlert.Check(t, "Notice.Faults.D1DoubleAlert.refutes")
+}
+
+func TestLean_Faults_D1DoubleAlert_refutes_held(t *testing.T) {
+	d1DoubleAlert.Check(t, "Notice.Faults.D1DoubleAlert.refutes_held")
+}
+
+func TestLean_Faults_D1DoubleAlert_control(t *testing.T) {
+	d1DoubleAlert.Check(t, "Notice.Faults.D1DoubleAlert.control")
+}
+
+func TestLean_Faults_K2RunnerKeepAsGiven_refutes(t *testing.T) {
+	k2RunnerKeepAsGiven.Check(t, "Notice.Faults.K2RunnerKeepAsGiven.refutes")
+}
+
+func TestLean_Faults_K2RunnerKeepAsGiven_control(t *testing.T) {
+	k2RunnerKeepAsGiven.Check(t, "Notice.Faults.K2RunnerKeepAsGiven.control")
+}
+
+func TestLean_Faults_K2RunnerKeepAsGiven_control_at_step(t *testing.T) {
+	k2RunnerKeepAsGiven.Check(t, "Notice.Faults.K2RunnerKeepAsGiven.control_at_step")
 }

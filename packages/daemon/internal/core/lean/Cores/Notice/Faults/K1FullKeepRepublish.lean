@@ -4,27 +4,36 @@ import Cores.Notice.Cases
 # K1: each publish asks Envoy for the whole keep again
 
 Before LEGION's fix of 2026-12-18, each publish asked Envoy to keep the notice for the whole keep,
-counted from that publish, while the core's bound ran from the first publish at the target. A failed
+counted from that publish, while the core's bound ran from the notice's first publish. A failed
 publish went again until that bound, so a copy of a late republish outlived it: ProtocolModels'
-Quint model found this as `core-bound-from-sent` (#10368), and the next stage could get the notice
-while a session of the target could still take the copy. LEGION's rule (2) covers the controller
-stage too: an escalation's republish asks for the time left there as well.
+Quint model found this as `core-bound-from-sent` (#10368), and the notice could move on while a
+session of its recipient could still take the copy. LEGION's rule (2) covers the controller too: a
+republish to the controller asks for the time left as well.
 
 The plant: the model with each publish, to a role or to the controller, asking for the whole keep,
 and a failed answer publishing again whenever the bound has not ended. It breaks `KeptWithinBound`
-at both stages:
+at both kinds of recipient:
 
-- at the recipient (`refutes`): the publish of attempt 2 at 9, one millisecond before the keep from
-  the first publish at 0 ends, asks for 10 ms, so Envoy's copy ends at 19, four past the notice's
+- at a role (`refutes`): the publish of attempt 2 at 9, one millisecond before the keep from the
+  first publish at 0 ends, asks for 10 ms, so Envoy's copy ends at 19, four past the notice's
   bound at 15. `control`: the model's republish asks for 1 ms, so the copy ends at 10;
   `control_no_publish`: the model publishes nothing once that time is gone, where the plant
   publishes again at 10 and asks for a keep that ends at 20.
-- at the controller (`refutes_ctl`): the notice goes to the controller at 15, the bound at its
-  recipient, its publish there fails at 24, one millisecond before the keep from 15 ends, and the
-  plant's republish asks for 10 ms, so Envoy's controller copy ends at 34, four past the controller
-  bound at 30. `control_ctl`: the model's republish asks for 1 ms, so the copy ends at 25; and with
-  the failure at 25, no keep left, the model publishes nothing and writes the outage at the bound,
-  30, where the plant publishes again and asks for a keep that ends at 35.
+- at the controller (`refutes_ctl`): a notice addressed to the controller is published there at 0,
+  its publish fails at 9, one millisecond before the keep from 0 ends, and the plant's republish
+  asks for 10 ms, so Envoy's controller copy ends at 19, four past the notice's bound at 15.
+  `control_ctl`: the model's republish asks for 1 ms, so the copy ends at 10; and with the failure
+  at 10, no keep left, the model publishes nothing and writes the notice on its issue with one
+  alert at the bound, 15, where the plant publishes again and asks for a keep that ends at 20.
+
+Restated for the owner's answer of 2026-12-19
+(dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39, with LEGION's rulings of 00:49Z
+and 00:52-00:59Z): no agent carries a notice, the controller included, so a notice raised to a role
+no longer goes on to the controller at its bound. `refutes_ctl` and `control_ctl` used such a notice,
+sent to the controller at 15, and the outage write at the controller's bound; they now use a notice
+addressed to the controller, the one notice the controller still gets, and the model's move at its
+bound is now the issue write with its alert. `refutes` and its controls are as before; the
+witness's notice lost its `escalated` field with the controller stage.
 -/
 
 namespace Notice.Faults.K1FullKeepRepublish
@@ -59,16 +68,13 @@ def evs : List Event := [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .fai
 not ended. -/
 def evsNone : List Event := [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 10]
 
-/-- Published to role 1 at 0 and kept by Envoy at 1; at the bound, 15, sent to the controller; its
-publish there fails at 24, one millisecond before the keep from 15 ends. -/
-def evsCtl : List Event :=
-  [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1, .tick 15, .result 1 2 .failed 24]
+/-- A notice addressed to the controller, published there at 0; its publish fails at 9, one
+millisecond before the keep from 0 ends. -/
+def evsCtl : List Event := [ctlUp, .raise 1 .controller .plain 0, .result 1 1 .failed 9]
 
-/-- The same, its publish at the controller failing at 25: no keep left there; then the controller
-bound, 30. -/
+/-- The same, its publish failing at 10: no keep left; then its bound, 15. -/
 def evsCtlNone : List Event :=
-  [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1, .tick 15, .result 1 2 .failed 25,
-    .tick 30]
+  [ctlUp, .raise 1 .controller .plain 0, .result 1 1 .failed 10, .tick 15]
 
 /-- `KeptWithinBound` fails for the plant in `evs`: its republish at 9 asks Envoy for the whole keep
 of 10 ms, so the copy ends at 19, where the notice's first publish at 0 bounds it to 10. -/
@@ -77,7 +83,7 @@ theorem refutes : ¬ KeptWithinBound step := by
   have h3 : effectsAt step l evs 3 = [.deliver 1 1 2 10] := by decide
   obtain ⟨y, hy, ht, hs, hb⟩ := h.2 l evs 3 1 r1 (.deliver 1 1 2 10) 10 (.result 1 1 .failed 9)
     (monotone_of_pairwise (by decide)) (by rw [h3]; simp) (by decide) (by decide)
-  have hy4 : heldAt step l evs (3 + 1) 1 = some ⟨1, r1, .plain, 0, 2, false, 0, true⟩ := by decide
+  have hy4 : heldAt step l evs (3 + 1) 1 = some ⟨1, r1, .plain, 0, 2, 0, true⟩ := by decide
   rw [hy4] at hy
   obtain rfl := (Option.some.inj hy).symm
   exact absurd hb (by decide)
@@ -111,18 +117,18 @@ info: 'Notice.Faults.K1FullKeepRepublish.control_no_publish' depends on axioms: 
 -/
 #guard_msgs in #print axioms control_no_publish
 
-/-- `KeptWithinBound` fails for the plant at the controller in `evsCtl`: its republish there at 24
-asks Envoy for the whole keep of 10 ms, so the controller's copy ends at 34, where the notice's first
-publish to the controller at 15 bounds it to 25. -/
+/-- `KeptWithinBound` fails for the plant at the controller in `evsCtl`: its republish there at 9
+asks Envoy for the whole keep of 10 ms, so the controller's copy ends at 19, where the notice's first
+publish at 0 bounds it to 10. -/
 theorem refutes_ctl : ¬ KeptWithinBound step := by
   intro h
-  have h5 : effectsAt step l evsCtl 5 = [.escalate 1 3 10] := by decide
-  obtain ⟨y, hy, ht, hs, hb⟩ := h.2 l evsCtl 5 1 .controller (.escalate 1 3 10) 10
-    (.result 1 2 .failed 24) (monotone_of_pairwise (by decide)) (by rw [h5]; simp) (by decide)
+  have h2 : effectsAt step l evsCtl 2 = [.escalate 1 2 10] := by decide
+  obtain ⟨y, hy, ht, hs, hb⟩ := h.2 l evsCtl 2 1 .controller (.escalate 1 2 10) 10
+    (.result 1 1 .failed 9) (monotone_of_pairwise (by decide)) (by rw [h2]; simp) (by decide)
     (by decide)
-  have hy6 : heldAt step l evsCtl (5 + 1) 1 = some ⟨1, r1, .plain, 0, 3, true, 15, true⟩ := by
+  have hy3 : heldAt step l evsCtl (2 + 1) 1 = some ⟨1, .controller, .plain, 0, 2, 0, true⟩ := by
     decide
-  rw [hy6] at hy
+  rw [hy3] at hy
   obtain rfl := (Option.some.inj hy).symm
   exact absurd hb (by decide)
 
@@ -131,15 +137,18 @@ info: 'Notice.Faults.K1FullKeepRepublish.refutes_ctl' depends on axioms: [propex
 -/
 #guard_msgs in #print axioms refutes_ctl
 
-/-- The model meets the same instance at the controller: its republish at 24 asks for 1 ms, the time
-left of the keep from its first publish there at 15, so the controller's copy ends at 25, within the
-controller bound at 30. With the failure at 25, no keep left, it publishes nothing, and the bound at
-30 writes the outage; the plant publishes again at 25 and asks for a keep that ends at 35. -/
-theorem control_ctl : effectsAt Notice.step l evsCtl 5 = [.escalate 1 3 1] ∧
-    effectsAt step l evsCtl 5 = [.escalate 1 3 10] ∧
-    effectsAt Notice.step l evsCtlNone 5 = [] ∧
-    effectsAt Notice.step l evsCtlNone 6 = [.outage 1] ∧
-    effectsAt step l evsCtlNone 5 = [.escalate 1 3 10] := by
+/-- The model meets the same instance at the controller: its republish at 9 asks for 1 ms, the time
+left of the keep from the first publish at 0, so the controller's copy ends at 10, within the
+notice's bound at 15. With the failure at 10, no keep left, it publishes nothing and the notice
+waits at the controller, and its bound at 15 writes it on its issue with one alert; the plant
+publishes again at 10 and asks for a keep that ends at 20. -/
+theorem control_ctl : effectsAt Notice.step l evsCtl 2 = [.escalate 1 2 1] ∧
+    effectsAt step l evsCtl 2 = [.escalate 1 2 10] ∧
+    effectsAt Notice.step l evsCtlNone 2 = [] ∧
+    ((stateAt Notice.step l evsCtlNone 3).notices.map (fun x => (x.id, x.target, x.sent))) =
+      [(1, .controller, 0)] ∧
+    effectsAt Notice.step l evsCtlNone 3 = [.issue 1, .alert 1] ∧
+    effectsAt step l evsCtlNone 2 = [.escalate 1 2 10] := by
   decide
 
 /--
