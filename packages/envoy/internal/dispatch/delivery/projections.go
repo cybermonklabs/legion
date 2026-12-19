@@ -36,6 +36,7 @@ const (
 	projectionCIResultsRun      = "ci_results_run"
 	projectionMergeGroupCancel  = "merge_group_cancel"
 	projectionGitHubAuthority   = "github_authority"
+	projectionWindowEvents      = "window_events"
 )
 
 // projectionEvents is every envelope kind WebhookProjectionMetric's event label names; any other

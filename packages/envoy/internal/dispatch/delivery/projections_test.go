@@ -76,10 +76,11 @@ func encodedEnvelope(t *testing.T, payload map[string]string) *contracts.Envelop
 // issue.deployed; a merged pull request's head and delivery row; an edit of it, which forgets its
 // attribution inputs and writes its head; a merged pull request outside the population, whose
 // delivery row is deleted; an unmerged pull request's head, then a push deleting its branch, which
-// leaves the head unread; a review's window facts. A review of a repository the window does not
-// take, a workflow of a repository the settings do not deliver and a message the intake has no
-// store time for add none. A merged pull request GitHub cannot be read for adds its head alone, a
-// comment adds nothing, and a deploy run whose production deploys' write fails adds no deploy.
+// leaves the head unread; a review's window facts and the row of the window's journal it writes.
+// A review of a repository the window does not take, a workflow of a repository the settings do
+// not deliver and a message the intake has no store time for add none. A merged pull request
+// GitHub cannot be read for adds its head alone, a comment adds nothing, and a deploy run whose
+// production deploys' write fails adds no deploy.
 func TestEveryWebhookProjectionWriteIsTimed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -196,11 +197,12 @@ func TestEveryWebhookProjectionWriteIsTimed(t *testing.T) {
 			"kind": "push", "repo": "acme/widgets", "ref": "refs/heads/feature-7", "after": deletedRef,
 		}, map[projectionSample]float64{{"push", projectionClosedHeadsUnread}: 1}},
 		// The window takes acme/widgets from here on: a pull request of it is a window fact too,
-		// which the rows above leave out so each names its own writes.
+		// which the rows above leave out so each names its own writes. An approving review is a
+		// window fact and a row of the window's journal, each its own commit.
 		{"a review", func() { intake.windowRepos = []string{"acme/widgets"} }, true, map[string]string{
 			"kind": "review", "action": "submitted", "repo": "acme/widgets", "number": "7", "head_sha": "d7", "author": "alice",
 			"review_id": "12", "state": "approved", "commit_id": "d7", "submitted_at": "2026-01-01T00:00:00Z",
-		}, map[projectionSample]float64{{"review", projectionWindowFacts}: 1}},
+		}, map[projectionSample]float64{{"review", projectionWindowFacts}: 1, {"review", projectionWindowEvents}: 1}},
 		{"a review of a repository the window does not take", nil, true, map[string]string{
 			"kind": "review", "action": "submitted", "repo": "other/repo", "number": "7", "head_sha": "d7", "author": "alice",
 			"review_id": "13", "state": "approved", "commit_id": "d7", "submitted_at": "2026-01-01T00:00:00Z",
