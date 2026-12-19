@@ -43,10 +43,13 @@ _CI_IMAGES_REACH = [
 ]
 
 # What check-ci-images.sh's package mode reads: the image list, the reference grammar, the build
-# workflow and every registered build context (rule 10 hashes them), the Bun pin and the worker
-# Dockerfile its rule 3 reads the pinned Bun and Go from (the Dockerfile is in the reach below),
-# and every file of CI's reach, whose pins rule 9 reads.
+# workflow, every registered build context and the preparation sources ci_images.py registers
+# (rule 10 hashes them), the Bun pin and the worker Dockerfile its rule 3 reads the pinned Bun and
+# Go from (the Dockerfile is in the reach below), and every file of CI's reach, whose pins rule 9
+# reads.
 _CI_IMAGES_PACKAGE_DATA = [
+    "apt-install-locked.sh",
+    "apt-lock-lib.sh",
     "ci_images.py",
     "//.github/actions:tree",
     "//:.bun-version",
@@ -56,6 +59,7 @@ _CI_IMAGES_PACKAGE_DATA = [
     "//:github_pgvector_textsearch",
     "//:github_tar_build",
     "//:github_workflows",
+    "//bazel/deb:apt_archives.bzl",
 ] + _CI_IMAGES_REACH
 
 def images_targets():
@@ -165,8 +169,9 @@ def images_targets():
     # own image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes:
     # every file of that row's Dockerfile directory (.github/docker for the browser image,
     # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
-    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow, and whose pins
-    # it reads in every file of CI's reach.
+    # tar-build image), .github/workflows/ci-image-build.yaml, the build workflow, and the
+    # preparation sources of a recipe with locks, and whose pins it reads in every file of CI's
+    # reach.
     tool_harness_test(
         name = "check_ci_images_test",
         src = "check-ci-images.test.sh",
@@ -175,6 +180,44 @@ def images_targets():
             "test-lib.sh",
         ] + _CI_IMAGES_PACKAGE_DATA,
         tools = _PYYAML,
+    )
+
+    # Job test-arm64: the apt lock library's parsers over APT's own captured print-uris output
+    # and authenticated package records (testdata/apt-lock), the rows a lock holds, the sources a
+    # request names and the downloads of a recipe.
+    harness_test(
+        name = "apt_lock_test",
+        src = "apt-lock.test.sh",
+        data = native.glob(["testdata/apt-lock/**"]) + [
+            "apt-lock-lib.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the installer's offline mode over prepared archives, with stand-in dpkg,
+    # apt-get and dpkg-query first on PATH.
+    harness_test(
+        name = "apt_install_locked_test",
+        src = "apt-install-locked.test.sh",
+        data = [
+            "apt-install-locked.sh",
+            "apt-lock-lib.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the prepared files of the CI image recipes, image-inputs.sh's check, prepare
+    # and fill, over a fixture checkout and a stand-in Bazel.
+    harness_test(
+        name = "image_inputs_test",
+        src = "image-inputs.test.sh",
+        data = [
+            "apt-install-locked.sh",
+            "apt-lock-lib.sh",
+            "ci_images.py",
+            "image-inputs.sh",
+            "test-lib.sh",
+        ],
     )
 
     # Job test-arm64: the CI image mirror. A case hashes this repository's recipes as the check
@@ -383,9 +426,10 @@ def images_targets():
     # PATH (.github/actions/install-crane), to the recipe ci_images.recipe_sha256 hashes: every file
     # of that row's Dockerfile directory (.github/docker for the browser image,
     # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
-    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow. Every
-    # workflow, action and file of REACH is in its data, so a change to any pin selects it. The
-    # copies into the package run outside Bazel, in .github/workflows/image-publish.yaml.
+    # tar-build image), .github/workflows/ci-image-build.yaml, the build workflow, and the
+    # preparation sources of a recipe with locks. Every workflow, action and file of REACH is in
+    # its data, so a change to any pin selects it. The copies into the package run outside Bazel,
+    # in .github/workflows/image-publish.yaml.
     harness_test(
         name = "check_ci_images_package",
         src = "check-ci-images.sh",

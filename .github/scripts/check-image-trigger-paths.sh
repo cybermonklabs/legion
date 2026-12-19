@@ -35,7 +35,9 @@
 #   * The build action's `with:` keys are an ALLOWLIST (BUILD_ACTION_INPUTS). A key this check
 #     has not read may name another tree the build receives — `build-contexts`, `secret-files`
 #     — which the trigger would then owe, so an unlisted key is refused. `cache-from` is
-#     listed but also read, since `type=local,src=…` is a local tree.
+#     listed but also read, since `type=local,src=…` is a local tree. A `build-contexts` value
+#     is admitted only as DATA (NAMED_BUILD_CONTEXTS), by its workflow, job and exact text, for a
+#     context whose files of this tree COMPUTED_BUILD_INPUTS lists for that job.
 #   * A file COMPUTED INTO a build's inputs is DATA (COMPUTED_BUILD_INPUTS). A `with:` value
 #     may be a job's output rather than a literal — `.github/workflows/ci-image-build.yaml#labels:`
 #     uses the recipe hash its prepare job computes — and the file that computes it decides the bytes the
@@ -797,8 +799,52 @@ COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
         "as a COPY of it would, while the Docker build itself never reads it: .dockerignore "
         "leaves out the .git it reads.",
     ),
+    (
+        ".github/workflows/ci-image-build.yaml",
+        "build",
+        ".github/scripts/apt-install-locked.sh",
+        "the build step's named context image-inputs carries this file from the build job's own "
+        "checkout, and a recipe with locks runs it in the RUN that installs the locked "
+        "archives; .github/scripts/ci_images.py's PREPARATION lists it, so the recipe hash "
+        "folds it in.",
+    ),
+    (
+        ".github/workflows/ci-image-build.yaml",
+        "build",
+        ".github/scripts/apt-lock-lib.sh",
+        "the build step's named context image-inputs carries this library of the installer from "
+        "the build job's own checkout, and the inputs job's Bazel reads the locks' rows with it; "
+        ".github/scripts/ci_images.py's PREPARATION lists it, so the recipe hash folds it in.",
+    ),
+    (
+        ".github/workflows/ci-image-build.yaml",
+        "build",
+        "bazel/deb/apt_archives.bzl",
+        "the inputs job, which the build job needs, fetches with this repository rule the files "
+        "the build's named context image-inputs carries; their bytes are bound by the locks of "
+        "the context, and .github/scripts/ci_images.py's PREPARATION lists this rule, so the "
+        "recipe hash folds it in.",
+    ),
 ]
 computed_matches: dict[tuple[str, str, str, str], bool] = {}
+
+# A docker/build-push-action `build-contexts:` value one build step passes, admitted as DATA by
+# (workflow file, job id, the value's exact text, the argument for it): a named context is a tree
+# the build reads, so a value admitted here must name no tree of this repository whose files
+# COMPUTED_BUILD_INPUTS does not list for that job. An entry that admits no step of a tree that
+# holds its workflow fails rather than rotting.
+NAMED_BUILD_CONTEXTS: list[tuple[str, str, str, str]] = [
+    (
+        ".github/workflows/ci-image-build.yaml",
+        "build",
+        "image-inputs=${{ runner.temp }}/image-inputs",
+        "a directory of the runner's own: the files the inputs job fetched, which the build job's "
+        "check step holds to the context's locks before the build, and the installer and its "
+        "library, which that step copies from the build job's checkout and COMPUTED_BUILD_INPUTS "
+        "lists for this job.",
+    ),
+]
+named_context_matches: dict[tuple[str, str, str, str], bool] = {}
 
 
 def excused_gate_terms(workflow: Path, job_name: str) -> dict[str, tuple[str, str, str, str]]:
@@ -1479,6 +1525,17 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
     if action == "docker/build-push-action":
         options = step.get("with") or {}
         unknown = sorted(set(map(str, options)) - BUILD_ACTION_INPUTS)
+        if "build-contexts" in unknown:
+            entry = next(
+                (
+                    e for e in NAMED_BUILD_CONTEXTS
+                    if (e[0], e[1], e[2]) == (str(workflow), job_name, str(options["build-contexts"]).strip())
+                ),
+                None,
+            )
+            if entry is not None:
+                named_context_matches[entry] = True
+                unknown.remove("build-contexts")
         if unknown:
             problems.append(
                 f"::error file={workflow}::{place} passes {unknown[0]} to "
@@ -2071,6 +2128,18 @@ for entry in PINNED_IMAGE_GATES:
         f"{entry[2]!r}, which gates no image build there: no `if:` of that job, and none of a "
         f"step of it, has that term as a whole &&-joined conjunct. Correct the term, or remove "
         f"the entry"
+    )
+
+for entry in NAMED_BUILD_CONTEXTS:
+    if named_context_matches.get(entry):
+        print(f"listed in NAMED_BUILD_CONTEXTS: {entry[0]}: jobs.{entry[1]} passes {entry[2]} - {entry[3]}")
+        continue
+    if Path(entry[0]) not in documents:
+        continue
+    problems.append(
+        f"::error file={entry[0]}::NAMED_BUILD_CONTEXTS names {entry[0]} job {entry[1]} "
+        f"build-contexts {entry[2]!r}, which no build step of that job passes; correct the value, "
+        f"or remove the entry"
     )
 
 # Every file this run read into a build because a reviewer wrote it down is printed with the

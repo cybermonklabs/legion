@@ -80,6 +80,7 @@ jobs:
       label: ${{ steps.row.outputs.label }}
       platforms: ${{ steps.row.outputs.platforms }}
       image-key: ${{ steps.row.outputs.image-key }}
+      prepared: ${{ steps.row.outputs.prepared }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,9 +122,54 @@ jobs:
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
           echo "publish=$publish: $why"
 
-  build:
+  # The files a recipe takes from no network (its locks' archives and its sources.lock), fetched by
+  # Bazel by their SHA-256 for each platform and handed to the build as an artifact. A job of its
+  # own, so the job that holds packages: write runs no Bazel and no code this job ran: it checks
+  # each file against its own checkout's locks before the build. A recipe whose locks name no file
+  # (the tar-build recipe) skips it.
+  inputs:
     needs: prepare
-    if: needs.prepare.outputs.publish == 'true'
+    if: needs.prepare.outputs.publish == 'true' && needs.prepare.outputs.prepared == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(needs.prepare.outputs.platforms) }}
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    # No run has measured this job yet: room for setup-bazel and a fetch of every file from its
+    # upstream where the restored entry lacks it.
+    timeout-minutes: 15
+    env:
+      BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }} # prepare says why
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILT_SHA }}
+          persist-credentials: false
+      # No remote cache: the files come from the repository cache, and the image-inputs entry
+      # ci-caches.yaml's bazel-image-inputs job saves on main is merged into it.
+      - uses: ./.github/actions/setup-bazel
+        with:
+          image-inputs: "true"
+      - name: Fetch and check the prepared files of this recipe and platform
+        env:
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          PLATFORM: ${{ matrix.platform }}
+        run: .github/scripts/image-inputs.sh prepare "$DOCKERFILE" "${PLATFORM#*/}" "$RUNNER_TEMP/image-inputs"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: image-inputs-${{ needs.prepare.outputs.image-key }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/image-inputs
+          if-no-files-found: error
+          retention-days: 1
+          # A failed-only rerun can reuse the successful legs' artifacts.
+          overwrite: true
+
+  build:
+    needs: [prepare, inputs]
+    # Past a skipped inputs job, for a recipe with no prepared files; a failed one stops it.
+    if: ${{ !cancelled() && needs.prepare.outputs.publish == 'true' && needs.inputs.result != 'failure' }}
     strategy:
       # One leg's failure leaves the other legs running. A runner shutdown cancels no sibling.
       fail-fast: false
@@ -145,6 +191,25 @@ jobs:
         with:
           ref: ${{ env.BUILT_SHA }}
           persist-credentials: false
+      # The inputs job's leg for this platform has the same strategy.job-index as this one: both
+      # matrices are the prepare job's platform list.
+      - if: needs.prepare.outputs.prepared == 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: image-inputs-${{ needs.prepare.outputs.image-key }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/image-inputs
+      # The build reads the directory as its named context image-inputs, which a recipe with no
+      # prepared files names nowhere.
+      - name: Check the prepared files against this checkout's locks and add its installer
+        env:
+          CONTEXT: ${{ inputs.context }}
+          PLATFORM: ${{ matrix.platform }}
+          PREPARED: ${{ needs.prepare.outputs.prepared }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/image-inputs"
+          if [ "$PREPARED" = true ]; then
+            .github/scripts/image-inputs.sh check "$CONTEXT" "${PLATFORM#*/}" "$RUNNER_TEMP/image-inputs"
+          fi
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
@@ -176,6 +241,9 @@ jobs:
           file: ${{ inputs.dockerfile }}
           platforms: ${{ matrix.platform }}
           provenance: false
+          # The prepared files and this checkout's installer, checked above; a recipe's
+          # `FROM scratch AS image-inputs` stage is replaced by this directory.
+          build-contexts: image-inputs=${{ runner.temp }}/image-inputs
           # A revision or version label would move the digest even for an unchanged recipe.
           labels: ${{ needs.prepare.outputs.label }}=${{ needs.prepare.outputs.source }}
           outputs: type=image,name=${{ needs.prepare.outputs.registry }},push-by-digest=true,name-canonical=true,push=true

@@ -38,6 +38,15 @@ inputs:
       cache.
     required: false
     default: "false"
+  image-inputs:
+    description: >-
+      'true' to restore the entry ci-caches.yaml's bazel-image-inputs job saves for this OS and
+      architecture (image-inputs-<os>-<arch>), the files the CI image recipes' locks name, into
+      /tmp/legion-bazel/image-inputs, and to add each of them to the repository cache, so the
+      build of a recipe's filegroup (bazel/deb/apt_archives.bzl) downloads none of them. Only
+      ci-image-build.yaml's inputs job asks for it.
+    required: false
+    default: "false"
   # sandbox.sh.
   test-docker:
     description: >-
@@ -164,6 +173,26 @@ runs:
         path: /tmp/legion-bazel/repo-contents
         key: bazel-repo-contents-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         restore-keys: bazel-repo-contents-${{ runner.os }}-${{ runner.arch }}-
+
+    # The image-build jobs' entry (the image-inputs input), merged into the repository cache: a
+    # content-addressed file of each is the same file under the same SHA-256.
+    - if: inputs.restore-cache != 'false' && inputs.image-inputs == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/image-inputs
+        key: image-inputs-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: image-inputs-${{ runner.os }}-${{ runner.arch }}-
+    - if: inputs.restore-cache != 'false' && inputs.image-inputs == 'true'
+      name: Add the image-build jobs' locked files to the repository cache
+      shell: bash
+      run: |
+        set -euo pipefail
+        entries=/tmp/legion-bazel/image-inputs/content_addressable/sha256
+        if [ -d "$entries" ]; then
+          mkdir -p /tmp/legion-bazel/repository-cache/content_addressable/sha256
+          cp -R "$entries/." /tmp/legion-bazel/repository-cache/content_addressable/sha256/
+        fi
+        echo "setup-bazel: $(find "$entries" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l) locked file(s) of the image-inputs entry in the repository cache"
 
     # linux-sandbox for the job's sandboxed actions, and the test Docker where the job asks
     # (sandbox.sh).

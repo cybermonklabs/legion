@@ -1,0 +1,3 @@
+# sources-lock-v1
+pg_textsearch-fa142d049d08eac45a263f5abc250c8877ae076e.tar.gz 445a546810cbc17e15d05ff8a391f1b693eab382a2ef6efbf72e1c37fa0c48d0 https://github.com/timescale/pg_textsearch/archive/fa142d049d08eac45a263f5abc250c8877ae076e.tar.gz
+pgdg-ACCC4CF8.asc 0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76 https://www.postgresql.org/media/keys/ACCC4CF8.asc

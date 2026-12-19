@@ -1,0 +1,26 @@
+# command: 'apt-get' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'install' '--print-uris' '--no-install-recommends' '-y' 'jq'
+# APT_CONFIG named an empty dpkg status, architecture amd64 and these sources, each signed-by
+# ubuntu-keyring 2023.11.28.1's usr/share/keyrings/ubuntu-archive-keyring.gpg (SHA-256 of the
+# deb 36de43b15853ccae0028e9a767613770c704833f82586f28eb262f0311adb8a8):
+# deb https://snapshot.ubuntu.com/ubuntu/20261218T000000Z noble main restricted universe multiverse
+# deb https://snapshot.ubuntu.com/ubuntu/20261218T000000Z noble-updates main restricted universe multiverse
+# deb https://snapshot.ubuntu.com/ubuntu/20261218T000000Z noble-security main restricted universe multiverse
+Reading package lists...
+Building dependency tree...
+The following additional packages will be installed:
+  gcc-14-base libc6 libgcc-s1 libjq1 libonig5
+Suggested packages:
+  glibc-doc debconf | debconf-2.0 locales libnss-nis libnss-nisplus
+Recommended packages:
+  libidn2-0
+The following NEW packages will be installed:
+  gcc-14-base jq libc6 libgcc-s1 libjq1 libonig5
+0 upgraded, 6 newly installed, 0 to remove and 0 not upgraded.
+Need to get 3776 kB of archives.
+After this operation, 15.2 MB of additional disk space will be used.
+'https://snapshot.ubuntu.com/ubuntu/20261218T000000Z/pool/main/g/gcc-14/gcc-14-base_14.2.0-4ubuntu2%7e24.04.2_amd64.deb' gcc-14-base_14.2.0-4ubuntu2~24.04.2_amd64.deb 51148 MD5Sum:831cf75064152d9b2300575ebf4b6f0f
+'https://snapshot.ubuntu.com/ubuntu/20261218T000000Z/pool/main/g/gcc-14/libgcc-s1_14.2.0-4ubuntu2%7e24.04.2_amd64.deb' libgcc-s1_14.2.0-4ubuntu2~24.04.2_amd64.deb 78378 MD5Sum:107961d2d1bd9d7d5d5498265ee27869
+'https://snapshot.ubuntu.com/ubuntu/20261218T000000Z/pool/main/g/glibc/libc6_2.39-0ubuntu8.13_amd64.deb' libc6_2.39-0ubuntu8.13_amd64.deb 3265412 MD5Sum:0e8bb8e288ec5a9ca816fb43d795a7f0
+'https://snapshot.ubuntu.com/ubuntu/20261218T000000Z/pool/main/libo/libonig/libonig5_6.9.9-1build1_amd64.deb' libonig5_6.9.9-1build1_amd64.deb 172336 MD5Sum:1bf29744d49a40aa21a7cb685d78ff44
+'https://snapshot.ubuntu.com/ubuntu/20261218T000000Z/pool/main/j/jq/libjq1_1.7.1-3ubuntu0.24.04.3_amd64.deb' libjq1_1.7.1-3ubuntu0.24.04.3_amd64.deb 142802 MD5Sum:ed8a7f6e14fc3d590be60ac8442ec746
+'https://snapshot.ubuntu.com/ubuntu/20261218T000000Z/pool/main/j/jq/jq_1.7.1-3ubuntu0.24.04.3_amd64.deb' jq_1.7.1-3ubuntu0.24.04.3_amd64.deb 65786 MD5Sum:bb3174a0034144ed70b3e8ea6602baf8

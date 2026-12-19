@@ -142,10 +142,16 @@ fixture() {
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
     "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts" \
-    "$root/tools/quality/internal/tools" "$root/bazel/images"
+    "$root/tools/quality/internal/tools" "$root/bazel/images" "$root/bazel/deb"
   git init -q -b main "$root"
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+  # The preparation sources ci_images.py's BUILT_IMAGES lists for the browser and
+  # pgvector-textsearch recipes, which their recipe hash folds in: stand-ins, since what a case
+  # reads is whether their bytes move the hash.
+  echo '# the installer the recipes run' > "$root/.github/scripts/apt-install-locked.sh"
+  echo '# the parser the installer and the repository rule read rows with' > "$root/.github/scripts/apt-lock-lib.sh"
+  echo '# the repository rule that fetches the prepared files' > "$root/bazel/deb/apt_archives.bzl"
   echo "1.3.14" > "$root/.bun-version"
   cat > "$root/.github/ci-images.yaml" <<YAML
 registry: $REGISTRY
@@ -768,6 +774,90 @@ LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
 check "naming the recipe this tree holds" \
   "$(contains "$out" "is not the image this tree's build recipe makes: the name .github/docker/browser.Dockerfile, every file of .github/docker and $BUILT_WORKFLOW hash to sha256 $(recipe "$root")")"
+
+# lock <root> <file> <sha256>: an apt lock of one row at that SHA-256, the shape the capture writes.
+lock() {
+  mkdir -p "$(dirname "$1/$2")"
+  printf '%s\n' '# apt-lock-v1' "# base: $REGISTRY@$NATS" '# distribution: ubuntu' '# suite: noble' \
+    '# snapshot: 20261218T000000Z' '# architectures: amd64' '# packages: jq' '# architecture: amd64' \
+    "# index_digest: $NATS" "# platform_digest: $NATS" '# packages' \
+    "jq 1.7.1-3ubuntu0.24.04.3 amd64 $3 jq_1.7.1-3ubuntu0.24.04.3_amd64.deb https://snapshot.ubuntu.com/ubuntu/20261218T000000Z/pool/main/j/jq/jq_1.7.1-3ubuntu0.24.04.3_amd64.deb" \
+    > "$1/$2"
+}
+
+echo "case: rule 10 — a changed lock row moves the recipe hash"
+# A recipe that installs from prepared files holds their locks in its context, so a lock row that
+# moves (a relock, or one row edited by hand) is a recipe the published image was not built from,
+# and a row left on that image is refused until the build pushes the image the new lock makes.
+root=$(fixture built-lock-row-moved)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+lock "$root" .github/docker/apt/browser.amd64.lock da7ab71a9a6f83fa43578bc73cb04c215c5d505cdd49e3a50d488d439d7cafbf
+published=$(recipe "$root")
+lock "$root" .github/docker/apt/browser.amd64.lock 57b6846719ac84caf7b3949f98d0f9177bba5eb7c13d23d13cdb301efbd4eeff
+edited=$(recipe "$root")
+check "the lock row's new SHA-256 moved the recipe's hash" "$(is "$(is "$published" "$edited")" false)"
+LABELS="$BROWSER=$published" run_check package "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the recipe this tree holds" \
+  "$(contains "$out" "is not the image this tree's build recipe makes: the name .github/docker/browser.Dockerfile, every file of .github/docker and $BUILT_WORKFLOW hash to sha256 $edited")"
+check "and the preparation sources hashed with it" \
+  "$(contains "$out" "with the preparation sources .github/scripts/apt-install-locked.sh, .github/scripts/apt-lock-lib.sh and bazel/deb/apt_archives.bzl")"
+
+echo "case: rule 10 — a changed preparation source moves the recipe hash"
+# The installer runs inside the build, from the build job's own checkout, and the repository rule
+# fetches the files it installs: neither sits in the context, and each decides what the image holds.
+root=$(fixture built-preparation-moved)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+echo '# an installer the published image was not built with' >> "$root/.github/scripts/apt-install-locked.sh"
+edited=$(recipe "$root")
+check "the installer edit moved the recipe's hash" "$(is "$(is "$published" "$edited")" false)"
+LABELS="$BROWSER=$published" run_check package "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the recipe this tree holds" "$(contains "$out" "hash to sha256 $edited")"
+
+echo "case: rule 10 — a recipe whose prepared inputs have unlisted preparation sources"
+# A lock in a context whose registration lists no preparation sources is a recipe whose installer
+# and repository rule its hash leaves out: an edit to either would move what the image installs
+# and not the hash, so the row would keep the image built before it.
+root=$(fixture built-preparation-unlisted)
+cat >> "$root/.github/ci-images.yaml" <<YAML
+  - built: .github/tar-build/tar-build.Dockerfile
+    tag: tar-build-60718293
+    digest: $BROWSER
+YAML
+lock "$root" .github/tar-build/apt/tar.amd64.lock da7ab71a9a6f83fa43578bc73cb04c215c5d505cdd49e3a50d488d439d7cafbf
+LABELS="$BROWSER:legion.tar-build-image.source-sha256=0" run_check package "$root"
+check "fails" "$(is "$status" 1)"
+check "names the lock and the registration that lists no preparation sources" \
+  "$(contains "$out" ".github/tar-build/tar-build.Dockerfile takes prepared inputs (.github/tar-build/apt/tar.amd64.lock), and .github/scripts/ci_images.py's BUILT_IMAGES lists no preparation sources for it")"
+check "without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+set +e
+outputs=$(cd "$root" && python3 .github/scripts/ci_images.py .github/tar-build/tar-build.Dockerfile .github/tar-build 2>&1)
+outputs_status=$?
+set -e
+check "and the build's prepare step refuses it too" "$(is "$outputs_status" 1)"
+check "with an error annotation" "$(contains "$outputs" '^::error::.github/tar-build/tar-build.Dockerfile takes prepared inputs')"
+
+echo "case: rule 10 — a listed preparation source the tree does not hold"
+root=$(fixture built-preparation-missing)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+rm "$root/bazel/deb/apt_archives.bzl"
+LABELS="$BROWSER=0" run_check package "$root"
+check "fails" "$(is "$status" 1)"
+check "names the source that is gone" \
+  "$(contains "$out" "bazel/deb/apt_archives.bzl is a preparation source of .github/docker/browser.Dockerfile that this tree does not hold")"
+check "without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+
+echo "case: the prepare step says which recipes take prepared inputs"
+root=$(fixture prepared-outputs)
+outputs=$(cd "$root" && python3 .github/scripts/ci_images.py .github/docker/browser.Dockerfile .github/docker)
+check "the browser takes prepared inputs" "$(contains "$outputs" '^prepared=true$')"
+outputs=$(cd "$root" && python3 .github/scripts/ci_images.py .github/tar-build/tar-build.Dockerfile .github/tar-build)
+check "the tar-build recipe takes none" "$(contains "$outputs" '^prepared=false$')"
 
 echo "case: rule 10 — a tree holding no build workflow"
 # Half the recipe is that workflow's own text, so a tree without it is a tree this rule cannot

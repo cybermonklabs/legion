@@ -123,21 +123,35 @@ BUILT = "built"
 
 
 class BuiltImage(NamedTuple):
-    """A Dockerfile's row: the image label its build writes the recipe hash into, and the
-    platforms the image is built for, each on a runner of its own architecture."""
+    """A Dockerfile's row: the image label its build writes the recipe hash into, the platforms
+    the image is built for, each on a runner of its own architecture, and the preparation sources
+    of a recipe that installs from prepared files."""
 
     label: str
     platforms: tuple[str, ...]
+    preparation: tuple[str, ...] = ()
 
+
+# The files outside a recipe's context that decide what a recipe with prepared files installs: the
+# installer and its library, which the build takes from its own checkout through the named build
+# context image-inputs, and the repository rule that fetches the prepared files the locks name
+# (.github/scripts/image-inputs.sh).
+PREPARATION = (
+    ".github/scripts/apt-install-locked.sh",
+    ".github/scripts/apt-lock-lib.sh",
+    "bazel/deb/apt_archives.bzl",
+)
 
 # Each registered Dockerfile, its recipe label and the platforms the row must run on.
 BUILT_WORKFLOW = ".github/workflows/ci-image-build.yaml"
 BUILT_IMAGES = {
     ".github/docker/browser.Dockerfile": BuiltImage(
-        "legion.browser-image.source-sha256", ("linux/amd64",)
+        "legion.browser-image.source-sha256", ("linux/amd64",), PREPARATION
     ),
     ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile": BuiltImage(
-        "legion.pgvector-textsearch-image.source-sha256", ("linux/amd64", "linux/arm64")
+        "legion.pgvector-textsearch-image.source-sha256",
+        ("linux/amd64", "linux/arm64"),
+        PREPARATION,
     ),
     ".github/tar-build/tar-build.Dockerfile": BuiltImage(
         "legion.tar-build-image.source-sha256", ("linux/amd64",)
@@ -194,10 +208,26 @@ def row_tag(kind: str, source: str, digest: str) -> str:
 
 
 # ---------------------------------------------------------------- a built row's build recipe
+class RecipeError(ValueError):
+    """A recipe this tree holds and cannot hash: its message names what is missing."""
+
+
+def prepared_locks(dockerfile: str) -> list[Path]:
+    """The locks of a recipe that installs from prepared files: each `apt/*.lock` and the
+    `sources.lock` of its context, which name the files .github/scripts/image-inputs.sh fetches
+    and checks for its build."""
+    context = Path(dockerfile).parent
+    found = sorted((context / "apt").glob("*.lock"), key=lambda path: path.as_posix())
+    if (context / "sources.lock").is_file():
+        found.append(context / "sources.lock")
+    return found
+
+
 def recipe_sha256(dockerfile: str, workflow: str) -> str:
     """The sha256 of the whole recipe a `built:` row's image is built from: the Dockerfile's own
     path, every file of the build context directory, which is the directory that Dockerfile sits
-    in, the workflow file that runs the build, and the registered platform list if any.
+    in, the workflow file that runs the build, the registered platform list if any, and the
+    registered preparation sources of a recipe that installs from prepared files.
     Both paths are relative to the repository root, which is where every reader runs.
 
     Each file is folded in as its path and the sha256 of its bytes, in the order those paths
@@ -231,6 +261,13 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     neither reader covered alike: the build would push an image its own gate then refuses, or
     the gate would pass a row whose image was built from something else.
 
+    A recipe whose context holds locks (prepared_locks) installs files the build takes from the
+    named build context image-inputs: their bytes are bound by those locks, which are files of
+    the context, and the code that fetches and installs them is outside it, so each of the
+    registered preparation sources is folded in after the workflow. Such a recipe whose
+    registration lists none raises, as does a listed source the tree lacks: the hash would not
+    move with what decides the image.
+
     A tree holding no such Dockerfile raises rather than hashing what is there: the walk of a
     directory that is not there yields nothing, and the hash of nothing is a perfectly good
     hash of the wrong recipe."""
@@ -249,11 +286,27 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     folded.update(source.as_posix().encode())
     folded.update(b"\0")
     image = built_image(dockerfile)
+    preparation = image.preparation if image is not None else ()
+    locks = prepared_locks(dockerfile)
+    if locks and not preparation:
+        raise RecipeError(
+            f"{dockerfile} takes prepared inputs ({', '.join(path.as_posix() for path in locks)}), "
+            f"and .github/scripts/ci_images.py's BUILT_IMAGES lists no preparation sources for "
+            f"it, so its recipe hash would not move with the installer and the repository rule "
+            f"those inputs pass through; register PREPARATION for it"
+        )
+    for name in preparation:
+        if not Path(name).is_file():
+            raise RecipeError(
+                f"{name} is a preparation source of {dockerfile} that this tree does not hold, so "
+                f"there is no build recipe to hash; restore it, or take it out of "
+                f".github/scripts/ci_images.py's BUILT_IMAGES"
+            )
     if image is not None:
         # A table-only change to the platform list must not reuse the old published digest.
         folded.update(json.dumps(image.platforms).encode())
         folded.update(b"\0")
-    for path in (*context, Path(workflow)):
+    for path in (*context, Path(workflow), *map(Path, preparation)):
         # The path and the bytes both, each closed by a NUL: a hash folding bytes alone would
         # not move when two context files swapped names, and the file's own digest is what
         # keeps one file's bytes from running into the next one's.
@@ -281,13 +334,18 @@ def build_outputs(dockerfile: str, context: str) -> None:
     ]
     if len(rows) > 1:
         raise SystemExit(f"::error file={images}::{len(rows)} rows are built from {dockerfile}. Leave one row.")
+    try:
+        source = recipe_sha256(dockerfile, BUILT_WORKFLOW)
+    except RecipeError as error:
+        raise SystemExit(f"::error::{error}") from None
     # The first push publishes without a row. A later push records the digest it printed.
     print(f"registry={document['registry']}")
     print(f"digest={rows[0]['digest'] if rows else ''}")
     print(f"label={image.label}")
     print(f"platforms={json.dumps(image.platforms)}")
     print(f"image-key={Path(dockerfile).stem}")
-    print(f"source={recipe_sha256(dockerfile, BUILT_WORKFLOW)}")
+    print(f"prepared={'true' if image.preparation else 'false'}")
+    print(f"source={source}")
 
 
 if __name__ == "__main__":

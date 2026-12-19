@@ -1,4 +1,7 @@
-exports_files(["packages.lock.json"])
+exports_files([
+    "apt_archives.bzl",
+    "packages.lock.json",
+])
 
 filegroup(
     name = "all_files",

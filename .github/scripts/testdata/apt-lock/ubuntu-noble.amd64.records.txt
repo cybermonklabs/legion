@@ -1,0 +1,159 @@
+# command: 'apt-cache' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'gcc-14-base=14.2.0-4ubuntu2~24.04.2'
+Package: gcc-14-base
+Source: gcc-14
+Priority: required
+Section: libs
+Installed-Size: 113
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 14.2.0-4ubuntu2~24.04.2
+Breaks: gnat (<< 7)
+Filename: pool/main/g/gcc-14/gcc-14-base_14.2.0-4ubuntu2~24.04.2_amd64.deb
+Size: 51148
+MD5sum: 831cf75064152d9b2300575ebf4b6f0f
+SHA1: a41c00ac85f985c1a1afa040657726ebce153ae6
+SHA256: 321fb3847214e0995bd59b833993bc6295cf9c9019eaeb09d31b540e12c7c69a
+SHA512: 0217413afd827178f6ed9dc236dd316a85cb0a27533ac67e3e2c81ce523d642aec23e07834e630d6039333a8258019e38e36cf5aabee9ade33329011e80bd9b7
+Homepage: http://gcc.gnu.org/
+Description: GCC, the GNU Compiler Collection (base package)
+Description-md5: b6e93638a6d08ea7a18929d7cf078e5d
+Multi-Arch: same
+Original-Maintainer: Debian GCC Maintainers <debian-gcc@lists.debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: cloud-minimal, minimal, server-minimal
+
+# command: 'apt-cache' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'libgcc-s1=14.2.0-4ubuntu2~24.04.2'
+Package: libgcc-s1
+Source: gcc-14
+Priority: required
+Section: libs
+Installed-Size: 197
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 14.2.0-4ubuntu2~24.04.2
+Replaces: libgcc1 (<< 1:10)
+Provides: libgcc1 (= 1:14.2.0-4ubuntu2~24.04.2)
+Depends: gcc-14-base (= 14.2.0-4ubuntu2~24.04.2), libc6 (>= 2.35)
+Filename: pool/main/g/gcc-14/libgcc-s1_14.2.0-4ubuntu2~24.04.2_amd64.deb
+Size: 78378
+MD5sum: 107961d2d1bd9d7d5d5498265ee27869
+SHA1: 4cbdd1c11bddbe7810b191607705757adbd21e42
+SHA256: 7f73898296df2842701361260233d9938c7d3b4a8bbdf358db315ad7f156f193
+SHA512: 70db6c566398a7046e65783f7b82dbf38b96ac02ab4dbb7615678e4716cf53284769686e0ff534d703c496de1321eef23e25b2c4d080a6b32f0e40b16529b389
+Homepage: http://gcc.gnu.org/
+Description: GCC support library
+Description-md5: bbd60d723e97d8e06c04228ee4c76f10
+Protected: yes
+Multi-Arch: same
+Important: yes
+Original-Maintainer: Debian GCC Maintainers <debian-gcc@lists.debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: cloud-minimal, minimal, server-minimal
+
+# command: 'apt-cache' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'libc6=2.39-0ubuntu8.13'
+Package: libc6
+Source: glibc
+Priority: required
+Section: libs
+Installed-Size: 13429
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 2.39-0ubuntu8.13
+Recommends: libidn2-0 (>= 2.0.5~)
+Replaces: libc6-amd64
+Suggests: glibc-doc, debconf | debconf-2.0, locales, libnss-nis, libnss-nisplus
+Depends: libgcc-s1
+Breaks: chrony (<< 4.2-3~), cyrus-imapd (<< 3.6.1-2ubuntu1), fakechroot (<< 2.19-3.5), firefox (<< 91~), firefox-esr (<< 91~), gnumach-image-1.8-486 (<< 2:1.8+git20210923~), gnumach-image-1.8-486-dbg (<< 2:1.8+git20210923~), gnumach-image-1.8-xen-486 (<< 2:1.8+git20210923~), gnumach-image-1.8-xen-486-dbg (<< 2:1.8+git20210923~), hurd (<< 1:0.9.git20220301-2), locales (<< 2.39), locales-all (<< 2.39), nscd (<< 2.39), python3-iptables (<< 1.0.0-2), scipy (<< 1.10.1-10build1), tinydns (<< 1:1.05-14), valgrind (<< 1:3.19.0-1~)
+Filename: pool/main/g/glibc/libc6_2.39-0ubuntu8.13_amd64.deb
+Size: 3265412
+MD5sum: 0e8bb8e288ec5a9ca816fb43d795a7f0
+SHA1: 91e35844a8a5a1d9b53f0ee293d77c6ae2ace0b1
+SHA256: e6fe66bfd5bbb40043020611458689937464965f928832128bb952deb6c4e37f
+SHA512: fb57120b7b518282fa0f87a93a3da82c094e1d1b152c0419138c763efda2107a28180bb1778c0b5528acbca36e2b846f68b8946416f8b1ff159593f5c71bd3e2
+Homepage: https://www.gnu.org/software/libc/libc.html
+Description: GNU C Library: Shared libraries
+Description-md5: fc3001b0b90a1c8e6690b283a619d57f
+Multi-Arch: same
+Original-Maintainer: GNU Libc Maintainers <debian-glibc@lists.debian.org>
+Original-Vcs-Browser: https://salsa.debian.org/glibc-team/glibc
+Original-Vcs-Git: https://salsa.debian.org/glibc-team/glibc.git
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: cloud-minimal, minimal, server-minimal
+
+# command: 'apt-cache' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'libonig5=6.9.9-1build1'
+Package: libonig5
+Architecture: amd64
+Version: 6.9.9-1build1
+Multi-Arch: same
+Priority: optional
+Section: libs
+Source: libonig
+Origin: Ubuntu
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Original-Maintainer: Jörg Frings-Fürst <debian@jff.email>
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Installed-Size: 629
+Depends: libc6 (>= 2.14)
+Filename: pool/main/libo/libonig/libonig5_6.9.9-1build1_amd64.deb
+Size: 172336
+MD5sum: 1bf29744d49a40aa21a7cb685d78ff44
+SHA1: 1de6baea40eafe8a33a16b43bda1fbd228a7aa5b
+SHA256: 605f42287d2bcb6c84f5a02377c7cd777090c5e857259a4030a571989f19dde2
+SHA512: 8e415003d4574587d301a080eb508eb439ce6078292ebcff1d8cea2e7fe7facbfbed6e84902516268eb43a545d0a47de523c89703df5d50cbfbd25f0993e1b85
+Homepage: https://github.com/kkos/oniguruma
+Description: regular expressions library
+Description-md5: 21359fc7589f6e7db0298bfd50daeb8d
+Task: ubuntu-desktop-minimal, ubuntu-desktop, cloud-image, cloud-image, server, ubuntu-server-raspi, ubuntu-desktop-raspi, kubuntu-desktop, xubuntu-minimal, xubuntu-desktop, lubuntu-desktop, ubuntustudio-desktop-core, ubuntustudio-desktop, ubuntukylin-desktop, ubuntukylin-desktop-minimal, ubuntu-mate-core, ubuntu-mate-desktop, ubuntu-budgie-desktop-minimal, ubuntu-budgie-desktop, ubuntu-budgie-desktop-raspi, ubuntu-unity-desktop, edubuntu-desktop-gnome-minimal, edubuntu-desktop-gnome-raspi, ubuntucinnamon-desktop-minimal, ubuntucinnamon-desktop-raspi
+
+# command: 'apt-cache' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'libjq1=1.7.1-3ubuntu0.24.04.3'
+Package: libjq1
+Source: jq
+Priority: optional
+Section: utils
+Installed-Size: 363
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 1.7.1-3ubuntu0.24.04.3
+Depends: libc6 (>= 2.39), libonig5 (>= 6.8.1)
+Filename: pool/main/j/jq/libjq1_1.7.1-3ubuntu0.24.04.3_amd64.deb
+Size: 142802
+MD5sum: ed8a7f6e14fc3d590be60ac8442ec746
+SHA1: cbd697b1460c3f881c01a96cae79ae5540830e5e
+SHA256: 57b6846719ac84caf7b3949f98d0f9177bba5eb7c13d23d13cdb301efbd4eeff
+SHA512: 1d7555861a6cdf5547571f0693daa201e6e811be1989db371b385dc35284e4e3ed8cfcda39244960dc71afa96ff581fe0d1b774c6f4a9119de208a0084e1eade
+Homepage: https://jqlang.github.io/jq
+Description: lightweight and flexible command-line JSON processor - shared library
+Description-md5: 1b50448818fdb22f62b863763d79f7a1
+Multi-Arch: same
+Original-Maintainer: ChangZhuo Chen (陳昌倬) <czchen@debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: ubuntu-desktop-minimal, ubuntu-desktop, cloud-image, cloud-image, server, ubuntu-server-raspi, ubuntu-desktop-raspi, kubuntu-desktop, xubuntu-minimal, xubuntu-desktop, lubuntu-desktop, ubuntustudio-desktop-core, ubuntustudio-desktop, ubuntukylin-desktop, ubuntukylin-desktop-minimal, ubuntu-mate-core, ubuntu-mate-desktop, ubuntu-budgie-desktop-minimal, ubuntu-budgie-desktop, ubuntu-budgie-desktop-raspi, ubuntu-unity-desktop, edubuntu-desktop-gnome-minimal, edubuntu-desktop-gnome-raspi, ubuntucinnamon-desktop-minimal, ubuntucinnamon-desktop-raspi
+
+# command: 'apt-cache' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'jq=1.7.1-3ubuntu0.24.04.3'
+Package: jq
+Priority: optional
+Section: utils
+Installed-Size: 113
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 1.7.1-3ubuntu0.24.04.3
+Depends: libc6 (>= 2.38), libjq1 (= 1.7.1-3ubuntu0.24.04.3)
+Filename: pool/main/j/jq/jq_1.7.1-3ubuntu0.24.04.3_amd64.deb
+Size: 65786
+MD5sum: bb3174a0034144ed70b3e8ea6602baf8
+SHA1: 4f35f2ecf3f995f56f6ac659d7dc4cde5697e5b8
+SHA256: da7ab71a9a6f83fa43578bc73cb04c215c5d505cdd49e3a50d488d439d7cafbf
+SHA512: 51a825d742b2a09ed9e8cbcc31c21808a99e64a920c2279dcfe30d3d3c35fbb66aefdfbbd313f832a1d50af84e29c45f9beb107a904441a50812f2b638cd094f
+Homepage: https://jqlang.github.io/jq
+Description: lightweight and flexible command-line JSON processor
+Description-md5: fd8d7d97b13012ce68c52772c1ce56aa
+Multi-Arch: foreign
+Original-Maintainer: ChangZhuo Chen (陳昌倬) <czchen@debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: ubuntu-desktop-minimal, ubuntu-desktop, cloud-image, cloud-image, server, ubuntu-server-raspi, ubuntu-desktop-raspi, kubuntu-desktop, xubuntu-minimal, xubuntu-desktop, lubuntu-desktop, ubuntustudio-desktop-core, ubuntustudio-desktop, ubuntukylin-desktop, ubuntukylin-desktop-minimal, ubuntu-mate-core, ubuntu-mate-desktop, ubuntu-budgie-desktop-minimal, ubuntu-budgie-desktop, ubuntu-budgie-desktop-raspi, ubuntu-unity-desktop, edubuntu-desktop-gnome-minimal, edubuntu-desktop-gnome-raspi, ubuntucinnamon-desktop-minimal, ubuntucinnamon-desktop-raspi
+
