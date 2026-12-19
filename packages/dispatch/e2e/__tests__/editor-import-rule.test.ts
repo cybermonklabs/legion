@@ -250,8 +250,9 @@ test("no file under packages/dispatch/web declares DocumentJSON and its consumer
       continue;
     }
     const text = readFileSync(join(web, path), "utf8");
-    // A file whose text never names DocumentJSON can neither declare it nor import it by name.
-    if (!text.includes("DocumentJSON")) continue;
+    // TypeScript spells an identifier with its letters or with \u escapes, so a file whose text
+    // holds neither "DocumentJSON" nor "\u" can neither declare DocumentJSON nor import it by name.
+    if (!text.includes("DocumentJSON") && !text.includes("\\u")) continue;
     const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
     parsed += 1;
     for (const statement of source.statements) {
