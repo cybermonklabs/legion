@@ -298,10 +298,11 @@ func dropWritingCheck(r *http.Request) {
 // transaction of a keyed write that writes commits the rows the check kept for the write
 // (writingCheck), in the statement that marks the write's key committed (markRequestKeyCommitted):
 // the record commits with the write and costs it no statement or round trip. The layer writes the
-// rows no such transaction took, an unkeyed write's, in one statement of their own once handler
-// answered 2xx, and drops them on any other answer: a write the handler refused leaves no row, as it
-// leaves no other. routeHandler puts it inside the keyed-write layer, so a replay of a keyed write,
-// which runs no handler, records no row a second time. The insert runs on a context the client's
+// rows no such transaction took, an unkeyed write's, each in a transaction of its own
+// (store.InsertWritingCheckEvent) once handler answered 2xx, and drops them on any other answer: a
+// write the handler refused leaves no row, as it leaves no other. routeHandler puts it inside the
+// keyed-write layer, so a replay of a keyed write, which runs no handler, records no row a second
+// time. The insert runs on a context the client's
 // going away does not cancel (outlivingTheClient), since the write it records has committed
 // whatever the client does next: on a keyed write that is the keyed run's own context, which this
 // layer runs inside and which is still live here, so the insert keeps the run's bound.

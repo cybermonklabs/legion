@@ -441,22 +441,28 @@ func readAnsweredComment(ctx context.Context, q queryer, id string) (answeredCom
 }
 
 // newCommentReader is readerComment: the person whose comment or ask the new comment answers,
-// else the reader of the issue {key} or the document {id} it is written on.
+// else the reader of the issue {key} or the document {id} it is written on. The read of what it
+// answers names that reader too (answeredText.owner): a reply is written on the issue or the
+// document of what it answers, and the write refuses any other, so a second read is made only
+// where the first named no one.
 func newCommentReader(ctx context.Context, q queryer, r *http.Request, input commentInput) (string, error) {
-	var author string
-	var err error
+	var answered answeredText
 	switch {
 	case input.ReplyTo != nil:
-		var answered answeredComment
-		answered, err = readAnsweredComment(ctx, q, *input.ReplyTo)
-		author = answered.author
+		comment, err := readAnsweredComment(ctx, q, *input.ReplyTo)
+		if err != nil {
+			return "", err
+		}
+		answered = comment.answeredText
 	case input.AskID != nil:
-		var answered answeredAsk
-		answered, err = readAnsweredAsk(ctx, q, *input.AskID)
-		author = answered.author
+		ask, err := readAnsweredAsk(ctx, q, *input.AskID)
+		if err != nil {
+			return "", err
+		}
+		answered = ask.answeredText
 	}
-	if err != nil || author != "" {
-		return author, err
+	if reader := answered.reader(); reader != "" {
+		return reader, nil
 	}
 	if key := r.PathValue("key"); key != "" {
 		return issueReader(ctx, q, key)

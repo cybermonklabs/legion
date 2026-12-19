@@ -144,16 +144,28 @@ func WritingCheckEventsInsert(rows, condition string) string {
 		where ` + condition
 }
 
-// InsertWritingCheckEvent records one decision of the writing check, or a Rewrite a person asked
-// for, in one statement of its own, outside any transaction: a write's own rows commit with it
-// (WritingCheckEventsInsert), and this is the record of a row no write's transaction carried. It
-// opens no transaction, so it takes no commit step a keyed request's context carries.
+// InsertWritingCheckEvent records one decision of the writing check that no write's transaction
+// carried (a keyed write's rows commit with it, WritingCheckEventsInsert), or a Rewrite a person
+// asked for. It runs in a transaction of its own, never inside the write's own transaction, so
+// the caller logs a failure and lets the write go on.
+//
+// The row is the check's record of a write, and no part of the request's own write, so its
+// transaction takes no commit step a keyed request's context carries (WithoutBeforeCommit): that
+// step marks the request's Idempotency-Key committed, which only the request's own write does.
 func (s *Store) InsertWritingCheckEvent(ctx context.Context, event WritingCheckEvent) error {
 	rows, err := WritingCheckEventsJSON([]WritingCheckEvent{event})
 	if err != nil {
 		return fmt.Errorf("record writing check event: %w", err)
 	}
-	if _, err := s.Pool.Exec(ctx, WritingCheckEventsInsert("$1", "true"), rows); err != nil {
+	tx, err := s.Pool.Begin(WithoutBeforeCommit(ctx))
+	if err != nil {
+		return fmt.Errorf("record writing check event: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, WritingCheckEventsInsert("$1", "true"), rows); err != nil {
+		return fmt.Errorf("record writing check event: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("record writing check event: %w", err)
 	}
 	return nil
