@@ -292,8 +292,13 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err er
 	return readFrozen(ctx, conn, t.OID)
 }
 
-// frozenRead reads a relation after its VACUUM: its own relfrozenxid and that relfrozenxid's age.
-const frozenRead = `select relfrozenxid::text, age(relfrozenxid)::bigint from pg_catalog.pg_class where oid = $1`
+// frozenRead reads a relation after its VACUUM: its own relfrozenxid, which R3's line names beside
+// the report's removable cutoff, and its Age, the measure the pass selected it by and logged as
+// age_before, so the line's two ages compare like with like.
+const frozenRead = `select c.relfrozenxid::text, ` + Age + `
+	from pg_catalog.pg_class c
+	left join pg_catalog.pg_class t on t.oid = c.reltoastrelid
+	where c.oid = $1`
 
 // readFrozen reads frozenRead of the relation oid.
 func readFrozen(ctx context.Context, q Querier, oid uint32) (result frozen, err error) {

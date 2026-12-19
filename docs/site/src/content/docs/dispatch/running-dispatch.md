@@ -1041,7 +1041,7 @@ The dial and cleanup each have a five-second bound.
 A running VACUUM has no statement deadline.
 
 Each qualifying relation gets `msg="dispatch: HNSW freeze"`, `table`, `age_before`, `outcome=done|lock_not_taken|error`, `duration` and `verbose` with the raw heap VERBOSE summary.
-A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
+A completed line also has `age_after`, read after the VACUUM as `age_before` was read, the older of the relation's own age and its TOAST table's, the relation's actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
 `reported_new_relfrozenxid` is present only when PostgreSQL reports a new value.
 A successful unchanged freeze under an old snapshot can omit that report.
 The actual catalog value is still read and logged.
