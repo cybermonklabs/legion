@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    A queued issue message uses the same idempotency key on each attempt. If Dispatch commits the
+    message but its reply is lost, or the daemon stops before it records the row as finished, the
+    retry does not post the message again.
+time: 2026-12-11T16:39:35Z
+custom:
+    Issue: pr8989

@@ -512,11 +512,12 @@ func TestMergeForUpsertTakesAPlansWithheldTopicsOutOfTheStoredRow(t *testing.T) 
 // bus client's (bustest.HeldClient), so the deadlines the bus arms for the bucket calls made on it
 // run on that client's clock, held to the test's give-up, and its requests wait to that give-up.
 // cleanup closes the client, which ends the connection for good: a close of the connection alone
-// would have the client dial another in its place. The test's end closes it too.
+// would have the client dial another in its place. The test's end closes it too. The connection
+// is marked as a fixture's (bustest.Fixture), so Open creates the buckets it finds missing.
 func connectNATS(t *testing.T) (*natsgo.Conn, func()) {
 	t.Helper()
 	client := bustest.HeldClient(t, testnats.URL(t))
-	return client.Connection(), func() { bustest.Close(t, client) }
+	return bustest.Fixture(client.Connection()), func() { bustest.Close(t, client) }
 }
 
 // putInterest stores item under its own session's key, straight to the bucket, as the row the
@@ -693,7 +694,7 @@ func TestMatch_IndependentOfKVAfterStartup(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
 	client := bustest.HeldClient(t, uri)
-	conn := client.Connection()
+	conn := bustest.Fixture(client.Connection())
 
 	// Pre-populate and open
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -1902,7 +1903,7 @@ func TestInterestReaper(t *testing.T) {
 
 	// Reap with 0 grace window: a dead session's row older than InterestRefreshAge (this
 	// one is 10 minutes old) is reaped, and the live session's row is kept.
-	sweep, err := reg.Reap(func(sessionID string) (bool, error) {
+	sweep, err := reg.Reap(t.Context(), func(sessionID string) (bool, error) {
 		return sessionID == "ses_alive", nil
 	}, interestLastWrite(reg), 0)
 	if err != nil {
@@ -1956,7 +1957,7 @@ func TestReapKeepsRoleClaimsForSessionRecovery(t *testing.T) {
 	}
 	interestCache{reg}.Apply(kvwatch.Entry{Key: sessionID, Value: raw, Revision: revision}, kvwatch.Read{})
 
-	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(reg), 0)
+	sweep, err := reg.Reap(t.Context(), func(string) (bool, error) { return false, nil }, interestLastWrite(reg), 0)
 	if err != nil {
 		t.Fatalf("Reap: %v", err)
 	}
@@ -2000,7 +2001,7 @@ func TestReleaseReadExpiredRoleClaimDoesNotReportReleaseAfterConcurrentChange(t 
 		t.Fatalf("seed lapsed role claim: %v", err)
 	}
 	roleKV := registry.roleKV
-	registry.roleKV = bus.NewKeyValue(&racingDeleteKeyValue{
+	registry.roleKV = withTwin(&racingDeleteKeyValue{
 		KeyValue: roleKV.Legacy(),
 		beforeFirstDelete: func() {
 			entry, err := roleKV.Get(role)
@@ -2019,7 +2020,7 @@ func TestReleaseReadExpiredRoleClaimDoesNotReportReleaseAfterConcurrentChange(t 
 			}
 		},
 		err: natsgo.ErrKeyExists,
-	}, registry.roleKV.WatchHandle(), registry.roleKV.Streams())
+	}, registry.roleKV)
 
 	// The release is handed the claim its caller read, as the reaper's pass hands it the claim it
 	// read to find the holder gone (ReapRoleClaims).
@@ -2048,7 +2049,7 @@ func TestReleaseReadExpiredRoleClaimDoesNotReportReleaseAfterConcurrentRemoval(t
 		t.Fatalf("seed lapsed role claim: %v", err)
 	}
 	roleKV := registry.roleKV
-	registry.roleKV = bus.NewKeyValue(&racingDeleteKeyValue{
+	registry.roleKV = withTwin(&racingDeleteKeyValue{
 		KeyValue: roleKV.Legacy(),
 		beforeFirstDelete: func() {
 			entry, err := roleKV.Get(role)
@@ -2060,7 +2061,7 @@ func TestReleaseReadExpiredRoleClaimDoesNotReportReleaseAfterConcurrentRemoval(t
 			}
 		},
 		err: natsgo.ErrKeyNotFound,
-	}, registry.roleKV.WatchHandle(), registry.roleKV.Streams())
+	}, registry.roleKV)
 
 	claim, err := registry.RoleClaim(context.Background(), role)
 	if err != nil {
@@ -2088,11 +2089,11 @@ func TestReleaseReadExpiredRoleClaimReturnsErrorWithoutRelease(t *testing.T) {
 	}
 	releaseErr := errors.New("injected conditional delete failure")
 	roleKV := registry.roleKV
-	registry.roleKV = bus.NewKeyValue(&racingDeleteKeyValue{
+	registry.roleKV = withTwin(&racingDeleteKeyValue{
 		KeyValue:          roleKV.Legacy(),
 		beforeFirstDelete: func() {},
 		err:               releaseErr,
-	}, registry.roleKV.WatchHandle(), registry.roleKV.Streams())
+	}, registry.roleKV)
 
 	claim, err := registry.RoleClaim(context.Background(), role)
 	if err != nil {
@@ -2133,7 +2134,7 @@ func TestReaperGraceWindow(t *testing.T) {
 		}
 	}
 
-	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(reg), InterestReapGrace)
+	sweep, err := reg.Reap(t.Context(), func(string) (bool, error) { return false, nil }, interestLastWrite(reg), InterestReapGrace)
 	if err != nil {
 		t.Fatalf("Reap failed: %v", err)
 	}
@@ -2180,7 +2181,7 @@ func TestAPausedSessionKeepsItsInterestThroughTheReapGrace(t *testing.T) {
 	heartbeatAt := func(sessionID string) int64 { return lastHeartbeat[sessionID].UnixMilli() }
 	reapNothing := func(when string) {
 		t.Helper()
-		sweep, err := reg.Reap(isAlive, heartbeatAt, InterestReapGrace)
+		sweep, err := reg.Reap(t.Context(), isAlive, heartbeatAt, InterestReapGrace)
 		if err != nil {
 			t.Fatalf("%s: Reap: %v", when, err)
 		}
@@ -2239,7 +2240,7 @@ func TestAPausedSessionKeepsItsInterestThroughTheReapGrace(t *testing.T) {
 	clock.Set(last.Add(InterestReapGrace + InterestRefreshAge))
 	reapNothing("the reap grace after the last heartbeat")
 	clock.Set(last.Add(InterestReapGrace + InterestRefreshAge + time.Millisecond))
-	sweep, err := reg.Reap(isAlive, heartbeatAt, InterestReapGrace)
+	sweep, err := reg.Reap(t.Context(), isAlive, heartbeatAt, InterestReapGrace)
 	if err != nil {
 		t.Fatalf("final Reap: %v", err)
 	}
@@ -2293,7 +2294,7 @@ func TestReapCallsIsAliveWithoutHoldingTheInterestLock(t *testing.T) {
 	}
 
 	upserted := false
-	sweep, err := reg.Reap(func(sessionID string) (bool, error) {
+	sweep, err := reg.Reap(t.Context(), func(sessionID string) (bool, error) {
 		if sessionID == "ses_dead" {
 			upserted = upsertWhileReaping(t, reg, Interest{SessionID: "ses_other", MachineID: "m1"}, []string{"notifications.agent.ses_other"})
 		}
@@ -2330,7 +2331,7 @@ func TestReapKeepsAnInterestReupsertedDuringThePass(t *testing.T) {
 	}
 
 	// The session heartbeats again while the pass is deciding it is dead.
-	sweep, err := reg.Reap(func(sessionID string) (bool, error) {
+	sweep, err := reg.Reap(t.Context(), func(sessionID string) (bool, error) {
 		if sessionID == "ses_back" {
 			upsertWhileReaping(t, reg, Interest{SessionID: "ses_back", MachineID: "m1"}, []string{"notifications.agent.ses_back"})
 		}
@@ -2366,12 +2367,12 @@ func TestReapKeepsAnInterestWrittenAfterItsRecheck(t *testing.T) {
 	// reaches the bucket.
 	fresh := Interest{SessionID: "ses_raced", MachineID: "m2", Topics: []string{"notifications.>"}, UpdatedAt: start.UnixMilli()}
 	current := reg.watcher.KV()
-	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(&putBeforeDeleteKeyValue{
+	reg.watcher = kvwatch.New("interest registry", withTwin(&putBeforeDeleteKeyValue{
 		KeyValue:     kv,
 		beforeDelete: func() { putInterest(t, kv, fresh, reg.now) },
-	}, current.WatchHandle(), current.Streams()), interestCache{reg})
+	}, current), interestCache{reg})
 
-	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(reg), 0)
+	sweep, err := reg.Reap(t.Context(), func(string) (bool, error) { return false, nil }, interestLastWrite(reg), 0)
 	if err != nil {
 		t.Fatalf("Reap failed: %v", err)
 	}
@@ -2669,11 +2670,11 @@ func TestSetRoleLeavesInterestWhenRoleWriteFails(t *testing.T) {
 		t.Fatalf("seed role claim: %v", err)
 	}
 
-	reg.roleKV = bus.NewKeyValue(&failingKeyValue{
+	reg.roleKV = withTwin(&failingKeyValue{
 		KeyValue:     reg.roleKV.Legacy(),
 		failUpdateAt: 1,
 		err:          errors.New("injected role write failure"),
-	}, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	}, reg.roleKV)
 	if _, err := reg.SetRole(newSession, "example-host", role, false); err == nil {
 		t.Fatal("SetRole must return the failed role update")
 	}
@@ -2696,11 +2697,11 @@ func TestSetRoleRollsBackWhenTheRoleWriteOverNoClaimFails(t *testing.T) {
 		sessionID = "ses_new"
 		role      = "legion-controller"
 	)
-	reg.roleKV = bus.NewKeyValue(&failingKeyValue{
+	reg.roleKV = withTwin(&failingKeyValue{
 		KeyValue:     reg.roleKV.Legacy(),
 		failUpdateAt: 1,
 		err:          errors.New("injected role write failure"),
-	}, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	}, reg.roleKV)
 	if _, err := reg.SetRole(sessionID, "example-host", role, true); err == nil {
 		t.Fatal("SetRole must return the failed role write")
 	}
@@ -2796,17 +2797,19 @@ func TestWatcherEvictsMalformedValue(t *testing.T) {
 
 // useKV rebuilds the registry's watcher over kv, a wrapper of its interest bucket handle that
 // watches through the handle's own jetstream one, so the registry writes interests through kv from
-// here on. The replaced watcher is stopped first. The new one logs where the registry does
-// (Registry.log: the logger Open was given, or a test's own on a registry built without Open), as
-// Open's own watcher does, and where slog.Default() points for a registry with none. Its Rewatch
-// looks the bucket up with the time left to the shared give-up as its wait (kvwatch.WithRequestWait,
-// untilGiveUp), as the watcher of an Open through openOnScanClock does, so a lookup the server
-// answers late is not ended at kvwatch's own 10 s.
+// here on. A write the registry sends under its caller's context goes through the jetstream handle,
+// so kv's jetstream twin is installed there when kv has one, and the bucket's own jetstream handle
+// when it has none (withTwin). The replaced watcher is stopped first. The new one logs where the
+// registry does (Registry.log: the logger Open was given, or a test's own on a registry built
+// without Open), as Open's own watcher does, and where slog.Default() points for a registry with
+// none. Its Rewatch looks the bucket up with the time left to the shared give-up as its wait
+// (kvwatch.WithRequestWait, untilGiveUp), as the watcher of an Open through openOnScanClock does,
+// so a lookup the server answers late is not ended at kvwatch's own 10 s.
 func useKV(t *testing.T, r *Registry, kv natsgo.KeyValue) {
 	t.Helper()
 	base := r.watcher.KV()
 	r.watcher.Stop()
-	r.watcher = kvwatch.New("interest registry", bus.NewKeyValue(kv, base.WatchHandle(), base.Streams()), interestCache{r}, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatch.WithLogger(r.log))
+	r.watcher = kvwatch.New("interest registry", withTwin(kv, base), interestCache{r}, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatch.WithLogger(r.log))
 	r.watcher.Start()
 	if err := r.watcher.WaitReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the rebuilt watcher: %v", err)
@@ -2916,7 +2919,7 @@ func TestSetRoleSoftTreatsSameProcessCASConflictAsConcurrentSuccess(t *testing.T
 	)
 	claim := RoleClaimRequest{SessionID: sessionID, MachineID: "example-host", ClientInstanceID: roleClaimInstance, Role: role, Soft: true}
 	racingKV := &racingWriteOverNoEntry{KeyValue: reg.roleKV.Legacy()}
-	reg.roleKV = bus.NewKeyValue(racingKV, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	reg.roleKV = withTwin(racingKV, reg.roleKV)
 
 	var concurrent Interest
 	var concurrentErr error
@@ -3084,7 +3087,7 @@ func TestSetRoleOldHolderCleanupDoesNotDeleteNewerClaim(t *testing.T) {
 	// B's role-row write is what makes B the holder; fire A's re-claim right
 	// after it lands and before B proceeds to old-holder cleanup.
 	racing := &afterRoleWriteKeyValue{KeyValue: reg.roleKV.Legacy()}
-	reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	reg.roleKV = withTwin(racing, reg.roleKV)
 	racing.after = func() {
 		racing.after = nil
 		if _, err := reg.SetRole("ses_a", "m1", role, false); err != nil {
@@ -3303,12 +3306,9 @@ func (kv *historyFailKeyValue) History(string, ...natsgo.WatchOpt) ([]natsgo.Key
 	return nil, kv.err
 }
 
-// TestMain removes the NATS server the package's tests share (testnats.Main), which declares 1,024
-// accounts from its start (testnats.Accounts): each test and subtest that connects takes an account
-// of its own (testnats.URL), and this package's run asks for more than the 256 a server starts
-// with, so without them a reload that declares more would hold every client of the server while
-// the tests run beside each other.
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m, testnats.Accounts(1024))) }
+// TestMain removes the NATS server the package's tests share (testnats.Main).
+// Each test and subtest that connects takes an account of its own (testnats.URL).
+func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
 // The registry's clock stamps what it records: an interest's UpdatedAt and a role claim's
 // ClaimedAt come from the clock Open was given, as the grace window does.
@@ -4111,7 +4111,7 @@ func TestOpenFailsWhenTheRoleRevisionScanStalls(t *testing.T) {
 	}
 	proxy.User = target.User
 	client := bustest.HeldClient(t, proxy.String())
-	stalled := client.Connection()
+	stalled := bustest.Fixture(client.Connection())
 	defer bustest.Close(t, client)
 
 	// The scan's timers run on a fake clock the test moves, and its watch says when the scan stops

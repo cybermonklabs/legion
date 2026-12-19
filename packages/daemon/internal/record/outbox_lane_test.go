@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -28,17 +29,16 @@ func TestEveryInsertOfAnOutboxRowStoresItsLane(t *testing.T) {
 	_, file, _, _ := runtime.Caller(0)
 	root := filepath.Dir(filepath.Dir(testcheckout.Runfile(file)))
 	insert := regexp.MustCompile(`(?i)\binsert\s+into\s+outbox\s*\(`)
-	// Each entry names the writer exercised below; Enqueue has two insert branches.
+	// Each entry names the writer exercised below; Enqueue and EnqueueID share enqueue's insert.
 	writers := map[string]int{
-		"record/store.go:EnqueueGatedSteps":                1,
-		"record/store.go:EnqueueProjectController":         1,
-		"record/store.go:EnqueueDesignGates":               1,
-		"record/store.go:Enqueue":                          2,
-		"record/store.go:EnqueueID":                        1,
-		"record/store.go:EnqueueStart":                     1,
-		"store/idle.go:insertOutboxRow":                    1,
-		"store/left_sessions.go:enqueueLeftSessionRelease": 1,
-		"store/role_holders.go:EnqueueRoleHolders":         1,
+		"record/store_outbox_queue.go:EnqueueGatedSteps":        1,
+		"record/store_outbox_queue.go:EnqueueProjectController": 1,
+		"record/store_outbox_queue.go:EnqueueDesignGates":       1,
+		"record/store_outbox_queue.go:enqueue":                  1,
+		"record/store_outbox_queue.go:EnqueueStart":             1,
+		"store/idle.go:insertOutboxRow":                         1,
+		"store/left_sessions.go:enqueueLeftSessionRelease":      1,
+		"store/role_holders.go:EnqueueRoleHolders":              1,
 	}
 	seen := make(map[string]int)
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
@@ -137,7 +137,10 @@ func TestEveryInsertOfAnOutboxRowStoresItsLane(t *testing.T) {
 		must(t, records.Enqueue(ctx, tx, r))
 		_, err := records.EnqueueID(ctx, tx, row("LEGION-1003"))
 		must(t, err)
-		must(t, records.EnqueueStart(ctx, tx, owedStartRow(t, "LEGION-1004", "do work")))
+		start, err := NewOutboxRow("LEGION-1004", SuperviseRequest{Op: "start", Tree: "LEGION-1004", Role: claim.RoleImplementer,
+			Phase: phase.Implementing, Generation: 1, Task: "do work", NeedsSlot: true}, now)
+		must(t, err)
+		must(t, records.EnqueueStart(ctx, tx, start))
 		must(t, records.EnqueueGatedSteps(ctx, tx, GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{DesignStepSpec}}, now))
 		must(t, records.EnqueueProjectController(ctx, tx, "LEGION", now))
 		must(t, records.EnqueueDesignGates(ctx, tx, DesignGatesPublish{Issue: "LEGION-1005", Gates: []DesignGateDocument{{Step: DesignStepSpec, ArtifactID: "artifact-spec"}}}, now))

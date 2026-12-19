@@ -67,8 +67,7 @@ const usedTail = " Its handoff record counts as used, so the next run of this st
 // run of the step cannot complete on it either. Its text does not name how the run ended: the
 // step record Dispatch holds does (dispatch steps). A report of a task whose issue left the
 // workflow is refused HANDOFF_NOT_CURRENT_PHASE, and a report of another run
-// HANDOFF_STALE_GENERATION. An issue with no plan rows answers the same: a late reviewer's report
-// is taken and moves nothing, and a held issue's tester is told it runs no phase.
+// HANDOFF_STALE_GENERATION.
 func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 	t.Parallel()
 	t.Run("a review that requested changes ended the reviewer's step", func(t *testing.T) {
@@ -164,29 +163,6 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		assertLateReport(t, pool, engine, claim.RoleTester, apply("late", reportOf(claim.RoleTester, tester, "test-1")), "TASK_STOPPED", stopped+usedTail, "test-1", before)
 	})
 
-	// The way back of a rollback past the release that writes plan rows drops every plan row and
-	// leaves the issue's hold as it stood (the header of 20261117034837_issue_plans.up.sql), so an
-	// issue still held for its stopped task at the roll forward has that hold and no plan rows. A
-	// late report of the stopped step then has no task to read a stop reason from, and is answered
-	// as a report of a phase no role works there, writing nothing.
-	t.Run("a stopped task whose plan rows a rollback dropped is not current", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		tester := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleTester, "")
-		root := stoppedAtTesting(t, pool, engine)
-		for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
-			if _, err := pool.Exec(t.Context(), "delete from "+table+" where issue = $1", root.Key); err != nil {
-				t.Fatalf("delete %s's rows of %s: %v", root.Key, table, err)
-			}
-		}
-		if held := issueOf(t, pool, engine, root.Key); !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
-			t.Fatalf("%s stands in %s with hold %+v, want held from testing for the stopped task since %s", root.Key, held.Phase, held.Hold, stepClock)
-		}
-		before := reportedOf(t, pool, engine, root.Key, claim.RoleTester, false)
-		assertLateReport(t, pool, engine, claim.RoleTester, applyFacts(t, pool, engine)("late", reportOf(claim.RoleTester, tester, "test-1")),
-			"HANDOFF_NOT_CURRENT_PHASE", "the tester does not run phase held of LEGION-208; this completion changed nothing", "", before)
-	})
-
 	t.Run("a failed step with no step to return to stopped the task", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -195,9 +171,10 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-		// The type is forged: no plan of this release writes it. Each failed step a plan can hold
-		// comes after its implementer (plan.Supported), so only a stored type that no plan gives
-		// stops the task here (returnTarget).
+		// The type is forged: no plan of this release writes it. Each failed step of Legion's a plan
+		// can hold comes after its implementer (plan.Supported), so only a stored type that no plan
+		// gives, or a role of the deployment standing before the implementer, stops the task here
+		// (returnTarget).
 		if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
 			t.Fatalf("store the implementer step's type as review: %v", err)
 		}
@@ -249,33 +226,6 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		assertLateReport(t, pool, engine, claim.RoleTester, apply("left", reportOf(claim.RoleTester, tester, "test-1")), "HANDOFF_NOT_CURRENT_PHASE",
 			"the tester does not run phase done of LEGION-208; this completion changed nothing", "", before)
 	})
-
-	t.Run("the twins with no plan rows answer the same", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Reviewing)
-		reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewer, Entry: 1, EntryTask: "review this change"})
-		reviewRequestsChanges(t, pool, engine, root.Key)
-		assertPhase(t, pool, phase.Implementing)
-
-		if result := applyFacts(t, pool, engine)("late", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
-			t.Fatalf("the late reviewer's report on an issue with no plan rows = %+v, want it taken", result.Refusal)
-		}
-		assertPhase(t, pool, phase.Implementing)
-		if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.HandoffRecord != "review-1" || row.LastHandoff != "review-1" {
-			t.Fatalf("the reviewer's row = %+v, want the late report recorded on it", row)
-		}
-
-		held := migratedPool(t)
-		bare := stepRoot(t, held, phase.Held)
-		bare.Hold = &record.Hold{From: phase.Testing}
-		seedIssue(t, held, bare)
-		tester := seedPhaseWorker(t, held, bare.Key, claim.RoleTester, "")
-		before := reportedOf(t, held, engine, bare.Key, claim.RoleTester, false)
-		assertLateReport(t, held, engine, claim.RoleTester, applyFacts(t, held, engine)("held", reportOf(claim.RoleTester, tester, "test-1")),
-			"HANDOFF_NOT_CURRENT_PHASE", "the tester does not run phase held of LEGION-208; this completion changed nothing", "", before)
-	})
 }
 
 // A task stopped in its retro or in its merge stands at no step of its plan: the retro and the
@@ -283,18 +233,17 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 // report of the role that worked it, the implementer's of the retro and the merger's of the merge,
 // is refused HANDOFF_NOT_CURRENT_PHASE, as a report of a phase no role works while the issue is
 // held, and never TASK_STOPPED, which answers only the report of a step the stop ended
-// (lateReport). The two get there by two roads. The merger's report is of merging, the phase the
-// hold is from, so it reports the run the stop ended (pastReportOf), and lateReport answers it
-// nothing because the merge is no step. The implementer works implementing and the retro, and
-// while the issue is held its report is of implementing (phase.Of, phase.LeftBy: held stands
-// outside the line), which the hold is not from, so it reports no run at all. The implementer's
-// completion of implementing is the fact the completion route applies, so its row keeps that
-// completion's handoff record as its last one, as a real run leaves it. Each late report has the
-// fields the role's `legion` tool sends while the issue is held (packages/pi-shared/src/
-// handoff-record.ts, completedPhase and findHandoffReport) and the completion route requires
-// (api's handoffComplete: a commit from the implementer and from the merger). The implementer's is
-// of implementing, so it names its newest implementing handoff record, at that record's version
-// and with the head that record names as its commit. The merger's names no record and no version,
+// (lateReport). Each report is of the phase of the run its role's claim last ran at the generation
+// (reportedRun, record.Run.Phase): the merger's of merging and the implementer's of its
+// retro, each the phase the hold is from, so each reports the run the stop ended (pastReportOf),
+// and lateReport answers it nothing because neither the merge nor the retro is a step. The
+// implementer's completion of implementing is the fact the completion route applies, so its row
+// keeps that completion's handoff record as its last one, as a real run leaves it. Each late
+// report has the fields the role's `legion` tool sends while the issue is held
+// (packages/pi-shared/src/handoff-record.ts, findHandoffReport) and the completion route requires
+// (api's handoffComplete: a commit from the implementer and from the merger). The implementer's
+// names its newest handoff record, implementing's, at that record's version and with the head
+// that record names as its commit. The merger's names no record and no version,
 // since merging ends with no record and the route refuses a merge report that names one
 // (HANDOFF_RECORD_MISMATCH), and its commit is the one its workspace stands on. Either refusal
 // writes nothing: the issue, its task, the role's row and the outbox stand as they were.

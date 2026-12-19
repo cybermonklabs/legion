@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -73,7 +75,7 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		r := newStateRig(t)
 		issue := stateIssue()
 		r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-			return records.PutIssue(ctx, tx, issue)
+			return recordtest.WriteIssue(ctx, tx, records, issue)
 		})
 		now := time.Now()
 		due := now.Add(time.Hour)
@@ -224,7 +226,7 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		r := newStateRig(t)
 		issue := stateIssue()
 		r.commit(t, r.records, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 				return err
 			}
 			return records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: 0, AdmittedAt: time.Now()})
@@ -239,7 +241,8 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 					return err
 				}
 				issue.Phase = next
-				return records.PutIssue(ctx, tx, issue)
+				_, err := seedIssueAt(ctx, tx, records, issue, next)
+				return err
 			})
 		}
 		before := len(r.publisher.publishes())
@@ -302,11 +305,11 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 					t.Fatal(err)
 				}
 				root, child := "LEGION-1", "LEGION-2"
-				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					if err := records.PutIssue(ctx, tx, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
+				if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+					if err := recordtest.WriteIssue(ctx, tx, records, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
 						return err
 					}
-					if err := records.PutIssue(ctx, tx, bootIssue(child, root, "in_progress", phase.Implementing)); err != nil {
+					if _, err := seedIssueAt(ctx, tx, records, bootIssue(child, root, "in_progress", phase.Implementing), phase.Implementing); err != nil {
 						return err
 					}
 					if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Now()}); err != nil {
@@ -365,30 +368,44 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 	})
 	// An added reader needs an explicit choice rather than inheriting another reader's behavior.
 	choices := map[string]string{
-		"daemon/daemon.go:pacedCatchUps":               "skip",
-		"daemon/notice_exceptions.go:releaseWaiting":   "skip",
-		"daemon/notice_exceptions.go:rehold":           "not-a-stored-row",
-		"dispatch/client.go:MessageBodiesSince":        "not-a-stored-row",
-		"intake/decode.go:decodeDispatchEvent":         "not-a-stored-row",
-		"intake/decode.go:decodeAskPayload":            "not-a-stored-row",
-		"intake/event_log.go:walkIssueEvents":          "not-a-stored-row",
-		"intake/status_change.go:StatusChangeOf":       "not-a-stored-row",
-		"daemon/notice_exceptions.go:exceptionNotice":  "not-a-stored-row",
-		"daemon/notice_routing.go:earlierNoticeFor":    "skip",
-		"daemon/outbox.go:finishRefused":               "never",
-		"daemon/outbox.go:run":                         "never",
-		"daemon/outbox.go:stateEvents":                 "end-batch",
-		"daemon/outbox_lanes.go:finishesItsOwnRow":     "never",
-		"daemon/owner_step_notice.go:ownerStepOfRow":   "never",
-		"record/intake_failures.go:countIntakeGiveUp":  "skip",
-		"record/outbox.go:decodeOutboxJSON":            "decoder",
-		"record/project.go:eachSetBack":                "skip",
-		"record/store.go:queuedChanges":                "skip",
-		"record/store.go:pauseHeldClaim":               "opaque",
-		"record/store.go:NameUndeliveredHookPrompt":    "skip",
-		"record/store.go:RoleRuns":                     "opaque",
-		"record/store.go:QueuedLookStarts":             "opaque",
-		"store/workspace_release.go:noReaderNoticeRow": "not-a-stored-row",
+		"daemon/daemon_state.go:pacedCatchUps":                   "skip",
+		"daemon/notice_exceptions.go:releaseWaiting":             "skip",
+		"daemon/notice_exceptions.go:rehold":                     "not-a-stored-row",
+		"daemon/notice_exceptions.go:refusedNoReaderEnd":         "never",
+		"dispatch/client.go:MessageBodiesSince":                  "not-a-stored-row",
+		"intake/decode.go:decodeDispatchEvent":                   "not-a-stored-row",
+		"intake/decode.go:decodeAskPayload":                      "not-a-stored-row",
+		"intake/decode.go:decoded":                               "not-a-stored-row",
+		"intake/decode.go:decodeCheckState":                      "not-a-stored-row",
+		"intake/event_log.go:walkIssueEvents":                    "not-a-stored-row",
+		"intake/handoff.go:DispatchOf":                           "not-a-stored-row",
+		"intake/status_change.go:StatusChangeOf":                 "not-a-stored-row",
+		"intake/watched_workflows.go:failedRun":                  "not-a-stored-row",
+		"reopenreport/report.go:readLog":                         "not-a-stored-row",
+		"reopenreport/report.go:versionOf":                       "not-a-stored-row",
+		"daemon/notice_exceptions.go:exceptionNotice":            "not-a-stored-row",
+		"daemon/notice_routing.go:earlierNoticeFor":              "skip",
+		"daemon/outbox.go:expediteNextRoleMessage":               "never",
+		"daemon/outbox.go:finishRefused":                         "never",
+		"daemon/outbox.go:run":                                   "never",
+		"daemon/outbox.go:stateEvents":                           "end-batch",
+		"daemon/outbox_lanes.go:finishesItsOwnRow":               "never",
+		"daemon/owner_step_notice.go:ownerStepOfRow":             "never",
+		"record/intake_failures.go:countIntakeGiveUp":            "skip",
+		"record/outbox.go:decodeOutboxJSON":                      "decoder",
+		"record/project.go:eachSetBack":                          "skip",
+		"record/store_generation.go:queuedChanges":               "skip",
+		"record/store_outbox_readers.go:pauseHeldClaim":          "opaque",
+		"record/store_outbox_queue.go:NameUndeliveredHookPrompt": "skip",
+		"record/store_role_runs.go:RoleRuns":                     "opaque",
+		"record/store_outbox_readers.go:QueuedLookStarts":        "opaque",
+		"store/workspace_release.go:noReaderNoticeRow":           "not-a-stored-row",
+	}
+	// A function that reads the payload at more than one call names each call.
+	sites := map[string]int{
+		"intake/decode.go:decodeDispatchEvent": 7,
+		"intake/handoff.go:DispatchOf":         2,
+		"reopenreport/report.go:versionOf":     2,
 	}
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
@@ -486,8 +503,8 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 	stored := 0
 	for key, choice := range choices {
 		want := 1
-		if key == "intake/decode.go:decodeDispatchEvent" {
-			want = 7
+		if n, ok := sites[key]; ok {
+			want = n
 		}
 		if found[key] != want {
 			t.Errorf("reader table %s has %d sites, want %d", key, found[key], want)

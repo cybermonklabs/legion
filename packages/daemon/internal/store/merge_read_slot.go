@@ -8,10 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
-
-// mergeReadLock is the statement of the merge read slot's session advisory lock, legion.merge_read.
-const mergeReadLock = "select %s(hashtext('legion.merge_read'))"
 
 // MergeReadSlot is the one database-wide slot of the merge read: a session advisory lock named
 // legion.merge_read, held on a connection of its own outside any transaction, so that at most one
@@ -35,8 +33,8 @@ func (p *Pool) TakeMergeReadSlot(ctx context.Context) (*MergeReadSlot, bool, err
 	if err != nil {
 		return nil, false, err
 	}
-	var taken bool
-	if err := conn.QueryRow(ctx, fmt.Sprintf(mergeReadLock, "pg_try_advisory_lock")).Scan(&taken); err != nil {
+	taken, err := pg.TryLock(ctx, conn, pg.KeyMergeRead)
+	if err != nil {
 		slot := &MergeReadSlot{conn: conn, release: release}
 		slot.close(ctx)
 		return nil, false, fmt.Errorf("take the merge read's slot: %w", err)
@@ -73,8 +71,8 @@ func (s *MergeReadSlot) Release(ctx context.Context) {
 		s.close(ctx)
 		return
 	}
-	var unlocked bool
-	if err := s.conn.QueryRow(ctx, fmt.Sprintf(mergeReadLock, "pg_advisory_unlock")).Scan(&unlocked); err != nil || !unlocked {
+	unlocked, err := pg.Unlock(ctx, s.conn, pg.KeyMergeRead)
+	if err != nil || !unlocked {
 		slog.Warn("store: the merge read's slot did not unlock, so its connection is closed, which gives the lock back; where the session had ended, the lock ended before the request did and another holder may have taken the slot",
 			"unlocked", unlocked, "error", err)
 		s.close(ctx)

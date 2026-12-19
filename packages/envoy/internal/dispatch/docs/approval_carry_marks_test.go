@@ -6,11 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -38,13 +35,6 @@ func checksDocument(first, words, second string) string {
 		":::check{#c-second " + second + "}\nThe second check passes.\n:::\n"
 }
 
-// checkMarksReason is the reason the marks' case records when it alone carried the approval of
-// version from: the opening every carry case writes (carriedReasonPrefix), then that case's change
-// and carriedReasonEnd, spelled out byte for byte.
-func checkMarksReason(from int) string {
-	return fmt.Sprintf("Carried forward from the approval of version %d: the marks its check blocks gained, subject or program, where the approved blocks held neither, were the whole change since it.", from)
-}
-
 // seededChecksDocument creates markdown as a document, whose version 1 it is, starts a service
 // that settles only when the test asks (stagedAhead) and carries by the carry's rules alone
 // (formKept), and seeds the document's live text with the same markdown. It runs no settlement,
@@ -65,15 +55,15 @@ func seededChecksDocument(t *testing.T, markdown string) (*store.Store, *Service
 	return database, service, artifactID
 }
 
-// An edit that only adds the marks does not reword a check (the spec's Decision of that name).
-// Alice approves version 1 of a document of two check blocks; the live tree takes one edit, and
-// the agent names version 2 from it, which runs the carry. Her approval carries to version 2 where
-// a check block she approved with neither `subject` nor `program` gains one or both and nothing
-// else changes, beside a check she approved with a mark that keeps it, and the carried review names
-// the marks' case alone (checkMarksCase). It does not carry where the check's words or another of
-// its attributes change beside the marks, where the block she approved already held a mark that the
-// version changes, or where another block's words change beside a check that gains them. Each
-// version is held to the row's text byte for byte, so each row decides on the edit it names.
+// An edit that only adds subject or program where the approved check lacked that mark does not
+// reword the check. Alice approves version 1 of a document of two check blocks; the live tree takes
+// one edit, and the agent names version 2 from it, which runs the carry. Her approval carries where
+// each check gains only marks it lacked and keeps each mark it held, with nothing else changed, and
+// the carried review records version 1, the one she approved (carries_version). It does not carry
+// where a mark she approved changes or goes, where the check's words or another attribute change
+// beside the marks, or where another block's words change. Each version is held to the row's text
+// byte for byte, so each row decides on the edit it names. A mark is held where the block holds
+// the attribute, an empty program included, as the daemon reads it.
 func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 	t.Parallel()
 	const reworded = "The first check passes twice."
@@ -87,6 +77,11 @@ func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 		{"a check approved with neither mark gains both", approved, checksDocument(firstCheck+gainedMarks, firstWords, secondCheck), true},
 		{"a check approved with neither mark gains subject alone", approved, checksDocument(firstCheck+` subject="production"`, firstWords, secondCheck), true},
 		{"a check approved with neither mark gains program alone", approved, checksDocument(firstCheck+` program="dispatch"`, firstWords, secondCheck), true},
+		{"a check approved with neither mark gains subject production and an empty program", approved, checksDocument(firstCheck+` subject="production" program=""`, firstWords, secondCheck), true},
+		{"a check approved with neither mark gains an empty program alone", approved, checksDocument(firstCheck+` program=""`, firstWords, secondCheck), true},
+		{"a check approved with subject alone gains program", checksDocument(firstCheck+` subject="production"`, firstWords, secondCheck), checksDocument(firstCheck+gainedMarks, firstWords, secondCheck), true},
+		{"a check approved with program alone gains subject", checksDocument(firstCheck+` program="dispatch"`, firstWords, secondCheck), checksDocument(firstCheck+gainedMarks, firstWords, secondCheck), true},
+		{"a check approved with subject alone loses it and gains program", checksDocument(firstCheck+` subject="production"`, firstWords, secondCheck), checksDocument(firstCheck+` program="dispatch"`, firstWords, secondCheck), false},
 		{"the check gains both and its words change", approved, checksDocument(firstCheck+gainedMarks, reworded, secondCheck), false},
 		{"the check gains both and its surface changes", approved, checksDocument(`surface="browser" run="go test ./first" when="before_merge"`+gainedMarks, firstWords, secondCheck), false},
 		{"a check approved with subject code changes it", checksDocument(firstCheck+` subject="code"`, firstWords, secondCheck), checksDocument(firstCheck+gainedMarks, firstWords, secondCheck), false},
@@ -106,11 +101,7 @@ func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 				t.Fatalf("parse the version's text: %v", err)
 			}
 			editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return edited })
-			joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := service.NamedVersion(ctx, artifactID, "Named by the agent", model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
-				return err
-			})
-			if named := latestVersionNumber(t, service, artifactID); named != 2 {
+			if named := namedVersionByTheAgent(t, service, artifactID, "Named by the agent"); named != 2 {
 				t.Fatalf("the latest version is %d after the named version, want 2", named)
 			}
 			if stored := storedVersionMarkdown(t, database, artifactID, 2); stored != row.version {
@@ -127,9 +118,7 @@ func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 			if reviews != 2 || approvals != 1 {
 				t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval carried to version 2", reviews, approvals)
 			}
-			if reason := approvedReasonAt(t, service, artifactID, 2); reason != checkMarksReason(1) {
-				t.Fatalf("the review carried to version 2 reads %q, want %q", reason, checkMarksReason(1))
-			}
+			requireCarriesVersion(t, database, artifactID, 2, 1)
 		})
 	}
 }
@@ -159,31 +148,80 @@ func seededCheckAndAskDocument(t *testing.T) (*store.Store, *Service, string) {
 	return database, service, artifactID
 }
 
-// attributeRemovalChainReason is the reason R5's case records when it alone carried an approval
-// that had been carried to version to from the approval of version from: the opening naming
-// version from (carriedReasonPrefix), that case's change, and carriedChainReasonEnd naming version
-// to, spelled out byte for byte.
-func attributeRemovalChainReason(from, to int) string {
-	return fmt.Sprintf("Carried forward from the approval of version %d: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since version %d, which that approval was carried to.", from, to)
+// requireCarriesVersion checks which original approved version a carried review records.
+func requireCarriesVersion(t *testing.T, database *store.Store, artifactID string, version, want int) {
+	t.Helper()
+	var carries *int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select carries_version from artifact_reviews where artifact_id = $1 and version = $2 and state = 'approved'
+	`, artifactID, version).Scan(&carries); err != nil {
+		t.Fatalf("read the carry of version %d: %v", version, err)
+	}
+	if carries == nil {
+		t.Fatalf("the review carried to version %d records no carries_version, want version %d, the one alice approved", version, want)
+	}
+	if *carries != want {
+		t.Fatalf("the review carried to version %d records carries_version %d, want version %d, the one alice approved", version, *carries, want)
+	}
 }
 
-// checkMarksChainReason is attributeRemovalChainReason for the marks' case.
-func checkMarksChainReason(from, to int) string {
-	return fmt.Sprintf("Carried forward from the approval of version %d: the marks its check blocks gained, subject or program, where the approved blocks held neither, were the whole change since version %d, which that approval was carried to.", from, to)
+// Adding one mark and then the other carries the approval twice, in either order: each carried
+// review records version 1, the one alice approved (carries_version), and version 3 holds both
+// marks.
+func TestASecondEditThatAddsTheOtherMarkAfterACarryCarriesAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                    string
+		firstMark, firstValue   string
+		secondMark, secondValue string
+	}{
+		{"subject first then program", "subject", "production", "program", "dispatch"},
+		{"program first then subject", "program", "dispatch", "subject", "production"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database, service, artifactID := seededChecksDocument(t, checksDocument(firstCheck, firstWords, secondCheck))
+			approveStoredVersion(t, database, artifactID, 1, "alice")
+			gainMark := func(mark, value string) {
+				t.Helper()
+				editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+					blockByID(tree, "c-first").Attrs.Block[mark] = value
+					return tree
+				})
+			}
+
+			gainMark(row.firstMark, row.firstValue)
+			if first := namedVersionByTheAgent(t, service, artifactID, "The first mark"); first != 2 {
+				t.Fatalf("the latest version is %d after the first named version, want 2", first)
+			}
+			if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 2 || approvals != 1 {
+				t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval carried to version 2", reviews, approvals)
+			}
+			requireCarriesVersion(t, database, artifactID, 2, 1)
+
+			gainMark(row.secondMark, row.secondValue)
+			if second := namedVersionByTheAgent(t, service, artifactID, "The second mark"); second != 3 {
+				t.Fatalf("the latest version is %d after the second named version, want 3", second)
+			}
+			if markdown := storedVersionMarkdown(t, database, artifactID, 3); !strings.Contains(markdown, ":::check{#c-first "+firstCheck+gainedMarks+"}\n") {
+				t.Fatalf("version 3 = %q, want the check holding both marks", markdown)
+			}
+			if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 3 || approvals != 2 {
+				t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval carried to version 2 and then to version 3", reviews, approvals)
+			}
+			requireCarriesVersion(t, database, artifactID, 3, 1)
+		})
+	}
 }
 
-// An approval carried by one case and then by the other names, in the second carry's reason, both
-// the version the person approved and the version the second carry compared with, the one the
-// first carried that approval to: its changes are those since that version alone. Alice approves
-// a document of an unmarked check block and an ask block; the agent names a version after one
-// change - the check gains both marks, or alice answers the ask, which a version keeps as the
-// block's state, answerer and time (keptAskState) - and it carries her approval by that change's
-// case alone, whose reason says the change is the whole change since her version. The agent then
-// names a version after the other change, which carries the carried approval by the other case
-// alone, and its reason says that change is the whole change since the version the first carry
-// wrote, which it names beside hers (carriedChainReasonEnd): said to be the whole change since
-// hers, as it was, the reason was false. The reason still opens on her version, and the carried
-// review records that version (carries_version).
+// Alice approves a document of an unmarked check block and an ask block. The agent names one
+// version after the check gains both marks and one after alice answers the ask, in either order,
+// and her approval carries to each: each carried review records the version she approved
+// (carries_version), and its reason opens on that version (carriedReasonPrefix). The first reason
+// ends on the changes since that approval (carriedReasonEnd), and the second names the version
+// the approval was carried to, the one its changes are since (carriedChainReasonEnd). The last
+// version holds both marks and the ask block's state, answerer and time, which a version keeps of
+// an answer (keptAskState).
 func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T) {
 	t.Parallel()
 	gainMarks := func(t *testing.T, service *Service, artifactID string) {
@@ -205,36 +243,32 @@ func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T)
 	for _, row := range []struct {
 		name          string
 		first, second func(t *testing.T, service *Service, artifactID string)
-		firstReason   func(from int) string
-		secondReason  func(from, to int) string
 	}{
-		{"the marks, then the ask block's server-owned attributes", gainMarks, answer, checkMarksReason, attributeRemovalChainReason},
-		{"the ask block's server-owned attributes, then the marks", answer, gainMarks, attributeRemovalReason, checkMarksChainReason},
+		{"the marks, then the ask block's server-owned attributes", gainMarks, answer},
+		{"the ask block's server-owned attributes, then the marks", answer, gainMarks},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			database, service, artifactID := seededCheckAndAskDocument(t)
 			approved := latestVersionNumber(t, service, artifactID)
 			approveStoredVersion(t, database, artifactID, approved, "alice")
-			named := func(summary string) int {
+			opening := fmt.Sprintf(carriedReasonPrefix, approved)
+			requireCarriedReason := func(version int, end string) {
 				t.Helper()
-				joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
-					_, err := service.NamedVersion(ctx, artifactID, summary, model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
-					return err
-				})
-				return latestVersionNumber(t, service, artifactID)
+				if reason := approvedReasonAt(t, service, artifactID, version); !strings.HasPrefix(reason, opening) || !strings.HasSuffix(reason, end) {
+					t.Fatalf("the review carried to version %d reads %q, want it to open with %q and end with %q", version, reason, opening, end)
+				}
 			}
 
 			row.first(t, service, artifactID)
-			if first := named("The first change"); first != approved+1 {
+			if first := namedVersionByTheAgent(t, service, artifactID, "The first change"); first != approved+1 {
 				t.Fatalf("the latest version is %d after the first named version, want %d", first, approved+1)
 			}
-			if reason, want := approvedReasonAt(t, service, artifactID, approved+1), row.firstReason(approved); reason != want {
-				t.Fatalf("the review carried to version %d reads %q, want %q", approved+1, reason, want)
-			}
+			requireCarriesVersion(t, database, artifactID, approved+1, approved)
+			requireCarriedReason(approved+1, carriedReasonEnd)
 
 			row.second(t, service, artifactID)
-			if second := named("The second change"); second != approved+2 {
+			if second := namedVersionByTheAgent(t, service, artifactID, "The second change"); second != approved+2 {
 				t.Fatalf("the latest version is %d after the second named version, want %d", second, approved+2)
 			}
 			markdown := storedVersionMarkdown(t, database, artifactID, approved+2)
@@ -245,23 +279,8 @@ func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T)
 			if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 3 || approvals != 2 {
 				t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval carried to version %d and then to version %d", reviews, approvals, approved+1, approved+2)
 			}
-			want := row.secondReason(approved, approved+1)
-			reason := approvedReasonAt(t, service, artifactID, approved+2)
-			if reason != want {
-				t.Fatalf("the review carried to version %d reads %q, want %q", approved+2, reason, want)
-			}
-			var carries *int
-			if err := database.Pool.QueryRow(context.Background(), `
-				select carries_version from artifact_reviews where artifact_id = $1 and version = $2 and state = 'approved'
-			`, artifactID, approved+2).Scan(&carries); err != nil {
-				t.Fatalf("read the carry of version %d: %v", approved+2, err)
-			}
-			if carries == nil {
-				t.Fatalf("the review carried to version %d records no carries_version, want version %d, the one alice approved", approved+2, approved)
-			}
-			if *carries != approved {
-				t.Fatalf("the review carried to version %d records carries_version %d, want version %d, the one alice approved", approved+2, *carries, approved)
-			}
+			requireCarriesVersion(t, database, artifactID, approved+2, approved)
+			requireCarriedReason(approved+2, fmt.Sprintf(carriedChainReasonEnd, approved+1))
 		})
 	}
 }

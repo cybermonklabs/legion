@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -14,16 +15,16 @@ func TestAnUnreadableQueuedStartCountsAsAStartAndNoStop(t *testing.T) {
 	run := record.RoleRun{Queued: []record.QueuedSupervise{queued}}
 	root := record.Issue{Key: "LEGION-208"}
 	empty := record.RoleRun{}
-	if !StartFor(empty, root, 1, phase.Testing) || !OwedEntry(empty, root, 1) ||
+	if !StartFor(empty, root, 1, phase.Testing) || !OwedEntry(empty, root, claim.RoleTester, 1) ||
 		queuedStart(empty) || queuedStartActs(empty, 0, phase.Testing) ||
 		record.NewsStartQueued(empty) || retroWakeQueued(empty) ||
 		ArchitectRelaunchOf(empty, root, time.Time{}, time.Now()) != RelaunchNone {
 		t.Fatal("an empty run must not count as a queued start")
 	}
-	readable := record.QueuedSupervise{ID: 6, Request: record.SuperviseRequest{Op: "start", Phase: phase.Testing, Entry: 1}}
+	readable := record.QueuedSupervise{ID: 6, Request: record.SuperviseRequest{Op: "start", Role: claim.RoleTester, Phase: phase.Testing, Entry: 1}}
 	readableRun := record.RoleRun{Queued: []record.QueuedSupervise{readable}}
 	if !startActs(readable, 0, phase.Testing) || !queuedStartActs(readableRun, 0, phase.Testing) ||
-		StartFor(readableRun, root, 1, phase.Testing) || OwedEntry(readableRun, root, 1) {
+		StartFor(readableRun, root, 1, phase.Testing) || OwedEntry(readableRun, root, claim.RoleTester, 1) {
 		t.Fatal("a readable queued start must count")
 	}
 	if StopActs(queued.ID, queued.Request, 0, &root) {
@@ -44,7 +45,7 @@ func TestAnUnreadableQueuedStartCountsAsAStartAndNoStop(t *testing.T) {
 	if !queuedStart(run) {
 		t.Error("queuedStart ignored the unreadable row")
 	}
-	if OwedEntry(run, root, 1) {
+	if OwedEntry(run, root, claim.RoleTester, 1) {
 		t.Error("OwedEntry allowed a second start")
 	}
 	if !record.NewsStartQueued(run) {

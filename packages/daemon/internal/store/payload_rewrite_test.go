@@ -96,6 +96,34 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 			t.Fatalf("retell lost or miswrote data: %s", result)
 		}
 	})
+	rewrite("internal/store/task_branch_heads.go:CheckpointTaskBranch", "CheckpointTaskBranch", func(t *testing.T) {
+		var id int64
+		if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+			values ('task_branch', 'LEGION-209', '{"generation":2,"task":"b","crit":[],"probeKey":"kept"}', 0, now(), '', 'lease') returning id`).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		inTx(t, st, func(tx pgx.Tx) error {
+			held, kept, err := CheckpointTaskBranch(ctx, tx, id, "lease", map[string]string{"a": "c0de"})
+			if err != nil {
+				return err
+			}
+			if !held || !kept {
+				t.Fatalf("checkpoint held=%t kept=%t, want its leased row's heads written", held, kept)
+			}
+			return nil
+		})
+		var result []byte
+		if err := st.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, id).Scan(&result); err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(result, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if string(fields["crit"]) != `[]` || string(fields["probeKey"]) != `"kept"` || string(fields["heads"]) != `{"a": "c0de"}` {
+			t.Fatalf("checkpoint lost or miswrote data: %s", result)
+		}
+	})
 	t.Run("source-inventory", func(t *testing.T) {
 		testoutbox.RequireRewriteCases(t, "internal/store/", ran, nil)
 	})

@@ -4,9 +4,13 @@ import path from "node:path";
 import { z } from "zod";
 import {
   AskAnsweredEventPayloadSchema,
+  AskApprovalApprovedSchema,
+  AskApprovalSchema,
   AskEditEventPayloadSchema,
   AskEventPayloadSchema,
   AskFollowerEventPayloadSchema,
+  CheckStateChangedEventPayloadSchema,
+  DocumentRetiredEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
   ProjectSchema,
@@ -41,6 +45,7 @@ const PAYLOAD_TYPES = [
   "ArtifactHumanEditedEventPayload",
   "ArtifactRemovedEventPayload",
   "ArtifactRenamedEventPayload",
+  "ArtifactRestoredEventPayload",
   "ArtifactReviewEventPayload",
   "ArtifactVersionEventPayload",
   "AskAnsweredEventPayload",
@@ -53,6 +58,7 @@ const PAYLOAD_TYPES = [
   "CarriedBodyPayload",
   "CheckResultEventPayload",
   "CheckResultRetractedEventPayload",
+  "CheckStateChangedEventPayload",
   "ChildEventPayload",
   "ChildStatusEventPayload",
   "CommentDeliveryEventPayload",
@@ -61,6 +67,7 @@ const PAYLOAD_TYPES = [
   "DeployRecordedEventPayload",
   "DispatchServerStartedPayload",
   "DocumentRetiredEventPayload",
+  "GitHubRepositoryInvalidatedPayload",
   "HandoffRecordedPayload",
   "IssueClaimEventPayload",
   "IssueDeployedEventPayload",
@@ -79,6 +86,7 @@ const PAYLOAD_TYPES = [
   "ProjectAccessChangedEventPayload",
   "ProjectDefaultAssigneeUpdatedEventPayload",
   "ReferenceChangesPayload",
+  "ReferencesPublishedEventPayload",
   "RepoProjectUpdatedEventPayload",
   "RoleUndeliveredEventPayload",
   "SpecSourceUpdatedEventPayload",
@@ -229,6 +237,55 @@ describe("every event payload is z.output of its own schema", () => {
 
   test(`${CONSTANT_LIST_TYPES.length} payload field types stay a closed list's alias`, () => {
     expect(constantListAliases()).toEqual(CONSTANT_LIST_TYPES);
+  });
+});
+
+/** The bytes Go writes for a `check.state_changed` event: Go's
+ *  `TestCheckStateChangedEventPayloadGolden` (packages/envoy/internal/dispatch/model) writes them
+ *  from the payload's struct. So the schema is held to what the struct writes, in each of the
+ *  payload's two forms: the state of one check at one head, and a head's set of checks with no
+ *  check of its own. */
+describe("check.state_changed as Go writes it", () => {
+  const fixture = JSON.parse(
+    readFileSync(
+      path.join(SOURCE, "..", "fixtures", "dispatch-events", "check-state-changed.json"),
+      "utf8"
+    )
+  ) as { type: string; check_form: unknown; set_form: unknown };
+
+  test("the event Go names is the union's member that carries this payload", () => {
+    expect(dispatchEventUnion()).toContain(
+      `readonly type: "${fixture.type}"; readonly payload: CheckStateChangedEventPayload;`
+    );
+  });
+
+  for (const form of ["check_form", "set_form"] as const) {
+    test(`the schema reads the ${form} as Go wrote it`, () => {
+      const parsed: unknown = CheckStateChangedEventPayloadSchema.parse(fixture[form]);
+      expect(parsed).toEqual(fixture[form]);
+    });
+  }
+
+  test("the schema refuses a state outside yes, no and unknown", () => {
+    const checkForm = fixture.check_form as Record<string, unknown>;
+    expect(
+      CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, state: "pass" }).success
+    ).toBe(false);
+  });
+
+  test("the schema reads each CI case of the two lists, and refuses any other", () => {
+    const checkForm = fixture.check_form as Record<string, unknown>;
+    for (const ciCase of ["", "success", "failure", "job_recorded", "not_completed", "absent"]) {
+      expect(
+        CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, ci_case: ciCase }).success
+      ).toBe(true);
+    }
+    expect(
+      CheckStateChangedEventPayloadSchema.safeParse({
+        ...checkForm,
+        ci_case: "a_case_no_dispatch_writes",
+      }).success
+    ).toBe(false);
   });
 });
 
@@ -503,4 +560,64 @@ test("message rows and written events accept deliveries with or without withdraw
   expect(
     MessageWithdrawnEventPayloadSchema.safeParse({ ...receipt, body: "not carried" }).success
   ).toBe(false);
+});
+
+test("a retired document's superseded approval accepts a carried version, null and older events", () => {
+  const superseded = {
+    review_id: "review-1",
+    approved_version: 3,
+    approved_by: { kind: "user", id: "alice" },
+    kind: "person",
+  } as const;
+  const payload = {
+    artifact_id: "document-1",
+    ref_key: "dispatch://DSP-1/artifact/decisions-md",
+    name: "decisions.md",
+    reason: "The spec now holds these decisions.",
+    superseded_approval: superseded,
+    versions_through: 3,
+  };
+  for (const carry of [{ carries_version: 1 }, { carries_version: null }, {}]) {
+    const shape = { ...payload, superseded_approval: { ...superseded, ...carry } };
+    expect(DocumentRetiredEventPayloadSchema.parse(shape)).toEqual(shape);
+  }
+  for (const carries_version of [1.5, "1", false]) {
+    expect(
+      DocumentRetiredEventPayloadSchema.safeParse({
+        ...payload,
+        superseded_approval: { ...superseded, carries_version },
+      }).success
+    ).toBe(false);
+  }
+});
+
+test("an approval request accepts a carried version, null and older approvals", () => {
+  const approved = {
+    version: 3,
+    at: "2026-12-10T00:00:00Z",
+    by: { kind: "user", id: "alice" },
+  } as const;
+  const approval = {
+    artifact_id: "document-1",
+    name: "spec.md",
+    version: 4,
+    requested_version: 4,
+  };
+  for (const carry of [{ carries_version: 1 }, { carries_version: null }, {}]) {
+    const shape = { ...approved, ...carry };
+    expect(AskApprovalApprovedSchema.parse(shape)).toEqual(shape);
+    expect(AskApprovalSchema.parse({ ...approval, approved: shape })).toEqual({
+      ...approval,
+      approved: shape,
+    });
+  }
+  for (const carries_version of [1.5, "1", false]) {
+    expect(AskApprovalApprovedSchema.safeParse({ ...approved, carries_version }).success).toBe(
+      false
+    );
+    expect(
+      AskApprovalSchema.safeParse({ ...approval, approved: { ...approved, carries_version } })
+        .success
+    ).toBe(false);
+  }
 });

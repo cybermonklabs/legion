@@ -174,7 +174,8 @@ func testRecordOutboxReaders(t *testing.T) {
 		records := record.NewStore()
 		issue := bootIssue("LEGION-208", "LEGION-208", "in_progress", phase.Implementing)
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			return records.PutIssue(ctx, tx, issue)
+			_, err := seedIssueAt(ctx, tx, records, issue, phase.Implementing)
+			return err
 		}); err != nil {
 			t.Fatal(err)
 		}

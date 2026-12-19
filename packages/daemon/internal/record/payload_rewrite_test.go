@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testoutbox"
 )
 
@@ -40,7 +41,7 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 			},
 		},
 		{
-			site: "internal/record/store.go:NameUndeliveredHookPrompt", name: "NameUndeliveredHookPrompt", issue: "LEGION-208",
+			site: "internal/record/store_outbox_queue.go:NameUndeliveredHookPrompt", name: "NameUndeliveredHookPrompt", issue: "LEGION-208",
 			payload: UndeliveredHookPrompts{Role: claim.RoleTester, Paragraphs: []string{"first"}}.Message("LEGION-208"),
 			run: func(s *Postgres, tx pgx.Tx) error {
 				_, _, err := s.NameUndeliveredHookPrompt(ctx, tx, "LEGION-208", claim.RoleTester, "second", now, time.Hour)
@@ -140,7 +141,7 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 			})
 		})
 	}
-	rewrite("internal/record/store.go:ReleaseHeldCatchUp", "ReleaseHeldCatchUp", func(t *testing.T) {
+	rewrite("internal/record/store_outbox_catchups.go:ReleaseHeldCatchUp", "ReleaseHeldCatchUp", func(t *testing.T) {
 		st := migratedStore(t)
 		var id int64
 		err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
@@ -232,10 +233,96 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 			t.Fatalf("clear lost or miswrote data: %s", payload)
 		}
 	})
+	// readRewritten is the stored payload of row id as a map of its top-level keys, failing the
+	// test unless crit and probeKey kept the values every case stores them with.
+	readRewritten := func(t *testing.T, st *store.Store, id int64) map[string]json.RawMessage {
+		t.Helper()
+		var payload []byte
+		if err := st.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, id).Scan(&payload); err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(payload, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if string(fields["crit"]) != `[]` || string(fields["probeKey"]) != `"kept"` {
+			t.Fatalf("rewrite dropped fields: %s", payload)
+		}
+		return fields
+	}
+	insertRow := func(t *testing.T, st *store.Store, kind, issue, payload string) int64 {
+		t.Helper()
+		var id int64
+		if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ($1, $2, $3::jsonb, 0, $4, '') returning id`, kind, issue, payload, now.Add(time.Hour)).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	const mergeRead = `{"issue":"LEGION-208","generation":3,"requester":"person","request":"todo","person":"user:a",` +
+		`"progress":{"stage":"links","refreshes":1,"probeNested":"kept"},"crit":[],"probeKey":"kept"}`
+	rewrite("internal/record/merge_reads.go:TakeOverMergeRead", "TakeOverMergeRead", func(t *testing.T) {
+		st := migratedStore(t)
+		id := insertRow(t, st, string(OutboxKindMergeRead), "LEGION-208", mergeRead)
+		inTx(t, st, func(tx pgx.Tx) {
+			if err := NewStore().TakeOverMergeRead(ctx, tx, "LEGION-208", claim.RoleArchitect, "a later request", ""); err != nil {
+				t.Fatal(err)
+			}
+		})
+		fields := readRewritten(t, st, id)
+		if _, person := fields["person"]; person || string(fields["request"]) != `"a later request"` || string(fields["requester"]) != `"architect"` {
+			t.Fatalf("take-over miswrote the request: %v", fields)
+		}
+	})
+	rewrite("internal/record/merge_reads.go:RefreshMergeRead", "RefreshMergeRead", func(t *testing.T) {
+		st := migratedStore(t)
+		id := insertRow(t, st, string(OutboxKindMergeRead), "LEGION-208", mergeRead)
+		inTx(t, st, func(tx pgx.Tx) {
+			if refreshed, err := NewStore().RefreshMergeRead(ctx, tx, "LEGION-208", now); err != nil || !refreshed {
+				t.Fatalf("refresh = %v, %v", refreshed, err)
+			}
+		})
+		var progress map[string]json.RawMessage
+		if err := json.Unmarshal(readRewritten(t, st, id)["progress"], &progress); err != nil {
+			t.Fatal(err)
+		}
+		if string(progress["refreshes"]) != `2` || string(progress["probeNested"]) != `"kept"` {
+			t.Fatalf("refresh miswrote the progress: %v", progress)
+		}
+	})
+	rewrite("internal/record/merge_reads.go:MarkMergeUnreadTold", "MarkMergeUnreadTold", func(t *testing.T) {
+		st := migratedStore(t)
+		id := insertRow(t, st, string(OutboxKindMergeRead), "LEGION-208", mergeRead)
+		inTx(t, st, func(tx pgx.Tx) {
+			if err := NewStore().MarkMergeUnreadTold(ctx, tx, id, now); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if _, told := readRewritten(t, st, id)["toldAt"]; !told {
+			t.Fatal("the mark wrote no toldAt")
+		}
+	})
+	rewrite("internal/record/store_outbox_queue.go:supersedeTaskBranchHeads", "supersedeTaskBranchHeads", func(t *testing.T) {
+		st := migratedStore(t)
+		id := insertRow(t, st, string(OutboxKindTaskBranch), "LEGION-208",
+			`{"generation":2,"task":"b","heads":{"a":"c0de"},"crit":[],"probeKey":"kept"}`)
+		newer, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 2, Task: "b"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inTx(t, st, func(tx pgx.Tx) {
+			if err := NewStore().Enqueue(ctx, tx, newer); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if _, heads := readRewritten(t, st, id)["heads"]; heads {
+			t.Fatal("the newer row left the older row's heads")
+		}
+	})
 	t.Run("source-inventory", func(t *testing.T) {
 		testoutbox.RequireRewriteCases(t, "internal/record/", ran, []string{
-			"internal/record/store.go:EnqueueGatedSteps",
-			"internal/record/store.go:EnqueueDesignGates",
+			"internal/record/store_outbox_queue.go:EnqueueGatedSteps",
+			"internal/record/store_outbox_queue.go:EnqueueDesignGates",
 		})
 	})
 }

@@ -22,9 +22,12 @@
 // handoff_complete and request_backward_move.
 //
 // What is stood in for lies outside the approval path. The broker is a native nats-server the
-// script starts and names in LEGION_E2E_NATS_URL. GitHub is the package's repositoriesGitHub,
-// which startDaemonLogging boots the daemon with: each repository with default branch main, and
-// every other request answered 404. Envoy's listener is the package's noticeListener, the two
+// script starts and names in LEGION_E2E_NATS_URL. GitHub is versionNewsGitHub, which the daemon
+// is booted with: each repository with default branch main, as the package's repositoriesGitHub
+// answers it, the ref of main, which each launch of a role reads before its repository role
+// file, the pull request of each member seeded in testing or reviewing at its head on a base tip
+// of its own, which a reviewer's launch reads, and every other request answered 404.
+// Envoy's listener is the package's noticeListener, the two
 // Apps' tokens are workflowTokenRecorder's placeholders, and no agent runs: each claim is launched
 // by the package's fake runtime, which provisions each workspace in its own pod. A merged pull
 // request is GitHub's own fact, an envelope on the ENVOY_NOTIFICATIONS stream as Envoy relays a
@@ -41,8 +44,9 @@
 // (Engine.StartPromotedWorker, which raises that role's entry). No claim is written by hand: the
 // booted daemon's outbox runs each start, creates the claim and queues its task at the entry the
 // start carries. The boot checks the result in SETUP (standAtTheirEntries): a claim that does not
-// stand at an entry of 1 or more of its role's phases row, given that entry, fails the run, and
-// the FAIL line names the claim and both numbers.
+// stand at an entry of 1 or more of its role (claimEntries: a phase worker's run's, the
+// architect's row's), given that entry, fails the run, and the FAIL line names the claim and both
+// numbers.
 //
 // One state the start path cannot reach here is the holder row of the told record (the
 // design_news_told table), where the schema holds it. The start's raise writes that row from its
@@ -89,6 +93,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -322,6 +327,7 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 	r.seed()
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.githubAPI = r.pullsGitHub()
 	r.d = startDaemonLogging(t, cfg, o, r.log())
 	r.note("daemon booted under gates.design: %s, project %s, each tree's root on repository %s, dispatch_url %s", gates, cfg.Project, repo, r.dispatch.base)
 	// The boot's run of each seeded start is its claim's first launch, so none before it counts.
@@ -340,6 +346,58 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 		}
 	}
 	r.standAtTheirEntries()
+}
+
+// pullsGitHub builds the pull requests this boot's GitHub answers (versionNewsGitHub): the one the
+// seed recorded for each member a reviewer is launched for (reviewerLaunchedFrom).
+func (r *versionNewsLive) pullsGitHub() string {
+	pulls := map[int]versionNewsPull{}
+	for _, tree := range r.trees {
+		for _, member := range tree.members {
+			if member.pr != 0 && reviewerLaunchedFrom(member.phase) {
+				pulls[member.pr] = versionNewsPull{key: member.key, head: versionNewsHead(member.key)}
+			}
+		}
+	}
+	return versionNewsGitHub(r.t, pulls)
+}
+
+// versionNewsPull is one pull request a seed of the proof recorded: its issue and its head.
+type versionNewsPull struct {
+	key, head string
+}
+
+// versionNewsGitHub is GitHub's REST API as a daemon of the proof reads it, part one's and part
+// two's: each repository with default branch main, as the package's repositoriesGitHub answers
+// it; the ref of main, at versionNewsCommit("main"), which each launch of a built-in role reads
+// before its repository role file (repositoryRole), and which fails the launch when it is
+// answered 404; and each pull request of pulls, by its number, open at its head on its issue's
+// base tip (versionNewsBase), mergeable and clean, from which a reviewer's launch reads its base
+// (readReviewBase). Every other request is answered 404, as repositoriesGitHub answers it.
+func versionNewsGitHub(t *testing.T, pulls map[int]versionNewsPull) string {
+	t.Helper()
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		rest, isRepository := strings.CutPrefix(req.URL.Path, "/repos/")
+		parts := strings.Split(rest, "/")
+		number := 0
+		if len(parts) == 4 && parts[2] == "pulls" {
+			number, _ = strconv.Atoi(parts[3])
+		}
+		pull, known := pulls[number]
+		switch {
+		case req.Method == http.MethodGet && isRepository && len(parts) == 2:
+			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
+		case req.Method == http.MethodGet && isRepository && known:
+			repo := parts[0] + "/" + parts[1]
+			_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z","mergeable":true,"mergeable_state":"clean"}`,
+				number, "legion/"+pull.key, pull.head, repo, versionNewsBase(pull.key), repo)
+		case req.Method == http.MethodGet && isRepository && strings.HasSuffix(rest, "/git/ref/heads/main"):
+			_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q}}`, versionNewsCommit("main"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+		}
+	}})
 }
 
 // rootIssuesFixture is the first run's trees, each named for the step that drives it. No root
@@ -615,7 +673,7 @@ type versionNewsPrompt struct {
 // protocol negotiation and state probes and keeps every prompt. Between turns it starts work
 // on a prompt separately, so state probes still receive answers while the turn reports activity.
 func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := replyContext(d.t)
 	defer cancel()
 	reader := c.sh.lines
 	for {
@@ -788,7 +846,10 @@ func (c *versionNewsClaimant) startTurn() {
 // waits for the daemon to record the claim out of the turn.
 func (c *versionNewsClaimant) endTurn() {
 	c.r.t.Helper()
-	if err := c.reportActivity(context.Background(), c.r.d); err != nil {
+	replies, cancel := replyContext(c.r.t)
+	err := c.reportActivity(replies, c.r.d)
+	cancel()
+	if err != nil {
 		c.r.fail("%s could not report turn-end activity: %v", c.name(), err)
 	}
 	c.mu.Lock()
