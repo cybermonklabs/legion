@@ -324,6 +324,16 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile, chang
 	walked, refined := 0, 0
 	var walks, fixpoints time.Duration
 	shared := r.wanted != nil && r.wanted[bin]
+	// writer names the code the range adds or alters that writes shared package state, held by
+	// the binary's fixpoint; every test of such a binary is selected, as another test's or
+	// TestMain's write of package state can change what a test reaches.
+	writer := ""
+	if r.wanted == nil && slices.ContainsFunc(p.altered, func(a *funcNode) bool {
+		return slices.ContainsFunc(p.template(a).stores, storeTarget.mayBeShared)
+	}) {
+		solve()
+		writer = b.stateWriter()
+	}
 	for _, tf := range files {
 		info := r.logic[tf.dir]
 		changed := changedSymbols[tf.dir]
@@ -345,7 +355,7 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile, chang
 				if !r.wanted[key.unit()] {
 					continue
 				}
-			case !changedTests[at.Filename] && len(changed) == 0:
+			case !changedTests[at.Filename] && len(changed) == 0 && writer == "":
 				continue
 			}
 			solve()
@@ -362,6 +372,9 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile, chang
 			}
 			if len(found.touched) > 0 {
 				because = append(because, "reaches what the change altered: "+strings.Join(slices.Sorted(maps.Keys(found.touched)), ", "))
+			}
+			if writer != "" {
+				because = append(because, "its binary's fixpoint holds "+writer+", which the change adds or alters and which writes shared package state")
 			}
 			if len(because) == 0 {
 				continue
@@ -392,7 +405,7 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile, chang
 				r.read[key.unit()] = true
 			}
 			if len(groups) > 0 {
-				rec := testRecord{key: key, bin: bin, pkg: importPath, groups: groups}
+				rec := testRecord{key: key, bin: bin, pkg: importPath, file: at.Filename, dir: tf.dir, groups: groups}
 				r.records = append(r.records, rec)
 				shared = shared || (r.wanted == nil && rec.holdsShared())
 			}
@@ -632,25 +645,28 @@ func funcTexts(file string) (map[string]string, error) {
 	return texts, nil
 }
 
-// changedLits names, by line and column, each function literal of a changed Go file whose own
-// text no function literal of its declaration's base version has. A change elsewhere in the
-// declaration alters none of its literals. A file that does not parse names none: its functions'
-// change is a finding of changedFuncs.
+// changedLits names, by line and column, each function literal of a changed Go file that matches
+// no base literal. A literal matches an unused literal of identical text in its declaration's base
+// version, and each base literal matches once, so the order of the literals counts for nothing
+// and a change elsewhere in the declaration alters none of them. A file that does not parse names
+// none: its functions' change is a finding of changedFuncs.
 func (r *runner) changedLits(file, old string) map[string]bool {
 	head := litTexts(filepath.Join(r.headTree, filepath.FromSlash(file)))
-	base := map[string]map[string]bool{}
+	unused := map[string]map[string]int{}
 	if old != "" {
 		for key, lits := range litTexts(filepath.Join(r.baseTree, filepath.FromSlash(old))) {
-			base[key] = map[string]bool{}
+			unused[key] = map[string]int{}
 			for _, l := range lits {
-				base[key][l.text] = true
+				unused[key][l.text]++
 			}
 		}
 	}
 	changed := map[string]bool{}
 	for key, lits := range head {
 		for _, l := range lits {
-			if !base[key][l.text] {
+			if unused[key][l.text] > 0 {
+				unused[key][l.text]--
+			} else {
 				changed[l.at] = true
 			}
 		}
@@ -663,7 +679,8 @@ type litText struct {
 	at, text string
 }
 
-// litTexts lists the function literals of each function declaration of a file, by funcKey.
+// litTexts lists, in source order, the function literals of each declaration of a file: of each
+// function declaration by funcKey, and of each package-level variable specification by its names.
 func litTexts(file string) map[string][]litText {
 	src, err := os.ReadFile(file)
 	if err != nil {
@@ -675,18 +692,30 @@ func litTexts(file string) map[string][]litText {
 		return nil
 	}
 	out := map[string][]litText{}
-	for _, declared := range parsed.Decls {
-		fn, ok := declared.(*ast.FuncDecl)
-		if !ok {
-			continue
-		}
-		ast.Inspect(fn, func(n ast.Node) bool {
+	collect := func(key string, n ast.Node) {
+		ast.Inspect(n, func(n ast.Node) bool {
 			if lit, ok := n.(*ast.FuncLit); ok {
 				at := fset.Position(lit.Pos())
-				out[funcKey(fn)] = append(out[funcKey(fn)], litText{fmt.Sprintf("%d:%d", at.Line, at.Column), string(src[at.Offset:fset.Position(lit.End()).Offset])})
+				out[key] = append(out[key], litText{fmt.Sprintf("%d:%d", at.Line, at.Column), string(src[at.Offset:fset.Position(lit.End()).Offset])})
 			}
 			return true
 		})
+	}
+	for _, declared := range parsed.Decls {
+		switch d := declared.(type) {
+		case *ast.FuncDecl:
+			collect(funcKey(d), d)
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				if vs, ok := spec.(*ast.ValueSpec); ok {
+					var names []string
+					for _, name := range vs.Names {
+						names = append(names, name.Name)
+					}
+					collect("var "+strings.Join(names, ","), vs)
+				}
+			}
+		}
 	}
 	return out
 }

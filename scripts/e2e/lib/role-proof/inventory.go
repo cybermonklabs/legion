@@ -10,8 +10,11 @@
 //
 // Usage:
 //
-//	role-proof-inventory -base SHA -head SHA -head-tree DIR -base-tree DIR -diff FILE \
-//	    -checker-exit N -checker-stdout FILE -checker-stderr FILE -out DIR [-base-cache DIR]
+//	role-proof-inventory -base SHA -head SHA -head-tree DIR -base-tree DIR -base-tree-id TREE \
+//	    -diff FILE -checker-exit N -checker-stdout FILE -checker-stderr FILE -out DIR \
+//	    [-base-cache DIR]
+//
+// -base-tree-id is the base commit's root tree id.
 //
 // It writes DIR/architecture.json and, under DIR/logs, the arguments, output and exit status of
 // each go list it runs. It prints each finding as "<row>: <finding>" and exits 0 when every row
@@ -47,19 +50,23 @@ const (
 // rowNames are the rows of the check, in the order the report prints them.
 var rowNames = []string{"path", "dependency", "schema", "boundary", "clock", "engine"}
 
+// report is architecture.json. BaseTree is the base commit's root tree id, and BaseModules each
+// module and build the base pass reads a test or a binary from, with the tree it reads it from.
 type report struct {
-	Check      string       `json:"check"`
-	Scenario   string       `json:"scenario"`
-	Base       string       `json:"base"`
-	Head       string       `json:"head"`
-	Paths      []pathEntry  `json:"paths"`
-	Edges      []edge       `json:"edges"`
-	Tests      []testEntry  `json:"tests"`
-	Consumers  []consumer   `json:"consumers"`
-	Deliveries []delivery   `json:"deliveries"`
-	Checker    checkerEntry `json:"checker"`
-	Rows       rows         `json:"rows"`
-	Verdict    string       `json:"verdict"`
+	Check       string       `json:"check"`
+	Scenario    string       `json:"scenario"`
+	Base        string       `json:"base"`
+	BaseTree    string       `json:"base_tree"`
+	Head        string       `json:"head"`
+	BaseModules []baseModule `json:"base_modules"`
+	Paths       []pathEntry  `json:"paths"`
+	Edges       []edge       `json:"edges"`
+	Tests       []testEntry  `json:"tests"`
+	Consumers   []consumer   `json:"consumers"`
+	Deliveries  []delivery   `json:"deliveries"`
+	Checker     checkerEntry `json:"checker"`
+	Rows        rows         `json:"rows"`
+	Verdict     string       `json:"verdict"`
 }
 
 // row is one row's verdict, every finding that fails it, and the boundary and clock evidence the
@@ -95,7 +102,8 @@ type checkerEntry struct {
 // in wanted. altered names, by file, the functions the range adds or alters; records are the
 // boundary and clock evidence of each test read, shared that of each binary's shared bodies, read
 // the tests and binaries whose listing was complete, and preexisting the findings judgeTests lists
-// apart. baseCache, where set, keeps the base pass's answers for baseCommit.
+// apart. baseTreeID is the base commit's root tree id, which keys baseCache, where set, that keeps
+// the base pass's answers; baseModules is what the base pass read each module and build from.
 type runner struct {
 	headTree, baseTree, out string
 	head, base              *noteSet
@@ -116,7 +124,12 @@ type runner struct {
 	altered, alteredLits    map[string]map[string]bool
 	records, shared         []testRecord
 	basePhases              map[string]time.Duration
-	baseCache, baseCommit   string
+	baseCache               string
+	baseTreeID              string
+	baseModules             []baseModule
+	// failed names, in the base pass's runner, each module and build whose listing failed, with
+	// the first problem.
+	failed map[string]string
 }
 
 // phaseNames are the phases of the test inventory whose times the run writes to standard error.
@@ -159,6 +172,7 @@ func main() { os.Exit(run()) }
 func run() int {
 	var (
 		base, head, headTree, baseTree, diffFile string
+		baseTreeID                               string
 		checkerStdout, checkerStderr, out        string
 		baseCache                                string
 		checkerExit                              int
@@ -168,16 +182,17 @@ func run() int {
 	flags.StringVar(&head, "head", "", "the full head commit")
 	flags.StringVar(&headTree, "head-tree", "", "the head commit's tree, taken with git archive")
 	flags.StringVar(&baseTree, "base-tree", "", "the base commit's tree, taken with git archive")
+	flags.StringVar(&baseTreeID, "base-tree-id", "", "the base commit's root tree id")
 	flags.StringVar(&diffFile, "diff", "", "the output of git diff -z --name-status -M BASE HEAD")
 	flags.IntVar(&checkerExit, "checker-exit", -1, "the exit status of architecture-check at the head")
 	flags.StringVar(&checkerStdout, "checker-stdout", "", "architecture-check's standard output, a file under -out")
 	flags.StringVar(&checkerStderr, "checker-stderr", "", "architecture-check's standard error, a file under -out")
 	flags.StringVar(&out, "out", "", "the directory architecture.json and logs/ go to")
-	flags.StringVar(&baseCache, "base-cache", "", "a directory that keeps each base's evidence for later runs on that base")
+	flags.StringVar(&baseCache, "base-cache", "", "a directory that keeps each base tree's evidence for later runs on that tree")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		return 2
 	}
-	for name, value := range map[string]string{"base": base, "head": head, "head-tree": headTree, "base-tree": baseTree, "diff": diffFile, "checker-stdout": checkerStdout, "checker-stderr": checkerStderr, "out": out} {
+	for name, value := range map[string]string{"base": base, "head": head, "head-tree": headTree, "base-tree": baseTree, "base-tree-id": baseTreeID, "diff": diffFile, "checker-stdout": checkerStdout, "checker-stderr": checkerStderr, "out": out} {
 		if value == "" {
 			fmt.Fprintf(os.Stderr, "role-proof-inventory: -%s is required\n", name)
 			return 2
@@ -188,12 +203,13 @@ func run() int {
 		return 2
 	}
 	r := newRunner(headTree)
-	r.baseTree, r.out, r.baseCache, r.baseCommit = baseTree, out, baseCache, base
+	r.baseTree, r.out, r.baseCache, r.baseTreeID = baseTree, out, baseCache, baseTreeID
 	rep, err := r.build(base, head, diffFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "role-proof-inventory: %v\n", err)
 		return 2
 	}
+	rep.BaseTree = baseTreeID
 	rep.Checker, err = r.checker(checkerExit, checkerStdout, checkerStderr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "role-proof-inventory: %v\n", err)
@@ -272,6 +288,10 @@ func (r *runner) build(base, head, diffFile string) (*report, error) {
 	sortEdges(rep.Edges)
 	rep.Tests = r.testInventory(changes)
 	r.judgeTests()
+	rep.BaseModules = r.baseModules
+	if rep.BaseModules == nil {
+		rep.BaseModules = []baseModule{}
+	}
 	var phases []string
 	for _, phase := range phaseNames {
 		phases = append(phases, fmt.Sprintf("%s %s (base %s)", phase, seconds(r.phases[phase]), seconds(r.basePhases[phase])))
@@ -488,19 +508,38 @@ func (r *runner) moduleOf(dir string) (module, bool) {
 	return best, found
 }
 
-// dirOfImport names the directory of the head tree an import path of one of its modules names.
+// dirOfImport names the directory of the runner's tree an import path of one of its modules names.
+// The module is the one with the longest path the import path is in. Several modules can declare
+// one path, as a copy of a module that a build tool keeps (bazel/tools/served-modules) does: the
+// one the tree's go.work uses wins, then the first whose directory holds the package.
 func (r *runner) dirOfImport(importPath string) (string, bool) {
-	var best module
-	found := false
+	var matches []module
 	for _, m := range r.tree.modules {
-		if (importPath == m.path || strings.HasPrefix(importPath, m.path+"/")) && (!found || len(m.path) > len(best.path)) {
-			best, found = m, true
+		if importPath != m.path && !strings.HasPrefix(importPath, m.path+"/") {
+			continue
+		}
+		switch {
+		case len(matches) == 0 || len(m.path) > len(matches[0].path):
+			matches = []module{m}
+		case len(m.path) == len(matches[0].path):
+			matches = append(matches, m)
 		}
 	}
-	if !found {
+	if len(matches) == 0 {
 		return "", false
 	}
-	return path.Join(best.dir, strings.TrimPrefix(importPath, best.path)), true
+	dirOf := func(m module) string { return path.Join(m.dir, strings.TrimPrefix(importPath, m.path)) }
+	for _, m := range matches {
+		if r.tree.workUses[m.dir] {
+			return dirOf(m), true
+		}
+	}
+	for _, m := range matches {
+		if r.isDir(dirOf(m)) {
+			return dirOf(m), true
+		}
+	}
+	return dirOf(matches[0]), true
 }
 
 // sortedKeys lists a set's members in order, as an empty list for an empty set.

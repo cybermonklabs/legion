@@ -16,8 +16,8 @@
 # it with that toolchain, which writes <out>/architecture.json and prints each finding. Every
 # command leaves <out>/logs/<step>.out, .err and .exit, and <out>/run-times.txt holds how long
 # each took. With --base-cache, the base's evidence of each test a run reads is kept in that
-# directory, one file for each base commit and inventory program, and a later run on the same
-# base reads only the tests no earlier run read there.
+# directory, one file for each base tree and inventory program, and a later run on a base with the
+# same tree reads only the tests no earlier run read there.
 #
 # Exit 0: every row passed. Exit 1: a row failed, and each finding is printed. Exit 2: refused or
 # could not run, with one line that names the input or the step and its log.
@@ -141,6 +141,10 @@ role_proof_architecture() {
   role_proof_logged tar-base tar -x -f "$role_proof_work/base.tar" -C "$role_proof_work/base" ||
     role_proof_setup_failed "the base's archive did not unpack (logs/tar-base.err)"
   rm -f "$role_proof_work/base.tar"
+  # The base's root tree id: the inventory records it as the tree each module's base was read
+  # from, and keys --base-cache by it.
+  role_proof_logged base-tree git -C "$role_proof_root" rev-parse --verify "$base^{tree}" ||
+    role_proof_refuse "--base $base: git rev-parse of its tree failed (logs/base-tree.err)"
 
   # The schema row is the existing checker's answer at the head, run from the head's own module
   # through the head's own go.work; its exit status is the row's evidence, so a failure is kept.
@@ -178,6 +182,7 @@ role_proof_architecture() {
   role_proof_logged inventory env GOTOOLCHAIN="$head_go" "$role_proof_work/bin/role-proof-inventory" \
     -base "$base" -head "$head" \
     -head-tree "$role_proof_work/head" -base-tree "$role_proof_work/base" \
+    -base-tree-id "$(cat "$role_proof_out/logs/base-tree.out")" \
     -diff "$role_proof_out/logs/git-diff.out" \
     -checker-exit "$checker_exit" \
     -checker-stdout "$role_proof_out/logs/architecture-check.out" \

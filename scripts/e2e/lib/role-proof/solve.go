@@ -285,16 +285,28 @@ func (s *state) activate(fn *funcNode) {
 }
 
 // sigKey is the text a signature is filed under among the candidates: its parameter and result
-// types, without their names or a receiver.
+// types, without their names or a receiver, as a Go function type writes them.
 func sigKey(sig *types.Signature) string {
 	var params, results []string
 	for i := range sig.Params().Len() {
-		params = append(params, types.TypeString(sig.Params().At(i).Type(), nil))
+		t := sig.Params().At(i).Type()
+		if slice, ok := t.(*types.Slice); ok && sig.Variadic() && i == sig.Params().Len()-1 {
+			params = append(params, "..."+types.TypeString(slice.Elem(), nil))
+			continue
+		}
+		params = append(params, types.TypeString(t, nil))
 	}
 	for i := range sig.Results().Len() {
 		results = append(results, types.TypeString(sig.Results().At(i).Type(), nil))
 	}
-	return fmt.Sprintf("func(%s, variadic %t) (%s)", strings.Join(params, ", "), sig.Variadic(), strings.Join(results, ", "))
+	key := "func(" + strings.Join(params, ", ") + ")"
+	switch len(results) {
+	case 0:
+		return key
+	case 1:
+		return key + " " + results[0]
+	}
+	return key + " (" + strings.Join(results, ", ") + ")"
 }
 
 // addValueUse files a function, method or literal the reach uses as a value as a candidate of
@@ -618,7 +630,7 @@ func (s *state) promote(u promotedUse) {
 	s.promotedSeen[u] = true
 	if s.p.addr[u.field] {
 		unknown := s.p.unknown(0, "the embedded field %s, whose address is taken", u.field.Name())
-		unknown.place = "variable " + s.p.fset.Position(u.field.Pos()).String()
+		unknown.places = s.p.varPlaces(u.field)
 		s.applyPromoted(u, unknown)
 		return
 	}

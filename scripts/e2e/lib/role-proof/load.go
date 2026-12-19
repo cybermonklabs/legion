@@ -215,11 +215,14 @@ func (r *runner) forcedOrder(mod module) *prepared {
 
 // incomplete adds the finding that this listing's inventory is incomplete to the boundary and
 // clock rows, with the head tree and the run's scratch directory beside it named alike in every
-// run.
+// run, and, in a runner that keeps them, records the listing's module and build as failed.
 func (l *listing) incomplete(format string, args ...any) {
 	l.broken = true
 	problem := strings.ReplaceAll(fmt.Sprintf(format, args...), l.r.headTree, l.r.treeMark)
 	problem = strings.ReplaceAll(problem, filepath.Dir(l.r.headTree), "<scratch>")
+	if l.r.failed != nil && l.r.failed[l.where()] == "" {
+		l.r.failed[l.where()] = problem
+	}
 	l.r.finding("boundary", "%s: the test inventory is incomplete: %s", l.where(), problem)
 	l.r.finding("clock", "%s: the test inventory is incomplete: %s", l.where(), problem)
 }

@@ -14,6 +14,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -48,12 +49,14 @@ func binaryUnit(importPath string, build goBuild) string {
 }
 
 // testRecord is the boundary and clock evidence of one test, or of one binary's shared bodies
-// with no test: the test, its binary's unit and its package's import path, and its groups.
+// with no test: the test, its binary's unit and its package's import path, the test's file and
+// its package's directory in the head tree, and its groups.
 type testRecord struct {
-	key    testKey
-	bin    string
-	pkg    string
-	groups []evidenceGroup
+	key       testKey
+	bin       string
+	pkg       string
+	file, dir string
+	groups    []evidenceGroup
 }
 
 // unitOf is the unit a key of the record's evidence is keyed by: the test where the test's own
@@ -213,16 +216,17 @@ type binRef struct {
 }
 
 // basePass answers, for each test and binary the head recorded evidence of that the base was read
-// for, the occurrences of each key the base holds there, and whether the base could be read. It
-// reads each such test at the base as the head's inventory read it, keeping the test's own keys,
-// and the shared bodies, its TestMain and initializers, of the binary of each such test whose
-// evidence holds a key of the binary, keeping every key: the same listings, type checks, binary
-// fixpoints, walks and per-test fixpoints, by a runner of its own over the base's tree, whose logs
-// are named base-<step>. A test or a package the base does not hold holds no evidence there. With
-// -base-cache, the answers are kept for each base and inventory program, and a later run on the
-// same base reads only what no earlier run read. Every finding of the base's own inventory, such
-// as a listing or a type check that fails, is the head's row's finding too, and makes the base one
-// that cannot be read.
+// for, the occurrences of each key the base holds there, and whether the base could be read at
+// all. It reads each such test at the base as the head's inventory read it, keeping the test's own
+// keys, and the shared bodies, its TestMain and initializers, of the binary of each such test
+// whose evidence holds a key of the binary, keeping every key: the same listings, type checks,
+// binary fixpoints, walks and per-test fixpoints, by a runner of its own over the base's tree,
+// whose logs are named base-<step>. A test or a package the base does not hold holds no evidence
+// there. A module and build whose base listing fails gives no base findings: each of its tests
+// and binaries is left unread, so every head finding of it fails, and each row it has findings
+// in gets one finding that says why. So does a test or a package the base holds that the pass
+// reads nothing of. With -base-cache, the answers are kept for each base and inventory program,
+// and a later run on the same base reads only what no earlier run read.
 func (r *runner) basePass() (map[string]map[string][]string, bool) {
 	held := map[string]map[string][]string{}
 	cache := r.baseCacheFile()
@@ -235,10 +239,20 @@ func (r *runner) basePass() (map[string]map[string][]string, bool) {
 	}
 	b := newRunner(r.baseTree)
 	b.out, b.side, b.logPrefix, b.treeMark = r.out, "base", "base-", "<base>"
-	b.wanted = map[string]bool{}
+	b.wanted, b.failed = map[string]bool{}, map[string]string{}
 	var tests []testKey
 	bins := map[string]binRef{}
+	files := map[testKey]string{}
+	dirs := map[string]string{}
+	rows := map[string][]string{}
+	wheres := map[string]string{}
 	for _, rec := range r.records {
+		files[rec.key], dirs[rec.bin] = rec.file, rec.dir
+		wheres[rec.key.unit()], wheres[rec.bin] = r.whereOf(rec), r.whereOf(rec)
+		for _, g := range rec.groups {
+			rows[rec.key.unit()] = append(rows[rec.key.unit()], g.row)
+			rows[rec.bin] = append(rows[rec.bin], g.row)
+		}
 		if _, ok := held[rec.key.unit()]; !ok && !b.wanted[rec.key.unit()] {
 			b.wanted[rec.key.unit()] = true
 			tests = append(tests, rec.key)
@@ -248,10 +262,6 @@ func (r *runner) basePass() (map[string]map[string][]string, bool) {
 			bins[rec.bin] = binRef{rec.pkg, rec.key.build}
 		}
 	}
-	if len(b.wanted) == 0 {
-		r.progress("base: every test's and binary's base evidence is in %s", cache)
-		return held, true
-	}
 	defer func() { r.basePhases = b.phases }()
 	tree, err := indexTree(b.headTree)
 	if err != nil {
@@ -260,18 +270,41 @@ func (r *runner) basePass() (map[string]map[string][]string, bool) {
 		return nil, false
 	}
 	b.tree = tree
+	r.recordBaseModules(b)
+	if len(b.wanted) == 0 {
+		r.progress("base: every test's and binary's base evidence is in %s", cache)
+		return held, true
+	}
+	// missed fails closed where the base holds a test or a package the base pass reads nothing of:
+	// its evidence there is not known to be none, so it is left unread and every head finding of
+	// it fails.
+	missed := func(unit, why string) {
+		for _, row := range slices.Compact(slices.Sorted(slices.Values(rows[unit]))) {
+			r.finding(row, "%s", why)
+		}
+	}
+	var declared []testKey
 	for _, key := range tests {
-		if !b.declaresTest(key) {
+		switch {
+		case b.declaresTest(key):
+			declared = append(declared, key)
+		case b.fileDeclares(files[key], key.name):
+			missed(key.unit(), fmt.Sprintf("the base's %s declares %s, but the base pass cannot find its package by its import path", files[key], key))
+		default:
 			held[key.unit()] = map[string][]string{}
 		}
 	}
 	for unit, bin := range bins {
 		if dir, ok := b.dirOfImport(bin.importPath); !ok || !b.isDir(dir) {
-			held[unit] = map[string][]string{}
+			if dirs[unit] != "" && b.isDir(dirs[unit]) {
+				missed(unit, fmt.Sprintf("the base holds %s, but the base pass cannot find the package of %s by its import path", dirs[unit], unit))
+			} else {
+				held[unit] = map[string][]string{}
+			}
 			delete(bins, unit)
 		}
 	}
-	b.namedInventory(tests, bins)
+	b.namedInventory(declared, bins)
 	for unit := range b.read {
 		held[unit] = map[string][]string{}
 	}
@@ -281,19 +314,82 @@ func (r *runner) basePass() (map[string]map[string][]string, bool) {
 	for _, rec := range b.shared {
 		keep(held, rec.bin, rec)
 	}
-	readable := true
-	for _, name := range rowNames {
-		for _, f := range b.findings[name] {
-			r.finding(name, "the base's %s", f)
-			readable = false
+	failedUnit := map[string]bool{}
+	for _, unit := range slices.Sorted(maps.Keys(wheres)) {
+		if problem := b.failed[wheres[unit]]; problem != "" && b.wanted[unit] {
+			failedUnit[unit] = true
+			delete(held, unit)
+			for _, row := range slices.Compact(slices.Sorted(slices.Values(rows[unit]))) {
+				r.finding(row, "every head finding of %s fails, since its base cannot be read: %s", wheres[unit], problem)
+			}
 		}
 	}
-	if readable && cache != "" {
+	blind := false
+	if len(b.failed) == 0 {
+		for _, name := range rowNames {
+			for _, f := range b.findings[name] {
+				r.finding(name, "the base's %s", f)
+				blind = true
+			}
+		}
+	}
+	for _, key := range declared {
+		if !b.read[key.unit()] && !failedUnit[key.unit()] {
+			missed(key.unit(), fmt.Sprintf("the base pass read no base for %s, which the base's tree declares", key))
+		}
+	}
+	for unit := range bins {
+		if !b.read[unit] && !failedUnit[unit] {
+			missed(unit, fmt.Sprintf("the base pass read no base for %s, whose package the base's tree holds", unit))
+		}
+	}
+	if !blind && cache != "" {
 		if err := writeCache(cache, held); err != nil {
 			r.progress("base: the base's evidence could not be kept in %s: %v", cache, err)
 		}
 	}
-	return held, readable
+	return held, !blind
+}
+
+// whereOf names the module and build of a record's test in the head tree, as a listing's
+// findings do.
+func (r *runner) whereOf(rec testRecord) string {
+	where := rec.dir
+	if mod, ok := r.moduleOf(rec.dir); ok {
+		where = mod.dir
+	}
+	if b := rec.key.build.String(); b != "" {
+		where += " (" + b + ")"
+	}
+	return where
+}
+
+// baseModule is a module and build of the base that the base pass reads a test or a binary from,
+// and the tree it reads it from: the base commit's root tree, since a module's go.mod or the
+// go.work can make it read others, as the daemon's go.mod replaces ../envoy.
+type baseModule struct {
+	Module string `json:"module"`
+	Build  string `json:"build"`
+	Tree   string `json:"tree"`
+}
+
+// recordBaseModules records, from the base runner's tree, the module and build each test and
+// binary the head recorded evidence of is read from at the base, for each whose package the base
+// holds.
+func (r *runner) recordBaseModules(b *runner) {
+	seen := map[baseModule]bool{}
+	for _, rec := range r.records {
+		dir, ok := b.dirOfImport(rec.pkg)
+		if !ok || !b.isDir(dir) {
+			continue
+		}
+		if mod, ok := b.moduleOf(dir); ok {
+			seen[baseModule{Module: mod.dir, Build: rec.key.build.String(), Tree: r.baseTreeID}] = true
+		}
+	}
+	r.baseModules = slices.SortedFunc(maps.Keys(seen), func(a, b baseModule) int {
+		return cmp.Or(strings.Compare(a.Module, b.Module), strings.Compare(a.Build, b.Build))
+	})
 }
 
 // keep adds to what the unit read holds the occurrences of each key of a record the base read that
@@ -316,7 +412,7 @@ func keep(held map[string]map[string][]string, unit string, rec testRecord) {
 	}
 }
 
-// baseCacheFile is the file -base-cache keeps the base's evidence in, for this base and this
+// baseCacheFile is the file -base-cache keeps the base's evidence in, for the base's tree and this
 // inventory program, or "" where there is none.
 func (r *runner) baseCacheFile() string {
 	if r.baseCache == "" {
@@ -335,7 +431,7 @@ func (r *runner) baseCacheFile() string {
 	if _, err := io.Copy(sum, f); err != nil {
 		return ""
 	}
-	return filepath.Join(r.baseCache, r.baseCommit+"-"+hex.EncodeToString(sum.Sum(nil))[:16]+".json")
+	return filepath.Join(r.baseCache, r.baseTreeID+"-"+hex.EncodeToString(sum.Sum(nil))[:16]+".json")
 }
 
 // writeCache writes the base's evidence whole, so a reader never meets half of it.
@@ -363,7 +459,7 @@ func writeCache(file string, held map[string]map[string][]string) error {
 	return os.Rename(tmp.Name(), file)
 }
 
-// namedInventory reads each test it is given that the runner's tree declares, and the shared
+// namedInventory reads each test it is given, which the runner's tree declares, and the shared
 // bodies of each binary it is given: for each module, the default build's listing of their
 // directories, which reads their logic packages too and inventories the tests of that build, and
 // a listing of each other build a test or a binary is read in.
@@ -389,9 +485,7 @@ func (r *runner) namedInventory(tests []testKey, bins map[string]binRef) {
 		builds[mod][build][dir] = roots[mod][dir]
 	}
 	for _, key := range tests {
-		if r.declaresTest(key) {
-			add(strings.TrimSuffix(key.pkg, "_test"), key.build)
-		}
+		add(strings.TrimSuffix(key.pkg, "_test"), key.build)
 	}
 	for _, bin := range bins {
 		add(bin.importPath, bin.build)
@@ -418,23 +512,31 @@ func (r *runner) declaresTest(key testKey) bool {
 	if !ok {
 		return false
 	}
-	full := filepath.Join(r.headTree, filepath.FromSlash(dir))
-	entries, err := os.ReadDir(full)
+	entries, err := os.ReadDir(filepath.Join(r.headTree, filepath.FromSlash(dir)))
 	if err != nil {
 		return false
 	}
 	for _, entry := range entries {
-		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(full, entry.Name()), nil, parser.SkipObjectResolution)
-		if err != nil {
+		if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), "_test.go") && r.fileDeclares(path.Join(dir, entry.Name()), key.name) {
 			return true
 		}
-		for _, declared := range file.Decls {
-			if fn, ok := declared.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == key.name {
-				return true
-			}
+	}
+	return false
+}
+
+// fileDeclares reports whether a Go file of the runner's tree declares a function of the name,
+// with no receiver; one that does not parse may.
+func (r *runner) fileDeclares(rel, name string) bool {
+	if rel == "" || !r.exists(rel) {
+		return false
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(r.headTree, filepath.FromSlash(rel)), nil, parser.SkipObjectResolution)
+	if err != nil {
+		return true
+	}
+	for _, declared := range file.Decls {
+		if fn, ok := declared.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == name {
+			return true
 		}
 	}
 	return false

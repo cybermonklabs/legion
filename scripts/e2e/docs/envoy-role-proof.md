@@ -15,8 +15,8 @@ The other two are the notice-meaning proof, which "The notice-meaning capture" a
 `roles-v-architecture` runs `RoleChangeArchitectureCoverage` over the committed range from `--base` to `--head`, and the existing `architecture-check` at the head.
 `--base` is the merge base with main and `--head` the pull request's head, each a full commit or any name `git rev-parse` reads.
 `--out` names a new or empty directory.
-`--base-cache <dir>`, which is optional, keeps the base's evidence of each test a run reads (see "Against the base") in that directory, in one file for each base commit and inventory program.
-A later run on the same base reads at the base only the tests that no earlier run read there, so the planted ranges and controls of one base read it once.
+`--base-cache <dir>`, which is optional, keeps the base's evidence of each test a run reads (see "Against the base") in that directory, in one file for each base tree and inventory program.
+A later run on a base with the same tree reads at the base only the tests that no earlier run read there, so the planted ranges and controls of one base read it once.
 A tester runs the real range as `bash scripts/e2e/envoy-role-proof.sh run --check roles-v-architecture --base "$(git merge-base origin/main <PR head>)" --head <PR head> --out <dir>`, in a Job of the builds namespace.
 
 ## What it reads
@@ -24,6 +24,7 @@ A tester runs the real range as `bash scripts/e2e/envoy-role-proof.sh run --chec
 The run resolves both commits with `git rev-parse --verify <ref>^{commit}` in the clone the script is in.
 It reads only the committed range: `git diff -z --no-ext-diff --name-status -M -l0 <base> <head>`, whose NUL-delimited entries keep both ends of each rename, with rename detection under no limit.
 It takes the head's and the base's whole trees with `git archive` into a `mktemp -d` directory under `${TMPDIR:-/tmp}`, which it removes on exit.
+It reads the base's root tree id with `git rev-parse --verify <base>^{tree}`.
 It never reads the working tree and checks nothing out.
 
 The inventory is a Go program, `lib/role-proof/*.go`, that imports the standard library alone.
@@ -32,11 +33,11 @@ With `-trimpath`, the same files and toolchain give the same program in any scra
 
 ## What it writes
 
-`<out>/architecture.json` holds `check`, `scenario` (`RoleChangeArchitectureCoverage`), the full `base` and `head`, the inventories `paths`, `edges`, `tests`, `consumers` and `deliveries`, `checker` (the existing checker's exit status and the logs of its output), `rows` (each row's `verdict`, every one of its `findings`, and the `preexisting` findings it does not fail on, see "Against the base") and the run's `verdict`.
+`<out>/architecture.json` holds `check`, `scenario` (`RoleChangeArchitectureCoverage`), the full `base`, `base_tree` and `head`, `base_modules` (see "Against the base"), the inventories `paths`, `edges`, `tests`, `consumers` and `deliveries`, `checker` (the existing checker's exit status and the logs of its output), `rows` (each row's `verdict`, every one of its `findings`, and the `preexisting` findings it does not fail on, see "Against the base") and the run's `verdict`.
 No inventory is truncated.
 Every list is sorted, every path is relative to the repository or to `<out>`, and no time enters the file, so the same inputs give the same bytes.
 
-`<out>/logs/` holds the standard output, standard error and exit status of each command, as `<step>.out`, `<step>.err` and `<step>.exit`: `git-diff`, `git-archive-head`, `tar-head`, `git-archive-base`, `tar-base`, `architecture-check`, `head-go-version`, `inventory-build` and `inventory`.
+`<out>/logs/` holds the standard output, standard error and exit status of each command, as `<step>.out`, `<step>.err` and `<step>.exit`: `git-diff`, `git-archive-head`, `tar-head`, `git-archive-base`, `tar-base`, `base-tree`, `architecture-check`, `head-go-version`, `inventory-build` and `inventory`.
 Each `go list` the inventory runs leaves its arguments, output, standard error and exit status there too: `go-list-<module>.args`, `.out`, `.err` and `.exit` for the edges, `go-list-deps-<module>.*` for the default build's listing of the logic packages and the affected tests, and `go-list-deps-<build>-<module>.*` for each build that brings in test files the default build leaves out.
 So does each run of `forced-order-prepare.sh` for an `odatrace` build, as `forced-order-prepare-<module>.*`.
 The base's own listings and runs of `forced-order-prepare.sh` (see "Against the base") leave theirs under the same names with `base-` in front.
@@ -187,6 +188,9 @@ A changed non-test file outside `packages/envoy/cmd/listener` that imports a NAT
 ## The test and helper inventory
 
 The affected tests are each top-level test (`TestXxx`, one parameter) of a changed `_test.go` file the head holds, and each test of a directory with a changed non-test Go file whose walk (see "The reach of a test") reaches a function or method whose declaration that file added or whose text it changed against the base.
+Every test of an affected directory's test binary is affected too where the binary's fixpoint holds code the range adds or alters that writes shared package state, since another test or `TestMain` can leave a value there that a test calls.
+Shared package state is a package-level variable of a package the binary links, and a field, element, key or pointer's target of a type such a variable holds, through pointers, struct fields and containers, whatever value holds it; a write is an assignment, or a `Store`, `Swap` or `CompareAndSwap` of a `sync/atomic` `Pointer`, of a value the fixpoint follows.
+Such tests are judged at the head and at the base under their own keys.
 Each test records why it was selected.
 A changed Go file whose build constraint is `ignore` alone is read by no build, so it holds no test and no function a test reaches, and it makes no directory affected.
 
@@ -221,7 +225,7 @@ Each test binary, the listing's `P.test`, has one fixpoint, from every body `go 
 A fixpoint's reach is each body its roots reach through calls, the bodies handed to code outside the repository, and the methods of the types converted to an interface in it.
 A function named or written as a value and never called, or handed to no code outside the repository, adds nothing to it.
 
-Each test of a changed `_test.go` file, and each test of a directory whose changed non-test file changed a function, is walked: its walk holds each body the binary's call graph reaches from the test, from its `TestMain` and from the initializers.
+Each test of a changed `_test.go` file, each test of a directory whose changed non-test file changed a function, and each test of a binary whose fixpoint holds changed code that writes shared package state, is walked: its walk holds each body the binary's call graph reaches from the test, from its `TestMain` and from the initializers.
 The walk selects the test, and the test's helpers are the functions and methods of its own directory in the walk, each as its name or `Receiver.Name`, with its `file:line`, so a test of a directory whose changed non-test file changed an `init` function is selected.
 The walk reads the test's evidence too.
 Where the walk starts a bubble, or its evidence gives the boundary or the clock row a finding, the test's own fixpoint, from the test, its `TestMain` and the initializers, reads its evidence again, and the rows judge that evidence; the test's selection and helpers stay the walk's.
@@ -288,7 +292,9 @@ The boundary and clock rows judge each test's evidence against the base's, so ne
 The same run reads the base's whole tree, with the head's toolchain, and inventories there each test of which the head's inventory recorded boundary or clock evidence, as the head's inventory reads a test: the same listings, type checks, binary fixpoints, walks and per-test fixpoints.
 For the binary of each such test it reads the binary's shared evidence too: the evidence of the bodies every test of the binary runs with, its `TestMain` and initializers, on what the binary's fixpoint found its package-level variables hold.
 It reads only those tests and binaries, and a test or a package the base's tree does not hold holds no evidence there.
-With `--base-cache`, the base's evidence of each test and binary is kept for each base commit and inventory program, and a later run on the same base reads at the base only the tests and binaries that no earlier run read there, so every range on one base takes the base's evidence of each test it selects from one computation.
+It finds a test's package at the base by its import path, in the module of the longest path that holds it; where several modules declare that path, as a copy of a module a build tool keeps under `bazel/` does, the one the base's `go.work` uses wins, then the first whose directory holds the package.
+`architecture.json` records the base's root tree id as `base_tree`, and in `base_modules` each module and build the run reads a test or a binary from at the base, each with that root tree id: a module's `go.mod` or the `go.work` can make its build read other modules, as the daemon's `go.mod` replaces `../envoy`, so the root tree is what each module's base is read from.
+With `--base-cache`, the base's evidence of each test and binary is kept for each base tree, by its root tree id, and inventory program, and a later run on a base with the same tree reads at the base only the tests and binaries that no earlier run read there, so every range on one base takes the base's evidence of each test it selects from one computation.
 
 A test is the same test at both ends when its package's import path, with `_test` for an external test package, its build (`GOOS` and tags, as the listing names it) and its name are the same.
 So a test the range adds, renames or moves to another package has no base evidence of its own.
@@ -331,10 +337,12 @@ A key the base holds fails its row however many occurrences the base holds, with
 
 For a value read through a pointer, the place is any target of a pointer of that type: a write there is a store through such a pointer, `*p = v`, or a `Store`, `Swap` or `CompareAndSwap` of `&v` into a `sync/atomic` `Pointer` of it.
 Otherwise the place is the variable, field or element whose address is taken, and a write there is a store into it.
+An address-taken variable, field or element is a target of a pointer of its type, wherever the code takes the address: a store into it writes every target of such a pointer, and a store through such a pointer writes it.
 A parameter flows to the place where its function writes the parameter's value there, directly or through the locations the value reaches in two steps of that function's body, as `setRefused` stores its parameter into an `atomic.Pointer` that `knownRefused` reads.
 The finding's own fixpoint is the test's own for a test-keyed finding, and the binary's `TestMain` and initializer reach for a binary-keyed one.
 A changed candidate that no write routes fails by its count alone, since the fixpoint walks it.
-Code the range adds or alters is each function or method whose text the range adds or changes, and each function literal whose own text it adds or changes: a change elsewhere in a literal's declaration does not alter the literal.
+Code the range adds or alters is each function or method whose text the range adds or changes, and each function literal the range adds or changes.
+A literal matches an unused base literal with identical text in the same enclosing declaration, a function or method or a package-level variable specification, and each base literal matches once; a literal that matches none is altered, so neither the literals' order nor a change elsewhere in their declaration alters one.
 
 The candidates of a call that does not resolve are what Rapid Type Analysis takes as its callees, and the fixpoint walks them as callees, so what they reach is keyed and counted like any other finding.
 A test-keyed finding's candidates come from the test's own fixpoint, the test-body reach with the binary's `TestMain` and initializer reach; a binary-keyed finding's from the `TestMain` and initializer reach alone.
@@ -344,11 +352,14 @@ The binary's own fixpoint, which selects the tests, takes no candidates.
 A candidate matters only to a call that does not resolve in a bubble, in a logic package whose test binary links NATS, or with the signature of a function that reaches `synctest.Test` or `synctest.Run`, and each of those gives the test its own fixpoint.
 
 A finding of no test, such as an incomplete inventory, a directory in no module, or a changed file whose functions cannot be told, fails its row whatever the base holds.
-Where the base cannot be read, every piece of the head's evidence fails as new: each finding of the base's own inventory, such as a listing that fails or a package that does not type-check, is a finding of the row too, after `the base's`.
+Where the base's tree cannot be read at all, every piece of the head's evidence fails as new.
+A module and build whose base listing fails gives no base findings: every head finding of it fails, none is listed as pre-existing, and each row it has findings in gets one finding naming the module, the build and why its base cannot be read.
+A test or a package that the base's tree holds, but whose base the run read nothing of, fails the same way, with a finding that names it.
 
 A key that does not fail is listed in its row's `preexisting` with its counts, sorted, so the same range gives the same bytes.
 
 An occurrence already counted under its key adds nothing when a socket value, or a call path, reaches it by another route, and a new occurrence adds nothing while the range removes another occurrence of the same key, since a key fails only when the head's count of its occurrences is greater than the base's: the run accepts that limit.
+So does a store of a value into shared package state that already held it at the base.
 A write through a pointer of a function type that several pointer reads of one fixpoint share routes to each of those reads.
 
 ## The notice-meaning capture

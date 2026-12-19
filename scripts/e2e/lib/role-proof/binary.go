@@ -31,6 +31,7 @@ type binary struct {
 	read      *reader
 	succ      map[*funcNode][]*funcNode
 	seedState *state
+	heldState *heldTypes
 }
 
 // bubbleSig is a signature through which a call that does not resolve may start a bubble the
@@ -310,21 +311,13 @@ func (b *binary) seed() *state {
 	p := b.p
 	seed := newState(p, nil)
 	seed.candidates = true
-	held := heldTypes{}
+	held := b.held()
 	for v, n := range p.vars {
 		if v.IsField() || v.Pkg() == nil || v.Parent() != v.Pkg().Scope() || !b.linked[p.repo[v.Pkg()]] {
 			continue
 		}
 		for _, o := range b.state.objects(n) {
 			seed.add(n, o)
-		}
-	}
-	for _, t := range b.pkgs {
-		scope := t.types.Scope()
-		for _, name := range scope.Names() {
-			if v, ok := scope.Lookup(name).(*types.Var); ok {
-				held.add(v.Type())
-			}
 		}
 	}
 	for _, f := range held.fields {
@@ -354,4 +347,46 @@ func (b *binary) seed() *state {
 	seed.settle()
 	b.seedState = seed
 	return seed
+}
+
+// held is what the package-level variables of the binary's packages hold, through pointers,
+// struct fields and containers, found once.
+func (b *binary) held() *heldTypes {
+	if b.heldState == nil {
+		b.heldState = &heldTypes{}
+		for _, t := range b.pkgs {
+			scope := t.types.Scope()
+			for _, name := range scope.Names() {
+				if v, ok := scope.Lookup(name).(*types.Var); ok {
+					b.heldState.add(v.Type())
+				}
+			}
+		}
+	}
+	return b.heldState
+}
+
+// stateWriter describes a body of the code the range adds or alters, held by the binary's
+// fixpoint, that stores into shared package state, or is "" where none does. Shared package state
+// is a package-level variable of a package the binary links, and a field, element, key or pointer's
+// target of a type such a variable holds, whatever value holds it.
+func (b *binary) stateWriter() string {
+	held := b.held()
+	shared := func(st storeTarget) bool {
+		switch {
+		case st.v != nil && st.v.IsField():
+			return slices.Contains(held.fields, st.v)
+		case st.v != nil:
+			return st.v.Pkg() != nil && st.v.Parent() == st.v.Pkg().Scope() && b.linked[b.p.repo[st.v.Pkg()]]
+		case st.elem != "":
+			return slices.ContainsFunc(held.elems, func(t types.Type) bool { return types.TypeString(t, nil) == st.elem })
+		}
+		return len(held.seen[st.pointee]) > 0
+	}
+	for _, a := range b.p.altered {
+		if b.state.reached(a) && slices.ContainsFunc(b.p.template(a).stores, shared) {
+			return a.describe(b.p.fset)
+		}
+	}
+	return ""
 }

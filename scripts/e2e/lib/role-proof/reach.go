@@ -642,7 +642,9 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode, changed map[string]
 // assigns a value to the place a call that does not resolve reads the value it calls through, or
 // passes a value as an argument to a repository parameter that flows to that place, or is "".
 // The place is any target of a pointer of the type a value is read through, and otherwise the
-// variable, field or element whose address is taken. st is the test's own fixpoint for a
+// variable, field or element whose address is taken. An address-taken variable, field or element
+// is a target of a pointer of its type, so a write through such a pointer is a write to it too, and
+// a write to it is a write to every target of such a pointer. st is the test's own fixpoint for a
 // test-keyed finding and the binary's TestMain and initializer reach for a binary-keyed one.
 func (r *reader) countedTarget(it item, st *state) string {
 	if it.call == nil {
@@ -661,8 +663,10 @@ func (r *reader) countedTarget(it item, st *state) string {
 	}
 	places := map[string]bool{}
 	for _, o := range lost {
-		if o.kind == objUnknown && o.place != "" {
-			places[o.place] = true
+		if o.kind == objUnknown {
+			for _, place := range o.places {
+				places[place] = true
+			}
 		}
 	}
 	if len(places) == 0 {
@@ -746,8 +750,8 @@ func writtenPlaces(p *program, t *template, from *node) []string {
 		}
 	}
 	for _, f := range t.flows {
-		if place := p.placeOf(f.to); place != "" && holds([]source{f.from}) {
-			out = append(out, place)
+		if holds([]source{f.from}) {
+			out = append(out, p.placesOf(f.to)...)
 		}
 	}
 	return out
