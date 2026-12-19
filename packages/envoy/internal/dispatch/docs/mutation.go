@@ -2959,6 +2959,10 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 				return
 			}
 			read, point, _, readErr = s.readPoint(room, live)
+			// The read's own drain can mark the instance (classifyDrained): the version then reads the store.
+			if readErr == nil && point.cursor.droppedRefusal() {
+				read, point, fromStore = nil, roomPoint{}, true
+			}
 		})
 		if readErr != nil {
 			return renderedTree{}, authorCapture{}, readErr
