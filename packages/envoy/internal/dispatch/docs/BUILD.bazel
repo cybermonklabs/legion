@@ -563,7 +563,6 @@ go_test(
         "resources:memory:2600",
     ],  # keep
     deps = [
-        "//packages/envoy/fixtureenv",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
@@ -604,6 +603,7 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/logtest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",

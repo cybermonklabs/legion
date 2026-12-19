@@ -52,10 +52,10 @@ go_test(
     services = ["postgres"],
     deps = [
         ":mergebotgithub",
+        "//packages/envoy/githubtest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/githubtest",
     ],
 )

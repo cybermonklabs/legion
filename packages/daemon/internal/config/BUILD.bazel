@@ -154,6 +154,7 @@ go_test(
         "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/logtest",
         "//packages/envoy/testexec",
         "@io_k8s_api//core/v1:core",
     ],

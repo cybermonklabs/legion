@@ -50,6 +50,7 @@ go_test(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/logtest",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testtmp",
     ],

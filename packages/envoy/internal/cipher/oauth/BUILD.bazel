@@ -132,6 +132,7 @@ go_test(
         "//packages/envoy/logtest",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
+        "//packages/envoy/testport",
         "//packages/envoy/testtransport",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//compose",

@@ -81,12 +81,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":cmdtest"],
-    deps = [
-        "//packages/envoy/internal/fixtureenv",
-        "//packages/envoy/internal/testwait",
-        "//packages/envoy/listenfd",
-        "//packages/envoy/testparallel",
-    ] + select({
+    deps = select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/testexec",
             "@org_golang_x_sys//unix",

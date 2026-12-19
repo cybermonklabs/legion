@@ -87,6 +87,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
+        "//packages/envoy/testnkeys",
         "//packages/envoy/testparallel",
         "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",

@@ -49,7 +49,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/oplimit",
         "//packages/envoy/testparallel",
-        "//packages/envoy/testtmp",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",

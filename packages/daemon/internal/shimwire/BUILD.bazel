@@ -41,5 +41,5 @@ go_test(
     embed = [":shimwire"],
     race = "on",  # keep
     tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/testtmp"],
+    deps = ["//packages/envoy/testtmp"],
 )

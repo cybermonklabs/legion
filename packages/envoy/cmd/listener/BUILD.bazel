@@ -703,7 +703,6 @@ go_test(
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/consumernames",
-        "//packages/envoy/fixtureenv",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -768,6 +767,7 @@ go_test(
         "//packages/envoy/logtest",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
+        "//packages/envoy/testnkeys",
         "//packages/envoy/testparallel",
         "//packages/envoy/testport",
         "//packages/envoy/topology",
