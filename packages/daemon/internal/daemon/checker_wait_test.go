@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -79,9 +80,16 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 		}
 	}}, plans, names...)
 
+	// Each case is one issue: its own pod, role, checks and Dispatch thread, and each of its waits
+	// reads only that issue's rows, pod and messages. The idle rule decides a pod from its own issue
+	// and that issue's root alone (pods.IdleView), and the done issues' root stays implementing, so the
+	// cases of each stage below run at once (subtestsAtOnce). A stage ends when its last case has,
+	// before the clock moves for the next.
+	var checksMu sync.Mutex
 	checks := map[string]record.ProductionCheck{}
+	run, wait := subtestsAtOnce(t)
 	for _, issue := range rig.issues[1:] {
-		t.Run(issue.name, func(t *testing.T) {
+		run(issue.name, func(t *testing.T) {
 			standing, ending, _ := strings.Cut(issue.name, "-")
 			checkerWaitStanding(t, rig, issue, standing)
 			first := checkerWaitOpen(t, rig, issue, 1)
@@ -155,7 +163,9 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 				}
 				checkerWaitUnchanged(t, rig, snapshot, stored)
 			}
+			checksMu.Lock()
 			checks[issue.key] = snapshot
+			checksMu.Unlock()
 			receiver := rig.agents.role(issue.key, string(issue.role))
 			encoded, err := json.Marshal(map[string]any{
 				"session": receiver.Session, "session_file": receiver.SessionFile, "resumes": receiver.Resumes,
@@ -167,56 +177,102 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 			t.Logf("checker wait receiver and release/start trace: %s", encoded)
 		})
 	}
+	wait()
 
 	// Two scheduled checks share one role. Their named looks come due together and compete for
 	// that role's one turn (checkerWaitCompetingLooks). Every other check's named look, and then
-	// every check's last look at its bound, is delivered after its own timer, one at a time.
+	// every check's last look at its bound, is delivered after its own timer, and the shared role's
+	// two last looks one at a time.
 	issue := rig.issues[1]
 	extra := checkerWaitOpen(t, rig, issue, 3)
 	wake := clock.Now().Add(time.Hour).Truncate(time.Microsecond)
 	checkerWaitReport(t, rig, issue, extra, "pending", &wake)
 	checks["extra"] = readCheckOpenedAt(t, rig.pool, rig.records, extra)
 	clock.ahead.Store(int64(61 * time.Minute))
-	first, second := checkerWaitCompetingLooks(t, rig, issue, checks[issue.key], checks["extra"])
-	checkerWaitReport(t, rig, issue, first, "pending", &first.BoundAt)
-	checkerWaitReport(t, rig, issue, second, "pending", &second.BoundAt)
-	checks[issue.key] = readCheckOpenedAt(t, rig.pool, rig.records, first)
-	checks["extra"] = readCheckOpenedAt(t, rig.pool, rig.records, second)
-	for key, check := range checks {
-		if check.Issue == issue.key {
-			continue
-		}
-		baseline := len(rig.agents.prompts(check.Issue, string(check.Role)))
-		checkerWaitDue(t, rig, check, "check_wake")
-		got := checkerWaitLook(t, rig, check, check.Looks+1, false, baseline)
-		owner := checkerWaitIssue(rig, check.Issue)
-		checkerWaitReport(t, rig, owner, got, "pending", &got.BoundAt)
-		checks[key] = readCheckOpenedAt(t, rig.pool, rig.records, got)
-	}
-	clock.ahead.Store(int64(3 * time.Hour))
-	for _, check := range checks {
-		baseline := len(rig.agents.prompts(check.Issue, string(check.Role)))
-		checkerWaitDue(t, rig, check, "check_bound")
-		got := checkerWaitLook(t, rig, check, check.Looks+1, true, baseline)
-		checkerWaitReport(t, rig, checkerWaitIssue(rig, check.Issue), got, "pending", nil)
-		closed := readCheckOpenedAt(t, rig.pool, rig.records, got)
-		if closed.Open() || closed.Outcome != record.CheckNotRun {
-			t.Fatalf("last look = %+v, want closed not_run", closed)
-		}
-	}
-	for _, issue := range rig.issues[1:] {
-		if turns := rig.agents.role(issue.key, string(issue.role)).Turns; len(turns)%2 != 0 {
-			t.Fatalf("%s has an unfinished role turn: %+v", issue.key, turns)
-		}
-		if strings.HasPrefix(issue.name, "lingering-") {
-			endLinger(t, rig.pool, issue.key, func(what string, cond func() bool) { idleRigEventually(t, what, cond) })
-		}
-		if strings.HasPrefix(issue.name, "lingering-") || strings.HasPrefix(issue.name, "done-") {
-			idleRigEventually(t, "closed-check tree cleanup of "+issue.key, func() bool {
-				checkerWaitEffectsDue(t, rig, issue.key)
-				return rig.api.claim(rig.token(issue)).State == string(supervise.StateRetired) && !rig.kube.pod(issue.pod) && rig.kube.sandbox(issue.pod) == nil
+	looked := map[string]record.ProductionCheck{}
+	if !t.Run("named-looks", func(t *testing.T) {
+		run, wait := subtestsAtOnce(t)
+		run(issue.name, func(t *testing.T) {
+			first, second := checkerWaitCompetingLooks(t, rig, issue, checks[issue.key], checks["extra"])
+			checkerWaitReport(t, rig, issue, first, "pending", &first.BoundAt)
+			checkerWaitReport(t, rig, issue, second, "pending", &second.BoundAt)
+			first, second = readCheckOpenedAt(t, rig.pool, rig.records, first), readCheckOpenedAt(t, rig.pool, rig.records, second)
+			checksMu.Lock()
+			looked[issue.key], looked["extra"] = first, second
+			checksMu.Unlock()
+		})
+		for key, check := range checks {
+			if check.Issue == issue.key {
+				continue
+			}
+			owner := checkerWaitIssue(rig, check.Issue)
+			run(owner.name, func(t *testing.T) {
+				baseline := len(rig.agents.prompts(check.Issue, string(check.Role)))
+				checkerWaitDue(t, rig, check, "check_wake")
+				got := checkerWaitLook(t, rig, check, check.Looks+1, false, baseline)
+				checkerWaitReport(t, rig, owner, got, "pending", &got.BoundAt)
+				got = readCheckOpenedAt(t, rig.pool, rig.records, got)
+				checksMu.Lock()
+				looked[key] = got
+				checksMu.Unlock()
 			})
 		}
+		wait()
+	}) {
+		return
+	}
+	checks = looked
+	clock.ahead.Store(int64(3 * time.Hour))
+	if !t.Run("bounds", func(t *testing.T) {
+		run, wait := subtestsAtOnce(t)
+		for _, owner := range rig.issues[1:] {
+			var owned []record.ProductionCheck
+			for _, check := range checks {
+				if check.Issue == owner.key {
+					owned = append(owned, check)
+				}
+			}
+			if len(owned) == 0 {
+				continue
+			}
+			run(owner.name, func(t *testing.T) {
+				for _, check := range owned {
+					baseline := len(rig.agents.prompts(check.Issue, string(check.Role)))
+					checkerWaitDue(t, rig, check, "check_bound")
+					got := checkerWaitLook(t, rig, check, check.Looks+1, true, baseline)
+					checkerWaitReport(t, rig, owner, got, "pending", nil)
+					closed := readCheckOpenedAt(t, rig.pool, rig.records, got)
+					if closed.Open() || closed.Outcome != record.CheckNotRun {
+						t.Fatalf("last look = %+v, want closed not_run", closed)
+					}
+				}
+			})
+		}
+		wait()
+	}) {
+		return
+	}
+	if !t.Run("closes", func(t *testing.T) {
+		run, wait := subtestsAtOnce(t)
+		for _, issue := range rig.issues[1:] {
+			run(issue.name, func(t *testing.T) {
+				if turns := rig.agents.role(issue.key, string(issue.role)).Turns; len(turns)%2 != 0 {
+					t.Fatalf("%s has an unfinished role turn: %+v", issue.key, turns)
+				}
+				if strings.HasPrefix(issue.name, "lingering-") {
+					endLinger(t, rig.pool, issue.key, func(what string, cond func() bool) { idleRigEventually(t, what, cond) })
+				}
+				if strings.HasPrefix(issue.name, "lingering-") || strings.HasPrefix(issue.name, "done-") {
+					idleRigEventually(t, "closed-check tree cleanup of "+issue.key, func() bool {
+						checkerWaitEffectsDue(t, rig, issue.key)
+						return rig.api.claim(rig.token(issue)).State == string(supervise.StateRetired) && !rig.kube.pod(issue.pod) && rig.kube.sandbox(issue.pod) == nil
+					})
+				}
+			})
+		}
+		wait()
+	}) {
+		return
 	}
 	rig.kube.requireServed(t)
 }

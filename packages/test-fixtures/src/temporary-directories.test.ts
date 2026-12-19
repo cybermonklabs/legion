@@ -13,8 +13,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { memoryRoot } from "./memory-root";
 import { ROW_MARGIN_MS, spawnWithin } from "./row-clock";
-import { memoryRoot, temporaryDirectories, temporaryDirectory } from "./temporary-directories";
+import { temporaryDirectories, temporaryDirectory } from "./temporary-directories";
 
 const makeDirectory = temporaryDirectories("test-fixtures-per-test");
 
