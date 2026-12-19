@@ -570,6 +570,11 @@ go_test(
     # when that variable is unset, so the service is what makes the run test anything.
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
     race = "on",  # keep
+    # A run whose largest process passes 8 GiB fails, also when every test passed, and
+    # bazel/tools/race_memory.py names the peak and the tests running then, which a run the
+    # out-of-memory killer ends leaves no trace of. Each race target of this package sets it; a
+    # part takes none from docs_test.
+    race_memory_limit_kb = 8388608,  # keep
     services = ["postgres"],  # keep
     # resources:memory, of each race target of this package, is its measured peak plus a tenth,
     # rounded up to 100 MB: the largest resident set of any process of the target, run alone and
@@ -668,6 +673,7 @@ go_test_part(
         anchored(GROUPS[0]),
     ],
     race = "on",
+    race_memory_limit_kb = 8388608,
     tags = [
         "merge-group-placement",
         "resources:memory:3600",
@@ -684,12 +690,39 @@ go_test_part(
         anchored(GROUPS[1]),
     ],
     race = "on",
+    race_memory_limit_kb = 8388608,
     tags = [
         "merge-group-placement",
         "resources:memory:3700",
     ],
 )
 
+<<<<<<< 98c463c652ea9492bcdbb1daea1bff5a036a04e5
+=======
+# The two source walks, under the race and cleanup detectors with docs_test's Postgres server:
+# dispatchSourceFiles reads every non-test Go file under internal/dispatch ("..") and cmd
+# ("../../../cmd"), and the fence test also reads refs' sources (../refs), which the runfiles hold
+# only through these two trees. An edit to any file there runs these two tests again, and not
+# docs_test.
+# keep
+go_test_part(
+    name = "docs_walks_test",
+    of = "docs_test",
+    args = [
+        "-test.run",
+        anchored(WALKS),
+    ],
+    data = [
+        "//packages/contracts:files_fixtures_decision_blocks_any",
+        "//packages/envoy/cmd:tree",
+        "//packages/envoy/internal/dispatch:tree",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    ],
+    race = "on",
+    race_memory_limit_kb = 8388608,
+)
+
+>>>>>>> 0a67c38ab8cfe0fe2f403b9df42b0c31d73ccc8d
 # The block-path test, in the race build as the race-docs job ran it, which builds this package's
 # tests with the declared go and module proxy in the tree of the files declared here (source_tree,
 # testcheckout; go:embed takes its real files) and runs that counted binary against the Postgres
@@ -711,6 +744,7 @@ go_test_part(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
     ],
     race = "on",
+    race_memory_limit_kb = 8388608,
     tags = ["resources:memory:2300"],
     tools = [
         "go",
