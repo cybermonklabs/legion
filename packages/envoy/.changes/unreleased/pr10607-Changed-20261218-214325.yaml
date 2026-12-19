@@ -8,4 +8,4 @@ body: |-
   the release `packages/envoy/go.mod` names too, go 1.27.3.
 time: 2026-12-18T21:43:25Z
 custom:
-    Issue: INFRA-8857
+    Issue: pr10607
