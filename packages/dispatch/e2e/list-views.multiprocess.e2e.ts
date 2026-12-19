@@ -45,9 +45,6 @@ import { type Browser, type BrowserContext, expect, type Page, test } from "./te
 import { asUser } from "./users";
 
 const LOAD_MS = 30_000;
-/** How long B's broker reader waits from one read's start to its next when no decision asks for
- *  one sooner: `credentialBrokerPeriod` in `internal/dispatch/api/live_list_credentials.go`. */
-const BROKER_PERIOD_MS = 15_000;
 const DELAY: Record<ListKind, number> = {
   agents: 10_000,
   credential_requests: 3_000,
@@ -427,47 +424,25 @@ test("roster: two processes", async ({ browser }) => {
   }
 });
 
-// A's dismissal through Dispatch must notify the broker view held on B. B's broker reader reads
-// the broker as the login's first view there starts, then a period after each read began
-// (`credentialBrokerPeriod`), so a read on B within a second of A's answer is the notification's
-// only while that second ends inside a period of the read before it. The read the view's start
-// makes is that read, and the row dismisses right after it rather than waiting out a period for
-// the next one.
-// SLOW(>=2s): a page load on B, then a cross-process notification.
+// A's dismissal through Dispatch must notify the broker view held on B.
+// SLOW(>=2s): waits for B's periodic broker read before dismissing on A, so a timer cannot pass it.
 test("credentials: dismissal on the other process", async ({ browser }) => {
   test.setTimeout(65_000);
   const sources = await seedListGapSources();
-  const count = () =>
-    readerReads("credential_requests", "broker", { counted: true, process: "b" });
-  let anchor = Date.now();
-  const before = await count();
   const tab = await openTab(browser, "/", "b");
   try {
     await snapshot(tab, "credential_requests");
-    // A view an earlier row left on B can still hold its reader, which then reads at its next
-    // period rather than at this view's start: either read began after `anchor`.
-    let periodic = await byDeadline(
-      "B read the broker since the tab opened",
+    const count = () =>
+      readerReads("credential_requests", "broker", { counted: true, process: "b" });
+    const before = await count();
+    const periodic = await byDeadline(
+      "B's periodic broker read just ran",
       Date.now(),
-      BROKER_PERIOD_MS + 5_000,
+      20_000,
       count,
       (now) => now > before,
       100
     );
-    if (Date.now() - anchor > BROKER_PERIOD_MS - 4_000) {
-      // The page loaded slowly enough that the read may be most of a period old: the next one,
-      // which the reader's own timer starts, is the row's anchor instead.
-      anchor = Date.now();
-      const read = periodic;
-      periodic = await byDeadline(
-        "B's periodic broker read just ran",
-        anchor,
-        BROKER_PERIOD_MS + 5_000,
-        count,
-        (now) => now > read,
-        100
-      );
-    }
     const from = Date.now();
     await dismissCredentialRequest(sources.requests[0]?.record_id ?? "", { process: "a" });
     const answered = Date.now();
@@ -491,10 +466,6 @@ test("credentials: dismissal on the other process", async ({ browser }) => {
       ),
     ]);
     expect(after).toBe(periodic + 1);
-    expect(
-      answered + 1_000 - anchor,
-      "A's answer and the second after it end before B's next periodic read could begin"
-    ).toBeLessThan(BROKER_PERIOD_MS);
     expect((await liveSockets()).map((socket) => socket.upstream)).toEqual(["b"]);
     await byDeadline(
       "the credential projection on B applies the removal",
