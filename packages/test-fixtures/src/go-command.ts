@@ -6,11 +6,11 @@
  *
  * {@link goOutput} runs under Node as well as Bun: Playwright's runner loads the Dispatch e2e
  * harness (packages/dispatch/e2e/harness-postgres.ts) under Node, which takes this module through
- * the package's `default` export condition. {@link goOutputSync} needs Bun.
+ * the package's `default` export condition. {@link goOutputSync} and {@link goSpawnSync} need Bun.
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 
 /** The directory a go command runs in. */
@@ -60,47 +60,101 @@ export async function goOutput(
   return out;
 }
 
+/** A synchronous go command's directory, environment and standard input (goSpawnSync). */
+export type GoCommandSync = GoCommand & {
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly stdin?: Uint8Array | "ignore";
+};
+
 /**
- * {@link goOutput} for a caller that cannot wait on a promise, with `stdin` as go's standard
- * input (this process's when unset). A synchronous spawn hands back a pipe's bytes only once go
- * exits, so bash tees go's standard error: to this process's as go writes it, and to a file the
- * failure reads.
+ * {@link goOutput} for a caller that cannot wait on a promise: {@link goSpawnSync}'s run of go,
+ * returning its standard output, and throwing as goOutput does when go ends any way but exit 0.
  */
-export function goOutputSync(
-  args: readonly string[],
-  command: GoCommand & { readonly stdin?: Uint8Array }
-): string {
+export function goOutputSync(args: readonly string[], command: GoCommandSync): string {
+  const run = goSpawnSync(args, command);
+  if (run.exitCode !== 0) {
+    throw failure(args, command, run.exitCode ?? run.signalCode, run.stdout, run.stderr);
+  }
+  return run.stdout;
+}
+
+/** How a go command goSpawnSync ran ended: its exit code, or the signal that ended it. */
+export type GoRun = { readonly stdout: string; readonly stderr: string } & (
+  | { readonly exitCode: number; readonly signalCode: null }
+  | { readonly exitCode: null; readonly signalCode: string }
+);
+
+/**
+ * Runs `go <args>` and answers how it ended, its standard output and its standard error, without
+ * throwing; go's standard error also reaches this process's as go writes it. `command.stdin` is
+ * go's standard input: bytes, or "ignore" for none; left out, this process's. `command.env`, when
+ * set, is go's whole environment; left out, go inherits this process's.
+ *
+ * A synchronous spawn hands back a pipe's bytes only once go exits, so bash tees go's standard
+ * error (TEE): to this process's as go writes it, and to a file this reads once go has ended.
+ * bash adds PWD, SHLVL and `_` to the environment of a command it runs, so TEE sets each back to
+ * what the environment go is given holds, or removes it. A signal that ends go reaches this
+ * process as bash's exit status 128 + n, which is read back as that signal: go's own exit codes
+ * stay below 128. A signal that ends bash itself is Bun's signalCode.
+ */
+export function goSpawnSync(args: readonly string[], command: GoCommandSync): GoRun {
   const scratch = mkdtempSync(join(tmpdir(), "go-output-"));
   try {
     const kept = join(scratch, "stderr");
-    const run = Bun.spawnSync(["bash", "-c", TEE, kept, ...args], {
+    const added = bashAdded(command.env ?? process.env);
+    const run = Bun.spawnSync(["bash", "-c", TEE, kept, ...added, ...args], {
       cwd: command.cwd,
       stdin: command.stdin ?? "inherit",
       stdout: "pipe",
       stderr: "inherit",
+      ...(command.env === undefined ? {} : { env: { ...command.env } }),
     });
     const stdout = run.stdout.toString();
-    if (run.exitCode !== 0) {
-      throw failure(args, command, run.exitCode, stdout, readFileSync(kept, "utf8"));
-    }
-    return stdout;
+    const stderr = existsSync(kept) ? readFileSync(kept, "utf8") : "";
+    if (run.signalCode) return { exitCode: null, signalCode: run.signalCode, stdout, stderr };
+    const killedBy = run.exitCode - 128;
+    const signal = Object.entries(constants.signals).find(
+      ([, n]) => killedBy > 0 && n === killedBy
+    );
+    return signal === undefined
+      ? { exitCode: run.exitCode, signalCode: null, stdout, stderr }
+      : { exitCode: null, signalCode: signal[0], stdout, stderr };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
 }
 
 /**
+ * The variables bash adds to the environment of a command it runs, as TEE's six arguments after
+ * $0: for each of PWD, SHLVL and `_`, whether `environment` holds it ("1" or "0"), then its value.
+ */
+function bashAdded(environment: Readonly<Record<string, string | undefined>>): string[] {
+  return ["PWD", "SHLVL", "_"].flatMap((name) => {
+    const value = environment[name];
+    return value === undefined ? ["0", ""] : ["1", value];
+  });
+}
+
+/**
  * go with its standard error piped through tee, which writes it to bash's own standard error and
  * to the file named by $0, while go's standard output keeps bash's (fd 3 carries it past the
- * pipe). A pipeline is waited for whole, so the file is complete when bash exits with go's status.
+ * pipe). $1 to $6 are bashAdded's: PWD and SHLVL are exported or unset as they say, and env runs go
+ * with `_` set to its value or removed. A pipeline is waited for whole, so the file is complete
+ * when bash exits with go's status.
  */
-const TEE =
-  '{ go "$@" 2>&1 1>&3 3>&- | tee -- "$0" >&2 3>&-; status=$PIPESTATUS; } 3>&1; exit "$status"';
+const TEE = [
+  'if [ "$1" = 1 ]; then export PWD="$2"; else unset PWD; fi',
+  'if [ "$3" = 1 ]; then export SHLVL="$4"; else unset SHLVL; fi',
+  'if [ "$5" = 1 ]; then under=(_="$6"); else under=(-u _); fi',
+  "shift 6",
+  '{ env "${under[@]}" go "$@" 2>&1 1>&3 3>&- | tee -- "$0" >&2 3>&-; status=$PIPESTATUS; } 3>&1',
+  'exit "$status"',
+].join("\n");
 
 function failure(
   args: readonly string[],
   command: GoCommand,
-  code: number | NodeJS.Signals | null,
+  code: number | string | null,
   stdout: string,
   stderr: string
 ) {

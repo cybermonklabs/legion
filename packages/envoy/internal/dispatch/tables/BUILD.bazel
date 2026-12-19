@@ -22,6 +22,10 @@ go_test(
         "order_test.go",
         "tables_test.go",
     ],
+    # Its tests read the module (testcheckout) and run the declared go's `go tool dist list`. They
+    # read the tree of the files declared here (source_tree): the module's every file
+    # (packages/envoy:tree), the module notes and the workspace and module files (//:go_work), so
+    # they run in the sandbox and Bazel can reuse their result.
     data = [
         # The tests of the repository (-dispatch-root) read the module notes, walk packages/envoy
         # through Set.Packages, reading packages/envoy/go.mod's ignore lines and each Go file's
@@ -31,10 +35,9 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":tables"],
-    # Its tests read the checkout (testcheckout) and run the host go tool dist list.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tools = [
+        "go",
+        "source_tree",
     ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/architecture/notes",

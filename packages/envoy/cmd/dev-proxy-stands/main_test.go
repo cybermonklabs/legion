@@ -23,7 +23,7 @@ func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 // buildStands builds the command and returns its path.
 func buildStands(t *testing.T) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "dev-airlock-stands"})
+	return cmdtest.Build(t, "dev-airlock-stands")
 }
 
 // recordsOf reads one stand's recording route. Its one bound is the test binary's deadline

@@ -1,9 +1,10 @@
 import { parseArgs } from "node:util";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "../../../packages/contracts/src/dispatch-api";
 import { bodyForText } from "../../../packages/envoy-client/src/excerpt";
+import { liveSocketURL, SCRIPT_WEB_BUILD } from "./live-socket";
 
 const USAGE =
-  "usage: bun scripts/e2e/lib/dispatch-live-events.ts --url <dispatch> [--bearer-file <file> | --cookie-file <file> | --user <email>] [--since <id> | --from-whoami [--subscribe-after <s>]] [--until <substring>] [--timeout <s>]";
+  "usage: bun scripts/e2e/lib/dispatch-live-events.ts --url <dispatch> [--bearer-file <file> | --cookie-file <file> | --user <email>] [--web-build <build>] [--since <id> | --from-whoami [--subscribe-after <s>]] [--until <substring>] [--timeout <s>]";
 const SERVICE_RESTART = 1012;
 const BASE_RECONNECT_DELAY_MS = 1_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
@@ -18,6 +19,7 @@ interface ArgumentValues {
   readonly until?: string;
   readonly url?: string;
   readonly user?: string;
+  readonly "web-build"?: string;
 }
 
 interface Options {
@@ -30,6 +32,7 @@ interface Options {
   readonly timeoutMs: number;
   readonly until: string | undefined;
   readonly url: URL;
+  readonly webBuild: string | undefined;
 }
 
 interface EventsStart {
@@ -92,6 +95,7 @@ async function optionsFrom(argv: readonly string[]): Promise<Options> {
         until: { type: "string" },
         url: { type: "string" },
         user: { type: "string" },
+        "web-build": { type: "string" },
       },
       strict: true,
     }).values as ArgumentValues;
@@ -155,6 +159,12 @@ async function optionsFrom(argv: readonly string[]): Promise<Options> {
     timeoutMs: timeoutSeconds * 1_000,
     until: values.until,
     url,
+    webBuild:
+      values["web-build"] === undefined
+        ? bearerFile === undefined
+          ? SCRIPT_WEB_BUILD
+          : undefined
+        : required(values["web-build"], "--web-build"),
   };
 }
 
@@ -282,8 +292,7 @@ function write(line: object): void {
 }
 
 async function watch(options: Options): Promise<boolean> {
-  const socketURL = new URL("/ws/live", options.url);
-  socketURL.protocol = options.url.protocol === "https:" ? "wss:" : "ws:";
+  const socketURL = liveSocketURL(options.url, options.webBuild);
   const done = Promise.withResolvers<boolean>();
   let attempt = 0;
   let cursor = options.since;

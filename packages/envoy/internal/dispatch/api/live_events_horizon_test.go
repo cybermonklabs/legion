@@ -328,7 +328,7 @@ func TestALiveSubscriptionIsSentAnEventWhileTransactionsThatWriteNoEventAreOpen(
 }
 
 // TestAnEventsSubscriptionOnARelayStillOnAReplacedLogWaitsForItsReset: after the log is reset
-// (e2e/seed.ts deletes its rows and restarts its ids between browser scenarios) the relay keeps the
+// (e2e/reset.ts deletes its rows and restarts its ids between browser scenarios) the relay keeps the
 // old log's cursor until its reset check has run, on the next read a notification or a subscriber
 // wakes, so a
 // subscription can take its relay subscription in between, on a published cursor above the new
@@ -919,7 +919,7 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	expectEventsInOrder(t, client, "events", open, committed)
 	_ = client.conn.Close()
 	server.Close()
-	waitReturned(t, "every goroutine of the second process's relay to return after the socket closed", &relay.running)
+	testwait.Returns(t, "every goroutine of the second process's relay to return after the socket closed", relay.running.Wait)
 	if read := readSince(); read > logSize/10 {
 		t.Fatalf("the relay's first start read %d rows of events on a log of %d events while an event insert from before boot was open, want at most %d: it read the whole log, not above the persisted horizon", read, logSize, logSize/10)
 	}

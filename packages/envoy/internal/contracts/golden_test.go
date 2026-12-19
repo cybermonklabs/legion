@@ -29,6 +29,8 @@ func TestGithubEnvelopeGoldens(t *testing.T) {
 		{name: "pull-request-opened-dotted-repository", event: "pull_request"},
 		{name: "pull-request-synchronize", event: "pull_request"},
 		{name: "pull-request-closed-merged", event: "pull_request"},
+		// A pull request that left the merge queue, with GitHub's reason for it.
+		{name: "pull-request-dequeued", event: "pull_request"},
 		{name: "issue-comment-created", event: "issue_comment"},
 		{name: "issue-comment-pr-created", event: "issue_comment"},
 		{name: "issue-comment-pr-legion-footer", event: "issue_comment"},

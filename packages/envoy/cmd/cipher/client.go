@@ -38,6 +38,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/serverwait"
@@ -136,6 +137,12 @@ func (c *client) route(path string) string { return c.baseURL.Raw() + path }
 // for the spacing of its reads of that set: enroll --pod waits it out (podOutages), and renew
 // waits at least it before its next renewal (renewLoop). It is a span this client reads and prints
 // itself, which no credential the address carries can fill, so it is read whatever the address.
+//
+// bound is the lifetime a GRANT_REQUIRES_LIFETIME refusal names (cipherclient.LifetimeBound),
+// which errors.As reads through Unwrap, and nil for every other answer and for that refusal from a
+// broker from before max_lifetime_seconds. It is a number of seconds, which no credential the
+// address carries can fill either, and nothing this command prints reads it, so the refusal
+// prints as it did before the broker named it.
 type apiError struct {
 	Status     int
 	Code       string
@@ -146,6 +153,7 @@ type apiError struct {
 	// withheld is whether the answer came from an address that is not clean, so that none of
 	// its text prints: the decision doStatus made, read by Error and podRefusal.
 	withheld bool
+	bound    *cipherclient.LifetimeBoundError
 }
 
 // maxRetryAfter caps the wait a 503's Retry-After asks for (apiError.RetryAfter), as the broker's
@@ -183,6 +191,15 @@ func (e *apiError) Error() string {
 // (a redirect) holds no broker text, and says nothing.
 func (e *apiError) says(phrase string) bool {
 	return e.said != nil && strings.Contains(*e.said, phrase)
+}
+
+// Unwrap is the lifetime bound this refusal names (bound), so a caller reads it with errors.As,
+// and nil where it names none.
+func (e *apiError) Unwrap() error {
+	if e.bound == nil {
+		return nil
+	}
+	return e.bound
 }
 
 // enrollmentEnded reports whether this refusal is the broker's answer to a proof naming an
@@ -288,6 +305,7 @@ func (c *client) doStatus(ctx context.Context, method, url string, body []byte, 
 			RetryAfter: retryAfter,
 			said:       &envelope.Error,
 			withheld:   !c.baseURL.Clean(),
+			bound:      cipherclient.LifetimeBound(data),
 		}
 	}
 	return resp.StatusCode, data, nil
@@ -800,11 +818,12 @@ type OperatorGrant struct {
 	Enrollment OperatorGrantEnrollment `json:"enrollment"`
 	Names      []string                `json:"names"`
 	Approver   *string                 `json:"approver"`
-	// DecidedBy is who decided the request this grant rests on: the approving person's own
-	// login, or "judge:<model id>" where the model judge approved it in that person's stead.
-	// Null for an automatic grant, which nobody decided. It differs from Approver for a judged
-	// grant alone, which records the record's own approver — the secret's owner, or anyone —
-	// and that is what makes the two worth printing side by side.
+	// DecidedBy names who decided the request: the approving person's login, or
+	// "judge:<model id>" for the model judge. For a human group approval, Approver is
+	// the group and DecidedBy is the deciding member. For a judged grant, Approver
+	// remains the record's approver (the secret's owner, or anyone for a shared
+	// secret), while DecidedBy names the judge. Both are null for an automatic grant,
+	// which nobody decided.
 	DecidedBy *string    `json:"decided_by"`
 	ExpiresAt *time.Time `json:"expires_at"`
 	CreatedAt time.Time  `json:"created_at"`
@@ -815,8 +834,10 @@ type OperatorGrants struct {
 	Grants []OperatorGrant `json:"grants"`
 }
 
-// OperatorGrants lists the live grants of the calling machine login's operator's sessions and those
-// the operator approved, as Dispatch's Live grants page lists them, with the raw body for --json.
+// OperatorGrants lists the calling machine login's operator's grants as Dispatch's Live grants page
+// lists them: each live grant whose recorded approver is the operator or a group that lists the
+// operator, and each live grant of a session that acts for the operator now. It also returns the
+// raw body for --json.
 func (c *client) OperatorGrants(ctx context.Context, signer proofSigner) (OperatorGrants, []byte, error) {
 	raw, err := c.doProof(ctx, signer, http.MethodGet, "/v1/operator/grants", nil)
 	if err != nil {

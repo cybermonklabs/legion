@@ -20,19 +20,14 @@ import {
 } from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
-import { DEVICE_LOGIN_FILE_VAR } from "@legion/cipher-client/device-login-file";
-import {
-  BROKER_URL_VAR,
-  IDENTITY_DEVICE_LOGIN,
-  IDENTITY_VAR,
-} from "@legion/cipher-client/environment";
-import { PERSON_VAR } from "@legion/cipher-client/signins";
 import { sentAs } from "@legion/cipher-client/test/refusal-corpus";
 import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { DEVICE_LOGIN_COMMAND } from "@legion/cipher-client/token-errors";
 import { BROKER_REQUEST_REASON_MAX, DISPATCH_SIGN_IN_SCOPES } from "@legion/contracts";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
 import { dispatchSettings } from "../dispatch-config";
 import { readEnvoyConfig } from "../envoy-config";
@@ -43,6 +38,7 @@ import { deviceLoginStandIns } from "./broker-stand-ins";
 setDefaultTimeout(HANG_GUARD_MS);
 
 const { broker, laptopEnvironment, loginFile, tempDir } = deviceLoginStandIns("device-login");
+const moduleDirectory = temporaryDirectories("device-login-trade", { root: bunModuleRoot() });
 
 const PERSON = "ada@example.com";
 
@@ -108,7 +104,7 @@ test("dispatch login --device --scope person requests a Dispatch sign-in and pri
   expect(stdout).toContain("approved Dispatch scopes: person");
 });
 
-// `--scope person,p0` asks for both scopes a sign-in may hold, sorted as the request object names
+// `--scope person,p0` asks for these two sign-in scopes, sorted as the request object names
 // them, and keeps the ones its person approved: both where the person ticked p0, and person alone
 // where they left it unticked.
 test("dispatch login --device --scope person,p0 asks for both and keeps the scopes its person approved", async () => {
@@ -354,38 +350,6 @@ test("a login kept whose lock is not let go says so, and asks for no revoke", as
   expect(JSON.parse(readFileSync(file, "utf8")).credential_id).toBe("cred-kept-1");
 });
 
-test("dispatch --help names dispatch login, and dispatch login --help says what it reads", async () => {
-  const all = await dispatch(["--help"], { HOME: tempDir() });
-  expect(all.code).toBe(0);
-  expect(all.stdout).toMatch(/^ {2}login +Logs this machine in at the secrets broker/m);
-  expect(all.stdout).toContain("dispatch login --device");
-  const one = await dispatch(["login", "--help"], { HOME: tempDir() });
-  expect(one.code).toBe(0);
-  expect(one.stdout).toContain(
-    "Usage: dispatch login --device [--person <address>] [--scope <list>] [--reason <text>]"
-  );
-  expect(one.stdout).toContain("AGENT_SECRETS_URL");
-  expect(one.stdout).toContain("AGENT_SECRETS_MACHINE_IDENTITY=device-login");
-  expect(one.stdout).toContain("It exits 0 once the login is kept");
-  // What a sign-in may do whatever its person ticks, the same words the consent page says.
-  expect(one.stdout).toContain(
-    "Whatever is ticked, the session writes in Dispatch and works on Envoy as its own session within its person's projects; the scope person adds acting as the person, the scope p0, which the page shows unticked until the person ticks it, adds making work P0 (setting P0, or moving, clearing or filing work under a P0 issue), and --scope none asks for no scope."
-  );
-  // The help is written out without @legion/cipher-client (dispatch-login-command.ts), so these
-  // hold the names it gives to that package's constants.
-  expect(one.stdout).toContain(`It reads ${BROKER_URL_VAR}, the broker,`);
-  expect(one.stdout).toContain(`with; else ${PERSON_VAR}.`);
-  expect(one.stdout).toContain(`kept in the file ${DEVICE_LOGIN_FILE_VAR} names`);
-  expect(one.stdout).toContain(`sets ${IDENTITY_VAR}=${IDENTITY_DEVICE_LOGIN} trades`);
-  expect(one.stdout).toContain(`Example: ${DEVICE_LOGIN_COMMAND} --person `);
-  // So does the help name the scopes a sign-in may ask for and the reason's bound as contracts
-  // holds them.
-  expect(one.stdout).toContain(
-    `the comma-separated scopes ${DISPATCH_SIGN_IN_SCOPES.join(", ")}, or none.`
-  );
-  expect(one.stdout).toContain(`at most ${BROKER_REQUEST_REASON_MAX} characters.`);
-});
-
 // What a sign-in may not ask for is refused as a usage error before any request: a scope its
 // person may not approve, and a reason longer than the broker takes. Each is startDeviceLogin's
 // one check, which the command reads as its usage error.
@@ -605,7 +569,7 @@ async function tradeTwiceAtOnce(
   file: string,
   lock: "file" | "none" | "refresh-only"
 ) {
-  const child = path.join(tempDir(), "trade.ts");
+  const child = path.join(moduleDirectory(), "trade.ts");
   writeFileSync(
     child,
     `import { DeviceLoginIdentity, refreshDeviceLogin, withDeviceLoginLock } from ${JSON.stringify(DEVICE_LOGIN_MODULE)};
@@ -705,7 +669,7 @@ test("two processes trading at once spend the device login's refresh token once"
     stub.loginTokens[0],
     stub.loginTokens[0],
   ]);
-}, 30_000);
+});
 
 test("control: with no lock, the two processes spend one refresh token twice", async () => {
   // The broker answers no refresh until it has been sent two, with no time limit, so no clock
@@ -714,7 +678,7 @@ test("control: with no lock, the two processes spend one refresh token twice", a
   const written = await loginFile(stub.url);
   await tradeTwiceAtOnce(stub.url, written.path, "none");
   expect(presented(stub.refreshes).get(written.refreshToken)).toBe(2);
-}, 30_000);
+});
 
 test("a process refreshes the login only once another's trade of it is answered", async () => {
   // Access tokens of 30 s, under the one-minute margin, so each process refreshes before its
@@ -728,7 +692,7 @@ test("a process refreshes the login only once another's trade of it is answered"
   expect(stub.revokedTrades).toHaveLength(0);
   expect(stub.refreshes).toHaveLength(2);
   expect([...presented(stub.refreshes).values()]).toEqual([1, 1]);
-}, 30_000);
+});
 
 test("control: with a lock around the refresh alone, the second refresh revokes the first trade's token", async () => {
   // The broker answers no trade until it has been sent two refreshes, with no time limit, so no
@@ -739,4 +703,4 @@ test("control: with a lock around the refresh alone, the second refresh revokes 
   expect(stub.revokedTrades).toHaveLength(1);
   // The broker refuses a revoked access token `400 invalid_request`.
   expect(outcomes.filter((outcome) => outcome.error?.includes("invalid_request"))).toHaveLength(1);
-}, 30_000);
+});

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // seedClosedBootRepair leaves the older-release condition shared by the boot repair tests.
@@ -70,14 +70,14 @@ func seedClosedBootRepair(t *testing.T, ctx context.Context, database *store.Sto
 // naming that close's actor, and logs its counts.
 func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	broker, ask := seedClosedBootRepair(t, ctx, database)
 	issueKey := "TEST-1"
 	closer := model.Actor{Kind: "user", ID: "alice"}
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
 	repairIssueAsks(ctx, api.Deps{Store: database, Docs: documents, Events: broker}, issueAskRepairBootTimeout)
@@ -102,7 +102,7 @@ func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
 func TestRepairIssueAsksAtBootLogsNoDocumentText(t *testing.T) {
 	// Not parallel: it replaces the default logger with logtest.SetDefault.
 	const address = "person-7@example.com"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	broker, ask := seedClosedBootRepair(t, ctx, database)
 	var document string
@@ -348,7 +348,7 @@ func (p *dispatchProcess) withdrawnSpecUnderTheRoot(t *testing.T, title, spec st
 // stay withdrawn.
 func reopenAsAnOlderRelease(t *testing.T, database *store.Store, issue string, actor model.Actor) {
 	t.Helper()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the reopen of %s: %v", issue, err)

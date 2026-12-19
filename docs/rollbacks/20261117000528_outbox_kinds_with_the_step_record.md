@@ -1,5 +1,3 @@
-20261117000528_outbox_kinds_with_the_step_record writes the outbox's kind check again with `step_record` added to the role-holders publication's list and touches none of the six either, so the block holds over it, and a rollback to a release before it takes the steps of its own section, [Rolling back the release that records each step](#rolling-back-the-release-that-records-each-step).
-
 # Rolling back the release that records each step
 
 This release adds one outbox kind, `step_record`, the tables `step_starts` and `step_starts_rollback`, and the function `step_run_witness`; its migration `20261117000528_outbox_kinds_with_the_step_record` adds the kind's name to the outbox's kind check (`outbox_kind_check`).
@@ -25,66 +23,10 @@ The kind check keeps the name after the rollback, and the rollback needs no stat
 The tables `step_starts` and `step_starts_rollback` and the function `step_run_witness` (`20261117004117_step_starts`) stay in place: an earlier release names none of them in a statement, so that release boots with them and their rows there.
 `step_starts` holds the count of the starts of each step of each issue, which carries a record's id from the step's start to its end (`StepID` in `internal/workflow/steps.go`), and the mark that gives each run one end.
 An earlier release starts and ends steps and counts none of them, so the rollback keeps in `step_starts_rollback` what the roll forward needs to tell the runs this release counted from the ones it did not: for each issue with a row in `step_starts`, its tree, its witness (`step_run_witness`) and the moment of the rollback.
-Where the rollback also crosses the following releases, run their ways back before this block, each where the rollback requires it.
-Newest means the newest to reach main, not the largest migration stamp.
-Run the required ways back in this order, the release that reached main last first, whatever its migration stamps:
-
-1. `20261206031656_next_change_follows_repo.up.sql` ([its rollback page](20261206031656_next_change_follows_repo.md)).
-
-2. `20261204192929_pull_requests_by_repository_and_number.up.sql` ([its rollback page](20261204192929_pull_requests_by_repository_and_number.md#rolling-back-the-release-that-keys-each-pull-request-by-its-repository-and-number)).
-
-3. `20261208143936_step_commits.up.sql` ([Rolling back the release that names the commits of each step's run](20261208143936_step_commits.md#rolling-back-the-release-that-names-the-commits-of-each-steps-run)), where the rollback requires it.
-
-4. [The status-write-ids conversion](20261207052802_status_write_ids.md#rolling-back-the-release-that-keeps-the-identities-of-a-next-changes-writes), where recorded and absent from the destination release.
-   Run it for each project that rolls back, with its daemon stopped and its key substituted for `<PROJECT>`.
-
-5. `20261206053940_sign_off_wake.up.sql` ([its rollback page](20261206053940_sign_off_wake.md)), the last paragraph of that header.
-
-6. [The release that marks a release's claims by their tokens](20261203182606_release_suspends_claims.md#rolling-back-the-release-that-marks-a-releases-claims-by-their-tokens).
-
-7. [The release that keys a pod resume by its claim](20261203182604_pod_resume_claim.md#rolling-back-the-release-that-keys-a-pod-resume-by-its-claim).
-
-8. [The release that marks a claim's step suspension and records a delivery's agent](20261203131223_step_suspension_and_delivery_agent.md#rolling-back-the-release-that-marks-a-claims-step-suspension-and-records-a-deliverys-agent).
-
-9. [The release that keeps a production check for each merge](20261207001429_production_check_of_each_merge.md#rolling-back-the-release-that-keeps-a-production-check-for-each-merge).
-
-10. [The release that holds a claim to its failed launches within the hour](20261205212853_claim_launch_failure_times.md#rolling-back-the-release-that-holds-a-claim-to-its-failed-launches-within-the-hour).
-
-11. `20261205174728_release_cyber_policy_holds.up.sql` ([its rollback page](20261205174728_release_cyber_policy_holds.md)), which deletes that version's row alone.
-
-12. `20261205154717_claim_starting_since.up.sql` ([its rollback page](20261205154717_claim_starting_since.md)).
-
-13. [The release that keeps the cap's prompt for its agent](20261204085751_cap_prompt.md#rolling-back-the-release-that-keeps-the-caps-prompt-for-its-agent), which deletes queued `cap_prompt` rows, then that kind's row of `outbox_kinds`, then its version row.
-
-14. [The release that clears stacked merge snapshots](20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots).
-
-15. [The release that reads the tree's run](20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run).
-
-16. `20261204000300_delivery_branch.up.sql` ([its rollback page](20261204000300_delivery_branch.md)).
-
-17. `20261204000201_waited_starts.up.sql` ([its rollback page](20261204000201_waited_starts.md)).
-
-18. `20261204000200_step_wait.up.sql` ([its rollback page](20261204000200_step_wait.md)).
-
-19. `20261204000100_task_held.up.sql` ([its rollback page](20261204000100_task_held.md)).
-
-20. [The release that records the agent of a claim's session](20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session).
-
-21. [The release that keys a phases row by its step](20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step).
-
-The witness reads the implementer's pass from one phases row, in a subquery that takes at most one row, and while that key stands the implementer of every issue with plan rows has two rows once its retro is entered: its step's row and its retro's, at place 0.
-So on almost every database that ran that release the `insert` below fails with `more than one row returned by a subquery used as an expression` (SQLSTATE 21000) and keeps no witness.
-A wrong order fails loudly and keeps nothing; run that way back, then this block again.
-`20261204000400_tree_run` writes `step_run_witness` again to read the tree's run, and its way back writes back this release's function, which the roll forward reads.
-Run this with every daemon of the database stopped, before the earlier image is pinned, and before the block of any older release, each in its file of [`docs/rollbacks/`](README.md) or in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses), which can drop the phase entries the witness reads:
-
-```sql
-insert into step_starts_rollback (issue, tree, witness, taken_at)
-select key, tree, step_run_witness(key, tree), now() from issues
-where key in (select issue from step_starts)
-on conflict (issue) do nothing;
-delete from schema_version where version = 20261117064152;
-```
+Run the way back in the header of `20261117064152_step_starts_roll_forward.up.sql` with every daemon of the database stopped, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
+It runs after each newer migration's way back, including the phase step key's, which folds each role's phases rows to one before the witness reads them.
+The tree run's way back restores the witness function this release reads.
+A wrong order fails loudly and keeps no witness; run the preceding way back, then this one again.
 
 The `insert` keeps, for each issue with a counted step, the moment of the rollback and what this release ends or starts a step on (`step_run_witness`, whose definition and reasons stand in the header of `20261117004117_step_starts`): the phase the issue stands in, its generation, its implementer's pass, the phase entry of each of its roles, the generation of its tree's root, and whether that root lingers.
 A second run before any roll forward keeps what the first kept.
@@ -104,7 +46,7 @@ What the rollback costs is the record of each step that both starts and ends und
 
 **Every daemon sharing the database moves together.**
 Several projects' daemons can share one database ([Daemon-launched controller](../kubernetes.md#daemon-launched-controller), step 3), and `step_starts`, `step_starts_rollback` and `schema_version` are one table each for all of them.
-The block above witnesses every project's issues with a row in `step_starts`, and its `delete` re-arms `20261117064152_step_starts_roll_forward` for the whole database, so the next daemon of that database to boot on this release applies the roll forward to every project's rows and then deletes every witness.
+The way back in the header of `20261117064152_step_starts_roll_forward.up.sql` witnesses every project's issues with a row in `step_starts`, and its `delete` re-arms that migration for the whole database, so the next daemon of that database to boot on this release applies the roll forward to every project's rows and then deletes every witness.
 A daemon left on this release while another rolls back would read the other project's witnesses as its own: it would end a run of its own that started after the rollback at the moment of that rollback, before its own start, and a later end would land on an earlier record's id.
 No statement can scope the roll forward to one project, since the database records each migration once.
-Roll back and roll forward every daemon of one database in the same change, and run the block above only when all of them are stopped.
+Roll back and roll forward every daemon of one database in the same change, and run that way back only when all of them are stopped.

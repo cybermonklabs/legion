@@ -1,7 +1,9 @@
+import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { EDITOR_SELECTOR } from "../doc/editor-attributes";
+import { usePlacementReports } from "./margin-context";
 import type { MarkPlacement } from "./useMarginItems";
 
 /** The room between two cards one region of the margin stacks, in pixels. */
@@ -42,7 +44,7 @@ export interface CardStack {
 
 /** A drawn anchor's offset inside its editor, independent of the editor and margin origins. */
 interface MeasuredAnchor {
-  element: HTMLElement;
+  element: Element;
   editor: HTMLElement;
   offset: number;
   pos: number;
@@ -55,12 +57,18 @@ interface MeasuredAnchor {
  * (`CARD_GAP`) below the preceding card. A card with no placement yet stacks below the card
  * before it, and one whose anchor is not drawn wants its report's own `top`.
  *
- * A placement pass runs after every commit, and while the region is drawn it reads the region's
- * current origin. An anchor drawn inside a document editor is read again only when its element,
- * its editor or its reported `pos`/`top` changes. Otherwise the pass keeps its offset inside the
- * editor and adds the editor's current top, so moving the editor or the region still moves the
- * card. The offset is kept so that a remote character reads at most one block box for each
- * card (R3).
+ * A card is placed by the element `elementOf` gives it, or, where folds hide that element, by
+ * the element's outermost ancestor-or-self that a fold hides (`foldAnchor`), so that no box read
+ * lays out what a fold hides. A placement pass runs after every commit and at each editor
+ * placement report, including a report that keeps the margin's placements unchanged. While the
+ * region is drawn, the pass reads its current origin. An anchor drawn inside a document editor,
+ * the element that places its card, is read again only when that element, its editor or its
+ * reported `pos`/`top` changes; a fold that closes or opens over a strict ancestor of the card's
+ * element changes the element that places it, and one that closes or opens over the element
+ * itself moves its reported `top`, so its box is read again in either case. Otherwise the pass
+ * keeps its offset inside the editor and adds the editor's current top, so moving the editor or
+ * the region still moves the card. The offset is kept so that a remote character reads at most
+ * one block box for each card (R3).
  *
  * Existing cards keep their last drawn heights during a placement pass: Markdown layout effects
  * can replace portal text before a nested commit restores it, so that pass can see intermediate
@@ -78,6 +86,7 @@ export function useCardStack<Card>(
   elementOf: (card: Card) => HTMLElement | null
 ): CardStack {
   const region = useRef<HTMLElement | null>(null);
+  const listenToReports = usePlacementReports();
   const boxes = useRef(new Map<string, HTMLDivElement>());
   const heights = useRef(new Map<string, number>());
   const wanted = useRef(new Map<string, number | undefined>());
@@ -103,7 +112,8 @@ export function useCardStack<Card>(
     });
     setHeight(bottom);
   }, []);
-  useLayoutEffect(() => {
+  const place = useRef(() => {});
+  const placeCards = () => {
     const next = new Map<string, number | undefined>();
     const nextAnchors = new Map<string, MeasuredAnchor>();
     let changed = false;
@@ -117,10 +127,11 @@ export function useCardStack<Card>(
         const placement = placementOf(card);
         let want: number | undefined;
         if (placement !== undefined) {
-          const element = elementOf(card);
-          if (element === null) {
+          const drawn = elementOf(card);
+          if (drawn === null) {
             want = placement.top;
           } else {
+            const element = foldAnchor(drawn);
             const editor = element.closest<HTMLElement>(EDITOR_SELECTOR);
             if (editor === null) {
               want = element.getBoundingClientRect().top - origin;
@@ -166,7 +177,12 @@ export function useCardStack<Card>(
     for (const key of refs.current.keys()) {
       if (!wanted.current.has(key)) refs.current.delete(key);
     }
+  };
+  useLayoutEffect(() => {
+    place.current = placeCards;
+    place.current();
   });
+  useLayoutEffect(() => listenToReports(() => place.current()), [listenToReports]);
   useLayoutEffect(() => {
     const sizes = new ResizeObserver(() => {
       let changed = false;

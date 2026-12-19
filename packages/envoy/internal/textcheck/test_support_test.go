@@ -103,6 +103,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryNamedMain,
+		entry:  "cmd/dispatch-freeze-test",
+		reason: "Drives real-server HNSW freeze scenarios, seed measurements and wrong-build controls.",
+	},
+	{
+		kind:   entryNamedMain,
 		entry:  "internal/dispatch/store/cmd/connections",
 		reason: "Computes CI's Postgres connection budget for .github/scripts/pg-connection-ceiling.sh.",
 	},
@@ -132,6 +137,16 @@ var envoySupportList = []supportListEntry{
 		reason: "Runs the independent check of stored Legion facts against production's database after a deploy.",
 	},
 	{
+		kind:   entryNamedMain,
+		entry:  "internal/testnats/cmd/fixturebuckets",
+		reason: "Provisions the copied KV buckets on a test or local-stack NATS server.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "internal/testnats/cmd/refillrig",
+		reason: "Seeds and recreates KV buckets on a fixture NATS server for the refill e2e rig.",
+	},
+	{
 		kind:   entryKeptImport,
 		entry:  "internal/dispatch/docs/testhooks.go",
 		target: "internal/dispatch/pmdoc/pmdoctest/crafted",
@@ -146,7 +161,7 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/answerswindow",
 	"internal/dispatch/testlimits",
 	"internal/dispatch/horizontest",
-	"internal/dispatch/githubapp/githubapptest",
+	"internal/githubtest",
 	"internal/dispatch/legion/legiontest",
 	"internal/dispatch/api/apitest",
 	"internal/dispatch/pmdoc/pmdoctest/crafted",

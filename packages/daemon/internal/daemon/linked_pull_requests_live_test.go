@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -31,15 +32,23 @@ import (
 // release adds to main's: the rekey of pull_requests by repository and number
 // (20261204192929_pull_requests_by_repository_and_number.up.sql) and the repository of the merge
 // an issue's next change follows (20261206031656_next_change_follows_repo.up.sql).
+// dropOutboxKindsMigration (20261207062440_drop_outbox_kinds.up.sql) drops the table outbox_kinds,
+// which the rekey inserts its two outbox kinds into. It merged after the rekey, so no store of a
+// release before the rekey holds it.
 const (
 	pullRequestRekeyMigration      = 20261204192929
 	nextChangeFollowsRepoMigration = 20261206031656
+	dropOutboxKindsMigration       = 20261207062440
 )
 
 // migrateBeforePullRequestRekey migrates st as main's daemon left it: through every embedded
-// migration but pullRequestRekeyMigration and nextChangeFollowsRepoMigration, so the store keeps
-// pull_requests keyed by the issue and the branch and has no issues.next_change_follows_repo, and
-// the daemon's boot upgrades it by applying the two, whose versions schema_version does not record.
+// migration but pullRequestRekeyMigration, nextChangeFollowsRepoMigration and
+// dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
+// has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips
+// stepRunsMigration, legacyReviewerRunsMigration and generationBoundsMigration: main before the
+// step runs merged held none of them, the step-run fill reads pull_requests.merged_as_own, which the
+// rekey adds, and the generation bounds check a column the step runs add. The daemon's boot applies
+// all six in version order, whose versions schema_version does not record.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
@@ -54,7 +63,8 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	widened := false
 	for _, migration := range all {
 		switch migration.Version {
-		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration:
+		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
+			legacyReviewerRunsMigration, generationBoundsMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -210,11 +220,11 @@ func TestAClosedIssueIsNotReopenedByItsLinks(t *testing.T) {
 		func(r *stepRecordsRig, created createdIssue, _ string) bool {
 			linked := r.linkInDispatch(r.linkedNumber(), map[string]any{"status": "done"})
 			if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				if err := r.records.PutIssue(ctx, tx, record.Issue{
+				if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 					Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 					Title: r.title, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done",
 					Rank: created.Rank, LastDispatchSeq: linked.LastSeq, HandedOver: true,
-				}); err != nil {
+				}, phase.Done); err != nil {
 					return err
 				}
 				pr := stepRecordsPullRequest(r.key, r.number)
@@ -270,7 +280,7 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 			r.github.closedUnmerged(r.number)
 			approved := 1
 			if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				if err := r.records.PutIssue(ctx, tx, record.Issue{
+				if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 					Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 					Title: r.title, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 					Rank: created.Rank, LastDispatchSeq: created.LastSeq, HandedOver: true,
