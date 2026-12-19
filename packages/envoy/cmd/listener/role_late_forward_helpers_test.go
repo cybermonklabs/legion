@@ -187,14 +187,22 @@ func withdrawLateForwardTo(t *testing.T, rig *crashRig, a, b, role, message stri
 	return lateWithdrawal{body: body, eventID: failure.EventID, seq: forward.seq}
 }
 
-// withdrawalMarks is how many withdrawal marks of eventID role's default kept lane holds
-// (isWithdrawnFrame), of every event where eventID is empty.
+// withdrawalMarks is how many withdrawals of eventID role holds, of every event where eventID is
+// empty: a late frame's marks on its default kept lane (legacyWithdrawalMarks) and a prompt
+// frame's index facts (promptWithdrawalFacts).
 func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
+	t.Helper()
+	return legacyWithdrawalMarks(t, rig, role, eventID) + promptWithdrawalFacts(t, rig, role, eventID)
+}
+
+// legacyWithdrawalMarks is how many withdrawal marks of eventID role's default kept lane holds
+// (isWithdrawnFrame), of every event where eventID is empty.
+func legacyWithdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
 	t.Helper()
 	return withdrawalMarksOn(t, rig, keptLane{role: role}, eventID)
 }
 
-// withdrawalMarksOn is withdrawalMarks of lane, one of a role's kept lanes.
+// withdrawalMarksOn is legacyWithdrawalMarks of lane, one of a role's kept lanes.
 func withdrawalMarksOn(t *testing.T, rig *crashRig, lane keptLane, eventID string) int {
 	t.Helper()
 	return countStoredMatching(t, rig.harness.client, lane.subject(), func(stored bus.StoredMessage) bool {
@@ -204,6 +212,16 @@ func withdrawalMarksOn(t *testing.T, rig *crashRig, lane keptLane, eventID strin
 		}
 		item := frame.envelope()
 		return (eventID == "" || item.EventID == eventID) && isWithdrawnFrame(item.DedupeKey, stored.MsgID, lane.role)
+	})
+}
+
+// promptWithdrawalFacts is how many well-formed withdrawal index facts of eventID role's withdrawn
+// subtree holds (decodeWithdrawalRecord), of every event where eventID is empty.
+func promptWithdrawalFacts(t *testing.T, rig *crashRig, role, eventID string) int {
+	t.Helper()
+	return countStoredMatching(t, rig.harness.client, withdrawalIndexPrefix+role+".*", func(stored bus.StoredMessage) bool {
+		fact, err := decodeWithdrawalRecord(stored)
+		return err == nil && (eventID == "" || fact.EventID == eventID)
 	})
 }
 
