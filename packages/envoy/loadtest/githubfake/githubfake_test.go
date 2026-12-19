@@ -599,16 +599,10 @@ var unreadSites = map[string]string{
 		"names, off the API base; the fake lists no artifact and answers each download 404, so it names no storage",
 }
 
-// forwardedPaths are the functions of the server that send a path their caller gives, which the
-// reading of its code cannot read, with each path it can be.
-var forwardedPaths = map[string][]string{
-	// The GitHub proxy sends the path the web app asks for, which its pattern readable
-	// (githubapi/proxy.go) holds to these four reads.
-	"internal/dispatch/githubapi.proxyREST": {
-		"/repos/acme/widgets/pulls/7", "/repos/acme/widgets/issues/7", "/repos/acme/widgets/commits/" + headSHA + "/check-runs",
-		"/repos/acme/widgets/actions/runs?head_sha=" + headSHA,
-	},
-}
+// proxyREST is the function of the server that sends the path the web app asks for, which the
+// reading of its code cannot read: its paths are the reads the proxy's pattern allows
+// (serverReading.proxyReads).
+const proxyREST = "internal/dispatch/githubapi.proxyREST"
 
 // serverRequest is one request the server's code sends, made concrete: its method, a path of the
 // path the code makes with each segment it fills at run time 7, and the places that make it.
@@ -617,9 +611,9 @@ type serverRequest struct {
 }
 
 // serverRequests is each request the server's code sends to the fake's origin (servercode_test.go
-// reads them), with the paths of forwardedPaths for the functions it names. It fails t where the
-// reading met a request whose method or path it cannot read and no table names, and where a table
-// names a function the reading does not find.
+// reads them), with the proxy's reads for proxyREST. It fails t where the reading met a request
+// whose method or path it cannot read and no table names, where a table names a function the
+// reading does not find, and where proxyREST sends no request.
 func serverRequests(t *testing.T) []serverRequest {
 	t.Helper()
 	reading := readingOf(t)
@@ -646,9 +640,9 @@ func serverRequests(t *testing.T) []serverRequest {
 				seen[fn] = true
 				continue
 			}
-			if paths, ok := forwardedPaths[fn]; ok {
+			if fn == proxyREST {
 				seen[fn] = true
-				for _, path := range paths {
+				for _, path := range reading.proxyReads {
 					requests = append(requests, serverRequest{method: c.method, path: path, sites: s})
 				}
 				continue
@@ -664,10 +658,8 @@ func serverRequests(t *testing.T) []serverRequest {
 			t.Errorf("notTheAPIBase names %s, which sends no request the reading of the server's code finds", fn)
 		}
 	}
-	for fn := range forwardedPaths {
-		if !seen[fn] {
-			t.Errorf("forwardedPaths names %s, which sends no request the reading of the server's code finds", fn)
-		}
+	if !seen[proxyREST] || len(reading.proxyReads) == 0 {
+		t.Errorf("%s sends no request the reading of the server's code finds, or its pattern names no read (%v)", proxyREST, reading.proxyReads)
 	}
 	if len(requests) == 0 {
 		t.Fatal("UNKNOWN: the reading of the server's code found no request")

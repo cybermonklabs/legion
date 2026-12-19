@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp/syntax"
 	"slices"
 	"strconv"
 	"strings"
@@ -90,22 +91,125 @@ type local struct {
 
 // theServerCode is the reading of the server's code that every test of the binary shares, made
 // once: each request it sends, each site whose path it cannot read, each request whose method it
-// cannot read, and each place it makes a GraphQL query.
+// cannot read, each place it makes a GraphQL query, and each path the GitHub proxy forwards.
 var theServerCode = sync.OnceValue(func() serverReading {
 	code, err := readServerCode()
 	if err != nil {
 		return serverReading{err: err}
 	}
+	reads, err := proxyReads(code)
+	if err != nil {
+		return serverReading{err: err}
+	}
 	calls, unread, problems := serverCalls(code)
-	return serverReading{calls: calls, unread: unread, problems: problems, queries: serverQueries(code)}
+	return serverReading{calls: calls, unread: unread, problems: problems, queries: serverQueries(code), proxyReads: reads}
 })
 
+// proxyReads is a path of each read the GitHub proxy forwards, made from the proxy's own pattern,
+// readable (internal/dispatch/githubapi/proxy.go): one path for each way through the pattern's
+// alternatives, with the pattern's first two groups acme and widgets, its group checks the head
+// headSHA, and each number 7.
+func proxyReads(code *serverCode) ([]string, error) {
+	const proxyPackage, patternVar = "internal/dispatch/githubapi", "readable"
+	pkg := code.pkgs[code.module+"/"+proxyPackage]
+	if pkg == nil {
+		return nil, fmt.Errorf("the server's code holds no %s, whose pattern names the proxy's reads", proxyPackage)
+	}
+	decl, ok := pkg.values[patternVar]
+	call, isCall := decl.expr.(*ast.CallExpr)
+	if !ok || !isCall || len(call.Args) != 1 {
+		return nil, fmt.Errorf("%s declares no %s = regexp.MustCompile(<pattern>)", proxyPackage, patternVar)
+	}
+	literal, isLiteral := call.Args[0].(*ast.BasicLit)
+	if !isLiteral {
+		return nil, fmt.Errorf("%s's %s compiles no literal pattern", proxyPackage, patternVar)
+	}
+	pattern, err := strconv.Unquote(literal.Value)
+	if err != nil {
+		return nil, fmt.Errorf("unquote %s's %s: %w", proxyPackage, patternVar, err)
+	}
+	parsed, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s's %s %q: %w", proxyPackage, patternVar, pattern, err)
+	}
+	var reads []string
+	for _, path := range patternExamples(parsed, map[string]string{"1": "acme", "2": "widgets", "checks": headSHA}) {
+		reads = append(reads, "/"+path)
+	}
+	return reads, nil
+}
+
+// patternExamples is one string re matches for each way through its alternatives: a group's text
+// where groups names it, by its name or its number, and otherwise each literal, one character of
+// each class (7 where it holds digits, a where it holds lower-case letters), and each repeated
+// part as often as its least count, once where that is 0.
+func patternExamples(re *syntax.Regexp, groups map[string]string) []string {
+	switch re.Op {
+	case syntax.OpLiteral:
+		return []string{string(re.Rune)}
+	case syntax.OpCharClass:
+		for _, want := range []rune{'7', 'a'} {
+			for i := 0; i+1 < len(re.Rune); i += 2 {
+				if re.Rune[i] <= want && want <= re.Rune[i+1] {
+					return []string{string(want)}
+				}
+			}
+		}
+		return []string{string(re.Rune[0])}
+	case syntax.OpCapture:
+		if text, ok := groups[re.Name]; ok && re.Name != "" {
+			return []string{text}
+		}
+		if text, ok := groups[strconv.Itoa(re.Cap)]; ok {
+			return []string{text}
+		}
+		return patternExamples(re.Sub[0], groups)
+	case syntax.OpConcat:
+		examples := []string{""}
+		for _, sub := range re.Sub {
+			var next []string
+			for _, prefix := range examples {
+				for _, part := range patternExamples(sub, groups) {
+					next = append(next, prefix+part)
+				}
+			}
+			examples = next
+		}
+		return examples
+	case syntax.OpAlternate:
+		var examples []string
+		for _, sub := range re.Sub {
+			examples = append(examples, patternExamples(sub, groups)...)
+		}
+		return examples
+	case syntax.OpPlus, syntax.OpStar, syntax.OpQuest, syntax.OpRepeat:
+		count := 1
+		if re.Op == syntax.OpRepeat {
+			count = max(re.Min, 1)
+		}
+		examples := []string{""}
+		for range count {
+			var next []string
+			for _, prefix := range examples {
+				for _, part := range patternExamples(re.Sub[0], groups) {
+					next = append(next, prefix+part)
+				}
+			}
+			examples = next
+		}
+		return examples
+	default:
+		return []string{""}
+	}
+}
+
 type serverReading struct {
-	err      error
-	calls    []serverCall
-	unread   map[string][]string
-	problems []string
-	queries  []serverQuery
+	err        error
+	calls      []serverCall
+	unread     map[string][]string
+	problems   []string
+	queries    []serverQuery
+	proxyReads []string
 }
 
 // readingOf is the shared reading of the server's code, which t cannot run without.
