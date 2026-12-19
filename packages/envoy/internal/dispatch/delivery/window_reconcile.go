@@ -2228,39 +2228,47 @@ const windowChecksCausesSet = `
 // An insert still in flight takes the reason out when it commits (pull_request_window_checks_cause).
 // The reason replaces the pull request's other checks reasons, so only the read head's stands.
 func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo, number int, head string, held windowChecksTaken, failure string) error {
-	return r.pool.RunHolding(ctx, pgx.TxOptions{}, windowChecksHold(repo.full, number, head, true), func(tx pgx.Tx) error {
-		if held.found {
-			var unchanged bool
-			err := tx.QueryRow(ctx, windowChecksVersionLock, repo.full, number, head, held.version).Scan(&unchanged)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if !unchanged {
-				return nil
-			}
-			if _, err := tx.Exec(ctx, `
-				update pull_request_window_checks set unread = true
-				where repo = $1 and number = $2 and head_sha = $3 and not unread`, repo.full, number, head); err != nil {
-				return err
-			}
-		} else {
-			var inserted bool
-			if err := tx.QueryRow(ctx, `
-				select exists (select from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3)`,
-				repo.full, number, head).Scan(&inserted); err != nil {
-				return err
-			}
-			if inserted {
-				return nil
-			}
-		}
-		_, err := tx.Exec(ctx, windowChecksCausesSet,
-			repo.full, number, windowChecksCauseKey(head), windowChecksCauseKey(""), failure)
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
 		return err
-	})
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if held.found {
+		var unchanged bool
+		err := tx.QueryRow(ctx, windowChecksVersionLock, repo.full, number, head, held.version).Scan(&unchanged)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !unchanged {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `
+			update pull_request_window_checks set unread = true
+			where repo = $1 and number = $2 and head_sha = $3 and not unread`, repo.full, number, head); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `select from pull_request_window_facts where repo = $1 and number = $2 for update`, repo.full, number); err != nil {
+			return err
+		}
+		var inserted bool
+		if err := tx.QueryRow(ctx, `
+			select exists (select from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3)`,
+			repo.full, number, head).Scan(&inserted); err != nil {
+			return err
+		}
+		if inserted {
+			return nil
+		}
+	}
+	if _, err := tx.Exec(ctx, windowChecksCausesSet,
+		repo.full, number, windowChecksCauseKey(head), windowChecksCauseKey(""), failure); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // clearChecksReasons takes every checks reason, any head's, out of #number's facts row: a read of
