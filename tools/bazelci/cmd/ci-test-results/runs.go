@@ -338,11 +338,10 @@ func readCandidate(ctx context.Context, m *proofManifest, live bool, src *source
 	return c, nil
 }
 
-// runsRecorded joins each bound run attempt to the commit it claims and checks its route: a head
-// run is the pull request's own run or a one-job dispatch of the exact head, a base run a one-job
-// dispatch of the exact base or of the bound measurement commit whose sole parent is the base,
-// never a merge group, schedule, full, group or release run. Each counted job checked out the
-// tree of the run's commit and supplied an executed report of a declared suite.
+// runsRecorded joins each bound run attempt to the commit it claims and checks its route: each run
+// is a one-job dispatch of the exact head, of the exact base or of the bound measurement commit
+// whose sole parent is the base. Each counted job checked out the tree of the run's commit and
+// supplied an executed report of a declared suite.
 func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, reports []preparedReport, src *sourceRepo) ([]*runRecord, error) {
 	var runs []*runRecord
 	byRun := make(map[runKey]*runRecord)
@@ -358,7 +357,6 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 			return nil, fmt.Errorf("run %d attempt %d sources declare two head commits", s.RunID, s.Attempt)
 		}
 	}
-	slow := declaredSuites(m)
 	for _, r := range runs {
 		switch r.Commit {
 		case m.HeadSHA:
@@ -451,7 +449,7 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 		if !slices.Contains(r.Suites, suite) {
 			r.Suites = append(r.Suites, suite)
 		}
-		if _, ok := slow[suite]; !ok {
+		if !slices.ContainsFunc(m.Suites, func(s suiteInput) bool { return s.Suite == suite }) {
 			r.Problems = append(r.Problems, fmt.Sprintf("report %s comes from suite %s, which is not a declared suite", p.input.Name, suite))
 		}
 		if !slices.ContainsFunc(r.Checkouts, func(c checkoutRecord) bool { return c.JobID == p.source.JobID }) {
@@ -477,16 +475,7 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 		} else if r.Event != sel.EventName {
 			r.Problems = append(r.Problems, fmt.Sprintf("event-fields names event %s, the run is %s", sel.EventName, r.Event))
 		}
-		r.Problems = append(r.Problems, selectionProblems(m, r)...)
-		if r.Event == "pull_request" && r.Side == "head" {
-			info, err := src.commit(ctx, sel.SHA)
-			if err != nil {
-				return nil, err
-			}
-			if info.Tree != r.Tree {
-				r.Problems = append(r.Problems, "its pull request commit's tree is not the head's tree")
-			}
-		}
+		r.Problems = append(r.Problems, selectionProblems(r)...)
 		// The run's creation commit is the commit its event fields name: a dispatch's own commit, or
 		// a pull-request run's merge commit, whose ci.yaml the run read.
 		r.InputsCommit = sel.SHA
@@ -525,22 +514,11 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 	return runs, nil
 }
 
-// declaredSuites are the consumer's declared suites, each with its declared slow class.
-func declaredSuites(m *proofManifest) map[string]bool {
-	slow := make(map[string]bool)
-	for _, s := range m.Suites {
-		slow[s.Suite] = s.Slow
-	}
-	return slow
-}
-
-// selectionProblems are what a run's event fields and applied selection refuse in the route its
-// side takes. The selection must be the run's own: of its run, of its attempt or an earlier one,
-// since a re-run of failed jobs keeps the selection that an earlier attempt's targets job wrote,
-// and of the commit its event fields record, which on a pull-request run is the merge commit it
-// ran. A head run is the pull request's own run or a one-job dispatch, as the class each of its
-// suites declares; a base or measurement run is a one-job dispatch. Any other event is refused.
-func selectionProblems(m *proofManifest, r *runRecord) []string {
+// selectionProblems are what a run's event fields and applied selection refuse: each run is a
+// one-job dispatch. The selection must be the run's own: of its run, of its attempt or an earlier
+// one, since a re-run of failed jobs keeps the selection that an earlier attempt's targets job
+// wrote, and of the commit its event fields record.
+func selectionProblems(r *runRecord) []string {
 	sel, applied := r.Selection, r.Applied
 	if applied == nil {
 		return []string{"no bound ci-targets artifact proves its applied selection"}
@@ -555,33 +533,10 @@ func selectionProblems(m *proofManifest, r *runRecord) []string {
 	if applied.HeadSHA != sel.SHA {
 		problems = append(problems, fmt.Sprintf("it binds the selection.json of commit %s, not of %s, the commit its event fields record", applied.HeadSHA, sel.SHA))
 	}
-	switch {
-	case r.Event == "pull_request" && r.Side == "head":
-		if sel.PullRequest == nil || sel.PullRequest.Number == nil || *sel.PullRequest.Number != m.PullRequest.Number {
-			problems = append(problems, "a pull request run whose event fields name another pull request")
-		}
-		if applied.Route != "pull_request" {
-			problems = append(problems, fmt.Sprintf("a pull request run on route %s", applied.Route))
-		}
-	case r.Event == "workflow_dispatch":
-		problems = append(problems, oneJobProblems(r)...)
-	default:
-		problems = append(problems, fmt.Sprintf("a %s run supplies no %s evidence", r.Event, r.Side))
+	if r.Event != "workflow_dispatch" {
+		return append(problems, fmt.Sprintf("a %s run supplies no %s evidence", r.Event, r.Side))
 	}
-	if r.Side == "head" {
-		slow := declaredSuites(m)
-		for _, suite := range r.Suites {
-			isSlow, declared := slow[suite]
-			switch {
-			case !declared:
-			case isSlow && r.Event != "workflow_dispatch":
-				problems = append(problems, fmt.Sprintf("slow suite %s needs a one-job dispatch of the head, not a %s run", suite, r.Event))
-			case !isSlow && r.Event != "pull_request":
-				problems = append(problems, fmt.Sprintf("fast suite %s needs the pull request's own run, not a %s run", suite, r.Event))
-			}
-		}
-	}
-	return problems
+	return append(problems, oneJobProblems(r)...)
 }
 
 // oneJobProblems are what refuse a dispatch as a one-job dispatch: one of a branch other than main,
@@ -621,8 +576,7 @@ func oneJobProblems(r *runRecord) []string {
 
 // checkInputs requires equal effective inputs between each head run and each base or measurement
 // run that supply reports of one suite. A difference stands only in the keys an input exception
-// names for the report: migration-base, and job where the baseline is a one-job dispatch whose
-// requested job, applied job and the report's suite agree.
+// names for the report.
 func checkInputs(m *proofManifest, runs []*runRecord) {
 	for _, h := range runs {
 		if h.Side != "head" || h.Inputs == nil {
@@ -644,19 +598,8 @@ func checkInputs(m *proofManifest, runs []*runRecord) {
 				covered := slices.ContainsFunc(m.InputExceptions, func(e inputException) bool {
 					return slices.Contains(e.Reports, p.input.Name) && !slices.ContainsFunc(differ, func(k string) bool { return !slices.Contains(e.Keys, k) })
 				})
-				var requested string
-				var started []string
-				if b.Selection != nil {
-					requested = b.Selection.input("job")
-				}
-				if b.Applied != nil {
-					started = b.Applied.Started
-				}
-				switch {
-				case !covered:
+				if !covered {
 					h.Problems = append(h.Problems, fmt.Sprintf("report %s: inputs %v differ from base run %d with no exception", p.input.Name, differ, b.RunID))
-				case slices.Contains(differ, "job") && (b.Applied == nil || b.Applied.Route != "named" || requested != suite || !slices.Equal(started, []string{suite})):
-					h.Problems = append(h.Problems, fmt.Sprintf("report %s: input job differs from base run %d, whose requested job %s, applied job %v and report suite %s do not agree", p.input.Name, b.RunID, requested, started, suite))
 				}
 			}
 		}
@@ -681,13 +624,9 @@ func runRunsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, 
 	}
 	var suites []string
 	for _, s := range m.Suites {
-		class := "fast"
-		if s.Slow {
-			class = "slow"
-		}
-		suites = append(suites, s.Suite+"="+class)
+		suites = append(suites, s.Suite)
 	}
-	lines = append(lines, "SUITES "+strings.Join(suites, " ")+" (each class is the consumer's declaration, not read from ci.yaml)")
+	lines = append(lines, "SUITES "+strings.Join(suites, " "))
 	for _, r := range runs {
 		// The live API lists every job of the attempt, kept whole in runs.json; a diagnostic has none.
 		jobs := "unread"
@@ -713,10 +652,8 @@ func runRunsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, 
 		BaseSHA   string          `json:"base_sha"`
 		HeadSHA   string          `json:"head_sha"`
 		Candidate candidateRecord `json:"candidate"`
-		// Suites are the consumer's declared suites; their fast/slow class is declared, not read
-		// from ci.yaml.
-		Suites []suiteInput `json:"declared_suites"`
-		Runs   []*runRecord `json:"runs"`
+		Suites    []suiteInput    `json:"declared_suites"`
+		Runs      []*runRecord    `json:"runs"`
 	}{m.BaseSHA, m.HeadSHA, candidate, m.Suites, runs}
 	return writeModel(output, "runs-model", "runs.json", model, lines, failed, record)
 }

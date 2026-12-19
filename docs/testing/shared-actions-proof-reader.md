@@ -204,7 +204,7 @@ Top-level fields:
 
 - `pull_request`: required for `runs-recorded-v1` and refused elsewhere; `{"number", "base_ref"}` names the candidate pull request and the branch it merges into.
 
-- `suites`: required for `runs-recorded-v1` and refused elsewhere; each is `{"suite", "slow"}`, a `ci.yaml` job the consumer's check needs and the class the consumer declares for it, described below.
+- `suites`: required for `runs-recorded-v1` and refused elsewhere; each is `{"suite"}`, a `ci.yaml` job the consumer's check needs, described below.
 
 - `input_exceptions`: optional for `runs-recorded-v1` and refused elsewhere; each is `{"reports", "keys"}`, described below.
 
@@ -459,8 +459,7 @@ A proof reads the pull request with its job token: its current head and the bran
 A diagnostic reads the same from the local repository: `refs/pull/<number>/head`, `refs/remotes/origin/<base_ref>` as a fetch left them, and their `git merge-base`.
 `CANDIDATE pr=<number> base_ref=<branch> head=<commit> merge_base=<commit>` is `ok` only when the pull request merges into `base_ref`, `head_sha` is its current head and `base_sha` is the actual merge base, so an older head or another base fails the invocation.
 
-`suites` names each suite the consumer's check needs, with the class the consumer declares for it.
-The class is declared, not read from `ci.yaml`: the `SUITES` line prints each suite with its class and says so, and the consumer's reviewer checks each class against `ci.yaml` at the run's creation commit.
+`suites` names each suite the consumer's check needs, and the `SUITES` line prints them.
 A report's suite is the `ci.yaml` job that ran it: its job name without the matrix suffix GitHub gives a matrix job, so the suite of `test-arm64 (7)` is `test-arm64`.
 A report from a suite outside `suites` fails its row.
 
@@ -473,28 +472,25 @@ An earlier attempt's selection stands because a re-run of failed jobs runs no `t
 GitHub lists in a re-run attempt a copy of each job it did not run again, with that job's own times, so a proof binds both artifacts to the row's attempt through that attempt's copy of `targets`.
 A proof also compares the event fields' event with the live run's and requires a run of `.github/workflows/ci.yaml`.
 
-The provider accepts two routes.
-A pull request's own run is a `pull_request` run on the `pull_request` route whose event fields name the candidate pull request and whose merge commit has the head's tree.
+The provider accepts one route, the one-job dispatch.
 A one-job dispatch is a `workflow_dispatch` of a branch other than `main`, at the row's commit, whose event fields record no pull request, on the `named` route, whose one started job is the job its `job` input requested and the suite of each report it supplied.
 The ref is compared exactly, as `ci-route.sh` compares it: `refs/heads/main` and a ref that is not a branch fail, and `refs/heads/Main` is a branch other than `main`.
 The provider reads the ref for this rule only.
-A head run is the pull request's own run or a one-job dispatch of the head, and a base or measurement run is a one-job dispatch of that commit.
-A merge group, the schedule, the `full`, `group` and `release` routes and any other event fail on every side.
+A head run is a one-job dispatch of the head, and a base or measurement run is a one-job dispatch of that commit.
+A `pull_request` run supplies no head evidence: it fails on every side, as do a merge group, the schedule, the `full`, `group` and `release` routes and any other event.
 
-Each head report takes its suite's route.
-A fast suite's head report comes from the pull request's own run.
-A slow suite's head report comes from a one-job dispatch of the head that named that suite; a requested `job` input alone, with no `selection.json` that started that job, proves nothing.
-No rule fails an executed job outside the declared suites, because every pull-request run also runs jobs outside them.
+Every suite's head report comes from a one-job dispatch of the head that named that suite; a requested `job` input alone, with no `selection.json` that started that job, proves nothing.
+No rule fails an executed job outside the declared suites, because every run also runs jobs outside them, such as its `targets` job.
 A proof keeps every job of the attempt in `runs.json`, and the `RUN` line prints `executed_jobs=<n>`, the jobs that did not conclude `skipped`; a diagnostic has no job listing and prints `executed_jobs=unread`.
 
 Each run's effective inputs are the `on.workflow_dispatch.inputs` that `ci.yaml` declares at the run's creation commit, each with its declared default (empty where it declares none), overridden by the dispatch inputs its event fields record.
 The creation commit is the commit the event fields name: a dispatch's own commit, or a pull-request run's merge commit, whose `ci.yaml` that run read; a pull-request run records no dispatch inputs and runs with the defaults.
 A head run and a base or measurement run that supply reports of one suite need equal effective inputs, but for `request_id`: `legion gh` gives each dispatch its own, and it only titles the run.
 A row whose `ci.yaml` inputs cannot be read fails.
-A difference stands only in the keys an `input_exceptions` entry names for a report, which may be only `migration-base` and `job`.
+A difference stands only in the keys an `input_exceptions` entry names for a report, which may be only `migration-base`: a manifest whose entry names another key, `job` included, is refused.
 An exception names each report of a pair whose inputs differ, the baseline's report included: the reader checks the base or measurement run's reports and the head run's alike, and a report that no entry names with every key that differs fails the head row.
-A `job` difference stands only where the base or measurement run is a one-job dispatch whose requested job, whose one started job and the report's suite agree, such as a pull request's own run, whose `job` is empty, against a one-job dispatch of the base; otherwise the head row fails, naming the report and the `job` difference.
-Any other difference fails the head row, naming the report, the keys and the base run.
+A `job` difference always fails, since the head run and the base or measurement run that supply one suite's reports each requested that suite as their one job.
+A failing difference names the report, the keys and the base run.
 
 Each job-log source is a counted job: every commit actions/checkout printed in it must have the tree of its run's commit, and a log with none fails.
 A run with no job-log source fails, each report's job needs its own job-log source, each counted job must supply an executed report, and a report's side must match its run.
@@ -505,7 +501,7 @@ A proof row also keeps the run's path, event and creation time.
 `report.txt` prints the `CANDIDATE` line, the `SUITES` line and one `RUN` line for each row, `ok` or `FAIL` with its reasons, and last `RUNS-RECORDED runs=<n> failed=<n>`, counting the candidate and each row that failed; the exit status is 0 only when nothing failed.
 `runs.json` keeps the candidate, the declared suites and each row with its event fields (event, commit, pull request number and inputs, but not the ref, which can name a private branch), its applied selection (run, attempt, commit, route and started jobs), and its creation commit as `inputs_commit` and its `effective_inputs`.
 
-The profile does not read the suite classes `ci.yaml` gives or the run's title: those are source and metadata reads the consumer makes itself, and a title can hold a private identifier.
+The profile does not read the run's title: that is a metadata read the consumer makes itself, and a title can hold a private identifier.
 
 ## Outputs and failures
 

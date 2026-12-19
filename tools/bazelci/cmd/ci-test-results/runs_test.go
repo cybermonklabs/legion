@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -38,8 +40,25 @@ func provenanceManifest() *proofManifest {
 		BaseSHA:     baseSHA,
 		HeadSHA:     namedCommit,
 		PullRequest: &pullRequestInput{Number: 10283, BaseRef: "main"},
-		Suites:      []suiteInput{{Suite: "test-arm64", Slow: true}, {Suite: "test-x86_64", Slow: false}},
+		Suites:      []suiteInput{{Suite: "test-arm64"}, {Suite: "test-x86_64"}},
 	}
+}
+
+// validRunsManifest is a runs-recorded manifest that validate accepts, with the head report head-r
+// and the base report base-r, each of suite test-arm64.
+func validRunsManifest() *proofManifest {
+	m := provenanceManifest()
+	m.Schema, m.Repository, m.Profile = 1, proofRepository, "runs-recorded-v1"
+	m.Binding = consumerBinding{Consumer: "c", Population: "p"}
+	member := memberInput{Path: "events.jsonl", SHA256: strings.Repeat("a", 64), Bytes: 1}
+	for i, side := range []struct{ name, commit string }{{"head", m.HeadSHA}, {"base", m.BaseSHA}} {
+		id := int64(i + 1)
+		m.Sources = append(m.Sources, sourceInput{Key: side.name, RunID: id, Attempt: 1, HeadSHA: side.commit, JobID: id, JobName: "test-arm64 (1)",
+			Artifact: &artifactInput{ID: id, Name: "events", SHA256: strings.Repeat("b", 64), Bytes: 1, Members: []memberInput{member}}})
+		m.Reports = append(m.Reports, reportInput{Name: side.name + "-r", Side: side.name, Package: "github.com/sjawhar/envoy/internal/bus", Configuration: "c", Format: "go-json",
+			Data: inputRef{side.name, member.Path}, NativeCommand: []string{"go", "test", "-json", "-count=1", "./internal/bus/"}})
+	}
+	return m
 }
 
 // oneJobDispatch is the row of a dispatch of ci.yaml naming test-arm64, on a branch at commit, in
@@ -55,10 +74,10 @@ func oneJobDispatch(t *testing.T, side, commit string) *runRecord {
 }
 
 // pullRequestRun is the row of the pull request's own run at its head, checked out at its merge
-// commit, supplying reports of suite.
-func pullRequestRun(suite string) *runRecord {
+// commit, supplying reports of test-x86_64.
+func pullRequestRun() *runRecord {
 	number := int64(10283)
-	return &runRecord{RunID: 50217221485, Attempt: 1, Side: "head", Event: "pull_request", Commit: pullHead, Suites: []string{suite},
+	return &runRecord{RunID: 50217221485, Attempt: 1, Side: "head", Event: "pull_request", Commit: pullHead, Suites: []string{"test-x86_64"},
 		Selection: &eventFields{EventName: "pull_request", SHA: pullMerge, ref: "refs/pull/10283/merge", PullRequest: &pullRequestFields{Number: &number}},
 		Applied:   &appliedSelection{RunID: "50217221485", Attempt: "1", HeadSHA: pullMerge, Route: "pull_request", Started: []string{"test-arm64", "test-browser", "test-x86_64"}}}
 }
@@ -90,7 +109,6 @@ func TestReadAppliedSelectionReadsTheRecordedNamedRun(t *testing.T) {
 
 func TestSelectionProblemsAcceptAOneJobDispatchOfEachSide(t *testing.T) {
 	t.Parallel()
-	m := provenanceManifest()
 	for _, c := range []struct {
 		name string
 		run  func() *runRecord
@@ -99,6 +117,13 @@ func TestSelectionProblemsAcceptAOneJobDispatchOfEachSide(t *testing.T) {
 		{"the head, in its selection's attempt", func() *runRecord {
 			r := oneJobDispatch(t, "head", namedCommit)
 			r.Attempt = 1
+			return r
+		}},
+		{"the head, naming test-x86_64", func() *runRecord {
+			r := oneJobDispatch(t, "head", namedCommit)
+			r.Suites = []string{"test-x86_64"}
+			r.Selection.Inputs["job"] = json.RawMessage(`"test-x86_64"`)
+			r.Applied.Started = []string{"test-x86_64"}
 			return r
 		}},
 		// ci-route.sh compares the ref in the shell, so refs/heads/Main is a branch other than main.
@@ -111,7 +136,7 @@ func TestSelectionProblemsAcceptAOneJobDispatchOfEachSide(t *testing.T) {
 		{"the measurement", func() *runRecord { return oneJobDispatch(t, "measurement", strings.Repeat("c", 40)) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if problems := selectionProblems(m, c.run()); len(problems) != 0 {
+			if problems := selectionProblems(c.run()); len(problems) != 0 {
 				t.Errorf("problems %q, want none", problems)
 			}
 		})
@@ -120,7 +145,6 @@ func TestSelectionProblemsAcceptAOneJobDispatchOfEachSide(t *testing.T) {
 
 func TestSelectionProblemsRefuseEveryOtherDispatch(t *testing.T) {
 	t.Parallel()
-	m := provenanceManifest()
 	for _, c := range []struct {
 		name   string
 		change func(t *testing.T, r *runRecord)
@@ -169,7 +193,7 @@ func TestSelectionProblemsRefuseEveryOtherDispatch(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			r := oneJobDispatch(t, "head", namedCommit)
 			c.change(t, r)
-			problems := selectionProblems(m, r)
+			problems := selectionProblems(r)
 			for _, want := range c.want {
 				if !hasProblem(problems, want) {
 					t.Errorf("problems %q, want one naming %q", problems, want)
@@ -179,71 +203,36 @@ func TestSelectionProblemsRefuseEveryOtherDispatch(t *testing.T) {
 	}
 }
 
-func TestSelectionProblemsTakeEachSuiteTheRouteOfItsClass(t *testing.T) {
+func TestSelectionProblemsRefuseAPullRequestRunOnEachSide(t *testing.T) {
 	t.Parallel()
-	m := provenanceManifest()
-	if problems := selectionProblems(m, pullRequestRun("test-x86_64")); len(problems) != 0 {
-		t.Errorf("a fast suite from the pull request's own run: problems %q, want none", problems)
+	for _, side := range []string{"head", "base"} {
+		r := pullRequestRun()
+		r.Side = side
+		if problems := selectionProblems(r); !hasProblem(problems, "a pull_request run supplies no "+side+" evidence") {
+			t.Errorf("the pull request's own run as the %s: problems %q, want one naming the pull_request event", side, problems)
+		}
 	}
-	for _, c := range []struct {
-		name string
-		run  func() *runRecord
-		want string
-	}{
-		{"a slow suite from the pull request's own run", func() *runRecord { return pullRequestRun("test-arm64") }, "slow suite test-arm64 needs a one-job dispatch"},
-		{"a fast suite from a one-job dispatch", func() *runRecord {
-			r := oneJobDispatch(t, "head", namedCommit)
-			r.Suites = []string{"test-x86_64"}
-			r.Selection.Inputs["job"] = json.RawMessage(`"test-x86_64"`)
-			r.Applied.Started = []string{"test-x86_64"}
-			return r
-		}, "fast suite test-x86_64 needs the pull request's own run"},
-		{"a pull request run whose selection.json is of its head, not the merge commit it ran", func() *runRecord {
-			r := pullRequestRun("test-x86_64")
-			r.Applied.HeadSHA = pullHead
-			return r
-		}, "selection.json of commit " + pullHead},
-		{"a pull request run on another route", func() *runRecord {
-			r := pullRequestRun("test-x86_64")
-			r.Applied.Route = "group"
-			return r
-		}, "route group"},
-		{"a pull request run as the base", func() *runRecord {
-			r := pullRequestRun("test-x86_64")
-			r.Side = "base"
-			return r
-		}, "a pull_request run supplies no base evidence"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if problems := selectionProblems(m, c.run()); !hasProblem(problems, c.want) {
-				t.Errorf("problems %q, want one naming %q", problems, c.want)
-			}
-		})
-	}
+}
+
+// suiteReport is a report of suite test-arm64.
+func suiteReport(name string) preparedReport {
+	return preparedReport{input: reportInput{Name: name}, source: sourceInput{JobName: "test-arm64 (4)"}}
 }
 
 func TestCheckInputsLetsOnlyTheirExceptionsDiffer(t *testing.T) {
 	t.Parallel()
-	inputs := func(job, requestID, migrationBase string) map[string]string {
-		return map[string]string{"job": job, "request_id": requestID, "migration-base": migrationBase, "fresh": "false"}
-	}
-	report := func(name string) preparedReport {
-		return preparedReport{input: reportInput{Name: name}, source: sourceInput{JobName: "test-arm64 (4)"}}
+	inputs := func(requestID, migrationBase string) map[string]string {
+		return map[string]string{"job": "test-arm64", "request_id": requestID, "migration-base": migrationBase, "fresh": "false"}
 	}
 	for _, c := range []struct {
 		name       string
 		head, base map[string]string
-		started    []string
 		keys       []string
 		want       string
 	}{
-		{"request_id alone", inputs("test-arm64", "a1", ""), inputs("test-arm64", "b2", ""), []string{"test-arm64"}, nil, ""},
-		{"job, against a one-job baseline of the report's suite", inputs("", "", ""), inputs("test-arm64", "b2", ""), []string{"test-arm64"}, []string{"job"}, ""},
-		{"migration-base", inputs("test-arm64", "", ""), inputs("test-arm64", "", baseSHA), []string{"test-arm64"}, []string{"migration-base"}, ""},
-		{"job, against a baseline whose selection started another job", inputs("", "", ""), inputs("test-arm64", "", ""), []string{"test-x86_64"}, []string{"job"},
-			"report head-r: input job differs from base run 2, whose requested job test-arm64, applied job [test-x86_64] and report suite test-arm64 do not agree"},
-		{"job, with no exception", inputs("", "", ""), inputs("test-arm64", "", ""), []string{"test-arm64"}, nil, "report head-r: inputs [job] differ from base run 2 with no exception"},
-		{"fresh, which no exception names", map[string]string{"fresh": "true"}, map[string]string{"fresh": "false"}, []string{"test-arm64"}, []string{"job"},
+		{"request_id alone", inputs("a1", ""), inputs("b2", ""), nil, ""},
+		{"migration-base", inputs("", ""), inputs("", baseSHA), []string{"migration-base"}, ""},
+		{"fresh, which no exception names", map[string]string{"fresh": "true"}, map[string]string{"fresh": "false"}, []string{"migration-base"},
 			"report head-r: inputs [fresh] differ from base run 2 with no exception"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -251,10 +240,8 @@ func TestCheckInputsLetsOnlyTheirExceptionsDiffer(t *testing.T) {
 			if c.keys != nil {
 				m.InputExceptions = []inputException{{Reports: []string{"base-r", "head-r"}, Keys: c.keys}}
 			}
-			head := &runRecord{RunID: 1, Side: "head", Suites: []string{"test-arm64"}, Inputs: c.head, reports: []preparedReport{report("head-r")}}
-			base := &runRecord{RunID: 2, Side: "base", Suites: []string{"test-arm64"}, Inputs: c.base, reports: []preparedReport{report("base-r")},
-				Selection: &eventFields{EventName: "workflow_dispatch", Inputs: map[string]json.RawMessage{"job": json.RawMessage(`"` + c.base["job"] + `"`)}},
-				Applied:   &appliedSelection{Route: "named", Started: c.started}}
+			head := &runRecord{RunID: 1, Side: "head", Suites: []string{"test-arm64"}, Inputs: c.head, reports: []preparedReport{suiteReport("head-r")}}
+			base := &runRecord{RunID: 2, Side: "base", Suites: []string{"test-arm64"}, Inputs: c.base, reports: []preparedReport{suiteReport("base-r")}}
 			checkInputs(m, []*runRecord{head, base})
 			switch {
 			case c.want == "" && len(head.Problems) != 0:
@@ -269,24 +256,52 @@ func TestCheckInputsLetsOnlyTheirExceptionsDiffer(t *testing.T) {
 	}
 }
 
-func TestValidateTakesInputExceptionsOfMigrationBaseAndJob(t *testing.T) {
+// The head and base runs that supply one suite's reports each requested that suite as their one
+// job, so no exception may name job, and a job difference fails the head row.
+func TestAJobDifferenceFailsTheHeadRow(t *testing.T) {
 	t.Parallel()
-	member := memberInput{Path: "events.jsonl", SHA256: strings.Repeat("a", 64), Bytes: 1}
+	m := validRunsManifest()
+	m.InputExceptions = []inputException{{Reports: []string{"base-r", "head-r"}, Keys: []string{"job"}}}
+	if err := m.validate(); err == nil {
+		t.Fatal("a manifest whose input exception names job is accepted")
+	}
+	m.InputExceptions = nil
+	head := &runRecord{RunID: 1, Side: "head", Suites: []string{"test-arm64"}, Inputs: map[string]string{"job": "", "fresh": "false"},
+		reports: []preparedReport{suiteReport("head-r")}}
+	base := &runRecord{RunID: 2, Side: "base", Suites: []string{"test-arm64"}, Inputs: map[string]string{"job": "test-arm64", "fresh": "false"},
+		reports: []preparedReport{suiteReport("base-r")}}
+	checkInputs(m, []*runRecord{head, base})
+	if want := "report head-r: inputs [job] differ from base run 2 with no exception"; !hasProblem(head.Problems, want) {
+		t.Errorf("head problems %q, want one naming %q", head.Problems, want)
+	}
+}
+
+func TestValidateTakesInputExceptionsOfMigrationBaseOnly(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		key     string
 		refused bool
-	}{{"migration-base", false}, {"job", false}, {"two-builds-previous", true}, {"request_id", true}, {"fresh", true}} {
-		m := provenanceManifest()
-		m.Schema, m.Repository, m.Profile = 1, proofRepository, "runs-recorded-v1"
-		m.Binding = consumerBinding{Consumer: "c", Population: "p"}
-		m.Sources = []sourceInput{{Key: "s", RunID: 1, Attempt: 1, HeadSHA: namedCommit, JobID: 1, JobName: "test-arm64 (1)",
-			Artifact: &artifactInput{ID: 1, Name: "events", SHA256: strings.Repeat("b", 64), Bytes: 1, Members: []memberInput{member}}}}
-		m.Reports = []reportInput{{Name: "head-r", Side: "head", Package: "github.com/sjawhar/envoy/internal/bus", Configuration: "c", Format: "go-json",
-			Data: inputRef{"s", member.Path}, NativeCommand: []string{"go", "test", "-json", "-count=1", "./internal/bus/"}}}
+	}{{"migration-base", false}, {"job", true}, {"two-builds-previous", true}, {"request_id", true}, {"fresh", true}} {
+		m := validRunsManifest()
 		m.InputExceptions = []inputException{{Reports: []string{"head-r"}, Keys: []string{c.key}}}
-		if err := m.validate(); (err != nil) != c.refused {
-			t.Errorf("an input exception of %s: %v, want refused %t", c.key, err, c.refused)
+		switch err := m.validate(); {
+		case !c.refused && err != nil:
+			t.Errorf("an input exception of %s: %v, want accepted", c.key, err)
+		case c.refused && (err == nil || !strings.Contains(err.Error(), strconv.Quote(c.key))):
+			t.Errorf("an input exception of %s: %v, want refused naming the key", c.key, err)
 		}
+	}
+}
+
+func TestDecodeStrictRefusesASuiteWithSlow(t *testing.T) {
+	t.Parallel()
+	const manifest = `{"schema": 1, "repository": "cybermonklabs/legion", "profile": "runs-recorded-v1", "suites": [%s]}`
+	if err := decodeStrict([]byte(fmt.Sprintf(manifest, `{"suite": "test-arm64"}`)), &proofManifest{}); err != nil {
+		t.Fatalf("a suite with only its name: %v", err)
+	}
+	err := decodeStrict([]byte(fmt.Sprintf(manifest, `{"suite": "test-arm64", "slow": true}`)), &proofManifest{})
+	if err == nil || !strings.Contains(err.Error(), `unknown field "slow"`) {
+		t.Errorf("a suite with slow: %v, want it refused as an unknown field", err)
 	}
 }
 
