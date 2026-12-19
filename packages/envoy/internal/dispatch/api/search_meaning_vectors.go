@@ -88,9 +88,11 @@ func (k searchKinds) hasVectorArm() bool {
 type meaningVectorParams struct{ first int }
 
 // walked is where the statement binds the projects arm walks, and exact the projects it reads
-// exactly, which follow them.
-func (p meaningVectorParams) walked(arm *meaningVectorArmKind) int { return p.first + arm.params }
-func (p meaningVectorParams) exact(arm *meaningVectorArmKind) int  { return p.first + arm.params + 1 }
+// exactly, which follow them: two places for each arm before it in meaningVectorArmKinds.
+func (p meaningVectorParams) walked(arm *meaningVectorArmKind) int {
+	return p.first + 2*slices.Index(meaningVectorArmKinds[:], arm)
+}
+func (p meaningVectorParams) exact(arm *meaningVectorArmKind) int { return p.walked(arm) + 1 }
 
 // noProject is where the statement binds whether the arms read the rows of no project, after
 // every arm's projects.
@@ -108,17 +110,16 @@ func (p meaningVectorParams) noProject() int { return p.first + 2*len(meaningVec
 // project rule.
 type meaningVectorArmKind struct {
 	name, kind string
-	// search is the kind's place in searchIndexedKinds, and params where a statement binds the
-	// projects the arm walks, counted from its first vector parameter (meaningVectorParams): twice
-	// the arm's place in meaningVectorArmKinds, which that table sets.
-	search, params int
-	selection      string
-	reads          string
-	live           func(credential string) string
-	readable       string
-	filters        func(window searchWindow) string
-	projection     string
-	none           *meaningVectorNoProjectRead
+	// search is the kind's place in searchIndexedKinds; a statement binds what the arm reaches at
+	// its own place in meaningVectorArmKinds (meaningVectorParams).
+	search     int
+	selection  string
+	reads      string
+	live       func(credential string) string
+	readable   string
+	filters    func(window searchWindow) string
+	projection string
+	none       *meaningVectorNoProjectRead
 	// rowsJoins and rowsCounted are the prewarm's own reads of each window's rows beside the arm's
 	// (meaningVectorRowsSQL): its joins after the owner's reads and the source's, and the count of
 	// a column of every row they and the arm's reads join, so the planner removes no join as unused.
@@ -188,16 +189,10 @@ var (
 )
 
 // meaningVectorArmKinds is each kind whose arm reads meaning_vectors, in the order a statement
-// binds what they reach (meaningVectorParams), which sets each row's params from its place. A kind
-// that gains a vector arm gains it by its row here: the arms, their parameters, the reach read, the
-// own-window legs and the prewarm all read this table.
-var meaningVectorArmKinds = func() [2]*meaningVectorArmKind {
-	arms := [...]*meaningVectorArmKind{&meaningVectorDocumentArm, &meaningVectorCommentArm}
-	for place, arm := range arms {
-		arm.params = 2 * place
-	}
-	return arms
-}()
+// binds what they reach (meaningVectorParams). A kind that gains a vector arm gains it by its row
+// here: the arms, their parameters, the reach read, the own-window legs and the prewarm all read
+// this table.
+var meaningVectorArmKinds = [...]*meaningVectorArmKind{&meaningVectorDocumentArm, &meaningVectorCommentArm}
 
 // rankedIn reports whether a set of kinds, kinds, ranks arm's kind: searchKinds marks the kinds a
 // set leaves out.

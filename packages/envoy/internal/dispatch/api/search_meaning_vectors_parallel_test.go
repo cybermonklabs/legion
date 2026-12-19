@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -83,9 +84,12 @@ type armsRun struct {
 	exports           []string
 }
 
-// armsRunOf reads sent, the statements of one search of the set of every kind, as armsRun.
+// armsRunOf reads sent, the statements of one search of a set armsRunSets holds, as armsRun.
 func armsRunOf(sent []armsTraced) armsRun {
-	splits := searchKinds(0).statements().splits
+	splits := map[string]searchMeaningSplit{}
+	for _, kinds := range armsRunSets {
+		maps.Copy(splits, kinds.statements().splits)
+	}
 	arms, pages := map[string]bool{}, map[string]bool{}
 	for _, split := range splits {
 		arms[split.arms], pages[split.page] = true, true
@@ -106,6 +110,20 @@ func armsRunOf(sent []armsTraced) armsRun {
 	}
 	return run
 }
+
+// armsRunSets is the sets of kinds whose statements armsRunOf recognises: every kind, documents
+// alone and comments alone, the sets the parallel-arms tests search.
+var armsRunSets = func() []searchKinds {
+	sets := []searchKinds{0}
+	for _, kind := range []string{"document", "comment"} {
+		kinds, ok := parseSearchKinds([]string{kind})
+		if !ok {
+			panic("parseSearchKinds refused " + kind)
+		}
+		sets = append(sets, kinds)
+	}
+	return sets
+}()
 
 // beside is whether the search ran its arms on a connection of their own and then its page
 // statement, and never the vector form whole.
@@ -248,13 +266,15 @@ func armsTarget(route string, query url.Values) string {
 // A search whose vector arms run beside its keyword read answers the rows the one statement
 // answers, in the same order, for a spread of searches: a small project, read exactly; a large one,
 // whose comments the arm walks through the partition's graph; one narrowed by an author (the
-// joined form); both projects named (a search of several projects, every project there is); and a
-// search naming no project, which also reads the comments of no project. Each runs twice, with two
-// sets of words: once as the server runs it, which must run the arms' statement on a backend of its
-// own and the page statement on the search's (armsRun.beside), and once with the arms inline
-// (server.meaningArmsInline), the reference; the two answers, as runMeaningSearch scanned them,
-// must be equal. The world's comment and document share no word with the first words, so only the
-// arms find them, and a search that reads the small project must answer the comment.
+// joined form); both projects named (a search of several projects, every project there is); a
+// search naming no project, which also reads the comments of no project; and a search of documents
+// alone and one of comments alone, each a set with one vector arm, whose page statement binds the
+// other arm's reach unread. Each runs twice, with two sets of words: once as the server runs it,
+// which must run the arms' statement on a backend of its own and the page statement on the
+// search's (armsRun.beside), and once with the arms inline (server.meaningArmsInline), the
+// reference; the two answers, as runMeaningSearch scanned them, must be equal. The world's comment
+// and document share no word with the first words, so only the arms find them, and a search that
+// reads the small project must answer the one its set ranks (finds).
 //
 // The control is the same comparison once the small project's comment has lost its copies: the
 // answer beside the keyword read must now differ from the reference read before, so the comparison
@@ -276,21 +296,25 @@ func TestTheVectorArmsBesideTheKeywordReadAnswerTheOneStatementsRows(t *testing.
 	for _, words := range []string{searchAtCutQuery, "reef sounding"} {
 		for _, row := range []struct {
 			name, target string
-			readsSmall   bool
+			// finds is the item only the arms find that the search with the first words must
+			// answer, or "" for a search that does not read the small project.
+			finds string
 		}{
-			{"a small project, read exactly", v1(url.Values{"q": {words}, "project": {small}}), true},
-			{"a large project, walked", v1(url.Values{"q": {words}, "project": {large}}), false},
-			{"a large project narrowed by an author", v1(url.Values{"q": {words}, "project": {large}, "author": {"alice"}}), false},
-			{"every project, named", v2(url.Values{"q": {words}, "project": {small, large}}), true},
-			{"no project", v1(url.Values{"q": {words}}), true},
+			{"a small project, read exactly", v1(url.Values{"q": {words}, "project": {small}}), w.comment},
+			{"a large project, walked", v1(url.Values{"q": {words}, "project": {large}}), ""},
+			{"a large project narrowed by an author", v1(url.Values{"q": {words}, "project": {large}, "author": {"alice"}}), ""},
+			{"every project, named", v2(url.Values{"q": {words}, "project": {small, large}}), w.comment},
+			{"no project", v1(url.Values{"q": {words}}), w.comment},
+			{"documents alone, a small project", v1(url.Values{"q": {words}, "project": {small}, "kind": {"document"}}), w.document},
+			{"comments alone, a small project", v1(url.Values{"q": {words}, "project": {small}, "kind": {"comment"}}), w.comment},
 		} {
 			t.Run(words+": "+row.name, func(t *testing.T) {
 				beside, inline := w.beside(t, row.target), w.inline(t, row.target)
 				if beside != inline {
 					t.Errorf("%s answered beside its keyword read:\n%s\nand with its arms inline:\n%s", row.target, beside, inline)
 				}
-				if row.readsSmall && words == searchAtCutQuery && !strings.Contains(inline, w.comment) {
-					t.Errorf("%s answered %s, without the comment %s, which only the arms find, so the comparison holds no arm's row", row.target, inline, w.comment)
+				if row.finds != "" && words == searchAtCutQuery && !strings.Contains(inline, row.finds) {
+					t.Errorf("%s answered %s, without %s, which only the arms find, so the comparison holds no arm's row", row.target, inline, row.finds)
 				}
 			})
 		}
@@ -396,9 +420,14 @@ func (w *armsWorld) holdPool(t *testing.T) func() {
 // the vector form whole after its keyword read: it answers 200 and the rows of the one statement,
 // and runs no arms' statement. The held search keeps the deployment's wait (no
 // server.meaningArmsAcquire). The control is the same search once the pool is let go: it runs its
-// arms on a backend of their own, so the held pool is what kept them inline.
+// arms on a backend of their own, so the held pool is what kept them inline. The control runs
+// again under the deployment's wait, which must find an idle connection and run the arms beside in
+// at least one of armsDeploymentWaitTries searches, each after the pool was left with idle
+// connections (warmPool): a wait too short for an idle connection, such as 0, which puddle refuses
+// at once, never does.
 func TestASearchWithNoSecondConnectionRunsTheOneStatement(t *testing.T) {
 	t.Parallel()
+	const armsDeploymentWaitTries = 5
 	w := newArmsWorld(t, "PNOC", testServerOptions{}, NewMeaningVectorResidency())
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PNOC"}})
 	reference := w.inline(t, target)
@@ -417,6 +446,19 @@ func TestASearchWithNoSecondConnectionRunsTheOneStatement(t *testing.T) {
 	if _, run := w.search(t, target); !run.beside() {
 		t.Errorf("control: with the pool let go the search ran %s, want its arms on a backend of their own", run)
 	}
+	w.served.meaningArmsAcquire = 0
+	defer func() { w.served.meaningArmsAcquire = armsAcquireForTest }()
+	var runs []string
+	for range armsDeploymentWaitTries {
+		w.warmPool(t)
+		_, run := w.search(t, target)
+		if run.beside() {
+			return
+		}
+		runs = append(runs, run.String())
+	}
+	t.Errorf("control: under the deployment's wait of %s, with idle connections, no search of %d ran its arms beside its keyword read: %v",
+		meaningArmsAcquireWait, armsDeploymentWaitTries, runs)
 }
 
 // A search whose snapshot's export fails begins its meaning transaction again and runs the vector
@@ -571,8 +613,9 @@ func TestASearchThatEndsCancelsItsArms(t *testing.T) {
 
 // stop cancels arms that have not answered and returns only once they have: no arms' statement
 // of a search outlives it. The arms here are built by hand, with a cancel that records it ran and
-// a done channel the test sends on. The control is the same check of a stop that cancels and does
-// not wait, which returns before the arms answer.
+// a done channel the test sends on. A stop that does not cancel within armsStopWithin fails the
+// test rather than hanging it. The control is the same check of a stop that cancels and does not
+// wait, which returns before the arms answer.
 func TestMeaningArmsStopWaitsForTheArms(t *testing.T) {
 	t.Parallel()
 	waits := func(stop func(*meaningArms)) (bool, error) {
@@ -580,7 +623,12 @@ func TestMeaningArmsStopWaitsForTheArms(t *testing.T) {
 		arms := &meaningArms{cancel: func() { close(cancelled) }, done: make(chan meaningArmsAnswer, 1)}
 		returned := make(chan struct{})
 		go func() { stop(arms); close(returned) }()
-		<-cancelled
+		select {
+		case <-cancelled:
+		case <-time.After(armsStopWithin):
+			arms.done <- meaningArmsAnswer{}
+			return false, fmt.Errorf("stop did not cancel the arms within %s", armsStopWithin)
+		}
 		select {
 		case <-returned:
 			return false, nil
@@ -677,6 +725,47 @@ func TestArmsEndedAtTheBoundEndTheSearchThere(t *testing.T) {
 	}
 	if took >= 2*armsBoundForTest {
 		t.Errorf("with its arms ended at the bound the search answered in %s, want within the bound %s and the keyword fallback, under twice the bound", took.Round(time.Millisecond), armsBoundForTest)
+	}
+}
+
+// The arms' statement ends at the search's bound even where time passed between the arms' opening
+// settings and their statement: runMeaningArms sets the statement's statement_timeout from what is
+// left of the bound when it starts, after the opening and the wait for the query's vector, not from
+// what was left when the opening's settings were written. Here the arms pause 1.8 s between writing
+// their opening and sending it (beforeMeaningArmsOpen), with their lock wait turned off, and wait on
+// embeddings, locked: their statement ends at the 2 s bound, and the search answers within the bound,
+// the keyword fallback and a margin. Without that reset (the quality reviewer's mutant m5) the
+// statement ran a full bound after the pause and the search answered past the limit: that build,
+// run as a mutant, is this test's control. The quality reviewer's probe.
+func TestTheArmsStatementEndsAtTheSearchsBoundAfterAPause(t *testing.T) {
+	t.Parallel()
+	// Nearly the whole 2 s bound: without the reset the statement runs a full bound after the
+	// pause, so the search answers about 1.8 s past the limit's bound, well past its margin.
+	const pause = 1800 * time.Millisecond
+	w := newArmsWorld(t, "PRBD", testServerOptions{}, NewMeaningVectorResidency())
+	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PRBD"}})
+	w.served.detached.Wait()
+	endSearchStatementsAt(t, w.served, armsBoundForTest)
+	w.served.beforeMeaningArmsOpen = func(open string) string {
+		time.Sleep(pause)
+		return open + "; set local lock_timeout = 0"
+	}
+	release := holdMeaningStatements(t, w.database)
+	defer release()
+	// The hold takes a connection of the server's pool, so the pool is warmed after it.
+	w.warmPool(t)
+	mark := w.trace.mark()
+	started := time.Now()
+	response := serveSearch(w.handler, searchAs(target, "alice", ""))
+	took := time.Since(started)
+	release()
+	w.served.detached.Wait()
+	if run := armsRunOf(w.trace.since(mark)); len(run.arms) != 1 {
+		t.Fatalf("the search ran %s, want its arms' statement sent, so the run can see where it ends", run)
+	}
+	if limit := armsBoundForTest + w.served.searchFallbackAllowance() + armsBoundForTest/4; took >= limit {
+		t.Errorf("the search answered %d in %s, want under %s: the arms' statement should end at the search's bound %s",
+			response.Code, took.Round(time.Millisecond), limit, armsBoundForTest)
 	}
 }
 

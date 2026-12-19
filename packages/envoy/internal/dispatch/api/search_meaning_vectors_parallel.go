@@ -367,6 +367,9 @@ func (a *meaningArms) stop() {
 //     request stands: the error that ends the search at that bound (searchEndedAt), so its
 //     keyword fallback answers, marked meaning_timeout, as for the one statement, rather than the
 //     one statement spending a second bound on the same arms;
+//   - the request ended while the arms answered with an error (ctx.Err() set): statement and
+//     arguments, unlogged, since the arms failed for the request's end and the one statement
+//     fails with it at once;
 //   - the arms failed otherwise, or had no connection: statement and arguments, the one statement,
 //     as before the arms ran beside the keyword read.
 //
