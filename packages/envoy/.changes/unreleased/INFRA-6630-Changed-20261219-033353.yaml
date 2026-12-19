@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  The Legion agent registry takes a project controller's entry: no issue, the role `controller`
+  and the token `legion-<legion_project>-controller`, read by its session and by that token
+  (`GET /v1/legion/agents/roles/<role_token>`) and under no issue. An entry with the controller's
+  role on an issue, or with an issue role and no issue, is still refused `400`.
+time: 2026-12-19T03:33:53Z
+custom:
+    Issue: INFRA-6630

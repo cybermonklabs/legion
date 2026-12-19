@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/agenthistory"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -67,6 +68,9 @@ type supervision struct {
 	// and the pod-update walk for a start that waits on its pod or a claim on it
 	// (readPodPlanRoles); nil in a supervision a test builds by hand reads no plan.
 	planRole planRoleReader
+	// registry writes the daemon's agents to the Envoy listener's Legion agent registry for
+	// supervision's life (registryRecorder), started with the machines; nil with no envoy_url.
+	registry *agenthistory.Mirror
 	// afterRefreshAdmit is a test's seam between Admit and supervisor.post in
 	// refreshStalePlugins, run for each admitted claim with no lock held; nil runs nothing. A
 	// test sets it on the supervision it builds by hand, and no production path sets it.
@@ -449,6 +453,13 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		},
 		PaneDataDirs: paneDataDirs(rt, cfg),
 	}
+	// Every registration a claim persists is recorded, and written to the listener's Legion agent
+	// registry (registryRecorder). The claims loaded above are the agents the daemon ran before it
+	// recorded registrations: they are restored into the record before the mirror's first batch
+	// reads it, so the registry names each of their sessions too.
+	recorder := registryRecorder(cfg, p, st, log)
+	recorder.Restore(boot, p.project, claims)
+	sup.deps.Registered = recorder.Registered
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PauseStopped, sup.deps.WakeLetOut, sup.deps.WakeQueued =
 			pauses.service.Paused, pauses.stopped, pauses.wakeLetOut, pauses.wakeQueued
@@ -463,7 +474,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
-	supervisionOf.backends, supervisionOf.planRole = backends, planRole
+	supervisionOf.backends, supervisionOf.planRole, supervisionOf.registry = backends, planRole, recorder.Mirror
 	// The machines' report of a stalled turn they ended goes to supervision, which is built
 	// after their deps: the one callback whose receiver is supervision itself, set here before
 	// any machine exists, as every answer the workflow lends supervision is on the plan built
@@ -601,6 +612,13 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 		return fmt.Errorf("observe the runtime: %w", err)
 	}
 	s.wg.Add(3)
+	if s.registry != nil {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.registry.Run(s.supervisor.ctx)
+		}()
+	}
 	go func() {
 		defer s.wg.Done()
 		for observation := range observations {

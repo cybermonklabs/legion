@@ -1,0 +1,11 @@
+kind: Added
+body: >-
+  A daemon with an `envoy_url` writes its agents to the Envoy listener's Legion agent registry:
+  every registration of an issue role's agent or of the project's controller, as it persists, and
+  at boot the session of every claim it loads that its conversation history lacks, so the registry
+  names the agent of each session after the session stops. It writes the project's answering
+  record every minute, which says the daemon does not answer, so the listener hands nothing off to
+  it. Before this release no daemon wrote the registry.
+time: 2026-12-19T03:33:53Z
+custom:
+    Issue: INFRA-6630
