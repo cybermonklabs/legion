@@ -567,12 +567,13 @@ func githubUseCompare(t *testing.T, store *telemetrytest.Store, view, where stri
 // one, three and 90 messages, a restart in the middle of an hour, a leaving, malformed messages,
 // holds whose end a second message moves with a new detail, calls refused under a hold, a caller
 // with only refused calls, a private project, a caller with an empty name, a caller listed twice in
-// a message and a call listed twice), and day 40 of half the message ids written again; and two
+// a message and a call listed twice), and day 40 of half the message ids written again; and three
 // streams at the edges (testdata/github-use/history-edges.sql): a stream whose one lost message
-// comes 39 days after the message before it, with a caller listed only then, and a message read in
-// the future. It goes straight into events.github_rate, from a start the test reads once. The views
-// that read every message (testdata/github-use/views-before-the-aggregate.sql) are made in the
-// database control.
+// comes 39 days after the message before it, with a caller listed only then; a program's only
+// stream on its scope, quiet from day 1 to day 40, where two messages are lost, so its gap hours
+// in the window come before its first message there; and a message read in the future. It goes
+// straight into events.github_rate, from a start the test reads once. The views that read every
+// message (testdata/github-use/views-before-the-aggregate.sql) are made in the database control.
 //   - Each of the four views gives the rows of its view that reads every message, each as often,
 //     for the hours events.github_use_hourly gives (the 35 days up to its newest hour), with
 //     collected, zero and "not collected" hours among them, and refused calls among the collected
