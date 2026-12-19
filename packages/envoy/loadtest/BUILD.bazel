@@ -330,6 +330,9 @@ go_test(
         anchored(ALONE),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/dispatch-seed",  # keep
+        # families_test.go parses the process's routing.Mount declarations.
+        "//packages/envoy/cmd/dispatch:mounted_paths.go",  # keep
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/internal/dispatch/delivery:deploys.go",  # keep
         # fence_cases_test.go and key_cases_test.go read the shared fence and key cases.
@@ -338,16 +341,25 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     # Its optional database rows stay off (LEGION_TEST_PG_DSN empty): the target starts no server.
-    # oidcmint_test.go runs the listener Bazel built, not a host go build of it (cmdtest's
-    # ENVOY_TEST_BINARIES).
+    # oidcmint_test.go runs the listener Bazel built, and the copy fixture the seed Bazel built, not
+    # a host go build of either (cmdtest's ENVOY_TEST_BINARIES).
     env = {
-        "ENVOY_TEST_BINARIES": json.encode({
-            "command": "envoy-listener",
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-            }],
-        }),
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "command": "dispatch-seed",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+                }],
+            },
+            {
+                "command": "envoy-listener",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                }],
+            },
+        ]),
         "LEGION_TEST_PG_DSN": "",
     },  # keep
     deps = [
@@ -448,16 +460,6 @@ filegroup(
     ],
 )
 
-# answers-check.sh's cases (a fake dispatch on PATH answers each read from fixtures it writes; no
-# server).
-# keep
-harness_test(
-    name = "answers_check_test",
-    src = "answers-check.test.sh",
-    data = ["answers-check.sh"],
-    deadline = 300,
-)
-
 # Job test-x86_64: one run at a time for run-step.sh and run-series.sh and native Postgres root
 # safety (fakes go and PostgreSQL metadata; no stack).
 # keep
@@ -465,7 +467,10 @@ harness_test(
     name = "run_step_test",
     src = "run-step.test.sh",
     data = [
+        "polls-check.sh",
+        "polls-limits.sh",
         "restart-step.sh",
+        "results-load.sh",
         "run-series.sh",
         "run-step.sh",
         ":common_scripts",
@@ -528,4 +533,16 @@ harness_test(
     data = ["vm/sample.sh"],
     deadline = 900,
     tags = ["x86_64"],
+)
+
+# Job test-x86_64: answers-check.sh against a fake dispatch on PATH that the test writes (no
+# Dispatch); both scripts read JSON with the declared jq.
+# keep
+tool_harness_test(
+    name = "answers_check_test",
+    src = "answers-check.test.sh",
+    data = ["answers-check.sh"],
+    deadline = 900,
+    tags = ["x86_64"],
+    tools = ["jq"],
 )

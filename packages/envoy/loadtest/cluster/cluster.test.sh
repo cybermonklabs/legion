@@ -7691,8 +7691,10 @@ jq -e '.spec.template.spec.containers[0].resources.requests.cpu and .spec.templa
 # No secret value: no secretKeyRef block, no inline credential. (automountServiceAccountToken is a
 # field name, not a value; the token the Job mounts is the ServiceAccount's, injected by the kubelet.)
 ! grep -qiE 'secretKeyRef|BEGIN [A-Z ]*PRIVATE KEY|password:' "$tmp/out" || fail "run-job's YAML holds a secret value: $(cat "$tmp/out")"
-# The List passes a client-side dry run (real kubectl, no cluster).
-PATH=$real_path KUBECONFIG=/dev/null kubectl create --dry-run=client -f "$tmp/out" -o name >/dev/null 2>"$tmp/dryrun.err" ||
+# The List passes a client-side dry run (real kubectl, no cluster), which decodes each item by its
+# kind. --validate=false: the schema check reads the server's OpenAPI, and a kubectl that tries it
+# with no cluster asks localhost:8080.
+PATH=$real_path KUBECONFIG=/dev/null kubectl create --dry-run=client --validate=false -f "$tmp/out" -o name >/dev/null 2>"$tmp/dryrun.err" ||
   fail "run-job's List failed a client dry run: $(cat "$tmp/dryrun.err"; cat "$tmp/out")"
 # A local --mix/--reuse-copy file is carried in a ConfigMap, mounted read-only, with the command line
 # rewritten to the mounted path.
@@ -7713,7 +7715,7 @@ local mountdir; mountdir=$(jq -r '.spec.template.spec.containers[0].volumeMounts
 jq -e --arg p "$mountdir/mix" '.spec.template.spec.containers[0].args | index("--mix") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
   fail "the Job's --mix arg is not the mounted path: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
 ! grep -qF -- "$mixfile" "$tmp/out" || fail "run-job left the local mix path in the manifest: $(grep -F -- "$mixfile" "$tmp/out")"
-PATH=$real_path KUBECONFIG=/dev/null kubectl create --dry-run=client -f "$tmp/out" -o name >/dev/null 2>"$tmp/dryrun.err" ||
+PATH=$real_path KUBECONFIG=/dev/null kubectl create --dry-run=client --validate=false -f "$tmp/out" -o name >/dev/null 2>"$tmp/dryrun.err" ||
   fail "run-job's List with a ConfigMap failed a client dry run: $(cat "$tmp/dryrun.err"; cat "$tmp/out")"
 # A file over the ConfigMap's 1 MiB limit is refused, naming the limit.
 local bigmix=$tmp/run-job-bigmix.json

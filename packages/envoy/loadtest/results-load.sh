@@ -146,13 +146,16 @@ for _ in $(seq 1 240); do
 done
 curl -fsS "http://127.0.0.1:$dispatch_port/healthz" >/dev/null || die "Dispatch never served (see $run/dispatch.log)"
 # loadgen run's guard reads the listener's session list, which answers 503 while it refills after
-# a start.
+# a start. The token goes to curl on standard input, so no process list shows it.
+listener_sessions() {
+  printf 'Authorization: Bearer %s' "$(cat "$run/listener-token")" |
+    curl -fsS -o /dev/null -H @- "http://127.0.0.1:$listener_port/v1/sessions"
+}
 for _ in $(seq 1 120); do
-  curl -fsS -o /dev/null -H "Authorization: Bearer $(cat "$run/listener-token")" "http://127.0.0.1:$listener_port/v1/sessions" && break
+  listener_sessions && break
   sleep 1
 done
-curl -fsS -o /dev/null -H "Authorization: Bearer $(cat "$run/listener-token")" "http://127.0.0.1:$listener_port/v1/sessions" ||
-  die "the listener's session list never answered (see $run/listener.log)"
+listener_sessions || die "the listener's session list never answered (see $run/listener.log)"
 echo "results-load $label: Dispatch on $dispatch_port, listener on $listener_port, fake on $fake_port, NATS on $nats_port"
 psql "$pg_url" -qAtc "create extension if not exists pg_stat_statements" || die "could not create pg_stat_statements in $db"
 

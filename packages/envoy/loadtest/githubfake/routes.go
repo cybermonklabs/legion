@@ -182,6 +182,17 @@ var routes = compile([]route{
 		_ = json.NewDecoder(io.LimitReader(c.request.Body, 1<<20)).Decode(&change)
 		return c.pullRequest(cmp.Or(change.State, "open"))
 	}},
+	// A merge, at once or in the background: the merge commit is the one a merged head's read
+	// answers (pullRequest), and a background merge has merged when it is read.
+	{method: "PUT", pattern: "/repos/{owner}/{repo}/pulls/{number}/merge", answer: func(c *call) answer {
+		return jsonAnswer(http.StatusOK, map[string]any{"sha": c.mergeCommit(), "merged": true, "message": "Pull Request successfully merged"})
+	}},
+	{method: "PUT", pattern: "/repos/{owner}/{repo}/pulls/{number}/merge-async", answer: func(c *call) answer {
+		return jsonAnswer(http.StatusAccepted, map[string]any{"uuid": shaOf(c.repository() + "#" + c.params["number"] + "@merge-async")})
+	}},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/pulls/{number}/merge-async/{id}", answer: func(c *call) answer {
+		return jsonAnswer(http.StatusOK, map[string]any{"status": "merged", "details": map[string]any{"sha": c.mergeCommit(), "message": ""}})
+	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/pulls/{number}/commits", answer: func(c *call) answer {
 		number, err := strconv.Atoi(c.params["number"])
 		if err != nil {
@@ -251,7 +262,6 @@ var routes = compile([]route{
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/workflows", answer: emptyListOf("workflows")},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/workflows/{workflow}/runs", answer: emptyListOf("workflow_runs")},
-	{method: "POST", pattern: "/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches", answer: (*call).dispatchWorkflow},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs", answer: emptyListOf("workflow_runs")},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}", answer: func(c *call) answer {
 		return c.workflowRun("1")
@@ -265,7 +275,6 @@ var routes = compile([]route{
 	// The fake lists no artifact, so the download of one is of an artifact it does not hold.
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/artifacts", answer: emptyListOf("artifacts")},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/artifacts/{artifact}/zip", answer: func(*call) answer { return notFound() }},
-	{method: "POST", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/cancel", answer: acceptedAnswer},
 	{method: "POST", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/force-cancel", answer: acceptedAnswer},
 })
 
@@ -539,7 +548,7 @@ func (c *call) pullRequest(state string) answer {
 	created, updated, merged, mergedAt, mergeCommit := recorded, recorded, false, any(nil), any(nil)
 	if at, ok := c.fake.mergedAt(full, number); ok {
 		state, created, updated, merged, mergedAt = "closed", at.Add(-time.Hour), at, true, at
-		mergeCommit = shaOf(full + "#" + c.params["number"] + "@merge")
+		mergeCommit = c.mergeCommit()
 	}
 	return jsonAnswer(http.StatusOK, map[string]any{
 		"number": number, "state": state, "title": "Pull request " + c.params["number"], "body": "",
@@ -549,6 +558,11 @@ func (c *call) pullRequest(state string) answer {
 		"head": map[string]any{"ref": "head-" + c.params["number"], "sha": HeadSHA(full, number), "repo": map[string]string{"full_name": full}},
 		"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": full, "archived": false}},
 	})
+}
+
+// mergeCommit is the commit a merge of the pull request the call names makes on its base.
+func (c *call) mergeCommit() string {
+	return shaOf(c.repository() + "#" + c.params["number"] + "@merge")
 }
 
 // workflowRun is the run the call names at attempt, completed.
@@ -579,22 +593,4 @@ func (c *call) user() answer {
 	sum := sha256.Sum256([]byte(token))
 	id := int64(binary.BigEndian.Uint32(sum[:4]))
 	return jsonAnswer(http.StatusOK, map[string]any{"id": id, "login": "user-" + hex.EncodeToString(sum[:4]), "type": "User"})
-}
-
-// dispatchWorkflow is POST .../actions/workflows/{workflow}/dispatches: 204, or with
-// return_run_details the new run's id, as GitHub answers each.
-func (c *call) dispatchWorkflow() answer {
-	var dispatch struct {
-		ReturnRunDetails bool `json:"return_run_details"`
-	}
-	_ = json.NewDecoder(io.LimitReader(c.request.Body, 1<<20)).Decode(&dispatch)
-	if !dispatch.ReturnRunDetails {
-		return noContent()
-	}
-	run := c.fake.newID()
-	id := strconv.FormatInt(run, 10)
-	return jsonAnswer(http.StatusOK, map[string]any{
-		"workflow_run_id": run, "run_url": "https://api.github.com/repos/" + c.repository() + "/actions/runs/" + id,
-		"html_url": "https://github.com/" + c.repository() + "/actions/runs/" + id,
-	})
 }

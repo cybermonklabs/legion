@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,7 +64,7 @@ func newDurationRig(t *testing.T) durationRig {
 	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
 	observed := accesslog.Observed(accesslog.NewObserver(registry, methods), handler)
 	server := httptest.NewServer(observed)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return durationRig{handler: handler, observed: observed, registry: registry, clock: clock, url: server.URL}
 }
 
