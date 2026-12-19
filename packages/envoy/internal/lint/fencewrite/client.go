@@ -1,0 +1,248 @@
+package fencewrite
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/program"
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
+)
+
+// ClientSource is the Legion daemon's Dispatch client, relative to the repository root, whose
+// directory packages/envoy is the module's.
+const ClientSource = "packages/daemon/internal/dispatch/client.go"
+
+// clientTransports are the *HTTPClient methods through which the daemon's client sends a request,
+// whose bodies forward their callers' method and path.
+var clientTransports = []string{"request", "requestKeyed", "call", "callKeyed"}
+
+// wildcard is one wildcard of a mux pattern: a route the client's paths name is matched with each
+// written `{}`.
+var wildcard = regexp.MustCompile(`\{[^}]*\}`)
+
+// clientWrite is one call of the client's that writes through a route of the table.
+type clientWrite struct {
+	route routes.Route
+	line  int
+}
+
+// reportClient reports each write route the daemon's client calls that the walk does not reach
+// (walked holds each it does, by name), at the route's declaration, and each call of the client it
+// cannot read, at api's package clause.
+func reportClient(pass *analysis.Pass, api *program.Package, table []routes.Route, walked map[string]bool) {
+	root, ok := repositoryRoot(pass)
+	if !ok {
+		program.Report(pass, api.Site(api.Clause), "the rule cannot read the Legion daemon's client %s: the pass names no file of the module", ClientSource)
+		return
+	}
+	writes, problems, err := clientWrites(filepath.Join(root, filepath.FromSlash(ClientSource)), table)
+	if err != nil {
+		program.Report(pass, api.Site(api.Clause), "the rule cannot read the Legion daemon's client %s, so cannot tell the write routes it calls: %v", ClientSource, err)
+		return
+	}
+	for _, problem := range problems {
+		program.Report(pass, api.Site(api.Clause), "the rule cannot read a write of the Legion daemon's client: %s", problem)
+	}
+	for _, write := range writes {
+		if !walked[write.route.Name()] {
+			program.Report(pass, write.route.Declaration.Site, "the Legion daemon's client writes through %s (%s:%d), which the rule does not walk: "+
+				"a write route the daemon calls must be one its credential reaches the fence's wrapper on, its handler a method of package api", write.route.Name(), ClientSource, write.line)
+		}
+	}
+}
+
+// repositoryRoot is the directory that holds packages/envoy, read off a file of the pass that the
+// module holds.
+func repositoryRoot(pass *analysis.Pass) (string, bool) {
+	for _, file := range pass.Files {
+		site, ok := report.SiteOf(pass, file.Package)
+		if !ok {
+			continue
+		}
+		name := filepath.ToSlash(pass.Fset.PositionFor(file.Package, false).Filename)
+		module, cut := strings.CutSuffix(name, "/"+site.Path)
+		if !cut {
+			continue
+		}
+		return filepath.Dir(filepath.Dir(filepath.FromSlash(module))), true
+	}
+	return "", false
+}
+
+// clientWrites is every write the daemon's client at path makes, read from its source as api's
+// daemonClientWriteRoutes reads it: each call to c.request, c.requestKeyed, c.call or c.callKeyed
+// with (ctx, http.Method<X>, <path>, …) whose X is not Get, but in the bodies of those four, which
+// forward their callers' method and path; its pattern built from the path's string literals, each
+// other operand of the path standing for one wildcard, a query dropped, and matched to the one
+// route of table whose pattern it fits. A call whose method is no http.Method* name, whose path it
+// cannot read, or whose pattern no route or two fit is a problem, named by its line.
+func clientWrites(path string, table []routes.Route) ([]clientWrite, []string, error) {
+	source, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	fset := token.NewFileSet()
+	// Object resolution ties a path held in a local variable to the statement that declares it
+	// (pathExpression).
+	file, err := parser.ParseFile(fset, path, source, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	mounted := map[string][]routes.Route{}
+	for _, route := range table {
+		shape := route.Method + " " + wildcard.ReplaceAllString(route.Pattern, "{}")
+		mounted[shape] = append(mounted[shape], route)
+	}
+	var writes []clientWrite
+	var problems []string
+	ast.Inspect(file, func(node ast.Node) bool {
+		if function, ok := node.(*ast.FuncDecl); ok && function.Recv != nil && slices.Contains(clientTransports, function.Name.Name) {
+			return false
+		}
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		selector, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || !slices.Contains(clientTransports, selector.Sel.Name) {
+			return true
+		}
+		if receiver, ok := selector.X.(*ast.Ident); !ok || receiver.Name != "c" {
+			return true
+		}
+		line := fset.Position(call.Pos()).Line
+		where := fmt.Sprintf("%s:%d: c.%s", ClientSource, line, selector.Sel.Name)
+		if len(call.Args) < 3 {
+			problems = append(problems, fmt.Sprintf("%s with %d arguments, want ctx, a method and a path", where, len(call.Args)))
+			return true
+		}
+		method, ok := methodName(call.Args[1])
+		if !ok {
+			problems = append(problems, where+"'s method is no http.Method* name")
+			return true
+		}
+		if method == http.MethodGet {
+			return true
+		}
+		expression, ok := pathExpression(file, call.Args[2])
+		if !ok {
+			problems = append(problems, fmt.Sprintf("%s's %s path is a variable that is not declared once by := and never assigned again", where, method))
+			return true
+		}
+		pattern, ok := pathPattern(expression)
+		if !ok {
+			problems = append(problems, fmt.Sprintf("%s's %s path is no concatenation of string literals and operands, starting with a literal", where, method))
+			return true
+		}
+		fitting := mounted[method+" "+pattern]
+		if len(fitting) != 1 {
+			var names []string
+			for _, route := range fitting {
+				names = append(names, route.Name())
+			}
+			problems = append(problems, fmt.Sprintf("%s's %s %s is served by the mounted routes %v, want one", where, method, pattern, names))
+			return true
+		}
+		writes = append(writes, clientWrite{route: fitting[0], line: line})
+		return true
+	})
+	return writes, problems, nil
+}
+
+// methodName is the method an http.Method<X> selector names, upper-cased as net/http spells it,
+// and false for any other expression.
+func methodName(expression ast.Expr) (string, bool) {
+	selector, ok := ast.Unparen(expression).(*ast.SelectorExpr)
+	if !ok || !strings.HasPrefix(selector.Sel.Name, "Method") {
+		return "", false
+	}
+	if pkg, ok := selector.X.(*ast.Ident); !ok || pkg.Name != "http" {
+		return "", false
+	}
+	return strings.ToUpper(strings.TrimPrefix(selector.Sel.Name, "Method")), true
+}
+
+// pathExpression is the expression a path argument stands for: the argument itself, or, for a
+// local variable, the expression its one := declaration gives it. It is false for a variable
+// declared otherwise, or assigned again anywhere in file, whose value at the call the declaration
+// does not say.
+func pathExpression(file *ast.File, argument ast.Expr) (ast.Expr, bool) {
+	ident, ok := ast.Unparen(argument).(*ast.Ident)
+	if !ok {
+		return argument, true
+	}
+	if ident.Obj == nil || ident.Obj.Kind != ast.Var {
+		return nil, false
+	}
+	declared, ok := ident.Obj.Decl.(*ast.AssignStmt)
+	if !ok || declared.Tok != token.DEFINE || len(declared.Lhs) != len(declared.Rhs) {
+		return nil, false
+	}
+	var value ast.Expr
+	for index, left := range declared.Lhs {
+		if name, ok := left.(*ast.Ident); ok && name.Obj == ident.Obj {
+			value = declared.Rhs[index]
+		}
+	}
+	reassigned := false
+	ast.Inspect(file, func(node ast.Node) bool {
+		assign, ok := node.(*ast.AssignStmt)
+		if !ok || assign == declared {
+			return true
+		}
+		for _, left := range assign.Lhs {
+			if name, ok := left.(*ast.Ident); ok && name.Obj == ident.Obj {
+				reassigned = true
+			}
+		}
+		return true
+	})
+	return value, value != nil && !reassigned
+}
+
+// pathPattern is the pattern a path expression of the client builds: its string literals as
+// written and each other operand of the + chain as one wildcard ({}), up to a query's ?. It is
+// false for a path that is no + chain of operands whose first is a string literal.
+func pathPattern(expression ast.Expr) (string, bool) {
+	var operands []ast.Expr
+	var flatten func(ast.Expr)
+	flatten = func(expression ast.Expr) {
+		if binary, ok := ast.Unparen(expression).(*ast.BinaryExpr); ok && binary.Op == token.ADD {
+			flatten(binary.X)
+			flatten(binary.Y)
+			return
+		}
+		operands = append(operands, ast.Unparen(expression))
+	}
+	flatten(expression)
+	var pattern strings.Builder
+	for index, operand := range operands {
+		literal, ok := operand.(*ast.BasicLit)
+		if !ok || literal.Kind != token.STRING {
+			if index == 0 {
+				return "", false
+			}
+			pattern.WriteString("{}")
+			continue
+		}
+		text, err := strconv.Unquote(literal.Value)
+		if err != nil {
+			return "", false
+		}
+		pattern.WriteString(text)
+	}
+	built, _, _ := strings.Cut(pattern.String(), "?")
+	return built, strings.HasPrefix(built, "/")
+}

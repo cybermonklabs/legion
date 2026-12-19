@@ -1124,6 +1124,8 @@ filegroup(
         "//packages/envoy/internal/lint/evalsimports:all_files",
         "//packages/envoy/internal/lint/eventinsert:all_files",
         "//packages/envoy/internal/lint/expectsreply:all_files",
+        "//packages/envoy/internal/lint/fencewrite:all_files",
+        "//packages/envoy/internal/lint/fencewriter:all_files",
         "//packages/envoy/internal/lint/fixtureimports:all_files",
         "//packages/envoy/internal/lint/formgate:all_files",
         "//packages/envoy/internal/lint/gatenames:all_files",

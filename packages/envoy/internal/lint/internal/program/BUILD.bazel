@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "bodies.go",
         "carriers.go",
+        "flows.go",
         "order.go",
         "program.go",
         "projection.go",

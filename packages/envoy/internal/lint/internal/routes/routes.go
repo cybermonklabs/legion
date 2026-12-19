@@ -5,9 +5,10 @@
 // function's last statement returns, its only return, whatever statements but a defer come
 // before it (routes_table.go, routes_versions.go). Of each it reads the method (a constant of
 // net/http), the pattern (a literal or a constant, through go/types), the handler (a method of
-// the package), the scopes, the versions, the test-hook and INFRA-979 marks, and the query and
-// body types. The routes the server mounts with its test hooks in, which of them register keys,
-// and which the rules of /api/v2 bind, are derived from them as routes(), keyedMethod
+// the package), the scopes, the versions, the test-hook, INFRA-979 and fence-raise marks, the
+// query and body types, the write class (a routeDecl's WriteClass, a routeRow's Scope) and a
+// routeRow's Replay. The routes the server mounts with its test hooks in, which of them register
+// keys, and which the rules of /api/v2 bind, are derived from them as routes(), keyedMethod
 // (request_keys.go) and apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
 //
 // A declaration, or a field of one, in a form the reader does not know is never a row it passes
@@ -43,7 +44,8 @@ import (
 // APIPackage is the package whose route files declare the server's routes.
 const APIPackage = report.ModulePath + "/internal/dispatch/api"
 
-// The fields of a declaration the reader reads, which an Unread names.
+// The fields of a declaration the reader reads, which an Unread names. FieldWriteClass is
+// routeDecl's name of the write class, and FieldScope routeRow's.
 const (
 	FieldMethod       = "Method"
 	FieldPattern      = "Pattern"
@@ -56,18 +58,24 @@ const (
 	FieldBody         = "Body"
 	FieldShape        = "Shape"
 	FieldNoRequestKey = "NoRequestKey"
+	FieldWriteClass   = "WriteClass"
+	FieldScope        = "Scope"
+	FieldReplay       = "Replay"
+	FieldRaisesFence  = "RaisesFence"
 )
 
 // readFields is each field of routeDecl and routeRow the reader reads into a declaration.
 var readFields = map[string][]string{
-	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldTestHook},
-	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey},
+	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldTestHook, FieldWriteClass},
+	"routeRow": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey,
+		FieldScope, FieldReplay, FieldRaisesFence},
 }
 
 // Unmodelled is each field of routeDecl and routeRow the reader leaves unread, by its struct, with
 // why no rule about routes depends on it: none changes a route's method, pattern, handler or
-// scopes, the versions that serve it, whether the decoder reads it, its query and body types, or
-// whether register keys it. The reader lists as unreadable each field of either struct that it
+// scopes, the versions that serve it, whether the decoder reads it, its query and body types,
+// whether register keys it, its write class, the Replay a repeat of its key runs, or whether it is
+// the raise of the Legion fence. The reader lists as unreadable each field of either struct that it
 // neither reads nor names here, so a field that comes to decide one of those, as NoRequestKey
 // decides keyedMethod, is reported by every rule about routes until the reader reads it.
 var Unmodelled = map[string]map[string]string{
@@ -76,7 +84,6 @@ var Unmodelled = map[string]map[string]string{
 		"Description":         "the route's prose",
 		"VariesOnAsks":        "that its answer depends on the Dispatch-Asks header",
 		"Successor":           "the /api/v2 route its Link header names",
-		"WriteClass":          "the write class the project check reads",
 		"ID":                  "what the {id} of its pattern names",
 		"Read":                "the read class of a GET route",
 		"ResultsScope":        "that a results token may call it",
@@ -101,7 +108,6 @@ var Unmodelled = map[string]map[string]string{
 		"Authorities":             "the scopes one value of a request needs beside OAuthScopes",
 		"CreatesCredential":       "that a box sign-in with approve cannot call it",
 		"CreatesCredentialStates": "the states of it a box sign-in with approve cannot call",
-		"Scope":                   "the write class the project check reads",
 		"ProjectOf":               "the path object whose project its write belongs to",
 		"SessionPath":             "the path value that names the session its write belongs to",
 		"IDs":                     "what the {id} of its pattern names",
@@ -112,7 +118,6 @@ var Unmodelled = map[string]map[string]string{
 		"DataChecks":              "the checks its handler makes on the data, for clients",
 		"BodyLimit":               "the largest body it reads",
 		"RefusesClosedOwner":      "that an owner's closed state refuses its upload",
-		"Replay":                  "how a repeat of its keyed write is answered",
 		"Reread":                  "how a repeat of its keyed write is read again",
 		"Resumes":                 "that its keyed write commits its steps one by one",
 		"RefuseKey":               "how its keyed write refuses a key",
@@ -183,6 +188,17 @@ type Declaration struct {
 	OnlyV2 bool
 	// NoRequestKey is a routeRow declared with NoRequestKey, which register never keys.
 	NoRequestKey bool
+	// RaisesFence is a routeRow declared with RaisesFence: the raise of a project's Legion fence,
+	// which the fence's first check passes over.
+	RaisesFence bool
+	// Scope is the write class the declaration names, the value of its writeScope constant: a
+	// routeDecl's WriteClass, a routeRow's Scope; "" for none.
+	Scope string
+	// Replay is the full name of the package's method a routeRow's Replay names, and ReplaySite
+	// where its Replay is a call that builds one (replayRecovered(s, s.replayComment)) or a
+	// function literal: that call or literal. Both are empty for a row that names no Replay.
+	Replay     string
+	ReplaySite report.Site
 	// Query is the type of the struct the route's query keys are declared by, as
 	// types.TypeString writes it: a routeDecl's Shape.Params, a routeRow's Query; "" for none.
 	Query string
@@ -253,15 +269,18 @@ func (d *Declaration) String() string {
 	for _, mark := range []struct {
 		on   bool
 		name string
-	}{{d.TestHook, "hook"}, {d.OfINFRA979, "979"}, {d.OnlyV2, "onlyV2"}, {d.NoRequestKey, "nokey"}, {d.Multipart, "multipart"}} {
+	}{{d.TestHook, "hook"}, {d.OfINFRA979, "979"}, {d.OnlyV2, "onlyV2"}, {d.NoRequestKey, "nokey"}, {d.Multipart, "multipart"}, {d.RaisesFence, "raises"}} {
 		if mark.on {
 			text.WriteString(" " + mark.name)
 		}
 	}
-	for _, named := range []struct{ name, value string }{{"query", d.Query}, {"body", d.BodyKind}, {"request", d.Request}} {
+	for _, named := range []struct{ name, value string }{{"query", d.Query}, {"body", d.BodyKind}, {"request", d.Request}, {"scope", d.Scope}, {"replay", d.Replay}} {
 		if named.value != "" {
 			fmt.Fprintf(&text, " %s=%s", named.name, short(named.value))
 		}
+	}
+	if d.ReplaySite.Line > 0 {
+		fmt.Fprintf(&text, " replay@%d", d.ReplaySite.Line)
 	}
 	if len(d.Arms) > 0 {
 		arms := make([]string, 0, len(d.Arms))
@@ -666,6 +685,15 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 			unread(FieldOAuthScopes, scopes, "OAuthScopes that are neither a literal of string constants nor a package-level variable holding one")
 		}
 	}
+	scopeField := FieldScope
+	if !row {
+		scopeField = FieldWriteClass
+	}
+	if class, ok := fields[scopeField]; ok {
+		if declaration.Scope, ok = r.stringConstant(class); !ok {
+			unread(scopeField, class, "a "+scopeField+" that is no string constant")
+		}
+	}
 
 	var shape routeShape
 	if value, ok := fields[FieldShape]; ok {
@@ -695,6 +723,23 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 		if exempt, ok := fields[FieldNoRequestKey]; ok {
 			if declaration.NoRequestKey, ok = r.boolean(exempt); !ok {
 				unread(FieldNoRequestKey, exempt, "a NoRequestKey that is no constant")
+			}
+		}
+		if raises, ok := fields[FieldRaisesFence]; ok {
+			if declaration.RaisesFence, ok = r.boolean(raises); !ok {
+				unread(FieldRaisesFence, raises, "a RaisesFence that is no constant")
+			}
+		}
+		if replay, ok := fields[FieldReplay]; ok && !r.isNil(replay) {
+			switch value := ast.Unparen(replay).(type) {
+			case *ast.CallExpr, *ast.FuncLit:
+				declaration.ReplaySite = r.site(value.Pos())
+			default:
+				if method := r.handler(replay); method != nil {
+					declaration.Replay = method.FullName()
+				} else {
+					unread(FieldReplay, replay, "a Replay that is no method of package api, as s.name writes one, no call that builds one and no function literal")
+				}
 			}
 		}
 		if query, ok := fields[FieldQuery]; ok {
@@ -837,6 +882,20 @@ func (r *reader) handler(expression ast.Expr) *types.Func {
 		return nil
 	}
 	return method
+}
+
+// stringConstant is the value of a string constant expression, a typed one's included.
+func (r *reader) stringConstant(expression ast.Expr) (string, bool) {
+	value := r.pass.TypesInfo.Types[expression].Value
+	if value == nil || value.Kind() != constant.String {
+		return "", false
+	}
+	return constant.StringVal(value), true
+}
+
+// isNil reports whether expression is the literal nil.
+func (r *reader) isNil(expression ast.Expr) bool {
+	return r.pass.TypesInfo.Types[expression].IsNil()
 }
 
 // boolean is the value of a boolean constant expression.

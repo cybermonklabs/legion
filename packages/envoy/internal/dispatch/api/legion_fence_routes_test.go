@@ -1,6 +1,6 @@
 package api
 
-//ci:reads packages/daemon/internal/dispatch/client.go daemonClientWriteRoutes (TestEveryWriteRouteIsBehindTheFence) parses the Legion daemon's client, runtime-relative to the repository root (repositoryRoot), for each write route it calls
+//ci:reads packages/daemon/internal/dispatch/client.go daemonClientWriteRoutes (TestARaiseRefusesEachDaemonRouteBeforeItCommits) parses the Legion daemon's client, runtime-relative to the repository root (repositoryRoot), for each write route it calls
 
 // legion_fence_routes_test.go holds the Legion fence's first check over its class: every write
 // route both versions mount runs behind the wrapper (fenceDaemonWrites), and every write route the
@@ -140,11 +140,10 @@ func fenceWalkPath(route apiRoute, fixture projectFixture) string {
 //     each answering its outer layer's own code; the walk must meet each of the two codes at least
 //     once, or the derivation reads no row it was written for.
 //
-// It also reads the write routes the Legion daemon's client calls from its source
-// (daemonClientWriteRoutes) and finds each among the routes the walk saw fenced. And it holds each
-// write route the walk built to the fence's wrapper as routeHandler mounts it (server.fenceMounted,
-// unmountedWrites), the rows an outer layer refuses a daemon first among them, whose answer alone
-// cannot show the wrapper.
+// It also holds each write route the walk built to the fence's wrapper as routeHandler mounts it
+// (server.fenceMounted, unmountedWrites), the rows an outer layer refuses a daemon first among
+// them, whose answer alone cannot show the wrapper. The routes the Legion daemon's client calls
+// are the fencewrite analyzer's to hold (internal/lint/fencewrite).
 func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
@@ -160,7 +159,6 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	mounted := map[string]bool{}
 	rig.served.fenceMounted = func(name string) { mounted[name] = true }
 	fenced := map[string]bool{}
-	answered := map[string]string{}
 	keys := map[string]string{}
 	raises, writes, refusedOutside := 0, 0, 0
 	// outside counts the rows the walk meets that an outer layer refuses, by the code it answers.
@@ -197,7 +195,6 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 		mux.ServeHTTP(response, request)
 		var refusal refusalAnswer
 		_ = json.Unmarshal(response.Body.Bytes(), &refusal)
-		answered[name] = fmt.Sprintf("%d %s", response.Code, refusal.Code)
 		outer := fenceOuterRefusal(route)
 		switch {
 		case raise:
@@ -243,14 +240,8 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 		}
 	}
 
-	daemonRoutes := daemonClientWriteRoutes(t, routes)
-	for _, route := range daemonRoutes {
-		if !fenced[route.Name] {
-			t.Errorf("the Legion daemon's client writes through %s, which answered the walk %s, want it fenced", route.Name, answered[route.Name])
-		}
-	}
-	t.Logf("walked %d write routes: %d fenced, %d refused outside the wrapper %v, %d raise rows; the daemon's client calls %d of the fenced",
-		writes, len(fenced), refusedOutside, outside, raises, len(daemonRoutes))
+	t.Logf("walked %d write routes: %d fenced, %d refused outside the wrapper %v, %d raise rows",
+		writes, len(fenced), refusedOutside, outside, raises)
 	if missing := unmountedWrites(routes, mounted); len(missing) > 0 {
 		t.Errorf("routeHandler mounts the fence's wrapper on no chain of %v, want every write route's", missing)
 	}

@@ -41,24 +41,24 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 			return at(line, fmt.Sprintf("the function literal at internal/dispatch/api/server.go:%d in api.server.postComment, %s", line, message))
 		}
 		want = append(want,
-			at(108, "api.server.putNote, a bare write: update notes set body = $2 where id = $1"),
-			at(112, "api.server.patchNote, a bare write: update notes set title = $2 where id = $1"),
-			at(116, "api.server.deleteNote, a bare write: delete from notes where id = $1"),
-			at(140, "api.server.createStoredMessage, a bare write: update issues set updated_at = now() where key = $1"),
-			at(154, "api.mentionSender.serve, a bare write: update lanes set served = true"),
-			literal(61, "a bare write: insert into reads (id) values ($1)"),
-			literal(62, "a bare write: delete from drafts where id = $1"),
-			literal(78, "a bare write: delete from pending where id = $1"),
-			literal(79, "a bare write: update timers set fired = true"),
-			at(65, "api.server.postComment, a bare write: update rooms set seen = true"),
-			at(67, "api.server.postComment, a bare write: select embeddings_enqueue($1, $2, $3)"),
-			at(68, "api.server.postComment, a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Exec whose SQL the rule cannot read, so cannot tell from a write"),
-			at(69, "api.server.postComment, github.com/sjawhar/envoy/internal/dispatch/store.Pool.CopyFrom, which writes outside a transaction"),
-			at(70, "api.server.postComment, github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatch, which writes outside a transaction"),
-			at(73, "api.server.postComment, a transaction on github.com/jackc/pgx/v5/pgxpool.Pool, which the commit step never joins"),
-			at(80, "api.server.postComment, a bare write: update conns set used = true"),
-			at(81, "api.server.postComment, a bare write: update dials set used = true"),
-			at(104, "api.server.reset, a bare write: truncate notes"),
+			at(103, "api.server.putNote, a bare write: update notes set body = $2 where id = $1"),
+			at(107, "api.server.patchNote, a bare write: update notes set title = $2 where id = $1"),
+			at(111, "api.server.deleteNote, a bare write: delete from notes where id = $1"),
+			at(135, "api.server.createStoredMessage, a bare write: update issues set updated_at = now() where key = $1"),
+			at(149, "api.mentionSender.serve, a bare write: update lanes set served = true"),
+			literal(56, "a bare write: insert into reads (id) values ($1)"),
+			literal(57, "a bare write: delete from drafts where id = $1"),
+			literal(73, "a bare write: delete from pending where id = $1"),
+			literal(74, "a bare write: update timers set fired = true"),
+			at(60, "api.server.postComment, a bare write: update rooms set seen = true"),
+			at(62, "api.server.postComment, a bare write: select embeddings_enqueue($1, $2, $3)"),
+			at(63, "api.server.postComment, a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Exec whose SQL the rule cannot read, so cannot tell from a write"),
+			at(64, "api.server.postComment, github.com/sjawhar/envoy/internal/dispatch/store.Pool.CopyFrom, which writes outside a transaction"),
+			at(65, "api.server.postComment, github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatch, which writes outside a transaction"),
+			at(68, "api.server.postComment, a transaction on github.com/jackc/pgx/v5/pgxpool.Pool, which the commit step never joins"),
+			at(75, "api.server.postComment, a bare write: update conns set used = true"),
+			at(76, "api.server.postComment, a bare write: update dials set used = true"),
+			at(99, "api.server.reset, a bare write: truncate notes"),
 		)
 	}
 	slices.Sort(want)
@@ -107,8 +107,8 @@ func TestAStatementSentThroughAnInterfaceIsJudgedOnEachKeyedPath(t *testing.T) {
 	linttest.Expect(t, got, want...)
 }
 
-// The stale entries of the rule's censuses: writeComment renamed (the plant), persistSuggestions
-// and mentionSender.serve and the shared pool's begin gone are reported at their package's
+// The stale entries of the rule's censuses: writeComment renamed (the plant), mentionSender.serve,
+// docs' releaseConditionalEdit and the shared pool's begin gone are reported at their package's
 // clause; a function of keyedwrite.Reached no keyed handler reaches, one of ReadsThroughAPool
 // that reads through no pool statement, one of ReadsThroughAnInterface and SentOnThePool that
 // sends nothing through an interface, one of SentInATransaction a keyed path hands the pool, one
@@ -130,7 +130,6 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		api(63, "the route reader cannot read the Versions of a route of package api"),
 		api(67, "the route reader cannot read the OfINFRA979 of a route of package api"),
 		api(8, "the rule finds no function api.mentionSender.serve, which a census of keyedwrite names"),
-		api(8, "the rule finds no function api.server.persistSuggestions, which a census of keyedwrite names"),
 		api(8, "the rule finds no function api.server.writeComment, which a census of keyedwrite names"),
 		api(105, "the rule does not follow a keyed handler to api.server.deliverResolvedCommentMention (keyedwrite.Reached)"),
 		api(113, "the rule sees no bare pool statement in api.server.messageDeliveryRoute (keyedwrite.ReadsThroughAPool)"),
@@ -141,6 +140,7 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		api(123, "the rule does not take server.writeMarksIn as handing lockMarkThreads the function LockOwners through a variable (keyedwrite.HandedInAVariable)"),
 		api(123, "the rule does not take server.writeMarksIn as handing lockMarkThreads the function LockOwnersShared through a variable (keyedwrite.HandedInAVariable)"),
 		"cmd/tool: internal/dispatch/docs/docs.go:13: keyedwrite: the rule does not read the SQL of docs.Service.documentRooms through its callers (keyedwrite.ReadThroughCallers)",
+		"cmd/tool: internal/dispatch/docs/docs.go:3: keyedwrite: the rule finds no function docs.Service.releaseConditionalEdit, which a census of keyedwrite names",
 		"cmd/tool: internal/dispatch/store/pool.go:2: keyedwrite: the rule finds no function store.Pool.begin, which a census of keyedwrite names",
 		"cmd/tool: internal/dispatch/store/pool.go:45: keyedwrite: the rule finds no reached call of store.LockOwnersShared in api.lockInboxReadOwners, which calls it through its parameter (keyedwrite.CalledThroughAParameter)",
 	}
