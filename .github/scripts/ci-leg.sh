@@ -185,10 +185,6 @@
 #             client kill its server hard), then waits for the client to exit. A cut run writes its
 #             status as `<Bazel's exit> cut: <why>, and Bazel was interrupted` and fails the step,
 #             so the evidence, upload and verdict steps after it run, except on a cancelled run.
-#             A run that ends with no cut and not 0 is followed by end_left_server: when the
-#             server still holds a command's lock (a client that lost its server, exit 37, leaves
-#             one), it ends the server that the output base the run's BEP names records, so the
-#             steps after this one, which would wait for that lock with no bound, start a new one.
 #             An entry with no step_minutes of at least 2 fails the step by name. Where Bazel
 #             exits 33 or 37, it stops a server that still runs and keeps the server's logs and
 #             the kernel's out-of-memory lines in leg/ordinary/server/ (server_failure). Beside the
@@ -209,8 +205,7 @@
 #             validated empty part) has no ledger, and gets none. It validates no manifest, and
 #             exits with leg-evidence.sh's status.
 #   daily     The daily pair, on a run that owes it (CI_DAILY_PAIR true): the leg's daily set again
-#             from nothing, then `bazel-cache daily` over the two BEPs, with Bazel told not to wait
-#             for a held lock (--noblock_for_lock), as the verdict's read is.
+#             from nothing, then `bazel-cache daily` over the two BEPs.
 #             why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
@@ -218,10 +213,6 @@
 #             (it exits 0 for PASS, FAIL and INCOMPLETE): the leg passes only on outcome PASS with
 #             complete true overall and for every label of the part, so a FLAKY summary or any
 #             failed attempt fails it. A non-empty part whose ordinary run left no BEP fails by name.
-#             The read runs with --noblock_for_lock: nothing else in the step runs Bazel, so a held
-#             lock is the ordinary run's command, whose server end_left_server did not end or whose
-#             client outlived its step, and the read fails the leg at once by name (Bazel's exit 9)
-#             where it would wait for that lock with no bound.
 #             Where a daily pair is owed, it also judges the run from nothing the same way, and
 #             requires leg/fresh/cache-hits.txt empty and the comparator's status 0.
 #   failed-targets
@@ -919,58 +910,6 @@ forward_cut() {
   fi
 }
 
-# end_left_server <status>: after an ordinary run that ended with no cut and not 0, ends the leg's
-# Bazel server when it still runs a command no client waits for. A client that lost its server
-# ("Server terminated abruptly", exit 37) can leave the server running the command, and then every
-# later Bazel call on that server, the verdict's, the failed targets' and the graph checks', waits
-# for its lock with no bound. A call with --noblock_for_lock tells a held lock apart (Bazel exits
-# 9). The server's output base is read from the run's BEP (its workspace event's localExecRoot,
-# <output base>/execroot/<name>), since a Bazel call that asked for it would wait for the lock; the
-# server's pid is the one that output base records, and the process is ended only while its
-# command line names that output base. The steps after this one start a new server.
-end_left_server() {
-  local status=$1 probe=0 root base server_pid cmdline group waited=0
-  bazel --bazelrc="$rc" --noblock_for_lock info --config=ci release > /dev/null 2>&1 || probe=$?
-  [ "$probe" -eq 9 ] || return 0
-  # The workspace event comes early, so a BEP the lost client cut short still holds it; jq's error on
-  # a line cut short after it does not drop the line it printed.
-  root=$(jq -r 'select(.workspaceInfo) | .workspaceInfo.localExecRoot // empty' "$legdir/ordinary/bep.json" 2> /dev/null | head -n 1 || true)
-  base=${root%/execroot/*}
-  if [ -z "$root" ] || [ "$base" = "$root" ]; then
-    echo "::warning::ci-leg: $job leg $leg: the ordinary run exited $status and Bazel's server still holds a command's lock, but the run's BEP names no execution root to find that server by; the steps after this one meet the held lock" >&2
-    return 0
-  fi
-  server_pid=$(cat "$base/server/server.pid.txt" 2> /dev/null) || server_pid=
-  cmdline=
-  if [[ $server_pid =~ ^[0-9]+$ ]]; then
-    cmdline=$(cat "/proc/$server_pid/cmdline" 2> /dev/null | tr '\0' ' ' || true)
-  fi
-  if [[ $cmdline != *"$base"* ]]; then
-    echo "::warning::ci-leg: $job leg $leg: the ordinary run exited $status and Bazel's server still holds a command's lock, but $base/server/server.pid.txt names no live server of that output base; the steps after this one meet the held lock" >&2
-    return 0
-  fi
-  # Bazel's server leads its own process group, and Bazel ends a stale one by that group
-  # (killpg); a process that leads no group is signalled alone.
-  # /proc/<pid>/stat holds the command name in parentheses, which may hold spaces; the process
-  # group is the third field after it (state, parent, group).
-  local stat fields
-  group=$server_pid
-  stat=$(cat "/proc/$server_pid/stat" 2> /dev/null) || stat=
-  read -r -a fields <<< "${stat##*) }"
-  if [ "${fields[2]:-}" = "$server_pid" ]; then
-    group=-$server_pid
-  fi
-  kill -TERM -- "$group" 2> /dev/null || true
-  while kill -0 "$server_pid" 2> /dev/null && [ "$waited" -lt 100 ]; do
-    sleep 0.1
-    waited=$((waited + 1))
-  done
-  if kill -0 "$server_pid" 2> /dev/null; then
-    kill -KILL -- "$group" 2> /dev/null || true
-  fi
-  echo "ci-leg: $job leg $leg: the ordinary run exited $status while Bazel's server (pid $server_pid) still ran a command no client waited for; ended that server, so the steps after this one start a new one"
-}
-
 cmd_ordinary() {
   frozen_rc
   local fresh=()
@@ -1080,8 +1019,6 @@ cmd_ordinary() {
   fi
   # The verdict step compares uncached attempt work with this wall time.
   printf '%s\n' "$wall" > "$legdir/ordinary/wall-seconds"
-  # After the run's records are written, so neither waits on it nor counts it.
-  [ -n "$cut" ] || [ "$status" -eq 0 ] || end_left_server "$status"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
   case "$cut" in
     '') ;;
@@ -1124,8 +1061,7 @@ cmd_daily() {
     targets+=(--target "$label")
   done
   status=0
-  # --noblock_for_lock, as in judge: a lock held on the leg's server here is the ordinary run's command.
-  bazel --bazelrc="$rc" --noblock_for_lock run --config=ci //tools/bazelci/cmd/bazel-cache -- daily \
+  bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- daily \
     --cached-bep "$legdir/ordinary/bep.json" --fresh-bep "$legdir/fresh/bep.json" \
     --suite "$job-$leg" "${targets[@]}" --artifacts "$legdir/daily" > "$legdir/daily/comparison.txt" || status=$?
   printf '%s\n' "$status" > "$legdir/daily/status"
@@ -1164,17 +1100,8 @@ judge() {
     return 0
   fi
   local status=0
-  # Nothing else in this step runs Bazel on the leg's server, so a lock held here is the ordinary
-  # run's command, whose client lost its server and was not ended by end_left_server, or which a
-  # client that outlived its step still runs. A read that waited for that lock would wait with no
-  # bound, so --noblock_for_lock makes Bazel exit 9 at once (.github/ci-notes/ci-job-test-arm64.md).
-  bazel --bazelrc="$rc" --noblock_for_lock run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test \
+  bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test \
     --requested "$requested" "$bep" > "$verdict" || status=$?
-  if [ "$status" -eq 9 ]; then
-    problem "the verdict reader did not run: the leg's Bazel server still runs another command (Bazel exited 9 under --noblock_for_lock), the ordinary run's, whose client lost its server or outlived its step; the $run run's BEP is not judged"
-    if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
-    return 0
-  fi
   if [ "$status" -ne 0 ]; then
     problem "the verdict reader failed on the $run run's BEP: it exited $status"
     if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
@@ -1247,11 +1174,7 @@ cmd_verdict() {
       if [ -f "$legdir/daily/status" ]; then
         compared=$(< "$legdir/daily/status")
       fi
-      if [ "$compared" = 9 ]; then
-        problem "the daily comparator did not run: the leg's Bazel server still ran another command (Bazel exited 9 under --noblock_for_lock)"
-      elif [ "$compared" != 0 ]; then
-        problem "the daily comparator's status is $compared, not 0 ($legdir/daily/comparison.txt)"
-      fi
+      [ "$compared" = 0 ] || problem "the daily comparator's status is $compared, not 0 ($legdir/daily/comparison.txt)"
     fi
   fi
   if [ "${#problems[@]}" -gt 0 ]; then
