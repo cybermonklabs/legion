@@ -18,8 +18,8 @@ import (
 // sealed in record (record.OutboxPayload), so no test can declare a kind of its own.
 func runs(context.Context, record.OutboxRow, record.Notice, struct{}) error { return nil }
 
-func noticeEntry(execute func(context.Context, record.OutboxRow, record.Notice, struct{}) error) outbox.Entry {
-	return outbox.Describe(outbox.Descriptor[record.Notice, struct{}]{Execute: execute})
+func noticeEntry() outbox.Entry {
+	return outbox.Describe(outbox.Descriptor[record.Notice, struct{}]{Execute: runs})
 }
 
 func controllerEntry() outbox.Entry {
@@ -38,10 +38,9 @@ func TestARegistryRefusesAKindWithNoDescriptorOrTwo(t *testing.T) {
 		want    error
 		names   record.OutboxKind
 	}{
-		{"a kind with no descriptor", both, []outbox.Entry{noticeEntry(runs)}, outbox.ErrNoDescriptor, record.OutboxKindControllerNotice},
-		{"a kind with two descriptors", both, []outbox.Entry{noticeEntry(runs), controllerEntry(), noticeEntry(runs)}, outbox.ErrTwoDescriptors, record.OutboxKindNotice},
-		{"a descriptor with no executor", both, []outbox.Entry{noticeEntry(nil), controllerEntry()}, outbox.ErrNoExecutor, record.OutboxKindNotice},
-		{"a descriptor of a kind the outbox does not run", []record.OutboxKind{record.OutboxKindNotice}, []outbox.Entry{noticeEntry(runs), controllerEntry()}, outbox.ErrUnknownKind, record.OutboxKindControllerNotice},
+		{"a kind with no descriptor", both, []outbox.Entry{noticeEntry()}, outbox.ErrNoDescriptor, record.OutboxKindControllerNotice},
+		{"a kind with two descriptors", both, []outbox.Entry{noticeEntry(), controllerEntry(), noticeEntry()}, outbox.ErrTwoDescriptors, record.OutboxKindNotice},
+		{"a descriptor of a kind the outbox does not run", []record.OutboxKind{record.OutboxKindNotice}, []outbox.Entry{noticeEntry(), controllerEntry()}, outbox.ErrUnknownKind, record.OutboxKindControllerNotice},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -51,7 +50,7 @@ func TestARegistryRefusesAKindWithNoDescriptorOrTwo(t *testing.T) {
 			}
 		})
 	}
-	if _, err := outbox.NewRegistry(both, noticeEntry(runs), controllerEntry()); err != nil {
+	if _, err := outbox.NewRegistry(both, noticeEntry(), controllerEntry()); err != nil {
 		t.Fatalf("NewRegistry of one descriptor for each kind = %v, want a registry", err)
 	}
 }
@@ -106,10 +105,10 @@ func TestADroppedRowRunsNoExecutor(t *testing.T) {
 	}
 }
 
-// A wait is a wait, a failure the row's own kind refuses for good is permanent, a refusal wins
-// over a wait that wraps it, and any other failure is retried. Another kind's refusal is not this
-// kind's. The registry names the GitHub budgets and the route wait each kind declares.
-func TestTheClassKeepsWaitsAndEachKindsRefusal(t *testing.T) {
+// A failure the row's own kind refuses for good is permanent, a wait that wraps it too, and a
+// wait, no failure or any other failure is not. Another kind's refusal is not this kind's. The
+// registry names the GitHub budgets and the route wait each kind declares.
+func TestEachKindsRefusalIsPermanent(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("refused for good")
 	entry := outbox.Describe(outbox.Descriptor[record.Notice, struct{}]{
@@ -129,18 +128,17 @@ func TestTheClassKeepsWaitsAndEachKindsRefusal(t *testing.T) {
 		name string
 		row  record.OutboxRow
 		err  error
-		want outbox.Class
+		want bool
 	}{
-		{"no failure", notice, nil, 0},
-		{"a wait", notice, wait.Errorf("held"), outbox.Waiting},
-		{"a wait that names its moment", notice, wait.Until(time.Now().Add(time.Minute), "held"), outbox.Waiting},
-		{"the kind's refusal", notice, fmt.Errorf("publish: %w", refused), outbox.Permanent},
-		{"a wait that wraps the kind's refusal", notice, wait.Errorf("held: %w", refused), outbox.Permanent},
-		{"any other failure", notice, errors.New("down"), outbox.Retryable},
-		{"another kind's refusal", controller, refused, outbox.Retryable},
+		{"no failure", notice, nil, false},
+		{"a wait", notice, wait.Errorf("held"), false},
+		{"the kind's refusal", notice, fmt.Errorf("publish: %w", refused), true},
+		{"a wait that wraps the kind's refusal", notice, wait.Errorf("held: %w", refused), true},
+		{"any other failure", notice, errors.New("down"), false},
+		{"another kind's refusal", controller, refused, false},
 	} {
-		if got := registry.Classify(tc.row, tc.err); got != tc.want {
-			t.Errorf("%s: Classify(%s, %v) = %d, want %d", tc.name, tc.row.Kind, tc.err, got, tc.want)
+		if got := registry.Permanent(tc.row, tc.err); got != tc.want {
+			t.Errorf("%s: Permanent(%s, %v) = %t, want %t", tc.name, tc.row.Kind, tc.err, got, tc.want)
 		}
 	}
 	if got := registry.Budgets(record.OutboxKindNotice); len(got) != 1 || got[0] != githubrest.BudgetCore {

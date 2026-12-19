@@ -43,10 +43,9 @@ type Descriptor[P record.OutboxPayload, R any] struct {
 
 // Entry is a Descriptor with its payload type erased, as the registry holds it.
 type Entry struct {
-	kind     record.OutboxKind
-	run      func(ctx context.Context, row record.OutboxRow, payload record.OutboxPayload) (string, error)
-	retry    Retry
-	executes bool
+	kind  record.OutboxKind
+	run   func(ctx context.Context, row record.OutboxRow, payload record.OutboxPayload) (string, error)
+	retry Retry
 }
 
 // Kind is the kind of the payload the entry runs.
@@ -57,9 +56,8 @@ func (e Entry) Kind() record.OutboxKind { return e.kind }
 func Describe[P record.OutboxPayload, R any](d Descriptor[P, R]) Entry {
 	var zero P
 	return Entry{
-		kind:     zero.OutboxKind(),
-		retry:    d.Retry,
-		executes: d.Execute != nil,
+		kind:  zero.OutboxKind(),
+		retry: d.Retry,
 		run: func(ctx context.Context, row record.OutboxRow, payload record.OutboxPayload) (string, error) {
 			p, ok := payload.(P)
 			if !ok {

@@ -55,7 +55,7 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", kept, time.Now()))
 			// The row runs twice, as a run whose finish was lost runs again.
 			for range 2 {
-				if err := runner.notice(ctx, row, kept); err != nil {
+				if err := runner.execute(ctx, row); err != nil {
 					t.Fatalf("run the workspace-kept notice: %v", err)
 				}
 			}

@@ -549,8 +549,8 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 
 // settle records what a row's run came to, under the lease the run held: a wait or a failure is
 // retried on the row's backoff (or after the wait GitHub asks for), a failure no retry repairs is
-// finished refused with its kind's follow-up (outboxkit.Permanent, the class its kind's descriptor
-// gives it, and finishRefused), a message to one role that the listener refused for the message
+// finished refused with its kind's follow-up (outboxkit.Registry.Permanent, its kind's descriptor's
+// rule, and finishRefused), a message to one role that the listener refused for the message
 // itself is finished with one ERROR line and no follow-up but a notice of a pod no path can read's
 // end on the record of that read (messageRefused, refusedNoReaderEnd), and anything else is
 // finished. A row whose finish or retry fails is logged and left leased: its lease expires and the
@@ -570,7 +570,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 		// A failure no retry repairs is not logged as the row failing: once its finish commits,
 		// finishRefused's own line says what became of the row, and a finish that does not commit
 		// is logged below with it as the cause.
-		permanent := r.effects().Classify(row, err) == outboxkit.Permanent
+		permanent := r.effects().Permanent(row, err)
 		if errors.Is(err, wait.ErrWaiting) {
 			// A wait is not a failure (wait.ErrWaiting): a held notice, a suspension or start held
 			// for a turn, a task behind the claim's pending delivery, a tree's cleanup reservation,
@@ -703,7 +703,7 @@ func (r *outbox) expediteNextRoleMessage(ctx context.Context, tx pgx.Tx, row rec
 // itself (messageRefused).
 const messageRefusedLine = "outbox row's message refused by the listener and dropped; no retry of the same message is taken, since the listener refuses it however often it is sent"
 
-// finishRefused finishes a row whose failure no retry repairs (outboxkit.Permanent), its follow-up in
+// finishRefused finishes a row whose failure no retry repairs (outboxkit.Registry.Permanent), its follow-up in
 // the same transaction and only while the row's lease still holds (endRefused, FinishLeasedOutbox),
 // so a worker whose lease expired commits nothing beside the one that holds the row now.
 //
@@ -2590,42 +2590,13 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 // deliverNotice is the notice executor's own work: routing the notice, publishing it, and settling
 // what a catch-up that will never publish named. Its endings are noticeEffect's to read. The checks
 // before it are its validator's (validateNotice), which runs them on every attempt and hands it
-// what it read and composed; the reasons of two of them, in that order, follow.
+// what it read and composed.
 //
-// A changes request the person's approval followed finishes first, with nothing published and
-// one line that names the approved version (stillOwed's changesSuperseded): the workflow
-// asked when it queued the notice (workflow's tellChanges), but a row waits here while its
-// architect's pod is released or relaunching, and a copy a listener's report queued again
-// (reholdNotice) comes through here too, so the delivery asks again on every attempt. It comes
-// before the routing because nothing after it can make the request the person's word again: a
-// released pod is not woken for it (wakeForDelivery), a later notice of the same architect, the
-// approval's own design-approved notice among them, is not held behind it (earlierNoticeFor),
-// and a tree whose architect stopped with it would not relay it to the controller either
-// (parkDecision also asks workflow.NoticeSuperseded). One window is left: an approval that commits
-// between that read and the publish, which reaches the architect after the request it answered.
-//
-// A catch-up is published as the issues its architect owns stand at this delivery, not as they
-// stood when the row was queued: the delivery's one read of the tree composes it again for the
-// row's own issue (readNoticeTree, workflow.TreeCatchUp: a root's whole tree, a child's own issue
-// and every issue under it), and its record half (record.CatchUpTree) is replaced whole with what
-// that read states, as the notice's Reason is, so a gate registered or an issue added while the
-// row waited reaches the architect with the catch-up (dispatch://INFRA-2819). The Reason keeps in
-// front of it the sentence of what the architect's last process ended that the row was queued
-// with (record.CatchUp.Relaunch), which stays the row's. Decided is written again in that read
-// from the decisions the row claimed, each asked of the gates as they stand then
-// (workflow.SupersedingApproval), so a decision that stopped being the person's word while the row
-// waited is not named. The order is the fence's: whether a newer catch-up supersedes this one
-// (catchUpSuperseded) is read on the payload as the row holds it, before anything is replaced,
-// because the fence compares the row's Generation and Launch with the row's issue and its
-// architect's claim as they are now, and a payload composed from the issue now would compare the
-// issue with itself and never be superseded. So Generation and Launch stay the row's. So does
-// Kept: the row's own queueing claimed those decisions for this row (workflow.EnqueueNaming), and
-// the settling that follows the publish (settleTold, supersededKept) is keyed to what the row
-// claimed, not to what a read at delivery would name. The one thing the settling takes from the
-// read is whether Decided leaves out the kept approval because the told standing alone withholds
-// it (recomposedCatchUp.withheld). That is marked under the key before the publish, on every
-// attempt whose text withholds it until the key is told (withheldKept, which says why the mark
-// does not wait for the answer).
+// The one thing the settling takes from that read is whether Decided leaves out the kept approval
+// because the told standing alone withholds it (noticeValidation.withheld,
+// recomposedCatchUp.withheld). That is marked under the key before the publish, on every attempt
+// whose text withholds it until the key is told (withheldKept, which says why the mark does not
+// wait for the answer).
 func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, read noticeValidation) error {
 	tree, payload, architect, withheld := read.tree, read.payload, read.architect, read.withheld
 	notice, key := payload.Published(row.ID)
@@ -3009,7 +2980,7 @@ func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload r
 // (supervise's relaunchAfterDrop).
 //
 // A row of an earlier run finishes without acting, as every supervise row of one does, at the
-// generation check supervise makes before it hands the row here. The phase is not fenced: the
+// generation fence its validator holds it to (superviseFences). The phase is not fenced: the
 // row names the phase the issue has left, and the machine retires only a task of that phase, that
 // run and an entry no later than the row's, so the task of the return's own start is never one it
 // takes. A claim this daemon does not supervise holds no task to retire. A task on its way to the
@@ -3937,7 +3908,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// The validator held every row that reaches here to its generation, the step its start
 		// serves and its role's entry, but a tree close, which reserves its tree's cleanup before
 		// those fences (reservedTreeClose) and is held to them here.
-		if !read.fenced {
+		if payload.Op == "tree_close" {
 			stale, run, err := r.superviseFences(ctx, row, payload, issue, token)
 			if err != nil || stale != "" {
 				return err

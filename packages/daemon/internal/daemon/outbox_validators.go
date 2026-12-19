@@ -93,8 +93,39 @@ type noticeValidation struct {
 // followed, a notice no architect can reach, a catch-up a newer one supersedes or of a child out
 // of the workflow, a task-stopped notice its own architect stopped, an owner-step whose run ended
 // and a notice of a phase its issue left. Each writes its line, and those that end a record of a
-// pod no path can read end it (noReaderNoticeEnded). deliverNotice says why the changes-request
-// and catch-up checks stand where they do; each other check says why beside it, below.
+// pod no path can read end it (noReaderNoticeEnded). The changes-request and catch-up checks say
+// why they stand where they do here; each other check says why beside it, below.
+//
+// A changes request the person's approval followed finishes first, with nothing published and
+// one line that names the approved version (stillOwed's changesSuperseded): the workflow
+// asked when it queued the notice (workflow's tellChanges), but a row waits here while its
+// architect's pod is released or relaunching, and a copy a listener's report queued again
+// (reholdNotice) comes through here too, so the delivery asks again on every attempt. It comes
+// before the routing because nothing after it can make the request the person's word again: a
+// released pod is not woken for it (wakeForDelivery), a later notice of the same architect, the
+// approval's own design-approved notice among them, is not held behind it (earlierNoticeFor),
+// and a tree whose architect stopped with it would not relay it to the controller either
+// (parkDecision also asks workflow.NoticeSuperseded). One window is left: an approval that commits
+// between that read and the publish, which reaches the architect after the request it answered.
+//
+// A catch-up is published as the issues its architect owns stand at this delivery, not as they
+// stood when the row was queued: the delivery's one read of the tree composes it again for the
+// row's own issue (readNoticeTree, workflow.TreeCatchUp: a root's whole tree, a child's own issue
+// and every issue under it), and its record half (record.CatchUpTree) is replaced whole with what
+// that read states, as the notice's Reason is, so a gate registered or an issue added while the
+// row waited reaches the architect with the catch-up (dispatch://INFRA-2819). The Reason keeps in
+// front of it the sentence of what the architect's last process ended that the row was queued
+// with (record.CatchUp.Relaunch), which stays the row's. Decided is written again in that read
+// from the decisions the row claimed, each asked of the gates as they stand then
+// (workflow.SupersedingApproval), so a decision that stopped being the person's word while the row
+// waited is not named. The order is the fence's: whether a newer catch-up supersedes this one
+// (catchUpSuperseded) is read on the payload as the row holds it, before anything is replaced,
+// because the fence compares the row's Generation and Launch with the row's issue and its
+// architect's claim as they are now, and a payload composed from the issue now would compare the
+// issue with itself and never be superseded. So Generation and Launch stay the row's. So does
+// Kept: the row's own queueing claimed those decisions for this row (workflow.EnqueueNaming), and
+// the settling that follows the publish (settleTold, supersededKept) is keyed to what the row
+// claimed, not to what a read at delivery would name.
 func (r *outbox) validateNotice(ctx context.Context, row record.OutboxRow, payload record.Notice) (noticeValidation, outboxkit.Verdict, error) {
 	var read noticeValidation
 	if r.notices == nil {
@@ -269,14 +300,12 @@ type superviseValidation struct {
 	// cleanup.
 	token claim.Token
 	agent claim.Agent
-	// fenced is set once the validator has held the row to its issue's generation, to the step its
-	// start serves and to its role's entry (superviseFences), and run is the run the entry fence
-	// read. The validator leaves unfenced the rows the executor fences by rules of their own — a
-	// pause's stop, a look's retirement, a suspend of a tree the issue left, and a start fenced on
-	// its check or its retro — and a tree close, which reserves its tree's cleanup before those
-	// fences (reservedTreeClose) and is held to them by the executor.
-	fenced bool
-	run    record.Run
+	// run is the run the entry fence read (superviseFences). The validator holds every row to those
+	// fences but the rows the executor fences by rules of their own — a pause's stop, a look's
+	// retirement, a suspend of a tree the issue left, and a start fenced on its check or its retro
+	// — and a tree close, which reserves its tree's cleanup before those fences (reservedTreeClose)
+	// and is held to them by the executor.
+	run record.Run
 	// stop is the claim a suspend, a step stop or an issue close stops, read once for the stop's
 	// fence (workflow.StopActs) and for the stop itself.
 	stop *claimStop
@@ -319,22 +348,19 @@ func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, pa
 	if err := r.waitForMarkedMergerStart(ctx, row, issue, payload, token); err != nil {
 		return read, outboxkit.Verdict{}, err
 	}
-	if payload.Op == "tree_close" || payload.Op == "retire_look" || (payload.Op == "suspend" && payload.Tree != issue.Tree) {
-		return read, outboxkit.Verdict{}, nil
-	}
 	// A claim no start has run against, of an issue that no longer stands in the workflow, is
 	// retired here, before the fences below finish that start's retry and every later start of the
 	// issue without acting (retireUnstartedOfLeftIssue, which says why). A check start is fenced on
 	// its check instead, and starts its look in a lingering tree, and so is a checker's resume
 	// between looks, and a retro's start on its retro, which starts the retro's agent after the
-	// close.
-	if payload.Op == "start" && workflowStart(payload) {
+	// close: none is a workflowStart, and each is left to its executor's fence.
+	if payload.Op == "tree_close" || payload.Op == "retire_look" || (payload.Op == "suspend" && payload.Tree != issue.Tree) || !workflowStart(payload) {
+		return read, outboxkit.Verdict{}, nil
+	}
+	if payload.Op == "start" {
 		if _, err := r.retireUnstartedOfLeftIssue(ctx, row, issue.Key); err != nil {
 			return read, outboxkit.Verdict{}, err
 		}
-	}
-	if payload.CheckLook > 0 || checkWaitStart(payload) || payload.RetroRun > 0 || payload.RetroWake {
-		return read, outboxkit.Verdict{}, nil
 	}
 	stale, run, err := r.superviseFences(ctx, row, payload, issue, token)
 	if err != nil {
@@ -343,7 +369,7 @@ func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, pa
 	if stale != "" {
 		return r.dropSupervise(ctx, row, payload, stale)
 	}
-	read.fenced, read.run = true, run
+	read.run = run
 	if payload.Tree != issue.Tree || (payload.Op != "suspend" && payload.Op != "step_stop" && payload.Op != "issue_close") {
 		return read, outboxkit.Verdict{}, nil
 	}

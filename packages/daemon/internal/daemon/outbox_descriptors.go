@@ -130,8 +130,8 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 
 // effects is the registry of the outbox's descriptors, built on its first use, because tests build
 // the outbox as a literal. A list the registry refuses is a defect of this build, which
-// TestEveryEffectKindHasOneDescriptor fails, so it panics rather than run rows with no
-// executor.
+// TestEveryEffectKindHasOneDescriptor fails, so it panics rather than run rows of a kind with no
+// descriptor.
 func (r *outbox) effects() *outboxkit.Registry {
 	r.effectsOnce.Do(func() {
 		registry, err := outboxkit.NewRegistry(outboxKinds(), r.descriptors()...)
@@ -186,8 +186,8 @@ func validated[P record.OutboxPayload, R any](r *outbox, validate func(context.C
 // block over Dispatch's own bound among them, would retry on its backoff for ever and tell nobody.
 // A claim release is the shared Dispatch rule whole: its executor answers both of Dispatch's 409s
 // as waits of its own before this is read (claimHeldWait, claimContendedWait), and each wraps no
-// *dispatch.Error on purpose, because a refusal the kind names wins over a wait that wraps it
-// (outboxkit.Registry.Classify), so a wait that let the refusal through would be finished rather
+// *dispatch.Error on purpose, because a refusal the kind names ends the row even where a wait wraps
+// it (outboxkit.Registry.Permanent), so a wait that let the refusal through would be finished rather
 // than retried. A 404, and every other coded 4xx, stay permanent and end the row.
 func dispatchWriteRefused(err error) bool {
 	_, permanent := dispatch.PermanentRefusal(err)

@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -79,14 +78,8 @@ func TestEachKindsBudgetsAndRouteWaitAreTheOutboxsRules(t *testing.T) {
 // outbox the descriptors are built on.
 var testEffects = sync.OnceValue(func() *outboxkit.Registry { return (&outbox{}).effects() })
 
-// permanentRefusal is whether the outbox finishes row refused on err rather than retrying it: the
-// class its kind's descriptor gives err (outboxkit.Registry.Classify).
+// permanentRefusal is whether the outbox finishes row refused on err rather than retrying it: its
+// kind's descriptor's rule (outboxkit.Registry.Permanent).
 func permanentRefusal(row record.OutboxRow, err error) bool {
-	return testEffects().Classify(row, err) == outboxkit.Permanent
-}
-
-// notice runs a notice row as the outbox runs it (execute), through the notice's registered
-// descriptor; the row carries the payload its callers also hold.
-func (r *outbox) notice(ctx context.Context, row record.OutboxRow, _ record.Notice) error {
-	return r.execute(ctx, row)
+	return testEffects().Permanent(row, err)
 }

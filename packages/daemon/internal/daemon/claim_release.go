@@ -299,8 +299,8 @@ func (f *claimReleaseFailure) Unwrap() error { return f.err }
 // claimHeldWait is the wait a claim release answers while Dispatch still holds the claim for its
 // holder (dispatch.Claimed): the holder has not stopped yet, and the row tries again on its
 // backoff until claimReleaseWait is up. It deliberately wraps nothing of Dispatch's refusal, only
-// its holder's name: a refusal the kind names wins over a wait that wraps it
-// (outboxkit.Registry.Classify), so a wait errors.As could reach the *dispatch.Error through would
+// its holder's name: a refusal the kind names ends the row even where a wait wraps it
+// (outboxkit.Registry.Permanent), so a wait errors.As could reach the *dispatch.Error through would
 // be finished rather than retried.
 //
 // It is routine (routineWaiting), so the hour's attempts stay at debug: the backoff caps at 64

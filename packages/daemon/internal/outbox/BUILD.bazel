@@ -11,16 +11,12 @@ go_library(
     deps = [
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/record",
-        "//packages/daemon/internal/wait",
     ],
 )
 
 go_test(
     name = "outbox_test",
-    srcs = [
-        "main_test.go",
-        "registry_test.go",
-    ],
+    srcs = ["registry_test.go"],
     deadline = 900,  # keep
     tags = ["x86_64"],
     deps = [
@@ -28,6 +24,5 @@ go_test(
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/wait",
-        "//packages/envoy/testparallel",
     ],
 )
