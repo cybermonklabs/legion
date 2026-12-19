@@ -97,18 +97,23 @@ func (r *Refusal) Error() string { return "cievents: refused (" + r.Reason + "):
 func (r *Refusal) Unwrap() error { return r.Err }
 
 // refusal is raw's Refusal, nil for a message under a lane subject that is no JetStream API answer:
-// checked before the envelope decodes and before any claim.
+// checked before the envelope decodes and before any claim. A Status header is a status-only
+// JetStream answer stored on the lane (a pull's "100 Idle Heartbeat" or "404 No Messages", a direct
+// get's "404 Message Not Found"), which no lane publisher sets.
 func refusal(raw Raw) *Refusal {
 	tokens := strings.Split(raw.Subject, ".")
 	if len(tokens) != 5 || tokens[0] != "notifications" || tokens[1] != "ci" || tokens[2] == "" || tokens[3] == "" ||
 		!slices.Contains(laneKinds, tokens[4]) {
 		return &Refusal{Reason: RefusedSubject, Err: fmt.Errorf("the subject %q is under none of dispatch-ci's filters", raw.Subject)}
 	}
-	for name := range raw.Header {
+	for name, values := range raw.Header {
 		for _, direct := range directGetHeaders {
 			if strings.EqualFold(name, direct) {
 				return &Refusal{Reason: RefusedDirectGet, Err: fmt.Errorf("the message carries %s", name)}
 			}
+		}
+		if strings.EqualFold(name, "Status") {
+			return &Refusal{Reason: RefusedAPIResponse, Err: fmt.Errorf("the message is a JetStream status answer, %v", values)}
 		}
 	}
 	var typed struct {
@@ -124,9 +129,10 @@ func refusal(raw Raw) *Refusal {
 var errApplied = errors.New("its dedupe key is applied already")
 
 // alreadyApplied reports whether the message id has been applied: it holds a claim in
-// applied_deliveries for every effect handlers name, or, for a kind with no handler in this build, a
-// ci_event_parked row holds it. The id is the GitHub delivery, or the repair message's id, or for a
-// replay message the delivery it stands for. applied_deliveries keeps a claim for
+// applied_deliveries for every effect handlers name, none of them pending in ci_event_held (a hold
+// whose work has not acknowledged the message is live work), or, for a kind with no handler in this
+// build, a ci_event_parked row holds it. The id is the GitHub delivery, or the repair message's id,
+// or for a replay message the delivery it stands for. applied_deliveries keeps a claim for
 // delivery.AppliedDeliveriesKept (7 days), over the 72 hours the stream keeps a message.
 func alreadyApplied(ctx context.Context, tx pgx.Tx, id string, handlers []Handler) (bool, error) {
 	if len(handlers) == 0 {
@@ -139,7 +145,8 @@ func alreadyApplied(ctx context.Context, tx pgx.Tx, id string, handlers []Handle
 		effects[i] = handler.Effect
 	}
 	var claimed int
-	err := tx.QueryRow(ctx, `select count(*) from applied_deliveries where delivery_id = $1 and effect = any($2)`, id, effects).
+	err := tx.QueryRow(ctx, `select count(*) from applied_deliveries a where a.delivery_id = $1 and a.effect = any($2)
+		and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect)`, id, effects).
 		Scan(&claimed)
 	return claimed == len(effects), err
 }
@@ -321,9 +328,12 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw, parkA
 }
 
 // applyHandlers claims msg's apply for each handler's effect in tx and applies each handler whose
-// claim is new, in the order they registered; a claim held already skips its handler. Where hold is
-// set, the message is live: each handler's AfterCommit registers its work through hold with the
-// message's id and the handler's effect. It answers Hold where a handler held the message.
+// claim is new, or pending (ci_event_held: a hold whose work never acknowledged the message, cut off
+// by a stop or a crash, so this copy is live work), in the order they registered; a claim held
+// already skips its handler. Where hold is set, the message is live: each handler's AfterCommit
+// registers its work through hold with the message's id and the handler's effect, and a handler
+// that holds it records its claim as pending, in tx, until its work acknowledges the message. It
+// answers Hold where a handler held the message.
 func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Message, hold func(id, effect string, work func(HeldMessage))) ([]Applied, Outcome, error) {
 	outcome := Acknowledge
 	var applied []Applied
@@ -332,7 +342,13 @@ func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Messa
 		if err != nil {
 			return nil, outcome, err
 		}
+		pending := false
 		if !claimed {
+			if pending, err = heldClaim(ctx, tx, msg.ID, handler.Effect); err != nil {
+				return nil, outcome, err
+			}
+		}
+		if !claimed && !pending {
 			continue
 		}
 		msg.AfterCommit = nil
@@ -342,8 +358,17 @@ func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Messa
 		}
 		changed, err := handler.Apply(ctx, tx, msg)
 		switch {
+		case err == nil && pending:
+			// The handler finished inline the work a hold left pending.
+			if _, err := tx.Exec(ctx, `delete from ci_event_held where delivery_id = $1 and effect = $2`, msg.ID, handler.Effect); err != nil {
+				return nil, outcome, err
+			}
 		case err == nil:
 		case errors.Is(err, Held) && hold != nil:
+			if _, err := tx.Exec(ctx, `insert into ci_event_held (delivery_id, effect) values ($1, $2)
+				on conflict (delivery_id, effect) do nothing`, msg.ID, handler.Effect); err != nil {
+				return nil, outcome, err
+			}
 			outcome = Hold
 		case errors.Is(err, Held):
 			return nil, outcome, fmt.Errorf("%w: handler %s held a message that cannot be held", ErrPoison, handler.Effect)
@@ -353,6 +378,15 @@ func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Messa
 		applied = append(applied, changed)
 	}
 	return applied, outcome, nil
+}
+
+// heldClaim reports whether the claim of id's effect is pending in ci_event_held: its holder's work
+// never acknowledged the message, so the copy at hand is live work for the handler again.
+func heldClaim(ctx context.Context, tx pgx.Tx, id, effect string) (bool, error) {
+	var pending bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from ci_event_held where delivery_id = $1 and effect = $2)`, id, effect).
+		Scan(&pending)
+	return pending, err
 }
 
 // ClaimEffect records in tx that the message id applied effect, and answers whether tx is to apply

@@ -166,3 +166,14 @@ create table ci_event_gaps (
     detected_at timestamptz not null default now(),
     primary key (stream_epoch, first_seq, last_seq)
 );
+
+-- A held claim pending its holder's acknowledgement (cievents.applyHandlers): written with the claim
+-- in the batch's transaction when a handler holds a message, deleted when the work acknowledges it or
+-- hands it back. A copy the server delivers again while the row stands is live work, not a
+-- duplicate, so held work a stop or a crash cut off runs again.
+create table ci_event_held (
+    delivery_id text not null,
+    effect text not null,
+    held_at timestamptz not null default now(),
+    primary key (delivery_id, effect)
+);

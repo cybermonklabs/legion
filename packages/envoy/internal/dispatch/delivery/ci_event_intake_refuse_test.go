@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -154,5 +155,85 @@ func TestAnOlderDeliveryCopiedOntoTheLaneIsRefusedAsADuplicate(t *testing.T) {
 	}
 	if parked := r.parkedCount(""); parked != 0 {
 		t.Errorf("%d parked rows, want none", parked)
+	}
+}
+
+// statusCopies reads the lane's messages after sequence after, through its last, and answers how many
+// there are; each must be a status-only answer (a Status header, an empty body), the control that the
+// server stored what the attack names, so FetchCI sees what a pull's own status looks like.
+func (r *ciRig) statusCopies(after uint64) int {
+	r.t.Helper()
+	info, err := r.js.StreamInfo(topology.CIEventsStream)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	n := 0
+	for seq := after + 1; seq <= info.State.LastSeq; seq++ {
+		stored, err := r.js.GetMsg(topology.CIEventsStream, seq)
+		if err != nil {
+			r.t.Fatalf("read the lane's message %d: %v", seq, err)
+		}
+		if stored.Header.Get("Status") == "" || len(stored.Data) != 0 {
+			r.t.Fatalf("the lane's message %d is %+v, want a status-only answer", seq, stored)
+		}
+		r.t.Logf("the lane holds status %q %q at %d", stored.Header.Get("Status"), stored.Header.Get("Description"), seq)
+		n++
+	}
+	return n
+}
+
+// A status-only JetStream answer a NATS user puts on the lane by naming a lane subject as a request's
+// reply is stored like any message, and the server delivers it with a $JS.ACK reply, which a pull's
+// own status never has: the "100 Idle Heartbeat" answers and the "408 Request Timeout" of a pull with
+// idle_heartbeat set, and the "404 Message Not Found" of a direct get of a missing key. The intake
+// refuses each (counted, acknowledged), and the durable keeps delivering: a genuine message before
+// them and one after them in the same pull are both applied and nothing stays pending. Mutant: a
+// status-only message taken as the pull's own whatever its reply (a 100 is never acknowledged and the
+// 408 ends the fetch, so the message after it waits on its ack; fails).
+func TestAStatusAnswerStoredOnTheLaneIsRefusedAndTheDurableKeepsDelivering(t *testing.T) {
+	t.Parallel()
+	calls := &recordingCI{}
+	r := newCIRig(t, recordingRegistry(calls), ciRigOptions{})
+	if _, err := r.js.AddStream(&natsgo.StreamConfig{Name: "ATTACK", Subjects: []string{"attack.>"}, Storage: natsgo.MemoryStorage,
+		AllowDirect: true}); err != nil {
+		t.Fatalf("make the stream a NATS user holds: %v", err)
+	}
+	if _, err := r.js.AddConsumer("ATTACK", &natsgo.ConsumerConfig{Durable: "idle", AckPolicy: natsgo.AckExplicitPolicy,
+		FilterSubject: "attack.none"}); err != nil {
+		t.Fatalf("make the pull consumer the attack waits on: %v", err)
+	}
+	lane := contracts.GithubCISubject("octo-org", "octo-repo", contracts.GithubCheckRun)
+	before := r.publishDelivery(ciTestKind, "delivery-before", `{}`)
+	r.answerOnTheLane("$JS.API.CONSUMER.MSG.NEXT.ATTACK.idle", lane, `{"batch":1,"expires":1000000000,"idle_heartbeat":200000000}`)
+	testwait.Until(t, "the pull's 408 to land on the lane after its heartbeats", func() (string, bool) {
+		info, err := r.js.StreamInfo(topology.CIEventsStream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last, err := r.js.GetMsg(topology.CIEventsStream, info.State.LastSeq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return last.Header.Get("Status"), last.Header.Get("Status") == "408"
+	})
+	r.answerOnTheLane("$JS.API.DIRECT.GET.ATTACK", lane, `{"last_by_subj":"attack.missing"}`)
+	copies := r.statusCopies(before)
+	if copies < 3 {
+		t.Fatalf("the attack stored %d status answers on the lane, want at least a heartbeat, the 408 and the 404", copies)
+	}
+	after := r.publishDelivery(ciTestKind, "delivery-after", `{}`)
+	r.start()
+	r.awaitAckFloor(after)
+	if calls.count() != 2 {
+		t.Errorf("the handler applied %d messages, want the genuine one before the status answers and the one after them", calls.count())
+	}
+	refused := 0
+	for _, reason := range []string{cievents.RefusedAPIResponse, cievents.RefusedDirectGet} {
+		n, _ := strconv.Atoi(r.metricValue("envoy_dispatch_ci_intake_refused_total", fmt.Sprintf(`reason=%q`, reason)))
+		refused += n
+	}
+	if refused != copies || r.parkedCount("") != 0 {
+		t.Errorf("%d of the %d status answers were refused, with %d parked rows; want every one refused and none parked",
+			refused, copies, r.parkedCount(""))
 	}
 }

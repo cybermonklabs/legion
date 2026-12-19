@@ -238,10 +238,17 @@ func (c *CIIntake) releaseNow(hold *duty.Hold) {
 }
 
 // deliver fetches, applies and acknowledges batches, with one parked batch after each fetch while
-// parked rows remain, until ctx ends, the hold is lost, or a watch finds the durable gone. Each
+// parked rows remain, until ctx ends, the hold is lost, or a check finds the durable gone. Each
 // fetch, whether it brought a message or waited out fetchWait with none, is the event the gap and
-// lag watch and the parked rows' due check run on: no timer runs them, and an idle intake checks
+// lag check and the parked rows' due check run on: no timer runs them, and an idle intake checks
 // once a fetch wait.
+//
+// A fetch that failed, or a batch whose delivery sequence on the durable went back (the durable
+// was created again), first sends the intake to the check, which reads the durable and the stream,
+// and so the epoch, before anything is applied or fetched again: a durable gone ends the delivery
+// and the next bind waits for it (ciDurableAbsent); the messages a failed fetch brought from a
+// stream since created again are handed back, since the new stream holds none of them. Messages a
+// failed fetch brought from the stream that is still there are applied as any batch is.
 func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	delivering, stop := context.WithCancel(ctx)
 	defer stop()
@@ -253,15 +260,44 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 		case <-delivering.Done():
 		}
 	}()
+	var lastConsumerSeq uint64
+	stale := false
 	for delivering.Err() == nil && !c.gone.Load() {
 		messages, err := c.nats.FetchCI(delivering, c.durable, ciFetchMax, c.tuning.fetchWait)
-		if err != nil && delivering.Err() == nil {
-			c.tuning.log.Error("dispatch ci intake: fetch", "durable", c.durable, "error", err)
-			c.pause(delivering)
-			continue
+		if delivering.Err() != nil {
+			handBack(messages)
+			return
+		}
+		failed := err != nil
+		if failed {
+			c.tuning.log.Error("dispatch ci intake: fetch", "durable", c.durable, "messages", len(messages), "error", err)
+			stale = true
+		}
+		for _, msg := range messages {
+			stale = stale || msg.ConsumerSeq <= lastConsumerSeq
+		}
+		if stale {
+			epoch := c.epoch.Load()
+			if err := c.watch(delivering); err != nil {
+				if delivering.Err() == nil {
+					c.tuning.log.Error("dispatch ci intake: check the durable and the stream", "error", err)
+				}
+				handBack(messages)
+				c.pause(delivering)
+				continue
+			}
+			stale = false
+			if failed && c.epoch.Load() != epoch {
+				handBack(messages)
+				messages = nil
+			}
 		}
 		if len(messages) > 0 {
 			c.handle(delivering, messages)
+			lastConsumerSeq = messages[len(messages)-1].ConsumerSeq
+		}
+		if failed {
+			c.pause(delivering)
 		}
 		if delivering.Err() == nil {
 			if err := c.watch(delivering); err != nil && delivering.Err() == nil {
@@ -275,6 +311,13 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 		if hook := c.tuning.fetched.Load(); hook != nil {
 			(*hook)(len(messages))
 		}
+	}
+}
+
+// handBack hands messages back for the durable to deliver again at once, where it still holds them.
+func handBack(messages []bus.CIMessage) {
+	for _, msg := range messages {
+		_ = msg.Nak()
 	}
 }
 
@@ -390,7 +433,7 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 			Subject: msg.Subject, Header: msg.Header, Data: msg.Data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: msg.Published,
 			CanHold: c.canHold,
 			Hold: func(id, effect string, work func(cievents.HeldMessage)) {
-				c.registerHold(seq, func(h cievents.HeldMessage) { work(c.claimDroppedOnHandBack(h, id, effect)) })
+				c.registerHold(seq, func(h cievents.HeldMessage) { work(c.claimSettled(h, id, effect)) })
 			},
 		}
 		newestSeq = max(newestSeq, seq)
@@ -486,12 +529,12 @@ func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64
 	}
 }
 
-// canHold is a live message's CanHold: fewer than maxHeld messages held. MaxHeld counts held
-// messages only, never the batch in flight (D6).
+// canHold is a live message's CanHold: fewer than maxHeld messages held, counting the holds granted
+// in the batch in flight (pending), so one batch never takes the held set past MaxHeld.
 func (c *CIIntake) canHold() bool {
 	c.heldMu.Lock()
 	defer c.heldMu.Unlock()
-	return len(c.held) < c.tuning.maxHeld
+	return len(c.held)+len(c.pending) < c.tuning.maxHeld
 }
 
 // registerHold keeps work for the message at seq, to start once its batch commits.
@@ -537,17 +580,27 @@ func (c *CIIntake) startHold(msg bus.CIMessage) {
 	}
 }
 
-// claimDroppedOnHandBack is held's handle for the work of the handler whose effect claimed the
-// message id: its NakWithDelay first deletes that claim from applied_deliveries in a short
-// transaction of its own, so the copy the server delivers again is worked again, not found claimed
-// and acknowledged unread. A delete that fails hands nothing back and answers its error: the work
-// still holds the message and may hand it back again.
-func (c *CIIntake) claimDroppedOnHandBack(held cievents.HeldMessage, id, effect string) cievents.HeldMessage {
-	nak := held.NakWithDelay
+// claimSettled is held's handle for the work of the handler whose effect claimed the message id and
+// holds it. Its Ack first clears the claim's pending row (ci_event_held), so a copy delivered later
+// is the duplicate it now is. Its NakWithDelay first deletes the claim and its pending row in one
+// statement, so the copy the server delivers again is worked again, not found claimed and
+// acknowledged unread. A write that fails settles nothing and answers its error: the work still
+// holds the message and may settle it again.
+func (c *CIIntake) claimSettled(held cievents.HeldMessage, id, effect string) cievents.HeldMessage {
+	ack, nak := held.Ack, held.NakWithDelay
+	held.Ack = func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), intakeHoldRenew)
+		defer cancel()
+		if _, err := c.pool.Exec(ctx, `delete from ci_event_held where delivery_id = $1 and effect = $2`, id, effect); err != nil {
+			return fmt.Errorf("dispatch ci intake: clear the pending claim of %s's %s before acknowledging it: %w", id, effect, err)
+		}
+		return ack()
+	}
 	held.NakWithDelay = func(delay time.Duration) error {
 		ctx, cancel := context.WithTimeout(context.Background(), intakeHoldRenew)
 		defer cancel()
-		if _, err := c.pool.Exec(ctx, `delete from applied_deliveries where delivery_id = $1 and effect = $2`, id, effect); err != nil {
+		if _, err := c.pool.Exec(ctx, `with pending as (delete from ci_event_held where delivery_id = $1 and effect = $2)
+			delete from applied_deliveries where delivery_id = $1 and effect = $2`, id, effect); err != nil {
 			return fmt.Errorf("dispatch ci intake: drop the claim of %s's %s before handing it back: %w", id, effect, err)
 		}
 		return nak(delay)
@@ -590,10 +643,10 @@ func (c *CIIntake) consumerInfo(ctx context.Context) (bus.CIConsumerState, error
 	return c.nats.CIConsumerInfo(bounded, c.durable)
 }
 
-// watch reads the stream and the durable with the stored position locked, then what the intake
+// watch reads the durable and the stream with the stored position locked, then what the intake
 // holds open, records the gaps they show (findCIGaps), stores the epoch, and sets the lag and the
-// oldest pending age. A durable the hub no longer holds ends the delivery, and the next bind waits
-// for it.
+// oldest pending age. A durable the hub no longer holds, its stream deleted with it or not, ends the
+// delivery, and the next bind waits for it.
 func (c *CIIntake) watch(ctx context.Context) error {
 	defer func() {
 		if hook := c.tuning.watched.Load(); hook != nil {
@@ -605,15 +658,16 @@ func (c *CIIntake) watch(ctx context.Context) error {
 	read := func(ctx context.Context) (ciStreamReading, error) {
 		bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
 		defer cancel()
-		stream, err := c.nats.CIStreamInfo(bounded)
-		if err != nil {
-			return ciStreamReading{}, fmt.Errorf("read the stream: %w", err)
-		}
+		var err error
 		if consumer, err = c.nats.CIConsumerInfo(bounded, c.durable); err != nil {
 			return ciStreamReading{}, fmt.Errorf("read the durable: %w", err)
 		}
 		if !consumer.Exists {
 			return ciStreamReading{}, errCIDurableGone
+		}
+		stream, err := c.nats.CIStreamInfo(bounded)
+		if err != nil {
+			return ciStreamReading{}, fmt.Errorf("read the stream: %w", err)
 		}
 		firstSeq = stream.FirstSeq
 		return ciStreamReading{

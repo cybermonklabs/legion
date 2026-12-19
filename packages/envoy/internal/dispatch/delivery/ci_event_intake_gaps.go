@@ -66,7 +66,9 @@ type ciOpenReading struct {
 // findCIGaps compares reading and open with stored (D6, "Gaps and lag" and "The stream's epoch"):
 //
 //   - With no stored position, the first bind records no gap and starts from the durable's delivered
-//     sequence, with the stream's epoch.
+//     sequence, or from just below the stream's first where that is higher: a DeliverAll durable
+//     created days before keeps a delivered sequence below the messages MaxAge has removed since
+//     (nats-server sets it only when it picks the start), and those are no loss of Dispatch's.
 //   - A stream whose epoch differs from the stored one, or whose last sequence is below the stored
 //     fetched sequence (a purge never lowers it), was created again: a gap from fetched + 1 of
 //     unknown size, counted as 1, after which the position is the new stream's last sequence in
@@ -80,9 +82,12 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, open ciOpenReading, 
 	}
 	switch {
 	case !stored.stored:
+		start := reading.delivered
+		if reading.firstSeq > 0 {
+			start = max(start, reading.firstSeq-1)
+		}
 		return ciGapFinding{first: true, position: ciPosition{
-			stored: true, epoch: reading.epoch, fetchedSeq: reading.delivered, lastAppliedSeq: reading.delivered,
-			lastAppliedPublishedAt: after,
+			stored: true, epoch: reading.epoch, fetchedSeq: start, lastAppliedSeq: start, lastAppliedPublishedAt: after,
 		}}
 	case stored.epoch != reading.epoch || reading.lastSeq < stored.fetchedSeq:
 		return ciGapFinding{
