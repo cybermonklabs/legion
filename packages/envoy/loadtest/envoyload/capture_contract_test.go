@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/censusstate"
 	"github.com/sjawhar/envoy/internal/jsapitap"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -267,21 +268,19 @@ func (c *contractCapture) recorderSample(t *testing.T) map[string]any {
 	return sample
 }
 
-// freePorts are n loopback ports free when asked.
+// freePorts are n loopback ports the kernel chose, each held until the test ends by a reservation
+// (testport.Reserve, as workloadTestPorts holds its ports): a socket bound with SO_REUSEADDR that
+// never listens, beside which a nats-server binds the port and which no other socket is given.
 func freePorts(t *testing.T, n int) []int {
 	t.Helper()
-	var listeners []net.Listener
-	var ports []int
-	for range n {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
+	ports := make([]int, n)
+	for i := range ports {
+		reservation, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("reserve a loopback port: %v", err)
 		}
-		listeners = append(listeners, l)
-		ports = append(ports, l.Addr().(*net.TCPAddr).Port)
-	}
-	for _, l := range listeners {
-		_ = l.Close()
+		t.Cleanup(func() { _ = syscall.Close(reservation) })
+		ports[i] = port
 	}
 	return ports
 }
