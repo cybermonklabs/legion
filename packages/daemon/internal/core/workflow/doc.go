@@ -250,6 +250,10 @@
 //     the Place on the line of the plan in force (0 for a place that line does not hold), and the
 //     runner asks the core to end the issue's own runs that are over before it (the engine's
 //     settleStart).
+//   - Readmitted (NewReadmitted): a re-admission, a next change, a child's re-entry or an adoption
+//     wrote the issue's new generation, its carried plan and the open runs it carries, and the
+//     runner asks the core to carry or withdraw each owe the generation left (the one event whose
+//     load reads the owes of every generation) and to end the runs it left open.
 //   - AgentAvailable (NewAgentAvailable): after a run ends or a task changes, the runner loads the
 //     current issue, running steps and ordered waiters and asks the core to reconcile and hand on
 //     the agents. AgentGeneration is the fact's generation; a stale generation does nothing.
@@ -299,6 +303,10 @@
 //     the task row later disappears or clears its wait. The runner keeps the original start,
 //     including its pull selection and readmission, and the core opens a bounded start obligation.
 //     A later owe_task with FromAgentWait starts that same kept work, not a reconstruction of it.
+//   - carry_owe: Owe names an owe of an earlier generation (Claim, Role, Task, Place, Entry: the
+//     subject of its step obligation) that the new generation carries; the runner moves the
+//     generation of its live obligation and of its queued start to the issue's. Its episode, and so
+//     its deadline and points, stand.
 //   - await_children: Owe names the start a wait on open children holds in place of owing it: Claim,
 //     Role, Task, Place, Phase, MovedBack and Report, Entry 0, since no entry is raised. The runner
 //     writes the issue's wait (record.Issue.SetChildrenWait) from ChildrenWait, with the task that

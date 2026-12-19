@@ -363,6 +363,24 @@ func (s *Postgres) CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, f
 	return nil
 }
 
+// CarryOpenRuns moves each open run of issue at generation fromGen whose task the plan of toGen
+// holds running at the run's place to toGen: a carried orphan's run goes on in the tree it roots,
+// so the run its step stands in is the new generation's. The run's key holds its generation but its
+// one open run of a place is keyed without it, and a place's count of starts runs across
+// generations, so the move collides with no run; its count of starts and the record its start wrote
+// (Run.Kept, of fromGen) go with it, and its end names that record. Every other open run of fromGen
+// stays where it is, for the workflow core's end rule to end as a run of another generation.
+func (s *Postgres) CarryOpenRuns(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64) error {
+	if _, err := tx.Exec(ctx, `update step_starts r set generation = $3
+		from plan_tasks t
+		where r.issue = $1 and r.generation = $2 and r.run = 'open'
+			and t.issue = r.issue and t.generation = $3 and t.task = r.task and t.state = $4 and t.running_kind = r.kind and t.position = r.place`,
+		issue, int64(fromGen), int64(toGen), string(TaskRunning)); err != nil {
+		return fmt.Errorf("carry the open runs of %s from run %d to run %d: %w", issue, fromGen, toGen, err)
+	}
+	return nil
+}
+
 // queryRunRetros is every row query answers, in its order; describe names the read in an error.
 func queryRunRetros(ctx context.Context, tx pgx.Tx, describe, query string, args ...any) ([]RunRetro, error) {
 	rows, err := tx.Query(ctx, query, args...)

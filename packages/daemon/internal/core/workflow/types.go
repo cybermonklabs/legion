@@ -414,6 +414,16 @@ func NewAwaitAgent(at core.Time, start Owe) Event {
 	return Event{Kind: EventAwaitAgent, At: at, AgentStart: start}
 }
 
+// EventReadmitted is the opening of the issue's generation (readmitted): a re-admission, a next
+// change, a child's re-entry or an adoption has written the new generation, its carried plan and
+// the open runs it carries, and no other event of the new generation has run, so each owe the
+// state holds is one the generation it left made.
+const EventReadmitted EventKind = "readmitted"
+
+func NewReadmitted(at core.Time) Event {
+	return Event{Kind: EventReadmitted, At: at}
+}
+
 const EventPullRequest EventKind = "pull_request"
 
 // PullRequestEvent is an opened, a reopen or a synchronize of a pull request, applied after its
@@ -450,6 +460,12 @@ const (
 
 // EffectJudgeClose has the close of the issue judged again; it carries no payload.
 const EffectJudgeClose EffectKind = "judge_close"
+
+// EffectCarryOwe carries the owe Owe names (its Claim, Role, Task, Place and Entry, the subject of
+// its step obligation) from the generation a re-admission left to the issue's generation, keeping
+// its episode, and so its deadline and its points: the runner moves the generation its live
+// obligation and its queued start are of.
+const EffectCarryOwe EffectKind = "carry_owe"
 
 // EffectRound asks for the obligation of a review round the reviewer's completion left moving
 // nothing (openRound): Owe names the reviewer's claim, the task, its place and phase and the run's

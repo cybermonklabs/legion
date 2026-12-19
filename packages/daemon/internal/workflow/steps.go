@@ -400,7 +400,9 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 // run stood at, wherever the task stands now. It writes the end of each run a step of that walk
 // holds; a run no step of it holds is ended from its kept start instead (endOffWalk). The record is
 // the one its start wrote: the same generation and the count of starts unchanged, and the claim
-// and the moment that start wrote, so the two writes agree whichever reaches Dispatch first. A run
+// and the moment that start wrote, so the two writes agree whichever reaches Dispatch first; a run
+// a re-admission carried to the generation it opened keeps the id and the generation of the record
+// its start wrote (carriedRecord). A run
 // no start of this release counted has an open run from the daemon's boot (OpenUncountedRuns),
 // which wrote the count and the claim its start would have named, so its end is written the same
 // way. endRun writes it. A phase that runs no step writes nothing, and neither does a record key
@@ -415,7 +417,7 @@ func (e *Engine) endStep(ctx context.Context, tx pgx.Tx, run record.Run, before 
 		return err
 	}
 	_, err = e.endRun(ctx, tx, run, end, func(ended record.Run) record.StepRecord {
-		return stepWrite(before, drawn, step.place, step.role, step.typ, string(ended.Claim), ended.Ref.Starts())
+		return carriedRecord(ended, stepWrite(before, drawn, step.place, step.role, step.typ, string(ended.Claim), ended.Ref.Starts()))
 	})
 	return err
 }
@@ -493,7 +495,7 @@ func (e *Engine) reportEndedStep(ctx context.Context, tx pgx.Tx, s TaskScope, re
 	if err != nil {
 		return err
 	}
-	write := stepWrite(issue, drawn, run.Ref.Place(), role, typ, string(run.Claim), run.Ref.Starts())
+	write := carriedRecord(run, stepWrite(issue, drawn, run.Ref.Place(), role, typ, string(run.Claim), run.Ref.Starts()))
 	write.Report = new(report)
 	return e.enqueue(ctx, tx, issue.Key, write)
 }
@@ -503,6 +505,17 @@ func (e *Engine) reportEndedStep(ctx context.Context, tx pgx.Tx, s TaskScope, re
 // record has keys that are none only where a test wrote them, and those have no claims either,
 // as the promotion's own walk passes over them (admit's startMidPhaseMembers).
 func recordsSteps(issue record.Issue) bool { return claim.IsIssueKey(issue.Key) }
+
+// carriedRecord is write, a write of run's step record, naming the record run's start wrote where a
+// re-admission carried run to another generation than its start's (record.Store.CarryOpenRuns): its
+// id and its generation are its start's, so its end and its report reach the record that start
+// opened rather than one of the generation it was carried to, which no start wrote.
+func carriedRecord(run record.Run, write record.StepRecord) record.StepRecord {
+	if run.Kept.ID != "" && run.Kept.Generation != run.Ref.Generation() {
+		write.ID, write.Generation = run.Kept.ID, run.Kept.Generation
+	}
+	return write
+}
 
 // upgradedStart is the claim and the moment of the start of step, the step s's task stands at, no
 // start of this release counted, which ran under the release before: the claim its start would

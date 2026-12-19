@@ -76,6 +76,23 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 	return nil
 }
 
+// Readmitted has the core open the generation issue now stands in, in the fact's transaction
+// (workflow.NewReadmitted): a re-admission, a next change, a child's re-entry or an adoption wrote
+// it, its carried plan and the open runs it carries, and the core carries each owe of the
+// generation it left whose task it carries at the owe's place, withdraws every other, and ends the
+// runs left open. Its load reads the owes of every generation (owedOn). key names the opening, one
+// per generation, which it spends. A record key that is no issue key owes nothing. Its source time
+// is the engine's clock (Engine.Now).
+func (e Events) Readmitted(ctx context.Context, tx pgx.Tx, issue, key string) error {
+	if !claim.IsIssueKey(issue) {
+		return nil
+	}
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewReadmitted(TimeOf(e.core.flow.Now())))); err != nil {
+		return fmt.Errorf("open the generation %s stands in: %w", issue, err)
+	}
+	return nil
+}
+
 // AgentAvailable has the core hand on each agent the fact freed of issue, in the fact's
 // transaction (workflow.NewAgentAvailable at the issue's generation as the record holds it): the
 // earliest start held for an agent no running step holds starts. The engine raises it after the
