@@ -206,7 +206,7 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("read the catalog's state of the retired index %s: %w", index.qualified(index.name), err)
 	}
-	if stands {
+	if stands && readable {
 		what := "retired index"
 		if !readable {
 			what = "retired index a cut-short drop left not valid"
