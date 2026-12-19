@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,13 +17,33 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+// importFirstKey marks a context whose list read holds its ask statement until the importer holds
+// its connection (WithImportFirst).
+type importFirstKey struct{}
+
+// WithImportFirst is ctx for a test that pins the statements of the list's import shape: Read
+// holds its ask statement until the importer holds its connection, so the importer always imports
+// the snapshot and reads the thread statement, which no race between the halves decides. Without
+// it, the ask half reads the thread statement itself where its own statement ends first (Read).
+// Only tests set it: on a pool whose every connection a read already holds, the ask half would
+// wait for an importer that cannot get one.
+func WithImportFirst(ctx context.Context) context.Context {
+	return context.WithValue(ctx, importFirstKey{}, true)
+}
+
+func importsFirst(ctx context.Context) bool {
+	first, _ := ctx.Value(importFirstKey{}).(bool)
+	return first
+}
+
 // Read reads r's page of the reader's Inbox on pool and answers its rows. Its two halves (build)
-// run side by side, each on its own connection, over one snapshot: the ask half's repeatable-read
-// transaction exports its snapshot and the thread half's imports it, so the two read one database
-// state, and Read refuses an answer whose halves report two snapshots. A read that counts runs its
-// halves side by side on the pool with no transaction (readCounts). A read at the cut ctx carries
-// is the ask half alone, one statement on the pool: it answers the asks open at the cut and no
-// thread and no agent conversation, which user_threads and the agent marks keep no history of.
+// read one snapshot: the ask half's repeatable-read transaction exports its snapshot, and the
+// thread half runs on a second connection that imports it, or, where that connection is not yet
+// held when the ask statement ends, on the exporter's own transaction; Read refuses an answer
+// whose halves report two snapshots. A read that counts runs its halves side by side on the pool
+// with no transaction (readCounts). A read at the cut ctx carries is the ask half alone, one
+// statement on the pool: it answers the asks open at the cut and no thread and no agent
+// conversation, which user_threads and the agent marks keep no history of.
 func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	if cut, atCut := asof.CutFrom(ctx); atCut {
 		built, err := statementOf(ctx, r, askHalf)
@@ -65,24 +87,66 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		return Page{}, fmt.Errorf("export the inbox read's snapshot: %q is no snapshot id", snapshot)
 	}
 	var askPage, threadPage Page
-	err = beside(ctx, func(ctx context.Context) error {
+	// The importer may import the snapshot only while the exporter's transaction is open. The ask
+	// half waits for the import where the importer already holds its connection; where it holds
+	// none yet, the ask half reads the thread half itself on the exporter's transaction, the same
+	// snapshot, since waiting for a connection while it holds one could take every connection.
+	const (
+		importPending int32 = iota
+		importHeld
+		importDropped
+	)
+	var importState atomic.Int32
+	imported := make(chan struct{})
+	// held closes once the importer holds its connection or gives up; only a read under
+	// WithImportFirst waits for it.
+	held := make(chan struct{})
+	var heldOnce sync.Once
+	markHeld := func() { heldOnce.Do(func() { close(held) }) }
+	importerCtx, dropImporter := context.WithCancel(ctx)
+	defer dropImporter()
+	err = beside(importerCtx, func(ctx context.Context) error {
+		var signal sync.Once
+		done := func() { signal.Do(func() { close(imported) }) }
+		defer done()
+		defer markHeld()
 		importCtx, err := poolguard.ForConcurrentRead(ctx)
 		if err != nil {
 			return err
 		}
 		importer, err := pool.BeginTx(importCtx, snapshotOptions)
+		if !importState.CompareAndSwap(importPending, importHeld) {
+			if err == nil {
+				endReadOnly(importCtx, importer)
+			}
+			return nil
+		}
+		markHeld()
 		if err != nil {
 			return fmt.Errorf("read the inbox: %w", err)
 		}
 		defer endReadOnly(importCtx, importer)
-		if _, err := importer.Exec(importCtx, `set transaction snapshot '`+snapshot+`'`); err != nil {
+		_, err = importer.Exec(importCtx, `set transaction snapshot '`+snapshot+`'`)
+		done()
+		if err != nil {
 			return fmt.Errorf("import the inbox read's snapshot: %w", err)
 		}
 		threadPage, err = readHalf(importCtx, importer, threads)
 		return err
 	}, func(context.Context) error {
 		var err error
+		if importsFirst(ctx) {
+			<-held
+		}
 		askPage, err = readHalf(exportCtx, exporter, asks)
+		if importState.CompareAndSwap(importPending, importDropped) {
+			dropImporter()
+			if err == nil {
+				threadPage, err = readHalf(exportCtx, exporter, threads)
+			}
+		} else {
+			<-imported
+		}
 		endReadOnly(exportCtx, exporter)
 		return err
 	})

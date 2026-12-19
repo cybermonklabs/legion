@@ -769,8 +769,8 @@ func NoteInboxQuoted(ctx context.Context, n int) {
 }
 
 // NoteShape records which shape of answer the request's read wrote, as shape: GET
-// /api/v2/me/inbox writes counts for limit=0 and list otherwise, which the production readings
-// of INFRA-1152 compare by. A later call replaces the earlier. Every caller's line names it.
+// /api/v2/me/inbox writes counts for shape=counts and list otherwise, which the production
+// readings of INFRA-1152 compare by. A later call replaces the earlier. Every caller's line names it.
 func NoteShape(ctx context.Context, shape string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {

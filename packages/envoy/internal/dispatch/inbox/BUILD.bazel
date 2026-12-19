@@ -42,6 +42,7 @@ go_test(
     # Its tests open their databases on a Postgres of their own (bazel/postgres:server).
     services = ["postgres"],  # keep
     deps = [
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
@@ -56,6 +57,7 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_jackc_pgx_v5//pgtype",
     ],
 )

@@ -290,6 +290,9 @@ func TestMeInboxRefusesUnknownKeys(t *testing.T) {
 		"/api/v2/me/inbox?project=A":   "QUERY_KEY_UNKNOWN",
 		"/api/v2/me/inbox?issue=A-1&artifact=00000000-0000-0000-0000-000000000000": "INVALID_QUERY",
 		"/api/v2/me/inbox?waiting_on=nobody@example.com":                           "ASSIGNEE_NOT_ALLOWED",
+		"/api/v2/me/inbox?artifact=x":                                              "INVALID_QUERY",
+		"/api/v2/me/inbox?waiting_on=unassigned":                                   "INVALID_QUERY",
+		"/api/v2/me/inbox?waiting_on=%20%20":                                       "INVALID_QUERY",
 	} {
 		response := readAs(t, handler, target, false, "")
 		if got, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || got != code {

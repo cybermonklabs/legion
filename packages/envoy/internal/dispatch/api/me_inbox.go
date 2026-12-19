@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -30,8 +31,8 @@ import (
 type meInboxQuery struct {
 	// asOfQuery is the past time the read answers as of (decision 18 of INFRA-1152's plan).
 	asOfQuery
-	// Shape is list, every entry and the counts, or counts, the counts and total alone, read by a
-	// statement that builds no entry.
+	// Shape is list, every entry, their total and the counts, or counts, the counts alone, read by
+	// two statements that build no entry and answer no total.
 	Shape string `query:"shape" enum:"list,counts" default:"list"`
 	// State narrows the thread entries: inbox, every thread in the Inbox, or unread. Every ask
 	// entry is kept under both.
@@ -45,8 +46,8 @@ type meInboxQuery struct {
 	Artifact string `query:"artifact"`
 }
 
-// meInboxShapeCounts is the shape that answers the counts and total alone; the default, list,
-// answers every entry beside them.
+// meInboxShapeCounts is the shape that answers the counts alone, with no total; the default, list,
+// answers every entry and their total beside them.
 const meInboxShapeCounts = "counts"
 
 // meInbox is the body GET /api/v2/me/inbox answers.
@@ -109,10 +110,25 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "issue and artifact name two owners; name at most one"))
 		return
 	}
+	// The owner is read as the thread reads read it, so an artifact that is no document id is
+	// refused here rather than reaching the statement's uuid cast.
+	issue, artifact, err := parseThreadOwner(query.Issue, query.Artifact)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	request := inbox.Request{
-		Reader: model.CanonicalLogin(caller.ID), Who: caller, State: query.State,
-		Types: query.Type, Issue: query.Issue, Artifact: query.Artifact,
+		Reader: model.CanonicalLogin(caller.ID), Who: caller, Viewer: access.VisibilityArgument(viewer), State: query.State,
+		Types: query.Type, Issue: issue,
 		CountsOnly: query.Shape == meInboxShapeCounts, Trees: wantsDisplayTrees(r), RewriteBound: askRewriteBound(),
+	}
+	if artifact != nil {
+		request.Artifact = *artifact
 	}
 	switch query.WaitingOn {
 	case "", inbox.WaitingOnMe:
@@ -120,9 +136,15 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 	case inbox.WaitingOnAnyone:
 		request.WaitingOn = inbox.WaitingOnAnyone
 	default:
-		_, login, err := s.inboxAssigneeFilter(ctx, query.WaitingOn, caller)
+		// A person by email, or me with spaces around it. inboxAssigneeFilter reads unassigned, and
+		// a value of spaces alone, as no person, which waitingOf would read as the reader.
+		mode, login, err := s.inboxAssigneeFilter(ctx, query.WaitingOn, caller)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
+			return
+		}
+		if mode != "login" {
+			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "waiting_on must be me, anyone or a person's email"))
 			return
 		}
 		request.WaitingOn = login

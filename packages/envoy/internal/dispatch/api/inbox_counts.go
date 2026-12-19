@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -97,13 +98,14 @@ func sessionAskCounts(rows []inboxCountRow, viewer string, now time.Time) []sess
 
 // inboxCountRowsStatement shares the Inbox's filters, joins and turn/person expressions so the
 // counts cannot drift from the listed asks. $1 is the project key, or empty for all projects;
-// $2 is the caller's canonical login for the snooze join.
+// $2 is the caller's canonical login for the snooze join; $3 the request's viewer, whose projects
+// the asks are of (inboxsql.InboxListedAsks).
 var inboxCountRowsStatement = `
 		select coalesce(a.author->>'kind', ''), coalesce(a.author->>'id', ''), a.issue_key,
 		       ` + inboxsql.WaitingOnExpression + `, ` + inboxsql.AskedOfPersonExpression + `, sn.snoozed_until
 		` + inboxsql.AskReadFrom + `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $2
-		where ` + inboxsql.InboxListedAsks
+		where ` + inboxsql.InboxListedAsks("$1", "$3")
 
 var (
 	// inboxCountRowsOfCaller keeps the asks whose person is the caller, the ?assignee=me clause of
@@ -115,9 +117,14 @@ var (
 )
 
 // readInboxCountRows accepts a count-specific statement over the shared Inbox projection.
-// An empty project includes every project; login must already be canonical.
+// An empty project includes every project; login must already be canonical. It reads the asks of
+// the projects the request's viewer sees.
 func (s *server) readInboxCountRows(ctx context.Context, statement, project, login string) ([]inboxCountRow, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, statement, project, login)
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, statement, project, login, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, err
 	}

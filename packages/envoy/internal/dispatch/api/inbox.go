@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -209,7 +210,8 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 	// filter's person nor nobody, so it is in no ?assignee= answer.
 	//
 	// The caller's login is bound only where the snooze join that reads it is added, and the join
-	// names it by the place it is appended at, so no other argument moves it.
+	// names it by the place it is appended at, so no other argument moves it. The request's viewer
+	// is bound last: an ask of a project it does not see is in no answer (inboxsql.InboxListedAsks).
 	_, atCut := asof.CutFrom(ctx)
 	args := []any{project, assigneeMode, assigneeLogin}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
@@ -218,20 +220,26 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
 	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, access.VisibilityArgument(viewer))
+	listed := inboxsql.InboxListedAsks("$1", "$"+strconv.Itoa(len(args)))
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		with recursive subjects as (
 			select distinct i.key
 			from asks a
 			join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where `+inboxsql.InboxListedAsks+`
+			where `+listed+`
 		), `+refs.IssuePriorityTerms+`
 		select `+inboxsql.AskReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
 		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
 		`+inboxsql.AskReadFrom+`
 		`+refs.IssuePriorityJoin+snoozeJoin+`
-		where `+inboxsql.InboxListedAsks+`
+		where `+listed+`
 		  and ($2 = ''
 		       or ($2 = 'unassigned' and `+inboxsql.AskedOfPersonExpression+` is null)
 		       or ($2 = 'login' and `+inboxsql.AskedOfPersonExpression+` = $3))

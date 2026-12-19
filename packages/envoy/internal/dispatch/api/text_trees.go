@@ -148,7 +148,7 @@ type displayTreeReader struct {
 	at    map[texttrees.Key]int
 	// read is the stored trees the request's own statement already read, which resolve takes in
 	// place of a query of its own where primed (primeDisplayTrees): GET /api/v2/me/inbox reads the
-	// trees of its page in its one statement.
+	// trees of its page in its ask and thread statements.
 	read   map[texttrees.Key]json.RawMessage
 	primed bool
 }

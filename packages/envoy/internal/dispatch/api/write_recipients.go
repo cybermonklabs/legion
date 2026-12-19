@@ -415,8 +415,10 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 	if askID == "" {
 		return nil
 	}
+	// The ask's person is a recipient while the ask is open on an open issue (inboxsql.InboxOpenAsk),
+	// whoever reads it: who the write reaches is no viewer's read, so no project test applies.
 	var person *string
-	err := s.deps.Store.Pool.QueryRow(ctx, `select `+inboxsql.AskedOfPersonExpression+` `+inboxsql.AskReadFrom+` where a.id = $1 and `+strings.ReplaceAll(inboxsql.InboxListedAsks, "$1", "$2"), askID, "").Scan(&person)
+	err := s.deps.Store.Pool.QueryRow(ctx, `select `+inboxsql.AskedOfPersonExpression+` `+inboxsql.AskReadFrom+` where a.id = $1 and `+inboxsql.InboxOpenAsk, askID).Scan(&person)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

@@ -1,8 +1,8 @@
 // Package inbox reads a person's whole Inbox - the asks that wait on them, the threads they take
-// part in and their conversations with agents, with the counts of the Inbox number - in one
-// database statement over the tables that hold it (Read). It answers rows, not items: each row is
-// the records the older reads of package api scan, which api shapes into the items those reads
-// answer, so an entry of the one read is the item the page already reads.
+// part in and their conversations with agents, with the counts of the Inbox number - in two
+// database statements over one snapshot of the tables that hold it (Read). It answers rows, not
+// items: each row is the records the older reads of package api scan, which api shapes into the
+// items those reads answer, so an entry of the one read is the item the page already reads.
 package inbox
 
 import (
@@ -44,6 +44,11 @@ type Request struct {
 	// judged for.
 	Reader string
 	Who    model.Actor
+	// Viewer is the request's viewer as access.VisibilityArgument encodes it: an ask entry, and the
+	// counts the list reads, keep the asks of projects it sees (inboxsql.InboxListedAsks), and a
+	// thread entry, and the unread count, the threads of projects it sees or of none
+	// (inboxsql.ThreadVisible). A request with none sees no project.
+	Viewer []byte
 	// State is StateInbox or StateUnread. It narrows the thread and agent entries; every ask
 	// entry is kept.
 	State string
@@ -55,8 +60,8 @@ type Request struct {
 	// conversation has no owner.
 	Issue    string
 	Artifact string
-	// CountsOnly answers the counts and the total alone, by a statement that builds no entry;
-	// otherwise the read answers every entry the request keeps.
+	// CountsOnly answers the counts alone, by two statements that build no entry and answer no
+	// total; otherwise the read answers every entry the request keeps and their total.
 	CountsOnly bool
 	// Trees reads the stored display trees of the page's texts.
 	Trees bool

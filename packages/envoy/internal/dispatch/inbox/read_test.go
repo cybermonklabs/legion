@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -83,10 +86,63 @@ func seedInbox(t *testing.T) seeded {
 	return s
 }
 
+// request is a read of reader's Inbox by an open viewer that sees every project, so the tests of
+// this file read every row the seed wrote; TestReadKeepsTheViewersProjects reads as a viewer that
+// does not.
 func request(reader, waitingOn, state string) inbox.Request {
 	return inbox.Request{
 		Reader: reader, Who: model.Actor{Kind: "user", ID: reader}, State: state, WaitingOn: waitingOn,
-		RewriteBound: time.Minute,
+		Viewer: access.VisibilityArgument(model.Viewer{Open: true, All: true}), RewriteBound: time.Minute,
+	}
+}
+
+// TestReadKeepsTheViewersProjects: a viewer that does not see project SECRET gets none of its
+// asks under waiting_on anyone or waiting_on the person they wait on, and none of the reader's
+// threads of it, while a thread of no project stays; a viewer that sees every project gets them.
+func TestReadKeepsTheViewersProjects(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SECRET", "name": "Secret"}, alice))
+	secret := created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "SECRET", "title": "Hidden"}, alice))
+	secretKey, _ := secret["key"].(string)
+	secretAsk := idOf(created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+secretKey+"/asks", map[string]any{
+		"question": "Hidden?", "asked_of": bob, "actor": sessionActor,
+	}, "")))
+	var secretThread, looseThread string
+	if err := s.db.Pool.QueryRow(t.Context(), `
+		insert into user_threads (login, thread_id, kind, project_key, issue_key, replied_at, read_through)
+		values ($1, gen_random_uuid(), 'comment', 'SECRET', $2, now(), now() - interval '1 day')
+		returning thread_id::text`, alice, secretKey).Scan(&secretThread); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Pool.QueryRow(t.Context(), `
+		insert into user_threads (login, thread_id, kind, replied_at, read_through)
+		values ($1, gen_random_uuid(), 'message', now(), now() - interval '1 day')
+		returning thread_id::text`, alice).Scan(&looseThread); err != nil {
+		t.Fatal(err)
+	}
+	holdsAsk := func(page inbox.Page, id string) bool {
+		return slices.ContainsFunc(page.Asks, func(row inbox.AskRow) bool { return row.ID == id })
+	}
+	coreOnly := access.VisibilityArgument(model.Viewer{Open: true, Sees: []string{"CORE"}})
+	for _, waitingOn := range []string{inbox.WaitingOnAnyone, bob} {
+		for _, test := range []struct {
+			name   string
+			viewer []byte
+			sees   bool
+		}{{"a viewer that sees only CORE", coreOnly, false}, {"a viewer that sees every project", request(alice, "", "").Viewer, true}} {
+			r := request(alice, waitingOn, inbox.StateInbox)
+			r.Viewer = test.viewer
+			page := read(t, s.db.Pool, r)
+			if holdsAsk(page, secretAsk) != test.sees || holdsThread(page, secretThread) != test.sees {
+				t.Fatalf("%s, waiting on %s: SECRET's ask held %t, its thread held %t; want %t", test.name, waitingOn,
+					holdsAsk(page, secretAsk), holdsThread(page, secretThread), test.sees)
+			}
+			if !holdsThread(page, looseThread) || !holdsAsk(page, s.others[0]) {
+				t.Fatalf("%s, waiting on %s: the thread of no project held %t, CORE's ask held %t; want both", test.name, waitingOn,
+					holdsThread(page, looseThread), holdsAsk(page, s.others[0]))
+			}
+		}
 	}
 }
 
@@ -135,9 +191,12 @@ func (s *statements) count() int {
 	return len(s.sent)
 }
 
-// TestReadIsTwoStatementsOverOneSnapshot: with 499 asks and 2,002 threads, a read sends two
-// statements of the Inbox, side by side in two repeatable-read transactions, the second importing
-// the snapshot the first exports, with and without trees; the counts alone send the two counting
+// TestReadIsTwoStatementsOverOneSnapshot: with 499 asks and 2,002 threads, the list sends two
+// statements of the Inbox over one snapshot, with and without trees, in each of its two shapes,
+// each forced: where the importer holds its connection first (inbox.WithImportFirst), two
+// repeatable-read transactions, the second importing the snapshot the first exports, eight
+// statements in all; on a pool of one connection, which the exporter holds, the exporter's own
+// transaction reads both, five statements in all. The counts alone send the two counting
 // statements side by side and no transaction at all.
 func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 	t.Parallel()
@@ -153,39 +212,101 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 		       case when n % 4 = 0 then now() - interval '1 day' else now() end
 		from generate_series(1, 2000) n`, alice, s.issue)
 	recorded := &statements{}
-	pool := storetest.Traced(t, s.db.Pool, recorded, nil)
-	for _, countsOnly := range []bool{false, true} {
+	shared := storetest.Traced(t, s.db.Pool, recorded, nil)
+	single := storetest.Reopened(t, s.db, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = recorded
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+	}).Pool
+	// Each pool opens its connections on a read before the counted ones, so no connection's setup
+	// is counted as the read's.
+	for _, warm := range []struct {
+		ctx  context.Context
+		pool *store.Pool
+	}{{inbox.WithImportFirst(t.Context()), shared}, {t.Context(), single}} {
+		if _, err := inbox.Read(warm.ctx, warm.pool, request(alice, inbox.WaitingOnMe, inbox.StateInbox)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type shape struct {
+		name                                 string
+		pool                                 *store.Pool
+		ctx                                  context.Context
+		countsOnly                           bool
+		exports, imports, begins, statements int
+	}
+	for _, want := range []shape{
+		{"import", shared, inbox.WithImportFirst(t.Context()), false, 1, 1, 2, 8},
+		{"one connection", single, t.Context(), false, 1, 0, 1, 5},
+		{"counts", shared, t.Context(), true, 0, 0, 0, 2},
+	} {
 		for _, trees := range []bool{false, true} {
 			r := request(alice, inbox.WaitingOnMe, inbox.StateInbox)
-			r.CountsOnly, r.Trees = countsOnly, trees
+			r.CountsOnly, r.Trees = want.countsOnly, trees
 			before := recorded.count()
-			page := read(t, pool, r)
+			page, err := inbox.Read(want.ctx, want.pool, r)
+			if err != nil {
+				t.Fatalf("%s, trees %t: %v", want.name, trees, err)
+			}
+			sent := recorded.since(before)
 			var reads, exports, imports, begins int
-			for _, sent := range recorded.since(before) {
+			for _, statement := range sent {
 				switch {
-				case strings.HasPrefix(sent, "with recursive"):
+				case strings.HasPrefix(statement, "with recursive"):
 					reads++
-				case sent == "select pg_export_snapshot()":
+				case statement == "select pg_export_snapshot()":
 					exports++
-				case strings.HasPrefix(sent, "set transaction snapshot '"):
+				case strings.HasPrefix(statement, "set transaction snapshot '"):
 					imports++
-				case strings.HasPrefix(sent, "begin isolation level repeatable read read only"):
+				case strings.HasPrefix(statement, "begin isolation level repeatable read read only"):
 					begins++
 				}
 			}
-			wantExports, wantImports, wantBegins := 1, 1, 2
-			if countsOnly {
-				wantExports, wantImports, wantBegins = 0, 0, 0
+			if reads != 2 || exports != want.exports || imports != want.imports || begins != want.begins || len(sent) != want.statements {
+				t.Fatalf("%s, trees %t: %d reads, %d exports, %d imports, %d repeatable-read begins, %d statements; want 2, %d, %d, %d, %d:\n%v",
+					want.name, trees, reads, exports, imports, begins, len(sent), want.exports, want.imports, want.begins, want.statements, sent)
 			}
-			if reads != 2 || exports != wantExports || imports != wantImports || begins != wantBegins {
-				t.Fatalf("counts only %t, trees %t: %d reads, %d exports, %d imports, %d repeatable-read begins; want 2, %d, %d, %d:\n%v",
-					countsOnly, trees, reads, exports, imports, begins, wantExports, wantImports, wantBegins, recorded.since(before))
-			}
-			if !countsOnly && (len(page.Asks) != 499 || len(page.Threads) < 2002) {
-				t.Fatalf("Read answered %d asks and %d threads, want 499 and at least 2,002", len(page.Asks), len(page.Threads))
+			if !want.countsOnly && (len(page.Asks) != 499 || len(page.Threads) < 2002) {
+				t.Fatalf("%s: Read answered %d asks and %d threads, want 499 and at least 2,002", want.name, len(page.Asks), len(page.Threads))
 			}
 		}
 	}
+}
+
+// TestReadOnOneConnectionAnswersTheSharedPoolsPage reads the list on a pool of one connection,
+// which the exporter holds while the importer asks for a second: the ask half reads the thread
+// half itself on the exporter's transaction, and the page is the one the shared pool answers.
+// Before the importer could be dropped, the exporter's rollback ended its snapshot before the
+// import and the read failed with "invalid snapshot identifier".
+func TestReadOnOneConnectionAnswersTheSharedPoolsPage(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	single := storetest.SingleConnection(t, s.db).Pool
+	for _, r := range []inbox.Request{
+		request(alice, inbox.WaitingOnMe, inbox.StateInbox),
+		request(alice, inbox.WaitingOnAnyone, inbox.StateUnread),
+	} {
+		want, got := read(t, s.db.Pool, r), read(t, single, r)
+		if !reflect.DeepEqual(entryKeys(got), entryKeys(want)) || !reflect.DeepEqual(got.Counts, want.Counts) || got.Total != want.Total {
+			t.Fatalf("waiting on %q, %s: on one connection %v, counts %+v, total %d; on the shared pool %v, %+v, %d",
+				r.WaitingOn, r.State, entryKeys(got), got.Counts, got.Total, entryKeys(want), want.Counts, want.Total)
+		}
+	}
+}
+
+// entryKeys names each of page's entries by its kind and the id of its row, in the page's order.
+func entryKeys(page inbox.Page) []string {
+	keys := make([]string, 0, len(page.Entries))
+	for _, entry := range page.Entries {
+		switch entry.Kind {
+		case inbox.KindAsk:
+			keys = append(keys, "ask "+page.Asks[entry.Index].ID)
+		case inbox.KindThread:
+			keys = append(keys, "thread "+page.Threads[entry.Index].ThreadID)
+		default:
+			keys = append(keys, entry.Kind+" "+page.Agents[entry.Index].RootID)
+		}
+	}
+	return keys
 }
 
 func TestReadRowsAreTheReadersOwn(t *testing.T) {
