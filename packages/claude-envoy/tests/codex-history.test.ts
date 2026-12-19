@@ -1,5 +1,4 @@
 import { beforeAll, describe, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
 import { open, readFile, rename, stat, truncate, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
@@ -8,60 +7,40 @@ import {
   AGENT_STREAM_SOURCE_HEADING_SUFFIX,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
-  type AgentStreamImagePiece,
   type AgentStreamReplay,
-  agentStreamControlSubject,
-  agentStreamFramesSubject,
 } from "@legion/contracts"
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
-import { followRollout } from "../src/codex/codex-history"
+import { codexInboxDirectory, recordQueued } from "../src/codex/codex-inbox"
+import { historyRequest, replayRequest, settle } from "./agent-stream-harness"
 import {
-  type CodexInboxItem,
-  codexInboxDirectory,
-  inboxContext,
-  putInbox,
-  recordQueued,
-  takeInbox,
-} from "../src/codex/codex-inbox"
-import type { TranscriptFollower } from "../src/codex/codex-transcript"
-import { historyRequest, replayRequest, settle, watchRequest } from "./agent-stream-harness"
-import { FakeNats } from "./channel-session-harness"
+  AFTER_KINDS,
+  callStatusIn,
+  keepDeliveries,
+  keyOf,
+  kinds,
+  NOW,
+  older,
+  padding,
+  type RowFrame,
+  RUNNING_OUTPUT,
+  reply,
+  rollout,
+  rows,
+  SESSION,
+  shown,
+  viewer,
+} from "./codex-history-harness"
 
 // "Load earlier turns" for a Codex session: the host follows a rollout of every kind of the
 // committed fixture, then more rows than a replay holds, and a viewer that opens after them asks
 // for the older rows through the control subject, page by page, as the Agents page does.
 
-const SESSION = "codex-history"
 const MOVED = "codex-history-moved"
 const UNRECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
-/** The hosts' clock: a viewer's watch never runs out within a test. */
-const NOW = 1_794_614_360_000
-const FIXTURES = join(import.meta.dir, "fixtures", "codex")
-const kinds = readFileSync(join(FIXTURES, "rollout-kinds.jsonl"), "utf8").trimEnd().split("\n")
-
-/** When the rows after the committed rollout start: after its last line. */
-const AFTER_KINDS = Date.parse("2026-11-13T23:59:30.000Z")
-
-/** An assistant reply, `name`, the `index`th dated line after the committed rollout. Its words
- *  hold characters of two and three bytes, so a line's place in bytes is not its place in
- *  characters. */
-function reply(name: string, index: number): string {
-  return JSON.stringify({
-    timestamp: new Date(AFTER_KINDS + index).toISOString(),
-    type: "response_item",
-    payload: {
-      type: "message",
-      role: "assistant",
-      id: name,
-      content: [{ type: "output_text", text: `Reply ${name}: déjà vu — 返信.` }],
-    },
-  })
-}
 
 /** Characters in another agent's long message: an event's words have no part cap of their own,
  *  so two such rows fit in a replay's byte budget and a third does not. */
@@ -84,69 +63,6 @@ const UNDATED = JSON.stringify({
   payload: { message: "An undated compaction." },
 })
 
-/** `count` replies after the committed rollout, from its `from`th dated line. */
-function padding(count: number, from = 0): string[] {
-  return Array.from({ length: count }, (_, index) => reply(`padding-${index}`, from + index))
-}
-
-function rollout(lines: readonly string[]): string {
-  return `${lines.join("\n")}\n`
-}
-
-const HOOK_ITEMS: readonly CodexInboxItem[] = [
-  {
-    content:
-      "Mid-turn Dispatch words\nA person wrote to you from Dispatch (message quoted):\nNot an item boundary\nenvoy: is a word here\n\nThe sentence envoy: is not a card.",
-    dispatchMessageId: "dispatch-hook",
-  },
-  {
-    content:
-      "envoy:\n  from: dispatch\n  dispatch:\n    type: issue.updated\n    payload:\n      issue_key: EXAMPLE-1\n      body: Mid-turn card about /work/new-project",
-    eventId: "event-hook-card",
-  },
-]
-const IDLE_ENVOY =
-  "envoy:\n  from: peer-session\n  message: Idle Envoy words\n  note: sender note\n  body_note: body note"
-const IDLE_DISPATCH = "Idle Dispatch words"
-
-/** Keeps in the inbox `directory` what the plugin keeps when it delivers the committed rollout's
- *  messages, as codex-conversation-kinds.test.ts does: the hook context of `inbox-wrapper`, and
- *  the two lines it queued while the session was idle, under the client ids those lines carry. */
-async function keepDeliveries(directory: string): Promise<void> {
-  for (const item of HOOK_ITEMS) await putInbox(directory, item)
-  const context = inboxContext((await takeInbox(directory, "hook")).map(({ item }) => item))
-  if (!kinds.some((line) => JSON.parse(line).payload.content?.[0]?.text === context)) {
-    throw new Error("the hook context is not the committed rollout's")
-  }
-  recordQueued(directory, "01a1d759-e820-7d5e-9a41-6c0e3b2f8a17", IDLE_ENVOY, {
-    content: IDLE_ENVOY,
-    eventId: "event-idle",
-  })
-  recordQueued(directory, "01a1d759-f248-7b21-8c3d-4e5f60718293", IDLE_DISPATCH, {
-    content: IDLE_DISPATCH,
-    dispatchMessageId: "dispatch-idle",
-    eventId: "event-send",
-  })
-}
-
-type RowFrame = Extract<AgentStreamFrame, { kind: "message" | "tool-result" }>
-
-function rows(frames: readonly AgentStreamFrame[]): RowFrame[] {
-  return frames.filter(
-    (frame): frame is RowFrame => frame.kind === "message" || frame.kind === "tool-result",
-  )
-}
-
-/** The row a frame shows, as the page keys it. */
-function keyOf(frame: RowFrame): string {
-  return frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`
-}
-
-/** What a frame shows of its row: everything but the frame's own number on the wire. */
-function shown(frame: RowFrame): unknown {
-  return frame.kind === "message" ? frame.message : frame.result
-}
-
 /** `value` with each cursor a host minted for a picture's bytes as one word: each host signs its
  *  cursors with a key of its own. */
 function minted(value: unknown): unknown {
@@ -162,101 +78,12 @@ function shownByKey(frames: readonly AgentStreamFrame[]): Map<string, unknown> {
   return new Map(rows(frames).map((frame): [string, unknown] => [keyOf(frame), shown(frame)]))
 }
 
-/** The rows of `pages`, the first page newest, oldest first. */
-function older(pages: readonly AgentStreamHistoryPage[]): RowFrame[] {
-  return pages.toReversed().flatMap((page) => rows(page.frames))
-}
-
 function heading(frame: RowFrame | undefined): unknown {
   return frame?.kind === "message" ? frame.message.parts[0] : undefined
 }
 
 function jsonBytes(value: unknown): number {
   return new TextEncoder().encode(JSON.stringify(value)).length
-}
-
-/** A page count no rollout here reaches: past it a cursor repeats. */
-const MAX_PAGES = 10
-
-/** A Codex host's live view on a fake NATS connection, which follows a rollout as the server does
- *  (`followRollout`) and answers its control subject; its process began to follow the session at
- *  `now`, and the Codex process it serves started at `codexStarted`, where that is given. */
-function viewer(now = NOW, codexStarted?: number) {
-  const nats = new FakeNats()
-  const warnings: string[] = []
-  const warn = (text: string): void => {
-    warnings.push(text)
-  }
-  const stream = startCodexAgentStream({
-    connection: nats,
-    now: () => now,
-    sessionId: SESSION,
-    warn,
-    ...(codexStarted === undefined ? {} : { codexStarted }),
-  })
-  let follower: TranscriptFollower | undefined
-  let asked = 0
-  const frames = (session = SESSION): AgentStreamFrame[] =>
-    nats.published
-      .filter((entry) => entry.subject === agentStreamFramesSubject(session))
-      .map((entry) => JSON.parse(new TextDecoder().decode(entry.data)))
-  const send = (body: object, reply: string, session = SESSION): void =>
-    nats.emit(agentStreamControlSubject(session), JSON.stringify(body), reply)
-  const ask = async <T>(body: object, session = SESSION): Promise<T> => {
-    asked += 1
-    const reply = `_INBOX.${asked}`
-    send(body, reply, session)
-    return JSON.parse(await until(`the answer on ${reply}`, () => nats.repliesOn(reply)[0]))
-  }
-  return {
-    nats,
-    stream,
-    warnings,
-    frames,
-    send,
-    ask,
-    /** Follows the rollout at `path` of the session `sessionId`, whose inbox is under the plugin
-     *  state directory `stateDirectory`, from its first line, after the one it followed, as the
-     *  server does at a `/new`, and waits until it has read all of it. */
-    async follow(path: string, stateDirectory: string, sessionId = SESSION): Promise<void> {
-      follower?.stop()
-      const following = followRollout({
-        path,
-        pollMs: 20,
-        sessionId,
-        stateDirectory,
-        stream,
-        warn,
-      })
-      follower = following
-      await following.read()
-    },
-    async watch(session = SESSION): Promise<void> {
-      nats.emit(agentStreamControlSubject(session), JSON.stringify(watchRequest))
-      await until(`a viewer watches ${session}`, () =>
-        frames(session).some((frame) => frame.kind === "settings"),
-      )
-    },
-    /** Each page of older rows from the cursor `before` on, until a page names no cursor. */
-    async pages(
-      before: string | null | undefined,
-      session = SESSION,
-    ): Promise<AgentStreamHistoryPage[]> {
-      const read: AgentStreamHistoryPage[] = []
-      for (let cursor = before; typeof cursor === "string"; ) {
-        if (read.length === MAX_PAGES) throw new Error(`more than ${MAX_PAGES} pages`)
-        const page = await ask<AgentStreamHistoryPage>(historyRequest(cursor), session)
-        read.push(page)
-        cursor = page.earlier
-      }
-      return read
-    },
-    async stop(): Promise<void> {
-      follower?.stop()
-      stream.stop()
-      await nats.close()
-    },
-  }
 }
 
 const directories = temporaryDirectories("codex-history-")
@@ -436,125 +263,6 @@ test("brings in one page the rows a replay's byte budget leaves out, from the ro
   }
 })
 
-/** A recorded Codex 0.171.0 terminal session whose turn starts a task with `create_thread`, and
- *  that task's own rollout, whose one command is `wc -l < notes.txt` (`TASK_COMMAND`). */
-const TASK_SESSION = readFileSync(join(FIXTURES, "rollout-0.171.0-tasks.jsonl"), "utf8")
-  .trimEnd()
-  .split("\n")
-const TASK_ROLLOUT = readFileSync(join(FIXTURES, "rollout-0.171.0-tasks-child.jsonl"), "utf8")
-  .trimEnd()
-  .split("\n")
-const TASK_THREAD = "01a28a83-b04b-7210-9c04-b4432377099b"
-const TASK_COMMAND = "call_DVvzE6m1YqnS7V6FYHkVhghW"
-
-/** The output Codex gives `exec_command` while its process runs on: its header, with the
- *  process's session id above `Output:` (core/src/tools/context.rs:555-577 at rust-v0.171.0). */
-const RUNNING_OUTPUT =
-  "Chunk ID: 7c1e2a\nWall time: 10.0012 seconds\nProcess running with session ID 7\nOriginal token count: 4\nOutput:\nrunning 12 tests\n"
-
-/** The session's own `exec_command` `make test`, whose output says its process runs on, and
- *  whose record has not come. */
-const YIELDED = [
-  {
-    timestamp: "2026-12-18T18:56:57.000Z",
-    type: "response_item",
-    payload: {
-      arguments: JSON.stringify({ cmd: "make test" }),
-      call_id: "call_yielded",
-      id: "fc_yielded",
-      name: "exec_command",
-      type: "function_call",
-    },
-  },
-  {
-    timestamp: "2026-12-18T18:57:07.000Z",
-    type: "response_item",
-    payload: {
-      call_id: "call_yielded",
-      id: "fco_yielded",
-      output: RUNNING_OUTPUT,
-      type: "function_call_output",
-    },
-  },
-].map((line) => JSON.stringify(line))
-
-// A command whose output says its process runs on is work of its call that its record ends
-// (`CodexSubagents.command`), and every place that draws it reads that work: one this process
-// follows runs, and one an earlier process ran, whose record never came, ended with that process.
-const yieldedCommands = [
-  ["while its process runs", NOW, "in_progress"],
-  ["where an earlier process ran it", 1_800_000_000_000, "incomplete"],
-] as const
-test.each(yieldedCommands)(
-  "reads a command whose output says its process runs on alike in the session's rows, on a page of earlier turns, and in a task's rows and card, %s",
-  async (_label, now, status) => {
-    const directory = directories()
-    const path = join(directory, "rollout.jsonl")
-    await writeFile(
-      path,
-      rollout([
-        ...TASK_SESSION.slice(0, 5),
-        ...YIELDED,
-        ...padding(AGENT_STREAM_LIMITS.historyMessages + 1),
-      ]),
-    )
-    const output = JSON.parse(TASK_ROLLOUT[5] ?? "{}")
-    await writeFile(
-      join(directory, `rollout-2026-12-18T18-56-56-${TASK_THREAD}.jsonl`),
-      rollout([
-        ...TASK_ROLLOUT.slice(0, 4),
-        JSON.stringify({ ...output, payload: { ...output.payload, output: RUNNING_OUTPUT } }),
-      ]),
-    )
-    const host = viewer(now)
-    try {
-      await host.watch()
-      await host.follow(path, directory)
-      const card = await until("the task's command on its card", () => {
-        const listed = host.frames().findLast((frame) => frame.kind === "subagents")
-        const task = listed?.kind === "subagents" ? listed.subagents[0] : undefined
-        return task?.recentCalls === undefined ? undefined : task
-      })
-      const replay = await host.ask<AgentStreamReplay>(replayRequest)
-      expect(rows(replay.frames).map(keyOf)).not.toContain("t:call_yielded")
-      const paged = older(await host.pages(replay.earlier))
-      const taskPage = await host.ask<AgentStreamHistoryPage>(historyRequest(card.transcript ?? ""))
-      const statusOf = (frames: readonly RowFrame[], call: string) => {
-        const result = frames.findLast(
-          (frame) => frame.kind === "tool-result" && frame.result.toolCallId === call,
-        )
-        return result?.kind === "tool-result" ? result.result.status : undefined
-      }
-      expect({
-        card: card.recentCalls?.find((call) => call.toolName === "exec_command")?.status,
-        page: statusOf(paged, "call_yielded"),
-        rows: statusOf(rows(host.frames()), "call_yielded"),
-        taskRows: statusOf(rows(taskPage.frames), TASK_COMMAND),
-      }).toEqual({ card: status, page: status, rows: status, taskRows: status })
-    } finally {
-      await host.stop()
-    }
-  },
-)
-
-/** The part of the call `callId` in the last frame of `frames` that holds it. */
-function callPartIn(frames: readonly RowFrame[], callId: string) {
-  for (const frame of frames.toReversed()) {
-    if (frame.kind !== "message") continue
-    const part = frame.message.parts.find(
-      (each) => each.type === "tool-call" && each.toolCallId === callId,
-    )
-    if (part?.type === "tool-call") return part
-  }
-  return undefined
-}
-
-/** The status the part of the call `callId` goes out with in the last frame of `frames` that
- *  holds it. */
-function callStatusIn(frames: readonly RowFrame[], callId: string): string | undefined {
-  return callPartIn(frames, callId)?.status
-}
-
 /** A line of the session's rollout of the type `type`, dated `seconds` past 23:59 of the committed
  *  rollout's day, before the rows after it start (`AFTER_KINDS`). */
 function turnLine(seconds: number, type: string, payload: object): string {
@@ -680,244 +388,6 @@ test("keeps a turn the Codex process began before the plugin started again runni
       call: callStatusIn(rows(replay.frames), "call_unanswered"),
       command: command?.kind === "tool-result" ? command.result.status : undefined,
     }).toEqual({ call: "in_progress", command: "in_progress" })
-  } finally {
-    await host.stop()
-  }
-})
-
-/** The line of a task's own rollout in which its `apply_patch` call asks to add a file, which no
- *  output follows: its process ended during the call. */
-const TASK_PATCH = JSON.stringify({
-  timestamp: "2026-12-18T18:57:00.250Z",
-  type: "response_item",
-  payload: {
-    call_id: "call_task_patch",
-    id: "ctc_task_patch",
-    input: "*** Begin Patch\n*** Add File: count.txt\n+3\n*** End Patch\n",
-    name: "apply_patch",
-    status: "completed",
-    type: "custom_tool_call",
-  },
-})
-
-/**
- * The call of the tool `toolName` on the card of the task the recorded session starts, and the
- * rows of the task's page, read by a host that began to follow the session at `now`, where the
- * task's own rollout ends with `last`, that call with no output.
- */
-async function unansweredTaskCall(now: number, last: string, toolName: string) {
-  const directory = directories()
-  const path = join(directory, "rollout.jsonl")
-  await writeFile(path, rollout(TASK_SESSION.slice(0, 5)))
-  await writeFile(
-    join(directory, `rollout-2026-12-18T18-56-56-${TASK_THREAD}.jsonl`),
-    rollout([...TASK_ROLLOUT.slice(0, 3), last]),
-  )
-  const host = viewer(now)
-  try {
-    await host.watch()
-    await host.follow(path, directory)
-    const card = await until(`the task's ${toolName} call on its card`, () => {
-      const listed = host.frames().findLast((frame) => frame.kind === "subagents")
-      const task = listed?.kind === "subagents" ? listed.subagents[0] : undefined
-      return task?.recentCalls?.some((call) => call.toolName === toolName) === true
-        ? task
-        : undefined
-    })
-    const taskPage = await host.ask<AgentStreamHistoryPage>(historyRequest(card.transcript ?? ""))
-    return {
-      call: card.recentCalls?.find((call) => call.toolName === toolName),
-      page: rows(taskPage.frames),
-    }
-  } finally {
-    await host.stop()
-  }
-}
-
-// A task whose process ended during its `apply_patch` has ended, so its page and its card read
-// the call it left with no result `incomplete`; while that process runs, the call runs.
-const patchingTasks = [
-  ["while its process runs", NOW, "in_progress"],
-  ["once the earlier process that ran it ended", 1_800_000_000_000, "incomplete"],
-] as const
-test.each(patchingTasks)(
-  "reads a task's apply_patch call with no result alike on its page and its card, %s",
-  async (_label, now, status) => {
-    const { call, page } = await unansweredTaskCall(now, TASK_PATCH, "apply_patch")
-    expect({ card: call?.status, page: callStatusIn(page, "call_task_patch") }).toEqual({
-      card: status,
-      page: status,
-    })
-  },
-)
-
-/** The line of a task's own rollout in which it starts a subagent of its own with V1's
- *  `spawn_agent`, which no output follows: its process ended during the call. */
-const TASK_SPAWN = JSON.stringify({
-  timestamp: "2026-12-18T18:57:00.250Z",
-  type: "response_item",
-  payload: {
-    arguments: JSON.stringify({ message: "Count the lines of notes.txt." }),
-    call_id: "call_task_spawn",
-    id: "fc_task_spawn",
-    name: "spawn_agent",
-    namespace: "multi_agent_v1",
-    type: "function_call",
-  },
-})
-
-// A subagent call whose turn ended with no result started no task its records name, so it is
-// titled by its tool's name, on the task's card as on its page.
-const spawningTasks = [
-  ["while its process runs", NOW, "in_progress", "Count the lines of notes.txt."],
-  ["once the earlier process that ran it ended", 1_800_000_000_000, "incomplete", "spawn_agent"],
-] as const
-test.each(spawningTasks)(
-  "titles a task's own spawn_agent call with no result alike on its page and its card, %s",
-  async (_label, now, status, title) => {
-    const { call, page } = await unansweredTaskCall(now, TASK_SPAWN, "spawn_agent")
-    const part = callPartIn(page, "call_task_spawn")
-    expect({
-      card: { kind: call?.kind, status: call?.status, title: call?.title ?? call?.toolName },
-      page: { kind: part?.kind, status: part?.status, title: part?.title },
-    }).toEqual({
-      card: { kind: "subagent", status, title },
-      page: { kind: "subagent", status, title },
-    })
-  },
-)
-
-const CHILD_THREAD = "01a28853-bd72-7e81-abef-00f93d2243c0"
-/** The picture the committed rollout's `view_image` output holds, as base64. */
-const PICTURE =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-
-test("follows the subagent's own rollout beside the session's, and answers its rows and a picture's bytes through the cursors the frames carry", async () => {
-  const directory = directories()
-  const path = join(
-    directory,
-    "rollout-2026-11-13T23-59-00-01a1d759-d095-7453-9f17-07e18e58c9be.jsonl",
-  )
-  const inbox = codexInboxDirectory(directory, SESSION)
-  await writeFile(path, rollout(kinds))
-  await writeFile(
-    join(directory, `rollout-2026-11-13T23-59-22-${CHILD_THREAD}.jsonl`),
-    readFileSync(join(FIXTURES, "rollout-kinds-child.jsonl")),
-  )
-  await keepDeliveries(inbox)
-  const host = viewer()
-  try {
-    await host.watch()
-    await host.follow(path, directory)
-    const subagent = await until("the subagent's own rollout read to its end", () => {
-      const last = host.frames().findLast((frame) => frame.kind === "subagents")
-      const entry = last?.kind === "subagents" ? last.subagents[0] : undefined
-      return entry?.recentCalls?.[0]?.status === "completed" && entry.state === "completed"
-        ? entry
-        : undefined
-    })
-    expect(subagent).toMatchObject({
-      id: CHILD_THREAD,
-      toolCallId: "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
-      toolCount: 1,
-    })
-    const page = await host.ask<AgentStreamHistoryPage>(historyRequest(subagent.transcript ?? ""))
-    expect(rows(page.frames).map(keyOf)).toEqual([
-      "01a28853-bd90-7c21-b09c-099bd1cbeb9e",
-      "fc_067d557cc854685d016b24f2a02fc887d1a8df3d5eb615e34d",
-      "t:call_BxV0vFyWvCVfcALdOMM87UiS",
-      "msg_067d557cc854685d016b24f2a16afc87d1b2daf1c98c5cbdc6",
-    ])
-    const result = rows(host.frames()).findLast(
-      (frame) => frame.kind === "tool-result" && frame.result.toolCallId === "call_pinned_view",
-    )
-    const image = result?.kind === "tool-result" ? result.result.images?.[0] : undefined
-    expect(image).toMatchObject({ bytes: 70, mimeType: "image/png" })
-    const piece = await host.ask<AgentStreamImagePiece>(historyRequest(image?.cursor ?? ""))
-    expect(piece).toEqual({
-      frames: [],
-      image: { data: PICTURE },
-      kind: "history",
-      session_id: SESSION,
-      v: 1,
-    })
-    expect(Buffer.from(piece.image.data, "base64")).toHaveLength(70)
-    expect(host.warnings).toEqual([])
-  } finally {
-    await host.stop()
-  }
-})
-
-/** The committed rollout's `view_image` call, its record and its output, which holds `PICTURE`,
- *  as lines of a task's own rollout. */
-const TASK_VIEW = kinds.slice(143, 146).map((raw, index) =>
-  JSON.stringify({
-    ...JSON.parse(raw),
-    timestamp: new Date(Date.parse("2026-12-18T18:57:00.250Z") + index).toISOString(),
-  }),
-)
-
-/** A watched host that follows the recorded session whose task's own rollout ends with
- *  `TASK_VIEW`, in the plugin state directory `directory`, and the picture the task's page lists. */
-async function taskPicture(directory: string) {
-  const path = join(directory, "rollout.jsonl")
-  await writeFile(path, rollout(TASK_SESSION.slice(0, 5)))
-  await writeFile(
-    join(directory, `rollout-2026-12-18T18-56-56-${TASK_THREAD}.jsonl`),
-    rollout([...TASK_ROLLOUT.slice(0, 3), ...TASK_VIEW]),
-  )
-  const host = viewer()
-  await host.watch()
-  await host.follow(path, directory)
-  const card = await until("the task's view_image call on its card", () => {
-    const listed = host.frames().findLast((frame) => frame.kind === "subagents")
-    const task = listed?.kind === "subagents" ? listed.subagents[0] : undefined
-    return task?.recentCalls?.some((call) => call.toolName === "view_image") === true
-      ? task
-      : undefined
-  })
-  const page = await host.ask<AgentStreamHistoryPage>(historyRequest(card.transcript ?? ""))
-  const result = rows(page.frames).find(
-    (frame) => frame.kind === "tool-result" && frame.result.toolCallId === "call_pinned_view",
-  )
-  return { host, image: result?.kind === "tool-result" ? result.result.images?.[0] : undefined }
-}
-
-// A task's page lists the pictures its rows hold as the session's rows do, each under a locator
-// that names the task's thread, and their bytes are read again from the task's own rollout.
-test("lists a picture a task's row holds on the task's page, and answers its bytes from the task's rollout", async () => {
-  const { host, image } = await taskPicture(directories())
-  try {
-    expect(image).toMatchObject({ bytes: 70, mimeType: "image/png" })
-    const piece = await host.ask<AgentStreamImagePiece>(historyRequest(image?.cursor ?? ""))
-    expect(piece.image.data).toBe(PICTURE)
-    expect(host.warnings).toEqual([])
-  } finally {
-    await host.stop()
-  }
-})
-
-// Only a subagent the session holds names a rollout a picture is read from: once the session
-// follows another rollout, the task's picture names a thread it did not start.
-test("answers nothing for a picture whose locator names a thread the session does not hold", async () => {
-  const directory = directories()
-  const { host, image } = await taskPicture(directory)
-  try {
-    expect(image).toMatchObject({ bytes: 70, mimeType: "image/png" })
-    const other = join(directory, "other.jsonl")
-    await writeFile(other, rollout(kinds.slice(143, 146)))
-    await host.follow(other, directory)
-    const replay = await host.ask<AgentStreamReplay>(replayRequest)
-    const result = rows(replay.frames).find(
-      (frame) => frame.kind === "tool-result" && frame.result.toolCallId === "call_pinned_view",
-    )
-    const own = result?.kind === "tool-result" ? result.result.images?.[0] : undefined
-    host.send(historyRequest(image?.cursor ?? ""), "_INBOX.forgotten")
-    // The session's own picture is read from its rollout's file, so its answer comes after the
-    // request before it, which the thread's lookup ends before any file is read.
-    const piece = await host.ask<AgentStreamImagePiece>(historyRequest(own?.cursor ?? ""))
-    expect(piece.image.data).toBe(PICTURE)
-    expect(host.nats.repliesOn("_INBOX.forgotten")).toEqual([])
   } finally {
     await host.stop()
   }

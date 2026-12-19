@@ -5,7 +5,7 @@ import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
-import { PS_OPTIONS, processExists, processStarted } from "../session-identity"
+import { PS_OPTIONS, processExists, processStarted, processStartedAt } from "../session-identity"
 import { pruneStateDirectory, writeAtomicStateFile } from "../session-state"
 import { codexServersDirectory, withSharedCodexMutation } from "./codex-owner"
 import { threadIdShape } from "./codex-thread-id"
@@ -514,6 +514,13 @@ function procParent(pid: number): number | undefined {
 export function recordOfProcess(record: CodexSessionRecord, pid: number): boolean {
   const started = processStarted(pid)
   return record.codex_started !== null && started !== undefined && record.codex_started === started
+}
+
+/** When the `codex` process `pid` started (`processStartedAt`), where `record` is that process's
+ *  (`recordOfProcess`): then that process writes the session's rollout, and a record of it written
+ *  before this start is an earlier process's. Undefined where it is not, or cannot be read. */
+export function codexProcessStartedAt(record: CodexSessionRecord, pid: number): number | undefined {
+  return recordOfProcess(record, pid) ? processStartedAt(pid) : undefined
 }
 
 /**

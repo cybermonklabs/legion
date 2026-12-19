@@ -293,27 +293,50 @@ export function codexRow(
   }
 }
 
-/** A row of a subagent's rollout, with the line of that rollout it was read from. */
-interface ChildRow {
-  readonly message: CodexRowMessage
-  readonly line: string
+/** A line of a subagent's rollout: the byte it starts at, and its bytes without its newline. */
+export interface CodexChildLine {
+  readonly start: number
+  readonly body: Uint8Array
 }
 
-/** The rows of the subagent `thread`'s rollout `raw`, each with its line (`codexChildRows`). */
-function childRows(raw: string, thread: string): ChildRow[] {
+/** The rows of a subagent's rollout (`codexChildRows`), and the line of each row that holds a
+ *  picture, by the row's key (`agentStreamKey`), which a picture of it is read again from. */
+export interface CodexChildRows {
+  readonly rows: CodexRowMessage[]
+  readonly pictures: ReadonlyMap<string, CodexChildLine>
+}
+
+/** Whether the row `message` holds a picture: a person's message's own, or a result's. */
+function holdsPicture(message: CodexRowMessage): boolean {
+  const tool = message["tool"] as { readonly images?: unknown } | undefined
+  return message["images"] !== undefined || tool?.images !== undefined
+}
+
+/**
+ * The rows of the subagent `thread`'s rollout `body`, oldest first, read by the session's reader
+ * and drawn by its projection, each at its own time or a millisecond after the row before it. A
+ * call's record reaches its result as it does live, and a command whose record has yet to come
+ * reads as the session's work says (`codexToolDescriber`); a nested call is a call and a result
+ * of its own. Each row names `thread`, which its pictures are listed under (`codexImageLocator`).
+ */
+export function codexChildRows(body: Uint8Array, thread: string): CodexChildRows {
   const read = transcriptReader()
-  const events = raw
-    .split("\n")
-    .filter((line) => line !== "")
-    .flatMap((line) =>
-      read(line)
-        .flatMap((event): CodexTranscriptEvent[] =>
-          event.kind === "attachment-notes"
-            ? event.items.filter((item): item is CodexTranscriptEvent => item.kind !== "note")
-            : [event],
-        )
-        .map((event) => ({ event, line })),
-    )
+  const decoder = new TextDecoder()
+  const events: { readonly event: CodexTranscriptEvent; readonly line: CodexChildLine }[] = []
+  for (let start = 0; start < body.length; ) {
+    const newline = body.indexOf(10, start)
+    const stop = newline === -1 ? body.length : newline
+    const line = { body: body.subarray(start, stop), start }
+    const text = decoder.decode(line.body)
+    for (const event of text === "" ? [] : read(text)) {
+      const items =
+        event.kind === "attachment-notes"
+          ? event.items.filter((item): item is CodexTranscriptEvent => item.kind !== "note")
+          : [event]
+      for (const item of items) events.push({ event: item, line })
+    }
+    start = stop + 1
+  }
   const names = new Map<string, string>()
   const items = new Map<string, CodexToolItem>()
   for (const { event } of events) {
@@ -334,9 +357,13 @@ function childRows(raw: string, thread: string): ChildRow[] {
     )
     if (added.length > 0) context = { ...context, paths: [...context.paths, ...new Set(added)] }
   }
-  const rows: ChildRow[] = []
-  const push = (row: CodexRow, line: string): void => {
-    rows.push({ line, message: { ...row.message, thread } })
+  const rows: CodexRowMessage[] = []
+  const pictures = new Map<string, CodexChildLine>()
+  const push = (row: CodexRow, line: CodexChildLine): void => {
+    const message = { ...row.message, thread }
+    rows.push(message)
+    const key = agentStreamKey(message)
+    if (key !== null && holdsPicture(message)) pictures.set(key, line)
   }
   for (const { event, line } of events) {
     switch (event.kind) {
@@ -378,22 +405,5 @@ function childRows(raw: string, thread: string): ChildRow[] {
         break
     }
   }
-  return rows
-}
-
-/**
- * The rows of the subagent `thread`'s rollout `raw`, oldest first, read by the session's reader
- * and drawn by its projection, each at its own time or a millisecond after the row before it. A
- * call's record reaches its result as it does live, and a command whose record has yet to come
- * reads as the session's work says (`codexToolDescriber`); a nested call is a call and a result
- * of its own. Each row names `thread`, which its pictures are listed under (`codexImageLocator`).
- */
-export function codexChildRows(raw: string, thread: string): CodexRowMessage[] {
-  return childRows(raw, thread).map((row) => row.message)
-}
-
-/** The line of the subagent `thread`'s rollout `raw` that draws the row `key` (`agentStreamKey`),
- *  where a line does: a picture of that row is read again from it. */
-export function codexChildRowLine(raw: string, thread: string, key: string): string | undefined {
-  return childRows(raw, thread).find((row) => agentStreamKey(row.message) === key)?.line
+  return { pictures, rows }
 }

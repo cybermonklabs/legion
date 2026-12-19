@@ -64,7 +64,7 @@ import {
 } from "../envoy-channel-server"
 import { inboundOffChannelSession } from "../envoy-off"
 import { channelConnectionName, installedPluginVersion } from "../installed-build"
-import { processStarted, processStartedAt, SessionIdentity } from "../session-identity"
+import { processStarted, SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
@@ -94,6 +94,7 @@ import {
   codexEndedFile,
   codexHome,
   codexPluginDataDirectory,
+  codexProcessStartedAt,
   codexSessionRecordFile,
   publishSharedCodexRegistration,
   readCodexSessionRecord,
@@ -1625,8 +1626,7 @@ function startCodexThreadRuntime(
           stream?.useConnection(next)
         },
       })
-      // Only a record of this Codex process shows that it writes the session's rollout.
-      const codexStarted = recordOfProcess(bound, codexPid) ? processStartedAt(codexPid) : undefined
+      const codexStarted = codexProcessStartedAt(bound, codexPid)
       stream = startCodexAgentStream({
         connection,
         liveView: dialled.liveView,

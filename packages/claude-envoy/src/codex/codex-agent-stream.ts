@@ -8,7 +8,14 @@ import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
 import { controlSubscription } from "../control-subscription"
 import { dated } from "../record-times"
-import type { CodexRollout, CodexRowSource, RolloutRead, RowPick } from "./codex-history"
+import {
+  type CodexRollout,
+  type CodexRowSource,
+  type RolloutRead,
+  type RowPick,
+  readRolloutLine,
+  rolloutLineAt,
+} from "./codex-history"
 import { lineImage } from "./codex-pictures"
 import {
   CODEX_PROVIDER,
@@ -17,7 +24,6 @@ import {
   type CodexRowContext,
   type CodexToolItemEvent,
   callArguments,
-  codexChildRowLine,
   codexChildRows,
   codexRow,
 } from "./codex-rows"
@@ -295,19 +301,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     return answer
   }
 
-  /** The words of the rollout of the subagent `thread` the session started, as they are now. */
-  const childRollout = async (thread: string): Promise<string | undefined> => {
-    const path = subagents.path(thread)
-    if (path === undefined) return undefined
-    try {
-      return await readFile(path, "utf8")
-    } catch {
-      return undefined
-    }
-  }
-
   /** The base64 bytes of the picture `locator` names (`codexImageLocator`), read again from the
-   *  line of its row: in the session's rollout, or in the rollout of the subagent it names. */
+   *  line of its row alone: in the session's rollout, or, where the line of a subagent's row was
+   *  kept as its page read it (`CodexSubagents.pictureRow`), in that subagent's rollout. */
   const imageData = async (locator: string): Promise<string | undefined> => {
     const named = readCodexImageLocator(locator)
     if (named === undefined) return undefined
@@ -316,21 +312,32 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       const read = rollout?.rowRead(named.key)
       line = read === undefined ? undefined : await rollout?.lineText(read)
     } else {
-      const raw = await childRollout(named.thread)
-      line = raw === undefined ? undefined : codexChildRowLine(raw, named.thread, named.key)
+      const found = subagents.pictureRow(named.thread, named.key)
+      line = found === undefined ? undefined : await readRolloutLine(found.path, found.line)
     }
     return line === undefined ? undefined : lineImage(line, named.part)?.data
   }
 
   /** A page of the rows of the subagent `cursor` names, read from its rollout as it is now, each
-   *  call with no result `incomplete` once the subagent has ended. */
+   *  call with no result `incomplete` once the subagent has ended. Where each row that holds a
+   *  picture is in that rollout is kept, so a picture the page lists is read from its line. */
   const childPage = async (
     sessionID: string,
     cursor: CodexCursor,
   ): Promise<AgentStreamHistoryPage | undefined> => {
-    const raw = await childRollout(cursor.thread)
-    if (raw === undefined) return undefined
-    const rows = codexChildRows(raw, cursor.thread)
+    const path = subagents.path(cursor.thread)
+    if (path === undefined) return undefined
+    let body: Uint8Array
+    try {
+      body = await readFile(path)
+    } catch {
+      return undefined
+    }
+    const { pictures, rows } = codexChildRows(body, cursor.thread)
+    subagents.keepPictureRows(
+      cursor.thread,
+      new Map([...pictures].map(([key, line]) => [key, rolloutLineAt(line.body, line.start)])),
+    )
     return publisher.adapterPage(
       sessionID,
       cursor.end === undefined ? rows : rows.slice(0, cursor.end),

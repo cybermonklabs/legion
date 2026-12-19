@@ -34,6 +34,7 @@ import {
   codexHome,
   codexPluginDataDirectory,
   codexProcessId,
+  codexProcessStartedAt,
   codexSessionRecordFile,
   codexSubcommand,
   markSharedCodexThreadEnded,
@@ -56,7 +57,7 @@ import {
 } from "../src/codex/codex-session-record"
 import { fitArgument } from "../src/codex/codex-spill"
 import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
-import { processStarted } from "../src/session-identity"
+import { processStarted, processStartedAt } from "../src/session-identity"
 import { recordTakenMessage } from "../src/taken-messages"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { FakeNats, waitFor } from "./channel-session-harness"
@@ -151,6 +152,27 @@ describe("the Codex session record", () => {
     expect(recordOfProcess({ ...record, codex_started: null }, process.pid)).toBe(false)
     const exited = Bun.spawnSync(["true"]).pid
     expect(recordOfProcess(record, exited)).toBe(false)
+  })
+
+  // The live view takes the start of the Codex process as the end of an earlier process's
+  // records only where the session's record is that process's (`codexStarted`).
+  test("names the start of the Codex process a record is of, and none for a record of another", () => {
+    const record = {
+      codex_executable: null,
+      codex_home: "/h",
+      cwd: "/w",
+      codex_started: processStarted(process.pid) ?? null,
+      session_id: "s",
+      source: null,
+      transcript_path: null,
+    }
+    const started = codexProcessStartedAt(record, process.pid)
+    const own = processStartedAt(process.pid)
+    expect(started).toBeNumber()
+    expect(own).toBeNumber()
+    // Each read puts the start against the clock now, to about 10 ms.
+    expect(Math.abs((started ?? 0) - (own ?? 0))).toBeLessThanOrEqual(50)
+    expect(codexProcessStartedAt({ ...record, codex_started: "1" }, process.pid)).toBeUndefined()
   })
 
   test("Codex's shared app server is told apart from a codex process of its own", async () => {

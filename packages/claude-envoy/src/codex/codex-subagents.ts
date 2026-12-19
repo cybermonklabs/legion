@@ -14,7 +14,9 @@ import {
   type AgentWorkResult,
   cardCallStatus,
 } from "@legion/pi-shared/agent-work"
+import { rememberBoundedEntry } from "../bounded-set"
 import { dated, when } from "../record-times"
+import type { RolloutLine } from "./codex-history"
 import type { CodexToolItem } from "./codex-tool-items"
 import {
   type CodexCallWork,
@@ -57,6 +59,9 @@ function cardCall(name: string, fields: AgentStreamToolCallFields): AgentStreamS
   }
 }
 
+/** How many rows that hold a picture the session keeps the place of for each child, the newest. */
+const PICTURE_ROWS = 512
+
 /** What the session keeps of a child beside its state, which the session's work derives. */
 interface Child {
   readonly title: string
@@ -75,6 +80,9 @@ interface Child {
   /** The ids of its own calls whose record Codex completed, which can come before the call's
    *  output: such an output starts no work, since its record has ended the call. */
   readonly recorded: Set<string>
+  /** Where each row of its rollout that holds a picture is, by the row's key, as its page read
+   *  it (`keepPictureRows`). */
+  readonly pictureRows: Map<string, RolloutLine>
 }
 
 /** What a multi-agent record's state (`AgentStatus`) says of a child: it runs, or how it ended;
@@ -178,6 +186,25 @@ export class CodexSubagents implements CodexCallWork {
   /** The rollout of the child `thread` that is followed, once one is. */
   path(thread: string): string | undefined {
     return this.#work.facts(thread)?.path
+  }
+
+  /** Keeps where each row of the child `thread`'s rollout that holds a picture is, by the row's
+   *  key, as its page read it (`pictureRow`). */
+  keepPictureRows(thread: string, rows: ReadonlyMap<string, RolloutLine>): void {
+    const child = this.#work.facts(thread)
+    if (child === undefined) return
+    for (const [key, line] of rows) rememberBoundedEntry(child.pictureRows, key, line, PICTURE_ROWS)
+  }
+
+  /** The rollout of the child `thread` and where in it the row `key` that holds a picture is, as
+   *  its page read it; undefined for a row no page of a child the session holds read. */
+  pictureRow(
+    thread: string,
+    key: string,
+  ): { readonly path: string; readonly line: RolloutLine } | undefined {
+    const child = this.#work.facts(thread)
+    const line = child?.pictureRows.get(key)
+    return child?.path === undefined || line === undefined ? undefined : { line, path: child.path }
   }
 
   /** The threads whose rollouts a session's event names, which are followed as its children's. */
@@ -459,6 +486,7 @@ export class CodexSubagents implements CodexCallWork {
         outcome: undefined,
         paginated: false,
         path: undefined,
+        pictureRows: new Map(),
         recentCalls: [],
         recorded: new Set(),
         title: codexTaskTitle(task() ?? thread),

@@ -131,6 +131,11 @@ function digestOf(body: Uint8Array): string {
   return createHash("sha256").update(body).digest("base64")
 }
 
+/** Where the line `body` of a rollout, which starts at its byte `start`, is (`RolloutLine`). */
+export function rolloutLineAt(body: Uint8Array, start: number): RolloutLine {
+  return { bytes: body.length, digest: digestOf(body), start }
+}
+
 /** The words of `line`, read from `file` by its byte range, refused where its bytes are not the
  *  ones the live view read. */
 async function lineAt(file: FileHandle, line: RolloutLine): Promise<string> {
@@ -146,6 +151,23 @@ async function lineAt(file: FileHandle, line: RolloutLine): Promise<string> {
     throw new RolloutChanged("a line of the rollout is no longer the one the live view read")
   }
   return decoder.decode(body)
+}
+
+/** The words of the line `line` of the rollout at `path` alone, or undefined where that file no
+ *  longer holds those bytes there or cannot be read. */
+export async function readRolloutLine(
+  path: string,
+  line: RolloutLine,
+): Promise<string | undefined> {
+  let file: FileHandle | undefined
+  try {
+    file = await open(path, "r")
+    return await lineAt(file, line)
+  } catch {
+    return undefined
+  } finally {
+    await file?.close().catch(() => undefined)
+  }
 }
 
 /** The record of a call among `events` whose id is `id`. */
@@ -240,7 +262,7 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     if (this.#changed !== undefined) return undefined
     this.#end = at.start + at.body.length + 1
     if (!events.some((event) => DRAWS_ROWS[event.kind])) return undefined
-    return { line: { bytes: at.body.length, digest: digestOf(at.body), start: at.start } }
+    return { line: rolloutLineAt(at.body, at.start) }
   }
 
   /**
