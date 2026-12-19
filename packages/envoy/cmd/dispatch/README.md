@@ -446,7 +446,7 @@ A test hook, and each `…ForTest` seam of the server's packages, is in a file u
 The bucket wrappers of `internal/store` and `internal/session`, and the parse counter of `refs.VersionTexts`, are testhooks-only; their production twins hold no state, pass the handle through and count nothing.
 Pass `-tags testhooks` to the module's test and vet commands (Tests, below).
 CI's production actions omit it: the untagged vet (`//packages/envoy:go_vet_linux`), the OpenAPI check of the untagged binary (`//packages/envoy/cmd/dispatch:openapi_check`), the production unit (`//packages/envoy:production_unit`, `packages/envoy/README.md`, "Development") and the Darwin vet's tag set with no tag (`//packages/envoy:go_vet_darwin`).
-The untagged vet fails if a file names a tag-only symbol without the tag.
+The untagged vet fails if a file names a tag-only symbol without the tag, and `//packages/envoy:go_vet_linux_testhooks` vets the tagged files on Linux.
 
 A build from before the `testhooks` tag, such as the previous release that the two-build test and the browser suite's cross-build run start (`scripts/build-dispatch-build.sh`), mounts its hooks and takes the other `DISPATCH_TEST_*` settings only with `DISPATCH_TEST_HOOKS=1`.
 Every launcher that can start such a build sets it.
@@ -8749,7 +8749,7 @@ go test -count=1 -v -run '^(TestABootCreatesPgTextsearchInADatabaseMadeFromTempl
 
 Three suites build only under a tag, and the commands above run none of them.
 A claim about two processes, or two builds, on one database needs evidence from them.
-Each needs `DISPATCH_TEST_DATABASE_URL`, and each runs with `testhooks` beside its own tag: the memory suite serves from copies of its own test binary with `DISPATCH_TEST_HOOKS=1` (`dispatchCopy`), so the binary must hold the hooks, as Bazel's build of every envoy test does.
+Each needs `DISPATCH_TEST_DATABASE_URL`, and each runs with `testhooks` beside its own tag: the memory suite serves from copies of its own test binary (`dispatchCopy`), so the binary must hold the hooks, as Bazel's build of every envoy test does.
 
 ```sh
 go test -tags memory,testhooks -count=1 -timeout 60m ./cmd/dispatch        # resident memory of real servers

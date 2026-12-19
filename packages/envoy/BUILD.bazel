@@ -1130,7 +1130,8 @@ harness_test(
 # agent-secrets' moto run in cmd/cipher (no moto), each a go vet with its analyzers: no compile-only
 # build stands in for them, and no nogo, which would run in every Go compile of every job. Each runs
 # the declared go and module proxy over the tree of :go_vet_command's declared files (source_tree),
-# in the sandbox, as go_vet_linux does, so Bazel reuses its result until an input changes.
+# in the sandbox, as go_vet_linux does, so Bazel reuses its result until an input changes. Each
+# passes testhooks beside its own tag, as every test of the module builds with it.
 # keep
 with_tools_test(
     name = "go_vet_modellive_agentloop",
@@ -1141,7 +1142,7 @@ with_tools_test(
         "go",
         "vet",
         "-tags",
-        "modellive",
+        "modellive,testhooks",
         "./agentloop/",
     ],
     deadline = 900,
@@ -1162,7 +1163,7 @@ with_tools_test(
         "go",
         "vet",
         "-tags",
-        "moto",
+        "moto,testhooks",
         "./cmd/cipher/",
     ],
     deadline = 900,
@@ -1176,6 +1177,7 @@ with_tools_test(
 # Job test-arm64: a vet of the build with no <kind> identity provider, one for each kind a build can
 # leave out with -tags cipher_no_<kind>, which drops that kind's file of
 # internal/cipher/identity/boot: each keeps every consumer of the registry compiling without it.
+# Each passes testhooks beside its own tag, as every test of the module builds with it.
 # keep
 with_tools_test(
     name = "go_vet_cipher_no_kubernetes",
@@ -1186,7 +1188,7 @@ with_tools_test(
         "go",
         "vet",
         "-tags",
-        "cipher_no_kubernetes",
+        "cipher_no_kubernetes,testhooks",
         "./cmd/cipherd/",
         "./cmd/cipher/",
         "./cmd/cipher-helper/",
@@ -1211,7 +1213,7 @@ with_tools_test(
         "go",
         "vet",
         "-tags",
-        "cipher_no_google",
+        "cipher_no_google,testhooks",
         "./cmd/cipherd/",
         "./cmd/cipher/",
         "./cmd/cipher-helper/",
@@ -1236,7 +1238,7 @@ with_tools_test(
         "go",
         "vet",
         "-tags",
-        "cipher_no_github",
+        "cipher_no_github,testhooks",
         "./cmd/cipherd/",
         "./cmd/cipher/",
         "./cmd/cipher-helper/",
@@ -1313,6 +1315,30 @@ with_tools_test(
     ],
 )
 
+# The same vet with -tags testhooks: the test hooks, their seams and the tests that use them build
+# only under that tag, so go_vet_linux reads none of them, and go_vet_darwin vets darwin alone.
+# keep
+with_tools_test(
+    name = "go_vet_linux_testhooks",
+    timeout = "long",
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
+        "go",
+        "vet",
+        "-tags",
+        "testhooks",
+        "./...",
+    ],
+    env = {"GOOS": "linux"},
+    test = ":go_vet_command",
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
 # Job test-arm64: the production unit, scripts/production-unit.sh in the module's tree: every
 # top-level test only the untagged build compiles (each test of a !testhooks test file, which no
 # go_test of the module compiles, since each builds with testhooks), run untagged with the declared
@@ -1338,6 +1364,7 @@ with_tools_test(
         "./internal/dispatch/docs:TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened",
         "./internal/session:TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence",
         "./internal/session:TestPutClearingGapDecidesFromEachPassRecord",
+        "./internal/dispatch/api:TestThePublicDocumentsHoldNoTestHook",
     ],
     deadline = 2400,
     services = ["postgres"],
