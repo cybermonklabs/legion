@@ -53,7 +53,8 @@ type mentionRetryBehindADelete struct {
 func newMentionRetryBehindADelete(t *testing.T, title string) mentionRetryBehindADelete {
 	t.Helper()
 	listener, state := newMentionListener(t)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	// The relay runs beside the server: each row reads the Retry's answer, the relay's outcome.
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, relay: true})
 	issue := createInteractionIssue(t, handler, "TEST", title, "before")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body":     "The mention a delete withdraws while its Retry is under way.",

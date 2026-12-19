@@ -118,11 +118,9 @@ func newXidFixture(t *testing.T, options testServerOptions, spec string) *xidFix
 	fixture.issueKey, fixture.specID = seed.issueKey, seed.specID
 	fixture.comments, fixture.asks, fixture.spare = slices.Clone(seed.comments), slices.Clone(seed.asks), slices.Clone(seed.spare)
 	options.tracer = fixture.tracer
-	// No relay and no LISTEN hub beside this server: a transaction-id window measures the
-	// statements of one request, and a relay's settle or a hub's connection inside the window
-	// would be counted with them. A step that needs a delivery settled relays it itself
+	// A transaction-id window measures the statements of one request, so this server runs no relay
+	// and no LISTEN hub beside it. A step that needs a delivery settled relays it itself
 	// (relaySeededIntents), on the test's own goroutine, outside every measured window.
-	options.noRelay = true
 	fixture.handler, fixture.database, fixture.deps, fixture.served = newRegisteredTestServer(t, options)
 	awaitQuietDatabase(t, fixture.database, false)
 	fixture.deps.Docs.(*docs.Service).ScheduleSettlement(fixture.specID)

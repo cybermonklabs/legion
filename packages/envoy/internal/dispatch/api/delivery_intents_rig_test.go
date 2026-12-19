@@ -380,9 +380,11 @@ func intentShapes(t *testing.T, database *store.Store, posts ...string) []string
 }
 
 // awaitIntentsSettled waits until every post has a delivery intent and none of them is pending:
-// the relay running beside the test has settled them. It answers them, oldest first.
+// the relay beside the test has settled them, started beside the server first where none runs
+// (relayBesideOnce). It answers them, oldest first.
 func awaitIntentsSettled(t *testing.T, database *store.Store, posts ...string) []model.DeliveryIntent {
 	t.Helper()
+	relayBesideOnce(t, database)
 	return testwait.Until(t, fmt.Sprintf("the relay to settle every delivery intent of %v", posts), func() ([]model.DeliveryIntent, bool) {
 		intents := intentsOf(t, database, posts...)
 		for _, post := range posts {
@@ -435,11 +437,13 @@ func awaitAttemptSettledOn(
 }
 
 // awaitAttemptSettledStepping is the wait both of those make: step, when it is set, runs on each
-// pass before the attempt is read.
+// pass before the attempt is read. The relay settles the attempt, so the wait starts it beside the
+// server first where none runs (relayBesideOnce).
 func awaitAttemptSettledStepping(
 	t *testing.T, database *store.Store, post, target string, attempt int, step func(),
 ) string {
 	t.Helper()
+	relayBesideOnce(t, database)
 	return testwait.Until(t, fmt.Sprintf("attempt %d of %s %s to settle", attempt, post, target), func() (string, bool) {
 		if step != nil {
 			step()
@@ -491,9 +495,11 @@ func relayOutOfItsRetriesOn(
 }
 
 // relayOutOfItsRetriesStepping is the pass both of those make: step, when it is set, runs on each
-// pass of the wait for the relay's first try.
+// pass of the wait for the relay's first try. The relay is what tries, so the pass starts it
+// beside the server first where none runs (relayBesideOnce).
 func relayOutOfItsRetriesStepping(t *testing.T, database *store.Store, step func(), posts ...string) {
 	t.Helper()
+	relayBesideOnce(t, database)
 	testwait.Until(t, fmt.Sprintf("the relay to try every pending delivery intent of %v and back off", posts),
 		func() ([]model.DeliveryIntent, bool) {
 			if step != nil {
@@ -542,7 +548,7 @@ func wakeTheRelay(t *testing.T, database *store.Store) {
 
 // relayUntilStopped runs the relay-only outbox beside a test's server - outbox.Deps.Publisher
 // nil, which is the hold and the intent pass alone, no event publish (plan v9, W4) - so the
-// writes of a test whose server has no relay beside it (testServerOptions.noRelay) are sent as
+// writes of a test whose server has no relay beside it (no testServerOptions.relay) are sent as
 // this build sends them (dispatch://INFRA-7343). It answers the stop, which the test calls
 // before it runs an outbox of its own, since this one holds the publisher hold while it runs;
 // the test's cleanup calls it too, and a second call does nothing.

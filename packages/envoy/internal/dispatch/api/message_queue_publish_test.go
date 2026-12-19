@@ -260,7 +260,7 @@ func TestASuccessorsRelayQueuesAMessageTheExitingProcessLeftPending(t *testing.T
 	t.Parallel()
 	listener := stoppedAndLive(t)
 	handler, database, deps, exiting := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: shortTakeoverWindow, noRelay: true,
+		envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: shortTakeoverWindow,
 	})
 	exiting.natsExit.arm(time.Now().Add(-time.Second))
 
@@ -324,7 +324,6 @@ func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 				envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: shortTakeoverWindow,
 				agentPublisher: failingAgentPublisher{err: fmt.Errorf("queue publish: %w", row.cutoff)},
-				noRelay:        true,
 			})
 			message := requireCreatedMessage(t, postAgentMessage(t, handler, "ghost", map[string]any{
 				"body": "Can you pick up the deploy?", "delivery": "steer",
@@ -351,7 +350,7 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 	released, releasePublish := heldUntilReleased(t)
 	defer releasePublish()
 	handler, database, _ := newTestServer(t, testServerOptions{
-		envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: shortTakeoverWindow,
+		envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: shortTakeoverWindow, relay: true,
 		agentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
 			publishing <- envelope
 			<-released
@@ -407,7 +406,7 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 	t.Parallel()
 	t.Run("queued as the envelope the send would have stored", func(t *testing.T) {
 		listener, sends := sendFindsNoSessionListener(t)
-		handler, database, deps := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL})
+		handler, database, deps := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL, relay: true})
 		issue := createInteractionIssue(t, handler, "TEST", "A send that finds no session", "before")
 
 		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
@@ -456,7 +455,7 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 		listener, _ := sendFindsNoSessionListener(t)
 		refusal := errors.New("nats: no responders available for request")
 		handler, database, _ := newTakeOverWindowServer(t, testServerOptions{
-			envoyURL: listener.URL, agentPublisher: failingAgentPublisher{err: refusal},
+			envoyURL: listener.URL, agentPublisher: failingAgentPublisher{err: refusal}, relay: true,
 		})
 		issue := createInteractionIssue(t, handler, "TEST", "A queue that fails", "before")
 
@@ -654,7 +653,7 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 	// A window shorter than the first backoff leaves one try, so the send held here is the last;
 	// the unmoved fake keeps the listener client's five-second call window from ending the held send.
 	handler, database, deps := newTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: newFixedStartFake(), takeoverWindow: time.Nanosecond,
+		envoyURL: listener.URL, clock: newFixedStartFake(), takeoverWindow: time.Nanosecond, relay: true,
 	})
 	answerSend := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, answerSend)

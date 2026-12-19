@@ -65,11 +65,11 @@ func TestTheQuietWaitWaitsForEachBackgroundWriter(t *testing.T) {
 
 // quietWaitNothingRunning: a server whose boot mark has been taken runs nothing, so the wait
 // returns at its first read, and none of its reads finds anything busy. The server runs no relay
-// beside it (noRelay): a relay is a writer of its own, whose publisher hold renews itself in a
-// statement of its own every second (outbox.publisherHoldOptions), so a read that lands on a
-// renewal finds that backend's xid busy, as it should (dispatch://INFRA-7343).
+// beside it: a relay is a writer of its own, whose publisher hold renews itself in a statement of
+// its own every second (outbox.publisherHoldOptions), so a read that lands on a renewal finds that
+// backend's xid busy, as it should (dispatch://INFRA-7343).
 func quietWaitNothingRunning(t *testing.T) {
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{noRelay: true})
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	testwait.Receive(t, "the server's boot mark", served.bootMark)
 	run := startQuietWait(t, database, true, nil)
 	run.returned(t)
@@ -175,7 +175,7 @@ func quietWaitMentionSend(t *testing.T) {
 	// receipt - ends while the listener holds its answer, and its settlements are armed past any
 	// test's deadline (xidFixtureSettlesNothing), so the spec's settlement is no work the wait meets.
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: clocktest.Held(), settle: xidFixtureSettlesNothing,
+		envoyURL: listener.URL, clock: clocktest.Held(), settle: xidFixtureSettlesNothing, relay: true,
 	})
 	issue := createInteractionIssue(t, handler, "QWM", "A held mention", "A spec.\n")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{

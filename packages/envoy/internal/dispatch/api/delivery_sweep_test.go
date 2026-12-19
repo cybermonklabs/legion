@@ -230,7 +230,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			// claim from the database's now() at the repeat's first read of the attempts.
 			fresh := newRestampAtFirstRead(table)
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				envoyURL: listener.url, clock: clock, tracer: fresh,
+				envoyURL: listener.url, clock: clock, tracer: fresh, relay: true,
 			})
 			// The lease of a run that died is not renewed again: this test ages it itself. A keyed
 			// handler renews its lease on a ticker of the server's clock (renewRequestKeyLease), the
@@ -409,7 +409,7 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 			// hold lasts on a loaded machine. No other timer of the server has to fire for the row:
 			// the stand-in answers every lookup at once, and the send it holds once it is let go.
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				envoyURL: listener.URL, clock: clocktest.Held(),
+				envoyURL: listener.URL, clock: clocktest.Held(), relay: true,
 			})
 			issue := createTestIssue(t, handler, "GONE", "Clients that give up")
 			document := createProjectDocument(t, handler, "GONE", "Runbook", "# Runbook\n\nStep one.\n").ID
@@ -480,38 +480,54 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	at := newRestampAtFirstRead("message_deliveries")
 	// The listener client's call window runs on a held clock, which nothing moves, so a loaded
 	// machine cannot cut off the pass's send to the stand-in, which answers it at once.
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), tracer: at})
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), tracer: at, relay: true})
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Each message is seeded with its attempts in one transaction: the relay beside the server
+	// reads the attempts at any moment, and the overtaken message's attempt 1 alone, before its
+	// attempt 2, is an owed attempt the relay rightly adopts (the latest attempt, its claim lapsed:
+	// model.OwedMessageAttemptSQL). A shape "-" is an attempt opened now that no sender claimed.
 	message := func(attempts ...string) string {
 		t.Helper()
+		ctx := context.Background()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
 		var id string
-		if err := database.Pool.QueryRow(context.Background(), `
+		if err := tx.QueryRow(ctx, `
 			insert into messages (author, body, target) values ($1, 'Status?', 'session:s1') returning id::text
 		`, author).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		for number, shape := range attempts {
-			if _, err := database.Pool.Exec(context.Background(), `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-				values ($1, $2, 'steer', 's1', 'pending', now() - $3::interval, now() - $4::interval, $5)
-			`, id, number+1, strings.Split(shape, "/")[0], strings.Split(shape, "/")[1], author); err != nil {
+			var err error
+			if shape == "-" {
+				_, err = tx.Exec(ctx, `
+					insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+					values ($1, $2, 'steer', 's1', 'pending', $3)
+				`, id, number+1, author)
+			} else {
+				_, err = tx.Exec(ctx, `
+					insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
+					values ($1, $2, 'steer', 's1', 'pending', now() - $3::interval, now() - $4::interval, $5)
+				`, id, number+1, strings.Split(shape, "/")[0], strings.Split(shape, "/")[1], author)
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
 		}
 		return id
 	}
 	live := message("10 seconds/2 minutes")
 	overtaken := message("5 minutes/6 minutes", "1 second/1 minute")
-	unclaimed := message()
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-		values ($1, 1, 'steer', 's1', 'pending', $2)
-	`, unclaimed, author); err != nil {
-		t.Fatal(err)
-	}
+	unclaimed := message("-")
 	old := message("5 days/5 days")
 	owed := message("5 minutes/5 minutes")
 	at.arm(func(ctx context.Context) (int64, error) {
@@ -555,7 +571,7 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	listener, sends := newBroadcastListener(t, agentSessions)
 	// The listener client's call window runs on a held clock, which nothing moves, so a loaded
 	// machine cannot cut off the pass's send to the stand-in, which answers it at once.
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), relay: true})
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
 	if err != nil {
 		t.Fatal(err)
@@ -938,7 +954,7 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 	// No relay beside the server: the row needs the overtaken attempt left pending, as the sender
 	// that stood down from it left it, and relays the Retry's attempt alone.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, noRelay: true,
+		envoyURL: listener.URL,
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "An overtaken attempt", "before")
 	comment := postMentionOfS1(t, handler, issue.Key, "the overtaken one")

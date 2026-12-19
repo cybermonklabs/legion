@@ -52,7 +52,7 @@ const readAsBeforeRewrite = "go -C packages/envoy test -count=1 -run '^TestTheDe
 // Retry rows (readAsBeforeRetries), a Retry's whole 201 answer for each outcome, recorded at the
 // base, are TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled's to hold: a Retry's answer
 // waits for the relay's settle notice, which this test's servers, relaying only in
-// awaitNoPendingAttempt and hearing no notice (testServerOptions.noRelay), never get.
+// awaitNoPendingAttempt and hearing no notice (no testServerOptions.relay), never get.
 //
 // The outcome rows are driven with session: mentions and with role: mentions whose lookup the
 // listener holds past the create's bound, so no row's outcome rests on a session the create's
@@ -828,7 +828,7 @@ func newReadAsBeforeRig(t *testing.T, project string, listener *readAsBeforeList
 	// (awaitNoPendingAttempt), so the relay finds every intent of that row pending together, as
 	// W1 recorded each outcome. A relay beside the server would send a row's first attempt at
 	// its create, which is another scenario (dispatch://INFRA-7343).
-	options := testServerOptions{noRelay: true}
+	options := testServerOptions{}
 	if listener != nil {
 		options.envoyURL = listener.url
 		// No lookup runs in a request any more: the relay resolves each mention when it sends it.

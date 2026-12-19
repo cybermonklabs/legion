@@ -396,11 +396,13 @@ func commentDeliveryReceipts(t *testing.T, database *store.Store, commentID, tar
 }
 
 // awaitCommentDeliveryReceipts waits until the attempt carries a comment.delivery receipt - the
-// relay's settle transaction appends it, after the comment's create has answered -
-// and returns the receipts as commentDeliveryReceipts renders them. Its one bound is the test
-// binary's deadline (testwait.Until).
+// relay's settle transaction appends it, after the comment's create has answered, so the wait
+// starts the relay beside the server first where none runs (relayBesideOnce) - and returns the
+// receipts as commentDeliveryReceipts renders them. Its one bound is the test binary's deadline
+// (testwait.Until).
 func awaitCommentDeliveryReceipts(t *testing.T, database *store.Store, commentID, target string, attempt int) string {
 	t.Helper()
+	relayBesideOnce(t, database)
 	what := fmt.Sprintf("a comment.delivery receipt on attempt %d of %s for %s", attempt, commentID, target)
 	return testwait.Until(t, what, func() (string, bool) {
 		receipts := commentDeliveryReceipts(t, database, commentID, target, attempt)

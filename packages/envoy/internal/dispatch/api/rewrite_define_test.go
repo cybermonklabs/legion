@@ -340,9 +340,11 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	if options.timeout > 0 {
 		group.Timeout = options.timeout
 	}
+	// The relay runs beside the server: a rewrite or a definition reaches its writer session as a
+	// side question the relay sends, which the rig's listener records (dispatch://INFRA-7343).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
-		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle,
+		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle, relay: true,
 		defineBound: options.defineBound, logger: options.logger, buildCommit: options.buildCommit,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}

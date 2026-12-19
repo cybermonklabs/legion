@@ -468,7 +468,7 @@ func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 	// while it holds the publisher hold - so the row reads what it published
 	// (testServerOptions.outboxPublisher, dispatch://INFRA-7343).
 	published := &recordingOutboxPublisher{}
-	rig := newLiveSocketRig(t, testServerOptions{outboxPublisher: published}, nil)
+	rig := newLiveSocketRig(t, testServerOptions{outboxPublisher: published, relay: true}, nil)
 	seed := seedResolvedEvents(t, rig.handler, "ACME", "OTHER")
 	const routed, claimant = "ses-route-of-c", "ses-claimant-of-c"
 	requireTaken(t, "route C to a session", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+seed.c, map[string]any{

@@ -107,7 +107,7 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 	t.Parallel()
 	// No relay runs beside this server, so the attempt and its intent stay pending under the claim
 	// the write committed until the test records the resolution itself.
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{noRelay: true})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "RESOLVEW", "A delivery resolution", "A spec")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "A comment whose delivery is about to be resolved.", "mentions": []map[string]any{{"target": "session:s1"}},

@@ -150,7 +150,7 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 	t.Parallel()
 	// The test settles each seeded intent itself (settleRelayIntent): a relay beside the server
 	// would take the same intent and settle its attempt first.
-	handler, database, deps := newTestServer(t, testServerOptions{noRelay: true})
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "TEST", "A delivery kept for a role", "before")
 	s := directServer(deps)
 	const (

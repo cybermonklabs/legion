@@ -83,7 +83,7 @@ func TestABroadcastsDeliveryAddsNothingToItsRequestsLine(t *testing.T) {
 		return false
 	})
 	carriers := &lineCarriers{}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, tracer: carriers})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, tracer: carriers, relay: true})
 
 	response := postBroadcast(t, handler, map[string]any{
 		"body":        "Stand down and report status.",

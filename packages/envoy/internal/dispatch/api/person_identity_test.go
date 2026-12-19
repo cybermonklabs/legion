@@ -264,7 +264,7 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 	mention := decodeMentionedComment(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body": "For her agent.", "mentions": []map[string]any{{"target": "session:" + brokerTestSession}},
 	}, "bob"))
-	// Its delivery is the relay's, and this server runs none beside it (noRelay), so the test
+	// Its delivery is the relay's, and this server runs none beside it, so the test
 	// relays the intent the write committed (dispatch://INFRA-7343).
 	relaySeededIntents(t, directServer(rig.deps), rig.database, mention.ID)
 	attempts := settledCommentDeliveries(t, rig.database, mention.ID)
@@ -331,7 +331,6 @@ func newIdentityRigOn(t *testing.T, envoyURL string) *identityRig {
 		// No outbox beside the server: the rig runs the one outbox itself, with the role claims
 		// and sessions its graph tuples are built from (publish), and a second outbox would hold
 		// the publisher hold and publish in its place (dispatch://INFRA-7343).
-		noRelay: true,
 		brokerTokens: func(database *store.Store) *ciphertoken.Verifier {
 			verifier, err := ciphertoken.New(ciphertoken.Options{
 				BrokerURL: broker.Server.URL,

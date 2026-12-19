@@ -242,10 +242,10 @@ func TestV2Retries(t *testing.T) {
 func TestTheV2AcceptRepeatedWhileTheAttemptNamesNoSessionChangesNothing(t *testing.T) {
 	t.Parallel()
 	const recipient = "ses_v2_accept_pending"
-	// No relay beside the server (testServerOptions.noRelay), so attempt 1 stands as the write
-	// committed it: pending, naming no session.
+	// No relay beside the server, so attempt 1 stands as the write committed it: pending, naming
+	// no session.
 	listener := newRoleRouteListener(t)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL, noRelay: true})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL})
 	created := postAgentMessage(t, handler, recipient, map[string]any{
 		"body": "Take this as your turn.", "delivery": "aside",
 	}, "alice")

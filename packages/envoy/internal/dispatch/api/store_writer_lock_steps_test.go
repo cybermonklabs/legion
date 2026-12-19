@@ -1713,7 +1713,7 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	// No outbox beside the server: this rig drives each writer a statement at a time behind a
 	// held lock, the relay's own settle among them (settleRelayIntent), and a relay running
 	// beside it would settle the intent the step seeds (dispatch://INFRA-7343).
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, settle: time.Hour, noRelay: true})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
 	document := createProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")
 	rig := &storeWriterRig{

@@ -93,7 +93,7 @@ func newAnswersFixtureWith(t *testing.T, c clock.Clock, publisher outbox.Publish
 		{"session_id":"`+answersOther+`","title":"Other","capabilities":["aside","btw","steer"],"last_seen":100}
 	]`, intercepts...)
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: c, outboxPublisher: publisher,
+		envoyURL: listener.URL, clock: c, outboxPublisher: publisher, relay: true,
 	})
 	const title = "Session answers"
 	issue := createInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
@@ -270,7 +270,7 @@ func (f *answersFixture) publishOutbox(t *testing.T) {
 }
 
 // publishOutboxItself runs an outbox of its own until publishOutbox's wait is answered, for a
-// test whose server has no relay beside it (newAsOfRigWithoutTheRelay): it relays that server's
+// test whose server has no relay beside it (newAsOfRig): it relays that server's
 // delivery intents too, as cmd/dispatch wires Deps.Intents, and it stops before the test reads,
 // so an event written after it stays unpublished. Its wait for that outbox to stop is the
 // shared wait's (testwait.Receive).
@@ -604,7 +604,7 @@ func TestSessionAnswersListsACommentOnAnIssueRoutedToTheSession(t *testing.T) {
 // cannot distinguish that delivery from one reached before the cut and settled after it.
 func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 	t.Parallel()
-	rig := newAsOfRigWithoutTheRelay(t)
+	rig := newAsOfRig(t)
 	issue := createInteractionIssue(t, rig.handler, "ANS", "Publication at a cut", "The issue's spec.")
 	f := &answersFixture{handler: rig.handler, database: rig.database, deps: rig.deps, served: rig.served, issue: issue.Key}
 	f.route(t, "session:"+answersSession)

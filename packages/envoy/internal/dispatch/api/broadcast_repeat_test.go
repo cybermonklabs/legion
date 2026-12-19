@@ -215,13 +215,13 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	const body = "Status before the deploy?"
 	requested := []string{"planner", "tester", "reviewer", "archivist"}
 	listener, sends := newBroadcastListener(t, broadcastSessionsJSON(t, requested))
-	// No relay beside the server: this test leaves each recipient's attempt in the state a
-	// stopped process left it in and sends the one that landed itself (relayIntent),
-	// which a relay settling them first would undo (dispatch://INFRA-7343); the copies it says
-	// landed are relayed where it says so (relaySeededIntents).
+	// The server has no relay: this test leaves each recipient's attempt in the state a stopped
+	// process left it in and sends the one that landed itself (relayIntent), which a relay
+	// settling them first would undo (dispatch://INFRA-7343); the copies it says landed are
+	// relayed where it says so (relaySeededIntents).
 	lapsed, lapse := lapsedStore(t)
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
-		store: lapsed, envoyURL: listener.URL, noRelay: true,
+		store: lapsed, envoyURL: listener.URL,
 	})
 	direct := directServer(deps)
 	actor := model.Actor{Kind: "user", ID: "alice"}

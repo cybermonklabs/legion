@@ -590,10 +590,10 @@ func TestInitialCommentDeliveryRechecksCapabilityAgainstCurrentRegistration(t *t
 		}
 	}))
 	defer listener.Close()
-	// No relay beside the server: the session drops the mode between the write and the send,
-	// which is the moment this row is about, so the test relays the intent itself.
+	// The server has no relay: the session drops the mode between the write and the send, which
+	// is the moment this row is about, so the test relays the intent itself.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: clocktest.Held(), noRelay: true,
+		envoyURL: listener.URL, clock: clocktest.Held(),
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Initial capability race", "before")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{

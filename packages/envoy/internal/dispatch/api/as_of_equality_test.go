@@ -238,12 +238,16 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 	w.deleted[w.deletedComment] = "zebrafinch"
 
 	// The parent's messages: one delivered to a live session that replies, one edited before the
-	// cut, and one deleted after the cut that a reply quoted first.
+	// cut, and one deleted after the cut that a reply quoted first. The relay sends the delivered
+	// one behind the create's answer (dispatch://INFRA-7343), so the world waits for that send.
 	delivered := decodeBody[model.Message](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/messages", map[string]any{
 		"body": "Please check the past reads.", "target": "session:" + asOfListenerSession, "delivery": "btw",
 	}, "alice"))
-	if len(delivered.Deliveries) != 1 || delivered.Deliveries[0].State != "sent" {
-		t.Fatalf("the targeted message's deliveries = %+v, want one sent attempt", delivered.Deliveries)
+	if len(delivered.Deliveries) != 1 {
+		t.Fatalf("the targeted message's deliveries = %+v, want one attempt", delivered.Deliveries)
+	}
+	if attempt := settledMessageDelivery(t, database, delivered.ID, 1); attempt.State != "sent" {
+		t.Fatalf("the targeted message's attempt = %+v, want sent", attempt)
 	}
 	w.delivered = delivered.ID
 	if reply := bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+w.delivered+"/reply", map[string]any{
@@ -617,15 +621,6 @@ func newAsOfListener(t *testing.T) string {
 func newAsOfRig(t *testing.T) *asOfRig {
 	t.Helper()
 	return newTracedAsOfRig(t, testServerOptions{})
-}
-
-// newAsOfRigWithoutTheRelay is newAsOfRig whose server has no outbox relaying its delivery
-// intents beside it: the row that reads at a cut needs an event written between two cuts and
-// left unpublished, and publishes the events before it through an outbox of its own, which the
-// relay's would have taken the publisher hold from (dispatch://INFRA-7343).
-func newAsOfRigWithoutTheRelay(t *testing.T) *asOfRig {
-	t.Helper()
-	return newTracedAsOfRig(t, testServerOptions{noRelay: true})
 }
 
 // newAsOfRigLoggingTo is newAsOfRig on a server that writes its lines to logger
@@ -1673,8 +1668,12 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 		sent := decodeBody[model.Message](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
 			"body": body, "target": "session:" + asOfListenerSession, "delivery": "btw",
 		}, "alice"))
-		if len(sent.Deliveries) != 1 || sent.Deliveries[0].State != "sent" {
-			t.Fatalf("the message %q's deliveries = %+v, want one sent attempt", body, sent.Deliveries)
+		if len(sent.Deliveries) != 1 {
+			t.Fatalf("the message %q's deliveries = %+v, want one attempt", body, sent.Deliveries)
+		}
+		// The relay sends it behind the create's answer (dispatch://INFRA-7343).
+		if attempt := settledMessageDelivery(t, database, sent.ID, 1); attempt.State != "sent" {
+			t.Fatalf("the message %q's attempt = %+v, want sent", body, attempt)
 		}
 		return sent.ID
 	}

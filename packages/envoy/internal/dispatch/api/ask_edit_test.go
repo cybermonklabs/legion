@@ -31,10 +31,7 @@ func createEditableAsk(t *testing.T, handler http.Handler, issueKey string) edit
 
 func TestEditOpenAskByAuthorPersistsUpdatedAskAndEditEvent(t *testing.T) {
 	t.Parallel()
-	// No outbox beside the server: this test reads the ask.edited event as the write left it,
-	// unpublished for the outbox, and an outbox running beside it would publish it
-	// (dispatch://INFRA-7343).
-	handler, database, _ := newTestServer(t, testServerOptions{noRelay: true})
+	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "TEST", "Edit ask", "A spec")
 	ask := createEditableAsk(t, handler, issue.Key)
 

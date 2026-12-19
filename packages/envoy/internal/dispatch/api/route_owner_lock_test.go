@@ -356,13 +356,12 @@ func mentionRetryWrite(
 		"mentions": []map[string]any{{"target": "session:s1"}},
 	}))
 	// The write commits the attempt and its delivery intent and sends nothing itself. Where a
-	// relay runs beside the server - the lock table's rows - it settles that first attempt and
+	// relay runs beside the server (testServerOptions.relay) it settles that first attempt and
 	// the row waits for that settle, relaying nothing of its own: a relay on this goroutine
 	// beside the one running would send that attempt twice, both passes finding its intent
-	// pending. A row whose server has no relay at all (the window table's, which measures one
-	// request's transactions: testServerOptions.noRelay) relays it here instead, on this
-	// goroutine and with no outbox, or nothing would ever settle it (dispatch://INFRA-7343).
-	if base.options.noRelay {
+	// pending. A row whose server has no relay relays it here instead, on this goroutine and
+	// with no outbox, or nothing would ever settle it (dispatch://INFRA-7343).
+	if !base.options.relay {
 		relaySeededIntents(t, fixture.served, fixture.database, comment.ID)
 	}
 	settledCommentDeliveries(t, fixture.database, comment.ID)
@@ -413,7 +412,8 @@ func messageRetryWrite(
 	meanwhile func(t *testing.T, holder pgx.Tx, fixture itemRowFixture, messageID string),
 ) lockedItemWrite {
 	t.Helper()
-	base.options.envoyURL = listenerURL
+	// The relay runs beside the server: the row reads the message sent and the Retry's answer.
+	base.options.envoyURL, base.options.relay = listenerURL, true
 	fixture := base.issue(t, "Message retry")
 	message := createIssueMessage(t, fixture.handler, fixture.issueKey, map[string]any{
 		"body": body, "target": "session:s1", "delivery": "btw",
@@ -788,7 +788,7 @@ func TestADeliverySettleWaitsForItsReceiptOwnersLockHoldingNoTransactionID(t *te
 			close(release)
 		}
 	}()
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, settle: time.Hour})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, settle: time.Hour, relay: true})
 	issue := createInteractionIssue(t, handler, "LOCK", "Delivery settle", "A spec.\n")
 	ctx := context.Background()
 

@@ -177,7 +177,9 @@ func newRoleRouteReplies(t *testing.T) *roleRouteReplies {
 func newRoleRouteRepliesTraced(t *testing.T, tracer pgx.QueryTracer) *roleRouteReplies {
 	t.Helper()
 	listener := newRoleRouteListener(t)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL, tracer: tracer})
+	// The relay runs beside the server: each row reads which session the relay resolved a route's
+	// attempt to, in the create's answer, and the reply that session may make.
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL, tracer: tracer, relay: true})
 	issue := createInteractionIssue(t, handler, "TEST", "Replies to a role route", "before")
 	return &roleRouteReplies{listener: listener, handler: handler, database: database, issue: issue.Key}
 }
@@ -239,15 +241,14 @@ func (rig *roleRouteReplies) direct(t *testing.T, session, body string) model.Me
 	return message
 }
 
-// newRoleRouteRepliesPending is newRoleRouteReplies with no relay beside the server
-// (testServerOptions.noRelay), so every post it writes leaves attempt 1 as its write committed
-// it: pending, naming no session. That is the window between a write's commit and the relay's
-// send, in which the session a `session:` route names answers its own delivery
-// (dispatch://INFRA-7343).
+// newRoleRouteRepliesPending is newRoleRouteReplies with no relay beside the server, so every
+// post it writes leaves attempt 1 as its write committed it: pending, naming no session. That is
+// the window between a write's commit and the relay's send, in which the session a `session:`
+// route names answers its own delivery (dispatch://INFRA-7343).
 func newRoleRouteRepliesPending(t *testing.T) *roleRouteReplies {
 	t.Helper()
 	listener := newRoleRouteListener(t)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL, noRelay: true})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL})
 	issue := createInteractionIssue(t, handler, "TEST", "Replies before the relay names a session", "before")
 	return &roleRouteReplies{listener: listener, handler: handler, database: database, issue: issue.Key}
 }
@@ -648,7 +649,7 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 	t.Parallel()
 	listener := newRoleRouteListener(t)
-	brokered := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.server.URL})
+	brokered := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.server.URL, relay: true})
 	rig := &roleRouteReplies{listener: listener, handler: brokered.handler, database: brokered.database}
 	// Each answer is the broker's for a token of the successor's session: a person-scoped token
 	// of a person, an account entry's naming no person (personlessAccountToken, whose service is

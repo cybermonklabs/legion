@@ -96,12 +96,14 @@ func newTargetedMessageHandler(t *testing.T, envoyURL string) (http.Handler, *st
 // so a row on it that met a retryable failure would wait to the binary's deadline, where testwait
 // ends it by name; no row on it meets one today.
 //
-// The outbox runs beside it, as cmd/dispatch runs it beside its API: a write of this build
-// commits its delivery intents and sends nothing itself, so a test that reads what a mention, a
-// message or a broadcast copy came to needs the relay (dispatch://INFRA-7343).
+// The outbox runs beside it from the start (testServerOptions.relay), as cmd/dispatch runs it
+// beside its API: a write of this build commits its delivery intents and sends nothing itself,
+// and a message's create waits for the relay's settle, so a test that reads what a mention, a
+// message or a broadcast copy came to - in the create's answer or at the listener - needs the
+// relay running when it writes (dispatch://INFRA-7343).
 func newTargetedMessageHandlerOn(t *testing.T, envoyURL string, clock *clocktest.Fake) (http.Handler, *store.Store) {
 	t.Helper()
-	options := testServerOptions{envoyURL: envoyURL}
+	options := testServerOptions{envoyURL: envoyURL, relay: true}
 	if clock != nil {
 		options.clock = clock
 	}
@@ -1560,7 +1562,7 @@ func TestTargetedMessageAttemptIsPendingAcrossItsSend(t *testing.T) {
 	defer listener.Close()
 	lapsed, _ := lapsedStore(t)
 	handler, database, _ := newTestServer(t, testServerOptions{
-		store: lapsed, envoyURL: listener.URL, clock: clocktest.Held(),
+		store: lapsed, envoyURL: listener.URL, clock: clocktest.Held(), relay: true,
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Durable targeted attempt", "before")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{
@@ -1677,7 +1679,7 @@ func TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice(t *testing.T) {
 	}))
 	testcleanup.Add(t, listener.Close)
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: pastTheRun,
+		envoyURL: listener.URL, envoyTimeout: pastTheRun, relay: true,
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Stranded targeted attempt", "before")
 

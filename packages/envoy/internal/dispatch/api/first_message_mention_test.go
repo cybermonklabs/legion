@@ -121,9 +121,10 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	listener := newKeepingListener(t, client)
 	// The one outbox of the test's database is the test's own, started before the comment: it
 	// relays the mention's delivery intent through the server (dispatch://INFRA-7343) and, holding
-	// the publisher hold, reads the kept lanes' expiry notices. A relay beside the server (noRelay
-	// off) would hold that hold itself, and this outbox would stand by and read no notice.
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, noRelay: true})
+	// the publisher hold, reads the kept lanes' expiry notices. A relay beside the server
+	// (testServerOptions.relay) would hold that hold itself, and this outbox would stand by and
+	// read no notice.
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	holders := roles.NewBuckets(client, roles.Windows{})

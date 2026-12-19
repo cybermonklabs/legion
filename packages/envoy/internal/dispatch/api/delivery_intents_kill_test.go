@@ -69,7 +69,7 @@ func TestAKillBetweenTheIntentAndTheCommitDeliversNothing(t *testing.T) {
 	}, nil)
 	// No relay beside the server: the test runs the one outbox itself, once the killed write has
 	// been read, so what that outbox goes over is what the kill left.
-	rig := newIntentRig(t, "KIL", listener, nil, testServerOptions{noRelay: true})
+	rig := newIntentRig(t, "KIL", listener, nil, testServerOptions{})
 	marker := killCopyMarker{
 		Database: rig.database.Pool.Config().ConnString(), Listener: rig.listened.url, Issue: rig.issue,
 		Body: "A comment whose write is killed between its intent and its commit (" + uuid.NewString() + ")",

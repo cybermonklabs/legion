@@ -371,7 +371,7 @@ func TestASendAnsweredStoppedIsQueuedThoughTheRegistryReadFoundItLive(t *testing
 func TestASessionTheListenerDoesNotKnowIsStillRefusedByTheSameText(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.url, noAgentPublisher: true})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.url, noAgentPublisher: true, relay: true})
 
 	created := postAgentMessage(t, handler, "ghost", map[string]any{
 		"body": "Anyone there?", "delivery": "aside",

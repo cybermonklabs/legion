@@ -41,7 +41,7 @@ func TestAnOldBuildSendsNoIntentOfANewBuildAgain(t *testing.T) {
 	}, nil)
 	// No relay beside the server: this test reads what an older build takes before any relay has
 	// run, and starts the one outbox itself below.
-	rig := newIntentRig(t, "OLD", listener, nil, testServerOptions{noRelay: true})
+	rig := newIntentRig(t, "OLD", listener, nil, testServerOptions{})
 	run := uuid.NewString()
 	mention := oldBuildDelivery{name: "the mention", body: "A mention an older build must not send again (" + run + ")", target: "session:s-old-mention"}
 	message := oldBuildDelivery{name: "the direct message", body: "A direct message an older build must not send again (" + run + ")"}

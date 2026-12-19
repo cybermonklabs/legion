@@ -902,9 +902,11 @@ func (contract *tourContract) schemaAt(t *testing.T, path ...string) *jsonschema
 // (dispatch://INFRA-7343). A fingerprint taken while either is still to come would read it as the
 // write of the step between two fingerprints. The tour's listener delivers every send, so each
 // intent settles; an event the outbox backed off past now, or one still pending its write, is no
-// event it can publish now.
+// event it can publish now. Where no relay runs beside the server, the wait starts one
+// (relayBesideOnce).
 func awaitRelayAndOutboxIdle(t *testing.T, database *store.Store) {
 	t.Helper()
+	relayBesideOnce(t, database)
 	testwait.Until(t, "every delivery intent of the tour settled and every event the outbox can publish now published (the pending intents, the unpublished events)", func() (string, bool) {
 		var intents, events int
 		if err := database.Pool.QueryRow(context.Background(), `

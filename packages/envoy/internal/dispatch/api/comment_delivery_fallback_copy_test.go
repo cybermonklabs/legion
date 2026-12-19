@@ -38,7 +38,7 @@ func TestALiveListenerLeavesTheMentionedSessionTheMentionsCopyAlone(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener, state := newMentionListener(t)
-			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: time.Second})
+			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: time.Second, relay: true})
 			issue := createInteractionIssue(t, handler, "TEST", "A live listener", "before")
 			if tc.route != "" {
 				if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
@@ -84,7 +84,7 @@ func TestAFailedMentionOfASessionNothingSkippedLeavesTheCommentCreatedEventAlone
 	listener, state := newMentionListener(t)
 	// Never released: the send to s2 waits until its caller gives up, and the attempt fails.
 	_ = state.hold("s2")
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: time.Second})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: time.Second, relay: true})
 	issue := createInteractionIssue(t, handler, "TEST", "A failed mention", "before")
 	root := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{"body": "Where should this go?"}))
 	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
@@ -434,15 +434,15 @@ func asAnOlderSendersQueuedAttempts(t *testing.T, database *store.Store, comment
 // The comment is one an older build's sender holds: this build's writes commit a delivery intent
 // with each attempt, and an event that has intents is held back by no fallback row at all (D4),
 // so the row this rule is about is written for an older build's comment alone
-// (asAnOlderSendersQueuedAttempts, dispatch://INFRA-7343). The server's own relay is out
-// (noRelay) until that seed is in place; the outbox the test then runs beside it publishes the
-// comment.created event and holds s1's copy, the issue being routed to s1.
+// (asAnOlderSendersQueuedAttempts, dispatch://INFRA-7343). The server has no relay of its own;
+// the outbox the test runs beside it once that seed is in place publishes the comment.created
+// event and holds s1's copy, the issue being routed to s1.
 func TestADeleteSettlesAHeldCopyOfTheCommentWithNothingPublished(t *testing.T) {
 	t.Parallel()
 	listener, _ := newMentionListener(t)
 	published := &recordingOutboxPublisher{}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: pastTheRun, noRelay: true,
+		envoyURL: listener.URL, envoyTimeout: pastTheRun,
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A held copy", "before")
 	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{

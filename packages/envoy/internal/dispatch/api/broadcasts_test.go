@@ -690,10 +690,12 @@ func TestBroadcastRejectsMalformedInput(t *testing.T) {
 }
 
 // awaitBroadcastDeliveries reads the broadcast back until no recipient's attempt is pending:
-// delivery runs behind the create response, so a test that asserts on settled attempts waits for it.
-// The wait's one bound is the test binary's deadline less testwait's margin.
+// the relay delivers behind the create response, so a test that asserts on settled attempts waits
+// for it, starting the relay beside the server first where none runs (relayBesideServing). The
+// wait's one bound is the test binary's deadline less testwait's margin.
 func awaitBroadcastDeliveries(t *testing.T, handler http.Handler, id string) broadcastResponse {
 	t.Helper()
+	relayBesideServing(t, handler)
 	return testwait.Until(t, "every recipient of the broadcast to hold a settled attempt (the broadcast last read)", func() (broadcastResponse, bool) {
 		read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/broadcasts/"+id, nil, "alice")
 		if read.Code != http.StatusOK {
@@ -848,7 +850,7 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	// on the real clock, because the mode change below waits for the relay's outcome of the
 	// attempt it opens, a wait a held clock would never end (awaitRelayOutcome).
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: pastTheRun,
+		envoyURL: listener.URL, envoyTimeout: pastTheRun, relay: true,
 	})
 
 	created := decodeBody[broadcastResponse](t, postBroadcast(t, handler, map[string]any{

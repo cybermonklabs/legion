@@ -344,7 +344,7 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 	// The create commits its delivery intent and sends nothing itself: the outbox's relay beside
 	// this server is what reaches the listener (dispatch://INFRA-7343).
 	handler, database, _ := newTestServer(t, testServerOptions{
-		envoyURL: listener.URL, lifetime: lifetime, clock: clocktest.Held(),
+		envoyURL: listener.URL, lifetime: lifetime, clock: clocktest.Held(), relay: true,
 	})
 	const body = "Ship it once the checks are green."
 	send := func() *httptest.ResponseRecorder {
@@ -416,7 +416,7 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), relay: true})
 	served.requestKeyLease = pastTheRun
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
@@ -533,8 +533,8 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 // its recovery point. A retry inside the lease is told the first is in flight and sends nothing;
 // the first past it answers the message with the attempt the write committed, rather than making
 // the message again, and a later repeat answers the same one. The relay is what sends it, here
-// driven by the test (noRelay, relaySeededIntents), so that no send of its own crosses the
-// retries this row counts (dispatch://INFRA-7343).
+// driven by the test (relaySeededIntents) on a server with no relay of its own, so that no send
+// of its own crosses the retries this row counts (dispatch://INFRA-7343).
 //
 // The server leases a key for what is left of the run (requestKeyLease = runLeft), so the key,
 // leased at the database's now(), is inside its lease when the first retry reads it however late
@@ -542,7 +542,7 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, noRelay: true})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	lease := runLeft(t)
 	served.requestKeyLease = lease
 	id := commitKeyedMessage(t, database, "undelivered", "Still there?", "aside", 0, nil)

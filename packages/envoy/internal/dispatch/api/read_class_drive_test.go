@@ -662,11 +662,6 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	world := &driveWorld{raw: storetest.Open(t), tracer: &poolStatements{}}
 	world.rig = newBrokerTokenRigOn(t, testServerOptions{
 		store: world.raw, tracer: world.tracer, agentStream: source,
-		// The tracer reads every statement the pool runs, on any context, so an outbox beside
-		// the server would put its own passes in the window - its fallback-copy claim (update
-		// comment_fallback_copies), its publisher-hold renewal (update duty_holds) - as the
-		// drive's rig says (newDriveRig, dispatch://INFRA-7343).
-		noRelay: true,
 	})
 	world.rig.served.readWorkers = &duty.Work{}
 	world.tracer.waitWork = world.waitReadWork

@@ -402,7 +402,8 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	}
 	// The settle delay is past every -timeout this package runs under (xidFixtureSettlesNothing),
 	// so no settlement runs on its own timer during a test and the quiet wait counts none armed;
-	// a test settles a document when it needs it settled (settle).
+	// a test settles a document when it needs it settled (settle). The relay runs beside the
+	// server: the baseline's answers carry each press's side question as the relay sent it.
 	var deps Deps
 	var served *server
 	rig.handler, _, deps, served = newRegisteredTestServer(t, testServerOptions{
@@ -411,6 +412,7 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 		envoyURL: listener.URL,
 		settle:   xidFixtureSettlesNothing,
+		relay:    true,
 	})
 	// A Send commits its delivery intent and sends nothing itself; its request then reads its
 	// attempt until the outbox's relay beside the server has settled it (awaitRelayOutcome): once

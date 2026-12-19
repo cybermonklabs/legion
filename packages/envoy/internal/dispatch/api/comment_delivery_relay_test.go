@@ -396,7 +396,7 @@ func TestMentionSendsRunAfterTheCommentHasAnswered(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
 	listener, state := newMentionListenerOn(t, clock.Now)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock, relay: true})
 	release := state.hold("s1", "s2", "s3")
 	defer release()
 	issue := createInteractionIssue(t, handler, "TEST", "Mentions after the answer", "before")
@@ -439,7 +439,7 @@ func TestMentionSendsReachOneRecipientInTheOrderItsCommentsWereAccepted(t *testi
 	t.Parallel()
 	clock := clocktest.Held()
 	listener, state := newMentionListenerOn(t, clock.Now)
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock, relay: true})
 	release := state.hold("s1")
 	defer release()
 	issue := createInteractionIssue(t, handler, "TEST", "Mentions in order", "before")
@@ -483,7 +483,7 @@ func TestABlockedMentionRecipientDoesNotHoldBackAnother(t *testing.T) {
 	clock := clocktest.Held()
 	listener, state := newMentionListenerOn(t, clock.Now)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: clock, noRelay: true,
+		envoyURL: listener.URL, clock: clock,
 	})
 	release := state.hold("s1")
 	defer release()
@@ -669,7 +669,7 @@ func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.
 	t.Parallel()
 	listener, state := newMentionListener(t)
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: pastTheRun,
+		envoyURL: listener.URL, envoyTimeout: pastTheRun, relay: true,
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A retried mention", "before")
 	reached, release := state.stall("s1")

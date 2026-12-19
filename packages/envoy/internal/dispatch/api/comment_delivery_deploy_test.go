@@ -66,11 +66,10 @@ func aMentionThePreviousBuildDelivered(
 	listener, state := newMentionListener(t)
 	state.dropRepeats()
 	stopping, stop := context.WithCancel(t.Context())
+	// The build before this one: a stopping process with no relay, which sends nothing, so every
+	// frame the listener takes is the test's own. The one outbox is the deployed build's, below.
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, lifetime: stopping,
-		// The build before this one: a stopping process that sends nothing, so every frame the
-		// listener takes is the test's own. The one outbox is the deployed build's, below.
-		noRelay: true,
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A mention across a deploy", "before")
 	stop()

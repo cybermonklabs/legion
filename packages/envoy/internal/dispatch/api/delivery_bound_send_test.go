@@ -130,7 +130,7 @@ func TestTheRelaySendsAStrandedAttemptWithTheUrgencyItRecorded(t *testing.T) {
 	listener := startResumeListener(t)
 	// No relay beside the server: this test strands the attempt and relays it itself, so the one
 	// send it reads is the relay's of that attempt (dispatch://INFRA-7343).
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.server.URL, noRelay: true})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.server.URL})
 	issue := createInteractionIssue(t, handler, "TEST", "Stranded and urgent", "before")
 	stranded := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Stranded, and urgent", "target": "session:s1", "delivery": "steer", "urgency": "high",
@@ -157,7 +157,7 @@ func TestTheRelaySendsAStrandedAttemptWithTheUrgencyItRecorded(t *testing.T) {
 func TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt(t *testing.T) {
 	t.Parallel()
 	listener := startResumeListener(t)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL, relay: true})
 	issue := createInteractionIssue(t, handler, "TEST", "Urgent retries", "before")
 	urgent := func(body string) model.Message {
 		t.Helper()
