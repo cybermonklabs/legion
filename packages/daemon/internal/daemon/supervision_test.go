@@ -707,7 +707,18 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 
 	second := fake.NewRuntime()
 	var again built
-	restarted := startDaemon(t, cfg, fakeRuntime(second, &again))
+	// swept closes once the claim's machine takes the live sweep's observation from its inbox, so
+	// a drain asked for after it closes only once that observation is decided.
+	const sweep = "the test's live sweep"
+	swept := make(chan struct{})
+	var sweptOnce sync.Once
+	o := fakeRuntime(second, &again)
+	o.beforeDecision = func(got claim.Token, ev supervise.Event) {
+		if observed, ok := ev.(supervise.RuntimeObservation); ok && got == token && observed.Observation.Detail == sweep {
+			sweptOnce.Do(func() { close(swept) })
+		}
+	}
+	restarted := startDaemon(t, cfg, o)
 
 	reconciled := second.CallsOf("ReconcileOrphans")
 	if len(reconciled) == 0 || reconciled[0].Grace != 0 ||
@@ -728,8 +739,12 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 	}
 
 	dialShim(t, again.address, launch.BootToken)
-	second.Emit(runtime.Observation{Locator: *before.Locator, Kind: runtime.Alive})
-	time.Sleep(100 * time.Millisecond)
+	second.Emit(runtime.Observation{Locator: *before.Locator, Kind: runtime.Alive, Detail: sweep})
+	testwait.Receive(t, "the claim's machine to take the live sweep", swept)
+	again.mu.Lock()
+	listener := again.conns.(*stream.Listener)
+	again.mu.Unlock()
+	testwait.Receive(t, "the claim's machine to decide the live sweep", listener.Drain(token))
 	if c := restarted.claim(token); c.State != string(supervise.StateReady) || c.Generation != 1 {
 		t.Fatalf("after the reconnect and a live sweep the claim is %s at generation %d, want ready at 1", c.State, c.Generation)
 	}

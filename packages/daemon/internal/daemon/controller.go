@@ -100,6 +100,9 @@ type controllerKeeper struct {
 	// sameProfile is the generation whose row named rebuilt at a look (compareProfile), so a
 	// generation's row is read until it matches and never again after; 0 for none.
 	sameProfile uint64
+	// ticks is overrides.keeperTicks: where it is set, run passes once per receive from it rather
+	// than every interval.
+	ticks <-chan time.Time
 }
 
 // newControllerKeeper is the keeper of project's controller, with the wait before its first retry
@@ -137,10 +140,15 @@ func (k *controllerKeeper) recordLaunchesIn(rt runtime.Runtime, st *store.Store)
 
 func (k *controllerKeeper) token() claim.Token { return claim.ControllerToken(k.project) }
 
-// run keeps the controller at once and then every interval until ctx is done.
+// run keeps the controller at once and then every interval until ctx is done, or at each receive
+// from k.ticks where a test set it.
 func (k *controllerKeeper) run(ctx context.Context, every time.Duration) {
-	ticker := time.NewTicker(every)
-	defer ticker.Stop()
+	ticks := k.ticks
+	if ticks == nil {
+		ticker := time.NewTicker(every)
+		defer ticker.Stop()
+		ticks = ticker.C
+	}
 	for {
 		if err := k.keep(); err != nil && ctx.Err() == nil {
 			k.log.Error("controller: keep the daemon's controller running", "claim", k.token(), "error", err)
@@ -148,7 +156,7 @@ func (k *controllerKeeper) run(ctx context.Context, every time.Duration) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-ticks:
 		}
 	}
 }

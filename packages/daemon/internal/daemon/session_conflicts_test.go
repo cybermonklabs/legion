@@ -430,16 +430,16 @@ func TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt(t *testing.T) {
 		// name. Then count every registration deadline armed so far, fire the registered claim's,
 		// wait for what it launches to reach the runtime, and let the row go.
 		var w waited
-		for until := time.Now().Add(time.Minute); !w.blocked && time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
+		w.blocked = testwait.Holds(time.Minute, testwait.Poll, func() bool {
 			var waiting int
 			w.probe = st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity where $1 = any(pg_blocking_pids(pid))`, holderPID).Scan(&waiting)
-			w.blocked = w.probe == nil && waiting > 0
-		}
+			return w.probe == nil && waiting > 0
+		})
 		if w.blocked {
 			_, w.armed = clock.armed(deadline)
 			w.fired = clock.fire(deadline)
-			for until := time.Now().Add(3 * time.Second); w.fired > 0 && len(rt.CallsOf("Resume")) == 0 && time.Now().Before(until); {
-				time.Sleep(10 * time.Millisecond)
+			if w.fired > 0 {
+				testwait.Holds(3*time.Second, testwait.Poll, func() bool { return len(rt.CallsOf("Resume")) > 0 })
 			}
 		}
 		_ = row.Rollback(ctx)
