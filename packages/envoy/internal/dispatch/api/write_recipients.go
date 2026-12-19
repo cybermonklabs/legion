@@ -274,13 +274,13 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 				answer.Known = false
 				continue
 			}
+			// The listener answers only the rows with a topic that delivers subject, each narrowed
+			// to those topics, so a row that holds a topic is a session the event reaches.
 			for _, interest := range interests {
 				if event.Event.Actor.Kind == "session" && interest.SessionID == event.Event.Actor.ID {
 					continue
 				}
-				if slices.ContainsFunc(interest.Topics, func(topic string) bool {
-					return topicMatchesSubject(topic, subject)
-				}) {
+				if len(interest.Topics) > 0 {
 					add(model.WriteRecipient{Kind: "session", ID: interest.SessionID, State: "subscribed"})
 				}
 			}

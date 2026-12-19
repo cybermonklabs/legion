@@ -152,6 +152,67 @@ test("the refilling list answer carries Retry-After 5 unless a test set its own"
   }
 });
 
+// The three filtered reads the real listener serves, which Dispatch's subscriber routes make: the
+// session list by `ids` lists the named sessions alone, and none for no ids; the interest list by
+// `subject` lists the rows with a topic that delivers the subject, a form of the topic matching
+// (`*` one token, `>` the rest), each narrowed to those topics; and one session's interest by
+// `subject` narrows its row so, to no topic where none matches. A read without its filter answers
+// whole.
+test("the session read by ids and the interest reads by subject answer as the real listener's", async () => {
+  const { origin, stop } = await startFakeEnvoy();
+  const read = async <T>(path: string): Promise<T> => {
+    const answer = await Bun.fetch(`${origin}${path}`);
+    expect(answer.status).toBe(200);
+    return (await answer.json()) as T;
+  };
+  const listed = async (query: string) =>
+    (await read<{ session_id: string }[]>(`/v1/sessions${query}`)).map((row) => row.session_id);
+  try {
+    const sessions: FakeSession[] = [
+      { session_id: "planner", title: "Planner" },
+      { session_id: "reviewer", title: "Reviewer" },
+      { session_id: "writer", title: "Writer" },
+    ];
+    expect((await putFixture(origin, "/__fixture/sessions", sessions)).status).toBe(200);
+    expect(await listed("?include=unresponsive")).toEqual(["planner", "reviewer", "writer"]);
+    expect(await listed("?ids=writer,%20planner,,absent&include=unresponsive")).toEqual([
+      "planner",
+      "writer",
+    ]);
+    expect(await listed("?ids=")).toEqual([]);
+
+    const legacy = "notifications.dispatch.issue.CORE-1.>";
+    const project = "notifications.dispatch.issue.CORE.CORE-1.>";
+    const planner: FakeInterest = {
+      session_id: "planner",
+      topics: [legacy, "notifications.team.planner.>"],
+    };
+    const interests: FakeInterest[] = [
+      planner,
+      { session_id: "reviewer", topics: [project, "notifications.dispatch.issue.*.marker"] },
+      { session_id: "writer", topics: ["notifications.dispatch.issue.CORE-2.>"] },
+    ];
+    expect((await putFixture(origin, "/__fixture/interests", interests)).status).toBe(200);
+    const subject = encodeURIComponent("notifications.dispatch.issue.CORE-1.marker");
+    expect(await read<FakeInterest[]>(`/v1/interests/?subject=${subject}`)).toEqual([
+      { session_id: "planner", topics: [legacy] },
+      { session_id: "reviewer", topics: [project, "notifications.dispatch.issue.*.marker"] },
+    ]);
+    expect(await read<FakeInterest[]>("/v1/interests/")).toEqual(interests);
+    expect(await read<FakeInterest>(`/v1/interests/planner?subject=${subject}`)).toEqual({
+      session_id: "planner",
+      topics: [legacy],
+    });
+    expect(await read<FakeInterest>(`/v1/interests/writer?subject=${subject}`)).toEqual({
+      session_id: "writer",
+      topics: [],
+    });
+    expect(await read<FakeInterest>("/v1/interests/planner")).toEqual(planner);
+  } finally {
+    await stop();
+  }
+});
+
 /** A send to `target` as Dispatch's listener client writes one, under `key`, asking for a
  *  session that is running now when `connectedOnly` is set. */
 function send(origin: string, target: string, key: string, connectedOnly = false) {

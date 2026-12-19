@@ -604,7 +604,7 @@ func TestInterestReturnsOneSessionsTopics(t *testing.T) {
 	}))
 	defer listener.Close()
 
-	interest, err := New(listener.URL).Interest(context.Background(), "s1")
+	interest, err := New(listener.URL).Interest(context.Background(), "s1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -630,11 +630,182 @@ func TestInterestReportsNotFoundForAnUnknownSession(t *testing.T) {
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(tc.status)
 		}))
-		_, err := New(listener.URL).Interest(context.Background(), tc.session)
+		_, err := New(listener.URL).Interest(context.Background(), tc.session, "")
 		listener.Close()
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%d for %s: err = %v, want ErrNotFound", tc.status, tc.session, err)
 		}
+	}
+}
+
+// unaskedSessionLine is the Error line SessionsByID writes when the listener answers a session the
+// read did not ask for.
+const unaskedSessionLine = "dispatch: the Envoy listener answered a session the sessions read did not ask for, so the answer is refused"
+
+// A listener that honours the interest read's subject= but not the session read's ids=, as the
+// listeners before ids= do, answers the session read with its whole list, which holds sessions the
+// read did not ask for. The read refuses that answer as ErrUnavailable and returns no session,
+// with one Error line naming the route, the first session it did not ask for and how many it asked
+// for.
+func TestTheSessionsReadRefusesASessionItDidNotAskFor(t *testing.T) {
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/sessions" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"session_id":"asked","state":"live"},{"session_id":"unasked","state":"live"},{"session_id":"also-unasked","state":"live"}]`))
+	}))
+	defer listener.Close()
+	var logs logtest.Buffer
+	client := New(listener.URL, WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
+
+	sessions, err := client.SessionsByID(context.Background(), []string{"asked", "gone"})
+	if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrRefilling) || sessions != nil {
+		t.Fatalf("the sessions read of a listener that ignores ids = %+v, %v, want no session and ErrUnavailable", sessions, err)
+	}
+	if !strings.Contains(err.Error(), "unasked") {
+		t.Errorf("the refusal %q names no session it did not ask for", err)
+	}
+	fields := map[string]any{"route": "GET /v1/sessions", "session": "unasked", "asked": float64(2)}
+	if n, all := logLines(&logs, "ERROR", unaskedSessionLine, fields), strings.Count(logs.String(), `"level":"ERROR"`); n != 1 || all != 1 {
+		t.Fatalf("the refused read wrote %d Error lines %q naming %v, and %d Error lines in all, want one:\n%s", n, unaskedSessionLine, fields, all, logs.String())
+	}
+}
+
+// The three filtered reads, the session read by ids and the interest reads by subject, decode what a
+// real listener answered them (testdata, captured by testdata/capture.sh) and send exactly the query
+// each asks with.
+func TestTheFilteredReadsDecodeTheListenersFixtures(t *testing.T) {
+	const subject = "notifications.dispatch.issue.T-1.marker"
+	var mu sync.Mutex
+	queries := map[string]string{}
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fixture := map[string]string{
+			"/v1/sessions":                "sessions-by-ids.json",
+			"/v1/interests/":              "interests-by-subject.json",
+			"/v1/interests/ses_fixture_a": "interest-of-session-by-subject.json",
+		}[r.URL.Path]
+		if r.Method != http.MethodGet || fixture == "" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		queries[r.URL.Path] = r.URL.RawQuery
+		mu.Unlock()
+		body, err := os.ReadFile(filepath.Join("testdata", fixture))
+		if err != nil {
+			t.Errorf("read %s: %v", fixture, err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	defer listener.Close()
+	client := New(listener.URL)
+	asked := func(path string) string {
+		mu.Lock()
+		defer mu.Unlock()
+		return queries[path]
+	}
+
+	sessions, err := client.SessionsByID(context.Background(), []string{"ses_fixture_a", "ses_fixture_b"})
+	if err != nil {
+		t.Fatalf("the sessions read by ids: %v", err)
+	}
+	if got, want := asked("/v1/sessions"), "ids=ses_fixture_a%2Cses_fixture_b&include=unresponsive"; got != want {
+		t.Errorf("the sessions read sent ?%s, want ?%s", got, want)
+	}
+	wantSessions := []Session{
+		{SessionID: "ses_fixture_a", MachineID: "fixture-listener", Host: "fixture-listener", Roles: []string{}, Capabilities: []string{}, LastSeen: 1796250110736, State: StateLive},
+		{SessionID: "ses_fixture_b", MachineID: "fixture-listener", Host: "fixture-listener", Roles: []string{}, Capabilities: []string{}, LastSeen: 1796250110780, State: StateLive},
+	}
+	if !reflect.DeepEqual(sessions, wantSessions) {
+		t.Errorf("the sessions read decodes %+v, want %+v", sessions, wantSessions)
+	}
+
+	interests, err := client.ListInterests(context.Background(), subject)
+	if err != nil {
+		t.Fatalf("the interest read by subject: %v", err)
+	}
+	if got, want := asked("/v1/interests/"), "subject="+subject; got != want {
+		t.Errorf("the interest read sent ?%s, want ?%s", got, want)
+	}
+	wantInterests := []listenerwire.InterestRow{
+		{Interest: listenerwire.Interest{SessionID: "ses_fixture_a", MachineID: "fixture-listener", Topics: []string{"notifications.dispatch.issue.T-1.>"}, UpdatedAt: 1796250110736}, LastSeen: 1796250110736},
+		{Interest: listenerwire.Interest{SessionID: "ses_fixture_b", MachineID: "fixture-listener", Topics: []string{"notifications.dispatch.issue.*.marker"}, UpdatedAt: 1796250110779}, LastSeen: 1796250110780},
+	}
+	if !reflect.DeepEqual(interests, wantInterests) {
+		t.Errorf("the interest read decodes %+v, want %+v", interests, wantInterests)
+	}
+
+	interest, err := client.Interest(context.Background(), "ses_fixture_a", subject)
+	if err != nil {
+		t.Fatalf("the one session's interest read by subject: %v", err)
+	}
+	if got, want := asked("/v1/interests/ses_fixture_a"), "subject="+subject; got != want {
+		t.Errorf("the one session's interest read sent ?%s, want ?%s", got, want)
+	}
+	if !reflect.DeepEqual(interest, wantInterests[0]) {
+		t.Errorf("the one session's interest read decodes %+v, want %+v", interest, wantInterests[0])
+	}
+}
+
+// The listener takes at most listenerwire.MaxSessionQueryIDs ids in one session read, so 201 ids are
+// read in two, of 200 ids and of 1, in their order, and the answer holds every row of both. No ids
+// make no read.
+func TestTheSessionsReadAsksInGroupsOfTheListenersBound(t *testing.T) {
+	var mu sync.Mutex
+	var groups [][]string
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ids := strings.Split(r.URL.Query().Get("ids"), ",")
+		if r.URL.Path != "/v1/sessions" || r.URL.Query().Get("include") != StateUnresponsive || len(ids) > listenerwire.MaxSessionQueryIDs {
+			t.Errorf("unexpected request %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
+		}
+		mu.Lock()
+		groups = append(groups, ids)
+		mu.Unlock()
+		rows := make([]listenerwire.SessionInfo, len(ids))
+		for index, id := range ids {
+			rows[index] = listenerwire.SessionInfo{SessionID: id, State: StateLive}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(rows)
+	}))
+	defer listener.Close()
+	client := New(listener.URL)
+
+	ids := make([]string, listenerwire.MaxSessionQueryIDs+1)
+	for index := range ids {
+		ids[index] = fmt.Sprintf("ses_%03d", index)
+	}
+	sessions, err := client.SessionsByID(context.Background(), ids)
+	if err != nil {
+		t.Fatalf("the sessions read of %d ids: %v", len(ids), err)
+	}
+	got := make([]string, len(sessions))
+	for index, session := range sessions {
+		got[index] = session.SessionID
+	}
+	if !slices.Equal(got, ids) {
+		t.Errorf("the sessions read of %d ids answers %d sessions %v, want every id in order", len(ids), len(got), got)
+	}
+	mu.Lock()
+	sizes := make([]int, len(groups))
+	for index, group := range groups {
+		sizes[index] = len(group)
+	}
+	mu.Unlock()
+	if !slices.Equal(sizes, []int{listenerwire.MaxSessionQueryIDs, 1}) {
+		t.Errorf("the sessions read of %d ids sent reads of %v ids, want %d and 1", len(ids), sizes, listenerwire.MaxSessionQueryIDs)
+	}
+
+	if none, err := client.SessionsByID(context.Background(), nil); err != nil || len(none) != 0 {
+		t.Errorf("the sessions read of no ids = %+v, %v, want no session and no error", none, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(groups) != len(sizes) {
+		t.Errorf("the sessions read of no ids sent the listener a read, want none")
 	}
 }
 

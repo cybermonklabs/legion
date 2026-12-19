@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -188,8 +189,13 @@ func TestAnExpiredCopyWhoseSequenceHoldsAnotherCopyIsGone(t *testing.T) {
 // A cursor that names another stream than the one the notices are read from - one created again
 // since, which numbers its notices from its own first message - is set back to this stream's
 // start: the notice this stream holds below the old cursor is recorded and kept again, and the
-// cursor then stands at that notice and names this stream. With the identity check taken away
-// (keptExpiryStart), the read starts past the old cursor and the notice is never recorded.
+// cursor then stands at that notice and names this stream. Beside that cursor stands the receipt
+// mark of the earlier stream's notice that carried the id this stream's notice carries
+// (bus.KeptExpiryMsgID of the role and the copy's sequence), which named another event's copy
+// there: the mark already recorded skips neither the expiry nor the cursor, and the table still
+// holds the id once. With the identity check taken away (keptExpiryStart), the read starts past
+// the old cursor and the notice is never recorded; with a conflicting mark ending the record, the
+// expiry is never recorded.
 func TestACursorOfAnotherStreamIsSetBackToThisStreamsStart(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -200,6 +206,14 @@ func TestACursorOfAnotherStreamIsSetBackToThisStreamsStart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the notice back: %v", err)
 	}
+	var body bus.KeptCopyExpiry
+	if err := json.Unmarshal(notice.Data, &body); err != nil {
+		t.Fatalf("decode the notice: %v", err)
+	}
+	reused := bus.KeptExpiryMsgID(role, body.Sequence)
+	if notice.MsgID != reused {
+		t.Fatalf("the notice is stored under %q, want the copy's own id %q", notice.MsgID, reused)
+	}
 	streamID, err := rig.client.StreamID(ctx)
 	if err != nil || streamID == "" {
 		t.Fatalf("the stream's identity is %q (%v), want one", streamID, err)
@@ -208,6 +222,9 @@ func TestACursorOfAnotherStreamIsSetBackToThisStreamsStart(t *testing.T) {
 		insert into outbox_kept_expiry_cursor (id, sequence, stream_id) values (true, $1, 'a-stream-before-this-one')
 	`, int64(notice.Sequence)+1000); err != nil {
 		t.Fatalf("plant the cursor of another stream: %v", err)
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `insert into outbox_role_expiry_deliveries (delivery_id) values ($1)`, reused); err != nil {
+		t.Fatalf("plant the receipt mark of the other stream's notice: %v", err)
 	}
 
 	outbox.passKeptExpiries(ctx, unfenced{})
@@ -225,6 +242,9 @@ func TestACursorOfAnotherStreamIsSetBackToThisStreamsStart(t *testing.T) {
 	}
 	if lane := keptLane(t, rig.client, role); len(lane) != 2 {
 		t.Fatalf("role %s's kept lane holds %d copies, want the scan's one and the keep again", role, len(lane))
+	}
+	if marks := expiryMarks(t, rig.database); !slices.Equal(marks, []string{reused}) {
+		t.Fatalf("the receipt marks are %q, want the reused id %q once", marks, reused)
 	}
 }
 

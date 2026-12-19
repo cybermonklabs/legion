@@ -1,0 +1,73 @@
+package deliveryaudit_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// TestEachReaderOfARecordedNameReadsBothForms plants a person's comments whose comment.created
+// events the outbox recorded as delivered to one name each: a session's agent subject and a Legion
+// role's topic, each in the old form and under its project, as a build that writes the
+// project-token forms records them, a
+// free-form role's topic in the old form and under NoProject, and a free-form role's topic under a
+// project, which the listener reads as that project's own claim. comments.sql reads each recorded
+// name as the target it names, the session or the role's claim, with addressed true.
+func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const session, legion, freeForm = "s-named", "legion-test-x-planner", "lead-reviewer"
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('AUD', 'Audit', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank)
+		 values ('AUD-1', 'AUD', 1, 'Both forms', '{"kind":"user","id":"alice"}', 'U')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("plant the issue: %v", err)
+		}
+	}
+	at := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+	rows := []struct {
+		destination, target string
+	}{
+		{contracts.LegacyAgentSubject(session), "session:" + session},
+		{contracts.AgentSubject("TEST", session), "session:" + session},
+		{contracts.RoleTopicPrefix + legion, "role:" + legion},
+		{contracts.RoleSubject("TEST", legion), "role:" + legion},
+		{contracts.RoleTopicPrefix + freeForm, "role:" + freeForm},
+		{contracts.RoleSubject(contracts.NoProject, freeForm), "role:" + freeForm},
+		{contracts.RoleSubject("PRIV", freeForm), "role:PRIV." + freeForm},
+	}
+	comments := make([]string, len(rows))
+	for index, row := range rows {
+		comments[index] = uuid.NewString()
+		if _, err := database.Pool.Exec(ctx, `
+			insert into comments (id, issue_key, author, body, created_at)
+			values ($1, 'AUD-1', '{"kind":"user","id":"alice"}', 'Over to you.', $2)
+		`, comments[index], at); err != nil {
+			t.Fatalf("plant the comment delivered to %s: %v", row.destination, err)
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
+			values ('AUD-1', $1, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $2::text), true, $3, $3,
+			        array['notifications.dispatch.issue.AUD-1.comment.created', $4::text])
+		`, index+1, comments[index], at, row.destination); err != nil {
+			t.Fatalf("plant the comment event delivered to %s: %v", row.destination, err)
+		}
+	}
+
+	audited := (&rig{database: database}).audit(t, at.Add(-time.Minute), at.Add(time.Minute))
+	for index, row := range rows {
+		found := rowsFor(audited, comments[index])
+		if len(found) != 1 || found[0]["target"] != row.target || found[0]["addressed"] != "true" {
+			t.Errorf("the audit reads the comment delivered to %s as %v, want one row of target %q addressed true",
+				row.destination, found, row.target)
+		}
+	}
+}

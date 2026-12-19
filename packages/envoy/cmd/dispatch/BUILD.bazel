@@ -11,6 +11,7 @@ load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test")  # keep
 ALONE = [
     "TestAProcessReportsASilentNATSCutWithinSeconds",
     "TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce",
+    "TestDispatchReadsAKeepEndNoticeThroughItsStartupReader",
     "TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass",
     "TestHNSWFreezeLeavesWraparoundAutovacuumAndRetriesLater",
     "TestHNSWFreezeLetsPostgresCancelOrdinaryAutovacuum",
@@ -126,6 +127,7 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/envoybus",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",

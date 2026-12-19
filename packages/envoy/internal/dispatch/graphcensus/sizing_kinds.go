@@ -3,7 +3,6 @@ package graphcensus
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // The five children of the parent change whose writes the sizing sums (R4), each with the kinds
@@ -555,16 +555,15 @@ func storeKinds() []StoreKind {
 const sizingAuthors = `(select null::text, null::text, null::timestamptz where false) stored (kind, id, at)`
 
 // reachesANode is true of a topic the outbox reads as a node of the store (outbox's
-// nodeOfSubject): a session's own topic or a role's, with a name after the prefix, and that name
+// nodeOfSubject): a session's own topic or a role's, naming a session or a role's claim key in
+// either form of the name (subjectnames.AgentSessionSQL, subjectnames.RoleClaimSQL), and that name
 // inside the store's address bound, since the outbox leaves out a delivered_to whose far end is
 // past it (outbox.deliveredGraph, outbox.fallbackDelivered). topic is the SQL expression that
-// holds the topic. The prefixes are ASCII, so the bytes past the prefix are the name's.
+// holds the topic. A topic that names no session or claim names no node: its twin is null.
 func reachesANode(topic string) string {
-	names := func(prefix string) string {
-		return `(` + topic + ` like '` + prefix + `_%' and octet_length(` + topic + `) - ` +
-			strconv.Itoa(len(prefix)) + ` <= ` + addressBound + `)`
-	}
-	return `(` + names(contracts.AgentTopicPrefix) + ` or ` + names(contracts.RoleTopicPrefix) + `)`
+	return `((` + topic + ` like '` + contracts.AgentTopicPrefix + `_%' and octet_length(` +
+		subjectnames.AgentSessionSQL(topic) + `) <= ` + addressBound + `) or (` + topic + ` like '` +
+		contracts.RoleTopicPrefix + `_%' and octet_length(` + subjectnames.RoleClaimSQL(topic) + `) <= ` + addressBound + `))`
 }
 
 // sizingWritesWith is the sets of rows several terms count over, each read once for every term

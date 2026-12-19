@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // personWordsEvent is the SQL predicate, on the event aliased e, that holds for a person's event
@@ -59,18 +60,20 @@ var StartQuery = `
 	from events e
 	where ` + DeliveredPersonEvent
 
-// SessionsQuery is, for each session that a delivery of a person's words names, how many of those
-// deliveries are inside the window that starts at $1, the start StartQuery answers, and how many
-// are before it, in the order of the session ids: what Read chooses the read's three subjects
-// from.
-const SessionsQuery = `
-	select substr(reached.topic, length('` + contracts.AgentTopicPrefix + `') + 1),
+// SessionsQuery is, for each session that a delivery of a person's words names, in either form of
+// its agent subject (subjectnames.AgentSessionSQL), how many of those deliveries are inside the
+// window that starts at $1, the start StartQuery answers, and how many are before it, in the order
+// of the session ids: what Read chooses the read's three subjects from. A topic under the agent
+// prefix that names no session is no delivery to one.
+var SessionsQuery = `
+	select ` + subjectnames.AgentSessionSQL("reached.topic") + `,
 	       count(*) filter (where e.created_at >= $1),
 	       count(*) filter (where e.created_at < $1)
 	from events e
 	cross join lateral unnest(e.published_destinations) reached (topic)
 	where ` + personWordsEvent + `
 	  and reached.topic like '` + contracts.AgentTopicPrefix + `%'
+	  and ` + subjectnames.AgentSessionSQL("reached.topic") + ` is not null
 	group by 1
 	order by 1`
 

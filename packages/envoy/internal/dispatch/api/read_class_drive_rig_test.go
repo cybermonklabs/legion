@@ -659,13 +659,15 @@ func (g *driveGitHub) serve(t *testing.T) string {
 }
 
 // driveListener is the Envoy listener the seeded store is read through: it lists the sessions of
-// sessionsJSON, answers each one's registry record (writeSessionRecord), lists interests, takes
-// every message sent to a session it lists, and holds no role.
+// sessionsJSON, answers each one's registry record (writeSessionRecord), lists interests, narrowed
+// by a subject as the listener narrows them (listenerTopicsMatching), takes every message sent to a
+// session it lists, and holds no role.
 func driveListener(t *testing.T, sessionsJSON string, interests map[string][]string) string {
 	t.Helper()
 	var sent sync.Mutex
 	sends := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		subject := r.URL.Query().Get("subject")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(sessionsJSON))
@@ -674,7 +676,13 @@ func driveListener(t *testing.T, sessionsJSON string, interests map[string][]str
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/interests/":
 			rows := make([]map[string]any, 0, len(interests))
 			for _, session := range slices.Sorted(maps.Keys(interests)) {
-				rows = append(rows, map[string]any{"session_id": session, "topics": interests[session], "updated_at": 1700000000000})
+				topics := interests[session]
+				if subject != "" {
+					if topics = listenerTopicsMatching(topics, subject); len(topics) == 0 {
+						continue
+					}
+				}
+				rows = append(rows, map[string]any{"session_id": session, "topics": topics, "updated_at": 1700000000000})
 			}
 			WriteJSON(w, http.StatusOK, rows)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/interests/"):
@@ -683,6 +691,9 @@ func driveListener(t *testing.T, sessionsJSON string, interests map[string][]str
 			if !ok {
 				w.WriteHeader(http.StatusNotFound)
 				return
+			}
+			if subject != "" {
+				topics = listenerTopicsMatching(topics, subject)
 			}
 			WriteJSON(w, http.StatusOK, map[string]any{"session_id": session, "topics": topics, "updated_at": 1700000000000})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":

@@ -19,7 +19,10 @@ go_library(
 
 go_test(
     name = "deliveryaudit_test",
-    srcs = ["deliveryaudit_test.go"],
+    srcs = [
+        "deliveryaudit_test.go",
+        "subject_names_test.go",
+    ],
     data = glob(["testdata/**"]),
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
@@ -40,6 +43,7 @@ go_test(
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

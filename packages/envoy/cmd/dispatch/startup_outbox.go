@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -17,8 +18,9 @@ func (startup *startupState) startOutbox() {
 	broker, met := startup.broker, startup.met
 	// The outbox runs only with NATS, so a process with NATS disabled never publishes
 	// (outboxPublisher stays nil, and /healthz reports outbox_publisher false). outboxStopped is
-	// closed once its Run has returned - its last batch recorded and its hold released - which
-	// shutdown waits for before it closes the pool; it stays nil with no outbox.
+	// closed once its Run has returned - its last batch recorded and its hold released - and its
+	// notice reader has closed, which shutdown waits for before it closes the pool; it stays nil
+	// with no outbox.
 	var outboxPublisher *outbox.Outbox
 	var outboxStopped chan struct{}
 	// The API server's writer of an issue message, which the outbox posts the message about the
@@ -44,11 +46,20 @@ func (startup *startupState) startOutbox() {
 			slog.Error("dispatch: open the events outbox's pool", "error", err)
 			os.Exit(1)
 		}
+		// The reader closes once the outbox has stopped and before outboxStopped closes, so
+		// shutdown's bounded wait for the outbox covers its close, and the shared clients still
+		// close after it.
+		keptExpiries, err := envoybus.ConnectKeptExpiries("dispatch-kept-expiries", startup.envoyConfig.Envoy.NatsURLs, startup.env.lookup, "")
+		if err != nil {
+			slog.Error("dispatch: connect the reader of the kept lanes' expiry notices", "error", err)
+			os.Exit(1)
+		}
 		deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
 		deps.Publisher = natsClient
 		deps.Broker = broker
 		deps.Listen = database.Pool.Listener
 		deps.KeptLanes = natsClient
+		deps.KeptExpiryNotices = keptExpiries
 		deps.PostIssueMessage = func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
 			post := postSystemMessage.Load()
 			if post == nil {
@@ -64,6 +75,7 @@ func (startup *startupState) startOutbox() {
 		go func() {
 			defer close(outboxStopped)
 			outboxPublisher.Run(ctx)
+			closeNATSOnExit("kept-expiries", keptExpiries.Close)
 		}()
 	}
 	startup.outboxPublisher = outboxPublisher

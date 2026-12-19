@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // keptLane is every message the stream holds on role's kept lane, in stream order, each with the
@@ -269,42 +272,309 @@ func TestARoleNeverHeldEndsRecordedUndeliveredOnTheIssueAfterTheBound(t *testing
 }
 
 // One copy's expiry notice stored twice - two listeners whose stores of it fell outside the
-// stream's duplicate window, here under two message ids - reopens the event's delivery once: the
-// expiry is recorded by event, role and attempt, and the second notice finds that row and keeps
-// nothing. A pass that reads the notices again keeps nothing either. At legion main nothing reads
-// either notice and the lane holds one copy.
+// stream's duplicate window, each under a complete id of its own - reopens the event's delivery
+// once: the expiry is recorded by event, role and attempt, and the second notice finds that row
+// and keeps nothing. Each accepted notice's complete stored id is its receipt mark, apart from the
+// expiry, so the two ids are two marks beside one expiry; a read of both again from the stream's
+// start, by a fresh reader, records nothing more and leaves the cursor at the last notice. The
+// other rows hold the mark to an accepted notice that carries an id: one stored under no id
+// records its expiry and no mark; one the reader refuses, before its transaction or inside it,
+// moves the cursor and records no mark; a kept delivery's accepted notice records its mark; and a
+// record a takeover of the publisher hold rolls back writes no mark, no expiry and no cursor,
+// which the pass after the hold is back writes together. With the mark taken from the body's
+// dedupe key, the two ids are one mark.
 func TestTheSameExpiryNoticeTwiceReopensTheRowOnce(t *testing.T) {
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	const role = "expiry-noticed-twice"
+	t.Run("two complete ids of one copy", func(t *testing.T) {
+		ctx := context.Background()
+		rig := newRoleRig(t)
+		const role = "expiry-noticed-twice"
+		outbox := holding(t, rig.deps())
+		event, kept := keptOnce(t, rig, outbox, role)
+		notice := expiryNoticeOf(t, role, kept)
+		ids := []string{"role-expired:" + kept.MsgID + ":nonce-a", "role-expired:" + kept.MsgID + ":nonce-b"}
+		var last uint64
+		for _, id := range ids {
+			last = storeNotice(t, rig.client, notice, id)
+			read, err := rig.notices.Next(ctx, last)
+			if err != nil {
+				t.Fatalf("read the notice stored under %q through the public reader: %v", id, err)
+			}
+			if read.DeliveryID != id || read.Sequence != last || dedupeKeyOf(t, read) != notice.DedupeKey {
+				t.Fatalf("the public reader read %q at %d with dedupe key %q, want %q at %d with the body's %q",
+					read.DeliveryID, read.Sequence, dedupeKeyOf(t, read), id, last, notice.DedupeKey)
+			}
+		}
+		if notices := storedCopies(t, rig.client, bus.KeptExpiredSubject(role)); notices != 2 {
+			t.Fatalf("the stream holds %d notices of the copy, want the two the test stored", notices)
+		}
+
+		outbox.passKeptExpiries(ctx, unfenced{})
+		outbox.passKeptExpiries(ctx, unfenced{})
+
+		if lane := keptLane(t, rig.client, role); len(lane) != 2 {
+			t.Fatalf("role %s's kept lane holds %d copies, want the first and one keep again", role, len(lane))
+		}
+		rows := expiryRows(t, rig.database, event.ID, role)
+		if len(rows) != 1 || rows[0].attempt != 1 {
+			t.Fatalf("the outbox recorded %+v, want attempt 1's expiry once", rows)
+		}
+		if marks := expiryMarks(t, rig.database); !slices.Equal(marks, ids) {
+			t.Fatalf("the receipt marks are %q, want the notices' two complete ids %q", marks, ids)
+		}
+
+		if _, err := rig.database.Pool.Exec(ctx, `update outbox_kept_expiry_cursor set sequence = 0`); err != nil {
+			t.Fatalf("rewind the expiry cursor: %v", err)
+		}
+		rig.notices.Close()
+		rig.notices = connectNotices(t, rig.url)
+		holding(t, rig.deps()).passKeptExpiries(ctx, unfenced{})
+
+		if marks := expiryMarks(t, rig.database); !slices.Equal(marks, ids) {
+			t.Fatalf("the receipt marks are %q after the read again, want still %q", marks, ids)
+		}
+		if again := expiryRows(t, rig.database, event.ID, role); !reflect.DeepEqual(again, rows) {
+			t.Fatalf("the outbox recorded %+v after the read again, want %+v as before it", again, rows)
+		}
+		if lane := keptLane(t, rig.client, role); len(lane) != 2 {
+			t.Fatalf("role %s's kept lane holds %d copies after the read again, want still two", role, len(lane))
+		}
+		if cursor := expiryCursor(t, rig.database); cursor != int64(last) {
+			t.Fatalf("the expiry cursor is %d after the read again, want the last notice's sequence %d", cursor, last)
+		}
+	})
+
+	t.Run("a notice stored under no id", func(t *testing.T) {
+		ctx := context.Background()
+		rig := newRoleRig(t)
+		const role = "expiry-noticed-without-id"
+		outbox := holding(t, rig.deps())
+		event, kept := keptOnce(t, rig, outbox, role)
+		sequence := storeNotice(t, rig.client, expiryNoticeOf(t, role, kept), "")
+		if read, err := rig.notices.Next(ctx, sequence); err != nil || read.DeliveryID != "" || read.Sequence != sequence {
+			t.Fatalf("the public reader read %q at %d (%v), want the notice at %d under no id", read.DeliveryID, read.Sequence, err, sequence)
+		}
+
+		outbox.passKeptExpiries(ctx, unfenced{})
+
+		if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].attempt != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
+			t.Fatalf("the outbox recorded %+v, want attempt 1's expiry kept again", rows)
+		}
+		if cursor := expiryCursor(t, rig.database); cursor != int64(sequence) {
+			t.Fatalf("the expiry cursor is %d, want the notice's sequence %d", cursor, sequence)
+		}
+		if marks := expiryMarks(t, rig.database); len(marks) != 0 {
+			t.Fatalf("the receipt marks are %q, want none for a notice stored under no id", marks)
+		}
+	})
+
+	t.Run("a notice the reader refuses before its transaction", func(t *testing.T) {
+		ctx := context.Background()
+		rig := newRoleRig(t)
+		const role, invalid = "expiry-noticed-refused", "Not-A-Role"
+		outbox := holding(t, rig.deps())
+		event, kept := keptOnce(t, rig, outbox, role)
+		notice := expiryNoticeOf(t, role, kept)
+		notice.Role = invalid
+		sequence := storeNotice(t, rig.client, notice, "role-expired:"+kept.MsgID+":nonce-refused")
+
+		outbox.passKeptExpiries(ctx, unfenced{})
+
+		for _, r := range []string{role, invalid} {
+			if rows := expiryRows(t, rig.database, event.ID, r); len(rows) != 0 {
+				t.Fatalf("the outbox recorded %+v for role %s, want nothing", rows, r)
+			}
+		}
+		if cursor := expiryCursor(t, rig.database); cursor != int64(sequence) {
+			t.Fatalf("the expiry cursor is %d, want the refused notice's sequence %d", cursor, sequence)
+		}
+		if marks := expiryMarks(t, rig.database); len(marks) != 0 {
+			t.Fatalf("the receipt marks are %q, want none for a refused notice", marks)
+		}
+	})
+
+	t.Run("a notice the reader refuses inside its transaction", func(t *testing.T) {
+		ctx := context.Background()
+		rig := newRoleRig(t)
+		const role, other = "expiry-noticed-routed", "expiry-noticed-never-routed"
+		rig.silent(t, contracts.RoleTopicPrefix+other)
+		outbox := holding(t, rig.deps())
+		event, kept := keptOnce(t, rig, outbox, role)
+		planted, err := rig.client.JS().Publish(bus.KeptRoleSubject(other), kept.Data)
+		if err != nil {
+			t.Fatalf("store the event's copy on role %s's kept lane: %v", other, err)
+		}
+		notice := expiryNoticeOf(t, role, kept)
+		notice.Role, notice.Sequence = other, planted.Sequence
+		sequence := storeNotice(t, rig.client, notice, "role-expired:"+kept.MsgID+":nonce-unrouted")
+
+		outbox.passKeptExpiries(ctx, unfenced{})
+
+		if rows := expiryRows(t, rig.database, event.ID, other); len(rows) != 0 {
+			t.Fatalf("the outbox recorded %+v for role %s, which the event was never routed to, want nothing", rows, other)
+		}
+		if cursor := expiryCursor(t, rig.database); cursor != int64(sequence) {
+			t.Fatalf("the expiry cursor is %d, want the refused notice's sequence %d", cursor, sequence)
+		}
+		if marks := expiryMarks(t, rig.database); len(marks) != 0 {
+			t.Fatalf("the receipt marks are %q, want none for a refused notice", marks)
+		}
+	})
+
+	t.Run("an accepted notice of a kept delivery", func(t *testing.T) {
+		rig := newRoleRig(t)
+		const role = "expiry-noticed-delivery"
+		seedIssue(t, rig.database, "T-1", nil)
+		post := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role)
+		kept := keepDelivery(t, rig, role, post)
+		carried := roleAttempt{
+			attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID,
+			state: model.DeliveryStateQueued, failure: sqlNull,
+		}
+		seedRoleAttempts(t, rig.database, post, role, carried)
+		outbox := holding(t, rig.deps())
+		id := "role-expired:" + kept.MsgID + ":nonce-delivery"
+		sequence := storeNotice(t, rig.client, expiryNoticeOf(t, role, kept), id)
+
+		passExpiries(t, outbox)
+
+		if attempts := roleAttempts(t, rig.database, post); !slices.Equal(attempts, []roleAttempt{expiredAttempt(carried)}) {
+			t.Fatalf("the comment's attempts are %+v, want its one attempt settled undelivered", attempts)
+		}
+		if cursor := expiryCursor(t, rig.database); cursor != int64(sequence) {
+			t.Fatalf("the expiry cursor is %d, want the notice's sequence %d", cursor, sequence)
+		}
+		if marks := expiryMarks(t, rig.database); !slices.Equal(marks, []string{id}) {
+			t.Fatalf("the receipt marks are %q, want the kept delivery's notice's id %q", marks, id)
+		}
+	})
+
+	t.Run("a record a takeover rolls back", func(t *testing.T) {
+		ctx := context.Background()
+		rig := newRoleRig(t)
+		const role = "expiry-noticed-taken-over"
+		deps := rig.deps()
+		armed := armTakeover(t, rig.database, &deps)
+		outbox := holding(t, deps)
+		event, kept := keptOnce(t, rig, outbox, role)
+		id := "role-expired:" + kept.MsgID + ":nonce-taken-over"
+		sequence := storeNotice(t, rig.client, expiryNoticeOf(t, role, kept), id)
+
+		armed.Store(true)
+		outbox.passKeptExpiries(ctx, unfenced{})
+
+		if armed.Load() {
+			t.Fatal("the pass never reached a holder transaction's first read")
+		}
+		if marks := expiryMarks(t, rig.database); len(marks) != 0 {
+			t.Fatalf("the receipt marks are %q after the takeover, want none", marks)
+		}
+		if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 0 {
+			t.Fatalf("the outbox recorded %+v after the takeover, want nothing", rows)
+		}
+		if cursor := expiryCursor(t, rig.database); cursor != 0 {
+			t.Fatalf("the expiry cursor is %d after the takeover, want it unwritten", cursor)
+		}
+
+		if err := writePublisherHold(ctx, rig.database, outbox.instance); err != nil {
+			t.Fatalf("give the publisher hold back to the outbox: %v", err)
+		}
+		outbox.passKeptExpiries(ctx, unfenced{})
+
+		if marks := expiryMarks(t, rig.database); !slices.Equal(marks, []string{id}) {
+			t.Fatalf("the receipt marks are %q once the hold is back, want %q", marks, id)
+		}
+		if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].attempt != 1 {
+			t.Fatalf("the outbox recorded %+v once the hold is back, want attempt 1's expiry", rows)
+		}
+		if cursor := expiryCursor(t, rig.database); cursor != int64(sequence) {
+			t.Fatalf("the expiry cursor is %d once the hold is back, want the notice's sequence %d", cursor, sequence)
+		}
+	})
+}
+
+// keptOnce routes an event to role and keeps its copy through outbox's scan, and answers the event
+// and that copy as the stream holds it.
+func keptOnce(t *testing.T, rig *roleRig, outbox *Outbox, role string) (model.Event, bus.StoredMessage) {
+	t.Helper()
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	outbox := holding(t, rig.deps())
-	outbox.scan(ctx, unfenced{})
+	outbox.scan(context.Background(), unfenced{})
 	lane := keptLane(t, rig.client, role)
 	if len(lane) != 1 {
 		t.Fatalf("role %s's kept lane holds %d copies, want the scan's one", role, len(lane))
 	}
-	notice := expire(t, rig.client, role, lane[0])
+	return event, lane[0]
+}
+
+// storeNotice stores notice on its role's expiry subject under the message id msgID, or under no
+// id when msgID is empty, and answers the notice's stream sequence.
+func storeNotice(t *testing.T, client *bus.Client, notice bus.KeptCopyExpiry, msgID string) uint64 {
+	t.Helper()
 	data, err := json.Marshal(notice)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.client.JS().Publish(bus.KeptExpiredSubject(role), data, natsgo.MsgId("another-listener's-store")); err != nil {
-		t.Fatalf("store the same notice under a second message id: %v", err)
+	var options []natsgo.PubOpt
+	if msgID != "" {
+		options = append(options, natsgo.MsgId(msgID))
 	}
-	if notices := storedCopies(t, rig.client, bus.KeptExpiredSubject(role)); notices != 2 {
-		t.Fatalf("the stream holds %d notices of the copy, want the two the test stored", notices)
+	ack, err := client.JS().Publish(bus.KeptExpiredSubject(notice.Role), data, options...)
+	if err != nil {
+		t.Fatalf("store the notice of role %s's copy %d under %q: %v", notice.Role, notice.Sequence, msgID, err)
 	}
+	return ack.Sequence
+}
 
-	outbox.passKeptExpiries(ctx, unfenced{})
-	outbox.passKeptExpiries(ctx, unfenced{})
-
-	if lane := keptLane(t, rig.client, role); len(lane) != 2 {
-		t.Fatalf("role %s's kept lane holds %d copies, want the first and one keep again", role, len(lane))
+// dedupeKeyOf is the dedupe key the body of the notice read names.
+func dedupeKeyOf(t *testing.T, read envoybus.KeptExpiryEvent) string {
+	t.Helper()
+	var notice bus.KeptCopyExpiry
+	if err := json.Unmarshal(read.Data, &notice); err != nil {
+		t.Fatalf("decode the notice at %d: %v", read.Sequence, err)
 	}
-	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].attempt != 1 {
-		t.Fatalf("the outbox recorded %+v, want attempt 1's expiry once", rows)
+	return notice.DedupeKey
+}
+
+// expiryMarks is every receipt mark the outbox recorded (outbox_role_expiry_deliveries), in byte
+// order, the order slices.Sort gives the ids a test compares them with.
+func expiryMarks(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select delivery_id from outbox_role_expiry_deliveries order by delivery_id collate "C"`)
+	if err != nil {
+		t.Fatalf("read the receipt marks: %v", err)
+	}
+	defer rows.Close()
+	var marks []string
+	for rows.Next() {
+		var mark string
+		if err := rows.Scan(&mark); err != nil {
+			t.Fatalf("scan a receipt mark: %v", err)
+		}
+		marks = append(marks, mark)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the receipt marks: %v", err)
+	}
+	return marks
+}
+
+// storedNoticeIDs is the message id of every notice the stream holds on role's expiry subject, in
+// the order of the ids.
+func storedNoticeIDs(t *testing.T, client *bus.Client, role string) []string {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var ids []string
+	for seq := uint64(1); ; {
+		stored, err := client.NextStoredMessage(ctx, bus.KeptExpiredSubject(role), seq)
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			slices.Sort(ids)
+			return ids
+		}
+		if err != nil {
+			t.Fatalf("read role %s's expiry notices after %d: %v", role, seq, err)
+		}
+		ids = append(ids, stored.MsgID)
+		seq = stored.Sequence + 1
 	}
 }
 
@@ -351,7 +621,8 @@ func TestANoticeStoredAgainByTheWalkThatTookTheClaimOverReopensTheRowOnce(t *tes
 // message id names no attempt and it reads as attempt 1 - is a later expiry, not a repeat: the
 // outbox counts it as the attempt after the last one it recorded and keeps the event again. The
 // repeat TestTheSameExpiryNoticeTwiceReopensTheRowOnce sends is told from it by the copy's stream
-// sequence.
+// sequence. Each of the two notices records the message id the stream holds it under as its
+// receipt mark, never its body's attempt or key.
 func TestAnExpiryOfAnotherCopyUnderARecordedAttemptCountsAsTheNextAttempt(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -383,6 +654,9 @@ func TestAnExpiryOfAnotherCopyUnderARecordedAttemptCountsAsTheNextAttempt(t *tes
 	}
 	if lane := keptLane(t, rig.client, role); len(lane) != 4 || lane[3].MsgID != bus.KeptAttemptMsgID(taken.DedupeKey, role, 3) {
 		t.Fatalf("role %s's kept lane holds %d copies (last id %q), want the event kept a third time under attempt 3", role, len(lane), lastMsgID(lane))
+	}
+	if marks, stored := expiryMarks(t, rig.database), storedNoticeIDs(t, rig.client, role); len(stored) != 2 || !slices.Equal(marks, stored) {
+		t.Fatalf("the receipt marks are %q, want the two notices' stored message ids %q", marks, stored)
 	}
 }
 
@@ -464,14 +738,8 @@ func (w failingKeepsWindow) PublishStoredAsync(subject string, item contracts.En
 // hour, and answers the event: what a test of the expiry pass's first keep starts from.
 func expiredOnce(t *testing.T, rig *roleRig, outbox *Outbox, role string) model.Event {
 	t.Helper()
-	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	outbox.scan(context.Background(), unfenced{})
-	lane := keptLane(t, rig.client, role)
-	if len(lane) != 1 {
-		t.Fatalf("role %s's kept lane holds %d copies, want the scan's one", role, len(lane))
-	}
-	expire(t, rig.client, role, lane[0])
+	event, kept := keptOnce(t, rig, outbox, role)
+	expire(t, rig.client, role, kept)
 	return event
 }
 

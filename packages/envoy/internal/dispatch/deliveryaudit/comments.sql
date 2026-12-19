@@ -132,15 +132,38 @@ owed as (
     join comment_mentions m on m.comment_id = b.id
     where m.target ~ '^(session|role):.+$'
 ),
-addressed as (
-    select distinct b.id as comment_id,
-           case
-               when d.subject like 'notifications.agent.%' then 'session:' || substr(d.subject, 21)
-               else 'role:' || substr(d.subject, 20)
-           end as target
+destinations as (
+    select b.id as comment_id, d.subject, regexp_replace(d.subject, '^notifications\.role\.', '') as name
     from base b
     cross join lateral unnest(b.destinations) as d(subject)
-    where d.subject like 'notifications.agent.%' or d.subject like 'notifications.role.%'
+),
+-- The target each destination of the comment's event names, read as Dispatch reads a name it
+-- recorded (internal/dispatch/subjectnames). A session's agent subject in the old form, or under a
+-- project key, _ or *, names the session, its last token. A role topic names the key of the claim
+-- the listener reads it by: one token is the role; two tokens whose first is _ or a project key
+-- are the bare role when the first is _ or the role is a Legion role whose token is a project's
+-- (legion-<token>-...), and <project>.<role> otherwise; any other shape is the name after the
+-- prefix. A name holding a wildcard, and an agent subject of any other shape, names nothing.
+readings as (
+    select d.comment_id,
+           case
+               when d.subject ~ '^notifications\.agent\.(([A-Z][A-Z0-9]{1,9}|_|\*)\.)?[^.]+$'
+                    and split_part(d.subject, '.', -1) not in ('*', '>')
+                   then 'session:' || split_part(d.subject, '.', -1)
+               when d.subject ~ '^notifications\.role\.' and d.name <> '' and d.name !~ '[*>]'
+                   then 'role:' || case
+                       when d.name ~ '^(_|[A-Z][A-Z0-9]{1,9})\.[^.]+$'
+                            and (split_part(d.name, '.', 1) = '_'
+                                 or (split_part(d.name, '.', 2) ~ '^legion-[a-z0-9]+-.'
+                                     and upper(split_part(split_part(d.name, '.', 2), '-', 2)) ~ '^[A-Z][A-Z0-9]{1,9}$'))
+                           then split_part(d.name, '.', 2)
+                       else d.name
+                   end
+           end as target
+    from destinations d
+),
+addressed as (
+    select distinct comment_id, target from readings where target is not null
 ),
 targets as (
     select o.comment_id, o.target, string_agg(distinct o.reason, ';' order by o.reason) as owed_reasons
@@ -169,8 +192,7 @@ select s.id::text as comment_id,
        coalesce(t.target, '') as target,
        coalesce(t.owed_reasons, '') as owed_reasons,
        case
-           when t.target like 'session:%' and 'notifications.agent.' || substr(t.target, 9) = any(s.destinations) then 'true'
-           when t.target like 'role:%' and 'notifications.role.' || substr(t.target, 6) = any(s.destinations) then 'true'
+           when exists (select 1 from addressed a where a.comment_id = s.id and a.target = t.target) then 'true'
            else 'false'
        end as addressed,
        coalesce(m.resolved_session_id, '') as mention_session_id,

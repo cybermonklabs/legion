@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -634,19 +634,20 @@ func roleFallbackKey(keys, settled map[string]string, unpinned *unpinnedRoleMent
 }
 
 // fallbackRoleForward is how a fallback copy whose destination is a role topic reaches the role's
-// holder: the role is resolved as a batch's role route is and the copy forwarded to the holder's
-// agent subject (resolveRole, forwardOf, roleForward.send), so nothing of the outbox's crosses
-// notifications.role.*, which the stream does not capture - a copy published there would be
-// refused (bus.ErrNotCaptured) and the row backed off for ever. A role no live holder can take is
-// forwarded too: its copy is kept on the role's kept lane for the holder that claims the role
-// next (keptOrSkipped, roleForward.keep), and the stream's acknowledgement of that keep settles
-// the row as its acknowledgement of a forward settles one. It is nil for every other destination,
-// which the pass publishes to its topic as before (publishFallbackCopies). The comment's
-// mentions by session are the caller's to put on the forward, which has read them to decide the
-// row (decideFallbackCopy), as the batch puts them on the forward of its own role route.
+// holder: the role, the claim the topic names in either form (subjectnames.RoleClaim), is resolved
+// as a batch's role route is and the copy forwarded to the holder's agent subject (resolveRole,
+// forwardOf, roleForward.send), so nothing of the outbox's crosses notifications.role.*, which
+// the stream does not capture - a copy published there would be refused (bus.ErrNotCaptured) and
+// the row backed off for ever. A role no live holder can take is forwarded too: its copy is kept
+// on the role's kept lane for the holder that claims the role next (keptOrSkipped,
+// roleForward.keep), and the stream's acknowledgement of that keep settles the row as its
+// acknowledgement of a forward settles one. It is nil for every other destination, which the pass
+// publishes to its topic as before (publishFallbackCopies). The comment's mentions by session are
+// the caller's to put on the forward, which has read them to decide the row (decideFallbackCopy),
+// as the batch puts them on the forward of its own role route.
 func fallbackRoleForward(ctx context.Context, deps Deps, item contracts.Envelope, destination string) *roleForward {
-	role, ok := strings.CutPrefix(destination, contracts.RoleTopicPrefix)
-	if !ok || role == "" {
+	role, ok := subjectnames.RoleClaim(destination)
+	if !ok {
 		return nil
 	}
 	resolution, err := resolveRole(ctx, deps, role)
@@ -1101,8 +1102,9 @@ func (h *keptHandovers) handed(role, holder string, seq uint64) {
 
 // KeptLaneReader reads a role's kept lane and its drain cursor, and the stream's identity: the one
 // capability beyond publishing that the handover behind a keep needs (handOverKept,
-// keptCopyLeadsTheLane), and the expiry pass's reads of the listeners' notices and of the copies
-// they name (readKeptExpiries, readExpiredCopy). The cursor read is the one the listener's own
+// keptCopyLeadsTheLane), and the expiry pass's reads of the copies the listeners' notices name and
+// of the stream's identity (noticedCopy, readExpiredCopy, keptExpiryStart); the notices themselves
+// are read through Deps.KeptExpiryNotices. The cursor read is the one the listener's own
 // pass over a lane makes as well (cmd/listener/role_keep.go, readKeptLaneHead), so the two writers
 // of a lane decode one body one way; the lane read differs, a pass reading the lane's last copy
 // and this the first past the cursor. bus.Client answers the lane and cursor reads over the

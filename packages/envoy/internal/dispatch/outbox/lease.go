@@ -31,8 +31,9 @@ const (
 	// handover behind a keep failed (handOverKept), before a holder that gave the hold up for NATS
 	// lost tries it again (answering), and in the expiry pass (watchExpiryPass;
 	// passKeptExpiriesWhileNATSAnswers holds how soon a silence there gives the hold up). It is
-	// also the bound of each read the outbox makes through Deps.KeptLanes (boundedKeptLanes), so a
-	// read a silence holds gives up probeTimeout after it began.
+	// also the bound of each read the outbox makes through Deps.KeptLanes and
+	// Deps.KeptExpiryNotices (boundedKeptLanes, boundedKeptExpiryNotices), so a read a silence
+	// holds gives up probeTimeout after it began.
 	probeTimeout = 2 * time.Second
 	// holdRetry is how long a standby waits to try the hold again after the database failed to
 	// answer the take or the read of the current hold's lapse, or after a probe of its own NATS
@@ -167,7 +168,8 @@ type Outbox struct {
 // record of the fallback copies its passes find held behind an earlier event (heldCopies) and
 // registers that record's gauges on deps.Metrics when it is set, it runs the timers that
 // Deps.Clock names on deps.Clock (the real clock when that is nil), and it bounds each read
-// through deps.KeptLanes at probeTimeout (boundedKeptLanes).
+// through deps.KeptLanes and deps.KeptExpiryNotices at probeTimeout (boundedKeptLanes,
+// boundedKeptExpiryNotices).
 func New(deps Deps) *Outbox {
 	host, err := os.Hostname()
 	if err != nil {
@@ -190,6 +192,9 @@ func New(deps Deps) *Outbox {
 	}
 	if deps.KeptLanes != nil {
 		o.deps.KeptLanes = boundedKeptLanes{reader: deps.KeptLanes, clock: &o.clock}
+	}
+	if deps.KeptExpiryNotices != nil {
+		o.deps.KeptExpiryNotices = boundedKeptExpiryNotices{reader: deps.KeptExpiryNotices, clock: &o.clock}
 	}
 	return o
 }

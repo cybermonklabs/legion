@@ -4092,6 +4092,14 @@ func envelopeMsgID(item contracts.Envelope) string {
 	return ForwardMsgID(item.EventID, item.Topic)
 }
 
+// EnvelopeMsgIDOn is the Nats-Msg-Id envelopeMsgID gives item when its Topic is topic: the id of a
+// copy stored on item.Topic under another name's id, as Dispatch's outbox stores a copy on a
+// session's agent subject under a project under the id of the subject's old form.
+func EnvelopeMsgIDOn(item contracts.Envelope, topic string) string {
+	item.Topic = topic
+	return envelopeMsgID(item)
+}
+
 // ErrUnacknowledged is wrapped by the error of a stored publish that failed and may still have put
 // its message in the stream: a send went out while its context was live and nothing answered it
 // (sendUnanswered). The stream may hold the message, or store it yet from bytes still on their way

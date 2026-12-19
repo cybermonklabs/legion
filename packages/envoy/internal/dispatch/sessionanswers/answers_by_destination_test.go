@@ -171,8 +171,9 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 
 // requireMainsRows holds query to mainQuery's rows over the fixture as step left it, for the
 // reader and two other sessions (the asker, and one of the 20 sessions of the other topics), each
-// with the window's start 72 hours and 7 days back. Each statement is bound as List binds it: the
-// session, the window's start and the session's topic. The rows must be the same in number and
+// with the window's start 72 hours and 7 days back. Each statement is bound as its reader binds it:
+// mainQuery with the session's one old-form topic (mainArguments), query as List binds it, with
+// every form of the session's topic (readArguments). The rows must be the same in number and
 // order, and each column the same bytes the server sent, so a value that differs only in its type
 // or its time zone differs too. main's read must answer some row for each, so the comparison
 // holds something.
@@ -202,8 +203,17 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 	var reads sync.WaitGroup
 	for i := range comparisons {
 		each := &comparisons[i]
-		reads.Go(func() { each.want, each.wantErr = queryAnswerRows(f.database, mainQuery, each.session, each.since) })
-		reads.Go(func() { each.got, each.gotErr = queryAnswerRows(f.database, query, each.session, each.since) })
+		reads.Go(func() {
+			each.want, each.wantErr = queryAnswerRows(f.database, mainQuery, mainArguments(each.session, each.since))
+		})
+		reads.Go(func() {
+			arguments, err := readArguments(f.database, each.session, each.since)
+			if err != nil {
+				each.gotErr = err
+				return
+			}
+			each.got, each.gotErr = queryAnswerRows(f.database, query, arguments)
+		})
 	}
 	reads.Wait()
 	for _, each := range comparisons {
@@ -298,22 +308,40 @@ func (r answerRows) without(index int) answerRows {
 	return out
 }
 
-// readAnswerRows runs statement for session since since, bound as List binds the read, and fails
-// t where the read fails.
-func readAnswerRows(t *testing.T, database *store.Store, statement, session string, since time.Time) answerRows {
+// mainArguments are mainQuery's arguments for session since since, as the release that sent that
+// text bound them: the session, the window's start and the session's one old-form topic.
+func mainArguments(session string, since time.Time) []any {
+	return []any{session, since, agentTopic(session)}
+}
+
+// readArguments are query's arguments for session since since, as List binds them: the session,
+// the window's start and every form of the session's topic the database's projects give
+// (sessionForms).
+func readArguments(database *store.Store, session string, since time.Time) ([]any, error) {
+	forms, err := sessionForms(context.Background(), database.Pool, session)
+	if err != nil {
+		return nil, fmt.Errorf("read %s's forms: %w", session, err)
+	}
+	return []any{session, since, forms}, nil
+}
+
+// readAnswerRows runs statement with arguments (mainArguments, readArguments), and fails t where
+// the read fails.
+func readAnswerRows(t *testing.T, database *store.Store, statement string, arguments []any) answerRows {
 	t.Helper()
-	answered, err := queryAnswerRows(database, statement, session, since)
+	answered, err := queryAnswerRows(database, statement, arguments)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return answered
 }
 
-// queryAnswerRows runs statement for session since since, bound as List binds the read, and
-// answers why where the read fails, for a caller that reads off the test's goroutine, which alone
-// may fail the test (requireMainsRows).
-func queryAnswerRows(database *store.Store, statement, session string, since time.Time) (answerRows, error) {
-	rows, err := database.Pool.Query(context.Background(), statement, session, since, agentTopic(session))
+// queryAnswerRows runs statement with arguments, the session first (mainArguments,
+// readArguments), and answers why where the read fails, for a caller that reads off the test's
+// goroutine, which alone may fail the test (requireMainsRows).
+func queryAnswerRows(database *store.Store, statement string, arguments []any) (answerRows, error) {
+	session := arguments[0]
+	rows, err := database.Pool.Query(context.Background(), statement, arguments...)
 	if err != nil {
 		return answerRows{}, fmt.Errorf("read %s's answers: %w", session, err)
 	}
@@ -375,7 +403,6 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 		t.Errorf("the schema holds no index %s, which the read finds the session's events in the window through", destinationsIndex)
 	}
 	since := f.now.Add(-72 * time.Hour)
-	topic := agentTopic(answersReader)
 	delivered := f.delivered(answersReader, since)
 	t.Logf("the fixture delivered %d events of a person of the five types to %s in the window", delivered, answersReader)
 	connection, err := f.database.Pool.Acquire(ctx)
@@ -383,19 +410,24 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
-	arguments := []any{answersReader, since, topic}
-	parameters, literals := benchtime.PreparedArguments(t, "the answers read", arguments...)
+	reads, err := readArguments(f.database, answersReader, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mains := mainArguments(answersReader, since)
 
 	texts := []struct {
 		name, statement    string
+		arguments          []any
 		control            bool
 		failedReceiptScans int
 	}{
-		{"the legacy answers read", query, false, 0},
-		{"the command-capable answers read", commandQuery, false, 1},
-		{"main's answers read", mainQuery, true, 0},
+		{"the legacy answers read", query, reads, false, 0},
+		{"the command-capable answers read", commandQuery, reads, false, 1},
+		{"main's answers read", mainQuery, mains, true, 0},
 	}
 	for number, text := range texts {
+		parameters, literals := benchtime.PreparedArguments(t, text.name, text.arguments...)
 		genericPlan, planUnder := explaintest.AnalyzedGenericPlan, explaintest.AnalyzedPlanUnder
 		if text.control {
 			genericPlan, planUnder = explaintest.GenericPlan, explainedUnder
@@ -407,7 +439,7 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 			{"the generic plan", genericPlan(t, ctx, connection, fmt.Sprintf("answers_read_%d", number),
 				text.statement, parameters, literals, "set local enable_seqscan = off")},
 			{"the plan for its values", planUnder(t, ctx, f.database.Pool, text.statement,
-				[]string{"set local enable_seqscan = off"}, arguments...)},
+				[]string{"set local enable_seqscan = off"}, text.arguments...)},
 		}
 		for _, plan := range plans {
 			subject := fmt.Sprintf("%s under %s", text.name, plan.name)

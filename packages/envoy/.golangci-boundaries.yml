@@ -1188,6 +1188,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/modelrun/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
+            - '**/packages/envoy/internal/dispatch/subjectnames/**.go'
             - '**/packages/envoy/internal/dispatch/writingcheck/plainwords/**.go'
             - '**/packages/envoy/dispatchwire/*.go'
             - '**/packages/envoy/dispatchwire/blocks/**.go'
@@ -1382,6 +1383,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/modelrun/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
+            - '**/packages/envoy/internal/dispatch/subjectnames/**.go'
             - '**/packages/envoy/internal/dispatch/writingcheck/plainwords/**.go'
             - '**/packages/envoy/dispatchwire/*.go'
             - '**/packages/envoy/dispatchwire/blocks/**.go'
@@ -1505,6 +1507,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/modelpace$
             - github.com/sjawhar/envoy/internal/dispatch/modelrun$
             - github.com/sjawhar/envoy/internal/dispatch/prompttags$
+            - github.com/sjawhar/envoy/internal/dispatch/subjectnames$
             - github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/genviews$
@@ -1683,6 +1686,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modelpace$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modelrun$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prompttags$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/subjectnames$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/genviews$
@@ -2530,6 +2534,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/modelrun/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
+            - '**/packages/envoy/internal/dispatch/subjectnames/**.go'
             - '**/packages/envoy/internal/dispatch/writingcheck/plainwords/**.go'
             - '**/packages/envoy/dispatchwire/*.go'
             - '**/packages/envoy/dispatchwire/blocks/**.go'
@@ -2699,6 +2704,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/modelrun/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
+            - '**/packages/envoy/internal/dispatch/subjectnames/**.go'
             - '**/packages/envoy/internal/dispatch/writingcheck/plainwords/**.go'
             - '**/packages/envoy/dispatchwire/*.go'
             - '**/packages/envoy/dispatchwire/blocks/**.go'
@@ -2987,29 +2993,25 @@ linters:
       - path: ^internal/dispatch/delivery/ci_merged_heads\.go$ # bus and cistore: dispatch://INFRA-3663
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
-      # dispatch://INFRA-7347 sends role intents through Envoy's role send and moves the
-      # subscriber route onto the filtered queries.
-      - path: ^cmd/dispatch/boot_config\.go$ # roles: dispatch://INFRA-7347
+      # dispatch://INFRA-7180 sends role intents through Envoy's role send.
+      - path: ^cmd/dispatch/boot_config\.go$ # roles: dispatch://INFRA-7180
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(roles)'
-      - path: ^cmd/dispatch/startup_outbox\.go$ # roles: dispatch://INFRA-7347
+      - path: ^cmd/dispatch/startup_outbox\.go$ # roles: dispatch://INFRA-7180
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(roles)'
-      - path: ^internal/dispatch/api/subscribers\.go$ # routing: dispatch://INFRA-7347
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(routing)'
-      - path: ^internal/dispatch/outbox/role\.go$ # roles, session and bus: dispatch://INFRA-7347
+      # A file with an import of each kind: dispatch://INFRA-7180 removes the roles, session and
+      # envconf imports, and dispatch://INFRA-7349 the bus import.
+      - path: ^internal/dispatch/outbox/role\.go$ # roles and session: dispatch://INFRA-7180; bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles|session)'
-      - path: ^internal/dispatch/outbox/role_expiry_notices\.go$ # roles and bus: dispatch://INFRA-7347
+      - path: ^internal/dispatch/outbox/role_expiry_notices\.go$ # roles: dispatch://INFRA-7180; bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles)'
-      # A file with an import of each kind: dispatch://INFRA-7347 removes the one, and
-      # dispatch://INFRA-7349 the other.
-      - path: ^cmd/dispatch/boot_config_core\.go$ # roles and envconf: dispatch://INFRA-7347; bus: dispatch://INFRA-7349
+      - path: ^cmd/dispatch/boot_config_core\.go$ # roles and envconf: dispatch://INFRA-7180; bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|envconf|roles)'
-      - path: ^internal/dispatch/outbox/publisher\.go$ # roles: dispatch://INFRA-7347; bus: dispatch://INFRA-7349
+      - path: ^internal/dispatch/outbox/publisher\.go$ # roles: dispatch://INFRA-7180; bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles)'
       # dispatch://INFRA-7349 moves every other bus import and raw handle onto the bus operations

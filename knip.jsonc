@@ -43,6 +43,8 @@
         "scripts/e2e/issue-create-receiver.ts",
         // scripts/e2e/dispatch-session-settings.sh.
         "scripts/e2e/lib/dispatch-session-settings.ts",
+        // scripts/e2e/dispatch-subscriber-reads.sh runs it as Dispatch's ENVOY_URL.
+        "scripts/e2e/lib/recording-proxy.ts",
         // packages/envoy/scripts/e2e-api.sh.
         "scripts/e2e/lib/dispatch-live-events.ts",
         // packages/envoy/scripts/e2e-local.sh imports it, and scripts/e2e/envoy-session-delivery.sh

@@ -919,7 +919,6 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/ratelimit",
-        "//packages/envoy/internal/routing",
         "//packages/envoy/listenerwire",
         "//packages/envoy/poolguard",
         "//packages/envoy/roleholder",
@@ -1954,6 +1953,7 @@ go_test(
         "store_writer_lock_steps_test.go",
         "stored_tree_reads_test.go",
         "stored_version_hook_test.go",
+        "subject_names_test.go",
         "subscribers_forms_test.go",
         "subscribers_subject_test.go",
         "subscribers_test.go",
@@ -2126,6 +2126,7 @@ go_test(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/envoybus",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",

@@ -5,11 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // SelectWriteDestinations reads stored events against current routing. It shares selection with
@@ -98,8 +97,8 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 				continue
 			}
 			if dest.role == "" {
-				if id, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix); ok {
-					answer.Items = append(answer.Items, model.WriteRecipient{Kind: "session", ID: id, State: "routed"})
+				if recipient, ok := sessionRecipient(dest.subject); ok {
+					answer.Items = append(answer.Items, recipient)
 				}
 				continue
 			}
@@ -130,4 +129,11 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		result = append(result, answer)
 	}
 	return result, errors.Join(failures...)
+}
+
+// sessionRecipient is the write recipient a destination of no role names: the session its subject
+// names in either form (subjectnames.AgentSession), routed.
+func sessionRecipient(subject string) (model.WriteRecipient, bool) {
+	id, ok := subjectnames.AgentSession(subject)
+	return model.WriteRecipient{Kind: "session", ID: id, State: "routed"}, ok
 }

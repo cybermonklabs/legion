@@ -1,0 +1,50 @@
+{
+  "DELETE v1 document: no matching topic": {
+    "status": 404,
+    "body": "{\"code\":\"SUBSCRIBER_NOT_FOUND\",\"error\":\"session is not subscribed\"}\n"
+  },
+  "DELETE v1 issue of another stored project": {
+    "status": 204,
+    "body": ""
+  },
+  "DELETE v1 issue: an exact topic": {
+    "status": 204,
+    "body": ""
+  },
+  "DELETE v2 document: an exact topic": {
+    "status": 204,
+    "body": ""
+  },
+  "DELETE v2 issue: every issue of the project alone": {
+    "status": 409,
+    "body": "{\"code\":\"NOT_REMOVABLE\",\"error\":\"session is subscribed only via a broader topic (notifications.dispatch.issue.TEST.\\u003e); removing it would affect every other issue and document\"}\n"
+  },
+  "DELETE v2 issue: notifications.dispatch.> alone": {
+    "status": 409,
+    "body": "{\"code\":\"NOT_REMOVABLE\",\"error\":\"session is subscribed only via a broader topic (notifications.dispatch.\\u003e); removing it would affect every other issue and document\"}\n"
+  },
+  "GET v1 document": {
+    "status": 200,
+    "body": "[{\"session_id\":\"dispatch-wide\",\"title\":\"every event\",\"live\":true,\"state\":\"live\",\"last_seen\":1800000000003,\"topics\":[\"notifications.dispatch.\\u003e\"],\"removable\":false,\"via\":\"notifications.dispatch.\\u003e\"},{\"session_id\":\"document-exact\",\"title\":\"the document\",\"live\":true,\"state\":\"live\",\"last_seen\":1800000000001,\"topics\":[\"notifications.dispatch.document.TEST.followed-notes.\\u003e\"],\"removable\":true},{\"session_id\":\"unresponsive\",\"title\":\"stalled\",\"live\":false,\"state\":\"unresponsive\",\"last_seen\":1790000000000,\"topics\":[\"notifications.dispatch.document.TEST.followed-notes.\\u003e\"],\"removable\":true}]\n"
+  },
+  "GET v1 issue": {
+    "status": 200,
+    "body": "[{\"session_id\":\"legacy-exact\",\"title\":\"old form\",\"live\":true,\"state\":\"live\",\"last_seen\":1800000000006,\"topics\":[\"notifications.dispatch.issue.TEST-1.\\u003e\"],\"removable\":true},{\"session_id\":\"project-exact\",\"title\":\"project form\",\"live\":true,\"state\":\"live\",\"last_seen\":1800000000005,\"topics\":[\"notifications.dispatch.issue.TEST.TEST-1.\\u003e\"],\"removable\":true},{\"session_id\":\"project-wide\",\"title\":\"every issue of the project\",\"live\":true,\"state\":\"live\",\"last_seen\":1800000000004,\"topics\":[\"notifications.dispatch.issue.TEST.\\u003e\"],\"removable\":false,\"via\":\"notifications.dispatch.issue.TEST.\\u003e\"},{\"session_id\":\"dispatch-wide\",\"title\":\"every event\",\"live\":true,\"state\":\"live\",\"last_seen\":1800000000003,\"topics\":[\"notifications.dispatch.\\u003e\"],\"removable\":false,\"via\":\"notifications.dispatch.\\u003e\"},{\"session_id\":\"unresponsive\",\"title\":\"stalled\",\"live\":false,\"state\":\"unresponsive\",\"last_seen\":1790000000000,\"topics\":[\"notifications.dispatch.issue.TEST-1.\\u003e\"],\"removable\":true},{\"session_id\":\"stopped\",\"title\":\"\",\"live\":false,\"last_seen\":1700000500000,\"topics\":[\"notifications.dispatch.issue.TEST.TEST-1.\\u003e\"],\"removable\":true},{\"session_id\":\"unregistered\",\"title\":\"\",\"live\":false,\"last_seen\":1700000000000,\"topics\":[\"notifications.dispatch.issue.TEST-1.\\u003e\"],\"removable\":true}]\n"
+  },
+  "GET v1 issue of another stored project": {
+    "status": 200,
+    "body": "[{\"session_id\":\"dispatch-wide\",\"title\":\"every event\",\"live\":true,\"state\":\"live\",\"last_seen\":1800000000003,\"topics\":[\"notifications.dispatch.\\u003e\"],\"removable\":false,\"via\":\"notifications.dispatch.\\u003e\"},{\"session_id\":\"differing-project\",\"title\":\"stored project\",\"live\":true,\"state\":\"live\",\"last_seen\":1800000000000,\"topics\":[\"notifications.dispatch.issue.REAL.PREFIX-1.\\u003e\"],\"removable\":true}]\n"
+  },
+  "GET v2 document": {
+    "status": 200,
+    "body": "{\"items\":[{\"session_id\":\"dispatch-wide\",\"title\":\"every event\",\"live\":true,\"state\":\"live\",\"last_seen\":1800000000003,\"topics\":[\"notifications.dispatch.\\u003e\"],\"removable\":false,\"via\":\"notifications.dispatch.\\u003e\"},{\"session_id\":\"document-exact\",\"title\":\"the document\",\"live\":true,\"state\":\"live\",\"last_seen\":1800000000001,\"topics\":[\"notifications.dispatch.document.TEST.followed-notes.\\u003e\"],\"removable\":true},{\"session_id\":\"unresponsive\",\"title\":\"stalled\",\"live\":false,\"state\":\"unresponsive\",\"last_seen\":1790000000000,\"topics\":[\"notifications.dispatch.document.TEST.followed-notes.\\u003e\"],\"removable\":true}],\"total\":3,\"limit\":50,\"offset\":0}\n"
+  },
+  "GET v2 issue": {
+    "status": 200,
+    "body": "{\"items\":[{\"session_id\":\"legacy-exact\",\"title\":\"old form\",\"live\":true,\"state\":\"live\",\"last_seen\":1800000000006,\"topics\":[\"notifications.dispatch.issue.TEST-1.\\u003e\"],\"removable\":true},{\"session_id\":\"project-exact\",\"title\":\"project form\",\"live\":true,\"state\":\"live\",\"last_seen\":1800000000005,\"topics\":[\"notifications.dispatch.issue.TEST.TEST-1.\\u003e\"],\"removable\":true},{\"session_id\":\"project-wide\",\"title\":\"every issue of the project\",\"live\":true,\"state\":\"live\",\"last_seen\":1800000000004,\"topics\":[\"notifications.dispatch.issue.TEST.\\u003e\"],\"removable\":false,\"via\":\"notifications.dispatch.issue.TEST.\\u003e\"},{\"session_id\":\"dispatch-wide\",\"title\":\"every event\",\"live\":true,\"state\":\"live\",\"last_seen\":1800000000003,\"topics\":[\"notifications.dispatch.\\u003e\"],\"removable\":false,\"via\":\"notifications.dispatch.\\u003e\"},{\"session_id\":\"unresponsive\",\"title\":\"stalled\",\"live\":false,\"state\":\"unresponsive\",\"last_seen\":1790000000000,\"topics\":[\"notifications.dispatch.issue.TEST-1.\\u003e\"],\"removable\":true},{\"session_id\":\"stopped\",\"title\":\"\",\"live\":false,\"last_seen\":1700000500000,\"topics\":[\"notifications.dispatch.issue.TEST.TEST-1.\\u003e\"],\"removable\":true},{\"session_id\":\"unregistered\",\"title\":\"\",\"live\":false,\"last_seen\":1700000000000,\"topics\":[\"notifications.dispatch.issue.TEST-1.\\u003e\"],\"removable\":true}],\"total\":7,\"limit\":50,\"offset\":0}\n"
+  },
+  "GET v2 issue of another stored project": {
+    "status": 200,
+    "body": "{\"items\":[{\"session_id\":\"dispatch-wide\",\"title\":\"every event\",\"live\":true,\"state\":\"live\",\"last_seen\":1800000000003,\"topics\":[\"notifications.dispatch.\\u003e\"],\"removable\":false,\"via\":\"notifications.dispatch.\\u003e\"},{\"session_id\":\"differing-project\",\"title\":\"stored project\",\"live\":true,\"state\":\"live\",\"last_seen\":1800000000000,\"topics\":[\"notifications.dispatch.issue.REAL.PREFIX-1.\\u003e\"],\"removable\":true}],\"total\":2,\"limit\":50,\"offset\":0}\n"
+  }
+}

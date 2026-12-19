@@ -3,6 +3,7 @@ import {
   NO_LIVE_SESSION,
   parseRoleToken,
   ROLE_TOPIC_PREFIX,
+  topicForms,
 } from "@legion/contracts";
 import { connect, type KV, type NatsConnection, StringCodec } from "nats";
 import type { TmuxPlace } from "../web/src/api/types";
@@ -313,6 +314,40 @@ function includes(url: URL, asked: "unresponsive" | "stopped"): boolean {
   return (url.searchParams.get("include") ?? "").split(",").includes(asked);
 }
 
+/** The ids a session list read names in its `ids` selector, or undefined for a read that names
+ *  none and so lists every session: the real listener's reading (`cmd/listener/api.go`
+ *  sessionQueryIDs), a comma-separated list, each trimmed, blanks left out, where naming none
+ *  selects none. */
+function askedIds(url: URL): Set<string> | undefined {
+  const selector = url.searchParams.get("ids");
+  if (selector === null) return undefined;
+  return new Set(
+    selector
+      .split(",")
+      .map((id) => id.trim())
+      .filter((id) => id !== "")
+  );
+}
+
+/** Whether the NATS subject pattern `pattern` matches `subject`, as the listener's routing.Match
+ *  reads it: `*` is one token, `>` the rest, one token or more. */
+function subjectMatches(pattern: string, subject: string): boolean {
+  const tokens = subject.split(".");
+  const parts = pattern.split(".");
+  for (const [index, part] of parts.entries()) {
+    if (part === ">") return tokens.length > index;
+    if (index >= tokens.length || (part !== "*" && part !== tokens[index])) return false;
+  }
+  return parts.length === tokens.length;
+}
+
+/** The topics of `topics` that deliver a message published on `subject`, in their order: the real
+ *  listener's narrowing of an interest read by `subject` (store.MatchingTopics), a form of the
+ *  topic as a pattern against the subject. */
+function matchingTopics(topics: readonly string[], subject: string): string[] {
+  return topics.filter((topic) => topicForms(topic).some((form) => subjectMatches(form, subject)));
+}
+
 /** The live holder of `role`, as this listener's role lookup names it: the first seeded session
  *  that is running and lists the role. */
 function liveHolder(role: string): FakeSession | undefined {
@@ -441,11 +476,14 @@ const server = Bun.serve({
       if (state.lists !== "ok") return listRefusal(state.lists, state.listsRetryAfterSeconds);
       const now = Date.now();
       const unresponsive = includes(url, "unresponsive");
+      const asked = askedIds(url);
       return Response.json(
         state.sessions
           .filter(
             (session) =>
-              isLive(session.session_id) && (unresponsive || stateOf(session.session_id) === "live")
+              (asked === undefined || asked.has(session.session_id)) &&
+              isLive(session.session_id) &&
+              (unresponsive || stateOf(session.session_id) === "live")
           )
           .map((session) => asAnswered(session, now))
       );
@@ -889,9 +927,18 @@ const server = Bun.serve({
     if (request.method === "GET" && url.pathname === "/__fixture/publishes") {
       return Response.json(state.publishes);
     }
+    // A read by `subject` answers the rows with a topic that delivers it, each narrowed to those
+    // topics, as the real listener does.
     if (request.method === "GET" && url.pathname === "/v1/interests/") {
       if (state.lists !== "ok") return listRefusal(state.lists, state.listsRetryAfterSeconds);
-      return Response.json(state.interests);
+      const subject = url.searchParams.get("subject");
+      if (subject === null || subject === "") return Response.json(state.interests);
+      return Response.json(
+        state.interests.flatMap((interest) => {
+          const topics = matchingTopics(interest.topics, subject);
+          return topics.length === 0 ? [] : [{ ...interest, topics }];
+        })
+      );
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/interests") {
       const interests = (await request.json()) as FakeInterest[];
@@ -900,14 +947,17 @@ const server = Bun.serve({
     }
     // The real Dispatch server (packages/envoy/internal/dispatch/envoy/client.go's
     // Interest method) looks up one session's persisted topics before unsubscribing
-    // it, so this must resolve even though only the bare list is seeded directly.
+    // it, so this must resolve even though only the bare list is seeded directly. A read by
+    // `subject` answers the row with only the topics that deliver it, none where none does.
     if (request.method === "GET" && url.pathname.startsWith("/v1/interests/")) {
       const sessionId = decodeURIComponent(url.pathname.slice("/v1/interests/".length));
       const interest = state.interests.find((item) => item.session_id === sessionId);
       if (interest === undefined) {
         return new Response("not found", { status: 404 });
       }
-      return Response.json(interest);
+      const subject = url.searchParams.get("subject");
+      if (subject === null || subject === "") return Response.json(interest);
+      return Response.json({ ...interest, topics: matchingTopics(interest.topics, subject) });
     }
     if (request.method === "POST" && url.pathname === "/v1/interests/unsubscribe") {
       const body = (await request.json()) as { session_id: string; topics: string[] };

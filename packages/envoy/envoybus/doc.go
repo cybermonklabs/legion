@@ -1,4 +1,12 @@
-// Package envoybus provides Envoy's public bus operations for document rooms.
+// Package envoybus provides Envoy's public bus operations: document rooms (Rooms) and the reader
+// of the expiry notices of roles' kept lanes (KeptExpiries).
+//
+// KeptExpiries reads the notices a listener stores when a copy on a role's kept lane ends with no
+// session taking it, one at a time from a stream sequence its caller keeps. Each KeptExpiryEvent
+// carries the notice's whole stored message id as DeliveryID, which the reader neither parses nor
+// replaces; a notice stored under no id has an empty one. Data is the notice's body as stored, so
+// the dedupe key and the copy's sequence it names keep their meaning. The reader's connection is
+// its own, and it reads the stream without owning it.
 //
 // Rooms seals every message under the caller's keys. The first key seals, and
 // any key can open, so callers can rotate keys without stopping room traffic.

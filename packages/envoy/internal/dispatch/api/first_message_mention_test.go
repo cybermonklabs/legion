@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -104,8 +105,9 @@ func (l *keepingListener) copies() []bus.StoredMessage {
 // through the API's own paths: the comment's creation resolves the mention into the kept form
 // (keptForIssueRole) and publishes it once on the role's topic for its first holder, as Dispatch's
 // delivery of the comment (publishForRole), and the attempt reads queued under the kept copy's
-// envelope, naming no session. When that keep ends with no holder, the listener's expiry notice
-// settles the attempt failed through the kept delivery's expiry settlement
+// envelope, naming no session. When that keep ends with no holder, the listener's expiry notice,
+// which the outbox reads through Envoy's public reader (envoybus.ConnectKeptExpiries), settles the
+// attempt failed through the kept delivery's expiry settlement
 // (settleKeptDelivery), clearing its envelope and appending the comment.delivery receipt, so the
 // person who wrote the comment sees it failed and can retry it. With the kept form taken away,
 // the attempt fails at once with the listener's no-holder answer and nothing is published; with
@@ -157,6 +159,11 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	}); err != nil {
 		t.Fatalf("store the expiry notice of the kept copy: %v", err)
 	}
+	notices, err := envoybus.ConnectKeptExpiries("first-message-mention-test", []string{url}, func(string) (string, bool) { return "", false }, "")
+	if err != nil {
+		t.Fatalf("connect the expiry notices' reader: %v", err)
+	}
+	testcleanup.Add(t, notices.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	holders := roles.NewBuckets(client, roles.Windows{})
@@ -164,7 +171,7 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener,
-			RoleClaims: holders, Sessions: holders, KeptLanes: client,
+			RoleClaims: holders, Sessions: holders, KeptLanes: client, KeptExpiryNotices: notices,
 		}).Run(ctx)
 	}()
 	testcleanup.Add(t, func() {
