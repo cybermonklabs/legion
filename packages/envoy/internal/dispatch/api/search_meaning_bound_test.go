@@ -91,11 +91,11 @@ func TestPresentHybridKeepsCommentAndDocumentKeywordHits(t *testing.T) {
 // each caller below reports it the same way. A search of the present also runs its bm25 read
 // (readBM25) under the same bound, and no hold holds that read; a bound that ends the read falls
 // back the same way. So no test here depends on which statement the bound ends, except the two
-// rows that read in the trace that the bound ended the meaning statement.
-// TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinItsBound sets the bound
-// to 2 s, which the read fits in. TestASearchWithNoHedgeFallsBackAfterTheBound sets it to an hour
-// and bounds its meaning statement alone, from that statement's own start
-// (statementTrace.boundStart), so the read takes none of the bound that ends that statement.
+// rows that read in the trace that the bound ended the meaning statement
+// (TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinItsBound and
+// TestASearchWithNoHedgeFallsBackAfterTheBound): they set the bound to an hour and bound the
+// meaning statement alone, from that statement's own start (statementTrace.boundStart), so the
+// read takes none of the bound that ends that statement.
 func endSearchStatementsAt(t *testing.T, served *server, at time.Duration) {
 	t.Helper()
 	bound := served.searchBound
@@ -2085,7 +2085,14 @@ func TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinIts
 	w := newHedgeWorld(t, hedge)
 	meaning, keyword := hedgeStatements()
 	logged := captureLog(t)
-	endSearchStatementsAt(t, w.served, bound)
+	// The meaning statement's bound starts with the statement (statementTrace.boundStart), and the
+	// rest of its transaction runs under an hour, so the bm25 read before it, however long it
+	// takes, leaves whole the bound that ends the held meaning statement. The hedge's keyword read
+	// takes its deadline, bound after the search began, from server.searchFallbackBudget and not
+	// from the server's hour, so its statement still runs under what bound leaves after the hedge.
+	endSearchStatementsAt(t, w.served, time.Hour)
+	w.served.searchFallbackBudget = bound
+	w.trace.boundStart(meaning, bound)
 	release := holdMeaningStatements(t, w.database)
 	mark, before := len(w.trace.recorded()), len(accessLines(t, logged))
 	answer := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
