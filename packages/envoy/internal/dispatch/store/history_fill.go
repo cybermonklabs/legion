@@ -54,10 +54,12 @@ type HistoryFillOptions struct {
 	// it.
 	RangesForTest int
 
-	// holding runs in each range's transaction once the range holds its progress row and its
-	// write's timeout is set, before the write, and ranged after each range commits or records its
+	// picked runs in each range's transaction once the range has read the progress rows and picked
+	// its fill, before it takes that fill's row; holding runs once the range holds the row and its
+	// write's timeout is set, before the write; and ranged after each range commits or records its
 	// rest, and for each find of the row held by another process: the package's tests hold a range
 	// open and read each range's times through them.
+	picked  func(ctx context.Context, entity string)
 	holding func(ctx context.Context, tx pgx.Tx, entity string, from, to int64)
 	ranged  func(historyRange)
 }
@@ -231,6 +233,9 @@ const (
 	historyDone
 	historyRest
 	historyPassed
+	// historyRepick: the row of the fill the range picked recorded a pass after the range read
+	// the rows, so the range wrote nothing and the next one reads them again.
+	historyRepick
 	historyNoneOwed
 )
 
@@ -333,18 +338,21 @@ func (f *historyFiller) step(ctx context.Context) (historyStep, error) {
 	}
 
 	table := historyFillTable(entity)
+	if f.opts.picked != nil {
+		f.opts.picked(ctx, entity)
+	}
 	var cursor, endID, restMillis int64
-	var done bool
+	var done, passedSince bool
 	var started time.Time
 	// The rest the range owes is the latest rest_until of every row the first statement read and of
 	// the row it now holds, which another process's range may have moved since: a fill's first range
 	// rests after the last range of the fill before it as one range rests after another, so the
 	// fills together take at most half of one connection's time.
 	err = tx.QueryRow(ctx, `
-		select f.cursor, f.end_id, f.done, n.now,
+		select f.cursor, f.end_id, f.done, f.passed_at is distinct from $2::timestamptz, n.now,
 		       coalesce(ceil(extract(epoch from greatest(f.rest_until, $1::timestamptz) - n.now) * 1000), 0)::bigint
 		from `+table+` f, (select clock_timestamp() as now) n
-		for update of f skip locked`, restUntil).Scan(&cursor, &endID, &done, &started, &restMillis)
+		for update of f skip locked`, restUntil, rows[index].passedAt).Scan(&cursor, &endID, &done, &passedSince, &started, &restMillis)
 	if errors.Is(err, pgx.ErrNoRows) {
 		f.observe(historyRange{entity: entity, held: true})
 		return historyStep{kind: historyRest, rest: historyFillHeldRest}, nil
@@ -355,6 +363,12 @@ func (f *historyFiller) step(ctx context.Context) (historyStep, error) {
 	if done {
 		f.sawDone(index)
 		return historyStep{kind: historyDone}, nil
+	}
+	// The range picked its fill by the pass the first statement read. Another process's range on
+	// that fill may since have passed over an event, after its rollback, and gone on to the next
+	// fill; a range written here would then run beside that one.
+	if passedSince && !f.one {
+		return historyStep{kind: historyRepick}, nil
 	}
 	if restMillis > 0 {
 		return historyStep{kind: historyRest, rest: time.Duration(restMillis) * time.Millisecond}, nil

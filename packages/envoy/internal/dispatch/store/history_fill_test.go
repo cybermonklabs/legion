@@ -249,7 +249,8 @@ func (h *historyRanges) all() []historyRange {
 // timeout runs again at half its width and the fill finishes; an event the fill cannot write is
 // logged by its id while the fill stays owed and its entity stays out of the gate, and the next
 // fill then runs; the next fill's first range starts no sooner than the rest_until the last range
-// of the fill before it set; the fill waits for the transactions older than its migration; and a
+// of the fill before it set; a process writes no range of a fill another process passed over
+// after it read the rows; the fill waits for the transactions older than its migration; and a
 // range that loses its connection runs again whole.
 func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), whose lines it reads, and so
@@ -703,6 +704,75 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 		}
 		if !readHistoryFillRecord(t, database, first).done || !readHistoryFillRecord(t, database, second).done {
 			t.Errorf("the %s and %s fills are not both done", first, second)
+		}
+	})
+
+	t.Run("a process writes no range of a fill another process passed over after it read the rows", func(t *testing.T) {
+		const passed, next = "issue_links", "issue_external_links"
+		events := repeatedHistoryEvent(historySelected[passed], 3)
+		database, _ := historyFillFixture(t, events)
+		migrateHistoryFills(t, database)
+		for _, entity := range HistoryEntities {
+			if entity == passed || entity == next {
+				continue
+			}
+			if _, err := database.Pool.Exec(ctx, `update `+historyFillTable(entity)+` set done = true`); err != nil {
+				t.Fatalf("record the %s fill done: %v", entity, err)
+			}
+		}
+		refuseHistoryEvent(t, database, 1)
+		logtest.SetDefault(t, &logtest.Recorder{})
+
+		// Process B reads the rows while the passed fill is owed with no pass, then waits, before it
+		// takes that fill's row, until process A has passed over the fill's first event and the rest
+		// A's range set has run out, so nothing but the pass keeps B from writing a range there.
+		bPicked, proceed := make(chan struct{}), make(chan struct{})
+		var pickOnce sync.Once
+		seen := &historyRanges{}
+		optsB := HistoryFillOptions{ranged: seen.add, picked: func(ctx context.Context, entity string) {
+			if entity != passed {
+				return
+			}
+			pickOnce.Do(func() {
+				close(bPicked)
+				select {
+				case <-proceed:
+				case <-ctx.Done():
+				}
+			})
+		}}
+		running, stop := context.WithCancel(ctx)
+		defer stop()
+		gate := NewHistoryGate()
+		stopped := make(chan struct{})
+		go func() {
+			runHistoryFills(running, database, gate, optsB)
+			close(stopped)
+		}()
+		testwait.Receive(t, "process B to pick the "+passed+" fill", bPicked)
+
+		err := database.FillHistory(ctx, passed, NewHistoryGate(), HistoryFillOptions{Width: 1})
+		if err == nil || !strings.Contains(err.Error(), "event 1") {
+			t.Fatalf("process A's fill answered %v, want the error that it cannot write event 1", err)
+		}
+		testwait.Eventually(t, "the rest of process A's failed range to run out", func() bool {
+			var over bool
+			err := database.Pool.QueryRow(ctx, `select clock_timestamp() >= rest_until from `+historyFillTable(passed)).Scan(&over)
+			return err == nil && over
+		})
+		close(proceed)
+		testwait.Eventually(t, "process B to finish the "+next+" fill", func() bool { return gate.Done().Of(next) })
+		stop()
+		testwait.Receive(t, "process B's fills to return", stopped)
+
+		for _, r := range seen.all() {
+			if r.entity == passed && !r.held {
+				t.Errorf("process B ran the range [%d, %d] of the %s fill (error %v) after process A recorded its pass, while the %s fill was owed; want no range of a passed fill beside the next",
+					r.from, r.to, passed, r.err, next)
+			}
+		}
+		if record := readHistoryFillRecord(t, database, passed); record.done || record.passedID == nil || *record.passedID != 1 {
+			t.Errorf("the %s row reads done=%t passed_id=%v, want owed, passed over 1", passed, record.done, record.passedID)
 		}
 	})
 
