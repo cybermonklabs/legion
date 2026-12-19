@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A store's chunk collection no longer judges its cache caught up from a stream read that a copy
+  of the bucket's stream other than its leader answered: a member during an election, or the copy
+  a bucket held before its copies were raised, once another copy leads, answers from its own store,
+  whose last sequence can lack a manifest the stream acknowledged, and a collection that judged
+  from it could delete a chunk that manifest names. Such a pass now skips, and the next pass reads
+  the stream again.
+time: 2026-12-19T00:40:28Z
+custom:
+    Issue: INFRA-8444

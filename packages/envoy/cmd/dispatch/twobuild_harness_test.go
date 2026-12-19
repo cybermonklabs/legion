@@ -4,8 +4,8 @@
 // that the builds migrated in production's order over rows the previous build wrote through its
 // own API between its migrations and this tree's (laneDatabase, seedThroughTheEarlierBuild in
 // twobuild_seed_test.go: the previous build boots on it, which is the SQL half of the rule in
-// cmd/dispatch/README.md) and one NATS server, with one signing key, and drives the surface the
-// other build's clients use: the CLI (twobuild_cli_test.go), the stored documents
+// internal/dispatch/store/README.md) and one NATS server, with one signing key, and drives the
+// surface the other build's clients use: the CLI (twobuild_cli_test.go), the stored documents
 // (twobuild_documents_test.go), the messages and subscription settings on the bus
 // (twobuild_messages_test.go), what the previous build does with a read-only personal token this
 // tree mints (twobuild_read_token_test.go), the routes a personal token holding p0 keeps on each
@@ -21,23 +21,23 @@
 // twobuild_ranks_across_projects_test.go run another earlier build instead, the rank-first build
 // named by DISPATCH_RANK_FIRST_BUILD, on the same terms, and fail when that build is of another
 // commit than rankFirstRelease. The current side is this tree: its server from
-// cmdtest.BuildStamped, or from cmdtest.Build where the earlier build is this checkout's commit
+// cmdtest.BuildStamped, or from cmdtest.Build where the earlier build is this tree's commit
 // (newTwoBuildsOf), its CLI bundled by build-dispatch-cli.sh, its corpus read from the working
-// tree.
+// tree. Where a Bazel target declares them (twoBuildCurrentSource), the current side's servers,
+// CLI and commit are the target's, and no row reads the checkout or git.
 //
-// The suite has its own build tag, twobuild, and its own CI targets,
-// dispatch_twobuild_previous_test and dispatch_twobuild_same_test (BUILD.bazel), for the reason
-// the multiprocess suite has its own: a row waits for durable hand-overs and settings polls, tens
-// of seconds each. Each target prepares its earlier builds itself
-// (packages/envoy/scripts/dispatch-build-prepare.sh), from a verified cache entry of the commit
-// where the leg restored one, and runs this suite against them. This file carries no tag: the
-// task progress rollout rows (twobuild_task_progress_test.go, under the tag taskprogressroll)
-// start their two builds with the same harness, so every build of the package's tests compiles
-// it, the untagged one with no caller,
-// as block_index_lease_test.go is compiled for its two tags. A constraint naming both tags would
-// keep it out of that build, but the CI planner's filter for a tag (TaggedFilter in
-// tools/bazelci/configurations/tagged.go) takes a tag only in its bare form and refuses a file
-// whose constraint names it any other way. It holds no test, so it adds none to any tag's filter.
+// The suite has its own build tag, twobuild, and its own targets
+// (//packages/envoy/cmd/dispatch:dispatch_twobuild_*_test, packages/envoy/scripts/defs.bzl's
+// dispatch_build_test), for the reason the multiprocess suite has its own: a row waits for durable
+// hand-overs and settings polls, tens of seconds each. The cacheable targets hold their earlier
+// builds as Bazel outputs: the pinned releases, each built from its commit
+// (dispatch_release_build), or this tree's own (dispatch_tree_build). The other targets prepare
+// theirs themselves (packages/envoy/scripts/dispatch-build-prepare.sh), from a verified cache
+// entry of the commit where the leg restored one. This file carries no tag:
+// the task progress rollout rows (twobuild_task_progress_test.go, under the tag taskprogressroll)
+// start their two builds with the same harness, so every build of the package's tests compiles it,
+// the untagged one with no caller, as block_index_lease_test.go is compiled for its two tags.
+// It holds no test, so it adds none to any tag's filter.
 //
 // Rows normally call t.Parallel first. They resolve every shared database template before
 // reserving with dispatchSlots.reserve the maximum number of Dispatch processes they run at
@@ -193,25 +193,31 @@ func newRankFirstBuilds(t *testing.T) *twoBuilds {
 }
 
 // newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
-// test unless build booted on it first (requireEarlierBuildFirst). This tree's server carries the
-// checkout's commit unless build is that commit, as in dispatch_twobuild_same_test: stamped, both
-// servers would register one commit, each would count the other as its own build (docs'
-// tick.AnotherBuild compares those commits), and the pair would run none of the paths only a roll
-// reaches. There it is the unstamped same-source control, whose empty commit keeps the two servers
-// two builds; its binary keeps its current-build receipt, and its records name the control.
+// test unless build booted on it first (requireEarlierBuildFirst).
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
-	var current twoBuildExecutable
-	if build.commit != defectsCheckoutCommit(t) {
-		current = currentTwoBuildExecutable(t)
-	} else {
-		current = unstampedTwoBuildExecutable(t, "same-source-pair")
-		keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, "cmdtest.Build", current.input.Directory, current.input.CheckoutCommit)
-	}
+	current := currentExecutableBeside(t, build)
 	b := &twoBuilds{dispatchPair: newPairOn(t, laneDatabaseAfter(t, build)), build: build,
 		executable: current}
 	requireEarlierBuildFirst(t, b)
 	return b
+}
+
+// currentExecutableBeside is this tree's server for a pair with build. It carries the commit of
+// this tree's current side (twoBuildCurrentSource: the checkout's, or the one the Bazel target
+// declares) unless build is that commit, as in dispatch_twobuild_same_test: stamped, both servers
+// register one commit, each would count the other as its own build (docs' tick.AnotherBuild
+// compares those commits), and the pair would run none of the paths only a roll reaches. There it
+// is the unstamped same-source control, whose empty commit keeps the two servers two builds; its
+// binary keeps its current-build receipt, and its records name the control.
+func currentExecutableBeside(t *testing.T, build previousBuild) twoBuildExecutable {
+	t.Helper()
+	if _, commit := twoBuildCurrentSource(t); build.commit != commit {
+		return currentTwoBuildExecutable(t)
+	}
+	current := unstampedTwoBuildExecutable(t, "same-source-pair")
+	keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, twoBuildServerBuilder("cmdtest.Build"), current.input.Directory, current.input.CheckoutCommit)
+	return current
 }
 
 // laneDatabaseAfter keeps this tree's migration-order control unstamped: the lane page must

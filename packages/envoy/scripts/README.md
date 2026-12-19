@@ -56,6 +56,11 @@ the run's NATS.
 packages/envoy/scripts/e2e-local.sh
 ```
 
+Run by hand, it builds the listener, natsd and fixturebuckets with the checkout's `go`. With
+`--binaries <dir>` it runs those three of that directory instead and builds none, so it needs no
+`go`: `//packages/envoy/scripts:e2e_local` passes the directory Bazel builds,
+`//packages/envoy/scripts:e2e_local_binaries`.
+
 The run writes its reusable evidence to `packages/envoy/out/e2e/`:
 
 - `envelopes.jsonl` — raw NATS envelope frames
@@ -84,10 +89,11 @@ does not stop the run on Linux, where natsd serves that port on its own address;
 off Linux it fails the same way. The session opens no port: it registers with
 none, which a listener now refuses above 0, and takes its messages from its own
 NATS consumer. The NATS server is a process of this checkout's own build,
-stopped on exit with the listener and the two fake clients. CI runs it as the
-`step_test` `//packages/envoy/scripts:e2e_local` in a `test-arm64` leg of
-`.github/workflows/ci.yaml` wherever a change reaches a file the run reads (the target's `data`
-holds them).
+stopped on exit with the listener and the two fake clients. CI runs it as
+`//packages/envoy/scripts:e2e_local` in a `test-arm64` leg of `.github/workflows/ci.yaml`, in the
+sandbox, from the tree of the files the target declares, with the declared Bun and the
+`node_modules` its `bun_checkout` tool publishes into that tree, so Bazel reuses its result until
+one of those files changes.
 
 ## scrub-github-fixture
 
@@ -102,6 +108,9 @@ packages/envoy/scripts/scrub-github-fixture <body.json> >scrubbed.json
 
 Each `login` and `username` value becomes `scrubbed-login-<n>` (a `[bot]` suffix kept).
 Every word of another string that is such a login, in any letter case, becomes the same value, except in a URL's scheme or authority, in the `git@` user of a `git@<host>:<path>` address and in GitHub's fragment prefixes `#issuecomment-`, `#discussion_r` and `#pullrequestreview-`, which name no user; a login before `.git` (`<login>.git` in a clone URL) is such a word.
+A mention, `@<login>` as the corpus generator's scan reads one, makes its login such a login too, numbered after the `login` and `username` values and the emails' local parts, so one login in any letter case takes one value in a login field, in a mention and in every other word of it.
+The scrub reads a mention where the scan does (`mentionRE` in `loadtest/cmd/webhook-corpus/scan.go`), so the scan finds no mention the scrub did not map: outside a URL's scheme, host and userinfo and an email, an `@` at a text's start or after a character other than a letter, a digit, `_`, `.`, `@`, `/` or `-`, then a letter or digit and the letters, digits and `-` after it, with no `.` and letter or digit after those.
+So an email, a URL's userinfo, a git address's `git@`, an `@` glued to the word before it (`ci.yaml@main`) and an `@` before a dotted name, which the scan's host rule judges (`@api.github.com`), are no mentions and keep their own rules, and the `@biomejs` of `@biomejs/biome` is one.
 A URL's authority, after its userinfo, ends where the generator's scan ends one: at its path, query or fragment, at whitespace, a quote, an angle bracket, `[`, `]`, a backtick, `{`, `}`, `|`, `\` or `^`, or after an IPv6 address in brackets and an optional `:<port>`, so the `<login>` of `[https://github.com](<login>/repo)` is such a word.
 Each URL's host, and the host of each
 git address (`git@<host>:`, `ssh://git@<host>` and an organization's `org-<digits>@<host>:`), becomes
@@ -138,8 +147,10 @@ The scan converts the name with `golang.org/x/net/idna` before the public-suffix
 The scan reads a URL's path, query and fragment as it reads any other text, so the `notes.md` of `https://github.com/o/r/blob/main/notes.md` is refused.
 The scrub rewrites a host only where it stands as a URL's authority, an email's host or a git address's host, so the scan is the only guard against a host written inside a path, as in `https://example.invalid/redirect/evil.de/x`.
 A name that equals a file-name token of the scan's exemption list, whole and as written (`README.md`), is no host, and a file name that a recorded body needs, in a URL's path as in any other text, passes only as such a token; the rule and the list live in `loadtest/cmd/webhook-corpus/scan.go`, so one rule refuses a host in the scrub and in the generator.
+The list holds exact tokens alone, each with the committed payloads and fields that hold it: `README.md`, and the file names that the retained captures' texts name, such as `AGENTS.md`, `ci.md` and `cost.py`.
+No pattern or suffix is exempt, so `notes.md`, `docs.md` and `README.MD` stay hosts.
 A scan that cannot run (no Go, a build error, a scan that exits 2) refuses the body too, writing nothing: `could not run the generator's scan`, with the first line of its error.
-It also refuses a login made only of digits (a `login` or `username` value, less a `[bot]` suffix), and an email in a text whose user, less a `<digits>+` prefix and a `[bot]` suffix, is made only of digits, printing no email: the scrub cannot tell such a word from a number.
+It also refuses a login made only of digits (a `login` or `username` value, less a `[bot]` suffix, or a mention's login), and an email in a text whose user, less a `<digits>+` prefix and a `[bot]` suffix, is made only of digits, printing no login and no email: the scrub cannot tell such a word from a number.
 Field paths match case-insensitively for
 ASCII letters, including strings nested in the number fields consumers stringify; the scrub refuses
 rather than change their nonidentity values. An input that is not one JSON object also exits 1, and
@@ -151,7 +162,8 @@ A URL glued to the character before it (`-https://user@host`) is refused for its
 
 `scrub-github-fixture.test.sh` puts a recorded `check_suite` body from octokit/webhooks'
 payload-examples through it and compares the output with the expected body byte for byte, reads the
-same body on standard input, checks a comment's text, and checks each refusal and exit status.
+same body on standard input, checks a comment's text and the mentions in a text, and checks each
+refusal and exit status.
 It needs jq 1.7 or later, and Go when `WEBHOOK_CORPUS` is unset: it builds nothing, so each scrub it runs takes the scrub's own `go run` of the generator.
 Its Bazel target, `scrub_github_fixture_test`, holds the generator binary in its data and sets `WEBHOOK_CORPUS` to it, so each scrub there runs that binary.
 The `test-x86_64` legs of `.github/workflows/ci.yaml` run that target wherever a change reaches it.
@@ -255,6 +267,14 @@ session row's title (`refill <set> <index> v<n>`) and an interest row's director
 subject captures, so no seeded record carries its variant in a topic. `refillrig register` asks for
 each session's own consumer, as a plugin does: the listener refuses a registration that asks for
 none unless it comes from `@sjawhar/pi-envoy` 14.1.0 or later, and the rig names no plugin.
+A registration the listener refuses with a `503` that says to ask again (one with a `Retry-After`,
+or `consumer_error`) is sent again after the answer's `Retry-After` (a second where it names none)
+for up to 10 s from its first refusal: a CI leg whose machine stalls for a few seconds under the
+load of other tests gets that answer from a listener whose bus did not answer within the
+registration's 3.5 s, and a plugin registers again after it. One stall catches only the
+registrations in flight, so a run with more refused registrations than its `-concurrency` (8)
+fails, as does a registration refused past the 10 s and any other refusal. A run that sent any
+registration again ends with a line that says how many and quotes the first refusal.
 
 A full run takes about ten minutes. Its Bazel target, `//packages/envoy/scripts:e2e_refill`, runs
 every scenario in the sandbox with `--binaries` on `:e2e_refill_binaries`, which Bazel builds, so
@@ -414,10 +434,28 @@ broker mints at the IAM and token exchange stands (`BROKER_AIRLOCK_TEST_IAM_CRED
 `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL`); a POST of `{"expires_in": <seconds>}` to
 `AIRLOCK_ANTHROPIC_ANSWER_URL` changes the lifetime the exchange answers.
 
+`POD_GITHUB_WRITE` is a pod's GitHub profile, as `GITHUB_WRITE` is a deployment's: a value token
+of `GITHUB_WRITE`'s permissions on the owner `acme` (installation 8, which holds them), asked for
+by the service the pod session enrols as, behind the kind `podgithub`, which binds `github.com`,
+`api.github.com` and `uploads.github.com`. Its source is `AIRLOCK_POD_GITHUB_APP`, a copy of the
+App tagged with that kind. With `DEV_AIRLOCK_PROXIED_GITHUB=1` the `github-tls` stand answers
+them on 127.0.0.7:443, and the brokers are told that address for them and may dial them there;
+`scripts/e2e/pod-airlock.sh` sets it and points the machine's own `/etc/hosts` at that address.
+Without it the stack says nothing of those names, so a call through the proxy resolves them as
+it resolves any host and reaches GitHub, as `airlock-check.sh`'s k7 and k9 do.
+`DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME` (a Go duration, an hour unless set) is how long the GitHub
+stand's installation tokens last; every route refuses a token 401 once its `expires_at` has
+passed. The GitHub stand serves git over HTTP for each bare repository under
+`AIRLOCK_GITHUB_GIT_ROOT`, a clone or a fetch to a token of `contents` at read and a push to one
+at write, redirects a job's log to S by its address for a token of `actions` at read, and answers
+every call it took at `AIRLOCK_GITHUB_CALLS_URL`, each credential named by its SHA-256 alone.
+
 Options: `--keep-values` and `--no-kind`, the two negative controls
 (`BROKER_AIRLOCK_TEST_KEEP_VALUES` and `BROKER_AIRLOCK_TEST_NO_KIND`),
 `--idle-seconds N` (`BROKER_AIRLOCK_IDLE_SECONDS`; check k9's control sets 60),
-`--one-broker`, and `--help`. A usage error exits 2.
+`--one-broker`, and `--help`. A usage error exits 2, and so does a
+`DEV_AIRLOCK_PROXIED_GITHUB` other than `1` or a `DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME` that is no
+duration.
 
 `dev-airlock.test.sh` proves the driver's own decisions behind fake binaries — the
 work directories under `TMPDIR`, two brokers with the whole airlock block on one
@@ -727,6 +765,54 @@ under a bound of their own, up to 30 minutes. The stack runs in a session of its
 is stopped as one process group, so a stop during the build ends that build with the
 stack.
 
+## proxy-role-check.sh
+
+Runs a Legion role's GitHub access through its forwarder (`legion forwarder`, built from
+this tree) and the broker's proxy on `dev-airlock.sh`'s stack, and says whether each step
+worked. It is the driver of `runtime.kubernetes.agent_secrets.github`
+(`docs/kubernetes.md`).
+
+```bash
+DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-role-check.sh
+# on a machine whose loopback port 443 this user may not bind:
+DEV_BROKER_POSTGRES_URL=postgres://<user>:<password>@127.0.0.1:<port>/<db> packages/envoy/scripts/proxy-role-check.sh --isolate
+```
+
+It starts `dev-airlock.sh --one-broker`, a minting stand-in GitHub with the App installed
+on two accounts, a TLS stand-in GitHub (`proxy-role/github_standin.py`) on port 443 of
+127.0.0.20 for `api.github.com`, `github.com` and `uploads.github.com`, whose certificate the
+stand-ins' authority signs, a broker of its own on the stack's database whose profiles add
+`PROXY_ROLE_APP` (behind the proxy) and `PROXY_ROLE_PLAIN` (the same App, released as its
+tokens) and whose memory store adds their two sources, after it gives the ca stand's policy
+that profiles file's hosts, and `legion forwarder` asking that broker with the stack's enrolled
+session's key. It checks `gh api`, `gh pr list`,
+`gh api graphql`, `gh stack --help`, `git ls-remote` and `git push --dry-run`, the stand-in
+recording each account's installation token for a call naming that account, from one grant;
+a revocation, after which the role's gh works again within 60 seconds and no placeholder
+reached the stand-in; a renewal, in which a second forwarder asks for `PROXY_ROLE_RENEW`, whose
+first grant a trigger back-dates in the broker's database to 49 min 45 s of its hour, so the
+forwarder renews 15 seconds in, and a new connection carrying the previous grant's placeholder,
+read before the renewal, must still get the account's token while that grant lives, then that
+forwarder's stop must leave neither of its grants live in the broker's grants table; a public
+fetch while the broker's proxy port answers nothing, with the control that a bound host fails
+then; and that the role's `hosts.yml` files and `legion git-credential` hold placeholders
+alone (`proxy-role/assert.sh`). The renewal check passes only on a broker that swaps the
+placeholder of another live grant of the session on one connection.
+
+Its negative control runs that placeholder assertion over a `hosts.yml` holding the token
+the daemon reads without the role map (`agent-secrets PROXY_ROLE_PLAIN -- printenv
+PROXY_ROLE_PLAIN`), which must fail. It prints a `PASS` or `FAIL` line for each property,
+then `proxy-role-check: passed (<n> of <n>)` or `failed (<k> of <n>)` and a last line naming
+the scenario's outcome, the head commit and the run's duration. It exits 0 only when every
+property passed, 1 when one did not, and 2 on a usage error. No line it prints is a
+credential: the stand-in records each credential by kind and the first 16 hex digits of its
+SHA-256. `--isolate` runs it in a user and network namespace of its own, bridging the
+database's port in through a unix socket, and needs `unshare`, `ip` and `socat`; `--keep`
+leaves the work directory, each step's output under `steps/`. It needs bash, curl, jq, go,
+python3, openssl, git and a gh binary with the `gh-stack` extension (`PROXY_ROLE_GH`, else
+the first gh on `PATH` that is no script). `proxy-role-check.test.sh` tests its usage, its
+placeholder assertion and its stand-in with no stack.
+
 ## project-secrets-check.sh
 
 Shows on the local stack that a private Dispatch project's secret goes only to a
@@ -971,7 +1057,10 @@ the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-serv
 changes, the repository's own files are never written, and no other build sees a hook.
 The hold points are `write.preIO`, `write.preRename` (2.15.4: 2.10.29 writes `o.dat` in
 place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.apply`,
-`stream.apply`, and `dedupe.reset` and `dedupe.purged` (2.15.4: a stream update past its
+`stream.apply`, `vote.request` (2.15.4: a vote request one copy of a Raft group is about to
+judge, in the group's own goroutine, named by the group that `meta.apply` gives a consumer; a hold
+on each copy but the candidate's keeps a new group from electing its first leader), and
+`dedupe.reset` and `dedupe.purged` (2.15.4: a stream update past its
 re-arm of the purge of remembered duplicate ids and before it stores the new window, and a purge
 that has done its work with the dedupe lock held; 2.10.29's purge takes the lock its update holds
 across both steps, so no purge runs between them there), and `system.account` (2.10.29 alone: a
@@ -1006,15 +1095,21 @@ Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if uns
 The refusal harness and the two server targets can run concurrently; none is exclusive.
 The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
-They run on the linked server alone and need the job's Postgres service and `DISPATCH_TEST_DATABASE_URL`.
+They run on the linked server alone and need a Postgres and `DISPATCH_TEST_DATABASE_URL`: `forced_order_linked_test` starts its own PostgreSQL server (its `services`), which gives it that variable.
 The topology row runs `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` and `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` on the linked server alone; both hold `meta.apply`.
 It needs no Postgres service.
 The linked target's listener row holds `dedupe.reset`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
+The `consumernames` row whose held candidate reads absent holds `vote.request` on each copy of the
+candidate's group but the candidate's, so the candidate answers its info with no leader, and it
+deletes the candidate only once its votes are released and it is led: no member answers a
+delete of a consumer whose group has no leader.
 The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
-`forced_order_daemon_test`, in the `test-x86_64` legs, runs the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
+`forced_order_daemon_test` and `forced_order_intake_test`, in the `test-x86_64` legs, run the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
+`forced_order_daemon_test` runs `./internal/testnats/`, and `forced_order_intake_test` runs `./internal/intake/`, whose four rows (`durable_names_forced_order_test.go` and `durable_names_reader_close_test.go`) each clone a database and need the job's Postgres service and `LEGION_TEST_PG_DSN`.
 When `go.mod` moves to a nats-server with no hooks, both unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
-Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included.
+Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` (its BUILD.bazel entry), which bounds the whole target, compilation and listing included.
+Each target, the refusal harness among them, runs the script with the declared Go SDK (`tools = ["go"]`, `bazel/tools/defs.bzl`) in the sandbox, in a copy of the files the target declares: go reads modules from the declared module tree alone (`@go_module_proxy`, which also holds the 2.10.29 release through `bazel/tools/nats-server-modules`), and its module and build caches are the test's own, so a run reaches no network and compiles from an empty cache, and Bazel reuses the result until a declared file changes.
 `.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
@@ -1540,15 +1635,24 @@ cannot show that nothing moved, so the gate is read twice, the second no sooner 
 the first, so each listener's counter line at the second is newer than the one the first read:
 
 ```bash
-packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record first.json [--listener <machine>=<url>]... [--bus-alias <nats-urls>]...
+packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record first.json --owner <login> --project <key> [--listener <machine>=<url>]... [--bus-alias <nats-urls>]...
 # at or after the time the first run names:
-packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record second.json --since first.json [--listener <machine>=<url>]... [--bus-alias <nats-urls>]... \
+packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record second.json --since first.json --owner <login> --project <key> \
+  [--listener <machine>=<url>]... [--bus-alias <nats-urls>]... \
   --deployment <owner/repo> --new-form-commit <commit> --hub-statefulset <name> [--hub-server <name>]... \
   --publisher <identity>=<pin key>... [--broker <namespace>/<deployment>]
 # once the second reading prints (a1), (a2), (a3) and (b) true and (c) false:
-packages/envoy/scripts/legacy-subjects-purge.sh --context <kube-context> --reading second.json
+packages/envoy/scripts/legacy-subjects-purge.sh --context <kube-context> --reading second.json --owner <login> --project <key>
 # then a new pair of readings, which opens only when (c) is true too
 ```
+
+`--owner <login>` is the login of the person who answers for the run, and `--project <key>` the key
+of the project the run is for; without `--project`, `LEGION_PROJECT` gives it. The gate and the
+purge write them as the `owner` and `project` labels of each Job they create, on the Job and on
+its pod template. Each value is a lower-case letter first, a lower-case letter or a digit last,
+and only lower-case letters, digits, `_` and `-` between, at most 63 characters, and is refused,
+never rewritten, when it breaks that rule: a run with no owner, no project, or such a value is a
+usage error (exit 2) that reads and creates nothing.
 
 A listener outside the cluster is read over `https`; `--insecure` takes an `http://` URL, whose
 answer anyone on the way could read or change. `--bus-alias <nats-urls>` names another `NATS_URLS`
@@ -1748,9 +1852,10 @@ the boundary the listener's own seed has.
 
 ### legacy-subjects-purge.sh
 
-`legacy-subjects-purge.sh --context <kube-context> --reading <record>` makes fact (c) true in place
-of waiting out the stream's retention. It refuses (`REFUSED`, exit 1), calling nothing, unless the
-record is a second reading of that cluster whose (a1), (a2), (a3) and (b) are `true`. It then runs
+`legacy-subjects-purge.sh --context <kube-context> --reading <record> --owner <login> --project <key>`
+makes fact (c) true in place of waiting out the stream's retention. It refuses (`REFUSED`, exit 1),
+calling nothing, unless the record is a second reading of that cluster whose (a1), (a2), (a3) and
+(b) are `true`. It then runs
 one Job as the `legacy-cutover` user (`lib/legacy-subjects-purge-nats.sh`) that purges nothing when the
 stream is not the reading's (its `envoy_stream_id`), when its subjects cannot be read whole, or when
 an old-form subject holds a message after the newest one the reading found; otherwise it purges
@@ -1759,7 +1864,8 @@ subject as the filter, so no new-form message goes, and the sequence after the n
 message the reading found as its `seq`, so an old-form message published after the Job's check
 stays) and reads the subjects back. It prints a `PURGED` line per subject and `PURGED` (exit 0)
 when the read-back holds no old-form subject, or `UNKNOWN` (exit 3). Its Job is created, deleted
-and read back as the gate's are, labelled `created-by: legacy-subjects-purge`.
+and read back as the gate's are, labelled `created-by: legacy-subjects-purge`, `owner: <login>` and
+`project: <key>`, on the Job and on its pod template.
 `legacy-subjects-purge.test.sh` proves each verdict against a fake `nats` that keeps the stream's
 messages, so each case reads what the stream holds after the driver ran; CI runs it beside the
 gate's test.
@@ -1872,8 +1978,9 @@ The Job takes the ServiceAccount, the NATS URL, and the NATS seed file (or, with
 the projected token) and the volume holding it from the listener Deployment `envoy/envoy-listener`
 as deployed, runs the nats-box image the deployment pins for its own NATS Jobs as nobody (65534)
 with every capability dropped, no Kubernetes API token mounted and a scratch directory in memory,
-with `backoffLimit: 0`, `activeDeadlineSeconds: 300`, `ttlSecondsAfterFinished: 600`, and labels
-`created-by: legacy-subjects-gate` and `owner: <your login>` (`unknown` for a uid with no name).
+with `backoffLimit: 0`, `activeDeadlineSeconds: 300`, `ttlSecondsAfterFinished: 600`, and, on the
+Job and on its pod template, labels `created-by: legacy-subjects-gate`, `owner: <login>` (`--owner`)
+and `project: <key>` (`--project`, else `LEGION_PROJECT`), which the census Job of (a2) carries too.
 The gate reads the Job's log, deletes it and reads back that no Job or pod of its name is left;
 one it could not delete prints `UNKNOWN` with the command that deletes it, and one it could not
 create is never deleted. The Job's log holds what the gate judges and no more: of an interest
@@ -1983,18 +2090,20 @@ The install runs no lifecycle hook; the later commands generate and build their 
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous" [--receipt <file>]
-packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir> [--receipt <file>]
-packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> [--web-only] --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh (--commit <sha|tag> | --previous-release) --resolve
 ```
 
 `--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of
 `git merge-base HEAD origin/main`, so it needs `origin/main` and the tags fetched. `--commit HEAD`
 builds the current branch the same way.
-Without `--repo`, the script refuses a commit that is not an ancestor of `HEAD`.
+Without `--repo` or `--archive`, the script refuses a commit that is not an ancestor of `HEAD`.
 A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build the two-build test or the browser harness
 can run as the earlier side: that release carries migration 0117, from which two builds share one
 database, and migration 20261111210103, after which every project it creates must name a default
-assignee (`cmd/dispatch/README.md`, "Database migrations"), serves on a socket handed to it, which
+assignee (`internal/dispatch/store/README.md`), serves on a socket handed to it, which
 the browser harness holds for it, and knows the one dev sign-in cookie key that run gives both of
 its servers.
 `<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.
@@ -2004,9 +2113,24 @@ the commit, and `COMMIT`, the full sha, written last.
 Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 
 `--web-only` builds only `web/` and `COMMIT`, without `go`, the server binary, the CLI bundle, or the server floor-release check.
-`--repo <git-dir>` requires `--web-only` and archives `--commit` from that repository instead of the checkout, bypassing the ancestor-of-`HEAD` check.
-For a shallow scratch repository, fetch the requested SHA into it before running the script.
 `COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
+
+`--repo <git-dir>` needs `--web-only`: it reads `--commit` from that repository instead of this
+checkout, and makes neither check that reads this checkout's history (an ancestor of `HEAD`, the
+floor release), for a caller that pins the commit and fetches it alone into a scratch repository
+first (`packages/dispatch/web_build.bzl`). A full build from `--repo` would skip the floor-release
+check, so the script refuses it as a usage error. `--archive <tar>` reads the commit's tree from
+that tar (`git archive`'s output) instead of a repository, for a build with no git at all:
+`--commit` then gives the sha `COMMIT` records, and the history checks are skipped as with `--repo`.
+`dispatch_release_source` (`defs.bzl`) makes the tar for a full build, and makes those checks
+itself before it fetches anything more: the pin must be a commit of main, and `FLOOR_COMMIT` of
+`dispatch-build-pins.txt`, the commit of `legion-envoy-v30.11.0`, must be its ancestor or the pin
+itself. `--node-modules <tar>`
+extracts that tar of the commit's install, every `node_modules` directory at its path from the root,
+into the archive in place of `bun install`, so the build reads no package registry
+(`dispatch_release_source` makes this tar too). `go build` takes `GOTOOLCHAIN` from the caller,
+`auto` where it sets none. `--repo`, `--archive`, `--node-modules` or `--web-only` with `--resolve` is
+a usage error.
 
 The script's last lines on standard error, its receipt, say that `<dir>` holds the build.
 The first says that the script built the commit into `<dir>`, or that `<dir>` already held that build.
@@ -2032,8 +2156,10 @@ packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 
 ## dispatch-build-prepare.sh and the two-build scenarios
 
-Each two-build target prepares the earlier Dispatch build it reads itself, in a directory of its
-own, so no test has to run before another and none shares a directory with another:
+A two-build target reads each earlier Dispatch build either as a Bazel output it holds or as a
+build it prepares itself from git history, in a directory of its own, so no test has to run before
+another and none shares a directory with another. The prepared builds come from
+`dispatch-build-prepare.sh`:
 
 ```bash
 packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
@@ -2042,9 +2168,10 @@ packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
 ```
 
 `<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
-release in main's history), `first-rollout`, `base`, `retry-rollback` or `rank-first` (the commits
-`dispatch-build-pins.txt` pins; the first-rollout tag must still name its pinned commit), or `same`
-(`HEAD`). `resolve` prints the full sha with `build-dispatch-build.sh --resolve`'s refusals.
+release in main's history) or `first-rollout` (the commit `dispatch-build-pins.txt` pins; the
+first-rollout tag must still name it). The base release, the keyed-write rollback build, the
+rank-first build and this tree's own build are Bazel outputs a cacheable target holds, so nothing
+prepares them. `resolve` prints the full sha with `build-dispatch-build.sh --resolve`'s refusals.
 `prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
 restored cache entries (a colon-separated list), it copies the entry whose `COMMIT` is the resolved
 commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
@@ -2052,25 +2179,59 @@ incomplete; with no such entry it builds. `builder` is the step of
 `//packages/envoy/scripts:dispatch_previous_build` and `:dispatch_first_rollout_build`. All three
 need `origin/main` and the release tags fetched, and run from the checkout, never a runfiles copy.
 
-`dispatch-build-pins.txt` holds the first-rollout, base, retry-rollback and rank-first commits.
-The two-build targets and the steps with id `builds` of `.github/workflows/ci.yaml` and of
-`.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through
-`dispatch-build-prepare.sh resolve`) all read it, so the fill keys each entry by the commit the
-targets look for.
+`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback and
+rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
+from. `dispatch-build-prepare.sh`, the steps with id `builds` of `.github/workflows/ci.yaml` and of
+`.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through `dispatch-build-prepare.sh
+resolve`) read the file itself, so the fill keys each entry by the commit the targets look for.
+`@dispatch_build_pins` (`bazel/dispatch_pins.bzl`) reads it for this package's BUILD file.
+
+The held builds are Bazel outputs. Each pinned commit is fetched first: `dispatch_release_source`
+(`defs.bzl`) is a tar of that commit's tree (`git archive`), a tar of its install (`bun install
+--frozen-lockfile --ignore-scripts`, every `node_modules` directory) and its Go modules as a
+`GOPROXY=file://` tree, each zip pinned by the commit's sums; it is the one action of a release
+that reads the network. `dispatch_release_build` then runs `build-dispatch-build.sh --commit <pin>
+--archive <fetched tar> --node-modules <fetched tar>` with `GOPROXY=file://<fetched modules>`, with
+no network, so the remote cache keeps both and a run fetches or builds only when the pin, the
+script or the tools change. The fetch is an action, not a repository rule, for the reason
+`go_module_proxy` is one: a repository is fetched again in every output base that analyzes a target
+holding it (measured: 2.7 GB and 247 s for one release), while an action's output is served from
+the cache. `//packages/envoy/scripts:dispatch_previous_release`,
+`:dispatch_retry_rollback_release` and `:dispatch_rank_first_release` are the releases the
+previous-release scenario holds, `:dispatch_first_rollout_release` the first-rollout gate's, and
+`:dispatch_base_release` the base scenario's.
+`dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
+`//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
+N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
+edits written by `//packages/envoy/cmd/dispatch/nextrelease`.
+`.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each release it
+tags, on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key, in the step that
+pushes the tag); INFRA's controller opens or updates the one pull request from that branch.
 
 `dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
-`dispatch-build-test.sh`, which prepares each build the scenario reads into `$TEST_TMPDIR`, then
-runs the scenario's inner test binary (the package's `go_test` compiled with the scenario's build
-tag) through `bazel/go/wrapper.sh`: over the tag's tests, or over one named test, which
-`require-one-go-test-pass.sh` (the target `:require_one_go_test_pass`, which holds the Go SDK's
-`test2json`, `//bazel/go:test2json`) then requires to have passed alone, from the test2json events it
-writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. `//packages/envoy/cmd/dispatch` holds four:
-`dispatch_twobuild_previous_test`, `dispatch_twobuild_first_rollout_gate_test`,
-`dispatch_basebuild_test` and `dispatch_twobuild_same_test`.
+`dispatch-build-test.sh`, which names each held build by its runfiles path and prepares each other
+build into `$TEST_TMPDIR`, then runs the scenario's inner test binary (the package's `go_test`
+compiled with the scenario's build tag) through `bazel/go/wrapper.sh`: over the tag's tests, or over
+one named test, which `require-one-go-test-pass.sh` (the target `:require_one_go_test_pass`, which
+holds the Go SDK's `test2json`, `//bazel/go:test2json`) then requires to have passed alone, from the
+test2json events it writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. With `services`,
+the target starts its own servers first (`bazel/go/services.bzl`).
 
-The runner resolves the declared `.bazelversion` runfile to the checkout and verifies that it is
-the git root. The targets run outside the sandbox and are external: their git history is not a
-Bazel input. A copied runfile without a checkout is an error, not a substitute for that history.
+`//packages/envoy/cmd/dispatch` holds five. `dispatch_twobuild_previous_test` (this tree beside the
+pinned previous release), `dispatch_twobuild_same_test` (this tree beside its own build),
+`dispatch_twobuild_first_rollout_gate_test` (the owner lock gate's boot row beside the pinned
+first-rollout release) and `dispatch_basebuild_test` (`TestNoReadReachesTheDecisionsDocument`
+beside the pinned base release, which `--base-build` links as `$TMPDIR/base-dispatch`) hold every
+build, run in the sandbox with a Postgres server of their own, and are cacheable.
+`dispatch_twobuild_newest_release_test` pairs this tree with the newest release in its history (or
+the one a release dispatch names) and runs in the schedule and the release route. The two builders
+(`dispatch_previous_build`, `dispatch_first_rollout_build`) prepare a build no merge-group target
+reads, so they run there too.
+
+A target that prepares a build reads the checkout: the runner resolves the declared `.bazelversion`
+runfile to the checkout and verifies that it is the git root, so such a target runs outside the
+sandbox and is external. A copied runfile without a checkout is an error, not a substitute for that
+history.
 
 ## build-released-scalar-client.sh
 

@@ -19,13 +19,11 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -36,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -308,14 +307,7 @@ func defectsServerCommit(t *testing.T, process *dispatchProcess) string {
 // then records no pass.
 func defectsCheckoutCommit(t *testing.T) string {
 	t.Helper()
-	cmd := exec.Command("git", "rev-parse", "--verify", "--quiet", "HEAD")
-	cmd.Dir = testcheckout.Dir(t)
-	out, err := cmd.Output()
-	commit := strings.TrimSpace(string(out))
-	if err != nil || commit == "" {
-		t.Fatalf("reading the commit this checkout stands on failed: git rev-parse --verify HEAD in %q: %v", cmd.Dir, err)
-	}
-	return commit
+	return testbaseline.Git(t, testcheckout.Dir(t), "rev-parse", "--verify", "--quiet", "HEAD")
 }
 
 // defectsDatabase creates an empty database on the test server for the build
@@ -324,16 +316,16 @@ func defectsCheckoutCommit(t *testing.T) string {
 // refuse where it is the base release.
 func defectsDatabase(t *testing.T) string {
 	t.Helper()
-	raw := strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv))
-	if raw == "" {
+	raw, set, err := testdb.Server()
+	if !set {
 		t.Fatalf("%s names a build, which serves a database this test creates on the server %s names, and %s is unset",
-			defectsServerBinaryEnv, storetest.DatabaseURLEnv, storetest.DatabaseURLEnv)
+			defectsServerBinaryEnv, testdb.DatabaseURLEnv, testdb.DatabaseURLEnv)
 	}
-	server, err := url.Parse(raw)
 	if err != nil {
-		// url.Parse's own error quotes the URL, which carries a credential.
-		t.Fatalf("parse %s: %v", storetest.DatabaseURLEnv, errors.Unwrap(err))
+		t.Fatal(err)
 	}
+	// testdb.Server refused a URL that does not parse.
+	server, _ := url.Parse(raw)
 	admin := *server
 	admin.Path = "/postgres"
 	return testdb.DatabaseOn(t, admin.String(), "", "dispatch_defects")

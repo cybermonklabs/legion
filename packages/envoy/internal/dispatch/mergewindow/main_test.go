@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 // These acceptance tests need a database in CI, where a skip would count as a pass.
 func requireDatabaseInCI(t *testing.T) {
 	t.Helper()
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		testdb.SkipOutsideCI(t, "set %s to run this acceptance test", storetest.DatabaseURLEnv)
+	if _, set, _ := testdb.Server(); !set {
+		testdb.SkipOutsideCI(t, "set %s to run this acceptance test", testdb.DatabaseURLEnv)
 	}
 }

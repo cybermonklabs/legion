@@ -1,4 +1,4 @@
-import { describe, expect, jest, spyOn, test } from "bun:test"
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test"
 import * as fs from "node:fs/promises"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -18,6 +18,7 @@ import {
 import { gapNoticeText } from "@legion/envoy-client/consumer-delivery"
 import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
@@ -58,6 +59,10 @@ const transcriptState = useScratchState()
 const temp = temporaryDirectories("claude-live-control-")
 const TURN = "bridge-turn"
 const WITHDRAWN = "33000000-0000-4000-8000-000000000001"
+
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 const interruptRequest = (turnId = TURN) =>
   ({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL }) as const
@@ -371,6 +376,10 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
   } finally {
     live.runner.stop()
     live.mod.close()
+    // The router records the Send's row in a write this row does not await, and that write makes
+    // the row's directory again where it is gone (`writeAtomicStateFile`): it settles before the
+    // directory's `afterEach` removes it.
+    await router.idle()
   }
 })
 
@@ -3111,7 +3120,14 @@ test("a row that arrives twice is read once", async () => {
   live.runner.stop()
 })
 
+// A control subscription can end while the connection stays up (the server refused it): the view
+// takes the subject again a second later (`../src/control-subscription`), and takes nothing for an
+// id it moved off, or once it stopped, while that retake waits. The retake's wait is a timer, so
+// the row holds it on the fake clock and moves the clock across it itself; the file's afterEach
+// puts the real clock back.
 test("a control subscription that ends on a live connection is taken again a second later, and not after a clear or a stop", async () => {
+  useRowGuard(15_000)
+  jest.useFakeTimers()
   const live = running()
   const subject = agentStreamControlSubject(SESSION)
   const cleared = agentStreamControlSubject(CLEARED)
@@ -3124,25 +3140,31 @@ test("a control subscription that ends on a live connection is taken again a sec
   await settle()
   expect(takes(subject)).toBe(1)
 
-  const endedAt = performance.now()
   live.nats.failSubscription(subject, refusal)
-  await waitFor(async () => takes(subject) === 2, "the control subject taken again")
-  expect(performance.now() - endedAt).toBeGreaterThanOrEqual(900)
+  await settle()
+  jest.advanceTimersByTime(999)
+  await settle()
+  expect(takes(subject)).toBe(1)
+  jest.advanceTimersByTime(1)
+  await settle()
+  expect(takes(subject)).toBe(2)
   expect(live.nats.liveSubscriptions(subject)).toBe(1)
 
   live.nats.failSubscription(subject, refusal)
-  await Bun.sleep(100)
+  await settle()
   live.mod.moveSession(CLEARED)
   await settle()
   expect(takes(cleared)).toBe(1)
-  await Bun.sleep(1_500)
+  jest.advanceTimersByTime(1_500)
+  await settle()
   expect(takes(subject)).toBe(2)
   expect(takes(cleared)).toBe(1)
 
   live.nats.failSubscription(cleared, refusal)
-  await Bun.sleep(100)
+  await settle()
   live.runner.stop()
-  await Bun.sleep(1_500)
+  jest.advanceTimersByTime(1_500)
+  await settle()
   expect(takes(cleared)).toBe(1)
   expect(live.nats.liveSubscriptions(cleared)).toBe(0)
 }, 15_000)
@@ -4854,6 +4876,22 @@ function liveWithHeldDiscovery(configDir: string) {
   return { found, live }
 }
 
+/** Waits until a frame of the step `step` names `copy` as the message it takes the place of. */
+async function waitForSupersede(live: Running, step: string, copy: string): Promise<void> {
+  await waitFor(
+    async () =>
+      live
+        .frames(SESSION)
+        .some(
+          (frame) =>
+            frame.kind === "message" &&
+            frame.message.id === step &&
+            frame.supersedes?.includes(copy) === true,
+        ),
+    "the step's frame superseding the restored copy",
+  )
+}
+
 /** The conversation once a step's row is in the transcript: the step shows once, as itself. */
 const STEP_ONCE = [
   { at: 1_000, id: "e:ready" },
@@ -4972,6 +5010,106 @@ test("a watch while the follower first reads the transcript, after a step's row 
   } finally {
     reads.resolve()
     opens.mockRestore()
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// The step's first snapshot can reach this process after a restore drew the step's row as well: no
+// step was known yet, so the restore drew the row under its own transcript key. Once the row's
+// report names the step, the step's frame supersedes that copy (`supersedes`), and the ring keeps
+// the step alone. A response the restore drew that is no step of this process's, an earlier
+// process's row, keeps its place.
+test("a restore that drew a step's row before the step was reported keeps the step once its row names it", async () => {
+  const { configDir, identities, path } = await readyTranscript()
+  const { found, live } = liveWithHeldDiscovery(configDir)
+  const earlier = { at: 2_000, id: "a:native:msg_old-row" }
+  try {
+    await appendFile(
+      path,
+      responseLine("old-row", "ready", 2_000, "An earlier answer.") +
+        responseLine("answer-row", "old-row", 5_100, "An answer."),
+    )
+    await live.control(SESSION, watchRequest)
+    expect(idsAndPlaces((await replayOf(live, "_INBOX.early")).frames)).toEqual([
+      { at: 1_000, id: "e:ready" },
+      earlier,
+      { at: 5_100, id: "a:native:msg_answer-row" },
+    ])
+    live.mod.push(
+      stepAt("turn", "A draft.", 5_000, false),
+      responseRow("answer-row", "An answer."),
+      stepAt("turn", "An answer.", 5_000, true),
+    )
+    await waitFor(
+      async () => (await identityPlaces(identities, ["answer-row"])).length === 1,
+      "the row's identity",
+    )
+    await waitForSupersede(live, "a:turn:0", "a:native:msg_answer-row")
+    expect(idsAndPlaces((await replayOf(live, "_INBOX.named")).frames)).toEqual([
+      { at: 1_000, id: "e:ready" },
+      earlier,
+      { at: 5_000, id: "a:turn:0" },
+    ])
+    found()
+    await waitFor(
+      async () => (await identityPlaces(identities, ["answer-row"])).length === 2,
+      "the follower's place for the row",
+    )
+    expect(idsAndPlaces((await replayOf(live, "_INBOX.live")).frames)).toEqual([
+      { at: 1_000, id: "e:ready" },
+      earlier,
+      { at: 5_000, id: "a:turn:0" },
+    ])
+  } finally {
+    found()
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// The step's report can come while the restore that read its row is still applying: the restore
+// reads the transcript, then reads the response bodies again before it draws them. A step named
+// in that window is superseded once the restore has drawn the copy.
+test("a step reported while a restore of its row is applying keeps the step once the restore has applied", async () => {
+  const { configDir, identities, path } = await readyTranscript()
+  const { found, live } = liveWithHeldDiscovery(configDir)
+  // The restore opens the transcript twice (`claude-transcript.ts`): to read it, then to read its
+  // response bodies (`withMessageBodies`). The second open waits until the test lets it on.
+  let opens = 0
+  let held = false
+  const bodies = Promise.withResolvers<void>()
+  const realOpen = fs.open
+  const spy = spyOn(fs, "open").mockImplementation(async (...args) => {
+    if (args[0] === path && typeof args[1] === "number" && ++opens === 2) {
+      held = true
+      await bodies.promise
+    }
+    return realOpen(...args)
+  })
+  try {
+    await appendFile(path, responseLine("answer-row", "ready", 5_100, "An answer."))
+    await live.control(SESSION, watchRequest)
+    await waitFor(async () => held, "the restore's read of the response bodies")
+    live.mod.push(
+      stepAt("turn", "A draft.", 5_000, false),
+      responseRow("answer-row", "An answer."),
+      stepAt("turn", "An answer.", 5_000, true),
+    )
+    await waitFor(
+      async () => (await identityPlaces(identities, ["answer-row"])).length === 1,
+      "the row's identity",
+    )
+    bodies.resolve()
+    await waitForSupersede(live, "a:turn:0", "a:native:msg_answer-row")
+    expect(idsAndPlaces((await replayOf(live, "_INBOX.applied")).frames)).toEqual([
+      { at: 1_000, id: "e:ready" },
+      { at: 5_000, id: "a:turn:0" },
+    ])
+  } finally {
+    bodies.resolve()
+    spy.mockRestore()
+    found()
     live.runner.stop()
     live.mod.close()
   }
