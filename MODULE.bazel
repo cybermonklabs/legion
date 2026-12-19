@@ -156,6 +156,11 @@ single_version_override(
     version = "0.9.4",
 )
 
+# rules_distroless records each package version once, under the suite of the last source that lists
+# it (apt/private/apt_deb_repository.bzl's _add_package), and an apt.install finds only the versions
+# recorded under its suites. So a source of a pocket that repeats a release's builds, such as
+# trixie-security or trixie-updates, comes before that release's own source, or a set whose suites
+# name the release alone loses those versions.
 apt = use_extension("@rules_distroless//apt:extensions.bzl", "apt")
 apt.sources_list(
     architectures = [

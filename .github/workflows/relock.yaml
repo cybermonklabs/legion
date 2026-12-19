@@ -48,6 +48,11 @@ jobs:
       - uses: ./.github/actions/setup-bazel
         with:
           test-docker: "true"
+      # rules_distroless's apt extension holds every source's Packages and Contents indexes in the
+      # Bazel server's heap: one fixture entry's relock used up to 3.2 GB and committed 4.5 GB,
+      # past bazel/rc/common.bazelrc's 2 GB. The home rc is read after that file, so its value wins.
+      - name: Give the Bazel server a 6 GB heap
+        run: echo "startup --host_jvm_args=-Xmx6g" >> "$HOME/.bazelrc"
       - id: relock
         name: Relock each entry
         env:
