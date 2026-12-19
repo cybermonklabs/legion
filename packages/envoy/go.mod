@@ -203,9 +203,9 @@ require (
 //   document's apply check, whose ApplyView.Inserted names what the apply integrated under a
 //   parent, so a room judges a page's update by what it inserts
 //   (internal/dispatch/docs/page_update_check.go). Doc.SetGuardedParking keeps a judged apply's
-//   parked structs out of every state encode until a later commit supplies their predecessors;
+//   pending structs out of every state encode until a later commit supplies their predecessors;
 //   the landing is judged in its own transaction, reports what it dropped through
-//   Doc.OnGuardedRefused, reaches every peer once, and drains the ordinary parked structs it
+//   Doc.OnGuardedRefused, reaches every peer once, and drains the ordinary pending structs it
 //   unblocked in its own commit. Server.OnRoomReady runs once persistence is registered, and a
 //   PeerClose's Stateless payload goes out before the refusal's SyncStatus and close.
 //

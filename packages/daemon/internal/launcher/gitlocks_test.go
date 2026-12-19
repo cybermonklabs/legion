@@ -405,7 +405,7 @@ func (g *gatedProc) through(t *testing.T, which string) {
 }
 
 // renew puts a new fifo at gate once the pass has opened the old one there: a pass already
-// parked in the old fifo's open would meet no writer of the new one. The pass takes the two gates
+// blocked in the old fifo's open would meet no writer of the new one. The pass takes the two gates
 // in turn, so it opens this gate again only after a rendezvous at the other gate, and through
 // opens that gate's writer only after this rename (gatedProc says why each fifo serves one
 // rendezvous).

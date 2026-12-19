@@ -1395,7 +1395,7 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomHeldPending(t *test
 		t.Fatal(err)
 	}
 	if !trustedIn(t, loaded.guarded, guarded) || guardedMarkerCount(t, service.store, artifactID) == 0 {
-		t.Fatal("the stored history lost the structs the page parked or their marker")
+		t.Fatal("the stored history lost the structs the page held pending or their marker")
 	}
 	if changed := storedClassOf(t, service, artifactID, logged.Guarded); changed {
 		t.Error("the bytes the commit that only guarded kept were recorded as a content change")

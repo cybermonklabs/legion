@@ -145,8 +145,8 @@ func TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth(t *testi
 }
 
 // A peer's update that waits on an item the room lacks changes nothing and calls no OnUpdate.
-// A judged apply logs its held bytes as Guarded; an unjudged apply that fails after parking logs
-// them as Parked. The peer hook stores either kind before answering, with guarded markers for
+// A judged apply logs its held bytes as Guarded; an unjudged apply that fails after holding bytes pending
+// logs them as Parked. The peer hook stores either kind before answering, with guarded markers for
 // the former, so a restart before the predecessor loses neither. The predecessor then releases
 // the waiting edit, through a judged landing for guarded content and an ordinary drain otherwise.
 // A reload of the stored history must hold what the live room holds, without leaving a pending
@@ -189,7 +189,7 @@ func pendingOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	room.OnUpdate(func([]byte, any) { updates.Add(1) })
 	stored := storedUpdateCount(t, service.store, artifactID)
 	if truncated {
-		// An unjudged apply can fail after parking bytes; prove that the peer hook calls
+		// An unjudged apply can fail after holding bytes pending; prove that the peer hook calls
 		// storePendingBytes on that error, whereas a judged decoder failure rolls back.
 		err := service.onPeerUpdate(websocket.PeerUpdateInfo{Room: artifactID, Doc: room, Origin: "page"}, func() error {
 			return crdt.ApplyUpdateV1(room, successor, "legacy-error")
@@ -314,7 +314,7 @@ func pendingOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	}
 	for _, doc := range []*crdt.Doc{reloaded, live} {
 		if pending := doc.PendingStats(); pending.Items+pending.Guarded+pending.DeleteRanges != 0 {
-			t.Fatalf("the stored history or the live room still parks content: %+v", pending)
+			t.Fatalf("the stored history or the live room still holds content pending: %+v", pending)
 		}
 	}
 }

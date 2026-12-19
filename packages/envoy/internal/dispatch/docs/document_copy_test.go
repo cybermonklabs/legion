@@ -271,8 +271,8 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 // and stays pending, waiting for it, and the one it waits for lands next. Read points and forks read the
 // live room directly (crdt.Doc.View), so both hold what the room holds, the structs and deletions
 // that commit left pending included: caught up with the edit that fills the gap, as the room is, they
-// show the room's text with the pendingEntry edit integrated.
-func TestAReadPointAndForkHoldWhatACommitParked(t *testing.T) {
+// show the room's text with the pending edit integrated.
+func TestAReadPointAndForkHoldWhatACommitLeftPending(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	// Settlement is not under test, and its stamp of the browser's blocks would commit into the
@@ -311,18 +311,18 @@ func TestAReadPointAndForkHoldWhatACommitParked(t *testing.T) {
 	if pending := room.PendingStats(); pending.Items == 0 {
 		t.Fatal("the room integrated the browser's second edit whole; without the first it must keep it pending")
 	}
-	parkedState, _, _, err := service.readPoint(artifactID, room)
+	pendingState, _, _, err := service.readPoint(artifactID, room)
 	if err != nil {
-		t.Fatalf("readPoint while the edit is parked: %v", err)
+		t.Fatalf("readPoint while the edit is pending: %v", err)
 	}
-	if got := renderedWith(t, parkedState, filler); got != want {
-		t.Errorf("a read point taken while the edit was parked, caught up, renders %q, want %q", got, want)
+	if got := renderedWith(t, pendingState, filler); got != want {
+		t.Errorf("a read point taken while the edit was pending, caught up, renders %q, want %q", got, want)
 	}
-	parkedFork, _, _, err := service.forkPoint(artifactID, room, forkWriteClient, nil)
+	pendingFork, _, _, err := service.forkPoint(artifactID, room, forkWriteClient, nil)
 	if err != nil {
-		t.Fatalf("forkPoint while the edit is parked: %v", err)
+		t.Fatalf("forkPoint while the edit is pending: %v", err)
 	}
-	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(parkedFork, nil), filler); got != want {
+	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(pendingFork, nil), filler); got != want {
 		t.Errorf("a fork taken while the edit was pending, caught up, renders %q, want %q", got, want)
 	}
 	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(room, nil), filler); got != want {
