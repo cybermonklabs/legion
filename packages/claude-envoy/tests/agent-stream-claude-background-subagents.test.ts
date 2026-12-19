@@ -1035,22 +1035,21 @@ function expectResumedEnd(frames: readonly AgentStreamFrame[], resumedRows: read
   })
 }
 
-test("from a fixture of user, assistant and queue-operation rows, a background subagent a SendMessage call resumed after it finished runs again as that call's work, and ends again with the notification that names that call", async () => {
-  const { childRows, configDir, launch, live, notify, replay, rows } = await recordedSession(
-    RESUMED,
-    RESUMED_SESSION,
-    CHILD_E,
+/** Case e driven live as Claude Code wrote it, through the result of the SendMessage call, whose
+ *  row `change` rewrites: the launch, the first notification, the call as Claude Code streams it,
+ *  the resumed run's first row and the call's result. */
+async function resumedLive(change: (row: Row) => Row = (row) => row) {
+  const session = await recordedSession(RESUMED, RESUMED_SESSION, CHILD_E)
+  const { childRows, configDir, launch, live, notify } = session
+  const rows = session.rows.map((row) =>
+    blocks(row).some((block) => block["tool_use_id"] === RESUME_E) ? change(row) : row,
   )
   const childFile = childFileOf(configDir, RESUMED_SESSION, CHILD_E, ".jsonl")
   const resumedRow = rows.findIndex((row) =>
     blocks(row).some((block) => block["tool_use_id"] === RESUME_E),
   )
-  const firstNotice = rows.findIndex(
-    (row) => (row["origin"] as Row | undefined)?.["kind"] === "task-notification",
-  )
-  const secondNotice = rows.findIndex(
-    (row, index) =>
-      index > firstNotice && (row["origin"] as Row | undefined)?.["kind"] === "task-notification",
+  const [firstNotice = -1, secondNotice = -1] = rows.flatMap((row, index) =>
+    (row["origin"] as Row | undefined)?.["kind"] === "task-notification" ? [index] : [],
   )
   const secondRun = childRows.findIndex((row) => row["isMeta"] === true)
   const child = () => subagentsOf(live.frames(RESUMED_SESSION))[0]
@@ -1066,8 +1065,7 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
     )
     await notify(...rows.slice(launched + 1, firstNotice + 1))
     await waitFor(async () => child()?.state === "completed", "the first notification")
-    let shown = await replay()
-    expect(toolResults(shown.frames).get(STARTED_E)?.status).toBe("completed")
+    expect(toolResults((await session.replay()).frames).get(STARTED_E)?.status).toBe("completed")
 
     // Claude Code streams the SendMessage call, then writes the resumed run's first row before the
     // result of that call.
@@ -1107,15 +1105,28 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
       jsonl(rows.slice(firstNotice + 1, resumedRow + 1)),
     )
     await appendFile(childFile, jsonl(childRows.slice(secondRun + 1)))
+  } catch (error) {
+    live.runner.stop()
+    live.mod.close()
+    throw error
+  }
+  /** Appends the session's rows through its second notification. */
+  const notifyAgain = () => notify(...rows.slice(resumedRow + 1, secondNotice + 1))
+  return { child, live, notifyAgain, replay: session.replay, rows }
+}
+
+test("from a fixture of user, assistant and queue-operation rows, a background subagent a SendMessage call resumed after it finished runs again as that call's work, and ends again with the notification that names that call", async () => {
+  const { child, live, notifyAgain, replay, rows } = await resumedLive()
+  try {
     await waitFor(async () => child()?.activity === "DONE-2", "the resumed run's reply")
-    shown = await replay()
+    let shown = await replay()
     expect(subagentsOf(shown.frames)).toMatchObject([
       { id: CHILD_E, state: "running", toolCallId: RESUME_E },
     ])
     expect(toolResults(shown.frames).get(RESUME_E)?.status).toBe("in_progress")
     expect(toolResults(shown.frames).get(STARTED_E)?.status).toBe("completed")
 
-    await notify(...rows.slice(resumedRow + 1, secondNotice + 1))
+    await notifyAgain()
     await waitFor(async () => child()?.state === "completed", "the second notification")
     shown = await replay()
     expectResumedEnd(shown.frames, rows)
@@ -1195,6 +1206,31 @@ test.each([
       expect(subagentsOf((await replay()).frames)).toMatchObject([
         { id: CHILD_E, toolCallId: STARTED_E },
       ])
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
+  },
+)
+
+test.each([
+  ["whose record names an agent this session did not start", foreignAgent],
+  ["whose result is an error", failedResume],
+])(
+  "from a fixture of user, assistant and queue-operation rows driven live, a SendMessage %s lists no child and leaves the subagent under the call that started it",
+  async (_case, change) => {
+    const { child, live, notifyAgain, replay } = await resumedLive(change)
+    try {
+      await notifyAgain()
+      const { frames } = await replay()
+      expect(toolResults(frames).get(RESUME_E)).toBeDefined()
+      expect(toolResults(frames).get(RESUME_E)?.view).toBeUndefined()
+      expect(child()).toMatchObject({
+        activity: "DONE-1",
+        id: CHILD_E,
+        state: "completed",
+        toolCallId: STARTED_E,
+      })
     } finally {
       live.runner.stop()
       live.mod.close()
