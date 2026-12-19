@@ -3574,6 +3574,19 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			name:   "merge_gate_lacking_attestation_head_rejoins",
+			start:  gateLackingAttestationHead(),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				m := states[0].Tasks[2]
+				if m.State != workflow.TaskRunning || m.Wait != workflow.WaitJoin || m.At != 1 ||
+					m.JoinAttempt != 2 || m.Pass != 1 {
+					t.Errorf("merge task = %s at %d, wait %q, attempt %d, pass %d; want running at 1, join wait, attempt 2, pass 1",
+						m.State, m.At, m.Wait, m.JoinAttempt, m.Pass)
+				}
+			},
+		},
+		{
 			// LEGION 2026-12-17 04:13Z, the copy's Witnesses/MergedGate.lean merged_lacking_moves: the same, m's own
 			// pull request merged to main, as the issue's: m stands as merged at the gate, and its merge takes the
 			// merge already made: m is verifying at its merge.
@@ -4239,6 +4252,41 @@ func settleFixpointRead(t workflow.Task) workflow.Task {
 func settleFixpointPasses() workflow.Event {
 	return workflow.NewPullRequest(4, workflow.PullRequestEvent{Task: "w", Own: true,
 		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "hw"}})
+}
+
+// The read compared v's attestation of w but did not find that head in t's branch.
+func gateLackingAttestationHead() workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true,
+		Type: workflow.TypeImplementation}
+	testV := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "q", Attests: true,
+		Type: workflow.TypeTesting}
+	testT := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "qt", Attests: true,
+		Type: workflow.TypeTesting}
+	merge := workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merger"}
+	return workflow.State{Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", Attests: true,
+		RunningAgentsKnown: true,
+		Tasks: []workflow.Task{
+			{ID: "w", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskDone, PassedHead: "hw",
+				JoinedHead: "hw", JoinedInputs: []workflow.Input{{Key: "head:w", Head: "hw"}}},
+			{ID: "v", Line: []workflow.LineStep{testV}, At: 1, State: workflow.TaskDone, Needs: []string{"w"},
+				PassedHead: "hv", JoinedHead: "hv",
+				JoinedInputs: []workflow.Input{{Key: "head:v", Head: "hv"}, {Key: "w", Head: "hw"}}},
+			{ID: "t", Line: []workflow.LineStep{testT, merge}, At: 1, State: workflow.TaskRunning,
+				Wait: workflow.WaitAttestation, Needs: []string{"w", "v"}, PassedHead: "h", JoinedHead: "h",
+				JoinedInputs: []workflow.Input{{Key: "head:t", Head: "h"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
+				ReadCompared: []workflow.Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
+				ReadComparedKnown: true, JoinAttempt: 1},
+		},
+		Evidence: []workflow.Attestation{
+			{Task: "w", Attester: "t", Position: 1, Entry: 2, Attempt: 1, SourceHead: "hw", ReadHead: "h",
+				Verdict: workflow.VerdictPass},
+			{Task: "w", Attester: "v", Position: 1, Entry: 1, SourceHead: "hw", ReadHead: "r",
+				Verdict: workflow.VerdictPass}},
+		Runs: []workflow.Run{
+			{Task: "t", Place: 1, Role: workflow.Tester, Claim: "qt", Entry: 2, Given: true},
+			{Task: "v", Place: 1, Role: workflow.Tester, Claim: "q", Entry: 1, Given: true},
+			{Task: "w", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true}},
+	}
 }
 
 // mergedUnreadHead is #9982's state: a is done at head-a; c needs a, passed at head-c, its record only

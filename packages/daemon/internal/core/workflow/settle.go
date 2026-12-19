@@ -57,11 +57,17 @@ func returnsLacking(s State, t Task) bool {
 // rejoinsUnread says whether the settle's last pass rejoins task t of s (rejoinAttester: a new join,
 // its own step runs again): the plan attests, the tree does not linger, t's work is not on main (it
 // stands as on main and holds no task), t passed, or merges and waits for attestation at the merge's
-// gate, implements nothing, and cannot be read (unreadable).
+// gate, implements nothing, and either cannot be read or its standing read lacks an attestation head.
 func rejoinsUnread(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
-		!implements(t) && unreadable(s, t)
+		!implements(t) && (unreadable(s, t) || gateReadLacksHead(s, t))
+}
+
+// A standing read cannot gain a missing attestation head without changing the task's head.
+func gateReadLacksHead(s State, t Task) bool {
+	return t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t) && inputsDone(s.Tasks, t) &&
+		readStands(s, t) && !containsAttestationHeads(s, t)
 }
 
 // lackingWhy is what the return of t of s carries to its implementer, as the task u the stepping holds

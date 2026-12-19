@@ -810,8 +810,10 @@
 //     task with none); its start carries its PassedHead, Unread, which the runner words as a step
 //     with no run in this generation. Task and Place are its own, Input its id. Each task of that
 //     state that implements nothing, passed or waiting for attestation at the merge's gate, and
-//     cannot be read, its work not on main, is rejoined as the attestation settle rejoins a task
-//     (rejoinAttester: back at its first attesting place, its owed tasks withdrawn as entry
+//     cannot be read, its work not on main, is rejoined. A merge task that implements nothing and
+//     waits at the gate also rejoins when its needs are done and its standing read lacks an
+//     attestation head. The rejoin goes back to its first attesting place, as the attestation
+//     settle rejoins a task (rejoinAttester: its owed tasks withdrawn as entry
 //     superseded, its Pass and JoinAttempt raised, its round cleared but for Completed and Verdict,
 //     its join asked). A task whose work is on main stays: passed, it stands as on main (below),
 //     and the checks at verifying raise the defect; at the merge's gate, it stands as merged and the

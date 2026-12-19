@@ -1,0 +1,69 @@
+package workflow
+
+import (
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// A read can omit an attestation head when that head is not an ancestor of the
+// merge task's head. The merge task must not wait indefinitely on that answer.
+func TestAMergeTaskWhoseReadLacksAnAttestationHeadHasANextMove(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		holdsR bool
+	}{
+		{name: "answer_lacks_the_attestation_head"},
+		{name: "control_answer_holds_it", holdsR: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "w", steps: []string{"implementer"}, agents: []claim.Agent{"impl-w"}, state: record.TaskDone, place: stepPlace(1)},
+				planTask{id: "v", steps: []string{"tester"}, agents: []claim.Agent{"test-v"}, needs: []string{"w"}, state: record.TaskDone, place: stepPlace(1)},
+				planTask{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"w", "v"}, state: record.TaskRunning, place: stepPlace(1)})
+			seedRecord(t, f.pool, func(tx pgx.Tx) error {
+				return f.engine.store.PutAttestation(t.Context(), tx, record.Attestation{Issue: f.issue.Key, Generation: 1, Task: "w", Attester: "v",
+					Position: 1, Entry: 1, SourceHead: "head-w", ReadHead: "r", Verdict: "pass", Report: "test-v-report"})
+			})
+			mustTake(t, "T's tester passing W", f.complete("t", claim.RoleTester, "test-t", "pass", "t-tested"))
+			read, queued := f.queuedRead("t")
+			if !queued {
+				t.Fatalf("no read of T's head was queued at its merge's gate: T = %+v", tasksOf(t, f.pool, f.engine, f.issue.Key)["t"])
+			}
+			if _, err := f.pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`, f.issue.Key, string(record.OutboxKindTaskBranch)); err != nil {
+				t.Fatal(err)
+			}
+			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["t"]
+			sources := map[string]string{"w": "head-w", "v": "head-v", "attestation:w:v:1": "r"}
+			found := map[string]string{"w": "head-w", "v": "head-v", record.HeadReadKey("t"): "head-t"}
+			if tc.holdsR {
+				found["attestation:w:v:1"] = "r"
+			}
+			f.answerRead(read, "head-t", sources, found)
+			after := tasksOf(t, f.pool, f.engine, f.issue.Key)["t"]
+			_, readAgain := f.queuedRead("t")
+			at := issueAt(t, f.pool, f.issue.Key)
+			t.Logf("T before the answer: state=%s place=%+v wait=%q pass=%d joinAttempt=%d; after: state=%s place=%+v wait=%q pass=%d joinAttempt=%d joined=%v; read asked again %t; issue in %s",
+				before.State, before.Place, before.StepWait, before.Counts.Pass, before.JoinAttempt,
+				after.State, after.Place, after.StepWait, after.Counts.Pass, after.JoinAttempt, after.JoinedInputs, readAgain, at)
+			if tc.holdsR {
+				if at != phase.Merging || after.StepWait == record.StepWaitAttestation {
+					t.Fatalf("control: the answer that holds r left T = %+v and the issue in %s; want T moved into its merge", after, at)
+				}
+				return
+			}
+			if after.State != record.TaskRunning || after.StepWait != record.StepWaitJoin ||
+				after.Counts.Pass != before.Counts.Pass+1 || after.JoinAttempt != before.JoinAttempt+1 {
+				t.Fatalf("T after its read lacks r = state %s, place %+v, wait %q, pass %d, join attempt %d; want running, "+
+					"waiting for a new join, with pass and join attempt raised", after.State, after.Place, after.StepWait,
+					after.Counts.Pass, after.JoinAttempt)
+			}
+		})
+	}
+}
