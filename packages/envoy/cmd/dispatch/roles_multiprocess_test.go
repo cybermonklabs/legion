@@ -372,8 +372,8 @@ func TestAProcessThatReservesACallerItsRolesDoNotDeclareRefusesToStart(t *testin
 			if reserved != fmt.Sprintf("%q", want) {
 				t.Errorf("reserved caller names = %s, want %q", reserved, want)
 			}
-			// Closed connections matter too: the process has already exited. Every client of the
-			// server is named dispatch, and none of the harness's own is.
+			// Closed connections matter too: the process has already exited. The name of every
+			// client of the server starts with dispatch, and no name of the harness's own does.
 			var names []string
 			for _, connection := range server.Connections(t) {
 				if strings.HasPrefix(connection.Name, "dispatch") {
