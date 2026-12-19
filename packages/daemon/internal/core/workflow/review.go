@@ -747,13 +747,20 @@ func withoutLinkedDecisions(linked []PullRequest) []PullRequest {
 }
 
 // clearRejoinedRound clears the round of step, at place of t's line, as the rejoin of t that enters
-// it leaves it (rejoinAttester): the row of the step's role there, where one stands, is the
-// rejoinedRow, and at a reviewer's step no linked pull request holds a decision, as at a reviewer's
-// start (withoutLinkedDecisions). It writes nothing else.
+// it leaves it (rejoinAttester): each row of the step's role there is the rejoinedRow, and at a
+// reviewer's step no linked pull request holds a decision, as at a reviewer's start
+// (withoutLinkedDecisions). It writes nothing else.
 func (st *stepping) clearRejoinedRound(t Task, place int64, step LineStep) {
-	if row, stands := rowOf(st.s.Rows, t.ID, place, step.Role); stands {
-		st.s.Rows = putRow(st.s.Rows, rejoinedRow(row))
+	rows, cloned := st.s.Rows, false
+	for i, row := range st.s.Rows {
+		if row.Task == t.ID && row.Place == place && row.Role == step.Role {
+			if !cloned {
+				rows, cloned = slices.Clone(st.s.Rows), true
+			}
+			rows[i] = rejoinedRow(row)
+		}
 	}
+	st.s.Rows = rows
 	if step.Role == Reviewer {
 		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
