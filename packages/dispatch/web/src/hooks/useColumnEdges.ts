@@ -1,5 +1,7 @@
 import { type RefObject, useLayoutEffect } from "react";
 
+import { SHELL_MAIN_INSET_STEPS } from "../theme/shell-classes";
+
 /**
  * The custom properties a column's edges are published under (`useColumnEdges`): how far in from
  * the window's left edge the column's content box starts, and how far in from the window's right
@@ -14,6 +16,41 @@ import { type RefObject, useLayoutEffect } from "react";
  */
 const COLUMN_START_PROPERTY = "--column-start";
 const COLUMN_END_PROPERTY = "--column-end";
+
+/** The panels that stand over a side of the page while they show (`useColumnSide`). */
+const sides = new Set<HTMLElement>();
+
+/** The measures of each column published on the document element, which a side panel's coming,
+ *  going or resizing runs again. */
+const pageMeasures = new Set<() => void>();
+
+/**
+ * While `active`, makes `ref`'s element a panel over a side of the page: a box fixed against the
+ * window's left or right edge that the page does not make room for - the new issue page's
+ * Details, at the window's right edge while it is open beside the page. The page's column
+ * published on the document element (`useColumnEdges`) then ends that side at the panel's inner
+ * edge, less the gutter the shell keeps between `<main>`'s content and a column beside it
+ * (`shellMainInset`), so the floats placed against it cover none of the panel. A panel that spans
+ * the window, as Details does on a phone, is a dialog over the page and takes no side away.
+ */
+export function useColumnSide(ref: RefObject<HTMLElement | null>, active: boolean): void {
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!active || element === null) return;
+    const remeasure = () => {
+      for (const measure of pageMeasures) measure();
+    };
+    sides.add(element);
+    const sizes = new ResizeObserver(remeasure);
+    sizes.observe(element);
+    remeasure();
+    return () => {
+      sizes.disconnect();
+      sides.delete(element);
+      remeasure();
+    };
+  }, [active, ref]);
+}
 
 /**
  * While `active`, publishes the edges of `ref`'s content box (`COLUMN_START_PROPERTY`,
@@ -40,11 +77,27 @@ export function useColumnEdges(
     const measure = () => {
       const box = element.getBoundingClientRect();
       const style = getComputedStyle(element);
-      const left = box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
-      const right = box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
       // A fixed element's `right` is read from the right edge of the window less its scroll bar.
+      const width = document.documentElement.clientWidth;
+      let left = box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
+      let right = box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
+      if (holder === "document") {
+        // The gutter in pixels: Tailwind's spacing step is a quarter of the root's font size.
+        const gutter =
+          (SHELL_MAIN_INSET_STEPS *
+            parseFloat(getComputedStyle(document.documentElement).fontSize)) /
+          4;
+        for (const side of sides) {
+          const panel = side.getBoundingClientRect();
+          const atLeft = panel.left <= 1;
+          const atRight = panel.right >= width - 1;
+          if (panel.width === 0 || atLeft === atRight) continue;
+          if (atRight) right = Math.min(right, panel.left - gutter);
+          else left = Math.max(left, panel.right + gutter);
+        }
+      }
       const nextStart = `${left}px`;
-      const nextEnd = `${document.documentElement.clientWidth - right}px`;
+      const nextEnd = `${width - right}px`;
       if (nextStart !== start) {
         start = nextStart;
         target.style.setProperty(COLUMN_START_PROPERTY, start);
@@ -57,10 +110,12 @@ export function useColumnEdges(
     const sizes = new ResizeObserver(measure);
     sizes.observe(element);
     window.addEventListener("resize", measure);
+    if (holder === "document") pageMeasures.add(measure);
     measure();
     return () => {
       sizes.disconnect();
       window.removeEventListener("resize", measure);
+      pageMeasures.delete(measure);
       target.style.removeProperty(COLUMN_START_PROPERTY);
       target.style.removeProperty(COLUMN_END_PROPERTY);
     };

@@ -22,6 +22,7 @@ import {
   setGatedSteps,
 } from "./api";
 import { pickFromList } from "./filters";
+import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import {
   acrossABreakpoint,
   expectStillOnBody,
@@ -84,6 +85,7 @@ import {
 import { onBody } from "./keyboard-issue";
 import { modKey } from "./keyboard-palette";
 import { boxesApart } from "./layout";
+import { COLUMN_WIDTHS, columnProblems } from "./page-column";
 import { safariPress } from "./safari-press";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
 import { settledState } from "./settled";
@@ -4172,4 +4174,48 @@ test("an approval entry's a approves its own document when an earlier entry also
       await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
     }
   );
+});
+
+// The shell's status corner stands at the right edge of the page's column, and with Details open
+// beside the new page that edge is Details' own: Pending changes, holding a change Dispatch
+// refused, with the update banner up, stands left of Details and covers none of it, at five
+// widths, and inside the page's column with Details shut. On a phone Details is a dialog over the
+// whole page, so it is not read there.
+// SLOW(>=2s): a change refused on the issues table, and the new page read at five widths with
+// Details shut and open.
+test("Pending changes stands left of Details open beside the new issue page, at every width", async ({
+  browser,
+}) => {
+  const refused = await seedRefusedMove();
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await routeFloats(page, refused.key);
+    await openWithFloats(page, refused.key, `/issues/${refused.key}`);
+    const corner = {
+      beside: { Details: "aside[data-details]" },
+      column: "#main-content",
+      float: '[data-testid="pending-writes"]',
+    };
+    const problems: string[] = [];
+    for (const details of ["shut", "open"] as const) {
+      for (const width of COLUMN_WIDTHS) {
+        await resizeTo(page, { height: 900, width });
+        if (details === "open") await openDetails(page);
+        problems.push(
+          ...(await columnProblems(
+            page,
+            `${width}x900, Details ${details}`,
+            corner,
+            details === "open" ? ["Details"] : []
+          ))
+        );
+      }
+    }
+    expect(problems).toEqual([]);
+  } finally {
+    await alice.close();
+  }
 });
