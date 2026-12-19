@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
@@ -19,7 +21,7 @@ import (
 // main2847aebbClosure is the references read as main 2847aebb64af built it, the oracle the read's
 // answer is held to: Closure's assembly at that commit, copied here, sending that build's frozen
 // out and in statements (refstest.Main2847aebbClosure) and naming the nodes through
-// main2847aebbRegistry, the registry with that build's loaders of the five kinds whose statements
+// main2847aebbRegistry, the registry with that build's loaders of the six kinds whose statements
 // the repair after it changed. A kind whose loader that repair did not change resolves through
 // this build's own entry, which is that commit's. Every statement it sends starts with
 // ClosureTag, as Closure's do.
@@ -77,9 +79,9 @@ func frozenClosure(ctx context.Context, q store.Queryer, who model.Actor, issueK
 	}, nil
 }
 
-// main2847aebbRegistry is nodeRegistry with the artifact, issue, comment, message and ask loaders
-// main 2847aebb64af ran, each sending its frozen statement with the arguments that build bound
-// and scanning its rows as that build did.
+// main2847aebbRegistry is nodeRegistry with the artifact, issue, comment, message, ask and block
+// loaders main 2847aebb64af ran, each sending its frozen statement with the arguments that build
+// bound and scanning its rows as that build did.
 func main2847aebbRegistry(frozen refstest.Main2847aebbClosureStatements) map[string]nodeKind {
 	registry := maps.Clone(nodeRegistry)
 	replace := func(kind string, load nodeLoader) {
@@ -102,6 +104,9 @@ func main2847aebbRegistry(frozen refstest.Main2847aebbClosureStatements) map[str
 	})
 	replace("ask", func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 		return main2847aebbAsks(ctx, q, frozen.Ask, who, ids, nodes)
+	})
+	replace(BlockNodeKind, func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+		return main2847aebbBlocks(ctx, q, frozen, who, ids, nodes)
 	})
 	return registry
 }
@@ -323,6 +328,64 @@ func main2847aebbMessages(ctx context.Context, q store.Queryer, statement string
 			node.Parent = issueParent(issueKey)
 		}
 		nodes[[2]string{"message", id}] = resolvedNode{GraphNode: node, text: body}
+	}
+	return rows.Err()
+}
+
+// main2847aebbBlocks is loadBlockNodes at main 2847aebb64af: the statement and the arguments that
+// build's blockNodesAddressed chose by the number of blocks - one block by its node id, two to
+// blockNodesKeptPlan with each array read once before the read, and more under
+// QueryExecModeDescribeExec, the two array forms holding the blocks to the documents their ids
+// name - and its scan of the rows, which this build's keeps letter for letter.
+func main2847aebbBlocks(ctx context.Context, q store.Queryer, frozen refstest.Main2847aebbClosureStatements, who model.Actor, ids []string, nodes map[[2]string]resolvedNode) error {
+	statement, args := frozen.BlockKept, []any{ids, VisibilityArg(who), blockDocuments(ids)}
+	switch {
+	case len(ids) == 1:
+		statement, args = frozen.BlockOne, []any{ids[0], VisibilityArg(who)}
+	case len(ids) > blockNodesKeptPlan:
+		statement, args = frozen.BlockDescribed, []any{pgx.QueryExecModeDescribeExec, ids, VisibilityArg(who), blockDocuments(ids)}
+	}
+	rows, err := q.Query(ctx, statement, args...)
+	if err != nil {
+		return fmt.Errorf("load block nodes: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var nodeID, blockID, excerpt, textSum string
+		var changedVersion int
+		var changedAt time.Time
+		var changedBy []byte
+		var document documentParent
+		var first blockFirst
+		var stored StoredNode
+		targets := append([]any{&nodeID, &blockID, &excerpt, &textSum, &changedVersion, &changedAt, &changedBy}, document.targets()...)
+		if err := rows.Scan(append(append(targets, first.targets()...), &stored.State, &stored.Visibility)...); err != nil {
+			return fmt.Errorf("scan block node: %w", err)
+		}
+		changers, err := storedActors(changedBy)
+		if err != nil {
+			return fmt.Errorf("decode the last change of block %s: %w", nodeID, err)
+		}
+		parent := document.parent()
+		node := model.GraphNode{
+			Kind:           "block",
+			ID:             nodeID,
+			BlockID:        blockID,
+			IssueKey:       document.issueKey,
+			Project:        document.project,
+			Ref:            BlockRef(parent.Ref, blockID),
+			Document:       parent.Ref,
+			ChangedVersion: changedVersion,
+			ChangedBy:      changers,
+			ChangedAt:      &changedAt,
+			Parent:         parent,
+			ParentVersion:  &changedVersion,
+		}
+		if node.MadeBy, node.MadeAt, err = first.maker(); err != nil {
+			return fmt.Errorf("decode the maker of block %s: %w", nodeID, err)
+		}
+		setStored(&node, stored)
+		nodes[[2]string{"block", nodeID}] = resolvedNode{GraphNode: node, text: excerpt, textSum: textSum}
 	}
 	return rows.Err()
 }

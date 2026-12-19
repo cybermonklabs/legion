@@ -1401,7 +1401,10 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 //
 // Its joins to artifacts and artifact_versions are lateral probes by key (nodeLoader).
 func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	held, args := blockNodesAddressed(ids, who)
+	held, owned, args := blockNodesAddressed(ids, who)
+	if owned != "" {
+		owned = "\n\t\t\t\tand " + owned
+	}
 	storedJoin, storedColumns, seen := visibleStoredKind("block", "d.node_id", "$2")
 	rows, err := q.Query(ctx, `
 		select d.node_id, d.block_id, d.excerpt, d.text_sha256, d.changed_version, d.changed_at, changed.authors,
@@ -1409,7 +1412,7 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 		from document_blocks d
 		cross join lateral (
 			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary
-			from artifacts a where a.id = d.artifact_id
+			from artifacts a where a.id = d.artifact_id`+owned+`
 				and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = a.id and deletion.deleted_at is not null)
 			limit 1
 		) a
@@ -1465,8 +1468,9 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 }
 
 // blockNodesAddressed is how loadBlockNodes names the blocks it reads, and the arguments that
-// go with it: the node ids bound as $1, the acting credential as $2, and for two or more ids that
-// are many blocks of each document they name, those documents as $3.
+// go with it: the node ids bound as $1, the acting credential as $2 and, for two or more ids, the
+// ref_key of each document they name as $3 (blockDocuments); and, for two or more ids, owned, the
+// test of each block's document row that keeps a block to those documents.
 //
 // One block is bound as itself. That is what every read of one node asks for - the node a
 // `dispatch://...#b-...` address names, and the far end of a chain step's one edge - and a
@@ -1475,15 +1479,25 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 // and the read stops paying to plan it again: measured on this pod over the read-cost corpus,
 // 2.5 ms a call against 0.2 ms once the plan is the connection's.
 //
+// Two or more are kept to the documents whose ref_key is the part of an id before its '#', as
+// main has kept them since that read was written (owned: the block's document row, which the read
+// reads anyway, holds a ref_key the list names). That narrows the answer: IndexBlocks writes a
+// row's node_id as the ref_key of the row's document then, '#' and its block id
+// (blockNodeAddress), and nothing rewrites it, but the artifacts_ref_key trigger (migration 0071)
+// rewrites a document's ref_key when the document moves to another issue, project or session or
+// changes its slug. A block of a moved document keeps its old node id, so a list that names it
+// answers it only where the list also names the document's new ref_key, and one node id read
+// alone answers it. Main's test is `artifact_id = any(array(...))`, one read of the documents'
+// rows before the read; owned tests the same thing on the row of each block's document, which the
+// lateral join to artifacts reads by its key, so it costs no read and leaves the plan's path to
+// the blocks to the ids.
+//
 // More than blockNodesKeptPlan arrive as an array, under QueryExecModeDescribeExec so that the
 // statement is planned with its values. An array tells a generic plan nothing about its length,
 // so that plan reads it as an unknown-length scalar-array operation rather than a constant it can
 // hash: measured on this pod over a document of 8,001 blocks, 460 ms against 90 ms with the
 // values in hand. Where they are many blocks of each document they name - blockNodesPerDocument
-// or more for each - they are also held to those documents (blockDocuments), which every one of
-// them is a block of: IndexBlocks writes a row's node_id as the ref_key of the row's own
-// document, '#' and its block id (blockNodeAddress), nothing rewrites it, and no ref_key changes
-// once written. That narrows nothing, and it is there for the plan: it lets Postgres read a
+// or more for each - the documents are also the read's path to them: it lets Postgres read a
 // document's own rows by the primary key, which it does where the ids are thousands of blocks of
 // a few documents, and keep the node_id index where they are few. Held to node_id alone, the
 // 5,001 blocks of a list of links were read by scanning the whole table rather than its index,
@@ -1496,8 +1510,8 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 // blocks), 640 blocks of two documents read in 32 to 39 ms under the semi-join and 14 to 15 ms
 // under the array, as the base build's read of node_id alone reads them (14 to 17 ms), and 5,000
 // blocks of one document still read by the primary key under either. Where the ids are fewer
-// blocks of each document than that, the documents are left out, and the ids are read through the
-// node_id index alone: the primary key would read every block of every document they name to find
+// blocks of each document than that, the documents are no path, and the ids are read through the
+// node_id index: the primary key would read every block of every document they name to find
 // them. On a database seeded at ten times production's size, a block of each of 253 documents was
 // read through it as 5,060 rows and 2,223 buffers, against 552 buffers through the node_id index.
 //
@@ -1508,41 +1522,38 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 // paying to plan it again. That plan reads the ids through the node_id index, as the plan made with
 // the values does for so few: the far ends of the edges into one node, the 7 blocks citing a node
 // of the read-cost corpus, are read in 0.4 ms against 2.3 ms planned each time.
-func blockNodesAddressed(ids []string, who model.Actor) (held string, args []any) {
+func blockNodesAddressed(ids []string, who model.Actor) (held, owned string, args []any) {
 	if len(ids) == 1 {
-		return `d.node_id = $1`, []any{ids[0], VisibilityArg(who)}
+		return `d.node_id = $1`, "", []any{ids[0], VisibilityArg(who)}
 	}
 	documents := blockDocuments(ids)
 	byDocument := len(documents) > 0 && len(ids) >= blockNodesPerDocument*len(documents)
 	kept := len(ids) <= blockNodesKeptPlan
-	idsExpr := `$1::text[]`
+	idsExpr, documentsExpr := `$1::text[]`, `$3::text[]`
 	if kept {
-		idsExpr = `(select $1::text[])::text[]`
+		idsExpr, documentsExpr = `(select $1::text[])::text[]`, `(select $3::text[])::text[]`
 	}
 	held = `d.node_id = any(` + idsExpr + `)`
-	args = []any{ids, VisibilityArg(who)}
 	if byDocument {
-		documentsExpr := `$3::text[]`
-		if kept {
-			documentsExpr = `(select $3::text[])::text[]`
-		}
 		held += ` and d.artifact_id = any(array(select named.id from artifacts named where named.ref_key = any(` + documentsExpr + `)))`
-		args = append(args, documents)
 	}
+	owned = `a.ref_key = any(` + documentsExpr + `)`
+	args = []any{ids, VisibilityArg(who), documents}
 	if !kept {
 		args = append([]any{pgx.QueryExecModeDescribeExec}, args...)
 	}
-	return held, args
+	return held, owned, args
 }
 
 // blockNodesPerDocument is the blocks a document must average over the ids of a read of two or
-// more blocks for blockNodesAddressed to hold that read to those documents, so that Postgres may
+// more blocks for blockNodesAddressed to read them through those documents, so that Postgres may
 // read each document's own rows by the primary key. The test is the average, `len(ids) >=
 // blockNodesPerDocument*len(documents)`, so a list of 15 blocks of one document and 1 of another
-// is held to both. It is a choice between the two shapes the reads take: a list of links names a
-// block or two of each of many documents, which the node_id index reads without the documents'
-// other blocks, and a document's own read names most of its blocks, which the primary key reads
-// in order.
+// is read through both. It is a choice between the two shapes the reads take: a list of links
+// names a block or two of each of many documents, which the node_id index reads without the
+// documents' other blocks, and a document's own read names most of its blocks, which the primary
+// key reads in order. It chooses the path alone: every read of two or more blocks keeps them to
+// those documents, by the test of each block's document row (blockNodesAddressed's owned).
 const blockNodesPerDocument = 8
 
 // blockNodesKeptPlan is the most blocks loadBlockNodes reads under one plan Postgres keeps rather

@@ -21,6 +21,9 @@ func TestTheFrozenClosureStatementsAreMainsAt2847aebb(t *testing.T) {
 		{"load-comment", frozen.Comment, "79b1357b7e4ab816b85e97795a3265a860976eded2f865a45c1319eeed8b330d"},
 		{"load-message", frozen.Message, "9b1f0ff7635a03ea9a9c59cd38ceb8f0cb000000c3fadd37ab7531efcd7a9879"},
 		{"load-ask", frozen.Ask, "8c75f10fb60a697e990acb378e975f4033e165f28d6325b8a74da29697b5f892"},
+		{"load-block-one", frozen.BlockOne, "81a50ca63bca05bc9a1ea31079a4f4947d72acc23640f2015b942ebcf59ab524"},
+		{"load-block-kept", frozen.BlockKept, "1d19e25fd1ba9ad5c79dcfcd347aa28928d6be212cb5d8959e3f2092c7f52ebe"},
+		{"load-block-described", frozen.BlockDescribed, "6907151b3492052b5617a3ecbe312c9ef8c7f9c121019800f42bc2c477f22846"},
 	} {
 		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(statement.text))); got != statement.digest {
 			t.Errorf("the frozen %s statement's digest is %s, want %s", statement.name, got, statement.digest)
