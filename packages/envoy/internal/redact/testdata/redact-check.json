@@ -879,17 +879,6 @@
         "capture": "oidc.check-client"
       },
       {
-        "row": "leak-launcher-exchange-failed",
-        "base": "08b377c8d86b79a5046e28de4d79d201faa38d02",
-        "files": [
-          "packages/daemon/internal/launcher/metadata_redact_test.go",
-          "packages/daemon/internal/launcher/metadata_test.go",
-          "packages/daemon/internal/redirects/redirects.go",
-          "packages/daemon/internal/launcher/metadata_launcher_test.go"
-        ],
-        "capture": "launcher.exchange-failed"
-      },
-      {
         "row": "site-oidc-discovery",
         "base": "87112a0b719fabfc6c6c44e0d7dc67c1ce8bfc3b",
         "files": [
@@ -2122,7 +2111,7 @@
       },
       {
         "row": "record-admin-api-echo",
-        "base": "74cb685538897604595fa6ce23e6212fb0c1971c",
+        "base": "08b377c8d86b79a5046e28de4d79d201faa38d02",
         "files": ["packages/daemon/internal/sessionproxy/admin_api_echo_test.go"],
         "capture": "sessionproxy.admin-api-echo"
       },
@@ -2155,7 +2144,7 @@
       },
       {
         "row": "status-line-check-client",
-        "base": "c40c4751f93f646b09a3b6b1653a8162ee75e01e",
+        "base": "08b377c8d86b79a5046e28de4d79d201faa38d02",
         "files": [
           "packages/envoy/internal/oidc/status_line_test.go",
           "packages/envoy/internal/oidc/oidctest/issuer.go",
@@ -2167,7 +2156,7 @@
       },
       {
         "row": "status-line-code-exchange",
-        "base": "c40c4751f93f646b09a3b6b1653a8162ee75e01e",
+        "base": "08b377c8d86b79a5046e28de4d79d201faa38d02",
         "files": [
           "packages/envoy/internal/oidc/status_line_test.go",
           "packages/envoy/internal/oidc/oidctest/issuer.go",
@@ -2179,7 +2168,7 @@
       },
       {
         "row": "status-line-dispatch-callback",
-        "base": "c40c4751f93f646b09a3b6b1653a8162ee75e01e",
+        "base": "08b377c8d86b79a5046e28de4d79d201faa38d02",
         "files": [
           "packages/envoy/internal/dispatch/routes/callback_status_line_test.go",
           "packages/envoy/internal/oidc/oidctest/issuer.go",
@@ -2218,7 +2207,7 @@
       },
       {
         "row": "agentsecrets-answer-echo-body",
-        "base": "8a9540682d8a1c4c63a7c66a299555a881233dee",
+        "base": "08b377c8d86b79a5046e28de4d79d201faa38d02",
         "files": [
           "packages/envoy/cmd/cipher/answer_echo_test.go",
           "packages/envoy/internal/redact/redacttest/redacttest.go"
@@ -2227,7 +2216,7 @@
       },
       {
         "row": "agentsecrets-answer-echo-proof",
-        "base": "8a9540682d8a1c4c63a7c66a299555a881233dee",
+        "base": "08b377c8d86b79a5046e28de4d79d201faa38d02",
         "files": [
           "packages/envoy/cmd/cipher/answer_echo_test.go",
           "packages/envoy/internal/redact/redacttest/redacttest.go"
@@ -2236,7 +2225,7 @@
       },
       {
         "row": "agentsecrets-answer-echo-terminal-proof",
-        "base": "8a9540682d8a1c4c63a7c66a299555a881233dee",
+        "base": "08b377c8d86b79a5046e28de4d79d201faa38d02",
         "files": [
           "packages/envoy/cmd/cipher/answer_echo_test.go",
           "packages/envoy/internal/redact/redacttest/redacttest.go"
@@ -2316,15 +2305,6 @@
         "capture": "loadtest.answer-echo"
       },
       {
-        "row": "githubapp-answer-echo",
-        "base": "63bd1880951d45cdf0874ad5c722143e827c3528",
-        "files": [
-          "packages/envoy/internal/dispatch/githubapp/answer_echo_test.go",
-          "packages/envoy/internal/redact/redacttest/redacttest.go"
-        ],
-        "capture": "githubapp.answer-echo"
-      },
-      {
         "row": "oidc-discovery-references",
         "base": "63bd1880951d45cdf0874ad5c722143e827c3528",
         "files": [
@@ -2335,7 +2315,7 @@
       },
       {
         "row": "agentsecrets-page-references",
-        "base": "8a9540682d8a1c4c63a7c66a299555a881233dee",
+        "base": "08b377c8d86b79a5046e28de4d79d201faa38d02",
         "files": [
           "packages/envoy/cmd/cipher/answer_echo_test.go",
           "packages/envoy/internal/redact/redacttest/redacttest.go"
@@ -2353,7 +2333,7 @@
       },
       {
         "row": "agentsecrets-decode-echo",
-        "base": "8a9540682d8a1c4c63a7c66a299555a881233dee",
+        "base": "08b377c8d86b79a5046e28de4d79d201faa38d02",
         "files": [
           "packages/envoy/cmd/cipher/answer_echo_test.go",
           "packages/envoy/internal/redact/redacttest/redacttest.go"
@@ -2397,18 +2377,6 @@
         "capture": "mcpbridge.endpoint-url/unreachable"
       },
       {
-        "row": "dispatch-plan-block-range-not-printed",
-        "base": "bdc06e05d9d400ab032554c271f4d056371523ce",
-        "files": ["packages/daemon/internal/dispatch/plan_block_words_test.go"],
-        "capture": "dispatch.answer-words/plan-block-range"
-      },
-      {
-        "row": "dispatch-plan-block-unfenced-not-printed",
-        "base": "bdc06e05d9d400ab032554c271f4d056371523ce",
-        "files": ["packages/daemon/internal/dispatch/plan_block_words_test.go"],
-        "capture": "dispatch.answer-words/plan-block-unfenced"
-      },
-      {
         "row": "githubrest-redirect-unparsed",
         "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
         "files": [
@@ -2434,105 +2402,6 @@
           "packages/daemon/internal/redirects/redirectstest/redirectstest.go"
         ],
         "capture": "githubrest.redirect/unanswered"
-      },
-      {
-        "row": "dispatch-redirect-unparsed",
-        "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
-        "files": [
-          "packages/daemon/internal/dispatch/redirect_location_test.go",
-          "packages/daemon/internal/redirects/redirectstest/redirectstest.go"
-        ],
-        "capture": "dispatch.redirect/unparsed"
-      },
-      {
-        "row": "dispatch-redirect-unanswered",
-        "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
-        "files": [
-          "packages/daemon/internal/dispatch/redirect_location_test.go",
-          "packages/daemon/internal/redirects/redirectstest/redirectstest.go"
-        ],
-        "capture": "dispatch.redirect/unanswered"
-      },
-      {
-        "row": "notify-redirect-publish-unparsed",
-        "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
-        "files": [
-          "packages/daemon/internal/notify/redirect_location_test.go",
-          "packages/daemon/internal/redirects/redirectstest/redirectstest.go"
-        ],
-        "capture": "notify.redirect/publish-unparsed"
-      },
-      {
-        "row": "notify-redirect-registration-unparsed",
-        "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
-        "files": [
-          "packages/daemon/internal/notify/redirect_location_test.go",
-          "packages/daemon/internal/redirects/redirectstest/redirectstest.go"
-        ],
-        "capture": "notify.redirect/registration-unparsed"
-      },
-      {
-        "row": "notify-redirect-role-unparsed",
-        "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
-        "files": [
-          "packages/daemon/internal/notify/redirect_location_test.go",
-          "packages/daemon/internal/redirects/redirectstest/redirectstest.go"
-        ],
-        "capture": "notify.redirect/role-unparsed"
-      },
-      {
-        "row": "notify-redirect-delete-unparsed",
-        "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
-        "files": [
-          "packages/daemon/internal/notify/redirect_location_test.go",
-          "packages/daemon/internal/redirects/redirectstest/redirectstest.go"
-        ],
-        "capture": "notify.redirect/delete-unparsed"
-      },
-      {
-        "row": "legion-redirect-operator-unparsed",
-        "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
-        "files": [
-          "packages/daemon/cmd/legion/redirect_location_test.go",
-          "packages/daemon/internal/redirects/redirectstest/redirectstest.go"
-        ],
-        "capture": "legion.redirect/operator-unparsed"
-      },
-      {
-        "row": "legion-redirect-state-unparsed",
-        "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
-        "files": [
-          "packages/daemon/cmd/legion/redirect_location_test.go",
-          "packages/daemon/internal/redirects/redirectstest/redirectstest.go"
-        ],
-        "capture": "legion.redirect/state-unparsed"
-      },
-      {
-        "row": "workspace-redirect-tar-unparsed",
-        "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
-        "files": [
-          "packages/daemon/internal/workspace/redirect_location_test.go",
-          "packages/daemon/internal/redirects/redirectstest/redirectstest.go"
-        ],
-        "capture": "workspace.redirect/tar-unparsed"
-      },
-      {
-        "row": "appauth-redirect-unparsed",
-        "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
-        "files": [
-          "packages/daemon/internal/appauth/redirect_location_test.go",
-          "packages/daemon/internal/redirects/redirectstest/redirectstest.go"
-        ],
-        "capture": "appauth.redirect/unparsed"
-      },
-      {
-        "row": "appauth-redirect-elsewhere",
-        "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
-        "files": [
-          "packages/daemon/internal/appauth/redirect_location_test.go",
-          "packages/daemon/internal/redirects/redirectstest/redirectstest.go"
-        ],
-        "capture": "appauth.redirect/elsewhere"
       },
       {
         "row": "cipher-redirect-unparsed",
@@ -2599,39 +2468,33 @@
       },
       {
         "row": "judge-redirect-unparsed",
-        "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
+        "base": "08b377c8d86b79a5046e28de4d79d201faa38d02",
         "files": ["packages/envoy/internal/cipher/judge/redirect_location_test.go"],
         "capture": "judge.redirect/unparsed"
       },
       {
         "row": "judge-redirect-elsewhere",
-        "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
+        "base": "08b377c8d86b79a5046e28de4d79d201faa38d02",
         "files": ["packages/envoy/internal/cipher/judge/redirect_location_test.go"],
         "capture": "judge.redirect/elsewhere"
       },
       {
         "row": "dispatchread-redirect-unparsed",
-        "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
+        "base": "08b377c8d86b79a5046e28de4d79d201faa38d02",
         "files": ["packages/envoy/internal/cipher/dispatchread/redirect_location_test.go"],
         "capture": "dispatchread.redirect/unparsed"
       },
       {
         "row": "dispatchread-redirect-elsewhere",
-        "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
+        "base": "08b377c8d86b79a5046e28de4d79d201faa38d02",
         "files": ["packages/envoy/internal/cipher/dispatchread/redirect_location_test.go"],
         "capture": "dispatchread.redirect/elsewhere"
       },
       {
         "row": "brokertoken-mint-redirect",
-        "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
+        "base": "08b377c8d86b79a5046e28de4d79d201faa38d02",
         "files": ["packages/envoy/internal/ciphertoken/redirect_location_test.go"],
         "capture": "brokertoken.mint-redirect"
-      },
-      {
-        "row": "brokertoken-introspect-redirect",
-        "base": "df9ce51fa06750ecad27613e12fc216103f0f2f7",
-        "files": ["packages/envoy/internal/ciphertoken/redirect_location_test.go"],
-        "capture": "brokertoken.introspect-redirect"
       },
       {
         "row": "embed-redirect-azure",
@@ -11456,6 +11319,102 @@
       "source": "control 19 leak row ts-request-echo-description at ee316f783d",
       "guard": "ts-request-echo-description",
       "note": "out of control 19: main fixed this leak on its own before the merge base, at e5e4900fe7 (#4140), so the merge base holds no such leak; the row stays in the check at the head"
+    },
+    {
+      "site": "launcher metadataServer.exchangeFailed, oauth2call.Call",
+      "source": "control 19 leak row leak-launcher-exchange-failed at 87112a0b71",
+      "guard": "leak-launcher-exchange-failed",
+      "note": "out of control 19: main fixed this leak on its own before the merge base, at 2d3d73331b (#4463), so the merge base holds no such leak; the row stays in the check at the head"
+    },
+    {
+      "site": "githubapp Client.send",
+      "source": "control 19 leak row githubapp-answer-echo at 63bd188095",
+      "guard": "githubapp-answer-echo",
+      "note": "out of control 19: the tree at 63bd188095, an earlier head of this change, had the leak; the head's test now calls main's newer githubtest.Key, which that head lacks, and main 08b377c8d8 lacks this change's githubapp.NewStatusError, which the test calls; its mutation row proves the test red at the head; the row stays in the check at the head"
+    },
+    {
+      "site": "daemon dispatch HTTPClient.PlanDocument, a block whose byte range does not index the answer's markdown",
+      "source": "control 19 leak row dispatch-plan-block-range-not-printed at bdc06e05d9",
+      "guard": "dispatch-plan-block-range-not-printed",
+      "note": "out of control 19: the tree at bdc06e05d9, an earlier head of this change, had the leak; the head's test now calls main's newer signatures (dispatch.BearerTransport), which that head lacks, and main 08b377c8d8 lacks this change's oauth2call/oauth2calltest package, which the test imports; its mutation row proves the test red at the head; the row stays in the check at the head"
+    },
+    {
+      "site": "daemon dispatch HTTPClient.PlanDocument, a block that is not a fenced block of the answer's markdown",
+      "source": "control 19 leak row dispatch-plan-block-unfenced-not-printed at bdc06e05d9",
+      "guard": "dispatch-plan-block-unfenced-not-printed",
+      "note": "out of control 19: the tree at bdc06e05d9, an earlier head of this change, had the leak; the head's test now calls main's newer signatures (dispatch.BearerTransport), which that head lacks, and main 08b377c8d8 lacks this change's oauth2call/oauth2calltest package, which the test imports; its mutation row proves the test red at the head; the row stays in the check at the head"
+    },
+    {
+      "site": "daemon dispatch HTTPClient.answer, callThrough",
+      "source": "control 19 leak row dispatch-redirect-unparsed at df9ce51fa0",
+      "guard": "dispatch-redirect-unparsed",
+      "note": "out of control 19: the tree at df9ce51fa0, an earlier head of this change, had the leak; the head's test now calls main's newer signatures (dispatch.BearerTransport), which that head lacks, and main 08b377c8d8 lacks this change's oauth2call/oauth2calltest package, which the test imports; its mutation row proves the test red at the head; the row stays in the check at the head"
+    },
+    {
+      "site": "daemon dispatch client, redirects.Refused",
+      "source": "control 19 leak row dispatch-redirect-unanswered at df9ce51fa0",
+      "guard": "dispatch-redirect-unanswered",
+      "note": "out of control 19: the tree at df9ce51fa0, an earlier head of this change, had the leak; the head's test now calls main's newer signatures (dispatch.BearerTransport), which that head lacks, and main 08b377c8d8 lacks this change's oauth2call/oauth2calltest package, which the test imports; the row stays in the check at the head"
+    },
+    {
+      "site": "notify HTTPPublisher.publish",
+      "source": "control 19 leak row notify-redirect-publish-unparsed at df9ce51fa0",
+      "guard": "notify-redirect-publish-unparsed",
+      "note": "out of control 19: the tree at df9ce51fa0, an earlier head of this change, had the leak; the head's test now calls main's newer signatures (Publish's two results), which that head lacks, and main 08b377c8d8 lacks this change's oauth2call/oauth2calltest package, which the test imports; its mutation row proves the test red at the head; the row stays in the check at the head"
+    },
+    {
+      "site": "notify HTTPPublisher.ReadSessionRegistration",
+      "source": "control 19 leak row notify-redirect-registration-unparsed at df9ce51fa0",
+      "guard": "notify-redirect-registration-unparsed",
+      "note": "out of control 19: the tree at df9ce51fa0, an earlier head of this change, had the leak; the head's test now calls main's newer signatures (Publish's two results), which that head lacks, and main 08b377c8d8 lacks this change's oauth2call/oauth2calltest package, which the test imports; its mutation row proves the test red at the head; the row stays in the check at the head"
+    },
+    {
+      "site": "notify HTTPPublisher.RoleHolder",
+      "source": "control 19 leak row notify-redirect-role-unparsed at df9ce51fa0",
+      "guard": "notify-redirect-role-unparsed",
+      "note": "out of control 19: the tree at df9ce51fa0, an earlier head of this change, had the leak; the head's test now calls main's newer signatures (Publish's two results), which that head lacks, and main 08b377c8d8 lacks this change's oauth2call/oauth2calltest package, which the test imports; its mutation row proves the test red at the head; the row stays in the check at the head"
+    },
+    {
+      "site": "notify HTTPPublisher.DeleteSession",
+      "source": "control 19 leak row notify-redirect-delete-unparsed at df9ce51fa0",
+      "guard": "notify-redirect-delete-unparsed",
+      "note": "out of control 19: the tree at df9ce51fa0, an earlier head of this change, had the leak; the head's test now calls main's newer signatures (Publish's two results), which that head lacks, and main 08b377c8d8 lacks this change's oauth2call/oauth2calltest package, which the test imports; its mutation row proves the test red at the head; the row stays in the check at the head"
+    },
+    {
+      "site": "legion operator.do",
+      "source": "control 19 leak row legion-redirect-operator-unparsed at df9ce51fa0",
+      "guard": "legion-redirect-operator-unparsed",
+      "note": "out of control 19: the tree at df9ce51fa0, an earlier head of this change, had the leak; the head's test now calls main's newer signatures (get's added argument), which that head lacks, and main 08b377c8d8 lacks this change's oauth2call/oauth2calltest package, which the test imports; its mutation row proves the test red at the head; the row stays in the check at the head"
+    },
+    {
+      "site": "legion get",
+      "source": "control 19 leak row legion-redirect-state-unparsed at df9ce51fa0",
+      "guard": "legion-redirect-state-unparsed",
+      "note": "out of control 19: the tree at df9ce51fa0, an earlier head of this change, had the leak; the head's test now calls main's newer signatures (get's added argument), which that head lacks, and main 08b377c8d8 lacks this change's oauth2call/oauth2calltest package, which the test imports; its mutation row proves the test red at the head; the row stays in the check at the head"
+    },
+    {
+      "site": "workspace askCache, unpackCache",
+      "source": "control 19 leak row workspace-redirect-tar-unparsed at df9ce51fa0",
+      "guard": "workspace-redirect-tar-unparsed",
+      "note": "out of control 19: the tree at df9ce51fa0, an earlier head of this change, had the leak; the head's test now calls main's newer code (the daemon's internal/clock package), which that head lacks, and main 08b377c8d8 lacks this change's oauth2call/oauth2calltest package, which the test imports; its mutation row proves the test red at the head; the row stays in the check at the head"
+    },
+    {
+      "site": "appauth Manager.exchange",
+      "source": "control 19 leak row appauth-redirect-unparsed at df9ce51fa0",
+      "guard": "appauth-redirect-unparsed",
+      "note": "out of control 19: the tree at df9ce51fa0, an earlier head of this change, had the leak; the head's test now calls main's newer signatures (tokens.Token's added argument), which that head lacks, and main 08b377c8d8 lacks this change's oauth2call/oauth2calltest package, which the test imports; its mutation row proves the test red at the head; the row stays in the check at the head"
+    },
+    {
+      "site": "appauth Manager.exchange, redirects.SameOrigin",
+      "source": "control 19 leak row appauth-redirect-elsewhere at df9ce51fa0",
+      "guard": "appauth-redirect-elsewhere",
+      "note": "out of control 19: the tree at df9ce51fa0, an earlier head of this change, had the leak; the head's test now calls main's newer signatures (tokens.Token's added argument), which that head lacks, and main 08b377c8d8 lacks this change's oauth2call/oauth2calltest package, which the test imports; the row stays in the check at the head"
+    },
+    {
+      "site": "ciphertoken Verifier.introspect",
+      "source": "control 19 leak row brokertoken-introspect-redirect at df9ce51fa0",
+      "guard": "brokertoken-introspect-redirect",
+      "note": "out of control 19: main fixed this leak on its own before the merge base, at bfc96213c7 (#4796): Verifier.introspect prints net/http's error through redact.Error, which prints a Location that does not parse as its class alone, so the merge base holds no such leak; its mutation row proves the test red at the head; the row stays in the check at the head"
     },
     {
       "site": "cipherclient's retried-trade log line, whose code printed as the rule reads it beside a broker address that is not clean",
