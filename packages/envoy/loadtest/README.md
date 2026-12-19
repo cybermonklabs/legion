@@ -1153,15 +1153,15 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
    `LOADTEST_DISPATCH_COMMIT`, run as it was built, with `GOWORK=off GOTOOLCHAIN=local`), with no
    server on the database, since a server's loops would write beside the data set it builds
    (`cmd/dispatch-seed`'s `Seed`): ten times production's row counts (10 projects `SEED1` to `SEED10`,
-   20,000 issues, 370,000 comments, 1,250,000 events, 80,000 asks, 2,000 sessions;
-   `cmd/dispatch/README.md`, "A large test database", which gives about 80 minutes and 14 GB). So
-   the template holds exactly the selected build's migrations, at the base commit and at the head
-   alike, and the seed command is that commit's own. Its output goes to
+   20,000 issues, 370,000 comments, 1,250,000 events, 80,000 asks, 2,000 sessions; the server
+   guide `docs/site/src/content/docs/dispatch/server/large-test-database.md` gives about 80
+   minutes and 14 GB). So the template holds exactly the selected build's migrations, at the base
+   commit and at the head alike, and the seed command is that commit's own. Its output goes to
    `$LOADTEST_ROOT/logs/dispatch-seed-corpus.log` and to stderr, so a Job's log keeps it too.
 3. Dispatch starts again and waits up to `LOADTEST_CORPUS_BOOT_SECONDS` (default 10,800, at most
    86,400, refused out of bounds before step 2) for `/healthz`: its first boot on the corpus runs
-   the boot passes the seed does not settle (`cmd/dispatch/README.md`, "A large test database"),
-   which the base build had not finished in the 120 s every other boot waits. Then
+   the boot passes the seed does not settle (the server guide `large-test-database.md`), which
+   the base build had not finished in the 120 s every other boot waits. Then
    `loadgen seed` and `loadgen seed-refs`, as above, in their own projects `LGA` to `LGD`, so
    `seed.json` is theirs and every write kind of the default mix has its targets.
    With `--polls`, `loadgen seed-polls` follows them, as in a seed of no corpus.

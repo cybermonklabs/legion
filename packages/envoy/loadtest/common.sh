@@ -1358,7 +1358,7 @@ seed_writes() {
     tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
     boot=$(corpus_boot_seconds) || exit 1
     seed_step stop-dispatch
-    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (3 h 24 min in a 12-CPU Job; cmd/dispatch/README.md estimates 80 minutes); log $ROOT/logs/dispatch-seed-corpus.log"
+    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (3 h 24 min in a 12-CPU Job; docs/site/src/content/docs/dispatch/server/large-test-database.md estimates 80 minutes); log $ROOT/logs/dispatch-seed-corpus.log"
     run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
       die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
     [ -z "$dump_out" ] || seed_step dump-corpus "$dump_out"

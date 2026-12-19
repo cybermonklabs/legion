@@ -13,6 +13,9 @@
 -- can move a count (user_agent_unread_owe), and a constraint trigger deferred to the commit
 -- settles them (kept_values_settle). Every writer counts through user_agent_unread_refresh under
 -- the pair's row lock, so concurrent writers of one pair never lose a change.
+--
+-- Both tables are new and declare no foreign key; the release before neither reads nor writes
+-- them.
 create table user_agent_unread (
   login text not null,
   session_id text not null,

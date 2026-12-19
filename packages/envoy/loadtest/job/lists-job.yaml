@@ -58,8 +58,8 @@ spec:
   podReplacementPolicy: Failed   # the next pod starts only once this one has ended
   ttlSecondsAfterFinished: 86400 # [measured] the admission maximum; the Job object then deletes itself
   # 24 h, the most the class admits. Measured: cmd/dispatch-seed --scale 1 took 3 h 24 min at the
-  # base on this Job's 12 CPUs (Job infra-7293-lists-blgbp, 2026-12-03; cmd/dispatch/README.md,
-  # "A large test database", estimates 80 min), and the base build's first boot on the corpus had
+  # base on this Job's 12 CPUs (Job infra-7293-lists-blgbp, 2026-12-03; the server guide
+  # large-test-database.md estimates 80 min), and the base build's first boot on the corpus had
   # not reported /healthz after 3 h (Job infra-7293-lists-zqt5p, 2026-12-03), so a run that seeds
   # gives that boot up to LISTS_CORPUS_BOOT_SECONDS. Estimated: loadgen seed 14 to 27 min and
   # seed-refs about 23 min on 2 vCPU (loadtest/README.md, "The seed"); the list seed, seed-finish's
@@ -116,7 +116,7 @@ spec:
                 resources:
                   requests:
                     # [placeholder] cmd/dispatch-seed's database at scale 1 is about 14 GB
-                    # (cmd/dispatch/README.md), held twice (the template dispatch_seed and the step's
+                    # (large-test-database.md), held twice (the template dispatch_seed and the step's
                     # clone of it, which the reset writes through the WAL), beside the stack's own seed
                     # (about 520 MB, loadtest/README.md "Requirements"), two source snapshots, Go's build
                     # and module caches and the logs: about 45 GB, with a margin of three.

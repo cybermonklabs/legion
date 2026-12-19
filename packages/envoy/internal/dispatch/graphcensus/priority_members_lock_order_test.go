@@ -19,7 +19,7 @@ import (
 )
 
 // Two transactions that write what priority_members follows, held open and committed at once
-// (cmd/dispatch/README.md, "Database migrations", the paragraphs of the lock of priority_members).
+// (store/migrations/20261206010101_priority_members_fields_trigger.up.sql, the lock commentary).
 // Each test fires deferred triggers of each transaction with `set constraints … immediate`, so
 // that one of them holds priority_members_lock when a trigger of the other asks for it, and then
 // commits both at once behind one barrier. Both commits must succeed, and the census of

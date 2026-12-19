@@ -1853,8 +1853,8 @@ func (a *openAPIAnswer) response(status int) (*openapi31.Response, error) {
 }
 
 // openAPICallerHeaderText is what the document says of Dispatch-Caller on each answer, short since
-// every answer of the document repeats it; cmd/dispatch/README.md ("The caller header") says the
-// rest.
+// every answer of the document repeats it; the server guide identity.md ("The caller header",
+// docs/site/src/content/docs/dispatch/server/) says the rest.
 const openAPICallerHeaderText = "GET /api/v2/me's answer for the request's credential, as an RFC 9651 " +
 	"Dictionary; absent where no credential resolved."
 

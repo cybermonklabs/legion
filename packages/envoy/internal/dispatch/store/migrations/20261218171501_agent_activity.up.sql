@@ -17,6 +17,11 @@
 --
 -- A session keeps its row across leaving and rejoining the roster: the counts are the session's,
 -- whatever the listener lists.
+--
+-- Both tables are new and declare no foreign key, and the migration writes no row of another
+-- table: creating its language sql functions takes ACCESS SHARE on asks, issues and events, which
+-- their bodies name, until it commits in milliseconds, and that waits only behind a holder of
+-- ACCESS EXCLUSIVE on one of them. The release before neither reads nor writes the new tables.
 create table agent_activity (
   session_id text primary key,
   -- open_asks stays integer: it holds agent_open_asks's count(*)::int, the count the agents lists
@@ -221,7 +226,7 @@ $$;
 -- (priority_members_lock_shared, 20261206010100: shared, or exclusive in a transaction a twin
 -- marked), as events_session_title takes it before a session's title row: a holder of that lock
 -- locks the kept rows of its own sessions at its commit, so no transaction may hold such a row while
--- it waits for the lock (cmd/dispatch/README.md, the lock of priority_members). A transaction that
+-- it waits for the lock (20261206010101's commentary on the lock). A transaction that
 -- appends an event of a session on one issue beside the same session's child made under a member
 -- would otherwise lock the session's agent_activity row in its settle, then wait for the lock in
 -- events_session_title, while the child's transaction holds the lock and waits for that row. Taken

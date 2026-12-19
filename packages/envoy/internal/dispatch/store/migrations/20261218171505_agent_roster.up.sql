@@ -30,6 +30,9 @@
 --
 -- The boot's fill (store.FillAgentProjection) copies the row stored before this migration, by
 -- agent_roster_fill, below.
+--
+-- Both tables are new and declare no foreign key; the release before neither reads nor writes
+-- them.
 create table agent_roster (
   session_id text primary key,
   last_seen bigint not null,
