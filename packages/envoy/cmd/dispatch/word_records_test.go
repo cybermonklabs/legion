@@ -199,8 +199,11 @@ func TestWordRecordsBootOffUnsetAndConfigured(t *testing.T) {
 			t.Errorf("%s did not log %q", c.name, c.message)
 		}
 	}
-	if store.LeasePoolSize != 34 || store.ConnectionsPerProcess != 124 {
-		t.Fatal("records changed the reserved lease or connection budget")
+	// main's 36 lease connections and 128 per process, with the records job's one lease taken
+	// from the shared pool.
+	if store.LeasePoolSize != 37 || store.ConnectionsPerProcess != 128 {
+		t.Fatalf("records changed the reserved lease or connection budget: %d lease, %d per process, want 37 and 128",
+			store.LeasePoolSize, store.ConnectionsPerProcess)
 	}
 }
 
