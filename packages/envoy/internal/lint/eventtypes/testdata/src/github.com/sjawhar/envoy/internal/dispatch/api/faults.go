@@ -81,3 +81,25 @@ func (owner) pairEvent(a, b string) model.Event {
 func paired(o owner) model.Event {
 	return o.pairEvent(split())
 }
+
+// A range over a variable an element write changes.
+func elementWritten() []model.Event {
+	kinds := []string{"issue.closed"}
+	kinds[0] = "planted.element"
+	var events []model.Event
+	for _, kind := range kinds {
+		events = append(events, model.Event{Type: kind})
+	}
+	return events
+}
+
+// A range over an exported package-level variable, which another package may store in.
+var DefaultKinds = []string{"issue.closed"}
+
+func rangedExported() []model.Event {
+	var events []model.Event
+	for _, kind := range DefaultKinds {
+		events = append(events, model.Event{Type: kind})
+	}
+	return events
+}

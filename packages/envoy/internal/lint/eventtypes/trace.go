@@ -314,6 +314,11 @@ func (tr *tracer) store(target ast.Expr, value located) {
 		if object = tr.info.Defs[e]; object == nil {
 			object = tr.info.Uses[e]
 		}
+	case *ast.IndexExpr:
+		// An element write (v[i] = x) changes what v holds in a way the rule does not follow, so a
+		// range over v is a fault.
+		tr.store(e.X, located{expr: value.expr, kind: unfollowedValue})
+		return
 	case *ast.SelectorExpr:
 		if selection, ok := tr.info.Selections[e]; ok {
 			object = selection.Obj()
@@ -740,6 +745,8 @@ func (tr *tracer) followElements(ranged ast.Expr, into *traced) {
 		stored := tr.writes[variable]
 		if _, isParam := tr.params[variable]; isParam || tr.literalParams[variable] || len(stored) == 0 ||
 			variable.IsField() || variable.Pkg() != tr.pass.Pkg ||
+			// Another package may store in an exported package-level variable.
+			variable.Exported() && variable.Parent() == variable.Pkg().Scope() ||
 			slices.ContainsFunc(stored, func(value located) bool { return value.kind != plainValue }) {
 			break
 		}

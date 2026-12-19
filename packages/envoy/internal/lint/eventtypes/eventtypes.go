@@ -37,12 +37,19 @@
 // through a function value; a field or variable another package declares; a parameter of a
 // function literal, of a method whose name is exported (a call through an interface in another
 // package may reach it), of a function the package also uses as a value, or of an unexported
-// function no call of the package reaches; a receiver; a read of a map or a slice; one of several
-// values of an assignment; a compound assignment; a call that passes a slice to a variadic
+// function no call of the package reaches; a receiver; a read of a map or a slice; a range over a
+// variable an element write changes (v[i] = x) or over an exported package-level variable; one of
+// several values of an assignment; a compound assignment; a call that passes a slice to a variadic
 // parameter, or another call's several results. Follow the new shape here, or set the type from a
 // constant. The rule does not see a value written through a pointer (a row's Scan into &v), which
 // is no store, nor an element of a slice literal written without its keys and without its type,
-// which names no field; no writer on the tree sets a type either way.
+// which names no field; no writer on the tree sets a type either way. Where a call of the package
+// also reaches a method, the rule follows the calls it indexes and no other: it does not see a
+// call through a method value of an interface method (f := i.m; f(x)), nor a call through an
+// interface of a method of a generic type whose signature names the type's type parameters. Nor
+// does it see what a concatenation onto a variable's own value adds: for t = t + ".x" it finds
+// t's other values alone (t += ".x" is a fault). Nor does it see an element write through another
+// name for a slice it ranges over (s := v; s[0] = x), or in a function the slice is passed to.
 //
 // The empty string is no type: a writer that only takes an event owner's lock may build an event
 // with none (owner.event("", ...) before events.Broker.LockOwners), and never appends it.
