@@ -505,18 +505,82 @@ func TestARestrictedMembersKnownSessionsNameNoTitleOfAPrivateProjectsAgent(t *te
 	if listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "bob"); listed.Code != http.StatusOK {
 		t.Fatalf("bob's agents list: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	titles := func(reader string) map[string]string {
-		t.Helper()
-		read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/known?id=priv-held-session&id=test-held-session", nil, reader)
-		if read.Code != http.StatusOK {
-			t.Fatalf("%s's known sessions: status=%d body=%s", reader, read.Code, read.Body.String())
-		}
-		found := map[string]string{}
-		for _, known := range decodeBody[knownSessions](t, read).Sessions {
-			found[known.SessionID] = deref(known.Title)
-		}
-		return found
+	requireKnownTitlesSeenByReader(t, func(reader string) map[string]string { return knownTitles(t, handler, reader) })
+}
+
+// GET /api/v1/agents/known judges a title by the roles the stored registry copy lists beside it,
+// the copy the title itself comes from, so what the listener answers when the known read is made
+// decides nothing. The stored copy lists priv-held-session, the holder of PRIV-1's reviewer, and
+// test-held-session, the holder of TEST-1's, and its life has ended, so a read of the listener's
+// sessions made now asks the listener again. In one row the listener does not answer (503); in
+// the other it answers a list that names neither session, as a read made after both ended does.
+// Carol, restricted and listed on TEST alone, reads test-held-session's title and no title for
+// priv-held-session; bob's same read, the control, reads both titles. The copy is written again
+// before each read, since a read of the listener's sessions stores what the listener answered in
+// its place.
+func TestARestrictedMembersKnownSessionsNameNoTitleOfAPrivateProjectsAgentWhateverTheListenerAnswers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		listener http.HandlerFunc
+	}{
+		{"the listener does not answer", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}},
+		{"the listener's list names neither session", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/v1/sessions" {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener := httptest.NewServer(row.listener)
+			testcleanup.Add(t, listener.Close)
+			handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+			seedRestrictedCarol(t, handler, database, deps)
+			holders := privateAndPublicHolders()
+			copied, err := json.Marshal([]map[string]any{
+				liveRow("priv-held-session", holders["priv-held-session"]),
+				liveRow("test-held-session", holders["test-held-session"]),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireKnownTitlesSeenByReader(t, func(reader string) map[string]string {
+				seedExec(t, database, "a stored registry copy whose life has ended", `insert into route_roster (answered, sessions, sent_at, expires_at)
+					values (true, $1::jsonb, now(), now() - interval '1 second')
+					on conflict (id) do update
+					set answered = excluded.answered, sessions = excluded.sessions,
+					    sent_at = excluded.sent_at, expires_at = excluded.expires_at`, string(copied))
+				return knownTitles(t, handler, reader)
+			})
+		})
 	}
+}
+
+// knownTitles is what GET /api/v1/agents/known answers reader for priv-held-session and
+// test-held-session: the title of each session it answers, "" for one it answers with none.
+func knownTitles(t *testing.T, handler http.Handler, reader string) map[string]string {
+	t.Helper()
+	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/known?id=priv-held-session&id=test-held-session", nil, reader)
+	if read.Code != http.StatusOK {
+		t.Fatalf("%s's known sessions: status=%d body=%s", reader, read.Code, read.Body.String())
+	}
+	found := map[string]string{}
+	for _, known := range decodeBody[knownSessions](t, read).Sessions {
+		found[known.SessionID] = deref(known.Title)
+	}
+	return found
+}
+
+// requireKnownTitlesSeenByReader fails t unless titles, the known read's titles for a reader,
+// answers bob, PRIV's owner, both sessions' titles, and carol, listed on TEST alone,
+// test-held-session's title and no title for priv-held-session.
+func requireKnownTitlesSeenByReader(t *testing.T, titles func(reader string) map[string]string) {
+	t.Helper()
 	if got := titles("bob"); got["priv-held-session"] != "reviewer of PRIV-1" || got["test-held-session"] != "reviewer of TEST-1" {
 		t.Fatalf("bob's known sessions are %v, want both titles", got)
 	}

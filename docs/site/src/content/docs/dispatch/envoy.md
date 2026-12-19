@@ -558,7 +558,10 @@ of a project the caller does not see: `GET /api/v1/agents`, `GET /api/v2/agents`
 `GET /api/v2/agents/states` and an issue's or a document's subscriber list leave such a session
 out, `GET /api/v1/agents/known` and `GET /api/v2/known-sessions` answer it with no title, and an
 issue's or an ask's route reach, and a `route_status` listing in either order, read its holder as
-no holder (`route_status` `no_holder`, `route_holder` null).
+no holder (`route_status` `no_holder`, `route_holder` null). The known-sessions reads judge a
+title by the roles Dispatch's stored copy of the listener's sessions lists beside it, the copy the
+title comes from, so a listener that does not answer, or whose newer list no longer names the
+session, shows no such title either.
 
 After a session's `404` with `handoff`, Dispatch sends to that session through the listener,
 whatever the delivery mode, and the attempt records the listener's answer: `sent` to that session

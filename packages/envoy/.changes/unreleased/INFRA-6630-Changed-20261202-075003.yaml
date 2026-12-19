@@ -16,7 +16,9 @@ body: |-
     route write to such a role or session is refused `400 ROUTE_INVALID`. `GET /api/v1/agents`,
     `GET /api/v2/agents`, `GET /api/v2/agents/states` and an issue's or a document's subscriber
     list name no session that holds a Legion role of a project the caller does not see,
-    `GET /api/v1/agents/known` and `GET /api/v2/known-sessions` answer it with no title, and an
+    `GET /api/v1/agents/known` and `GET /api/v2/known-sessions` answer it with no title, judged by
+    the roles the stored copy of the listener's sessions lists beside the title, also while the
+    listener does not answer, and an
     issue's or an ask's route reach, and a `route_status` listing in either order, read such a
     holder as no holder. On the fallback when the role lookup's 404
     does not say `answering: true`,
