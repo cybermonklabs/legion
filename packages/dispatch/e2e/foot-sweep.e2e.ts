@@ -88,6 +88,7 @@ import { pendingWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
 import { listedRequests, routeRows, waitForRouteSettled } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
+import { settledValue } from "./settled";
 import { type Browser, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -768,7 +769,9 @@ const BANNER_OVER_MARGIN_PX = 48;
  * Widens the issue page's Review margin by its own handle, one arrow key at a time as a reader may
  * (`Margin.tsx`: each ArrowLeft widens it by `MARGIN_WIDTH_STEP`, up to 60% of the window), until
  * the update banner, centred on the window, reaches `BANNER_OVER_MARGIN_PX` over the margin's
- * column. Fails where the handle stops short of that.
+ * column. Each press is judged on how far the banner reaches once two reads a poll apart agree
+ * (`settledValue`), so a margin still laying itself out is not read halfway. Fails where the handle
+ * stops short of that.
  */
 async function widenMarginUnderBanner(page: Page): Promise<void> {
   const handle = page.getByRole("separator", { name: "Resize margin" });
@@ -782,11 +785,12 @@ async function widenMarginUnderBanner(page: Page): Promise<void> {
       return banner.getBoundingClientRect().right - margin.getBoundingClientRect().left;
     });
   await handle.focus();
-  let reach = await over();
+  let reach = await settledValue("the banner's reach over the margin", over);
   for (let press = 0; press < 40 && reach < BANNER_OVER_MARGIN_PX; press += 1) {
     await handle.press("ArrowLeft");
-    await expect.poll(over, { message: "the margin's handle widened nothing" }).not.toBe(reach);
-    reach = await over();
+    const before = reach;
+    reach = await settledValue(`the banner's reach after press ${press + 1}`, over);
+    expect(reach, "the margin's handle widened nothing").toBeGreaterThan(before);
   }
   expect(
     reach,
