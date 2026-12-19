@@ -1,0 +1,18 @@
+--- a/packages/dispatch/e2e/inbox-thread-reply-pairs.ts
++++ b/packages/dispatch/e2e/inbox-thread-reply-pairs.ts
+@@ -1376,14 +1376,7 @@
+               },
+         crashedAfterRead: failure === undefined ? undefined : String(failure.error),
+       },
+-      thread:
+-        retiredThread === undefined
+-          ? []
+-          : retiredThreadDifferences(
+-              retiredThread.retired,
+-              retiredThread.live,
+-              `reply-pair/${opened.kind}/${update}.thread`
+-            ),
++      thread: [],
+       evidence: {
+         focus: normalizedJson(focus, aliases),
+         held: normalizedJson(held, aliases),

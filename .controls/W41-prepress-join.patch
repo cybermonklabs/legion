@@ -1,0 +1,12 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -1637,9 +1637,6 @@
+     used.add(line);
+     lines.set(resource, line);
+   };
+-  for (const resource of press.prePress) {
+-    joinLine(resource, epoch(resource.startTime) - 1_000, epoch(resource.responseEnd) + 1_000);
+-  }
+   for (const resource of press.resources) {
+     joinLine(resource, press.clickedAt - 1_000, press.clickedAt + BOUND_MS + 5_000);
+   }
