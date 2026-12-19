@@ -2,13 +2,11 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -29,10 +27,9 @@ import (
 // RunReferenceExcerptReconciliation would rewrite every mention's excerpt and
 // RunSearchItemsWorker would write the search table's row of every item. A before-and-after
 // measurement taken across that churn would be two readings of two data sets. And a server whose
-// boot found an asks or ask_followers row naming no node would state every such row on its ask's
-// node before it served (checkNoAsksOwed), and one whose boot found a closed issue holding an open
-// ask, or an open issue holding a withdrawn one, would withdraw or restore those asks, or log the
-// issue and leave it, before it served (checkNoIssueAsksOwed). And a server whose keyword fill
+// boot found a closed issue holding an open ask, or an open issue holding a withdrawn one, would
+// withdraw or restore those asks, or log the issue and leave it, before it served
+// (checkNoIssueAsksOwed). And a server whose keyword fill
 // found its cursor before the newest event would write the keyword table over the seeded log from
 // its boot (checkKeywordFillCaughtUp); settleKeywordFill, the step before this one, leaves the
 // cursor at the newest event.
@@ -63,10 +60,6 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 		return err
 	}
 	if err := r.checkNoOwedWindows(ctx); err != nil {
-		return err
-	}
-	// kept for one release: decisions-step
-	if err := r.checkNoAsksOwed(ctx); err != nil {
 		return err
 	}
 	if err := r.checkNoIssueAsksOwed(ctx); err != nil {
@@ -129,26 +122,6 @@ func (r *seedRun) checkKeywordFillCaughtUp(ctx context.Context) error {
 	if cursor < newest {
 		return fmt.Errorf("the keyword fill is behind: search_text_versions_fill's cursor stands at event %d and the newest event is %d, so a server would fill the keyword table over the seeded log after its boot (checkKeywordFillCaughtUp)",
 			cursor, newest)
-	}
-	return nil
-}
-
-// checkNoAsksOwed refuses a data set on which a server's boot would run the decisions step's first
-// phase, asked with the step's own probe (graphcensus.AsksOwed) rather than with a copy of its
-// predicates: the boot runs graphcensus.BackfillAsks wherever that probe answers true (docs'
-// DecisionStep.Boot), which states every asks and ask_followers row naming no node on its ask's
-// node before the server listens, and which over a seed at production's tenfold did not end in 90
-// minutes. writeAsks names each row's node as it writes the row, so a writer of the seed that left
-// an ask or a follower without one fails here, by the probe's name, rather than in a measurement.
-//
-// kept for one release: decisions-step
-func (r *seedRun) checkNoAsksOwed(ctx context.Context) error {
-	owed, err := graphcensus.AsksOwed(ctx, r.database)
-	if err != nil {
-		return fmt.Errorf("ask graphcensus.AsksOwed whether the seed left an ask or a follower naming no node: %w", err)
-	}
-	if owed {
-		return errors.New("the seed left the asks backfill owed: graphcensus.AsksOwed answers true, so an ask, an ask follower or an object of the store names no node, and a server's boot would run graphcensus.BackfillAsks over the seeded rows before it served")
 	}
 	return nil
 }

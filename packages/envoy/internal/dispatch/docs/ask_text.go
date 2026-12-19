@@ -483,13 +483,9 @@ func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.N
 // askNodeAnswer is what an ask's node holds of its answer, as the one decoder of the node's
 // answer reads it (asks.NodeAnswer): whether the ask's row names the node, its answer state, and
 // for an answer who gave it, when, the options chosen and the words, each "" or nil where the node
-// holds none. planned is whether it is what a change the reading transaction plans leaves on the
-// node (plannedAskNodeAnswer), which the transaction may not have written to the node or the row
-// yet.
+// holds none.
 type askNodeAnswer struct {
 	asks.NodeAnswer
-	// kept for one release: catch-up
-	planned bool
 }
 
 // askNodeAnswersQuery reads what the node of each ask $1 lists holds of its answer, for each ask
@@ -567,8 +563,6 @@ func askNodeAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]as
 // names none, on its row alone (asks.Settle).
 func plannedAskNodeAnswer(ask model.Ask) askNodeAnswer {
 	held := askNodeAnswer{NodeAnswer: asks.NodeAnswer{Named: true, State: ask.State}}
-	// kept for one release: catch-up
-	held.planned = true
 	if answer := ask.Answer; answer != nil {
 		at := answer.At
 		held.AnsweredBy = asks.AnswererOf(*answer)

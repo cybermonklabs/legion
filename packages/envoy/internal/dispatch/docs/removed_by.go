@@ -121,25 +121,22 @@ func answerDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID 
 // write comes through a route that refuses it (refuseDroppedAnsweredAsks) and writes a version of
 // its own. So the browser's deletion is that person's removal, as the same deletion over HTTP is
 // at once (answerDroppedAnsweredAsks), and it stays taken: the version's index pass states it on
-// the ask's node (removalsOf), which the restore then declines (R6).
+// the ask's node (removalsOf).
 //
 // The settlement that versions the room holds it (settlement.go), and so does each write that
 // versions the room in a settlement's place, before the settlement runs: an upload (ReplaceText),
 // whose version lists the uploader alone and clears the room's pending authors, and a snapshot or
 // a named version (SnapshotVersion, NamedVersion), whose version lists them beside its writer.
-// The settlement after either finds the room at that version's text and writes none, and the
-// restore reads no person in an upload's authors, and none in the answerer's own first version
-// (answerersVersion) - an answer writes the ask's state into its block in her name
-// (KeepAskBlockInStep), so her deletion settled into that version is hers as well - and would
-// write the block back. live is the room as it stood before the transaction's own operations
-// (roomReadTree): what those took out is theirs to hold or refuse (answerDroppedAnsweredAsks), and
-// a nil live, a room no read of the transaction's records, holds nothing. Authors that name no
-// person hold none, and a removal the transaction holds already stays as its write held it.
+// The settlement after either finds the room at that version's text and writes none. live is the
+// room as it stood before the transaction's own operations (roomReadTree): what those took out is
+// theirs to hold or refuse (answerDroppedAnsweredAsks), and a nil live, a room no read of the
+// transaction's records, holds nothing. Authors that name no person hold none, and a removal the
+// transaction holds already stays as its write held it.
 func holdRoomRemovals(ctx context.Context, q store.Queryer, artifactID string, live *pmdoc.Node, authors []model.Actor) error {
 	if live == nil {
 		return nil
 	}
-	person, author := versionPerson(authors, "")
+	person, author := versionPerson(authors)
 	if person == "" {
 		return nil
 	}
@@ -148,6 +145,23 @@ func holdRoomRemovals(ctx context.Context, q store.Queryer, artifactID string, l
 		_, kept := held[blockID]
 		return !kept
 	}, dropper{person: true, remover: person, actor: author}, true)
+}
+
+// versionPerson is the person a version's authors name, "" where they name none, and the author
+// that names them: the first author that is a person (kind user, a browser's person, or an agent
+// acting for one through a route that takes the person scope) or an agent whose recorded act
+// holds the person scope (a broker-issued token its person scoped), named as that author's person
+// (personOf).
+func versionPerson(authors []model.Actor) (string, model.Actor) {
+	for _, author := range authors {
+		if author.Kind != "user" && (author.Act == nil || !slices.Contains(author.Act.Scopes, model.ScopePerson)) {
+			continue
+		}
+		if login := personOf(author); login != "" && graphstore.AddressFits(login) {
+			return login, author
+		}
+	}
+	return "", model.Actor{}
 }
 
 // roomReadTree is the room a version of artifactID takes, as holdRoomRemovals compares it with the

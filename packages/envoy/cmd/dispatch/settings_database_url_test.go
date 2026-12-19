@@ -12,8 +12,6 @@ var databaseURLReaders = []string{
 	"backfill-block-ids",
 	"backfill-anchor-blocks",
 	"backfill-graph-store",
-	"restore-answered-asks", // kept for one release: decisions-step
-	"convert-decisions",     // kept for one release: decisions-step
 	"rebuild-refs",
 	"redeliver-webhooks",
 	"census",

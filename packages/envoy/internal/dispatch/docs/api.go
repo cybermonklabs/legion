@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // API is the live document operation surface used by Dispatch's HTTP handlers.
@@ -49,8 +48,6 @@ type API interface {
 	SetAskBlockText(ctx context.Context, artifactID, blockID string, edit AskBlockEdit, actor model.Actor) (AskBlockText, error)
 	TextWithAsks(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
 	TextsWithAsks(ctx context.Context, artifactIDs []string, withBlocks bool) ([]AskedText, error)
-	// kept for one release: heading-keep
-	DecisionHeading(ctx context.Context, q store.Queryer, artifactID, blockID string) (HeadingDecision, bool, error)
 	// kept for one release: stored-ask-state
 	KeptText(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
 	// kept for one release: stored-ask-state
@@ -85,17 +82,11 @@ type API interface {
 // before the event that records the version exists, and no tuple may be updated afterwards, so
 // the facts travel here and the caller appends them under that event, in the same transaction
 // (graphstore.Caused).
-//
-// held is, where SnapshotVersion or SettleVersion wrote no version because the latest version
-// holds the live document (snapshotVersion), the rendering of the live document it compared, and
-// the zero value otherwise: the decisions step's restore indexes the latest version from it
-// (issueRestore.indexHeldVersion).
 type VersionResult struct {
 	Version model.Version
 	Wrote   bool
 	Changes model.ReferenceChanges
 	Blocks  graphstore.Uncaused
-	held    renderedTree // kept for one release: decisions-step
 }
 
 // EditOutcome is what one batch of document edit operations did. Changed compares the document's

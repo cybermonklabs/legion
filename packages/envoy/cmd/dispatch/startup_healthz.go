@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -51,24 +50,16 @@ type natsHealth struct {
 // The handler it returns is the server's root handler, so refuseContentSniffing around it holds
 // every answer the process writes.
 func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
-	// kept for one release: decisions-step
-	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
 	mountDispatchHandlers(mux, handler, registry, database, d, nats, publisher, fileStore, commit, announcer,
-		// kept for one release: decisions-step
-		decisions,
 		issuers, reads)
 	return refuseContentSniffing(routes.ServiceDescLink(mux))
 }
 
 func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
-	// kept for one release: decisions-step
-	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) {
 	healthzPath.Handle(mux, healthzHandler(database, d, nats, publisher, fileStore, commit, announcer,
-		// kept for one release: decisions-step
-		decisions,
 		issuers, reads))
 	livezPath.HandleFunc(mux, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	metricsPath.Handle(mux, registry.Handler())
@@ -283,18 +274,7 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // api/request_keys.go): the deploy check reads it (scripts/e2e/lib/dispatch-keyed-comment.ts), since
 // an earlier Dispatch ignores the header and would run a retried write again. It is a fact of the
 // binary, never of the probe, so it is true whatever the database or NATS answer.
-//
-// `decisions_step_owed` is one number: the sum of what the decisions step's last pass found the
-// restore and the conversion still owe (docs.DecisionStepOwed.Total) - the decisions documents
-// still standing, the answered asks whose block left their spec, and the stored lists of gated
-// steps that hold `decisions`. The step logs the three parts at each count. A deploy check reads
-// the member at zero as the step having nothing left to do. It is absent until a tick of the step
-// has counted - the boot's pass counts nothing (docs.DecisionStep.Boot), and
-// DISPATCH_TEST_HOLD_DECISIONS_STEP holds the tick for as long as it is set - and it is read from
-// the step, so the probe adds no statement to the database. It never decides `ok`.
 func healthzHandler(database *store.Store, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
-	// kept for one release: decisions-step
-	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.HandlerFunc {
 	var reportedCommit *string
 	if commit != "" {
@@ -376,14 +356,10 @@ func healthzHandler(database *store.Store, d clock.Deadline, nats natsHealth, pu
 			SchemaVersion   *int               `json:"schema_version"`
 			OutboxPublisher bool               `json:"outbox_publisher"`
 			IdempotencyKeys bool               `json:"idempotency_keys"`
-			// kept for one release: decisions-step
-			DecisionsStepOwed *int64 `json:"decisions_step_owed,omitempty"`
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
-			// kept for one release: decisions-step
-			DecisionsStepOwed: decisions.OwedTotal(),
 		})
 	}
 }

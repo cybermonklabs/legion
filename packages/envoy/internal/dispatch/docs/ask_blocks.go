@@ -349,8 +349,6 @@ func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, a
 // (graphstore.TupleRemovedBy). It answers the step that states them under cause, nil where there
 // is none to state, which the caller queues beside the readability the same settlement states
 // (asks.PlanInvalidReasons), in who's name at at.
-//
-// kept for one release: decisions-step
 func (r *settlementReconciliation) planRemovalRetractions(ctx context.Context, tx pgx.Tx, who model.Actor, at time.Time) (func(b *store.WriteBatch, cause int64) error, error) {
 	var tuples []graphstore.Tuple
 	if len(r.readable) > 0 {
